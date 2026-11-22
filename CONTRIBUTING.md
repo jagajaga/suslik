@@ -82,7 +82,7 @@ on your machine if your change trips them, and that is the point.
 |---|---|
 | `tests/test_no_owner_literals.py` | a tracked file contains a value from *your* `config/instance.env` or `config/rules/own_chat.json` (your name, domain, ids, paths), an absolute home path, or a hard-coded container name. Put the value in the settings and read it with `config/instance_settings.py` |
 | `tests/test_name_audit.py` | a tracked file contains the full name, address, phone number or id of somebody in *your* people registry or contacts (`scripts/name-audit.py` shows where, masked). Use the invented cast of the existing tests |
-| `tests/test_public_safety.py` (and the export's scan) | the public tree contains a term from `.public-safety/deny.sha256` (hashed, so the list names nobody; add one with `scripts/check_public_safety.py add TERM`), or gitleaks finds a secret (`.gitleaks.toml` allows only the tests' invented keys, by file and value). Needs no installation; `make guard` fetches the pinned gitleaks |
+| `tests/test_public_safety.py` (and the export's scan) | the public tree contains a term from `.public-safety/deny.hmac` (HMACs under the owner's key, so the list names nobody and no guess can be checked against it; add one with `scripts/check_public_safety.py add TERM`; without `PUBLIC_SAFETY_KEY` or `PUBLIC_SAFETY_KEY_FILE` this scan is skipped with a notice), or gitleaks finds a secret (`.gitleaks.toml` allows only the tests' invented keys, by file and value). Needs no installation; `make guard` fetches the pinned gitleaks |
 | `tests/test_language_pack.py` | a file contains Cyrillic text and is not classified in [docs/LANGUAGE_PACK.md](docs/LANGUAGE_PACK.md) |
 
 On a clone without an installation the first two check only what they can (generic paths)
