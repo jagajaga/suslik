@@ -2,7 +2,7 @@
 
 // suslik-cards: the bot's `suslik_card` and `suslik_widget` tools and the Telegram button handler for Suslik's cards.
 // All only forward to suslik-gateway's bot listener (internal Docker network); the gateway does the rest
-// (suslik-gateway docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
+// (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
 import fs from 'node:fs';
 import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 

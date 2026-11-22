@@ -6,8 +6,8 @@
 #   - each app marks the code that implements a feature with a comment `// feature: <id>`; every done/partial
 #     feature needs at least one marker, and every marker must name a done/partial id (CI fails otherwise)
 #
-# Home: suslik/features.yml of the suslik repository (both apps depend on the gateway; it is the one place both
-# sides already change for a cross-app feature). The apps keep a vendored copy (features.yml + scripts/features.py) so their CI runs offline;
+# Home: suslik/features.yml in jagajaga/suslik, next to the server (both apps depend on it; it is the one place
+# both sides already change for a cross-app feature). The apps keep a vendored copy (features.yml + scripts/features.py) so their CI runs offline;
 # refresh with their scripts/sync-features.sh. Change a feature here first, then sync each app in the same PR pair.
 #
 # Format (parsed by scripts/features.py, Python standard library only): a `features:` list of flat maps.

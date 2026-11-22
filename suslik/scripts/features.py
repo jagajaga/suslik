@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Suslik feature registry: lint, per-app marker check, parity report.
 
-The registry is suslik/features.yml in the suslik repository (the one source of truth). The Android and Mac repos carry a
+The registry is suslik/features.yml in jagajaga/suslik (the one source of truth). The Android and Mac repos carry a
 vendored copy of features.yml and of this script (scripts/sync-features.sh refreshes both), so their CI works offline.
 
   features.py lint    [--registry features.yml]
@@ -161,7 +161,7 @@ def check(features, platform, root, paths):
     for fid, places in sorted(found.items()):
         ft = by_id.get(fid)
         if ft is None:
-            errors.append("%s: marker names unknown feature %r: add it to the registry (suslik suslik/features.yml, "
+            errors.append("%s: marker names unknown feature %r: add it to the registry (jagajaga/suslik suslik/features.yml, "
                           "then scripts/sync-features.sh) or fix the id" % (places[0], fid))
         elif ft.get(platform) not in HAS:
             errors.append("%s: marker for %r but the registry says %s is %s: update the registry"
