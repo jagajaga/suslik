@@ -368,6 +368,7 @@ services:
     environment:
       PANEL_DATA: /data
       PANEL_PORT: "8000"
+      PANEL_TRUSTED_PROXY: edge   # the auth proxy: the page answers only requests that came through it
       PANEL_INSECURE_COOKIE: ${PANEL_INSECURE_COOKIE:-0}
     volumes:
       - ./secrets-panel/data:/data

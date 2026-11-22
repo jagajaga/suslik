@@ -68,6 +68,7 @@ updates:
     directories:
       - /telegram-backup/tools/getmedia
       - /telegram-backup/tools/getcontacts
+      - /telegram-backup/tools/getchatmembers
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(telegram-backup)" }
     groups:

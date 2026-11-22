@@ -64,4 +64,5 @@ app ──(session + signed payload)──▶ Suslik gateway ──(bearer token
   like Slack's, restart nothing: a whole apply cycle can be checked without touching the assistant.
 - `data/app/devices.json`: the set-up keys (public) for the gateway's own signature check.
 
-The contract for the apps is the gateway's `docs/API.md` "Secrets".
+The contract for the apps is the "Secrets" section of the API description in the gateway's repository
+(suslik-gateway).

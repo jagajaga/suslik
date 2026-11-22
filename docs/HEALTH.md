@@ -31,7 +31,7 @@ when the module is in `MODULES`.
 | `scheduler:down` | the scheduler's heartbeat is older than 10 min. Only visible to a monitor run started by hand, since the scheduler starts the monitor; the container's own health check and restart policy are the first line, the Monday summary the dead-man switch | **critical** |
 | `container:<name>` | missing, not running, unhealthy or restart-looping. The expected set is what `scripts/stack config --services` lists for the modules in `MODULES`, plus `HEALTH_EXTERNAL_CONTAINERS`. Neo4j and its clients are skipped while the nightly backup holds Neo4j stopped. The graph database expected is the one `GRAPH_BACKEND` names (memgraph or neo4j) | warn |
 | `mcp:<name>` | the graph tool servers do not answer a real graph-backed MCP call (`scripts/mcp-probe.py`) | warn |
-| `memgraph:memory` | Memgraph's resident memory is above 85% of its own `--memory-limit` (past it, queries fail): raise `MEMGRAPH_MEMORY_LIMIT_MB` / `MEMGRAPH_MEM_LIMIT` (docs/MEMGRAPH.md) | warn |
+| `memgraph:memory` | Memgraph's resident memory is above 85% of its own `--memory-limit` (past it, queries fail): raise `MEMGRAPH_MEMORY_LIMIT_MB` / `MEMGRAPH_MEM_LIMIT` | warn |
 | `fresh:telegram`, `telegram:incomplete`, `telegram:fatal` | the newest Telegram backup log is older than 26 h, finished without `DAILY RUN DONE`, or logged `FATAL` | warn |
 | `fresh:whatsapp` | the newest WhatsApp message is older than 72 h. Usually the phone's Google Drive backup stopped | warn |
 | `fresh:calendar` | the calendar export is older than 3 h | warn |

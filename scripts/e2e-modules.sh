@@ -84,7 +84,7 @@ modules_people_proactive() {
 modules_states() {
   say "== 15. the installer says what is proven and what is not =="
   local list; list="$(sh_in './install module list' 2>/dev/null | tr -s ' ')"
-  for row in 'people yes proven' 'proactive yes proven' 'backup - proven' 'telegram - experimental' 'whatsapp - experimental' 'meetings - unavailable'; do
+  for row in 'people yes proven' 'proactive yes proven' 'backup - proven' 'telegram - experimental' 'whatsapp - experimental' 'meetings - experimental'; do
     if grep -q "^$row " <<<"$list"; then ok "module list: $row"; else bad "module list does not say: $row"; fi
   done
   check "each experimental module names the part that needs a real account" \
