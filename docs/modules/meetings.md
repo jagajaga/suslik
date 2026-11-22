@@ -1,8 +1,7 @@
 # Module `meetings`: recordings into meeting notes
 
-The meetings server is Suslik's: it lives in the Suslik server repository
-(suslik-gateway, directory `meetings/`, with its own
-README, tests and deployment files). It receives recordings from a recorder app, transcribes them with
+The meetings server is Suslik's: it lives in `suslik/meetings/` of this repository, with its own
+README, tests and deployment files. It receives recordings from a recorder app, transcribes them with
 speaker separation (ElevenLabs Scribe), summarises them (Anthropic), writes notes into
 `vault/Real Meetings/`, and the assistant sends a digest. Jobs: `meetings-incremental` (notes into the
 graph), `proactive-digest`.
@@ -12,23 +11,22 @@ module: transcription needs real ElevenLabs and Anthropic keys and a recorder ap
 Not checked on a new installation: an upload going all the way into a note.
 
 ```
-git clone <suslik-gateway repository> ../suslik-gateway   # the server's code, next to this checkout
 ./install secret UPLOAD_TOKEN          # a long random string the recorder sends as its Bearer token
 ./install secret ELEVENLABS_API_KEY
 ./install secret ANTHROPIC_API_KEY
-./install module add meetings          # builds the image from ../suslik-gateway/meetings/server
+./install module add meetings          # builds the image from suslik/meetings/server
 ./install doctor meetings
 ```
 
-The service `meeting-sync` in `stack/compose.yml` is built from `meetings/server` of that checkout
-(`MEETINGS_SERVER_DIR` in `config/instance.env` names another one; `MEETING_SYNC_IMAGE` runs an image of
+The service `meeting-sync` in `stack/compose.yml` is built from `suslik/meetings/server`
+(`MEETINGS_SERVER_DIR` in `config/instance.env` names another checkout; `MEETING_SYNC_IMAGE` runs an image of
 your own instead). The proxy serves it at `meetings.DOMAIN`; point the recorder (the Suslik Android app)
 at that address with `UPLOAD_TOKEN`. Speaker recognition needs the speaker models in
-`$MEETING_SYNC_DATA/models` (suslik-gateway `NOTICE` and `meetings/deploy/models.sha256`); without them
+`$MEETING_SYNC_DATA/models` (`NOTICE` and `suslik/deploy/meetings-models.sha256`); without them
 voices are not recognised and the rest works.
 
-The author's host runs the same server from a suslik-gateway checkout, next to the older layout:
-`MEETING_SYNC_HOME=~/meeting-sync-deploy meetings/deploy/deploy.sh` (meetings/README.md there).
+The author's host runs the same server as part of the Suslik server's own compose project, next to the
+older layout: `suslik/deploy/deploy.sh` ([suslik/meetings/README.md](../../suslik/meetings/README.md)).
 
 Without the server: any Markdown note placed in `vault/Real Meetings/` in the format of
 docs/VAULT_FORMAT.md is picked up by the meetings feeder. If you have your own transcription

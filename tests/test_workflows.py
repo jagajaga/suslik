@@ -30,8 +30,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_five_workflows_exist():
-    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "test.yml"]
+def test_the_six_workflows_exist():
+    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -43,9 +43,15 @@ def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
         assert re.search(r"#\s*v\d+\.\d+\.\d+", rest), f"{name}: {ref} has no version comment"
 
 
+# The one other secret: the deny-list's key (scripts/check_public_safety.py), which only the guard
+# step of test.yml reads. Nothing needs it: without it (a fork's pull request) that scan says it
+# skipped and the rest runs.
+OPTIONAL_SECRETS = {"test.yml": {"PUBLIC_SAFETY_KEY"}}
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_no_secret_but_the_workflow_s_own_token(name):
-    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"}, name
+    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"} | OPTIONAL_SECRETS.get(name, set()), name
     assert not re.search(r"\$\{\{[^}]*\bsecrets\s*[\[)}]|toJSON\(secrets", _text(name)), name   # nor all of them at once
 
 

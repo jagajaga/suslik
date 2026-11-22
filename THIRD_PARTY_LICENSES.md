@@ -44,6 +44,8 @@ copyright notices are part of each component (the package's metadata, the module
 | `ghcr.io/openclaw/openclaw` | 2026.10.2 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.26.3-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
 | `neo4j` | 5.26.32 | GPL-3.0-only | database service (Community Edition), over Bolt | https://github.com/neo4j/neo4j |
+| `node` | 24.22.3-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |
+| `public.ecr.aws/docker/library/python` | 3.12.15-slim-trixie | PSF-2.0 | base of the Suslik meetings image (Docker's python image, via AWS ECR Public) | https://github.com/docker-library/python |
 | `python` | 3.12.15-slim-bookworm, 3.12.15-slim-trixie | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
 | `rclone` | 1.75.2 | MIT | binary in the telegram-backup image | https://github.com/rclone/rclone |
 | `rclone/rclone` | 1.75.2 | MIT | binary copied into images | https://github.com/rclone/rclone |
@@ -74,10 +76,16 @@ Installed from the base image's Debian release, unmodified; each image's
 | `ca-certificates` | MPL-2.0 AND GPL-2.0-or-later | stack/gateway, stack/scheduler, telegram-backup, whatsapp-importer |
 | `chromium` | BSD-3-Clause and others | stack/gateway |
 | `curl` | curl | stack/scheduler, stack/sync/bridge, telegram-backup |
+| `ffmpeg` | GPL-2.0-or-later AND LGPL-2.1-or-later | suslik/meetings/server |
 | `file` | BSD-2-Clause | telegram-backup |
+| `fonts-dejavu-core` | Bitstream-Vera (DejaVu changes: public domain) | suslik/meetings/server |
 | `fonts-liberation` | OFL-1.1 | stack/gateway |
+| `fonts-noto-core` | OFL-1.1 | suslik/meetings/server |
 | `git` | GPL-2.0-only | stack/scheduler, stack/sync/bridge |
 | `jq` | MIT | stack/scheduler, telegram-backup |
+| `libharfbuzz-subset0` | MIT | suslik/meetings/server |
+| `libpango-1.0-0` | LGPL-2.0-or-later | suslik/meetings/server |
+| `libpangoft2-1.0-0` | LGPL-2.0-or-later | suslik/meetings/server |
 | `perl` | GPL-1.0-or-later OR Artistic-1.0-Perl | telegram-backup |
 | `python3` | PSF-2.0 | stack/sync/bridge |
 | `rsync` | GPL-3.0-or-later | stack/scheduler, telegram-backup |
@@ -93,24 +101,24 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 |---|---|---|---|
 | `annotated-doc` | 0.0.4 | MIT | telegram-backup |
 | `annotated-types` | 0.7.0, 0.8.0 | MIT | graph-tools, telegram-backup |
-| `anthropic` | <1 | MIT | graphiti-feeder |
+| `anthropic` | 1.12.1, <1 | MIT | graphiti-feeder, suslik/meetings/server |
 | `anyio` | 4.14.2, 4.15.1 | MIT | graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
 | `bleach` | 6.4.0 | Apache-2.0 | whatsapp-importer |
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
-| `certifi` | 2026.7.22 | MPL-2.0 | graph-tools, whatsapp-importer |
+| `certifi` | 2026.10.18 | MPL-2.0 | graph-tools, whatsapp-importer |
 | `cffi` | 2.1.1 | MIT-0 | graph-tools |
 | `charset-normalizer` | 3.5.2 | MIT | whatsapp-importer |
 | `click` | 8.4.1, 8.5.0 | BSD-3-Clause | development, graph-tools, telegram-backup, whatsapp-importer |
 | `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | graph-tools |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
-| `fastapi` | 0.136.3 | MIT | telegram-backup |
+| `fastapi` | 0.136.3, 0.143.0 | MIT | suslik/meetings/server, telegram-backup |
 | `gpsoauth` | 2.0.0 | MIT | whatsapp-importer |
 | `h11` | 0.16.0 | MIT | graph-tools, telegram-backup |
 | `httpcore` | 1.0.9 | BSD-3-Clause | graph-tools |
 | `httptools` | 0.8.0 | MIT | telegram-backup |
-| `httpx` | 0.28.1 | BSD-3-Clause | graph-tools |
+| `httpx` | 0.28.1 | BSD-3-Clause | graph-tools, suslik/meetings/server |
 | `httpx-sse` | 0.4.3 | MIT | graph-tools |
 | `idna` | 3.17, 3.20 | BSD-3-Clause | graph-tools, telegram-backup, whatsapp-importer |
 | `iniconfig` | 2.3.1 | MIT | development |
@@ -126,6 +134,8 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `mcp` | 1.28.0 | MIT | graph-tools |
 | `mdurl` | 0.1.2 | MIT | whatsapp-importer |
 | `neo4j` | 5.26.0 | Apache-2.0 AND Python-2.0 | development, graph-tools, graph-ui |
+| `numpy` | 2.3.3 | BSD-3-Clause | suslik/meetings/server |
+| `onnxruntime` | 1.31.0 | MIT | suslik/meetings/server |
 | `packaging` | 26.3 | Apache-2.0 OR BSD-2-Clause | development |
 | `pexpect` | 4.9.0 | ISC | telegram-backup |
 | `pluggy` | 1.6.0 | MIT | development |
@@ -139,7 +149,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pydantic-settings` | 2.15.0 | MIT | graph-tools |
 | `pygments` | 2.21.0 | BSD-2-Clause | development, whatsapp-importer |
 | `pyjwt` | 2.15.1 | MIT | graph-tools |
-| `pytest` | 9.0.3 | MIT | development |
+| `pytest` | 9.0.3, 9.1.1 | MIT | development, suslik/meetings/server |
 | `python-debian` | 1.1.1 | GPL-2.0-or-later | development |
 | `python-dotenv` | 1.2.2, 1.2.4 | BSD-3-Clause | graph-tools, telegram-backup |
 | `python-magic` | 0.4.27 | MIT | development |
@@ -154,19 +164,22 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `rpds-py` | 2026.9.1 | MIT | graph-tools |
 | `ruff` | 0.17.0 | MIT | development |
 | `runs` | 1.3.0 | MIT | whatsapp-importer |
+| `sherpa-onnx` | 1.13.8 | Apache-2.0 | suslik/meetings/server |
 | `sse-starlette` | 3.5.0 | BSD-3-Clause | graph-tools |
 | `starlette` | 1.2.1, 1.7.0 | BSD-3-Clause | graph-tools, telegram-backup |
+| `timezonefinder` | 9.0.0 | MIT | suslik/meetings/server |
 | `tomlkit` | 0.15.1 | MIT | development |
 | `tqdm` | 4.70.1 | MPL-2.0 AND MIT | whatsapp-importer |
 | `typing-extensions` | 4.15.0, 4.16.0 | PSF-2.0 | graph-tools, telegram-backup |
 | `typing-inspection` | 0.4.2, 0.4.4 | MIT | graph-tools, telegram-backup |
 | `urllib3` | 2.8.0 | MIT | whatsapp-importer |
-| `uvicorn` | 0.48.0, 0.54.0 | BSD-3-Clause | graph-tools, telegram-backup |
+| `uvicorn` | 0.48.0, 0.54.0 | BSD-3-Clause | graph-tools, suslik/meetings/server, telegram-backup |
 | `uvloop` | 0.22.1 | MIT OR Apache-2.0 | telegram-backup |
 | `wa-crypt-tools` | 0.1.0 | GPL-3.0-or-later | whatsapp-importer |
 | `wabdd` | 0.1.7 | Apache-2.0 | whatsapp-importer |
 | `watchfiles` | 1.2.0 | MIT | telegram-backup |
 | `wcwidth` | 0.9.2 | MIT | whatsapp-importer |
+| `weasyprint` | 70.0 | BSD-3-Clause | suslik/meetings/server |
 | `webencodings` | 0.6.1 | BSD-3-Clause | whatsapp-importer |
 | `websockets` | 16.0 | BSD-3-Clause | telegram-backup |
 | `whatsapp-chat-exporter` | 0.13.0 | MIT | whatsapp-importer |

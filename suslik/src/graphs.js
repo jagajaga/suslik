@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// The Graphs section of the apps (a tab of graphs that also helps debug the people database): his circles, one person's ties, how he knows someone, recent meetings with the
+// people and topics they share, who is fading or new, and the graph's health and data problems with their fixes.
+//
+// graph-tools (suslik) builds every view from Memgraph and the people registry on plain HTTP routes
+// (GET /graphs/<view>, graph-tools/graphs_api.py) on the bot's compose network, which this container joins. This
+// module checks the owner's request, clamps its parameters, caches the answers (stale ones are served while a fresh
+// one is fetched: the network takes ~1 s and the pulse ~4 s cold) and hides the backend. Contract: docs/API.md
+// "Graphs" and the design notes.
+
+import { NAME_MAX as CIRCLE_NAME_MAX } from './circle-names.js';
+
+export class GraphsError extends Error {
+  constructor (status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
+}
+
+export const MAX_NODES = 80;
+/** Circles only: every member of his circles, the apps reveal them by `rank` as he zooms in. */
+export const MAX_NETWORK_NODES = 250;
+const MIN = 60_000;
+const ISSUE_KINDS = ['stale_source', 'junk_person', 'duplicate', 'unnamed_group', 'stray_namespace', 'bad_date'];
+
+/** view → upstream parameters (name → [min, max] for numbers, 'id' for a person id or name) and cache lifetime. */
+export const VIEWS = {
+  network: { params: { limit: [10, MAX_NETWORK_NODES] }, ttlMs: 10 * MIN },
+  person: { params: { id: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN },
+  path: { params: { to: 'id', from: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN },
+  meetings: { params: { days: [7, 730], limit: [10, MAX_NODES] }, ttlMs: 5 * MIN },
+  pulse: { params: { months: [3, 24], limit: [1, 50] }, ttlMs: 30 * MIN },
+  health: { params: {}, ttlMs: 1 * MIN },
+  issues: { params: { kind: 'kinds', limit: [1, 200] }, ttlMs: 5 * MIN },
+};
+
+/** The upstream query for a view: known parameters only, numbers clamped, ids checked. Throws GraphsError(400). */
+export function cleanQuery (view, query = {}) {
+  const spec = VIEWS[view];
+  if (!spec) throw new GraphsError(404, `No graph view '${view}'`, { views: Object.keys(VIEWS) });
+  const out = {};
+  for (const [name, rule] of Object.entries(spec.params)) {
+    const raw = query[name];
+    if (raw == null || raw === '') continue;
+    const v = String(raw).trim();
+    if (Array.isArray(rule)) {
+      const n = Number.parseInt(v, 10);
+      if (!Number.isFinite(n)) throw new GraphsError(400, `${name} must be a number`);
+      out[name] = String(Math.max(rule[0], Math.min(rule[1], n)));
+    } else if (rule === 'id') {
+      // A registry id (p_…) or a name typed by the owner; never a path or a query of its own.
+      if (v.length > 120 || /[\u0000-\u001f]/.test(v)) throw new GraphsError(400, `${name} must be a person id or a name`);
+      out[name] = v;
+    } else if (rule === 'kinds') {
+      const kinds = v.split(',').map((k) => k.trim()).filter(Boolean);
+      const bad = kinds.find((k) => k !== 'all' && !ISSUE_KINDS.includes(k));
+      if (bad) throw new GraphsError(400, `Unknown issue kind '${bad}'`, { kinds: ISSUE_KINDS });
+      out[name] = kinds.join(',');
+    }
+  }
+  if (view === 'person' && !out.id) throw new GraphsError(400, 'id is required');
+  if (view === 'path' && !out.to) throw new GraphsError(400, 'to is required');
+  return out;
+}
+
+export class Graphs {
+  /** @param circles names for the circles (src/circle-names.js); null: the places' headings */
+  constructor ({ url, fetchImpl = globalThis.fetch, log = () => {}, now = () => Date.now(), timeoutMs = 30_000, maxEntries = 200, circles = null }) {
+    this.url = String(url || '').replace(/\/+$/, '');
+    this.circles = circles;
+    this.fetch = fetchImpl;
+    this.log = log;
+    this.now = now;
+    this.timeoutMs = timeoutMs;
+    this.maxEntries = maxEntries;
+    this.cache = new Map();   // key → { at, body }
+    this.pending = new Map(); // key → Promise<body>
+  }
+
+  get enabled () { return !!this.url; }
+
+  /** A view's JSON with `cachedAt` (ISO) and `stale` (served while a fresh copy is fetched). */
+  async get (view, query = {}) {
+    if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
+    const q = cleanQuery(view, query);
+    const key = `${view}?${new URLSearchParams(Object.entries(q).sort()).toString()}`;
+    const ttl = VIEWS[view].ttlMs;
+    const hit = this.cache.get(key);
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit && age < ttl) return this.dress(view, hit, false);
+    if (hit && age < 6 * ttl) {
+      this.load(view, q, key).catch((e) => this.log(`graphs: refresh ${view}: ${e.message}`));
+      return this.dress(view, hit, true);
+    }
+    return this.dress(view, await this.load(view, q, key), false);
+  }
+
+  /** The cached answer as served: circles get their names at every request (his renames show at once). */
+  async dress (view, entry, stale) {
+    let body = entry.body;
+    if (view === 'network' && this.circles) {
+      try {
+        body = await this.circles.decorate(body);
+      } catch (e) {
+        this.log(`graphs: circle names: ${e.message}`);
+      }
+    }
+    return { ...body, cachedAt: new Date(entry.at).toISOString(), stale };
+  }
+
+  /** One upstream call per key at a time; only 200 answers are cached. */
+  load (view, q, key) {
+    if (this.pending.has(key)) return this.pending.get(key);
+    const p = this.fetchView(view, q).then((body) => {
+      const entry = { at: this.now(), body };
+      this.cache.delete(key);
+      this.cache.set(key, entry);
+      while (this.cache.size > this.maxEntries) this.cache.delete(this.cache.keys().next().value);
+      return entry;
+    }).finally(() => this.pending.delete(key));
+    this.pending.set(key, p);
+    return p;
+  }
+
+  async fetchView (view, q) {
+    const qs = new URLSearchParams(q).toString();
+    const t0 = this.now();
+    let r;
+    try {
+      r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch (e) {
+      this.log(`graphs: ${view}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
+      throw new GraphsError(503, 'The graph is not reachable right now');
+    }
+    const body = await r.json().catch(() => null);
+    this.log(`graphs: ${view} ${r.status} ms=${this.now() - t0}`);
+    if (r.ok && body && typeof body === 'object') return body;
+    if (r.status >= 400 && r.status < 500 && body?.error) {
+      const { error, ...extra } = body;
+      throw new GraphsError(r.status, String(error), extra);
+    }
+    throw new GraphsError(502, body?.error ? `Graph: ${body.error}` : `Graph: answer ${r.status}`);
+  }
+}
+
+/** GET /api/v1/graphs[/<view>] for the owner's devices (inside the signed-in scope). */
+export function registerGraphs (api, graphs) {
+  const run = (view, pick) => async (req, reply) => {
+    try {
+      if (!graphs?.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
+      if (req.device.user_id !== 1) throw new GraphsError(403, 'Graphs are only available to the owner');
+      return await graphs.get(view, pick(req));
+    } catch (e) {
+      if (!(e instanceof GraphsError)) throw e;
+      return reply.code(e.status).header('cache-control', 'no-store').send({ error: e.message, ...e.extra });
+    }
+  };
+  const q = (req) => req.query || {};
+  api.get('/api/v1/graphs', async (req, reply) => {
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Graphs are only available to the owner' });
+    return { enabled: !!graphs?.enabled, maxNodes: MAX_NODES, maxNetworkNodes: MAX_NETWORK_NODES, circleRename: !!graphs?.circles,
+      views: Object.keys(VIEWS), issueKinds: ISSUE_KINDS };
+  });
+  // His own name for a circle (body { name }; null or '' gives the circle back its generated name).
+  api.put('/api/v1/graphs/circles/:key/name', async (req, reply) => {
+    const fail = (status, error) => reply.code(status).header('cache-control', 'no-store').send({ error });
+    if (!graphs?.enabled || !graphs.circles) return fail(501, 'Circle names are not set up on this server');
+    if (req.device.user_id !== 1) return fail(403, 'Graphs are only available to the owner');
+    const key = String(req.params.key || '');
+    if (!/^[\w:.@-]{1,160}$/.test(key)) return fail(400, 'Not a circle key');
+    const raw = req.body?.name;
+    if (raw != null && typeof raw !== 'string') return fail(400, 'name must be a string or null');
+    const name = raw == null ? null : raw.replace(/\s+/g, ' ').trim();
+    if (name && (name.length > CIRCLE_NAME_MAX || /[\u0000-\u001f\u007f]/.test(name))) return fail(400, `name must be at most ${CIRCLE_NAME_MAX} characters`);
+    const out = graphs.circles.rename(key, name || null);
+    if (!out) return fail(404, 'No such circle');
+    return out;
+  });
+  api.get('/api/v1/graphs/network', run('network', q));
+  api.get('/api/v1/graphs/person/:id', run('person', (req) => ({ ...q(req), id: req.params.id })));
+  api.get('/api/v1/graphs/path', run('path', q));
+  api.get('/api/v1/graphs/meetings', run('meetings', q));
+  api.get('/api/v1/graphs/pulse', run('pulse', q));
+  api.get('/api/v1/graphs/health', run('health', q));
+  api.get('/api/v1/graphs/issues', run('issues', q));
+}

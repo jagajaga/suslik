@@ -1,0 +1,10 @@
+node_modules
+data
+test
+.git
+.github
+docs
+keys
+.env
+deploy/.env
+meetings

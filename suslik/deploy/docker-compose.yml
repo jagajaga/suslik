@@ -1,0 +1,144 @@
+# The Suslik server: the gateway (behind a reverse proxy, next to an OpenClaw gateway) and its meetings service, one
+# compose project. Deploy: deploy/deploy.sh (builds and restarts both). Every deployment-specific value (host paths,
+# public origin, user names, ids) comes from the environment: copy deploy/.env.example to deploy/.env (untracked) and
+# fill it in; deploy.sh refuses to run while a required one is missing. Request path: public proxy -> auth-gateway
+# Caddy (deploy/Caddyfile.snippet) -> gateway. Gateway secrets are generated on first start into $SUSLIK_HOME/keys
+# (mode 600); the meetings secrets are in their own env file (SUSLIK_MEETINGS_ENV_FILE); neither is in this file.
+services:
+  gateway:
+    build: ..
+    image: suslik-gateway:latest
+    container_name: suslik-gateway
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      OPENCLAW_URL: ws://openclaw-gateway:18789/
+      OPENCLAW_AGENT_ID: main
+      # Owner sign-in = his Authelia account (internal network; Authelia's own ban rules apply).
+      AUTHELIA_URL: http://authelia:9091/authelia
+      AUTHELIA_HOST: ${AUTHELIA_HOST:?set AUTHELIA_HOST in deploy/.env}
+      AUTHELIA_ALLOWED_USERS: ${AUTHELIA_ALLOWED_USERS:?set AUTHELIA_ALLOWED_USERS in deploy/.env}
+      SUSLIK_PUBLIC_ORIGIN: ${SUSLIK_PUBLIC_ORIGIN:?set SUSLIK_PUBLIC_ORIGIN in deploy/.env}
+      SUSLIK_BASE_PATH: ${SUSLIK_BASE_PATH:-/secure/suslik-app}
+      # The owner's first name as the bot and the app use it.
+      SUSLIK_OWNER_NAME: ${SUSLIK_OWNER_NAME:?set SUSLIK_OWNER_NAME in deploy/.env}
+      # Only the auth-gateway Caddy may set X-Forwarded-For (docs/ARCHITECTURE.md "Client address and listeners").
+      SUSLIK_TRUSTED_PROXIES: ${SUSLIK_TRUSTED_PROXIES:-127.0.0.1,caddy}
+      # Signing certificate of the APK (public), for passkeys via assetlinks.json.
+      SUSLIK_APP_CERT_SHA256: ${SUSLIK_APP_CERT_SHA256:?set SUSLIK_APP_CERT_SHA256 in deploy/.env}
+      # Uploads land in OpenClaw's inbound media, so the agent reads them at the agent path.
+      SUSLIK_UPLOADS_DIR: /uploads
+      SUSLIK_AGENT_UPLOADS_DIR: /home/node/.openclaw/media/inbound/suslik
+      SUSLIK_MEDIA_DIR: /oc-media
+      # Files the bot attaches from its workspace (MEDIA:/home/node/.openclaw/workspace/x.js) or from elsewhere in its
+      # media: read through these read-only mounts and copied into /data/bot-media the first time a reply names them.
+      SUSLIK_BOT_FILE_ROOTS: /home/node/.openclaw/workspace=/oc-workspace,/home/node/.openclaw/media=/oc-media
+      # Google push: the Firebase service-account key (only that file, read-only).
+      SUSLIK_FCM_DIR: /fcm
+      # Streaming diagnostics (timings and sizes only); off unless set when deploying.
+      SUSLIK_TRACE_EVENTS: ${SUSLIK_TRACE_EVENTS:-0}
+      # Meetings: the meetings service below, on this stack's own network; its upload token is a key file here
+      # (written by deploy.sh from UPLOAD_TOKEN in SUSLIK_MEETINGS_ENV_FILE), never in the app.
+      SUSLIK_MEETINGS_URL: http://meetings:8000
+      SUSLIK_MEETINGS_TOKEN_FILE: /keys/meetings.token
+      # The bot's notifications (OpenClaw suslik-notify skill): a listener on the internal networks only,
+      # never published; the shared secret is a key file OpenClaw holds a copy of.
+      SUSLIK_BOT_PORT: 8002
+      SUSLIK_BOT_TOKEN_FILE: /keys/bot-notify.token
+      # Telegram mirror (src/telegram-mirror.js): every owner chat also in a topic of his DM with the bot.
+      # The bot token is a key file (copied from the OpenClaw container's env), the chat id is the owner's Telegram user id.
+      SUSLIK_TELEGRAM_MIRROR: ${SUSLIK_TELEGRAM_MIRROR:-1}
+      SUSLIK_TELEGRAM_TOKEN_FILE: /keys/telegram-bot.token
+      SUSLIK_TELEGRAM_CHAT_ID: ${SUSLIK_TELEGRAM_CHAT_ID:?set SUSLIK_TELEGRAM_CHAT_ID in deploy/.env}
+      # Read aloud (src/tts.js): the ElevenLabs key is keys/elevenlabs.key (copied from the OpenClaw container's env,
+      # never in git or the app); cache in /data/tts-cache.
+      SUSLIK_ELEVENLABS_KEY_FILE: /keys/elevenlabs.key
+      # Notes: the owner's Obsidian vault, read-only (the index lives in /data).
+      SUSLIK_VAULT_DIR: /vault
+      # Graphs (src/graphs.js): graph-tools' JSON routes on the bot's compose network (read-only views).
+      GRAPH_TOOLS_URL: http://graph-tools:8000
+      # Settings → Secrets (src/secrets.js): the web panel's internal JSON API on the auth-gateway network; its bearer
+      # token is made by the host (suslik scripts/refresh-secrets-status.py) and copied to keys/secrets-panel.token.
+      SECRETS_PANEL_URL: http://secrets-panel:8001
+      SECRETS_PANEL_TOKEN_FILE: /keys/secrets-panel.token
+      SECRETS_PANEL_PUBLIC_URL: ${SECRETS_PANEL_PUBLIC_URL:?set SECRETS_PANEL_PUBLIC_URL in deploy/.env}
+    volumes:
+      - ${SUSLIK_HOME:?set SUSLIK_HOME in deploy/.env}/data:/data
+      - ${SUSLIK_HOME:?set SUSLIK_HOME in deploy/.env}/keys:/keys
+      - ${SUSLIK_VAULT_HOST_DIR:?set SUSLIK_VAULT_HOST_DIR in deploy/.env}:/vault:ro
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/media/inbound/suslik:/uploads
+      # The bot's media (files it received or produced), read-only.
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/media:/oc-media:ro
+      # The bot's workspace, read-only: only files a reply attaches are read (src/files.js fromBotPath).
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/workspace:/oc-workspace:ro
+      - ${SUSLIK_FCM_KEY_HOST_FILE:?set SUSLIK_FCM_KEY_HOST_FILE in deploy/.env}:/fcm/firebase-service-account.json:ro
+      # A person's dossier (src/dossier.js) reads every record held about them. The Telegram backup, read-only:
+      - ${TELEGRAM_BACKUP_HOST_DIR:?set TELEGRAM_BACKUP_HOST_DIR in deploy/.env}/data/messages:/tg/messages:ro
+      - ${TELEGRAM_BACKUP_HOST_DIR:?set TELEGRAM_BACKUP_HOST_DIR in deploy/.env}/config/users.json:/tg/users.json:ro
+      # Live SQLite stores in WAL mode, opened read-only by the code (SQLite still needs their -shm file writable):
+      # the Telegram Business store and the assistant's memory.
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/telegram/business:/tg-business
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/agents/main/agent:/oc-agent
+      # OpenClaw's state database, read-only: Claude calls use the owner's subscription token from it (src/claude.js).
+      # Its -wal and -shm files exist while OpenClaw runs, so a read-only mount still reads the latest token.
+      - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/state:/oc-state:ro
+    # default: this stack's network, where the meetings service is http://meetings:8000 (src/meetings-proxy.js).
+    networks: [default, auth-gateway_internal, suslik_default]
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      app: suslik-gateway
+
+  # Suslik's meetings service (meetings/server): recordings in, summaries and transcripts out. Its secrets (UPLOAD_TOKEN,
+  # API keys, Telegram; template deploy/meetings.env.example) are in SUSLIK_MEETINGS_ENV_FILE. Every host folder is
+  # required (":?") and deploy.sh checks each is an existing directory, so nothing mounts a wrong or empty folder.
+  meetings:
+    build: ../meetings/server
+    image: suslik-meetings:latest
+    container_name: suslik-meetings
+    restart: unless-stopped
+    user: "1000:1000"
+    env_file:
+      - ${SUSLIK_MEETINGS_ENV_FILE:?set SUSLIK_MEETINGS_ENV_FILE in deploy/.env}
+    environment:
+      DATA_DIR: /data
+      MEETINGS_DIR: /vault/Real Meetings
+      PEOPLE_REGISTRY_DIR: /opt/people-registry
+      PEOPLE_DB: /people/people.db
+      OPENCLAW_DB: /openclaw-state/openclaw.sqlite
+    volumes:
+      - ${SUSLIK_MEETINGS_HOME:?set SUSLIK_MEETINGS_HOME in deploy/.env}/data:/data
+      # Only the meetings folder of the vault is writable by this service.
+      - "${SUSLIK_MEETINGS_VAULT_MEETINGS_DIR:?set SUSLIK_MEETINGS_VAULT_MEETINGS_DIR in deploy/.env}:/vault/Real Meetings"
+      # Speaker-embedding models (deploy/meetings-models.sha256), read-only.
+      - ${SUSLIK_MEETINGS_HOME:?set SUSLIK_MEETINGS_HOME in deploy/.env}/models:/models:ro
+      # Google Timeline export: where the owner was (place + time zone of old recordings), read-only.
+      - "${SUSLIK_MEETINGS_TIMELINE_DIR:?set SUSLIK_MEETINGS_TIMELINE_DIR in deploy/.env}:/timeline:ro"
+      # suslik exports (hourly calendar with attendee names, Google Contacts), read-only.
+      - "${SUSLIK_MEETINGS_BOT_DATA_DIR:?set SUSLIK_MEETINGS_BOT_DATA_DIR in deploy/.env}:/bot-data:ro"
+      # People the bot already knows (Telegram roster), read-only.
+      - "${SUSLIK_MEETINGS_ROSTER_DIR:?set SUSLIK_MEETINGS_ROSTER_DIR in deploy/.env}:/roster:ro"
+      # Voice notes sent to the Telegram bot: the owner's voice, read-only.
+      - "${SUSLIK_MEETINGS_OWNER_VOICE_DIR:?set SUSLIK_MEETINGS_OWNER_VOICE_DIR in deploy/.env}:/owner-voice:ro"
+      # The owner's people registry (suslik): its code read-only, its SQLite database (WAL, shared
+      # with the bot and host jobs) read-write. Empty folders turn the people features off.
+      - "${SUSLIK_MEETINGS_PEOPLE_REGISTRY_CODE_DIR:?set SUSLIK_MEETINGS_PEOPLE_REGISTRY_CODE_DIR in deploy/.env}:/opt/people-registry:ro"
+      - "${SUSLIK_MEETINGS_PEOPLE_REGISTRY_DB_DIR:?set SUSLIK_MEETINGS_PEOPLE_REGISTRY_DB_DIR in deploy/.env}:/people"
+      # suslik OpenClaw's state (openclaw.sqlite): the owner's Claude subscription token, which the
+      # summaries use before ANTHROPIC_API_KEY (meetings/server/app/llm.py). Read-only; an empty folder = the API key only.
+      - "${SUSLIK_MEETINGS_OPENCLAW_STATE_DIR:?set SUSLIK_MEETINGS_OPENCLAW_STATE_DIR in deploy/.env}:/openclaw-state:ro"
+    # Host port for the system Caddy (deploy/meetings.Caddyfile.snippet): phone uploads and the bot use it.
+    ports:
+      - "127.0.0.1:8792:8000"
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      app: suslik-meetings
+
+networks:
+  auth-gateway_internal:
+    external: true
+  # suslik's compose network: graph-tools as http://graph-tools:8000 (src/graphs.js)
+  suslik_default:
+    external: true

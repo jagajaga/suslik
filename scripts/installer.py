@@ -376,8 +376,8 @@ MODULES: dict[str, dict] = {
                 "(docs/modules/google.md)",
     },
     "meetings": {
-        "what": "recorder uploads, transcription and meeting notes (Suslik's meetings server, built from a "
-                "suslik-gateway checkout: meetings/server)",
+        "what": "recorder uploads, transcription and meeting notes (Suslik's meetings server, built from "
+                "suslik/meetings/server)",
         "secrets": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "UPLOAD_TOKEN"], "requires": ["auth"],
         "next": "Point the recorder app at the meetings address with UPLOAD_TOKEN: docs/modules/meetings.md",
     },
@@ -464,7 +464,7 @@ STATES: dict[str, tuple[str, str]] = {
     "tailnet": ("experimental", "never run by the test: it needs a tailnet"),
     "selfadmin": ("experimental", "exercised on the first host only; off until you enrol and switch it on"),
     "meetings": ("experimental", "never run by the test: transcription needs real ElevenLabs and Anthropic keys and "
-                                 "a recorder; the server's own tests run in Suslik's CI (suslik-gateway). Upload one "
+                                 "a recorder; the server's own tests run in CI (the suslik workflow). Upload one "
                                  "recording and read ./install doctor meetings"),
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
@@ -833,9 +833,9 @@ def wait_healthy(seconds: int, announce=say) -> list[str]:
 
 
 def meetings_server_dir(settings: dict[str, str]) -> str:
-    """Where the meeting-sync image is built from: meetings/server of a suslik-gateway checkout
-    (MEETINGS_SERVER_DIR, relative to this repository; stack/compose.yml has the same default)."""
-    return os.path.normpath(os.path.join(ROOT, settings.get("MEETINGS_SERVER_DIR") or "../suslik-gateway/meetings/server"))
+    """Where the meeting-sync image is built from: suslik/meetings/server of this tree, or
+    MEETINGS_SERVER_DIR (relative to this repository; stack/compose.yml has the same default)."""
+    return os.path.normpath(os.path.join(ROOT, settings.get("MEETINGS_SERVER_DIR") or "suslik/meetings/server"))
 
 
 def fetch_images(settings: dict[str, str], *services: str) -> None:
@@ -1390,9 +1390,9 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         else:
             server = meetings_server_dir(settings)
             ok &= _check(os.path.isfile(os.path.join(server, "Dockerfile")),
-                         f"Suslik's meetings server is checked out ({server})",
-                         "clone suslik-gateway (the Suslik server repository) next to this checkout, or set "
-                         "MEETINGS_SERVER_DIR to its meetings/server (docs/modules/meetings.md)")
+                         f"Suslik's meetings server is here ({server})",
+                         "MEETINGS_SERVER_DIR must name a meetings/server directory; unset, it is "
+                         "suslik/meetings/server of this checkout (docs/modules/meetings.md)")
             ok &= _check(own_image_here("meeting-sync"), "meeting-sync image is here",
                          f"scripts/stack {'pull' if settings.get('IMAGE_SOURCE', 'build') == 'pull' else 'build'} meeting-sync")
         ok &= _check(running("meeting-sync"), "meeting-sync is running", "scripts/stack logs meeting-sync")

@@ -50,6 +50,16 @@ def test_no_link_leaves_the_public_tree(public):
     assert not problems, "\n".join(problems)
 
 
+def folders_of(rel):
+    """The folders a path written in `rel` may be relative to: the document's own, each one above
+    it, and the root ("suslik/docs/API.md" in suslik/README.md is written "docs/API.md")."""
+    d, out = os.path.dirname(rel), []
+    while d:
+        out.append(d)
+        d = os.path.dirname(d)
+    return out + [""]
+
+
 def test_no_document_is_named_that_is_not_shipped(public):
     """`docs/X.md` or `X.md` written in prose must exist in the public tree too."""
     problems = []
@@ -60,7 +70,8 @@ def test_no_document_is_named_that_is_not_shipped(public):
         for n, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
             for m in DOC_PATH.finditer(line):
                 ref = m.group(1)
-                ok = ref in public if "/" in ref else ref in names | NOT_YET
+                ok = (any(os.path.join(d, ref) in public for d in folders_of(rel)) if "/" in ref
+                      else ref in names | NOT_YET)
                 if not ok:
                     problems.append(f"{rel}:{n}: {ref}")
     assert not problems, "\n".join(problems)

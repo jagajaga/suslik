@@ -47,3 +47,12 @@ description = "invented test credentials in tests/test_vault_providers.py"
 condition = "AND"
 paths = ['''(^|/)tests/test_vault_providers\.py$''']
 regexes = ['''^GEZDGNBVGY3TQOJQ$''', '''^KRSXG5CTMVRXEZLU$''', '''^Test\-Passw0rd\-for\-rec$''']
+
+[[allowlists]]
+description = "invented test credentials in suslik/meetings/server/tests/test_fireflies.py"
+# Rule-targeted: without targetRules, gitleaks 8.30 skips the whole file for `paths` whatever the
+# `condition`, so another key in this file would go unreported.
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)suslik/meetings/server/tests/test_fireflies\.py$''']
+regexes = ['''^ff\-secret\-key\-1234567890$''']

@@ -87,14 +87,25 @@ case $rc in
   *) echo "publish-export: the export names people this installation knows (above, masked)" >&2; exit 1 ;;
 esac
 
-# The hashed deny-list (.public-safety/deny.sha256): private terms that must never be published,
-# checked without the registry, so it works on any machine and in CI. It lists files with
-# `git ls-files`: give it a throw-away index over the tree, outside the tree.
-GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" git init -q
-GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" git add -A -f
-GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" python3 "$ROOT/scripts/check_public_safety.py" --root "$tmp/tree" >&2 \
-  || { echo "publish-export: the export holds a term from .public-safety/deny.sha256 (above)" >&2; exit 1; }
-echo "publish-export: deny-list clean ($(grep -cv '^#' "$tmp/tree/.public-safety/deny.sha256") terms)" >&2
+# The keyed deny-list (.public-safety/deny.hmac): private terms that must never be published,
+# checked without the registry, so it works on any machine and in CI. Its hashes are HMACs under
+# the owner's key, read from PUBLIC_SAFETY_KEY or the file PUBLIC_SAFETY_KEY_FILE names; without
+# a key the list cannot be checked, and PUBLIC_SAFETY_REQUIRE_KEY=1 makes that fatal. It lists
+# files with `git ls-files`: give it a throw-away index over the tree, outside the tree.
+if [ -n "${PUBLIC_SAFETY_KEY:-}" ] || [ -n "${PUBLIC_SAFETY_KEY_FILE:-}" ]; then
+  GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" git init -q
+  GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" git add -A -f
+  rc=0; GIT_DIR="$tmp/scan.git" GIT_WORK_TREE="$tmp/tree" python3 "$ROOT/scripts/check_public_safety.py" --root "$tmp/tree" >&2 || rc=$?
+  case $rc in
+    0) echo "publish-export: deny-list clean ($(grep -cvE '^(#|key-id )' "$tmp/tree/.public-safety/deny.hmac") terms)" >&2 ;;
+    1) echo "publish-export: the export holds a term from .public-safety/deny.hmac (above)" >&2; exit 1 ;;
+    *) echo "publish-export: the deny-list check could not run (above)" >&2; exit 1 ;;
+  esac
+elif [ "${PUBLIC_SAFETY_REQUIRE_KEY:-}" = 1 ]; then
+  echo "publish-export: no PUBLIC_SAFETY_KEY or PUBLIC_SAFETY_KEY_FILE (PUBLIC_SAFETY_REQUIRE_KEY=1)" >&2; exit 1
+else
+  echo "publish-export: no PUBLIC_SAFETY_KEY here — the deny-list was NOT checked" >&2
+fi
 
 # Secrets: gitleaks with the tree's .gitleaks.toml (default rules; only the tests' invented keys
 # are allowed). CI sets PUBLISH_REQUIRE_GITLEAKS=1, so a missing gitleaks fails there.

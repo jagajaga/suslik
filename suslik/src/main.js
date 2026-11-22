@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Entry point: wires storage, auth, the OpenClaw connection and the HTTP API.
+import path from 'node:path';
+import fs from 'node:fs';
+import { loadConfig } from './config.js';
+import { openDb, Store } from './db.js';
+import { Auth, OWNER_ID } from './auth.js';
+import { OpenClawClient } from './openclaw.js';
+import { LiveSessions } from './live.js';
+import { Bridge } from './bridge.js';
+import { Files } from './files.js';
+import { AutheliaClient } from './authelia.js';
+import { Namer, oneEmoji } from './naming.js';
+import { Avatars } from './avatars.js';
+import { Folders } from './folders.js';
+import { Dossiers } from './dossier.js';
+import { TelegramIndex } from './telegram-index.js';
+import { Graphs } from './graphs.js';
+import { CircleNames } from './circle-names.js';
+import { SecureOps } from './secure.js';
+import { PanelClient, Secrets } from './secrets.js';
+import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
+import { FcmSender, PushService, loadServiceAccount } from './push.js';
+import { Inbox } from './inbox.js';
+import { Vault } from './notes.js';
+import { Skills } from './skills.js';
+import { TelegramApi, TelegramMirror } from './telegram-mirror.js';
+import { Cards, normalizeCard } from './cards.js';
+import { Widgets } from './widgets.js';
+import { Tts } from './tts.js';
+import { RawTranscript } from './transcript-raw.js';
+import { Find } from './find.js';
+import { Mentions } from './mentions.js';
+
+const config = loadConfig();
+const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
+const db = openDb(config.dbPath);
+const store = new Store(db);
+const auth = new Auth({ db, config });
+const oc = new OpenClawClient({ ...config.openclaw, log });
+const files = new Files({
+  db, uploadsDir: config.uploadsDir, agentUploadsDir: config.agentUploadsDir, mediaDir: config.mediaDir, maxUploadBytes: config.maxUploadBytes, avatarsDir: config.ai.avatarsDir,
+  botMediaDir: config.botMediaDir, fetchManaged: (p) => oc.httpGet(p), log,
+  botFileRoots: config.botFileRoots, botFileMaxBytes: config.botFileMaxBytes, ownerId: OWNER_ID,
+  rawMessage: config.sources.assistantMemory && fs.existsSync(config.sources.assistantMemory) ? ((raw) => (id) => raw.message(id))(new RawTranscript({ file: config.sources.assistantMemory, log })) : null,
+});
+const bridge = new Bridge({ store, oc, config, files, log });
+if (config.telegramMirror.enabled && config.telegramMirror.token && config.telegramMirror.chatId) {
+  const api = new TelegramApi({ token: config.telegramMirror.token, apiBase: config.telegramMirror.apiBase });
+  bridge.mirror = new TelegramMirror({ store, files, api, oc, config, log });
+}
+const cards = new Cards({ store, bridge, ownerTelegramId: config.telegramMirror.chatId, log });
+const widgets = new Widgets({ store, bridge, config, log });
+const namer = new Namer({ store, bridge, config, log });
+const avatars = new Avatars({ store, files, bridge, namer, config, log });
+const folders = new Folders({ store, bridge, config, log });
+const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
+const fcmKey = loadServiceAccount(config.fcmDir);
+const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, log });
+const inbox = new Inbox({ db, checkCard: normalizeCard, checkEmoji: oneEmoji });
+const vault = config.vaultDir ? new Vault({ root: config.vaultDir, indexFile: path.join(config.dataDir, 'notes-index.sqlite'), log }) : null;
+const tts = new Tts({ db, store, config, log });
+// The meetings service with the server's own token (the dossier reads people, recordings and summaries; nothing is written).
+const msGet = async (p) => {
+  if (!config.meetings.url) return null;
+  const r = await fetch(config.meetings.url.replace(/\/$/, '') + p, { headers: { authorization: `Bearer ${config.meetings.token}` }, signal: AbortSignal.timeout(20_000) });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`meetings ${r.status}`);
+  return r.json();
+};
+// Every source held about a person (read-only mounts, see deploy/docker-compose.yml): the Telegram backup, the
+// Telegram Business store, the assistant's memory.
+const exists = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
+const telegramIndex = exists(config.sources.telegramBackup) ? new TelegramIndex({ root: config.sources.telegramBackup, usersFile: path.join(config.sources.telegramBackup, 'users.json'), log }) : null;
+// Built now, not on the first dossier after a restart (38 s for the owner's backup: the person page timed out, 2026-11-16).
+telegramIndex?.ready().catch(() => {});
+const dossiers = new Dossiers({ store, vault, config, msGet, log, telegram: telegramIndex,
+  businessDb: exists(config.sources.telegramBusiness) ? config.sources.telegramBusiness : null,
+  memoryDb: exists(config.sources.assistantMemory) ? config.sources.assistantMemory : null });
+// Universal search over everything above (find.js), in its own index file.
+const find = new Find({ store, files, vault, msGet: config.meetings.url ? msGet : null, bridge, indexFile: path.join(config.dataDir, 'find-index.sqlite'), log });
+// @-mentions: the picker runs the search above; the bot gets each mention looked up (people, meetings, files, notes…).
+const mentions = new Mentions({ store, find, files, vault, msGet: config.meetings.url ? msGet : null, dossiers, contextChars: config.mentionContextChars, log });
+bridge.mentions = mentions;
+const skills = exists(config.skillsDir) ? new Skills({ root: config.skillsDir }) : null;
+// The Graphs section: views built by graph-tools from the knowledge graph, cached here (graphs.js).
+const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }) });
+const secure = new SecureOps({ dir: config.secureDir });
+// Settings → Secrets through the web panel (secrets.js); its tripwire notifications use `notify` below.
+const secrets = new Secrets({
+  panel: new PanelClient({ url: config.secretsPanel.url, tokenFile: config.secretsPanel.tokenFile }),
+  panelUrl: config.secretsPanel.publicUrl, log, notify: (userId, body) => notify(userId, body),
+});
+// Live meeting assistant (src/live.js): the bot answers during a call; the transcript becomes a meeting in the meetings service.
+const msCall = config.meetings.url && config.meetings.token ? async (method, p, body) => {
+  const r = await fetch(config.meetings.url.replace(/\/+$/, '') + p, {
+    method, headers: { authorization: `Bearer ${config.meetings.token}`, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(60_000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(`meetings ${r.status}: ${JSON.stringify(j.detail ?? '').slice(0, 200)}`), { status: r.status });
+  return j;
+} : null;
+const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
+const app = buildServer({ config, auth, bridge, store, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
+const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
+const internal = buildInternalServer({ auth, bridge, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
+
+bridge.normalizeStored();
+find.start();
+// Owner messages that were waiting for the bot when the gateway stopped: delivered once OpenClaw is ready.
+bridge.startOutbox().catch((e) => log(`outbox: ${e.message}`));
+if (vault) {
+  // Index in the background (the first run reads every note once), then pick up edits every few minutes.
+  vault.reindex().catch((e) => log(`notes: index failed: ${e.message}`));
+  setInterval(() => vault.reindex().catch((e) => log(`notes: index failed: ${e.message}`)), 5 * 60_000).unref();
+}
+oc.start();
+// New chats that were opened and left empty never got a session; older empty ones are cleaned up.
+setInterval(() => { if (bridge.connected) bridge.cleanupEmptyAppChats().catch(() => {}); }, 3600_000).unref();
+if (config.ai.backfill) {
+  namer.startBackfill();
+  avatars.startBackfill();
+  folders.start();
+}
+await app.listen({ port: config.port, host: config.host });
+await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, log });
+// SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
+// (the port is never published nor behind Caddy, and every call needs the bot secret).
+await bot.listen({ port: config.botPort, host: config.botHost });
+log(`suslik-gateway listening on ${config.port}; owner sign-in: ${authelia ? `Authelia (${config.authelia.allowedUsers.join(', ')})` : 'local'}; google push: ${fcmKey ? `on (${fcmKey.project_id})` : 'off'}; telegram mirror: ${bridge.mirror ? 'on' : 'off'}; read aloud: ${tts.enabled ? `ElevenLabs ${config.tts.model}` : 'off'}`);
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, async () => {
+    oc.stop();
+    await internal.close();
+    await app.close();
+    db.close();
+    process.exit(0);
+  });
+}

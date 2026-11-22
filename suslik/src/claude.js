@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Claude Messages calls (chat naming, folders, dossiers) through the owner's Claude subscription first, the API key
+// only as a fallback. The subscription token is the one the bot (OpenClaw) uses: its auth profile
+// anthropic:manual in OpenClaw's state database (mounted read-only), re-read whenever that database changes.
+// A subscription token is accepted only with the OAuth beta header and a system prompt that starts with the Claude
+// Code identity block; the real instructions follow it as a second block.
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { postJson, postAnthropicStream, AiError } from './ai.js';
+
+export const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
+export const CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude.";
+export const OAUTH_BETA = 'oauth-2025-04-20';
+const PROFILE = 'anthropic:manual';
+
+/** Path -> { sig, token }: the token is read again only when the database or its WAL changed. */
+const cache = new Map();
+
+function signature (file) {
+  const part = (f) => { try { const s = fs.statSync(f); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
+  return `${part(file)}|${part(`${file}-wal`)}`;
+}
+
+function expired (expires, now) {
+  if (expires == null || expires === '' || expires === 0) return false;
+  const at = typeof expires === 'number' ? expires : Date.parse(expires);
+  return Number.isFinite(at) && at <= now;
+}
+
+/** The subscription token from OpenClaw's state database, or '' (no file, no profile, expired, unreadable). */
+export function subscriptionToken (file, { now = Date.now(), log = () => {} } = {}) {
+  if (!file) return '';
+  const sig = signature(file);
+  if (sig.startsWith('-|')) { cache.delete(file); return ''; }
+  const hit = cache.get(file);
+  let token;
+  if (hit && hit.sig === sig) token = hit.token;
+  else {
+    token = { value: '', expires: null };
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      const row = db.prepare('SELECT value_json FROM config_machine_state WHERE state_key = ?').get('authProfiles.store');
+      const p = row ? JSON.parse(row.value_json)?.profiles?.[PROFILE] : null;
+      if (p && typeof p.token === 'string' && p.token) token = { value: p.token, expires: p.expires ?? null };
+    } catch (e) {
+      log(`claude: subscription token unreadable: ${e.message}`);
+    } finally {
+      try { db?.close(); } catch { /* closed */ }
+    }
+    cache.set(file, { sig, token });
+  }
+  return token.value && !expired(token.expires, now) ? token.value : '';
+}
+
+/** Whether a Claude call can be made at all (a subscription token or an API key). */
+export function hasClaude (ai = {}) {
+  return !!(ai.anthropicKey || subscriptionToken(ai.claudeTokenDb));
+}
+
+/** The system prompt as blocks, the Claude Code identity first (required for a subscription token). */
+export function withIdentity (system) {
+  const identity = { type: 'text', text: CLAUDE_CODE_IDENTITY };
+  if (system == null || system === '') return [identity];
+  if (Array.isArray(system)) return [identity, ...system];
+  return [identity, { type: 'text', text: String(system) }];
+}
+
+/** anthropic-beta values merged (comma-separated, each once). */
+export function mergeBeta (...values) {
+  const all = values.flatMap((v) => String(v ?? '').split(',')).map((s) => s.trim()).filter(Boolean);
+  return [...new Set(all)].join(',');
+}
+
+function lowerKeys (headers) {
+  return Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+}
+
+/** Headers and body for one credential. */
+export function claudeRequest (cred, body, headers = {}) {
+  const h = { 'anthropic-version': '2023-06-01', ...lowerKeys(headers) };
+  if (cred.via === 'subscription') {
+    h.authorization = `Bearer ${cred.secret}`;
+    h['anthropic-beta'] = mergeBeta(h['anthropic-beta'], OAUTH_BETA);
+    return { headers: h, body: { ...body, system: withIdentity(body.system) } };
+  }
+  h['x-api-key'] = cred.secret;
+  return { headers: h, body };
+}
+
+/**
+ * POST a Messages request: the subscription token first, the API key when there is no token or the token is
+ * refused (401) or rate-limited (429). Resolves to the response (streamed responses read to the end) plus
+ * `via`: 'subscription' or 'api-key', for the caller's log line.
+ */
+export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60_000, stream = false, headers = {}, log = () => {}, label = 'claude' } = {}) {
+  const creds = [];
+  const token = subscriptionToken(ai.claudeTokenDb, { log });
+  if (token) creds.push({ via: 'subscription', secret: token });
+  if (ai.anthropicKey) creds.push({ via: 'api-key', secret: ai.anthropicKey });
+  if (!creds.length) throw new AiError('no model configured');
+  for (let i = 0; i < creds.length; i++) {
+    const cred = creds[i];
+    const req = claudeRequest(cred, body, headers);
+    try {
+      const r = stream
+        ? await postAnthropicStream(fetchImpl, MESSAGES_URL, req.headers, req.body, timeoutMs)
+        : await postJson(fetchImpl, MESSAGES_URL, req.headers, req.body, timeoutMs);
+      return { ...r, via: cred.via };
+    } catch (e) {
+      const next = creds[i + 1];
+      if (cred.via === 'subscription' && next && (e.status === 401 || e.status === 429)) {
+        log(`${label}: subscription refused (HTTP ${e.status}), falling back to the API key`);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw new AiError('no model configured');
+}

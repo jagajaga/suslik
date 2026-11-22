@@ -1,0 +1,7 @@
+# Add to your /etc/caddy/Caddyfile, with your own host name.
+meetings.example.com {
+	request_body {
+		max_size 4GB
+	}
+	reverse_proxy 127.0.0.1:8792
+}
