@@ -122,8 +122,13 @@ a `build:` section is built, scanned and published without a change to the workf
 
 ## The public tree
 
-The public repository is an export of the author's working repository
-(`scripts/publish-export.sh`, `make export DEST=/new/dir`): the tracked files minus
-`config/publish-exclude.txt`, scanned for the author's own values, as one commit with no
-history. In a clone of the public repository the export of a tree is the tree itself, and the
-tests that check it (`tests/test_publish_export.py`) still run.
+This repository is where development happens: branches, pull requests and CI, with nothing
+exported from anywhere else. An installation keeps its own files (settings, rule files, its
+diaries and host scripts) in the same working tree, untracked and ignored, so a checkout
+of an installation tracks exactly this history.
+
+`scripts/publish-export.sh` (`make export DEST=/new/dir`) still builds the tree as a fresh
+repository, the tracked files minus `config/publish-exclude.txt`, and scans it for the
+installation's own values; `make test-clean` and `make reuse` run on that tree, and
+`tests/test_publish_export.py` checks it. In a checkout of this repository the export of a tree
+is the tree itself.
