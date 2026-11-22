@@ -2,7 +2,9 @@
 import importlib.util
 from pathlib import Path
 
-import numpy as np
+import pytest
+
+np = pytest.importorskip("numpy")   # the tennis-cut skill's own dependency, not a dev requirement
 
 spec = importlib.util.spec_from_file_location(
     "tennis_cut", Path(__file__).resolve().parents[1] / "openclaw" / "skills" / "tennis-cut" / "tennis_cut.py")

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# shellcheck shell=bash disable=SC2034  # sourced: FEEDER_SLOT (the slot taken) is for the caller
 # Sourced by the graph feeders' wrappers (feeder-incremental.sh, whatsapp-graph-incremental.sh,
 # maps-graph-incremental.sh). Several feeders may write the graph at once, each on its own namespaces; this
 # keeps the host safe while they do:
