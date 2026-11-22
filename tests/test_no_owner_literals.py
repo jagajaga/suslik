@@ -69,6 +69,14 @@ MIN_TOKEN = 4          # shorter values (a 3-letter nickname) would match ordina
 # server (suslik-gateway), and the code names its skills, hooks and settings after it. An
 # installation whose bot is called the same identifies nobody by that word.
 PRODUCT_NAMES = {"suslik"}
+# Identifiers that carry the copyright holder's handle and are published on purpose, exactly as
+# written here, in any file: they name things, not the owner, and cannot change.
+PUBLISHED_IDS = {
+    "me.jagajaga.suslik": "the Suslik apps' application id (Android package, passkey asset links): "
+                          "fixed by the signed app, so the gateway must know it",
+    "jagajaga/suslik": "this repository on GitHub: the Suslik deploy downloads the speaker "
+                             "models from its models-v1 release",
+}
 # Rule files (config/rules/<name>.json) whose every value identifies the installation: the
 # assistant's own chat folder and graph namespace. The other rule files are lists of ordinary words.
 IDENTIFYING_RULES = ("own_chat",)
@@ -150,10 +158,19 @@ def copyright_holder(root: Path = None) -> str:
     return m.group("holder").strip() if m else ""
 
 
+def blank_published_ids(text: str) -> str:
+    """`text` with every PUBLISHED_IDS identifier blanked where it stands alone (not as a part of
+    a longer word or id), same length, so line numbers hold."""
+    for ident in PUBLISHED_IDS:
+        text = re.sub(r"(?<![\w.])" + re.escape(ident) + r"(?![\w-])", lambda m: " " * len(m.group(0)), text)
+    return text
+
+
 def published_on_purpose(path: str, text: str, holder: str, contact: str = None) -> str:
     """`text` with the holder's name and the published contact blanked where `path` may carry
     them, unchanged elsewhere."""
     contact = contact_address() if contact is None else contact
+    text = blank_published_ids(text)
     if holder and path in COPYRIGHT_FILES:
         text = text.replace(holder, " " * len(holder))
     if contact and path in CONTACT_FILES:
@@ -339,6 +356,7 @@ def holder_mentions(paths, holder: str, read=read_text) -> list:
         text = None if path in COPYRIGHT_FILES else read(path)
         if text is None:
             continue
+        text = blank_published_ids(text)
         contact = contact_address()
         if contact and path in CONTACT_FILES:      # the published address may carry a word of the handle
             text = text.replace(contact, " " * len(contact))
@@ -378,6 +396,15 @@ def test_only_the_holder_name_is_let_through():
              "z": "Janeway", ALLOWED_FILES and next(iter(ALLOWED_FILES)): "Jane, a given name"}
     assert holder_mentions(files, holder, files.get) == ["README.md", "y.md"]   # "Roe" is shorter than a token
 
+
+def test_published_ids_are_let_through_exactly(monkeypatch):
+    holder = "Jane Roe (@janeroe)"
+    monkeypatch.setattr(sys.modules[__name__], "PUBLISHED_IDS", {"com.janeroe.app": "the app id"})
+    files = {"a.kt": "package com.janeroe.app\n", "b.kt": "package com.janeroe.app2\n",
+             "c.kt": "val pkg = \"com.janeroe.app\" // janeroe wrote it\n", "d.md": "id: xcom.janeroe.app\n",
+             "e.md": "com.janeroe.apps\n"}
+    assert holder_mentions(files, holder, files.get) == ["b.kt", "c.kt", "d.md", "e.md"]
+    assert blank_published_ids("com.janeroe.app.debug") == " " * 15 + ".debug"
 
 
 def test_the_contact_address_is_allowed_only_in_the_contact_files():

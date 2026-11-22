@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Settings → Secrets in the apps (what the secrets web panel shows, changeable from the macOS and Android apps too):
+// API keys, Google accounts, Slack workspaces, the payment card
+// and limits, and the assistant's self-administration requests, as on the web panel.
+//
+// The web panel (suslik secrets-panel/app.py) stays the only way to them. This module talks to its internal JSON
+// API (port 8001 on the auth-gateway network, bearer token from the host in keys/secrets-panel.token) and never reads
+// secrets.env, the panel's staged values or the host's state. It holds no secret: answers are redacted by the panel
+// and reduced here again to the documented fields (a field the panel adds does not reach the apps until it is listed
+// here). A change is a request signed on the device by a P-256 key that the keystore (Android) or the Secure Enclave
+// (Mac) uses only right after a biometric or passcode check; this module checks the signature (to fail fast, rate-limit
+// guessing and warn the owner), the panel only stages it, and the host checks it again and applies it
+// (selfadmin/appops.py). Request bodies (a secret, a card) are never logged, cached or kept here; every accepted
+// change puts a notification with a card in the owner's inbox as a tripwire. Contract: docs/API.md "Secrets".
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+export class SecretsError extends Error {
+  constructor (status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
+}
+
+const ID = /^[a-f0-9]{16,32}$/;
+const PENDING_ID = /^[a-f0-9]{16,24}$/;
+const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
+const B64 = /^[A-Za-z0-9+/=]+$/;
+const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
+const LABEL = /^[a-z][a-z0-9_]{0,15}$/;
+export const WINDOW_MS = 5 * 60_000;          // a signed request is good for 5 minutes (the host's window too)
+const MAX_PAYLOAD = 24_000;
+
+/** What each change does, whether it needs the device's signature, and how the tripwire names it (never a value). */
+export const OPS = {
+  'device.enroll': { signed: 'self', say: (a) => `A new device key was set up (“${clean(a.name) || 'device'}”)` },
+  'device.forget': { say: () => 'A device key was removed' },
+  'secret.set': { say: (a) => `${keyName(a.key)} was set` },
+  'secret.clear': { say: (a) => `${keyName(a.key)} was cleared` },
+  'google.unlink': { say: (a) => `Google account “${labelName(a.label)}” was unlinked` },
+  'slack.unlink': { say: (a) => `Slack workspace “${labelName(a.label)}” was unlinked` },
+  'grant.revoke': { say: () => 'An “always allow” permission was removed' },
+  'card.save': { say: () => 'The payment card was replaced' },
+  'card.delete': { say: () => 'The payment card was deleted (payments are off)' },
+  'pay.save': { say: (a) => `Payment settings were changed${a.card ? ' and the card was replaced' : ''}` },
+  'pay.limits': { say: () => 'Payment limits were changed' },
+  'pay.on': { say: () => 'Payments were switched ON' },
+  'pay.off': { signed: false, say: () => 'Payments were switched off' },
+  'approval.approve': { say: (a) => `The assistant's request ${idName(a.id)} was approved` },
+  'approval.always': { say: (a) => `The assistant's request ${idName(a.id)} was approved, and its kind is now always allowed` },
+  'approval.deny': { signed: false, say: (a) => `The assistant's request ${idName(a.id)} was denied` },
+  'selfadmin.lock': { signed: false, say: () => 'Self-administration was locked' },
+  'selfadmin.unlock': { say: () => 'Self-administration was unlocked' },
+};
+
+function clean (s) { return String(s ?? '').replace(/[^\p{L}\p{N} .()'_-]/gu, '').slice(0, 40); }
+function keyName (k) { return KEY.test(String(k)) ? String(k) : 'A secret'; }
+function labelName (l) { return LABEL.test(String(l)) ? String(l) : '?'; }
+function idName (i) { return PENDING_ID.test(String(i)) ? String(i).slice(0, 8) : ''; }
+
+/** The id the host gives a device key: the first 16 hex of SHA-256 over its SPKI (selfadmin/appops.py fingerprint). */
+export function keyId (keyB64) {
+  return crypto.createHash('sha256').update(Buffer.from(keyB64, 'base64')).digest('hex').slice(0, 16);
+}
+
+/** True when sigB64 (DER ECDSA) is keyB64's (SPKI, P-256) signature over payload's UTF-8 bytes. */
+export function verifySignature (payload, keyB64, sigB64) {
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(keyB64, 'base64'), format: 'der', type: 'spki' });
+    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return false;
+    return crypto.verify('sha256', Buffer.from(payload, 'utf8'), { key, dsaEncoding: 'der' }, Buffer.from(sigB64, 'base64'));
+  } catch {
+    return false;
+  }
+}
+
+/** Sliding-window counters (per process; the host has its own limits on wrong codes). */
+export class Limiter {
+  constructor (now = () => Date.now()) { this.now = now; this.hits = new Map(); }
+  /** 0 when allowed (and counted), else ms until the next one would be. */
+  take (bucket, limit, windowMs, count = true) {
+    const t = this.now();
+    const list = (this.hits.get(bucket) || []).filter((x) => t - x < windowMs);
+    if (list.length >= limit) { this.hits.set(bucket, list); return windowMs - (t - list[0]); }
+    if (count) list.push(t);
+    this.hits.set(bucket, list);
+    return 0;
+  }
+}
+
+export const LIMITS = {
+  writes: [[10, 60_000], [60, 3_600_000]],     // signed or not, every change
+  enroll: [[3, 15 * 60_000]],                  // setting a device up spends one of the owner's 5 code tries on the host
+  failures: [[10, 3_600_000]],                 // bad or missing signatures: after 10 in an hour, no change is taken
+};
+
+/** The panel's internal API (secrets-panel/app.py InternalHandler). */
+export class PanelClient {
+  constructor ({ url, tokenFile, fetchImpl = globalThis.fetch, timeoutMs = 15_000 }) {
+    this.url = String(url || '').replace(/\/+$/, '');
+    this.tokenFile = tokenFile;
+    this.fetch = fetchImpl;
+    this.timeoutMs = timeoutMs;
+  }
+
+  get enabled () { return !!this.url; }
+
+  token () {
+    try { return fs.readFileSync(this.tokenFile, 'utf8').trim(); } catch { return ''; }
+  }
+
+  async call (path, { method = 'GET', body = null, raw = false } = {}) {
+    let r;
+    try {
+      r = await this.fetch(`${this.url}${path}`, {
+        method, signal: AbortSignal.timeout(this.timeoutMs),
+        headers: { authorization: `Bearer ${this.token()}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new SecretsError(503, 'panel_unreachable', 'The secrets panel is not reachable right now');
+    }
+    if (r.status === 401) throw new SecretsError(503, 'panel_unreachable', 'The secrets panel refused this server (its token is not set up)');
+    if (raw && r.ok) return { status: r.status, type: r.headers.get('content-type') || 'application/octet-stream', body: Buffer.from(await r.arrayBuffer()) };
+    const json = await r.json().catch(() => null);
+    return { status: r.status, json };
+  }
+}
+
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
+const str = (v) => (v == null ? null : String(v));
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const result = (r) => (r && typeof r === 'object' ? { ok: r.ok === true, message: String(r.message || ''), at: num(r.at) } : null);
+const changed = (c) => (c && typeof c === 'object' ? { at: num(c.at), by: String(c.by || '') } : null);
+const apply = (a) => (a && typeof a === 'object' && a.state
+  ? { state: String(a.state), keys: (a.keys || []).map(String).filter((k) => KEY.test(k)), at: num(a.at), message: String(a.message || '') }
+  : null);
+
+/** The overview, reduced to the documented fields: names, set, last 4, hints; never a value. */
+export function shapeOverview (v, devices) {
+  const g = v.google || {};
+  const s = v.slack || {};
+  return {
+    generated: num(v.generated),
+    panelUrl: str(v.panelUrl),
+    secrets: (v.secrets || []).filter((x) => KEY.test(String(x?.key))).map((x) => ({
+      key: String(x.key), description: String(x.description || ''), required: !!x.required, set: !!x.set,
+      last4: typeof x.last4 === 'string' && x.last4.length <= 4 && x.last4 ? x.last4 : null,
+      kind: String(x.kind || 'secret'), restartsAssistant: x.restartsAssistant !== false,
+      format: { hint: String(x.format?.hint || ''), pattern: String(x.format?.pattern || '') },
+      changed: changed(x.changed),
+    })),
+    google: {
+      configured: !!g.configured, scopes: (g.scopes || []).map(String), labelPattern: String(g.labelPattern || LABEL.source),
+      labelHint: String(g.labelHint || ''), connectUrl: str(g.connectUrl), needs: (g.needs || []).map(String),
+      lastResult: result(g.lastResult),
+      accounts: (g.accounts || []).map((a) => ({
+        label: String(a.label), email: String(a.email || ''), linked: !!a.linked, linkedAt: num(a.linkedAt),
+        tokenKey: String(a.tokenKey || ''), reloginUrl: str(a.reloginUrl),
+      })),
+    },
+    slack: {
+      createAppUrl: str(s.createAppUrl), steps: (s.steps || []).map(String), notNeeded: String(s.notNeeded || ''),
+      labelPattern: String(s.labelPattern || LABEL.source), labelHint: String(s.labelHint || ''),
+      workspaces: (s.workspaces || []).map((w) => ({
+        label: String(w.label), linked: !!w.linked, team: String(w.team || ''), user: String(w.user || ''),
+        linkedAt: num(w.linkedAt), scopes: num(w.scopes), canWrite: !!w.canWrite, lastResult: result(w.lastResult),
+        connectUrl: str(w.connectUrl), keys: pick(w.keys || {}, ['userToken', 'clientId', 'clientSecret']),
+      })),
+    },
+    apply: v.apply && typeof v.apply === 'object'
+      ? { state: String(v.apply.state || ''), at: num(v.apply.at), keys: (v.apply.keys || []).map(String), message: String(v.apply.message || ''), source: String(v.apply.source || '') }
+      : null,
+    devices: devices.map((d) => ({ id: String(d.id), name: String(d.name || ''), enrolled: num(d.enrolled) })),
+    stepUp: { windowSec: WINDOW_MS / 1000, unsigned: Object.keys(OPS).filter((op) => OPS[op].signed === false), enroll: 'totp' },
+  };
+}
+
+export function shapePayments (v) {
+  const c = v.card;
+  return {
+    published: !!v.published, enabled: !!v.enabled,
+    card: c ? { brand: String(c.brand || ''), last4: String(c.last4 || '').replace(/\D/g, '').slice(-4), exp: String(c.exp || ''), hasName: !!c.hasName, hasAddress: !!c.hasAddress, updatedAt: num(c.updatedAt) } : null,
+    limits: { perPayment: str(v.limits?.perPayment), monthly: str(v.limits?.monthly), currency: String(v.limits?.currency || 'EUR') },
+    spent: String(v.spent ?? '0'),
+    lastChange: result(v.lastChange),
+    attempts: (v.attempts || []).map((x) => pick(x, ['at', 'ref', 'site', 'amount', 'currency', 'result', 'why', 'whyText'])),
+  };
+}
+
+export function shapeSelfadmin (v) {
+  if (!v.published) return { published: false };
+  return {
+    published: true, enabled: !!v.enabled, locked: !!v.locked, mode: String(v.mode || 'totp'), enrolled: !!v.enrolled,
+    pending: (v.pending || []).filter((p) => PENDING_ID.test(String(p.id))).map((p) => ({
+      ...pick(p, ['id', 'sentence', 'verb', 'args', 'reason', 'tier', 'risk', 'expires', 'digest', 'canAlways', 'error', 'summary', 'hasDiff', 'purchase']),
+      diffUrl: p.hasDiff ? `/api/v1/secrets/selfadmin/${p.id}/diff` : null,
+      shotUrl: p.purchase?.hasShot ? `/api/v1/secrets/selfadmin/${p.id}/shot` : null,
+    })),
+    grants: (v.grants || []).map((g) => pick(g, ['id', 'kind', 'uses', 'created'])),
+    history: (v.history || []).map(String),
+  };
+}
+
+function shapeState (r) {
+  const out = { id: String(r.id), state: r.state === 'done' ? 'done' : 'waiting' };
+  if (out.state === 'done') Object.assign(out, { ok: r.ok === true, message: String(r.message || ''), at: num(r.at) });
+  const a = apply(r.apply);
+  if (a) out.apply = a;
+  return out;
+}
+
+export class Secrets {
+  constructor ({ panel, panelUrl = '', now = () => Date.now(), waitMs = 15_000, pollMs = 300, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), notify = null, log = () => {}, limiter = null }) {
+    this.panel = panel;
+    this.panelUrl = panelUrl;
+    this.now = now;
+    this.waitMs = waitMs;
+    this.pollMs = pollMs;
+    this.sleep = sleep;
+    this.notify = notify;
+    this.log = log;
+    this.limiter = limiter || new Limiter(now);
+    this.nonces = new Map();            // nonce → when seen (one use; the host checks again)
+    this.devicesCache = null;           // { at, list }
+    this.warnedAt = 0;
+  }
+
+  get enabled () { return !!this.panel?.enabled; }
+
+  async get (path) {
+    const r = await this.panel.call(path);
+    if (r.status !== 200 || !r.json || typeof r.json !== 'object') throw new SecretsError(502, 'panel_error', 'The secrets panel gave no usable answer');
+    return r.json;
+  }
+
+  async devices (fresh = false) {
+    if (!fresh && this.devicesCache && this.now() - this.devicesCache.at < 30_000) return this.devicesCache.list;
+    const v = await this.get('/internal/v1/devices');
+    const list = (v.devices || []).filter((d) => d && typeof d.key === 'string');
+    this.devicesCache = { at: this.now(), list };
+    return list;
+  }
+
+  /** device: the signed-in device asking (its id goes into every payload it signs). */
+  async overview (device = null) {
+    const [v, devices] = await Promise.all([this.get('/internal/v1/secrets'), this.devices(true)]);
+    return { ...shapeOverview(v, devices), thisDevice: device };
+  }
+
+  async payments () { return shapePayments(await this.get('/internal/v1/payments')); }
+
+  async selfadmin () { return shapeSelfadmin(await this.get('/internal/v1/selfadmin')); }
+
+  async file (id, what) {
+    if (!PENDING_ID.test(String(id))) throw new SecretsError(404, 'not_found', 'No such request');
+    const r = await this.panel.call(`/internal/v1/selfadmin/${id}/${what}`, { raw: true });
+    if (r.status !== 200 || !r.body) throw new SecretsError(404, 'not_found', `No ${what} for this request (decided, expired or none)`);
+    return r;
+  }
+
+  async state (id) {
+    if (!ID.test(String(id))) throw new SecretsError(400, 'bad_request', 'bad request');
+    return shapeState(await this.get(`/internal/v1/requests/${id}`));
+  }
+
+  limit (bucket) {
+    for (const [n, w] of LIMITS[bucket]) {
+      const wait = this.limiter.take(`${bucket}:${w}`, n, w, false);
+      if (wait) throw new SecretsError(429, 'rate_limited', 'Too many changes; try again later', { retryAfterSec: Math.ceil(wait / 1000) });
+    }
+    for (const [n, w] of LIMITS[bucket]) this.limiter.take(`${bucket}:${w}`, n, w);
+  }
+
+  /** A signature that did not check: counted, and the owner warned at most every 10 minutes. */
+  async refuse (device, code, message) {
+    this.limiter.take(`failures:${LIMITS.failures[0][1]}`, LIMITS.failures[0][0], LIMITS.failures[0][1]);
+    this.log(`secrets: refused ${code} device=${device.id}`);
+    if (this.notify && this.now() - this.warnedAt > 10 * 60_000) {
+      this.warnedAt = this.now();
+      await this.tell(device, `A change to your secrets was refused (${code})`,
+        `${device.name} (device ${device.id}) sent a change that was not signed by a set-up device key. Nothing was changed.`, `secrets:refused:${Math.floor(this.now() / 600_000)}`);
+    }
+    throw new SecretsError(401, code, message);
+  }
+
+  /**
+   * Checks a signed change, hands it to the panel and waits up to waitMs for the host's answer.
+   * device: { id, name } of the signed-in device that carries it.
+   */
+  async submit (device, body) {
+    const b = body || {};
+    if (typeof b.payload !== 'string' || !b.payload.length || b.payload.length > MAX_PAYLOAD) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (typeof b.key !== 'string' || b.key.length < 40 || b.key.length > 400 || !B64.test(b.key)) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (b.sig != null && (typeof b.sig !== 'string' || b.sig.length < 8 || b.sig.length > 200 || !B64.test(b.sig))) throw new SecretsError(400, 'bad_request', 'bad request');
+    let p;
+    try { p = JSON.parse(b.payload); } catch { throw new SecretsError(400, 'bad_request', 'bad request'); }
+    if (!p || typeof p !== 'object' || !ID.test(String(p.id)) || typeof p.args !== 'object' || p.args === null || Array.isArray(p.args)) {
+      throw new SecretsError(400, 'bad_request', 'bad request');
+    }
+    if (!Object.hasOwn(OPS, p.op)) throw new SecretsError(400, 'unknown_op', `Unknown change '${String(p.op).slice(0, 40)}'`, { ops: Object.keys(OPS) });
+    const op = OPS[p.op];
+    if (p.device !== device.id) throw new SecretsError(403, 'wrong_device', 'This change was signed for another signed-in device');
+    if (!Number.isInteger(p.ts) || Math.abs(this.now() - p.ts) > WINDOW_MS) throw new SecretsError(400, 'step_up_expired', 'This confirmation is too old; confirm again');
+    if (!NONCE.test(String(p.nonce))) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (this.limiter.take(`failures:${LIMITS.failures[0][1]}`, LIMITS.failures[0][0], LIMITS.failures[0][1], false)) {
+      throw new SecretsError(429, 'rate_limited', 'Too many refused changes; try again later', { retryAfterSec: 3600 });
+    }
+    this.limit(p.op === 'device.enroll' ? 'enroll' : 'writes');
+    if (op.signed === 'self') {
+      if (!/^[0-9]{6}$/.test(String(p.args.code ?? ''))) throw new SecretsError(400, 'bad_request', 'Setting a device up needs the 6-digit code of your authenticator');
+      if (!b.sig || !verifySignature(b.payload, b.key, b.sig)) await this.refuse(device, 'step_up_invalid', 'The request is not signed by the key it brings');
+    } else if (op.signed === false && !b.sig) {
+      // takes power away (payments off, deny, lock): no signature needed, as on the web panel
+    } else {
+      if (!b.sig) await this.refuse(device, 'step_up_required', 'Confirm on this device first (fingerprint, face or passcode)');
+      let enrolled = (await this.devices()).some((d) => d.key === b.key);
+      if (!enrolled) enrolled = (await this.devices(true)).some((d) => d.key === b.key);
+      if (!enrolled) await this.refuse(device, 'device_not_enrolled', 'This device is not set up for changes; set it up with your authenticator code first');
+      if (!verifySignature(b.payload, b.key, b.sig)) await this.refuse(device, 'step_up_invalid', 'The confirmation does not match this change; confirm again');
+    }
+    const t = this.now();
+    for (const [n, at] of this.nonces) if (t - at > 2 * WINDOW_MS) this.nonces.delete(n);
+    if (this.nonces.has(p.nonce)) throw new SecretsError(409, 'replayed', 'This confirmation was used already');
+    this.nonces.set(p.nonce, t);
+
+    const sent = await this.panel.call('/internal/v1/requests', {
+      method: 'POST', body: { payload: b.payload, key: b.key, ...(b.sig ? { sig: b.sig } : {}), device: device.id, device_name: String(device.name || '').slice(0, 80) },
+    });
+    if (sent.status === 409) throw new SecretsError(409, 'replayed', 'This change was sent already');
+    if (sent.status !== 202) throw new SecretsError(sent.status === 400 ? 400 : 502, sent.status === 400 ? 'bad_request' : 'panel_error', String(sent.json?.error || 'The secrets panel did not take the change'));
+    this.log(`secrets: ${p.op} ${p.id} staged device=${device.id}`);
+
+    let out = { id: p.id, state: 'waiting' };
+    for (let waited = 0; waited < this.waitMs; waited += this.pollMs) {
+      await this.sleep(this.pollMs);
+      out = await this.state(p.id).catch(() => out);
+      if (out.state === 'done') break;
+    }
+    this.log(`secrets: ${p.op} ${p.id} ${out.state}${out.state === 'done' ? ` ok=${out.ok}` : ''}`);
+    if (out.state !== 'done' || out.ok) {
+      const what = op.say(p.args);
+      const when = new Date(this.now()).toISOString().slice(0, 16).replace('T', ' ');
+      await this.tell(device, `🔐 ${what}`,
+        `${what} from ${device.name} (device ${device.id}, key ${keyId(b.key)}) at ${when} UTC${out.state === 'done' ? '' : ' (waiting for the server)'}.\n\n` +
+        `Not you? Sign that device out in Settings → Devices, then remove its key on the server: scripts/selfadmin devices forget ${keyId(b.key)}.`,
+        `secrets:${p.id}`);
+    }
+    return out;
+  }
+
+  async tell (device, title, text, dedupeKey) {
+    if (!this.notify) return;
+    try {
+      const options = [{ id: 'me', label: 'It was me' }];
+      if (/^https:\/\//.test(this.panelUrl)) options.push({ id: 'panel', label: 'Open the web panel', url: this.panelUrl });
+      await this.notify(1, {
+        title: title.slice(0, 200), body: text, kind: 'security', priority: 'high', dedupeKey,
+        card: { kind: 'buttons', title: title.slice(0, 100), text, options },
+      });
+    } catch (e) {
+      this.log(`secrets: notification failed: ${e.message}`);
+    }
+  }
+}
+
+/** /api/v1/secrets… for the owner's signed-in devices. */
+export function registerSecrets (api, secrets) {
+  const run = (fn) => async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    try {
+      if (!secrets?.enabled) throw new SecretsError(501, 'not_enabled', 'Secrets are not set up on this server');
+      if (req.device.user_id !== 1) throw new SecretsError(403, 'owner_only', 'Only the owner can see or change secrets');
+      return await fn(req, reply);
+    } catch (e) {
+      if (!(e instanceof SecretsError)) throw e;
+      if (e.extra.retryAfterSec) reply.header('retry-after', e.extra.retryAfterSec);
+      return reply.code(e.status).send({ error: e.message, code: e.code, ...e.extra });
+    }
+  };
+  const me = (req) => ({ id: req.device.id, name: String(req.device.name || 'device') });
+  api.get('/api/v1/secrets', run((req) => secrets.overview(me(req))));
+  api.get('/api/v1/secrets/payments', run(() => secrets.payments()));
+  api.get('/api/v1/secrets/selfadmin', run(() => secrets.selfadmin()));
+  for (const what of ['diff', 'shot']) {
+    api.get(`/api/v1/secrets/selfadmin/:id/${what}`, run(async (req, reply) => {
+      const f = await secrets.file(req.params.id, what);
+      return reply.type(what === 'diff' ? 'text/plain; charset=utf-8' : 'image/png').send(f.body);
+    }));
+  }
+  api.post('/api/v1/secrets/changes', { bodyLimit: 64 * 1024 }, run((req) => secrets.submit(me(req), req.body)));
+  api.get('/api/v1/secrets/changes/:id', run((req) => secrets.state(req.params.id)));
+}

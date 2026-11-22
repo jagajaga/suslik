@@ -1,0 +1,24 @@
+{
+  "name": "suslik-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Backend for the Suslik Android app: owner auth, chats as OpenClaw sessions, live replies.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=24" },
+  "main": "src/main.js",
+  "bin": { "suslik-admin": "src/cli.js" },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test --test-concurrency=1 --test-timeout=30000 test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/websocket": "11.3.4",
+    "@simplewebauthn/server": "14.0.3",
+    "fastify": "5.12.7",
+    "qrcode-terminal": "0.12.0",
+    "sharp": "0.35.5",
+    "snowball-stemmers": "0.6.0",
+    "ws": "8.22.0"
+  }
+}

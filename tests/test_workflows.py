@@ -30,8 +30,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_five_workflows_exist():
-    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "test.yml"]
+def test_the_six_workflows_exist():
+    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)

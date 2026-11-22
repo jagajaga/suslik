@@ -1,0 +1,23 @@
+# Dependencies. No trailing slash: a node_modules symlink (worktrees) must be ignored too.
+/node_modules
+node_modules/
+data/
+*.sqlite*
+
+# Secrets and local settings: never in git (deploy/.env.example is the template).
+keys/
+*.token
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.p8
+local.properties
+
+# Python (meetings/server)
+__pycache__/
+.pytest_cache/

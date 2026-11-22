@@ -13,6 +13,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "LANGUAGE_PACK.md"
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+# Test fixtures use an invented cast and are covered by the owner-literal and name guards
+# (docs/LANGUAGE_PACK.md "Tests"): the root suite and the Suslik server's two suites.
+TEST_DIRS = ("tests/", "suslik/test/", "suslik/meetings/server/tests/")
 
 
 def public_files():
@@ -36,7 +39,7 @@ def listed():
 
 
 def unclassified(paths, named):
-    return sorted(p for p in paths if not p.startswith("tests/") and p != "docs/LANGUAGE_PACK.md"
+    return sorted(p for p in paths if not p.startswith(TEST_DIRS) and p != "docs/LANGUAGE_PACK.md"
                   and has_cyrillic(p) and p not in named)
 
 
@@ -48,7 +51,7 @@ def test_every_file_with_cyrillic_is_classified():
 
 def test_the_page_lists_no_file_that_is_gone_or_clean():
     paths = set(public_files())
-    stale = sorted(p for p in listed() if "/" in p and not p.startswith(("tests/", "config/", "docs/"))
+    stale = sorted(p for p in listed() if "/" in p and not p.startswith((*TEST_DIRS, "config/", "docs/"))
                    and (p not in paths or not has_cyrillic(p)))
     assert not stale, f"remove from docs/LANGUAGE_PACK.md (gone, or no Cyrillic left): {stale}"
 

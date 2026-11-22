@@ -1,0 +1,13 @@
+# Goes into the Caddy that fronts the internal docker network (in this deployment the auth-gateway Caddy, which
+# reaches the suslik-gateway container by name), inside your site block, before any final catch-all
+# `respond "Not Found" 404`. Here the public TLS Caddy forwards every /secure* request to that Caddy.
+# No forward_auth: the app signs in with its own password + TOTP / passkey and bearer tokens.
+    @suslik_app path /secure/suslik-app /secure/suslik-app/*
+    handle @suslik_app {
+      handle_path /secure/suslik-app* {
+        reverse_proxy suslik-gateway:8000 {
+          header_up X-Forwarded-Proto https
+          flush_interval -1
+        }
+      }
+    }

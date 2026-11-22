@@ -33,6 +33,9 @@ LEGACY = ("docker-compose.yml", "docker-compose.stack.yml", "openclaw-browser/",
           "whatsapp-importer/docker-compose.yml")
 # Images built from this tree (or by the owner, for the meetings stub): not third-party pins.
 OWN = re.compile(r"^(?:\$\{IMAGE_PREFIX:-mybot\}|mybot|meeting-sync)[/:]")
+# The Suslik server's images: built by its own compose project (suslik/deploy/deploy.sh), not by
+# the stack, so they are not in the build matrix; their base images are pinned like the rest.
+OWN_PROJECTS = ("suslik/",)
 # Built from a Dockerfile but not a compose service of the stack.
 # Images built for something that is not a compose service (none at present; the WhatsApp importer
 # became the `whatsapp-importer` service).

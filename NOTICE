@@ -3,12 +3,39 @@ Public License version 3 only (AGPL-3.0-only); see LICENSE. Commercial licences 
 use without the AGPL's obligations are available from the copyright holder — see
 COMMERCIAL.md.
 
+The Suslik server (suslik/: the gateway of the Suslik apps and its meetings service) is part of
+this project and under the same terms.
+
 This repository contains this project's own code only. The installer and the image builds
 download third-party software (container images, Python packages, Go modules, the `tdl`
 program, the LiveSync bridge); each keeps its own licence. They are listed, with their
-licences and the notices they require, in THIRD_PARTY_LICENSES.md. No commercial licence
-from the copyright holder covers them.
+licences and the notices they require, in THIRD_PARTY_LICENSES.md. The Suslik server's npm
+dependencies (suslik/package.json, suslik/package-lock.json) and its meetings service's Python
+packages (suslik/meetings/server/requirements*.txt) are downloaded at build time the same way.
+No commercial licence from the copyright holder covers them.
 
 Contributions are accepted under the contributor licence agreement in CLA.md.
 
 Contact: a@jagajaga.me (commercial licences, security reports)
+
+Speaker-recognition models
+--------------------------
+Suslik's meetings service (suslik/meetings/) can use two speaker-embedding models. They are not part of this
+repository's tree; the author's deployment keeps them in $SUSLIK_MEETINGS_HOME/models, pinned by
+suslik/deploy/meetings-models.sha256 (suslik/deploy/deploy.sh fetches them from this repository's `models-v1` release).
+
+* redimnet2plus_b6.onnx — an ONNX export (suslik/meetings/server/tools/export_redimnet2plus.py) of ReDimNet2+ / ReDimNet2-B6
+  weights from https://github.com/lab260ru/redimnet2-plus (Apache License 2.0, per that repository),
+  fine-tuned by the author for codec and channel robustness. ReDimNet2 builds on ReDimNet by ID R&D
+  (https://github.com/IDRnD/redimnet, MIT License). Modified work: fine-tuned and exported to ONNX.
+
+* nemo_en_titanet_large.onnx — NVIDIA TitaNet-Large speaker verification model
+  (https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_large,
+  https://huggingface.co/nvidia/speakerverification_en_titanet_large), © NVIDIA, licensed under the
+  Creative Commons Attribution 4.0 International licence (CC-BY-4.0,
+  https://creativecommons.org/licenses/by/4.0/). ONNX conversion as distributed by the k2-fsa/sherpa-onnx
+  project (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0), used through the sherpa-onnx
+  Python package. Modified work: fine-tuned by the author.
+
+suslik/meetings/server/tests/test_models_real.py checks the models on sherpa-onnx's public speaker-recognition test
+recordings (REAL_SAMPLES_DIR); they are not redistributed here.

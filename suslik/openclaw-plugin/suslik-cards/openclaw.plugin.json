@@ -1,0 +1,9 @@
+{
+  "id": "suslik-cards",
+  "name": "Suslik cards",
+  "description": "Interactive cards (buttons, choices, checklists, small forms, confirmations) and mini-apps (HTML widgets) in Suslik app chats and their Telegram topics.",
+  "categories": ["other"],
+  "activation": { "onStartup": true },
+  "contracts": { "tools": ["suslik_card", "suslik_widget"] },
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

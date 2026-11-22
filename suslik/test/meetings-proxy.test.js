@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb, Store } from '../src/db.js';
+import { Auth, totpAt } from '../src/auth.js';
+import { Bridge } from '../src/bridge.js';
+import { buildServer } from '../src/server.js';
+import { loadConfig } from './test-config.js';
+import { FakeOpenClaw } from './fake-openclaw.js';
+
+const SECRET = Buffer.from('12345678901234567890');
+
+/** A stand-in for the meetings service: records what reached it, answers like it. */
+function fakeMeetings () {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+      if (req.url.startsWith('/speedtest')) {
+        if (!/[?&]k=good/.test(req.url)) { res.writeHead(403); res.end('{"detail":"expired"}'); return; }
+        if (req.method === 'GET') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<script>const up = "/speedtest/up?k=" + 1;</script>'); return; }
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ bytes: body.length })); return;
+      }
+      if (req.headers.authorization !== 'Bearer ms-secret') { res.writeHead(401); res.end('{"detail":"bad token"}'); return; }
+      if (req.method === 'POST' && req.url === '/v1/speedtest/link') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"url":"http://meetings:8000/speedtest?k=good","expires":123}'); return; }
+      if (req.method === 'POST' && req.url === '/v1/discussions') {
+        const ids = JSON.parse(body.toString()).recording_ids;
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ start_payload: 'd_abc', recordings: ids.map((id) => ({ id, title: `T ${id}` })) })); return;
+      }
+      if (req.method === 'POST' && /^\/v1\/discussions\/d_abc\/thread$/.test(req.url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); return; }
+      if (req.method === 'GET' && req.url.startsWith('/v1/discussions/threads/')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ recordings: ['rec-aaaaaaaa', 'rec-bbbbbbbb'].map((id) => ({ id, title: `T ${id}`, meeting_start: '2026-10-30T09:00:00', duration_s: 600, description: `about ${id}` })) })); return;
+      }
+      const det = /^\/v1\/recordings\/(rec-[a-z]+)\/detail$/.exec(req.url);
+      if (det) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ speakers: [], turns: [{ speaker: 0, start: 5, end: 9, text: `words of ${det[1]}` }] })); return; }
+      if (req.url === '/v1/recordings') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"recordings":[{"id":"r1"}]}'); return; }
+      if (req.url.startsWith('/v1/recordings/r1/audio')) {
+        const audio = Buffer.from('0123456789');
+        const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range || '');
+        if (m) {
+          const a = Number(m[1]), b = Number(m[2]);
+          res.writeHead(206, { 'content-type': 'audio/mp4', 'content-range': `bytes ${a}-${b}/10`, 'accept-ranges': 'bytes' });
+          res.end(audio.subarray(a, b + 1));
+        } else { res.writeHead(200, { 'content-type': 'audio/mp4' }); res.end(audio); }
+        return;
+      }
+      // voice tasks, as the meetings service's voice_tasks.py answers them
+      const naming = /^\/v1\/(?:recordings\/[^/]+\/speakers\/\d+|voices\/[^/]+)\/(name|not|merge)(\?async=true)?$/.exec(req.url);
+      if (req.method === 'POST' && naming) {
+        if (!naming[2]) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"relabelled":2}'); return; }
+        const id = `vt-${seen.filter((s) => /async=true/.test(s.url)).length}`;
+        res.writeHead(202, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id, kind: naming[1], voice: null, status: 'running', steps: [{ key: 'saving', state: 'running', done: 0, total: 0 }], matches: [] })); return;
+      }
+      if (req.method === 'GET' && req.url === '/v1/voices/tasks') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ tasks: [{ id: 'vt-2', status: 'running' }, { id: 'vt-1', status: 'done' }, { id: 'vt-other', status: 'done' }] })); return;
+      }
+      const task = /^\/v1\/voices\/tasks\/([^/]+)$/.exec(req.url);
+      if (req.method === 'GET' && task) {
+        if (task[1] === 'vt-gone') { res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"detail":"unknown task"}'); return; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: task[1], status: 'running', voice: 'voice-0007', steps: [{ key: 'relabelling', state: 'running', done: 1, total: 4 }] })); return;
+      }
+      if (req.method === 'POST' && req.url === '/v1/uploads') { res.writeHead(201, { location: '/v1/uploads/abc', 'tus-resumable': '1.0.0', 'upload-offset': '0' }); res.end(); return; }
+      if (req.method === 'PATCH' && req.url === '/v1/uploads/abc') {
+        res.writeHead(204, { 'upload-offset': String(Number(req.headers['upload-offset']) + body.length), 'tus-resumable': '1.0.0' }); res.end(); return;
+      }
+      res.writeHead(404); res.end();
+    });
+  });
+  return { server, seen };
+}
+
+async function setup () {
+  const fake = fakeMeetings();
+  await new Promise((r) => fake.server.listen(0, '127.0.0.1', r));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-ms-'));
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp,
+    SUSLIK_MEETINGS_URL: `http://127.0.0.1:${fake.server.address().port}`, SUSLIK_MEETINGS_TOKEN: 'ms-secret', SUSLIK_BASE_PATH: '/secure/suslik-app' });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const oc = new FakeOpenClaw();
+  const bridge = new Bridge({ store, oc, config });
+  const app = buildServer({ config, auth, bridge, store });
+  const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
+  const h = { authorization: `Bearer ${r.json().token}` };
+  const test = auth.createTestUser('t');
+  const testToken = auth.issueToken('probe', test.id, { account: 't', method: 'password' }).token;
+  return { app, fake, h, testToken, oc, store };
+}
+
+test('POST /api/v1/discussions: several meetings become one chat with their context, through the meetings service with its token', async (t) => {
+  const { app, fake, h, testToken, oc, store } = await setup();
+  t.after(() => fake.server.close());
+  oc.connect();
+  await new Promise((r) => setTimeout(r, 10));
+  const payload = { recordingIds: ['rec-aaaaaaaa', 'rec-bbbbbbbb'], lang: 'ru' };
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/discussions', payload })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/discussions', headers: { authorization: `Bearer ${testToken}` }, payload })).statusCode, 403, 'owner only');
+  const r = await app.inject({ method: 'POST', url: '/api/v1/discussions', headers: h, payload });
+  assert.equal(r.statusCode, 200, r.body);
+  const chat = r.json();
+  assert.deepEqual(chat.meetingIds, ['rec-aaaaaaaa', 'rec-bbbbbbbb']);
+  assert.equal(chat.context.meetings, 2);
+  assert.equal(chat.context.trimmed, false);
+  assert.match(chat.lastMessage.text, /^📎 \*\*Контекст: 2 встречи\*\*\n\n1\. \[T rec-aaaaaaaa\]\(suslik:\/\/meeting\/rec-aaaaaaaa\) — 30 окт · 10 мин/);
+  assert.ok(fake.seen.filter((s) => /\/detail$/.test(s.url)).every((s) => s.headers.authorization === 'Bearer ms-secret'));
+  const ctx = store.chatById(chat.id).meeting_context;
+  assert.match(ctx, /about rec-aaaaaaaa[\s\S]*\[0:05\] Speaker 0: words of rec-aaaaaaaa[\s\S]*words of rec-bbbbbbbb/);
+  const list = await app.inject({ method: 'GET', url: '/api/v1/chats', headers: h });
+  assert.ok(list.json().chats.some((c) => c.id === chat.id), 'shown in the chats list');
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/discussions', headers: h, payload: { recordingIds: [] } })).statusCode, 400);
+});
+
+test('meetings proxy: Suslik auth outside, the meetings service\'s token inside, Range and tus pass through', async (t) => {
+  const { app, fake, h, testToken } = await setup();
+  t.after(() => fake.server.close());
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/recordings' })).statusCode, 401, 'no Suslik token, no meetings');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/recordings', headers: { authorization: `Bearer ${testToken}` } })).statusCode, 403, 'owner only');
+
+  const list = await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/recordings', headers: h });
+  assert.equal(list.statusCode, 200);
+  assert.deepEqual(list.json(), { recordings: [{ id: 'r1' }] });
+  assert.equal(fake.seen.at(-1).headers.authorization, 'Bearer ms-secret', "the gateway swaps in the meetings service's token");
+  assert.ok(!JSON.stringify(list.headers).includes('ms-secret'), 'never handed to the app');
+
+  const part = await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/recordings/r1/audio', headers: { ...h, range: 'bytes=2-5' } });
+  assert.equal(part.statusCode, 206);
+  assert.equal(part.headers['content-range'], 'bytes 2-5/10');
+  assert.equal(part.body, '2345');
+
+  const created = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/uploads', headers: { ...h, host: 'suslik.example.com', 'x-forwarded-proto': 'https', 'tus-resumable': '1.0.0', 'upload-length': '6', 'upload-metadata': 'filename dGVzdC5tNGE=' } });
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.headers.location, 'https://suslik.example.com/secure/suslik-app/api/v1/meetings/v1/uploads/abc',
+    'tus Location points back through the proxy, absolute (the uploader appends a relative one to its own base)');
+  assert.equal(fake.seen.at(-1).headers['upload-length'], '6');
+
+  const chunk = await app.inject({ method: 'PATCH', url: '/api/v1/meetings/v1/uploads/abc', headers: { ...h, 'tus-resumable': '1.0.0', 'upload-offset': '0', 'content-type': 'application/offset+octet-stream' }, payload: Buffer.from('abcdef') });
+  assert.equal(chunk.statusCode, 204);
+  assert.equal(chunk.headers['upload-offset'], '6');
+  assert.equal(fake.seen.at(-1).body.toString(), 'abcdef', 'the raw chunk reached the meetings service');
+
+});
+
+test('meetings proxy: speed test link for the phone browser, key only, no tokens on the way', async (t) => {
+  const { app, fake, h, testToken } = await setup();
+  t.after(() => fake.server.close());
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/speedtest/link' })).statusCode, 401, 'the link needs the session');
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/speedtest/link', headers: { authorization: `Bearer ${testToken}` } })).statusCode, 403, 'owner only');
+  const link = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/speedtest/link', headers: { ...h, host: 'suslik.example.com', 'x-forwarded-proto': 'https' } });
+  assert.equal(link.statusCode, 200);
+  assert.equal(link.json().url, 'https://suslik.example.com/secure/suslik-app/api/v1/meetings/speedtest?k=good', 'reachable from the phone, not the meetings service\'s internal address');
+  assert.equal(link.json().expires, 123);
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/meetings/speedtest' })).statusCode, 403, 'no key, no page');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/meetings/speedtest?k=bad' })).statusCode, 403, 'the meetings service checks the key');
+  const page = await app.inject({ method: 'GET', url: '/api/v1/meetings/speedtest?k=good' });
+  assert.equal(page.statusCode, 200);
+  assert.ok(page.body.includes('"/secure/suslik-app/api/v1/meetings/speedtest/up?k="'), 'the page posts through the proxy');
+  assert.equal(fake.seen.at(-1).headers.authorization, undefined, "the meetings service's token is not used for the page");
+
+  const up = await app.inject({ method: 'POST', url: '/api/v1/meetings/speedtest/up?k=good', headers: { 'content-type': 'text/plain' }, payload: 'x'.repeat(1000) });
+  assert.equal(up.statusCode, 200);
+  assert.equal(up.json().bytes, 1000);
+});
+
+test('meetings proxy: a naming task says which meeting, speaker and person it was asked for, through restarts of the app', async (t) => {
+  const { app, fake, h } = await setup();
+  t.after(() => fake.server.close());
+  const named = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/recordings/rec%2Dx/speakers/3/name?async=true', headers: { ...h, 'content-type': 'application/json' },
+    payload: { name: 'Person A', person_id: 'p_ian' } });
+  assert.equal(named.statusCode, 202, named.body);
+  assert.equal(named.json().id, 'vt-1');
+  assert.deepEqual({ ...named.json().asked, at: 0 }, { action: 'name', recording: 'rec-x', speaker: 3, voice: null, person: 'p_ian', name: 'Person A', at: 0 });
+  assert.equal(named.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(fake.seen.at(-1).body.toString()), { name: 'Person A', person_id: 'p_ian' }, 'the body still reaches the meetings service whole');
+  assert.equal(fake.seen.at(-1).headers.authorization, 'Bearer ms-secret');
+
+  const voice = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/voices/voice-0007/name?async=true', headers: { ...h, 'content-type': 'application/json' }, payload: { name: 'Ann' } });
+  assert.equal(voice.statusCode, 202);
+  assert.deepEqual({ ...voice.json().asked, at: 0 }, { action: 'name', recording: null, speaker: null, voice: 'voice-0007', person: null, name: 'Ann', at: 0 });
+
+  const list = await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/voices/tasks', headers: h });
+  assert.equal(list.statusCode, 200);
+  const byId = Object.fromEntries(list.json().tasks.map((x) => [x.id, x]));
+  assert.equal(byId['vt-1'].asked.recording, 'rec-x', 'an app that restarts finds the row it was naming');
+  assert.equal(byId['vt-2'].asked.voice, 'voice-0007');
+  assert.equal(byId['vt-other'].asked, undefined, 'a task asked elsewhere passes unchanged');
+
+  const one = await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/voices/tasks/vt-1', headers: h });
+  assert.equal(one.json().asked.speaker, 3);
+  assert.equal(one.json().steps[0].total, 4, "the meetings service's progress passes through");
+  const gone = await app.inject({ method: 'GET', url: '/api/v1/meetings/v1/voices/tasks/vt-gone', headers: h });
+  assert.equal(gone.statusCode, 404, 'a task the meetings service forgot stays forgotten');
+
+  const sync = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/voices/voice-0007/name', headers: { ...h, 'content-type': 'application/json' }, payload: { name: 'Ann' } });
+  assert.deepEqual(sync.json(), { relabelled: 2 }, 'the synchronous call is untouched');
+});

@@ -17,7 +17,11 @@
 #                               gitleaks, which it fetches pinned when not on PATH), pins, licences
 #   scripts/dev reuse           `reuse lint` (REUSE.toml, licences, SPDX lines) on the exported tree
 #   scripts/dev lock            regenerate the hashed requirements*.txt from their .in files
-#                               of their own (MEETING_SYNC_VENV, default under /tmp)
+#   scripts/dev suslik [gateway|meetings]
+#                               the Suslik server's own suites (suslik/): the gateway's feature
+#                               registry and node tests, the meetings service's pytest in a venv
+#                               of its own (SUSLIK_MEETINGS_VENV, default under /tmp; `none` uses
+#                               $PYTHON as it is); both when no part is given
 #   scripts/dev ci              lint + test + compose (what a pull request must pass)
 #
 # Tools that are not on PATH run from pinned images (TOOLS below); nothing is installed.
@@ -80,6 +84,8 @@ cmd_lint() {
       docker run --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
     fi
     echo "actionlint: $(find .github/workflows -name '*.yml' | wc -l) workflows clean"
+    step "workflows: no pull request reaches a self-hosted runner (scripts/check_workflows.py)"
+    "$PYTHON" scripts/check_workflows.py
   fi
 }
 
@@ -162,6 +168,26 @@ cmd_guard() {
   GITLEAKS="$gl" PUBLISH_REQUIRE_GITLEAKS=1 cmd_test "${GUARD_TESTS[@]}" "$@"
 }
 
+cmd_suslik() {
+  local part="${1:-all}"
+  case "$part" in gateway|meetings|all) ;; *) echo "dev: suslik [gateway|meetings]" >&2; exit 2 ;; esac
+  if [ "$part" != meetings ]; then
+    step "suslik gateway: feature registry, npm ci, node tests"
+    (cd suslik && "$PYTHON" scripts/features.py lint && npm ci --no-audit --no-fund && npm test)
+    # keys/ is never in git; the tests use test/test-config.js and must write no key into the checkout
+    test ! -e suslik/keys || { echo "dev: the gateway tests wrote suslik/keys" >&2; return 1; }
+  fi
+  if [ "$part" != gateway ]; then
+    step "suslik meetings: pytest (suslik/meetings/server)"
+    local py="$PYTHON" venv="${SUSLIK_MEETINGS_VENV:-${TMPDIR:-/tmp}/suslik-meetings-venv}"
+    if [ "$venv" != none ]; then
+      [ -x "$venv/bin/python" ] || "$PYTHON" -m venv "$venv"
+      py="$venv/bin/python"
+    fi
+    (cd suslik/meetings/server && "$py" -m pip install -q -r requirements-dev.txt && "$py" -m pytest -q -p no:cacheprovider)
+  fi
+}
+
 cmd_compose() {
   local profiles n total=0 failed=0 mask args i out
   mapfile -t profiles < <(grep -oE 'profiles: \["[a-z-]+"\]' stack/compose.yml | grep -oE '[a-z-]+' | grep -v '^profiles$' | sort -u)
@@ -241,6 +267,7 @@ case "${1:-}" in
   guard) shift; cmd_guard "$@" ;;
   compose) cmd_compose ;;
   go) cmd_go ;;
+  suslik) shift; cmd_suslik "$@" ;;
   e2e) shift; cmd_e2e "$@" ;;
   export) shift; scripts/publish-export.sh "$@" ;;
   gitleaks) gitleaks_bin ;;

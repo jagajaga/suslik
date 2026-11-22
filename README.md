@@ -87,7 +87,7 @@ been proven on a new install is in the last column and on the module's page.
 | [`selfadmin`](docs/modules/selfadmin.md) | the assistant inspects its installation and, with your approval each time, changes it | an authenticator app | experimental, off by default | wiring only |
 | [`logins`](docs/modules/logins.md) | sign-ins with your password manager's saved logins (filled by the host, never shown to the assistant) and Pay / Book only after your code each time; the `concierge` skill does tasks end to end. Proton Pass or Bitwarden / Vaultwarden; others can be added ([docs/LOGIN_PROVIDERS.md](docs/LOGIN_PROVIDERS.md)) | Proton Pass Plus or a bundle with a `Bot` vault, or a Bitwarden / Vaultwarden organization collection `Bot` and a separate account; module `selfadmin` | experimental, off by default | wiring only; proven on the author's server with fake password managers and a test site |
 | [Maps Timeline](docs/modules/timeline.md) | places and trips from a Google Takeout | a Takeout export | experimental | see its page |
-| [`meetings`](docs/modules/meetings.md) | recordings into meeting notes | Suslik's meetings server (built from `meetings/server` of a suslik-gateway checkout (the Suslik server repository)), ElevenLabs and Anthropic keys, a recorder app | **experimental** | the server's own tests run in Suslik's CI; never run by the install test |
+| [`meetings`](docs/modules/meetings.md) | recordings into meeting notes | Suslik's meetings server (built from `suslik/meetings/server`), ElevenLabs and Anthropic keys, a recorder app | **experimental** | the server's own tests run in the `suslik` workflow; never run by the install test |
 | [Maps Timeline](docs/modules/timeline.md) | places, trips, days and tracks from your Google location history (three scripts, run by hand) | a Takeout or a device export | **experimental**: runs on a synthetic export in both formats; real exports vary |
 
 No live accounts yet? Import a Telegram Desktop export or a WhatsApp "Export chat" file and
@@ -225,6 +225,7 @@ exercised on a fresh install.
 | `graph-tools/`, `graphiti-feeder/`, `graph-ui/` | graph queries, importers into the graph, people panel |
 | `telegram-backup/`, `whatsapp-importer/`, `gmail-importer/` | importers into the vault |
 | `proactive/`, `selfadmin/` | briefs, promises, nudges; the self-administration service |
+| `suslik/` | the Suslik server: the gateway of the Suslik apps, its meetings service, and their own compose project ([suslik/README.md](suslik/README.md)) |
 | `docs/` | install guide, security, design, vault format, language support, licensing, module pages |
 
 ## Licence

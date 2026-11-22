@@ -154,7 +154,7 @@ generated config first ([INSTALL.md](INSTALL.md)).
 | `auth` | `edge` (Caddy), `secrets-panel`, `graph-ui`; `authelia` when `AUTH_MODE=domain` | secrets-apply |
 | `sync` | `couchdb`, `bridge` (`stack/sync/bridge/`) | — (the bridge reconciles itself) |
 | `media` | `media-proxy` | — |
-| `meetings` | `meeting-sync` (Suslik's meetings server, built from `meetings/server` of a suslik-gateway checkout, `MEETINGS_SERVER_DIR`) | meetings-incremental, proactive-digest |
+| `meetings` | `meeting-sync` (Suslik's meetings server, built from `suslik/meetings/server`, or `MEETINGS_SERVER_DIR`) | meetings-incremental, proactive-digest |
 | `tailnet` | `ts-openclaw` | — |
 | `telegram` | run-on-demand `telegram-backup`, `graphiti-feeder` | telegram-backup, telegram-incremental |
 | `whatsapp` | run-on-demand `whatsapp-importer`, `media-upload` | whatsapp-import |
@@ -271,7 +271,7 @@ lists) is in `config/rules/` instead (§1).
 
 | Gap | State |
 |---|---|
-| `meetings` | the server is Suslik's (suslik-gateway, `meetings/`) and has its own tests there, but the install test never runs it: transcription needs real keys ([modules/meetings.md](modules/meetings.md)) |
+| `meetings` | the server is Suslik's (`suslik/meetings/`) and has its own tests (the `suslik` workflow), but the install test never runs it: transcription needs real keys ([modules/meetings.md](modules/meetings.md)) |
 | `telegram-backup` as a service | compose service and `./install module login telegram`; everything after the export is proven from a synthetic export, the sign-in and the export need a real account ([modules/telegram.md](modules/telegram.md)) |
 | Modules on a new install | each module page says what has and has not been proven |
 | Images | five are built locally by `./install`; none is published |

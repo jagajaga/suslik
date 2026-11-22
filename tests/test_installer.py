@@ -349,15 +349,16 @@ def test_every_module_states_what_the_install_test_shows_and_the_docs_agree():
     assert "**experimental**" in next(l for l in readme.splitlines() if l.startswith("| [`meetings`]"))
 
 
-def test_the_meetings_server_is_built_from_a_suslik_checkout():
-    # Suslik (suslik-gateway) owns the meetings server; this tree only builds it, from the same
-    # directory stack/compose.yml names.
+def test_the_meetings_server_is_built_from_the_suslik_folder():
+    # Suslik's meetings server lives in suslik/meetings/server; the stack builds it from the same
+    # directory stack/compose.yml names, unless MEETINGS_SERVER_DIR names another.
     assert not os.path.exists(os.path.join(ROOT, "meeting-sync"))
-    sibling = os.path.normpath(os.path.join(ROOT, "..", "suslik-gateway", "meetings", "server"))
-    assert ins.meetings_server_dir({}) == ins.meetings_server_dir({"MEETINGS_SERVER_DIR": ""}) == sibling
+    here = os.path.join(ROOT, "suslik", "meetings", "server")
+    assert os.path.isfile(os.path.join(here, "Dockerfile"))
+    assert ins.meetings_server_dir({}) == ins.meetings_server_dir({"MEETINGS_SERVER_DIR": ""}) == here
     assert ins.meetings_server_dir({"MEETINGS_SERVER_DIR": "/opt/suslik/meetings/server"}) == "/opt/suslik/meetings/server"
     compose = open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read()
-    assert "context: ${MEETINGS_SERVER_DIR:-../suslik-gateway/meetings/server}" in compose
+    assert "context: ${MEETINGS_SERVER_DIR:-./suslik/meetings/server}" in compose
 
 
 def test_the_proxy_is_recreated_only_when_its_config_really_changed():

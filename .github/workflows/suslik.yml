@@ -1,0 +1,56 @@
+# The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's
+# suite. The repository-wide guards (secrets, the keyed deny-list, owner literals, licences,
+# workflows) cover suslik/ in test.yml. GitHub-hosted runners only: nothing here deploys.
+# Every job runs a scripts/dev command, so the same command works on a laptop.
+name: suslik
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suslik-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway:
+    name: gateway (feature registry, node tests, image build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: suslik/package-lock.json
+      - name: scripts/dev suslik gateway
+        run: scripts/dev suslik gateway
+      - name: Container image builds
+        run: docker build -t suslik-gateway:ci suslik
+
+  meetings:
+    name: meetings service (python 3.12, its own requirements)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"   # the server image's python (suslik/meetings/server/Dockerfile)
+          cache: pip
+          cache-dependency-path: suslik/meetings/server/requirements*.txt
+      - name: scripts/dev suslik meetings
+        run: scripts/dev suslik meetings
+        env:
+          PYTHON: python
+          SUSLIK_MEETINGS_VENV: none   # the runner's python is already this job's own

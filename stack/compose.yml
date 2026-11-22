@@ -491,14 +491,13 @@ services:
       - egress
 
   # ── meetings: recorder upload target + transcription ───────────────────────────────
-  # Suslik's meetings server, built from the meetings/server directory of a suslik-gateway
-  # checkout (the Suslik server repository), next to this one by default
-  # (MEETINGS_SERVER_DIR; docs/modules/meetings.md). The mounts and variable names below are
-  # the ones the first host runs with.
+  # Suslik's meetings server, built from suslik/meetings/server of this tree by default
+  # (MEETINGS_SERVER_DIR names another checkout; docs/modules/meetings.md). The mounts and
+  # variable names below are the ones the first host runs with.
   meeting-sync:
     <<: *hardening
     build:
-      context: ${MEETINGS_SERVER_DIR:-../suslik-gateway/meetings/server}
+      context: ${MEETINGS_SERVER_DIR:-./suslik/meetings/server}
     image: ${MEETING_SYNC_IMAGE:-${IMAGE_PREFIX:-mybot}/meeting-sync:${IMAGE_TAG:-latest}}
     profiles: ["meetings"]
     restart: unless-stopped

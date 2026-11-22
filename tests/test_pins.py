@@ -75,8 +75,11 @@ def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
     built = {os.path.join(m["context"], m["dockerfile"]) for m in pins.build_matrix()}
     # the A/B feeder image, the first host's browser image and its Memgraph-capable Graphiti image
     # (docs/MEMGRAPH.md; new installs stay on Neo4j) belong to its own compose file
-    assert set(pins.dockerfiles()) - built <= {"graphiti-feeder/Dockerfile.anthropic", "openclaw-browser/Dockerfile",
-                                               "graphiti/memgraph/Dockerfile"}
+    assert {d for d in pins.dockerfiles() if not d.startswith(pins.OWN_PROJECTS)} - built <= {
+        "graphiti-feeder/Dockerfile.anthropic", "openclaw-browser/Dockerfile", "graphiti/memgraph/Dockerfile"}
+    # the Suslik server's two images are built by suslik/deploy/deploy.sh, and their bases are pinned
+    assert {d for d in pins.dockerfiles() if d.startswith(pins.OWN_PROJECTS)} == {
+        "suslik/Dockerfile", "suslik/meetings/server/Dockerfile"}
     assert len({m["name"] for m in pins.build_matrix()}) == len(pins.build_matrix())
 
 
@@ -96,7 +99,7 @@ def test_update_check_reads_its_pinned_versions_from_the_tree():
 
 
 def test_an_image_built_from_another_repository_is_not_in_the_build_matrix(tmp_path):
-    # the meetings server is built from a suslik-gateway checkout (MEETINGS_SERVER_DIR), not from this tree
+    # a build context named by a variable (the meetings server: MEETINGS_SERVER_DIR) or outside the tree
     (tmp_path / "stack").mkdir()
     (tmp_path / "stack" / "compose.yml").write_text(
         "services:\n  m:\n    build:\n      context: ${MEETINGS_SERVER_DIR:-../suslik-gateway/meetings/server}\n"
