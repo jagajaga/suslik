@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People · knowledge graph</title>
+<style>
+  :root{
+    --bg:oklch(17% 0.01 260); --surface:oklch(22% 0.012 260); --surface2:oklch(26% 0.014 260);
+    --line:oklch(34% 0.01 260); --text:oklch(93% 0.005 260); --dim:oklch(68% 0.01 260);
+    --faint:oklch(56% 0.01 260);
+    --accent:oklch(72% 0.16 250); --accent-soft:oklch(72% 0.16 250 / .14);
+    --good:oklch(72% 0.17 150); --warn:oklch(80% 0.15 78); --warn-soft:oklch(80% 0.15 78 / .14);
+    --group:oklch(74% 0.12 310); --group-soft:oklch(74% 0.12 310 / .14);
+    --radius:13px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.45 ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased}
+  /* ---------- header ---------- */
+  header{position:sticky;top:0;z-index:5;background:var(--bg);
+    border-bottom:1px solid var(--line);padding:16px 26px 14px}
+  .titlebar{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  h1{font-size:19px;margin:0;font-weight:680;letter-spacing:-.015em}
+  h1 .sub{color:var(--faint);font-weight:400;font-size:14px;letter-spacing:0}
+  .counts{margin-left:auto;display:flex;gap:18px;font-size:13px;color:var(--dim)}
+  .counts b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+  .counts .lead b{color:var(--accent)}
+  .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .search{position:relative;flex:1;min-width:240px}
+  .search input{width:100%;padding:10px 12px 10px 36px}
+  .search::before{content:"⌕";position:absolute;left:12px;top:50%;transform:translateY(-50%);
+    color:var(--faint);font-size:17px;pointer-events:none}
+  input,select{background:var(--surface);border:1px solid var(--line);color:var(--text);
+    border-radius:10px;padding:10px 12px;font:inherit;outline:none;transition:border-color .12s}
+  input:focus,select:focus{border-color:var(--accent)}
+  select{cursor:pointer}
+  /* segmented toggles */
+  .seg{display:inline-flex;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+  .seg button{background:transparent;border:none;color:var(--dim);padding:7px 13px;border-radius:7px;
+    cursor:pointer;font:inherit;font-size:13px;white-space:nowrap;transition:.12s}
+  .seg button.on{background:var(--surface2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line)}
+  .seg button:hover:not(.on){color:var(--text)}
+  /* ---------- list ---------- */
+  main{max-width:1080px;margin:0 auto;padding:18px 26px 90px}
+  .listhead{display:grid;grid-template-columns:1fr 92px 132px 120px;gap:14px;
+    padding:0 16px 9px;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint)}
+  .listhead .r{text-align:right}
+  .row{display:grid;grid-template-columns:1fr 92px 132px 120px;gap:14px;align-items:center;
+    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px 16px;margin-bottom:7px;cursor:pointer;transition:border-color .12s,transform .08s}
+  .row:hover{border-color:var(--accent)}
+  .row:active{transform:scale(.997)}
+  .row.uncur{border-left:3px solid var(--warn)}
+  .row .id{display:flex;align-items:center;gap:11px;min-width:0}
+  .avatar{flex:none;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;
+    font-size:14px;font-weight:650;color:var(--bg);background:var(--accent)}
+  .avatar.g{background:var(--group);border-radius:50%}
+  .who{min-width:0}
+  .nm{font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta{font-size:12px;color:var(--faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .num{text-align:right;font-variant-numeric:tabular-nums;font-size:14px;color:var(--text)}
+  .num .u{color:var(--faint);font-size:11px}
+  .when{text-align:right;font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
+  .when.never{color:var(--faint)}
+  .tags{text-align:right;display:flex;gap:6px;justify-content:flex-end;align-items:center;flex-wrap:wrap}
+  .chip{font-size:11px;font-weight:600;padding:3px 9px;border-radius:99px;white-space:nowrap}
+  .chip.dm{color:var(--accent);background:var(--accent-soft)}
+  .chip.group{color:var(--group);background:var(--group-soft)}
+  .chip.uncur{color:var(--warn);background:var(--warn-soft)}
+  .empty{color:var(--dim);text-align:center;padding:60px 0}
+  .loadmore{display:flex;justify-content:center;margin-top:16px}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--text);
+    border-radius:10px;padding:10px 20px;cursor:pointer;font:inherit;transition:.12s}
+  button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+  /* ---------- detail drawer ---------- */
+  .scrim{position:fixed;inset:0;background:oklch(8% 0 0 / .55);backdrop-filter:blur(2px);
+    opacity:0;pointer-events:none;transition:opacity .18s;z-index:10}
+  .scrim.show{opacity:1;pointer-events:auto}
+  .drawer{position:fixed;top:0;right:0;height:100%;width:min(580px,96vw);background:var(--bg);
+    border-left:1px solid var(--line);overflow-y:auto;z-index:11;
+    transform:translateX(100%);transition:transform .22s cubic-bezier(.4,0,.2,1)}
+  .drawer.show{transform:none}
+  .dwrap{padding:24px 28px 60px}
+  .dhead{display:flex;align-items:flex-start;gap:14px}
+  .dhead .avatar{width:46px;height:46px;font-size:17px;border-radius:13px}
+  .dhead .avatar.g{border-radius:50%}
+  .dtitle{flex:1;min-width:0}
+  .dtitle h2{margin:0;font-size:22px;font-weight:680;letter-spacing:-.02em;
+    word-break:break-word}
+  .dtitle .dmeta{color:var(--dim);font-size:13px;margin-top:3px}
+  .close{flex:none;background:transparent;border:1px solid var(--line);color:var(--dim);
+    width:34px;height:34px;border-radius:9px;cursor:pointer;font-size:16px;line-height:1}
+  .close:hover{color:var(--text);border-color:var(--accent)}
+  .statline{display:flex;gap:10px;margin:18px 0 4px;flex-wrap:wrap}
+  .stat{flex:1;min-width:96px;background:var(--surface);border:1px solid var(--line);
+    border-radius:11px;padding:11px 13px}
+  .stat .v{font-size:20px;font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+  .stat .k{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);margin-top:2px}
+  .sec{margin-top:22px}
+  .sec>h3{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);
+    margin:0 0 10px;font-weight:700}
+  /* edit form */
+  .editcard{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+  .editcard.uncur{border-color:color-mix(in oklch,var(--warn),transparent 55%)}
+  .fl{display:block;font-size:12px;color:var(--dim);margin:0 0 6px}
+  .editcard input[type=text]{width:100%}
+  .aliases{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 4px}
+  .alias{display:inline-flex;align-items:center;gap:7px;background:var(--surface2);
+    border:1px solid var(--line);border-radius:99px;padding:5px 7px 5px 12px;font-size:13px}
+  .alias button{background:none;border:none;color:var(--faint);cursor:pointer;font-size:15px;line-height:1;padding:0}
+  .alias button:hover{color:var(--bad,oklch(67% .2 25))}
+  .aliasadd{display:flex;gap:8px;margin-top:8px}
+  .aliasadd input{flex:1}
+  /* candidate aliases detected from the graph — ghost chips you tap to add */
+  .candidates{margin-top:14px;padding-top:13px;border-top:1px dashed var(--line)}
+  .candidates .ch{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);
+    margin:0 0 8px;display:flex;align-items:baseline;gap:7px}
+  .candidates .ch .hint{text-transform:none;letter-spacing:0;color:var(--faint);font-size:12px}
+  .candrow{display:flex;flex-wrap:wrap;gap:7px}
+  .cand{display:inline-flex;align-items:center;gap:7px;background:transparent;cursor:pointer;
+    border:1px dashed var(--line);border-radius:99px;padding:5px 12px;font-size:13px;color:var(--text);
+    font:inherit;font-size:13px;transition:border-color .12s,background .12s,color .12s}
+  .cand:hover{border-color:var(--accent);border-style:solid;background:var(--accent-soft);color:var(--accent)}
+  .cand .ck{flex:none;color:var(--faint);font-size:12px;width:1.1em;text-align:center}
+  .cand:hover .ck{color:var(--accent)}
+  .cand .cm{color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+  .cand .plus{color:var(--faint);font-size:14px;line-height:1;margin-left:1px}
+  .cand:hover .plus{color:var(--accent)}
+  .save{display:flex;align-items:center;gap:12px;margin-top:14px}
+  button.act{background:var(--accent);color:oklch(18% .02 260);border:none;border-radius:9px;
+    padding:10px 20px;font-weight:650;font-size:14px;cursor:pointer;transition:.12s}
+  button.act:hover{filter:brightness(1.08)}
+  button.act:disabled{opacity:.5;cursor:default;filter:none}
+  .savemsg{font-size:13px;color:var(--good)}
+  /* facts */
+  .facts{display:flex;flex-direction:column;gap:0;max-height:340px;overflow-y:auto;
+    border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+  .fact{padding:11px 14px;font-size:14px;line-height:1.5;border-bottom:1px solid var(--line)}
+  .fact:last-child{border-bottom:none}
+  .fact:nth-child(odd){background:oklch(24% .012 260)}
+  /* entities */
+  .ents{display:flex;flex-wrap:wrap;gap:7px}
+  .ent{display:inline-flex;align-items:center;gap:7px;background:var(--surface);
+    border:1px solid var(--line);border-radius:99px;padding:5px 12px;font-size:13px}
+  .ent .lk{color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+  .mut{color:var(--faint)}
+  /* toast */
+  .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:var(--surface2);border:1px solid var(--line);padding:12px 20px;border-radius:11px;
+    z-index:30;opacity:0;pointer-events:none;transition:.2s;font-size:14px}
+  .toast.show{opacity:1;transform:translateX(-50%)}
+  .toast.err{border-color:var(--bad,oklch(67% .2 25))}
+  .skel{height:70px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    margin-bottom:7px;animation:pulse 1.3s ease-in-out infinite}
+  @keyframes pulse{50%{opacity:.5}}
+</style>
+</head>
+<body>
+<header>
+  <div class="titlebar">
+    <h1>People <span class="sub">· grounded knowledge graph</span></h1>
+    <div class="counts" id="counts"><span>…</span></div>
+  </div>
+  <div class="controls">
+    <div class="search"><input type="search" id="q" placeholder="Search by name…" autocomplete="off"></div>
+    <div class="seg" id="kindseg">
+      <button data-v="all" class="on">All</button>
+      <button data-v="dm">DMs</button>
+      <button data-v="group">Groups</button>
+    </div>
+    <div class="seg" id="curseg">
+      <button data-v="all" class="on">Everyone</button>
+      <button data-v="curated">Named</button>
+      <button data-v="uncurated">Unnamed</button>
+    </div>
+    <select id="sort">
+      <option value="facts">Most facts</option>
+      <option value="last_activity">Recent activity</option>
+      <option value="name">Name A–Z</option>
+    </select>
+  </div>
+</header>
+
+<main>
+  <div class="listhead">
+    <span>Person / chat</span><span class="r">Facts</span><span class="r">Last activity</span><span class="r"></span>
+  </div>
+  <div id="list"></div>
+  <div class="loadmore"><button class="ghost" id="more" style="display:none">Load more</button></div>
+</main>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-label="Person detail"></aside>
+<div class="toast" id="toast"></div>
+
+<script>
+const CSRF="__CSRF__";
+// Page is mounted at /secure/people_merge (Caddy strips that prefix before the app sees it).
+// All API calls must carry that prefix or they'd resolve to the domain root (hitting Authelia).
+const BASE=location.pathname.replace(/\/+$/,"");
+const $=s=>document.querySelector(s);
+const api=p=>fetch(BASE+p).then(r=>r.json());
+const post=(p,b)=>fetch(BASE+p,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF":CSRF},
+  body:JSON.stringify(b)}).then(r=>r.json());
+const esc=s=>(s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+const nf=n=>(n||0).toLocaleString();
+
+let state={kind:"all",curated:"all",sort:"facts",search:""};
+let people=[], skip=0, total=0, loading=false;
+
+function toast(m,err){const t=$("#toast");t.textContent=m;t.classList.toggle("err",!!err);
+  t.classList.add("show");clearTimeout(toast._t);toast._t=setTimeout(()=>t.classList.remove("show"),2800);}
+function initials(n){const p=(n||"?").trim().split(/\s+/).filter(Boolean);
+  return ((p[0]||"?")[0]+(p.length>1?p[p.length-1][0]:"")).toUpperCase();}
+
+async function refreshCounts(){
+  try{const s=await api("/api/stats");
+    $("#counts").innerHTML=
+      `<span class="lead"><b>${nf(s.people)}</b> people</span>`+
+      `<span><b>${nf(s.dm)}</b> DMs · <b>${nf(s.group)}</b> groups</span>`+
+      `<span><b>${nf(s.curated)}</b> named · <b>${nf(s.uncurated)}</b> unnamed</span>`;
+  }catch(e){$("#counts").innerHTML='<span class="mut">graph unreachable</span>';}
+}
+
+// ---------- list ----------
+function row(p){
+  const d=document.createElement("div");
+  d.className="row"+(p.curated?"":" uncur");
+  const av=p.kind==="group"?"avatar g":"avatar";
+  const sub=p.curated&&p.aliases&&p.aliases.length>1
+      ? esc(p.aliases.filter(a=>a!==p.name).slice(0,3).join(", "))
+      : (p.kind==="group"?"group chat":"direct messages")+` · ${nf(p.entities)} entities`;
+  const tags=[`<span class="chip ${p.kind}">${p.kind==="group"?"group":"DM"}</span>`];
+  if(!p.curated)tags.push('<span class="chip uncur">unnamed</span>');
+  d.innerHTML=
+    `<div class="id"><div class="${av}">${esc(initials(p.name))}</div>
+       <div class="who"><div class="nm">${esc(p.name)}</div><div class="meta">${sub}</div></div></div>
+     <div class="num">${nf(p.facts)} <span class="u">facts</span></div>
+     <div class="when ${p.last_activity?"":"never"}">${p.last_activity||"—"}</div>
+     <div class="tags">${tags.join("")}</div>`;
+  d.addEventListener("click",()=>openPerson(p.group_id));
+  return d;
+}
+async function loadPeople(reset){
+  if(loading)return; loading=true;
+  if(reset){skip=0;people=[];total=0;
+    $("#list").innerHTML='<div class="skel"></div><div class="skel"></div><div class="skel"></div>';}
+  const qs=`search=${encodeURIComponent(state.search)}&sort=${state.sort}&kind=${state.kind}`+
+           `&curated=${state.curated}&skip=${skip}&limit=50`;
+  let r; try{r=await api("/api/people?"+qs);}catch(e){loading=false;
+    if(reset)$("#list").innerHTML='<div class="empty">Could not reach the graph.</div>';return;}
+  if(reset)$("#list").innerHTML="";
+  total=r.total; people=people.concat(r.people); skip+=r.people.length;
+  const L=$("#list");
+  if(reset&&!r.people.length){L.innerHTML='<div class="empty">No people match these filters.</div>';}
+  else r.people.forEach(p=>L.appendChild(row(p)));
+  $("#more").style.display=skip<total?"inline-block":"none";
+  loading=false;
+}
+
+// ---------- detail drawer ----------
+function closeDrawer(){$("#drawer").classList.remove("show");$("#scrim").classList.remove("show");}
+$("#scrim").addEventListener("click",closeDrawer);
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeDrawer();});
+
+let cur=null;          // currently open person payload
+let editAliases=[];    // working alias list in the edit form
+
+async function openPerson(gid){
+  $("#scrim").classList.add("show");$("#drawer").classList.add("show");
+  $("#drawer").innerHTML='<div class="dwrap"><div class="empty">Loading…</div></div>';
+  let p; try{p=await api("/api/person/"+encodeURIComponent(gid));}
+  catch(e){return $("#drawer").innerHTML='<div class="dwrap"><div class="empty">Failed to load.</div></div>';}
+  if(p.error){$("#drawer").innerHTML=`<div class="dwrap"><div class="empty">${esc(p.error)}</div></div>`;return;}
+  cur=p; renderDrawer();
+}
+function renderDrawer(){
+  const p=cur, curated=!!p.roster;
+  // prefill aliases: roster aliases if named; else seed the detected name so it's kept as an alias
+  // when you set a proper canonical (e.g. detected "Варюша" stays an alias after you name them "Варя").
+  editAliases=(p.roster&&p.roster.aliases&&p.roster.aliases.length?p.roster.aliases.slice()
+               :(p.name?[p.name]:[]));
+  const av=p.kind==="group"?"avatar g":"avatar";
+  const facts=(p.facts||[]).map(f=>`<div class="fact">${esc(f)}</div>`).join("")
+      ||'<div class="fact mut">No facts recorded in this namespace yet.</div>';
+  const ents=(p.top_entities||[]).filter(e=>e.name).map(e=>
+      `<span class="ent">${esc(e.name)}<span class="lk">${nf(e.links)}</span></span>`).join("")
+      ||'<span class="mut">none</span>';
+  $("#drawer").innerHTML=`<div class="dwrap">
+    <div class="dhead">
+      <div class="${av}">${esc(initials(p.name))}</div>
+      <div class="dtitle"><h2>${esc(p.name)}</h2>
+        <div class="dmeta">${p.kind==="group"?"group chat":"direct messages"}
+          · <span class="mut">${esc(p.group_id)}</span></div></div>
+      <button class="close" id="dclose" aria-label="Close">✕</button>
+    </div>
+    <div class="statline">
+      <div class="stat"><div class="v">${nf((p.facts||[]).length)}${(p.facts||[]).length>=50?"+":""}</div><div class="k">facts shown</div></div>
+      <div class="stat"><div class="v">${nf(p.episode_count)}</div><div class="k">episodes</div></div>
+      <div class="stat"><div class="v" style="font-size:15px;padding-top:4px">${p.last_activity||"—"}</div><div class="k">last activity</div></div>
+    </div>
+
+    <div class="sec"><h3>Identity ${curated?"":"· <span style='color:var(--warn)'>unnamed</span>"}</h3>
+      <div class="editcard ${curated?"":"uncur"}">
+        <label class="fl" for="canon">Canonical name</label>
+        <input type="text" id="canon" value="${esc(p.roster?p.roster.canonical:p.name)}" placeholder="e.g. Донат">
+        <label class="fl" style="margin-top:12px">Aliases</label>
+        <div class="aliases" id="aliasbox"></div>
+        <div class="aliasadd"><input type="text" id="newalias" placeholder="add an alias…" autocomplete="off">
+          <button class="ghost" id="addalias">Add</button></div>
+        <div class="candidates" id="candidates" style="display:none">
+          <p class="ch">Detected in this chat <span class="hint">— tap to add</span></p>
+          <div class="candrow" id="candrow"></div>
+        </div>
+        ${p.kind==="group"?"":`
+        <div class="candidates" id="nickdetect">
+          <p class="ch">Nicknames <span class="hint">— mined from the transcript by AI</span></p>
+          <button type="button" class="ghost" id="nickbtn">Detect nicknames (AI)</button>
+          <div class="candrow" id="nickrow" style="margin-top:8px"></div>
+          <p class="fl" id="nicknote" style="display:none;margin-top:8px"></p>
+        </div>`}
+        <div class="save"><button class="act" id="saveroster">Save to roster</button>
+          <span class="savemsg" id="savemsg"></span></div>
+        <div class="fl" style="margin-top:10px">Writes the roster only — drives future ingestion &amp; this panel's display name. Graph nodes are not renamed.</div>
+      </div></div>
+
+    <div class="sec"><h3>Top entities in this namespace</h3><div class="ents">${ents}</div></div>
+    <div class="sec"><h3>Facts (recent, human-readable)</h3><div class="facts">${facts}</div></div>
+  </div>`;
+  $("#dclose").addEventListener("click",closeDrawer);
+  renderAliasChips();
+  renderCandidates();
+  $("#addalias").addEventListener("click",addAlias);
+  $("#newalias").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();addAlias();}});
+  $("#saveroster").addEventListener("click",saveRoster);
+  const nb=$("#nickbtn"); if(nb)nb.addEventListener("click",detectNicknames);
+}
+// on-demand AI nickname detection: mine the transcript for vocatives, render survivors as ghost
+// chips identical to the graph candidates (tap to add to editAliases). Always fails soft.
+let detectedNicks=[];
+async function detectNicknames(){
+  const btn=$("#nickbtn"), note=$("#nicknote");
+  if(!btn)return;
+  btn.disabled=true; const label=btn.textContent; btn.textContent="Scanning transcript…";
+  if(note)note.style.display="none";
+  let r; try{r=await post("/api/detect_nicknames",{group_id:cur.group_id});}
+  catch(e){r={nicknames:[],note:"request failed"};}
+  btn.disabled=false; btn.textContent=label;
+  detectedNicks=(r&&r.nicknames)||[];
+  renderNicknames();
+  if(note){
+    const msg=(r&&r.note)||(detectedNicks.length?"":"no nicknames found");
+    if(msg){note.textContent=msg;note.style.display="";}
+  }
+}
+function renderNicknames(){
+  const row=$("#nickrow"); if(!row)return;
+  const have=new Set(editAliases.map(a=>a.toLowerCase()));
+  const list=detectedNicks.filter(n=>n&&!have.has(n.toLowerCase()));
+  row.innerHTML=list.map(n=>
+    `<button type="button" class="cand" data-name="${esc(n)}" title="add as alias (nickname)">`+
+    `<span class="ck">~</span>${esc(n)}<span class="plus">+</span></button>`).join("");
+  row.querySelectorAll(".cand").forEach(b=>
+    b.addEventListener("click",()=>{addCandidate(b.dataset.name);renderNicknames();}));
+}
+function renderAliasChips(){
+  $("#aliasbox").innerHTML=editAliases.length
+    ? editAliases.map((a,i)=>`<span class="alias">${esc(a)}<button data-i="${i}" aria-label="remove">✕</button></span>`).join("")
+    : '<span class="mut" style="font-size:13px">No aliases yet.</span>';
+  $("#aliasbox").querySelectorAll("button").forEach(b=>
+    b.addEventListener("click",()=>{editAliases.splice(+b.dataset.i,1);renderAliasChips();renderCandidates();}));
+}
+// candidate aliases detected from the graph — only those not already in editAliases.
+const CAND_GLYPH={handle:"@",email:"✉",name:"~"};
+function renderCandidates(){
+  const box=$("#candidates"); if(!box)return;
+  const have=new Set(editAliases.map(a=>a.toLowerCase()));
+  const list=((cur&&cur.candidates)||[]).filter(c=>c.name&&!have.has(c.name.toLowerCase()));
+  if(!list.length){box.style.display="none";$("#candrow").innerHTML="";return;}
+  box.style.display="";
+  $("#candrow").innerHTML=list.map(c=>
+    `<button type="button" class="cand" data-name="${esc(c.name)}" title="add as alias (${esc(c.kind)})">`+
+    `<span class="ck">${CAND_GLYPH[c.kind]||"~"}</span>${esc(c.name)}`+
+    `<span class="cm">${nf(c.mentions)}</span><span class="plus">+</span></button>`).join("");
+  $("#candrow").querySelectorAll(".cand").forEach(b=>
+    b.addEventListener("click",()=>addCandidate(b.dataset.name)));
+}
+function addCandidate(name){
+  if(name&&!editAliases.some(a=>a.toLowerCase()===name.toLowerCase()))editAliases.push(name);
+  renderAliasChips(); renderCandidates();
+}
+function addAlias(){
+  const v=$("#newalias").value.trim();
+  if(!v)return;
+  if(!editAliases.includes(v))editAliases.push(v);
+  $("#newalias").value=""; renderAliasChips(); renderCandidates(); $("#newalias").focus();
+}
+async function saveRoster(){
+  const canonical=$("#canon").value.trim();
+  if(!canonical)return toast("Canonical name is required",true);
+  const btn=$("#saveroster"); btn.disabled=true;
+  const r=await post("/api/save",{group_id:cur.group_id,canonical,aliases:editAliases});
+  btn.disabled=false;
+  if(r.error)return toast(r.error,true);
+  // reflect the now-curated state locally
+  cur.name=r.entry.canonical;
+  cur.roster={canonical:r.entry.canonical,aliases:r.entry.aliases};
+  $("#savemsg").textContent="Saved ✓"; setTimeout(()=>{const m=$("#savemsg");if(m)m.textContent="";},2400);
+  toast("Saved to roster");
+  renderDrawer();                 // re-render so the unnamed badge clears
+  refreshCounts();
+  loadPeople(true);               // refresh the list so the row's badge updates
+}
+
+// ---------- wiring ----------
+function seg(id,key){
+  $("#"+id).addEventListener("click",e=>{
+    const b=e.target.closest("button"); if(!b)return;
+    $("#"+id).querySelectorAll("button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on"); state[key]=b.dataset.v; loadPeople(true);
+  });
+}
+seg("kindseg","kind"); seg("curseg","curated");
+$("#sort").addEventListener("change",()=>{state.sort=$("#sort").value;loadPeople(true);});
+let qt; $("#q").addEventListener("input",()=>{clearTimeout(qt);
+  qt=setTimeout(()=>{state.search=$("#q").value.trim();loadPeople(true);},220);});
+$("#more").addEventListener("click",()=>loadPeople(false));
+
+refreshCounts(); loadPeople(true);
+</script>
+</body>
+</html>

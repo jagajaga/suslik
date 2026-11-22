@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# exit-node — flip the bot's HEADLESS BROWSER between the server's IP and the owner's
+# home Tailscale exit node (EXIT_NODE_HOST), on demand. Only the browser's web traffic is affected (it routes through
+# the ts-openclaw Tailscale SOCKS5 proxy); Telegram + the LLM stay direct, so the bot
+# stays fast either way. Talks straight to the sidecar, so it works even if the bot
+# itself is busy.
+#
+#   exit-node on       # browsing appears from home (the exit node)
+#   exit-node off      # browsing appears from the server
+#   exit-node status   # current state + the IP the browser appears as
+set -euo pipefail
+
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/instance_settings.sh"
+PROJECT="${COMPOSE_PROJECT_NAME:-suslik}"
+SIDE="${OPENCLAW_TS_SIDECAR:-$PROJECT-ts-openclaw-1}"
+GW="${OPENCLAW_GATEWAY:-$PROJECT-openclaw-gateway-1}"
+NODE="${EXIT_NODE_HOST:-}"   # the exit node (tailnet IP or name)
+
+# The IP the browser appears as = the proxy's egress (fetched through the socks5 proxy).
+browser_ip() { docker exec "$GW" curl -s --max-time 8 --socks5-hostname ts-openclaw:1055 http://api.ipify.org 2>/dev/null || echo '?'; }
+
+case "${1:-status}" in
+  on)
+    [ -n "$NODE" ] || { echo "set EXIT_NODE_HOST in config/instance.env" >&2; exit 1; }
+    docker exec "$SIDE" tailscale set --exit-node="$NODE" --exit-node-allow-lan-access=true
+    sleep 3
+    echo "🟢 browser exit ON  → browsing appears from $(browser_ip) (home)"
+    ;;
+  off)
+    docker exec "$SIDE" tailscale set --exit-node=
+    sleep 2
+    echo "⚪ browser exit OFF → browsing appears from $(browser_ip) (server)"
+    ;;
+  status)
+    # Authoritative: a non-empty ExitNodeID in prefs = exit on (the status line
+    # shows "idle; exit node" in userspace mode, so don't grep the status text).
+    if docker exec "$SIDE" sh -c 'tailscale debug prefs 2>/dev/null | grep -q "\"ExitNodeID\": \"[^\"]"'; then
+      echo "🟢 browser exit ON  → browsing appears from $(browser_ip)"
+    else
+      echo "⚪ browser exit OFF → browsing appears from $(browser_ip)"
+    fi
+    ;;
+  *)
+    echo "usage: exit-node [on|off|status]" >&2; exit 1 ;;
+esac

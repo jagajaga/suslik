@@ -1,0 +1,145 @@
+# Secrets — never commit
+.env
+secrets.env
+openclaw/.auth-secrets/
+
+# Runtime state (bind-mounted into the gateway)
+openclaw/workspace/
+openclaw/logs/
+openclaw/identity/
+openclaw/devices/
+openclaw/telegram/
+openclaw/exec-approvals.json
+openclaw/update-check.json
+openclaw/agents/*/sessions/
+
+# Secrets panel sandbox (staged.json transiently holds real values; status/audit are runtime)
+secrets-panel/data/
+
+# Backfill runtime
+backfill*.log
+.backfill.lock
+.monitor/
+
+# WhatsApp importer sandbox — tokens, 64-hex key, encrypted backups, decrypted msgstore.db
+whatsapp-importer/data/
+data/whatsapp-messages.jsonl
+data/calendar-events.jsonl
+
+# Backups
+*.bak-*
+
+# Python / tests
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+whatsapp-importer/data/google-contacts.json
+data/shards/
+backfill-shard-*.log
+.shard-*.lock
+.shards.lock
+
+# MyBench eval (move #3): real personal data — never commit
+# (real vault slice, raw qrels, eval roster, run outputs — all local-only)
+eval/data/
+# sdd progress ledger (local scratch)
+.superpowers/
+
+# --- Audit 2026-07-02: untrack committed secrets / PII / runtime state ---
+openclaw/agents/
+openclaw/memory/
+openclaw/plugin-state/
+openclaw/tasks/
+openclaw/cron/jobs-state.json
+openclaw/cron/*.bak
+data/aliases.json
+data/aliases-tier2.json
+graphiti-feeder/roster.json
+*.log
+docs/audit/AUDIT_FINDINGS.md
+
+# write-like-me: real messages + per-iteration outputs are PII — never commit
+voice/corpus/
+voice/dataset/
+voice/_overnight.sh
+voice/_overnight.log
+
+# --- Phase 0 packaging 2026-07-14: host runtime state / local clutter ---
+# feeder locks + deploy markers at repo root
+.gshard-*.lock
+.incremental.lock
+.gmail-incremental.lock
+.daykey-deployed
+.seed-upto
+.ab-test-done
+# local backups (any *.bak suffix; *.bak-* already covered above)
+*.bak
+# openclaw cron-store migration leftovers (retired jobs.json / runs / flows)
+*.migrated
+# root data/ is generated local data (conv-names, aliases, shards) — PII, never commit
+/data/
+# openclaw runtime state written by the live gateway
+openclaw/openclaw.json.last-good
+openclaw/cron/
+openclaw/media/
+openclaw/state/
+openclaw/browser/
+openclaw/canvas/
+openclaw/flows/
+openclaw/skill-workshop/
+openclaw/workspace-attestations/
+# 75 MB rclone binary vendored for the media-proxy image build — never commit
+media-proxy/rclone
+
+# People registry database (identity of everyone the owner knows)
+openclaw/people-registry/
+
+# Proactive features: runtime state (promises.db, config, LLM usage log) + calendar upcoming export
+openclaw/proactive/
+data/calendar-upcoming.jsonl
+data/calendar-settings.json
+
+# --- Packaging step 1 (2026-10-13): the instance's own settings and rule files ---
+# (examples are committed as *.example.*; see docs/PACKAGING.md)
+config/instance.env
+config/rules/*.json
+!config/rules/*.example.json
+
+# --- Packaging step 1: remaining host runtime state ---
+# every lock file at the repo root (feeders, link-people, meetings, ...)
+/.*.lock
+# one-off A/B report with real extracted facts
+ab-report.txt
+# gateway-managed state under openclaw/ (plugin skill links point into the container image)
+openclaw/plugin-skills/
+openclaw/backups/
+openclaw/cache/
+openclaw/credentials/
+openclaw/extensions/
+openclaw/npm/
+openclaw/tmp/
+openclaw/session-sqlite-migration-runs/
+openclaw/config-journal-fingerprint.key
+openclaw/openclaw.json.bak.*
+openclaw/*.migrated.*
+# the importer sandbox is a symlink to $WHATSAPP_DATA_DIR on this host
+whatsapp-importer/data
+
+# Generated stack config and per-service secret files (scripts/stack-init.py)
+state/
+
+# Self-administration: the request and result files of the assistant (runtime)
+openclaw/selfadmin/
+openclaw/garmin/
+
+# Keys, tokens and signing material — never commit
+keys/
+*.token
+*.key
+*.jks
+*.keystore
+*.p12
+*.p8
+local.properties

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Daily incremental ingestion (runs only AFTER day-key mode is deployed). In day-key mode the feeder
+# ingests only days not already in the graph, so this picks up BOTH new Telegram activity and any
+# newly-uploaded old files — without re-doing or duplicating anything. flock = one run at a time; a hard
+# timeout guards against a stuck pass (the per-episode SIGALRM/circuit-breaker still apply inside).
+#
+# Lanes: TG_LANES (default 3) feeders run side by side, each over ALL chats from a different starting point
+# (feeder.py "lanes"). A chat is fed only under a lock on its namespace (tg_<id> / tgchat_<id>), and its
+# watermark is re-read under that lock and merged back key by key, so two lanes never feed the same chat and
+# never overwrite each other's progress. Every pass takes one of the host-wide feeder slots and waits for
+# free memory first (scripts/feeder-guard.sh). TG_LANES=1 is the old one-feeder run.
+# Log: incremental.log (each pass's output as a block, plus "lane N pass P rc=..." lines);
+# the pass now running: /tmp/feeder-tg.*/laneN.out.
+set -u
+export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
+. config/instance_settings.sh || exit 1
+. scripts/feeder-guard.sh || exit 1
+LOG=incremental.log
+log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
+
+# Extraction model for NEW content — matches the backfill: DeepSeek-V4-Flash via its OpenAI-compatible
+# API (LLM=DeepSeek, embeddings=OpenAI; key from DEEPSEEK_API_KEY). Cheap (~$0.02/ep), good quality,
+# no Anthropic cap. (V4-Pro was too slow for bulk: ~0.3 ep/min.) Override INC_LLM_MODEL to switch.
+INC_SERVICE="${INC_SERVICE:-graphiti-feeder}"
+INC_PROFILE="${INC_PROFILE:-feeder}"
+INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-openai}"
+INC_LLM_MODEL="${INC_LLM_MODEL:-${GRAPH_LLM_MODEL:-deepseek-v4-flash}}"
+INC_LLM_BASE_URL="${INC_LLM_BASE_URL:-${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}}"
+LANES="${TG_LANES:-3}"
+PASS_S="${TG_PASS_S:-7200}"      # a pass is capped at 2 h; it stops by itself between days 10 min before
+PROJECT=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)
+PROJECT="${PROJECT:-$(basename "$PWD")}"
+
+# Only run once day-key is actually deployed (the marker is written by deploy-daykey.sh).
+[ -f .daykey-deployed ] || { log "day-key not deployed yet; skipping"; exit 0; }
+
+exec 9>./.incremental.lock
+flock -n 9 || { log "previous incremental still running; skipping"; exit 0; }
+
+log "incremental start ($LANES lane(s))"
+RUN_DIR=$(mktemp -d /tmp/feeder-tg.XXXXXX)
+# Leftovers of an earlier run (it held this lock, so none of its passes is still wanted).
+docker ps -q --filter name=graphiti-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
+# One-shot repair (requested by writing a YYYY-MM-DD into .seed-upto): days ingested while they were still
+# going (day-key before the per-day newest time existed) get the graph's newest message time, so the passes
+# below send the rest of each day as "(cont.)" episodes. Before the lanes start: it rewrites the feeder state.
+if [ -s .seed-upto ]; then
+  timeout 1800 docker-compose --profile "$INC_PROFILE" run --rm --no-deps \
+    -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
+    "$INC_SERVICE" --seed-upto "$(head -c 10 .seed-upto)" >"$RUN_DIR/seed.out" 2>&1 && rm -f .seed-upto
+  cat "$RUN_DIR/seed.out" >> "$LOG"
+fi
+
+# One lane: passes until a pass sends nothing (what is left is then being fed by another lane, which keeps
+# going until it too finds nothing). Hard cap of 12 passes (~24 h).
+lane() {
+  local i=$1 pass rc done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$1"
+  for pass in $(seq 1 12); do
+    feeder_wait_resources 3600 || { log "lane $i: host busy for 1 h ($FEEDER_RESOURCES_WHY); the next run resumes"; break; }
+    feeder_slot_acquire 21600 || { log "lane $i: no feeder slot free for 6 h; the next run resumes"; break; }
+    docker rm -f "$cname" >/dev/null 2>&1 || true
+    timeout "$PASS_S" docker-compose --profile "$INC_PROFILE" run --rm --no-deps --name "$cname" \
+      -e FEEDER_LLM_PROVIDER="$INC_LLM_PROVIDER" -e FEEDER_LLM_MODEL="$INC_LLM_MODEL" \
+      -e FEEDER_LLM_BASE_URL="$INC_LLM_BASE_URL" \
+      -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
+      -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) \
+      "$INC_SERVICE" --all >"$out" 2>&1 </dev/null
+    rc=$?
+    docker stop -t 5 "$cname" >/dev/null 2>&1 || true     # after a time-out the container outlives its client
+    feeder_slot_release
+    ( flock 7; cat "$out" >> "$LOG" ) 7>./.incremental-log.lock
+    done_line=$(grep -E '^(done|aborted):' "$out" | tail -1)
+    log "lane $i pass $pass rc=$rc: $done_line"
+    if [ "$rc" = 0 ] && printf '%s' "$done_line" | grep -qE '^done: 0 episode' \
+       && ! printf '%s' "$done_line" | grep -q 'stopped early'; then
+      log "lane $i caught up"
+      break
+    fi
+    [ "$rc" = 3 ] && sleep 300          # circuit breaker (API/graph outage): let it recover first
+  done
+}
+
+for i in $(seq 1 "$LANES"); do
+  lane "$i" &
+  sleep 20                              # stagger: the lanes' corpus scans and graph connections
+done
+wait
+all=1
+for f in "$RUN_DIR"/lane*.out; do grep -qE '^done: 0 episode' "$f" 2>/dev/null || all=0; done
+[ "$all" = 1 ] && log "caught up"
+rm -rf "$RUN_DIR"
+log "incremental end"
+exit 0

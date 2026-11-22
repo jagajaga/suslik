@@ -1,0 +1,711 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Payments approved by the owner's own words (selfadmin/payments.py).
+
+The invariants:
+  * the card is read and handed to the browser only after: payments are on; a summary made by
+    the host was shown in a direct chat with the owner; the owner's NEXT message there approves
+    it in words; that message is his (his Telegram id marked as owner, or his Suslik app with
+    the Suslik gateway's own copy); and the amount is within the summary and the limits;
+  * the total on the page is checked again when the card is typed and just before the click;
+  * a summary pays once;
+  * no card number or CVC is in any result, record, log, audit line or panel file.
+"""
+import json
+import os
+import sqlite3
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from test_selfadmin import T0, code_at, env, everything_written, new_id, send  # noqa: E402,F401
+from test_logins import PSL  # noqa: E402
+from selfadmin import cdpfill, domains, payments, store, understand  # noqa: E402
+
+NUMBER = "4242424242424242"
+CVC = "314"
+OWNER = "100000001"                     # TELEGRAM_OWNER_ID of tests/fixtures/instance.env
+MAIN = "agent:main:main"
+THREAD = f"agent:main:main:thread:{OWNER}:5001"
+GROUP = "agent:main:telegram:group:-100123"
+ORIGIN = "https://shop.example.com"
+
+
+# What the host's model answers (selfadmin/understand.py), as it answered on typical replies when
+# measured; anything not listed is "unavailable", which must never approve.
+REPLIES = {
+    "pay": "approve", "Pay": "approve", "yes pay €79": ("approve", "79", "EUR"), "да, оплачивай": "approve",
+    "оплати": "approve", "go ahead and pay": "approve", "pay 80": ("approve", "80", ""), "оплачивай": "approve",
+    "yes": "approve", "да": "approve", "ok": "approve", "Ок": "approve", "давай": "approve", "👍": "approve",
+    "sure": "approve", "конечно": "approve", "go": "approve", "Yes": "approve", "✓ Pay €79.00": "approve",
+    "давай позже": "decline", "да, но подожди": "decline", "nice photo": "unrelated", "хм": "unclear",
+    "don't pay": "decline", "не оплачивай": "decline", "wait, pay later": "decline", "pay 70": ("approve", "70", ""),
+    "yes pay €70": ("approve", "70", "EUR"), "pay 79 USD": ("approve", "79", "USD"), "cancel": "decline",
+    "стоп, подожди": "decline", "Отправь": "unrelated", "Done": "unrelated",
+}
+SETTINGS = {
+    "поставь лимит 120 за платёж и 450 в месяц": (True, "120", "450", "", ""),
+    "Set the limit to 300 per payment and 900 a month": (True, "300", "900", "", ""),
+    "limit 900 per month": (True, "", "900", "", ""), "поставь 120 за платёж": (True, "120", "", "", ""),
+    "лимит 700 в месяц": (True, "", "700", "", ""), "лимит 400": (True, "", "", "", ""),
+    "включи платежи": (True, "", "", "on", ""), "выключи платежи": (True, "", "", "off", ""),
+    "поставь $120 за платёж": (True, "120", "", "", "USD"), "Я поднял лимит на карте": (False, "", "", "", ""),
+    "лимит 400 в месяц и 500 в месяц": (True, "", "400", "", ""), "поставь лимит 5000 в месяц": (True, "", "5000", "", ""),
+}
+OUTCOMES = {"Thank you! Order #A-1001": "paid", "Approve in your bank app": "3ds"}
+
+
+def fake_model(purpose, system, user, schema, max_tokens=300):
+    msg = json.loads(user)
+    if purpose == "payment-reply":
+        r = REPLIES.get(msg["message"])
+        if r is None:
+            raise understand.Unavailable("test: no answer")
+        d, a, c = (r, "", "") if isinstance(r, str) else r
+        return {"decision": d, "amount": a, "currency": c}
+    if purpose == "payment-settings":
+        r = SETTINGS.get(msg["message"])
+        if r is None:
+            raise understand.Unavailable("test: no answer")
+        return dict(zip(("instruction", "per_payment", "monthly", "payments", "currency"), r))
+    if purpose == "checkout-outcome":
+        for k, v in OUTCOMES.items():
+            if msg["page"].startswith(k):
+                return {"state": v}
+        return {"state": "unclear"}
+    raise understand.Unavailable("test: no answer")
+
+
+class FakeBrowser:
+    """Stands in for selfadmin/browser.run. Records every command; the card goes nowhere else."""
+
+    def __init__(self):
+        self.calls = []
+        self.total = "€79.00"
+        self.fill_answer = {"ok": True, "state": "paid", "url": ORIGIN + "/thank-you", "total": "€79.00",
+                            "page": "Thank you! Order #A-1001 · €79.00 · Visa ending 4242"}
+
+    def __call__(self, cmd, timeout=60):
+        self.calls.append(json.loads(json.dumps(cmd)))
+        if cmd["op"] == "pay_total":
+            amount, cur = cdpfill.parse_amount(self.total, SYMBOLS)
+            return {"ok": True, "url": ORIGIN + "/checkout", "total": self.total, "amount": amount, "currency": cur,
+                    "button": "Pay now"}
+        if cmd["op"] == "pay_fill":
+            return dict(self.fill_answer)
+        if cmd["op"] == "pay_check":
+            return {"ok": True, "state": "paid", "url": ORIGIN + "/thank-you", "page": "Thank you! Order #A-1001"}
+        raise AssertionError(cmd["op"])
+
+    def fills(self):
+        return [c for c in self.calls if c["op"] == "pay_fill"]
+
+
+AGENT_SCHEMA = """
+CREATE TABLE session_windows (session_id TEXT PRIMARY KEY, session_key TEXT NOT NULL, created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, transcript_updated_at INTEGER);
+CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL,
+  event_zstd BLOB, PRIMARY KEY (session_id, seq));
+"""
+SUSLIK_SCHEMA = """
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT);
+CREATE TABLE chats (id INTEGER PRIMARY KEY, session_key TEXT UNIQUE, user_id INTEGER);
+CREATE TABLE messages (chat_id INTEGER, id INTEGER, role TEXT, text TEXT, date INTEGER);
+INSERT INTO users VALUES (1, 'owner', 'owner'), (2, 'tester', 'test');
+"""
+
+
+class Chats:
+    """The gateway's session store and the Suslik gateway's database, as the host reads them."""
+
+    def __init__(self, o, tmp):
+        self.o, self.agent, self.suslik = o, str(tmp / "agent.sqlite"), str(tmp / "suslik.sqlite")
+        with sqlite3.connect(self.agent) as c:
+            c.executescript(AGENT_SCHEMA)
+        with sqlite3.connect(self.suslik) as c:
+            c.executescript(SUSLIK_SCHEMA)
+        self.tick = 0
+
+    def suslik_chat(self, key, user=1):
+        with sqlite3.connect(self.suslik) as c:
+            c.execute("INSERT INTO chats (session_key, user_id) VALUES (?, ?)", (key, user))
+            return c.execute("SELECT id FROM chats WHERE session_key = ?", (key,)).fetchone()[0]
+
+    def add(self, key, role, text, meta=None, provenance=None, session_id=None):
+        self.tick += 1
+        at = int(self.o.clock[0] * 1000) + self.tick * 10
+        sid = session_id or ("s-" + key)
+        msg = {"role": role, "content": [{"type": "text", "text": text}] if role == "assistant" else text,
+               "timestamp": at}
+        if meta is not None:
+            msg["__openclaw"] = meta
+        if provenance:
+            msg["provenance"] = {"kind": provenance}
+        with sqlite3.connect(self.agent) as c:
+            c.execute("INSERT OR IGNORE INTO session_windows VALUES (?, ?, ?, ?, ?)", (sid, key, at, at, at))
+            c.execute("UPDATE session_windows SET updated_at = ?, transcript_updated_at = ? WHERE session_id = ?", (at, at, sid))
+            seq = c.execute("SELECT coalesce(max(seq), 0) + 1 FROM transcript_events WHERE session_id = ?", (sid,)).fetchone()[0]
+            c.execute("INSERT INTO transcript_events VALUES (?, ?, ?, ?, NULL)",
+                      (sid, seq, json.dumps({"type": "message", "message": msg}), at))
+        return at
+
+    def bot(self, key, text):
+        return self.add(key, "assistant", text)
+
+    def owner_tg(self, key, text):
+        return self.add(key, "user", text, {"senderIsOwner": True, "senderId": OWNER,
+                                            "transport": {"channel": "telegram"}})
+
+    def contact_tg(self, key, text, sender="555"):
+        return self.add(key, "user", text, {"senderIsOwner": False, "senderId": sender,
+                                            "transport": {"channel": "telegram"}})
+
+    def owner_app(self, key, text, in_db=True, chat_user=1):
+        at = self.add(key, "user", text, {"senderName": "suslik-gateway", "senderId": "745e"}, "external_user")
+        if in_db:
+            with sqlite3.connect(self.suslik) as c:
+                row = c.execute("SELECT id FROM chats WHERE session_key = ?", (key,)).fetchone()
+                cid = row[0] if row else None
+                if cid is None:
+                    c.execute("INSERT INTO chats (session_key, user_id) VALUES (?, ?)", (key, chat_user))
+                    cid = c.execute("SELECT id FROM chats WHERE session_key = ?", (key,)).fetchone()[0]
+                c.execute("INSERT INTO messages VALUES (?, ?, 'user', ?, ?)", (cid, self.tick, text, at // 1000))
+        return at
+
+
+SYMBOLS = {"€": "EUR", "$": "USD", "£": "GBP", "₽": "RUB"}      # what a browser's Intl gives an English page
+
+
+@pytest.fixture(autouse=True)
+def model(monkeypatch):
+    monkeypatch.setattr(understand, "ask", fake_model)
+
+
+@pytest.fixture
+def pay(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(domains, "suffixes", lambda path=None: PSL)
+    chats = Chats(env, tmp_path)
+    monkeypatch.setenv("PAYMENTS_AGENT_DB", chats.agent)
+    monkeypatch.setenv("PAYMENTS_SUSLIK_DB", chats.suslik)
+    fb = FakeBrowser()
+    monkeypatch.setattr(payments.browser, "run", fb)
+    payments.save_card(payments.validate_card({"number": NUMBER, "exp": "12/39", "cvc": CVC, "name": "Test Person",
+                                               "address": {"line1": "1 Test St", "city": "Paris", "postal": "75099"}}))
+    payments.save_settings({"enabled": True})
+    env.fb, env.chats = fb, chats
+    return env
+
+
+def summarise(o, amount="79.00", currency="EUR"):
+    rid, res = send(o, "pay.summary", {"origin": ORIGIN, "merchant": "Axolt", "items": "1-month subscription",
+                                       "delivery": "Paris, standard, free", "amount": amount, "currency": currency})
+    assert res["state"] == "done", res
+    return res["data"]["ref"], res["data"]["summary"]
+
+
+def fill(o, ref):
+    o.clock[0] += 5
+    return send(o, "pay.fill", {"ref": ref})[1]
+
+
+def shows(obj, secret: str, skip=(), scrub: str = "") -> bool:
+    """Whether parsed JSON shows `secret` (a CVC): in a key or a string value (with `scrub` removed), or as a number
+    equal to it. Numbers are never searched for its digits: the panel's timestamps hold any three digits, and a
+    substring search of the serialized file "found" CVC 987 in "generated": 1798798710. Keys in `skip` (ciphertext,
+    a MAC: random text) are left out."""
+    if isinstance(obj, dict):
+        return any(k not in skip and (shows(k, secret, skip, scrub) or shows(v, secret, skip, scrub))
+                   for k, v in obj.items())
+    if isinstance(obj, list):
+        return any(shows(v, secret, skip, scrub) for v in obj)
+    if isinstance(obj, str):
+        return secret in (obj.replace(scrub, "") if scrub else obj)
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
+        return obj == int(secret)
+    return False
+
+
+def test_shows_reads_values_not_the_digits_of_timestamps():
+    assert not shows({"generated": 1798798710, "at": 1798798710.5, "ct": "x987y"}, "987", skip={"ct"})
+    assert shows({"note": "cvc 987"}, "987") and shows({"cvc": 987}, "987") and shows({"987": 1}, "987")
+    assert shows([{"a": ["x", "098765"]}], "987") and not shows({"ref": "r987", "why": "r987"}, "987", skip={"ref"}, scrub="r987")
+
+
+def no_card_anywhere(o):
+    text = everything_written(o.tmp)
+    assert NUMBER not in text and "4242 4242 4242 4242" not in text
+    assert f'"cvc": "{CVC}"' not in text and f'"cvc":"{CVC}"' not in text
+
+
+# ----------------------------------------------------------------------------- the happy path
+
+def test_summary_then_owner_words_then_the_host_pays_once(pay):
+    ref, text = summarise(pay)
+    assert ref.startswith("PAY-") and "79.00 EUR" in text and "•••• 4242" in text and "Axolt" in text
+    assert "shop.example.com" in text and "Paris, standard" in text
+    pay.chats.bot(THREAD, text)
+    pay.chats.owner_tg(THREAD, "да, оплачивай")
+    res = fill(pay, ref)
+    assert res["state"] == "done" and res["data"]["state"] == "paid", res
+    assert "A-1001" in res["data"]["page"]
+    (call,) = pay.fb.fills()
+    assert call["card"]["number"] == NUMBER and call["card"]["cvc"] == CVC     # only the filler gets it
+    assert call["amount"] == "79.00" and call["currency"] == "EUR" and call["site"] == "example.com"
+    again = fill(pay, ref)                                                      # a summary pays once
+    assert again["state"] == "failed" and len(pay.fb.fills()) == 1
+    assert [e["result"] for e in payments.log_entries() if e.get("result")] == ["paid"]
+    assert payments.month_spent(pay.clock[0], "EUR") == 79.0
+    no_card_anywhere(pay)
+
+
+def test_the_owners_suslik_app_counts_when_its_gateway_has_the_message(pay):
+    key = "agent:main:dashboard:abc"
+    pay.chats.suslik_chat(key)
+    ref, text = summarise(pay)
+    pay.chats.bot(key, text)
+    pay.chats.owner_app(key, "yes pay €79")
+    assert fill(pay, ref)["data"]["state"] == "paid"
+
+
+# ----------------------------------------------------------------------------- the gate
+
+def test_without_an_answer_nothing_is_read_or_typed(pay):
+    ref, text = summarise(pay)
+    res = fill(pay, ref)                       # summary not even shown
+    assert res["state"] == "failed" and "not shown" in res["message"]
+    pay.chats.bot(MAIN, text)
+    res = fill(pay, ref)
+    assert res["state"] == "failed" and "not answered" in res["message"]
+    assert not pay.fb.fills()
+
+
+@pytest.mark.parametrize("who", ["contact", "contact_owner_flag", "other_session", "tool", "app_not_in_db",
+                                 "app_test_user", "group"])
+def test_an_approval_from_anyone_but_the_owner_is_refused(pay, who):
+    ref, text = summarise(pay)
+    key = GROUP if who == "group" else MAIN
+    if who != "app_test_user":
+        pay.chats.bot(key, text)
+    if who == "contact":
+        pay.chats.contact_tg(key, "pay")
+    elif who == "contact_owner_flag":           # flagged as owner but another sender id
+        pay.chats.add(key, "user", "pay", {"senderIsOwner": True, "senderId": "555", "transport": {"channel": "telegram"}})
+    elif who == "other_session":
+        pay.chats.add(key, "user", "pay", {"senderIsOwner": True, "senderId": OWNER,
+                                           "transport": {"channel": "telegram"}}, "inter_session")
+    elif who == "tool":
+        pay.chats.add(key, "user", "pay", {}, "internal_system")
+    elif who == "app_not_in_db":                # the transcript says Suslik, the Suslik gateway never saw it
+        pay.chats.suslik_chat(key)
+        pay.chats.owner_app(key, "pay", in_db=False)
+    elif who == "app_test_user":
+        k = "agent:main:dashboard:test"
+        pay.chats.bot(k, text)
+        pay.chats.owner_app(k, "pay", chat_user=2)
+    elif who == "group":
+        pay.chats.owner_tg(key, "pay")
+    res = fill(pay, ref)
+    assert res["state"] == "failed", res
+    assert not pay.fb.fills()
+
+
+def test_a_summary_in_other_words_is_not_enough(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, "Shall I pay 79.00 EUR at Axolt with your card?")       # no reference, no card
+    pay.chats.owner_tg(MAIN, "pay")
+    res = fill(pay, ref)
+    assert res["state"] == "failed" and "not shown" in res["message"] and not pay.fb.fills()
+
+
+def test_a_yes_after_a_question_still_approves(pay):
+    # Owner, 2026-11-14: any positive reply pays, not only the very first message after the summary.
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "what is the delivery date?")
+    pay.chats.owner_tg(MAIN, "ok")
+    fill(pay, ref)
+    assert len(pay.fb.fills()) == 1
+
+
+def test_questions_alone_never_approve(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "what is the delivery date?")
+    pay.chats.owner_tg(MAIN, "and the warranty?")
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_the_summary_comes_with_a_pay_card_whose_tap_pays(pay):
+    # Owner, 2026-11-14: "сделать кнопку интерактивную". The tap arrives as the gateway's answer prompt.
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Axolt", "items": "1-month subscription",
+                                         "delivery": "Paris, standard, free", "amount": "79.00", "currency": "EUR"})
+    card, ref = res["data"]["card"], res["data"]["ref"]
+    assert card["kind"] == "confirm" and card["submit"] == "Pay €79.00" and card["cancel"] == "Cancel"
+    assert "suslik_card" in res["message"] and "data.card" in res["message"]
+    pay.chats.bot(MAIN, res["data"]["summary"])
+    pay.chats.owner_tg(MAIN, "[Suslik card answer] ✓ " + card["submit"] + "\n" +
+                       json.dumps({"card": "c_1", "kind": "confirm", "title": card["title"], "action": "confirm"}))
+    fill(pay, ref)
+    assert len(pay.fb.fills()) == 1
+
+
+def test_cancel_on_the_pay_card_does_not_pay(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, '[Suslik card answer] ✕ Cancel\n{"card":"c_1","title":"Pay €79.00?","action":"cancel"}')
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_taking_it_back_after_approving_stops_the_payment(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    pay.chats.owner_tg(MAIN, "стоп, подожди")
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_an_approval_for_a_lower_amount_is_refused(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "yes pay €70")
+    res = fill(pay, ref)
+    assert res["state"] == "failed" and "lower amount" in res["message"] and not pay.fb.fills()
+
+
+def test_an_approval_in_another_currency_is_refused(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay 79 USD")
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_a_summary_shown_in_two_chats_is_refused(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.bot(THREAD, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_a_summary_expires(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    pay.clock[0] += payments.SUMMARY_TTL + 1
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_an_amount_changed_at_submit_stops_before_paying(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    pay.fb.fill_answer = {"ok": False, "why": "total_over", "total": "€89.00"}
+    res = fill(pay, ref)
+    assert res["state"] == "failed" and "higher than the approved" in res["message"] and "Nothing was paid" in res["message"]
+    assert payments.load_rec(ref)["state"] == "refused"           # asks again: a new summary is needed
+    assert fill(pay, ref)["state"] == "failed" and len(pay.fb.fills()) == 1
+    assert payments.month_spent(pay.clock[0], "EUR") == 0
+
+
+def test_the_summary_must_match_the_page(pay):
+    pay.fb.total = "€89.00"
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Axolt", "items": "x", "amount": "79.00",
+                                         "currency": "EUR"})
+    assert res["state"] == "failed" and "89.00" in res["message"]
+
+
+@pytest.mark.parametrize("amount,spent,why", [("250.00", 0, "per-payment"), ("150.00", 400, "monthly")])
+def test_limits_the_owner_set_are_enforced(pay, amount, spent, why):
+    payments.save_settings({"enabled": True, "per_payment": "200", "monthly": "500"})
+    if spent:
+        payments.log_attempt({"ref": "PAY-OLD1", "amount": f"{spent}.00", "currency": "EUR", "result": "paid"},
+                             pay.clock[0])
+    pay.fb.total = f"€{amount}"
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Shop", "items": "x", "amount": amount,
+                                         "currency": "EUR"})
+    assert res["state"] == "failed" and why in res["message"]
+
+
+def test_no_limits_by_default(pay):
+    # Owner, 2026-11-14: "delete these limits in general" -- his approval of each payment is the gate.
+    pay.fb.total = "€900.00"
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Shop", "items": "x", "amount": "900.00",
+                                         "currency": "EUR"})
+    assert res["state"] != "failed", res
+
+
+def test_a_payment_in_another_currency_is_not_refused(pay):
+    # His card pays in any currency; a EUR limit does not block a USD payment (no exchange-rate guessing).
+    payments.save_settings({"enabled": True, "per_payment": "100", "monthly": "100"})
+    pay.fb.total = "$285.98"
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Analogue", "items": "Pocket",
+                                         "amount": "285.98", "currency": "USD"})
+    assert res["state"] != "failed", res
+
+
+def test_limits_are_checked_again_when_paying(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    payments.save_settings({"enabled": True, "monthly": "50"})      # lowered meanwhile
+    assert fill(pay, ref)["state"] == "failed" and not pay.fb.fills()
+
+
+def test_the_kill_switch_stops_everything(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    payments.save_settings({"enabled": False})
+    res = fill(pay, ref)
+    assert res["state"] == "failed" and "switched off" in res["message"] and not pay.fb.fills()
+    rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "S", "items": "x", "amount": "79.00", "currency": "EUR"})
+    assert res["state"] == "failed" and not pay.fb.calls[1:]
+
+
+def test_3ds_and_check(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "оплати")
+    pay.fb.fill_answer = {"ok": True, "state": "3ds", "url": ORIGIN + "/3ds", "page": "Approve in your bank app"}
+    res = fill(pay, ref)
+    assert res["data"]["state"] == "3ds" and "bank app" in res["message"]
+    assert payments.month_spent(pay.clock[0], "EUR") == 79.0                  # counted while it may go through
+    res = send(pay, "pay.check", {"ref": ref})[1]
+    assert res["data"]["state"] == "paid"
+
+
+# ----------------------------------------------------------------------------- the words
+
+@pytest.mark.parametrize("text,ok", [
+    ("pay", True), ("Pay", True), ("yes pay €79", True), ("да, оплачивай", True), ("оплати", True),
+    ("go ahead and pay", True), ("[Suslik card answer] ✓ Pay €79.00\n{\"card\":\"c_1\",\"title\":\"Pay €79.00?\",\"action\":\"confirm\"}", True),
+    ("pay 80", True),
+    ("> 💳 Pay 79.00 EUR?\nоплачивай", True),
+    ("yes", True), ("да", True), ("ok", True), ("Ок", True), ("давай", True), ("👍", True), ("sure", True),
+    ("конечно", True), ("go", True), ("Yes", True),
+    ("[Suslik card answer] ✕ Cancel\n{\"title\":\"Pay €79.00?\",\"action\":\"cancel\"}", False),
+    # a tap on some other card, or on the card of another amount, never approves
+    ("[Suslik card answer] ✓ Отправить\n{\"card\":\"c_9\",\"title\":\"Send the draft?\",\"action\":\"confirm\"}", False),
+    ("[Suslik card answer] ✓ Pay €12.00\n{\"title\":\"Pay €12.00?\",\"action\":\"confirm\"}", False),
+    ("Отправь", False), ("Done", False),
+    ("yes?", False), ("давай позже", False), ("да, но подожди", False), ("nice photo", False), ("хм", False),
+    ("pay?", False), ("don't pay", False), ("не оплачивай", False),
+    ("wait, pay later", False), ("pay 70", False), ("pay 79 USD", False), ("cancel", False), ("", False),
+    ("pay " + "x" * 200, False),
+])
+def test_what_counts_as_approval(text, ok):
+    assert payments.approves(text, "79.00", "EUR")[0] is ok
+
+
+@pytest.mark.parametrize("text,amount,cur", [("€79.00", "79.00", "EUR"), ("79,00 €", "79.00", "EUR"),
+                                             ("1 234,56 EUR", "1234.56", "EUR"), ("$1,234.56", "1234.56", "USD"),
+                                             ("Pay now €79.00", "79.00", "EUR"), ("Total EUR 79", "79.00", "EUR")])
+def test_amounts_are_read_as_printed(text, amount, cur):
+    assert cdpfill.parse_amount(text, SYMBOLS) == (amount, cur)
+
+
+def test_without_the_pages_symbols_only_iso_codes_name_a_currency():
+    assert cdpfill.parse_amount("€79.00") == ("79.00", "")
+    assert cdpfill.parse_amount("79 EUR") == ("79.00", "EUR")
+
+
+class PageBrowser:
+    """A browser whose page shows these amounts (for the filler's own check)."""
+
+    def __init__(self, amounts, button=""):
+        self.amounts, self.button = amounts, button
+
+    def run(self, s, fn, *args):
+        amounts = [{"money": a.lstrip("~"), "context": "", "struck": a.startswith("~")} for a in self.amounts]
+        return {"ok": True, "url": ORIGIN, "amounts": amounts, "symbols": SYMBOLS, "count": 1,
+                "buttons": [{"text": "pay now " + self.button, "money": self.button}]}
+
+
+@pytest.mark.parametrize("amounts,button,why", [
+    (["€79.00"], "€79.00", None), (["€89.00"], "", "total_over"), (["€70.00", "€9.00", "€79.00"], "", None),
+    (["€79.00", "€89.00"], "", "total_over"), (["€79.00", "~€99.00"], "", None),
+    ([], "€79.00", None), ([], "", "no_total"), (["$79.00"], "", "currency_differs"), (["€79.00"], "€80.00", "total_over"),
+])
+def test_the_filler_checks_the_total_on_the_page(amounts, button, why):
+    """The total is never read lower than anything the page might charge: the largest amount in the approved
+    currency (the pay button's included), struck-through old prices aside."""
+    r = cdpfill._total_check(PageBrowser(amounts, button), "s", {"origin": ORIGIN, "site": "example.com",
+                                                                 "amount": "79.00", "currency": "EUR"})
+    assert r.get("why") == why and r["ok"] is (why is None)
+
+
+# ----------------------------------------------------------------------------- the panel and the store
+
+def stage(o, payload, code=None):
+    d = {"action": "payments", "user": "tester", "ts": 1, "payments": payload}
+    if code is not None:
+        d["code"] = code
+    with open(os.path.join(store.panel_dir(), "decisions", f"{new_id()}.json"), "w") as f:
+        json.dump(d, f)
+    o.process()
+    o.clock[0] += 31
+
+
+def test_the_panel_turns_off_without_a_code_but_on_only_with_one(pay):
+    stage(pay, {"op": "off"})
+    assert payments.settings()["enabled"] is False
+    stage(pay, {"op": "save", "enabled": True, "per_payment": "900"})                     # no code
+    assert payments.settings()["enabled"] is False and payments.settings()["per_payment"] == ""  # unchanged: no limits by default
+    stage(pay, {"op": "save", "enabled": True, "per_payment": "900"}, code="000000")      # wrong code
+    assert payments.settings()["enabled"] is False
+    stage(pay, {"op": "save", "enabled": True, "per_payment": "300", "monthly": "600"}, code=code_at(pay.clock[0]))
+    s = payments.settings()
+    assert s["enabled"] is True and s["per_payment"] == "300.00" and s["monthly"] == "600.00"
+
+
+def test_a_card_saved_from_the_panel_is_encrypted_and_never_shown(pay):
+    other = "5555555555554444"
+    stage(pay, {"op": "save", "enabled": True, "card": {"number": "5555 5555 5555 4444", "exp": "11/31", "cvc": "987",
+                                                        "name": "A B", "address": {"postal": "75099"}}},
+          code=code_at(pay.clock[0]))
+    pub = payments.card_public()
+    assert pub["brand"] == "Mastercard" and pub["last4"] == "4444" and pub["exp"] == "11/31"
+    raw = open(payments.pdir("card.json")).read()
+    # the CVC is kept, but only inside the ciphertext (random text, so not searched)
+    assert other not in raw and not shows(json.loads(raw), "987", skip={"ct", "mac"})
+    view = open(payments.panel_view_path()).read()
+    assert "4444" in view and other not in view and not shows(json.loads(view), "987")
+    card = payments.load_card()
+    assert repr(card) == str(card) == f"{card}" == "<Card: hidden>" and card.fill()["number"] == other
+    assert card.fill()["cvc"] == "987"
+    with pytest.raises(TypeError):
+        json.dumps(card)
+    assert other not in everything_written(pay.tmp)
+
+
+def test_an_invalid_card_is_not_saved(pay):
+    stage(pay, {"op": "save", "card": {"number": "4242424242424241", "exp": "12/39", "cvc": "123"}}, code=code_at(pay.clock[0]))
+    assert payments.card_public()["last4"] == "4242"
+    assert "not valid" in json.load(open(payments.pdir("last-change.json")))["message"]
+
+
+def test_a_tampered_card_file_is_refused(pay):
+    rec = json.load(open(payments.pdir("card.json")))
+    rec["mac"] = "0" * 64
+    json.dump(rec, open(payments.pdir("card.json"), "w"))
+    with pytest.raises(payments.Refused):
+        payments.load_card()
+
+
+def test_the_attempt_log_has_no_card_data(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    fill(pay, ref)
+    log = open(payments.pdir("log.jsonl")).read()
+    assert ref in log and "paid" in log and NUMBER not in log
+    assert not any(shows(json.loads(line), CVC, scrub=ref) for line in log.splitlines() if line.strip())
+
+
+def test_page_text_returned_to_the_assistant_is_scrubbed(pay):
+    ref, text = summarise(pay)
+    pay.chats.bot(MAIN, text)
+    pay.chats.owner_tg(MAIN, "pay")
+    pay.fb.fill_answer = {**pay.fb.fill_answer, "page": "Paid with 4242 4242 4242 4242, also 4000056655665556"}
+    res = fill(pay, ref)
+    assert "4242 4242 4242 4242" not in res["data"]["page"] and "4000056655665556" not in res["data"]["page"]
+
+
+# ----------------------------------------------------------------------------- settings by the owner's words
+
+def settings_call(o, **args):
+    o.clock[0] += 2
+    return send(o, "pay.settings", {k: v for k, v in args.items()})[1]
+
+
+def test_the_owners_words_change_the_limits(pay):
+    pay.chats.owner_tg(THREAD, "поставь лимит 120 за платёж и 450 в месяц")
+    res = settings_call(pay, per_payment="120", monthly="450")
+    assert res["state"] == "done", res
+    s = payments.settings()
+    assert (s["per_payment"], s["monthly"]) == ("120.00", "450.00")
+
+
+def test_the_owners_app_message_counts_too(pay):
+    pay.chats.owner_app("agent:main:suslik:77", "limit 900 per month")
+    assert settings_call(pay, monthly="900")["state"] == "done"
+    assert payments.settings()["monthly"] == "900.00"
+
+
+def test_values_other_than_the_owners_are_refused(pay):
+    before = payments.settings()
+    pay.chats.owner_tg(THREAD, "поставь 120 за платёж")
+    res = settings_call(pay, per_payment="500")
+    assert res["state"] != "done" and "120" in res["message"]
+    assert payments.settings() == before
+
+
+@pytest.mark.parametrize("who", ["bot", "contact", "nobody"])
+def test_only_the_owner_himself_can_change_them(pay, who):
+    before = payments.settings()
+    if who == "bot":
+        pay.chats.bot(THREAD, "поставь лимит 5000 в месяц")
+    elif who == "contact":
+        pay.chats.contact_tg(THREAD, "поставь лимит 5000 в месяц")
+    res = settings_call(pay, monthly="5000")
+    assert res["state"] != "done"
+    assert payments.settings() == before
+
+
+def test_a_stale_instruction_is_refused(pay):
+    pay.chats.owner_tg(THREAD, "лимит 700 в месяц")
+    pay.clock[0] += 16 * 60
+    assert settings_call(pay, monthly="700")["state"] != "done"
+
+
+def test_one_message_changes_the_limits_once(pay):
+    pay.chats.owner_tg(THREAD, "лимит 700 в месяц")
+    assert settings_call(pay, monthly="700")["state"] == "done"
+    payments.save_settings({**payments.settings(), "monthly": "200"})
+    assert settings_call(pay, monthly="700")["state"] != "done"
+    assert payments.settings()["monthly"] == "200"
+
+
+def test_a_vague_message_is_refused(pay):
+    pay.chats.owner_tg(THREAD, "лимит 400")
+    assert settings_call(pay, monthly="400")["state"] != "done"
+
+
+def test_switching_off_needs_no_words_but_on_does(pay):
+    assert settings_call(pay, enabled="off")["state"] == "done"
+    assert payments.settings()["enabled"] is False
+    assert settings_call(pay, enabled="on")["state"] != "done"
+    pay.chats.owner_tg(THREAD, "включи платежи")
+    assert settings_call(pay, enabled="on")["state"] == "done"
+    assert payments.settings()["enabled"] is True
+
+
+@pytest.mark.parametrize("text,want", [
+    ("поставь лимит 120 за платёж и 450 в месяц", {"per_payment": "120.00", "monthly": "450.00"}),
+    ("Set the limit to 300 per payment and 900 a month", {"per_payment": "300.00", "monthly": "900.00"}),
+    ("выключи платежи", {"enabled": False}),
+    ("лимит 400", {}), ("сколько лимит в месяц?", {}), ("поставь $120 за платёж", {}),
+    ("Я поднял лимит на карте", {}), ("лимит 400 в месяц и 500 в месяц", {}),
+])
+def test_what_the_owner_says(text, want):
+    assert payments.owner_settings(text, "EUR")[0] == want
+
+
+def test_nothing_is_approved_or_changed_when_the_model_cannot_answer(monkeypatch):
+    def down(*a, **k):
+        raise understand.Unavailable("HTTP 400")
+    monkeypatch.setattr(understand, "ask", down)
+    ok, why = payments.approves("pay", "79.00", "EUR")
+    assert not ok and "tap Pay" in why
+    assert payments.owner_settings("лимит 700 в месяц", "EUR")[0] == {}
+    assert payments.takes_back("thanks", "79.00", "EUR")
+    card = '[Suslik card answer] ✓ Pay €79.00\n{"title":"Pay €79.00?","action":"confirm"}'
+    assert payments.approves(card, "79.00", "EUR") == (True, "")          # the tap needs no model
+
+
+def test_the_model_cannot_slip_in_an_amount_the_owner_did_not_write(monkeypatch):
+    monkeypatch.setattr(understand, "ask", lambda *a, **k: {"instruction": True, "per_payment": "", "monthly": "5000",
+                                                             "payments": "", "currency": ""})
+    assert payments.owner_settings("лимит 700 в месяц", "EUR")[0] == {}

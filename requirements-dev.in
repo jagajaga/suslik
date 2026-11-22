@@ -1,0 +1,6 @@
+# What the tests and the linters need (docs/DEVELOPMENT.md). The code under test is
+# stdlib-only apart from the Neo4j driver, at the version the images install.
+neo4j==5.26.0
+pytest==9.0.3
+PyYAML==6.0.3
+ruff==0.17.0

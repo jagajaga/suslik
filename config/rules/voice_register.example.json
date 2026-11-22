@@ -1,0 +1,7 @@
+{
+  "_about": "Lexicons of the voice register classifier (voice/register.py). Each value is a case-insensitive regular expression in the owner's language(s).",
+  "profanity": "\\b(fuck\\w*|shit\\w*|damn|crap|bullshit)\\b",
+  "affection": "(love you|miss you|sweetheart|darling|honey\\b|kisses|hugs|:\\*|❤|💋|😘|🥰)",
+  "formal": "(dear (sir|madam|mr|ms|mrs)\\b|good (morning|afternoon|evening)|kind regards|best regards|sincerely|i apologi[sz]e|could you please|thank you for)",
+  "casual_slang": "\\b(gonna|wanna|kinda|dunno|lol|lmao|haha|guys|yeah|nope)\\b"
+}

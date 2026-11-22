@@ -1,0 +1,508 @@
+diff --git a/Hub.ts b/Hub.ts
+index 30885c3..8ef5fcc 100644
+--- a/Hub.ts
++++ b/Hub.ts
+@@ -5,3 +5,2 @@ import { PeerCouchDB } from "./PeerCouchDB.ts";
+ 
+-
+ export class Hub {
+@@ -25,3 +24,7 @@ export class Hub {
+             } else {
+-                throw new Error(`Unexpected Peer type: ${(peer as any)?.name} - ${(peer as any)?.type}`);
++        throw new Error(
++          `Unexpected Peer type: ${(peer as any)?.name} - ${
++            (peer as any)?.type
++          }`,
++        );
+             }
+@@ -35,8 +38,21 @@ export class Hub {
+         for (const peer of this.peers) {
+-            if (peer !== source && (source.config.group ?? "") === (peer.config.group ?? "")) {
++      if (
++        peer !== source &&
++        (source.config.group ?? "") === (peer.config.group ?? "")
++      ) {
+                 let ret = false;
+-                if (data === false) {
+-                    ret = await peer.delete(path);
+-                } else {
+-                    ret = await peer.put(path, data);
++        try {
++          ret = await this.runWithRetry(
++            () => (data === false ? peer.delete(path) : peer.put(path, data)),
++            `${data === false ? "delete" : "put"} ${peer.config.name} ${path}`,
++          );
++        } catch (err) {
++          // Final failure after retries — log and continue. Dropping the
++          // event in memory is better than crashing the dispatcher and
++          // losing every other in-flight event in the batch. The next
++          // chokidar tick or offline scan will re-discover the change.
++          console.error(
++            `[Hub] dispatch failed after retries for ${peer.config.name} ${path}:`,
++            err,
++          );
+                 }
+@@ -50,3 +66,35 @@ export class Hub {
+     }
+-}
+ 
++  // Retry a peer operation with exponential backoff. Targets the known transient
++  // failures from pouchdb-adapter-http (node-fetch socket-handle races under
++  // concurrent HTTP requests). Most retries succeed on the first attempt because
++  // the underlying socket is fresh.
++  private async runWithRetry<T>(
++    fn: () => Promise<T>,
++    label: string,
++    attempts = 4,
++  ): Promise<T> {
++    let lastErr: unknown;
++    for (let i = 0; i < attempts; i++) {
++      try {
++        return await fn();
++      } catch (err) {
++        lastErr = err;
++        const message = err instanceof Error ? err.message : String(err);
++        const isTransient = message.includes("expected AsyncWrap") ||
++          message.includes("socket hang up") ||
++          message.includes("ECONNRESET") ||
++          message.includes("ETIMEDOUT");
++        if (!isTransient) throw err;
++        const delayMs = 100 * 2 ** i; // 100, 200, 400, 800 ms
++        console.warn(
++          `[Hub] transient error on ${label} (attempt ${
++            i + 1
++          }/${attempts}, retry in ${delayMs}ms): ${message}`,
++        );
++        await new Promise((r) => setTimeout(r, delayMs));
++      }
++    }
++    throw lastErr;
++  }
++}
+diff --git a/Peer.ts b/Peer.ts
+index a3d3022..29b53c4 100644
+--- a/Peer.ts
++++ b/Peer.ts
+@@ -71,5 +71,8 @@ export abstract class Peer {
+     compareDate(a: FileInfo, b: FileInfo) {
+-        const aMTime = ~~(a?.mtime ?? 0 / 1000);
+-        const bMTime = ~~(b?.mtime ?? 0 / 1000);
+-        return aMTime - bMTime;
++        // Returns the mtime delta in seconds. mtimes are ms since epoch; the
++        // previous version used `~~(mtime ?? 0/1000)` which evaluates as
++        // `~~(mtime ?? 0)` (precedence) and truncates to int32, wrapping past
++        // 2^31 and scrambling the comparison. The caller in PeerCouchDB.put
++        // compares `Math.abs(...) < 3600`, treating the result as seconds.
++        return Math.floor((a?.mtime ?? 0) / 1000) - Math.floor((b?.mtime ?? 0) / 1000);
+     }
+diff --git a/PeerCouchDB.ts b/PeerCouchDB.ts
+index d58d0e1..84a80f3 100644
+--- a/PeerCouchDB.ts
++++ b/PeerCouchDB.ts
+@@ -1,3 +1,4 @@
++import { dirname } from "@std/path";
+ import { DirectFileManipulator, FileInfo, MetaEntry, ReadyEntry } from "./lib/src/API/DirectFileManipulatorV2.ts";
+-import { FilePathWithPrefix, LOG_LEVEL_NOTICE, MILESTONE_DOCID, TweakValues } from "./lib/src/common/types.ts";
++import { FilePathWithPrefix, IDPrefixes, LOG_LEVEL_NOTICE, MILESTONE_DOCID, TweakValues } from "./lib/src/common/types.ts";
+ import { PeerCouchDBConf, FileData } from "./types.ts";
+@@ -13,2 +14,13 @@ export class PeerCouchDB extends Peer {
+     declare config: PeerCouchDBConf;
++    // File-based mirror of the bridge's per-peer state. localStorage is the
++    // legacy backing store but it lives under /deno-dir/ in the container and
++    // doesn't survive Docker restarts; the user's compose file mounts /app/dat
++    // (where config.json lives) as a named volume but not /deno-dir. So we
++    // shadow the two checkpoints that matter for resume-correctness — `since`
++    // (where to pick up the changes feed) and `remote-created` (the DB
++    // generation marker that gates the "fetch from the first again" reset) —
++    // into a small JSON file next to config.json. Other state (file-stat-*
++    // for storage; transient caches) is fine to lose on restart.
++    private persistedState: { since?: string; "remote-created"?: string } = {};
++
+     constructor(conf: PeerCouchDBConf, dispatcher: DispatchFun) {
+@@ -16,4 +28,64 @@ export class PeerCouchDB extends Peer {
+         this.man = new DirectFileManipulator(conf);
+-        // Fetch remote since.
+-        this.man.since = this.getSetting("since") || "now";
++        this.persistedState = this.readStateSync();
++        // Resolution order for `since`:
++        //   1. file (survives Docker restarts)
++        //   2. localStorage (legacy, in-container)
++        //   3. "now"
++        this.man.since = this.persistedState.since ?? this.tryGetSetting("since") ?? "now";
++    }
++
++    private get stateFile(): string {
++        const configFile = Deno.env.get("LSB_CONFIG") || "./dat/config.json";
++        const safeName = this.config.name.replace(/[^a-zA-Z0-9._-]/g, "_");
++        return `${dirname(configFile)}/state-${safeName}.json`;
++    }
++
++    private readStateSync(): { since?: string; "remote-created"?: string } {
++        try {
++            return JSON.parse(Deno.readTextFileSync(this.stateFile));
++        } catch (ex) {
++            if (!(ex instanceof Deno.errors.NotFound)) {
++                console.error(`[${this.config.name}] failed to read ${this.stateFile}:`, ex);
++            }
++            return {};
++        }
++    }
++
++    // Wraps localStorage access so a broken/wiped backing store can't crash
++    // start() before we even reach beginWatch.
++    private tryGetSetting(key: string): string | undefined {
++        try {
++            return this.getSetting(key) ?? undefined;
++        } catch (ex) {
++            console.error(`[${this.config.name}] localStorage read failed for ${key}:`, ex);
++            return undefined;
++        }
++    }
++    private trySetSetting(key: string, value: string): void {
++        try {
++            this.setSetting(key, value);
++        } catch (ex) {
++            console.error(`[${this.config.name}] localStorage write failed for ${key}:`, ex);
++        }
++    }
++
++    // Trailing-edge debounce so a burst of changes doesn't translate to a burst
++    // of writes to the volume-mounted state file. Last value within the window
++    // wins, which is what we want for a monotonically advancing checkpoint.
++    private pendingStateWrite?: ReturnType<typeof setTimeout>;
++    private persistStateDebounced(): void {
++        if (this.pendingStateWrite !== undefined) return;
++        this.pendingStateWrite = setTimeout(async () => {
++            this.pendingStateWrite = undefined;
++            const snapshot = JSON.stringify(this.persistedState);
++            try {
++                await Deno.writeTextFile(this.stateFile, snapshot);
++            } catch (ex) {
++                console.error(`[${this.config.name}] failed to write ${this.stateFile}:`, ex);
++            }
++        }, 500);
++    }
++    private persistState<K extends keyof typeof this.persistedState>(key: K, value: string): void {
++        this.persistedState[key] = value;
++        this.persistStateDebounced();
+     }
+@@ -141,3 +213,4 @@ export class PeerCouchDB extends Peer {
+             this.normalLog(`Remote database looks like empty. fetch from the first.`);
+-            this.setSetting("remote-created", "0");
++            this.trySetSetting("remote-created", "0");
++            this.persistState("remote-created", "0");
+             return;
+@@ -145,6 +218,13 @@ export class PeerCouchDB extends Peer {
+         const created = w.created;
+-        if (this.getSetting("remote-created") !== `${created}`) {
++        // Check the persisted-state mirror FIRST. localStorage may have been
++        // wiped by a container restart even when the remote DB hasn't actually
++        // been rebuilt — relying on it alone would force a "fetch from the
++        // first again" reset on every container restart and undo the since
++        // checkpoint we just loaded from the state file.
++        const knownCreated = this.persistedState["remote-created"] ?? this.tryGetSetting("remote-created");
++        if (knownCreated !== `${created}`) {
+             this.man.since = "";
+             this.normalLog(`Remote database looks like rebuilt. fetch from the first again.`);
+-            this.setSetting("remote-created", `${created}`);
++            this.trySetSetting("remote-created", `${created}`);
++            this.persistState("remote-created", `${created}`);
+         } else {
+@@ -152,3 +232,21 @@ export class PeerCouchDB extends Peer {
+         }
+-        this.man.beginWatch(async (entry) => {
++        this.man.beginWatch(async (entry, seq) => {
++            // Defensive: catch chunk/_id decoupling before it lands on disk or
++            // gets pushed elsewhere. Symptom we're guarding against: doc A's
++            // change event arrives, but the chunk responses fetched to
++            // materialize its body were cross-wired (e.g. by the node-fetch
++            // AsyncWrap bug under burst) and contain doc B's content. The
++            // bridge would then write B's bytes into /vault/A and, on the
++            // round-trip, push A's metadata pointing at chunks whose hash no
++            // longer matches their ID. Recomputing the chunk hashes catches
++            // this — non-matching means "drop and let the next change retry."
++            if (!entry.deleted && !entry._deleted) {
++                if (!await this.verifyChunkIntegrity(entry)) {
++                    this.normalLog(
++                        ` Dropping change for ${entry.path} (_id=${entry._id.substring(0, 8)}): chunk integrity check failed. Will resume on next change.`,
++                        LOG_LEVEL_NOTICE,
++                    );
++                    return;
++                }
++            }
+             const d = entry.type == "plain" ? entry.data : new Uint8Array(decodeBinary(entry.data));
+@@ -166,4 +264,14 @@ export class PeerCouchDB extends Peer {
+             }
++            // Advance the resume point AFTER successful processing. If the watch
++            // disconnects and reconnects (the .on("error") path retries via
++            // setTimeout), beginWatch reads this.since again — without this
++            // update it would replay from the initial value forever. We also
++            // persist to a file in dat/ because localStorage lives under
++            // /deno-dir/ in the container and is wiped on Docker restart.
++            if (seq !== undefined) {
++                this.man.since = `${seq}`;
++                this.trySetSetting("since", this.man.since);
++                this.persistState("since", this.man.since);
++            }
+         }, (entry) => {
+-            this.setSetting("since", this.man.since);
+             if (entry.path.indexOf(":") !== -1) return false;
+@@ -190,2 +298,43 @@ export class PeerCouchDB extends Peer {
+     }
++
++    /**
++     * Recompute each chunk's hash and confirm it matches the ID in `entry.children`.
++     * Chunk IDs are `${IDPrefixes.Chunk}${hashManager.computeHash(piece)}`, and
++     * hashManager.computeHash already prefixes the encryption marker when
++     * encryption is enabled — so the same equation works for both modes.
++     *
++     * Returns true if integrity is OK (or unverifiable for a benign reason).
++     * Returns false ONLY when a concrete mismatch is detected.
++     */
++    private async verifyChunkIntegrity(entry: ReadyEntry): Promise<boolean> {
++        const hashManager = this.man.liveSyncLocalDB?.managers?.hashManager;
++        if (!hashManager) return true;
++        const children = entry.children ?? [];
++        const data = entry.data ?? [];
++        // Inline notes (legacy) have empty children and a single concatenated
++        // body; nothing to verify against per-chunk.
++        if (children.length === 0) return true;
++        if (children.length !== data.length) {
++            this.normalLog(
++                ` Chunk integrity: children/data length mismatch (${children.length} vs ${data.length}) for ${entry.path}`,
++                LOG_LEVEL_NOTICE,
++            );
++            return false;
++        }
++        for (let i = 0; i < children.length; i++) {
++            const expected = children[i];
++            const piece = data[i];
++            if (typeof piece !== "string") continue;
++            const hash = await hashManager.computeHash(piece);
++            const actual = `${IDPrefixes.Chunk}${hash}`;
++            if (actual !== expected) {
++                this.normalLog(
++                    ` Chunk integrity: hash mismatch at index ${i} for ${entry.path}: expected ${expected}, computed ${actual}`,
++                    LOG_LEVEL_NOTICE,
++                );
++                return false;
++            }
++        }
++        return true;
++    }
+ }
+diff --git a/PeerStorage.ts b/PeerStorage.ts
+index dae7746..2cbff36 100644
+--- a/PeerStorage.ts
++++ b/PeerStorage.ts
+@@ -11,2 +11,4 @@ import chokidar from "chokidar";
+ import { walk } from 'fs/walk';
++const BRIDGE_IGNORE_SRC = Deno.env.get("BRIDGE_IGNORE") ?? "\\.(m4a|mp3|wav|ogg|opus|flac|aac|mp4|mov|mkv|webm)$";
++const BRIDGE_IGNORE = BRIDGE_IGNORE_SRC ? new RegExp(BRIDGE_IGNORE_SRC, "i") : null;
+ 
+@@ -14,2 +16,40 @@ import { scheduleTask } from "octagonal-wheels/concurrency/task";
+ 
++// --- LOCAL PATCH (bridge/PeerStorage.patched.ts, COPYed in by Dockerfile) ---
++// Bulk re-scan throughput. The stock dispatch path processes files essentially
++// serially with a per-file artificial settle delay, so re-scanning a large
++// vault takes hours. We (a) drop the bulk-irrelevant delays and (b) overlap
++// per-file dispatch through a bounded gate so the per-file CouchDB round-trips
++// interleave without flooding the server.
++//
++// CAUTION: the LiveSync core (LiveSyncLocalDB) is NOT safe for high file-level
++// concurrency. Values that are too high surface as intermittent
++// "Cannot read properties of undefined (reading 'getDBEntryMeta')" errors as
++// the shared DB handle is torn out from under an in-flight op. Keep this LOW.
++// Tunable without a rebuild via the BRIDGE_DISPATCH_CONCURRENCY env var.
++const DISPATCH_CONCURRENCY = Math.max(
++    1,
++    Number(Deno.env.get("BRIDGE_DISPATCH_CONCURRENCY") ?? "1") || 1,
++);
++
++// Minimal bounded-concurrency gate: at most `max` callbacks run at once; the
++// rest queue. A slot is held for the whole callback and handed to the next
++// waiter on release.
++function makeGate(max: number) {
++    let active = 0;
++    const waiters: Array<() => void> = [];
++    return async function run<T>(fn: () => Promise<T>): Promise<T> {
++        if (active >= max) {
++            await new Promise<void>((r) => waiters.push(r));
++        }
++        active++;
++        try {
++            return await fn();
++        } finally {
++            active--;
++            const next = waiters.shift();
++            if (next) next();
++        }
++    };
++}
++
+ export class PeerStorage extends Peer {
+@@ -17,2 +57,5 @@ export class PeerStorage extends Peer {
+ 
++    // Bounds how many file dispatches run concurrently (see LOCAL PATCH above).
++    private dispatchGate = makeGate(DISPATCH_CONCURRENCY);
++
+ 
+@@ -25,3 +68,9 @@ export class PeerStorage extends Peer {
+         const path = this.toStoragePath(lp);
+-        if (await this.isRepeating(lp, false)) {
++        // Dedup cache key must match the form used in dispatch()/dispatchDeleted()
++        // (the global, baseDir-less path) so the echo from our own write is detected
++        // and we don't loop. Previously this used `lp` (baseDir-prefixed), which
++        // never matched dispatch's key when baseDir != "", silently breaking loop
++        // prevention. Loop was still caught by isChanged()/the CouchDB content
++        // check, but the cache was effectively dead.
++        if (await this.isRepeating(pathSrc, false)) {
+             return false;
+@@ -42,3 +91,4 @@ export class PeerStorage extends Peer {
+         const path = this.toStoragePath(lp);
+-        if (await this.isRepeating(lp, data)) {
++        // See note in delete(): cache key must be the global path to match dispatch().
++        if (await this.isRepeating(pathSrc, data)) {
+             this.receiveLog(`${lp} save repeating`);
+@@ -158,2 +208,5 @@ export class PeerStorage extends Peer {
+         const path = this.toPosixPath(relative(lP, pathSrc));
++        // LOCAL PATCH: media stays on the server (meeting audio is ~7 GB; devices would sync all of it).
++        // The notes link it; the Meeting Sync app streams it. BRIDGE_IGNORE="" turns this off.
++        if (BRIDGE_IGNORE && BRIDGE_IGNORE.test(path)) return;
+ 
+@@ -163,6 +216,8 @@ export class PeerStorage extends Peer {
+ 
+-        scheduleOnceIfDuplicated(pathSrc, async () => {
++        scheduleOnceIfDuplicated(pathSrc, () => this.dispatchGate(async () => {
+             // console.log(data);
+             await this.writeFileStat(path);
+-            await delay(250);
++            // LOCAL PATCH: per-file delay(250) removed for bulk-scan throughput.
++            // isRepeating() below still dedups identical re-emits, and
++            // dispatchGate bounds concurrency.
+             if (!await this.isRepeating(path, data)) {
+@@ -174,3 +229,3 @@ export class PeerStorage extends Peer {
+             // }
+-        });
++        }));
+     }
+@@ -296,3 +351,6 @@ export class PeerStorage extends Peer {
+                 awaitWriteFinish: {
+-                    stabilityThreshold: 500,
++                    // LOCAL PATCH: was 500ms. Lowered so chokidar emits events
++                    // for thousands of files quickly during a bulk re-scan.
++                    stabilityThreshold: 50,
++                    pollInterval: 20,
+                 },
+diff --git a/main.ts b/main.ts
+index 185c898..844f861 100644
+--- a/main.ts
++++ b/main.ts
+@@ -6,3 +6,3 @@ import { parseArgs } from "jsr:@std/cli";
+ 
+-const KEY = "LSB_"
++const KEY = "LSB_";
+ defaultLoggerEnv.minLogLevel = LOG_LEVEL_DEBUG;
+@@ -10,2 +10,73 @@ const configFile = Deno.env.get(`${KEY}CONFIG`) || "./dat/config.json";
+ 
++// Survive transient errors from pouchdb-adapter-http's node-fetch shim.
++//
++// Under burst load (e.g. bulk imports, large folder renames, vault wipes via
++// scanOfflineChanges), the Node→Deno compatibility layer in node-fetch can
++// emit:
++//
++//   Uncaught (in promise) TypeError: expected AsyncWrap
++//       at _getNewAsyncId (node:net:...)
++//       at Socket.connect (node:net:...)
++//       at file:///app/node_modules/.deno/node-fetch@2.6.9/...
++//
++// Without a global handler this rejection terminates the Deno process. Docker
++// then restarts the container, which begins watching "from now" and loses any
++// in-flight filesystem events — corrupting the sync state (CouchDB has docs
++// disk does not, or vice versa).
++//
++// Swallowing the rejection here is correct for the *burst* case: PouchDB's
++// replicator will retry the failed batch on the next change event, and
++// chokidar/scanOfflineChanges will re-emit anything missed. A surviving process
++// is strictly better than a restarted one for sync convergence.
++//
++// But we observed a *persistent* failure mode in production: the AsyncWrap
++// error fires inside the changes-feed's socket-create path on every retry,
++// turning the bridge's .on("error") → setTimeout(10s) → beginWatch chain into
++// a tight loop that swallows rejections forever without ever processing a
++// change. The watch never recovers in-process — only a fresh Deno process
++// gets a clean node-fetch socket pool. So we count rejections in a sliding
++// window and trip a circuit breaker: if AsyncWrap fires often enough that the
++// watch is clearly not recovering, exit and let Docker's restart policy bring
++// us up clean. The since-checkpoint persistence in PeerCouchDB ensures we
++// resume mid-stream instead of replaying from "now".
++const ASYNC_WRAP_WINDOW_MS = 5 * 60 * 1000;
++const ASYNC_WRAP_EXIT_THRESHOLD = 30; // ~one per 10s for 5 min == permanently broken
++let asyncWrapCount = 0;
++let asyncWrapWindowStart = Date.now();
++globalThis.addEventListener("unhandledrejection", (event) => {
++  const reason = event.reason;
++  const message = reason instanceof Error ? reason.message : String(reason);
++  const isAsyncWrapBug = message.includes("expected AsyncWrap") ||
++    (reason instanceof Error &&
++      typeof reason.stack === "string" &&
++      reason.stack.includes("node-fetch"));
++
++  if (isAsyncWrapBug) {
++    const now = Date.now();
++    if (now - asyncWrapWindowStart > ASYNC_WRAP_WINDOW_MS) {
++      asyncWrapCount = 0;
++      asyncWrapWindowStart = now;
++    }
++    asyncWrapCount++;
++    if (asyncWrapCount >= ASYNC_WRAP_EXIT_THRESHOLD) {
++      console.error(
++        `[bridge] AsyncWrap threshold reached (${asyncWrapCount} rejections in ${
++          Math.round((now - asyncWrapWindowStart) / 1000)
++        }s); exiting for Docker restart to get a fresh socket pool.`,
++      );
++      // Don't preventDefault — let the process die. Docker's restart policy
++      // brings us back with clean state; PeerCouchDB resumes from the
++      // persisted since checkpoint.
++      Deno.exit(1);
++    }
++    console.error(
++      `[bridge] Swallowed node-fetch/AsyncWrap rejection (${asyncWrapCount}/${ASYNC_WRAP_EXIT_THRESHOLD} in window):`,
++      message,
++    );
++  } else {
++    console.error("[bridge] Unhandled promise rejection (kept alive):", reason);
++  }
++  event.preventDefault();
++});
++
+ console.log("LiveSync Bridge is now starting...");
+@@ -13,15 +84,15 @@ let config: Config = { peers: [] };
+ const flags = parseArgs(Deno.args, {
+-    boolean: ["reset"],
+-    // string: ["version"],
+-    default: { reset: false },
++  boolean: ["reset"],
++  // string: ["version"],
++  default: { reset: false },
+ });
+ if (flags.reset) {
+-    localStorage.clear();
++  localStorage.clear();
+ }
+ try {
+-    const confText = await Deno.readTextFile(configFile);
+-    config = JSON.parse(confText);
++  const confText = await Deno.readTextFile(configFile);
++  config = JSON.parse(confText);
+ } catch (ex) {
+-    console.error("Could not parse configuration!");
+-    console.error(ex);
++  console.error("Could not parse configuration!");
++  console.error(ex);
+ }
+@@ -29,2 +100,2 @@ console.log("LiveSync Bridge is now started!");
+ const hub = new Hub(config);
+-hub.start();
+\ No newline at end of file
++hub.start();

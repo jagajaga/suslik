@@ -1,0 +1,84 @@
+{
+ "name": "Bella Fictional",
+ "type": "personal_chat",
+ "id": 100000002,
+ "messages": [
+  {
+   "id": 6,
+   "type": "message",
+   "date": "2024-01-01T09:02:02",
+   "date_unixtime": "1704099722",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "ok",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "ok"
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "type": "message",
+   "date": "2024-01-01T09:02:07",
+   "date_unixtime": "1704099727",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "ok",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "ok"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "message",
+   "date": "2024-01-01T09:03:22",
+   "date_unixtime": "1704099802",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "quoting you:\n**2024-01-01 08:00 · Alex Example**\nnot a real header",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "quoting you:\n**2024-01-01 08:00 · Alex Example**\nnot a real header"
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "type": "message",
+   "date": "2024-01-01T09:05:02",
+   "date_unixtime": "1704099902",
+   "from": "Alex E.",
+   "from_id": "user100000001",
+   "text": "Trip plan",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Trip plan"
+    }
+   ],
+   "file": "files/plan.pdf",
+   "mime_type": "application/pdf"
+  },
+  {
+   "id": 10,
+   "type": "message",
+   "date": "2024-01-01T23:15:02",
+   "date_unixtime": "1704150902",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "Back home safe",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Back home safe"
+    }
+   ]
+  }
+ ]
+}

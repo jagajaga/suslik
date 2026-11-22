@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# `docker-compose` inside the scheduler: the stack wrapper adds the compose file, the settings
+# files and the module profiles, so job scripts written for a host work unchanged.
+exec "${MYBOT_ROOT:?MYBOT_ROOT is not set}/scripts/stack" "$@"

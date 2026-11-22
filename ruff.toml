@@ -1,0 +1,8 @@
+# Lint for mistakes, not for style: syntax errors, undefined names, comparisons and
+# statements that cannot mean what they say. Nothing here reformats code.
+# Run: scripts/dev lint
+target-version = "py311"
+extend-exclude = ["openclaw/workspace", "state", "data"]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

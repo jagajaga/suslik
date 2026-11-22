@@ -1,0 +1,9 @@
+# Built by tools/build.sh
+/bin/tdl
+/bin/getmedia
+/bin/getcontacts
+/bin/getchatmembers
+__pycache__/
+# Instance data, never code
+/restore-app/venv/
+/restore-app/verify.jpg

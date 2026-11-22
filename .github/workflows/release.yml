@@ -1,0 +1,43 @@
+# A release: push a tag `vX.Y.Z` and this writes the GitHub release — a changelog from the
+# conventional commit subjects since the previous tag (scripts/changelog.py) and a link to
+# the install guide of that tag. Needs nothing but the workflow's own GITHUB_TOKEN.
+# The same tag starts images.yml (build, scan; publish only if PUBLISH_IMAGES is "true") and
+# install.yml (the full install test).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: GitHub release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the changelog needs the history and the earlier tags
+          persist-credentials: false
+      - name: Changelog
+        run: python3 scripts/changelog.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" | tee notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
+          fi

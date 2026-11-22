@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Stand-ins for the two outside services the assistant talks to, for the install test:
+a Telegram Bot API and an OpenAI-compatible chat endpoint. Stdlib only, one port.
+
+    /bot<token>/<method>        Telegram: getMe, getUpdates (long poll), sendMessage, ... 
+    /v1/chat/completions        the model: always answers REPLY (streamed or whole)
+    /v1/models, /v1/embeddings  enough for clients that probe
+    /v1/messages                Anthropic Messages with a JSON-schema output (the proactive jobs):
+                                answers with JSON that fits the schema, built from the request
+    /_inject   POST {"from_id": 1, "text": "ping"}   queue a message "sent to the bot"
+    /_calls    GET                                   every Telegram call and model request so far
+
+Nothing here checks tokens or keys: it only records what arrived.
+"""
+import json
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REPLY = "E2E-PONG from the stub model"
+LOCK = threading.Condition()
+UPDATES: list = []          # queued Telegram updates
+CALLS: list = []            # {"kind": "telegram"|"llm", "method": ..., "params": {...}}
+COUNTER = {"update": 1000, "message": 5000}
+
+
+def telegram(method: str, params: dict) -> dict:
+    now = int(time.time())
+    if method == "getMe":
+        return {"id": 4242, "is_bot": True, "first_name": "E2E Bot", "username": "e2e_install_bot",
+                "can_join_groups": True, "can_read_all_group_messages": False, "supports_inline_queries": False}
+    if method == "getUpdates":
+        offset, wait = int(params.get("offset") or 0), min(int(params.get("timeout") or 0), 10)
+        deadline = time.time() + wait
+        with LOCK:
+            while True:
+                UPDATES[:] = [u for u in UPDATES if u["update_id"] >= offset]
+                if UPDATES or time.time() >= deadline:
+                    return list(UPDATES)
+                LOCK.wait(max(0.05, deadline - time.time()))
+    if method in ("sendMessage", "editMessageText", "sendMessageDraft"):
+        COUNTER["message"] += 1
+        chat = params.get("chat_id")
+        return {"message_id": COUNTER["message"], "date": now, "text": str(params.get("text", "")),
+                "chat": {"id": int(chat) if str(chat).lstrip("-").isdigit() else 0, "type": "private"},
+                "from": {"id": 4242, "is_bot": True, "first_name": "E2E Bot"}}
+    if method in ("getMyCommands", "getChatAdministrators"):
+        return []
+    if method == "getWebhookInfo":
+        return {"url": "", "has_custom_certificate": False, "pending_update_count": 0}
+    if method == "getChat":
+        return {"id": int(params.get("chat_id") or 0), "type": "private"}
+    return True
+
+
+def inject(from_id: int, text: str) -> int:
+    with LOCK:
+        COUNTER["update"] += 1
+        COUNTER["message"] += 1
+        UPDATES.append({"update_id": COUNTER["update"], "message": {
+            "message_id": COUNTER["message"], "date": int(time.time()), "text": text,
+            "from": {"id": from_id, "is_bot": False, "first_name": "Tester", "language_code": "en"},
+            "chat": {"id": from_id, "type": "private", "first_name": "Tester"}}})
+        LOCK.notify_all()
+        return COUNTER["update"]
+
+
+def fill(schema: dict, hint=None, ident: str = ""):
+    """The smallest value that satisfies a JSON schema, with one courtesy: when the request's
+    own payload (`hint`) is a list of objects carrying "id" or "cid", an array of objects with
+    that key is answered item by item and affirmatively, so the caller's matching by id, its
+    confidence threshold and its text are exercised."""
+    kind = schema.get("type")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), "null")
+    if "enum" in schema:
+        return schema["enum"][0]
+    if kind == "object":
+        props = schema.get("properties") or {}
+        out = {k: fill(props[k], hint, ident) for k in (schema.get("required") or props)}
+        if ident:
+            for key, value in (("line", f"E2E-LINE {ident}"), ("text", f"E2E-TEXT {ident}"), ("is_promise", True),
+                               ("keep", True), ("confidence", 0.9), ("due", ""), ("due_text", "")):
+                if key in props:
+                    out[key] = value
+        return out
+    if kind == "array":
+        item = schema.get("items") or {}
+        props = item.get("properties") or {}
+        key = next((k for k in ("id", "cid") if k in props), "")
+        rows = [x for x in hint if isinstance(x, dict) and key in x] if key and isinstance(hint, list) else []
+        return [{**fill(item, None, str(x[key])), key: x[key]} for x in rows]
+    return {"string": "", "integer": 0, "number": 0, "boolean": False}.get(kind)
+
+
+def anthropic(params: dict) -> dict:
+    schema = ((params.get("output_config") or {}).get("format") or {}).get("schema") or {}
+    user = "".join(m.get("content", "") for m in params.get("messages", [])
+                   if isinstance(m, dict) and isinstance(m.get("content"), str))
+    try:
+        hint = json.loads(user)
+    except ValueError:
+        hint = None
+    text = json.dumps(fill(schema, hint)) if schema else REPLY
+    return {"id": "msg_e2e", "type": "message", "role": "assistant", "model": params.get("model") or "e2e-model",
+            "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 5}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _params(self) -> dict:
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        kind = self.headers.get("Content-Type", "")
+        if raw and "json" in kind:
+            try:
+                body = json.loads(raw)
+                if isinstance(body, dict):
+                    query.update(body)
+            except ValueError:
+                pass
+        elif raw and "urlencoded" in kind:
+            query.update(dict(urllib.parse.parse_qsl(raw.decode("utf-8", "replace"))))
+        elif raw:
+            query["_raw_bytes"] = len(raw)
+        return query
+
+    def _json(self, obj, status: int = 200) -> None:
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        params = self._params()
+        if path == "/_calls":
+            return self._json(CALLS)
+        if path == "/_inject":
+            return self._json({"update_id": inject(int(params["from_id"]), str(params["text"]))})
+        if path.startswith("/bot"):
+            method = path.rsplit("/", 1)[-1]
+            if method != "getUpdates":
+                CALLS.append({"kind": "telegram", "method": method, "params": params})
+            return self._json({"ok": True, "result": telegram(method, params)})
+        if path.endswith("/v1/messages"):
+            CALLS.append({"kind": "llm", "method": "messages", "params": {
+                "model": params.get("model"), "system": str(params.get("system", ""))[:120]}})
+            return self._json(anthropic(params))
+        if path.endswith("/models"):
+            return self._json({"object": "list", "data": [{"id": "e2e-model", "object": "model"}]})
+        if path.endswith("/embeddings"):
+            return self._json({"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.0] * 1536}],
+                               "model": "stub", "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+        if path.endswith("/chat/completions"):
+            last = [m for m in params.get("messages", []) if isinstance(m, dict) and m.get("role") == "user"][-1:]
+            CALLS.append({"kind": "llm", "method": "chat.completions", "params": {
+                "model": params.get("model"), "stream": bool(params.get("stream")),
+                "tools": len(params.get("tools") or []), "last_user": json.dumps(last)[:400]}})
+            base = {"id": "chatcmpl-e2e", "created": int(time.time()), "model": params.get("model") or "e2e-model"}
+            usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            if not params.get("stream"):
+                return self._json({**base, "object": "chat.completion", "usage": usage, "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": REPLY}}]})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            chunk = {**base, "object": "chat.completion.chunk"}
+            for delta, finish in (({"role": "assistant", "content": ""}, None), ({"content": REPLY}, None), ({}, "stop")):
+                event = {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({**chunk, "choices": [], "usage": usage}).encode() + b"\n\n")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            self.close_connection = True
+            return None
+        CALLS.append({"kind": "other", "method": f"{self.command} {path}", "params": {}})
+        return self._json({"error": "not mocked"}, 404)
+
+    do_GET = do_POST = _serve
+
+    def log_message(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8099
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()

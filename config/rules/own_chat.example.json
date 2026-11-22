@@ -1,0 +1,5 @@
+{
+  "_about": "The assistant's own chat with the owner, as the Telegram backup stores it. It echoes the assistant's earlier answers, so graph-tools never treats it as evidence. vault_dirs: its folder(s) in the vault, relative, with a trailing slash (Telegram/<chat title>/). graph_namespaces: its graph namespace(s), tg_<the bot's numeric Telegram id>. Empty lists switch the protection off.",
+  "vault_dirs": [],
+  "graph_namespaces": []
+}

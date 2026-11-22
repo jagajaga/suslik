@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Logins and guarded payments, the owner's side (docs/modules/logins.md).
+
+    scripts/logins status          the switch, the password manager, its session, the vault, the skills
+    scripts/logins providers [NAME]  the password managers this host can use, their capabilities
+                                   and restriction model; with NAME, its setup steps
+    scripts/logins use NAME        select the password manager (LOGINS_PROVIDER)
+    scripts/logins install-cli     download the manager's CLI to ~/.local/bin (SHA-256 checked)
+    scripts/logins login           sign the host in to the password manager (interactive, once)
+    scripts/logins check           list the vault's sites and masked user names (no secrets shown)
+    scripts/logins doctor          check the CLI, the session and the vault, one line each
+    scripts/logins enable          LOGINS=on, both skills on in the gateway, the AGENTS.md section
+    scripts/logins disable         the reverse (the vault session stays; `logout` ends it)
+    scripts/logins logout          end the host's session with the password manager, delete its token
+    Proton Pass only:
+    scripts/logins set-pat         store a personal access token (read from the terminal, not echoed)
+
+`--provider NAME` before or after the command uses that manager for this one command (to set
+one up before switching to it). Nothing here prints a password, a code, a token or a session
+key. Each manager's session lives in <state>/logins/ (mode 700), a directory no container mounts.
+"""
+import os
+import shutil
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, ROOT)
+from selfadmin import execute, logins, passvault, store, vaults  # noqa: E402
+from selfadmin.redact import Redactor  # noqa: E402
+
+AGENTS_BEGIN = "<!-- logins:begin (scripts/logins enable) -->"
+AGENTS_END = "<!-- logins:end -->"
+AGENTS_SECTION = f"""{AGENTS_BEGIN}
+**🛎️ Getting things done (`concierge` + `logins`):** For a real-world task ("find me a court tomorrow
+around 12 and book it", "order the same shirt in M", "get a table for 4 Friday") use the
+**`concierge`** skill: look up first (`Profile/me.md` preferences, people, calendar, `logins.sites`),
+act in the browser, ask only blocking questions in ONE short message with your default for each,
+offer one concrete option + a fallback, then book. Sign in with **`logins`** (`login <origin>`: the
+host fills the owner's saved login; you never see or ask for a password or e-mail of an account
+you have). **Never click a final Pay / Book / Reserve / Order button yourself: always
+`purchase.confirm`** - the owner approves with a code and the host clicks. Confirm with the
+details, add it to the calendar (`google-actions`), `site.logout`. When the owner states a lasting
+fact about themselves (size, height/weight, home area, "Uniqlo is fine"), append it to
+`Profile/me.md` under `## Preferences & facts` and never ask again.
+{AGENTS_END}"""
+
+
+def provider() -> vaults.Provider:
+    return passvault.provider()
+
+
+def install_cli() -> int:
+    return provider().install()
+
+
+def interactive_login() -> int:
+    return provider().login(ARGS[1:])
+
+
+def check() -> int:
+    try:
+        items = passvault.index(fresh=True)
+    except passvault.VaultError as e:
+        print(f"vault: {e}", file=sys.stderr)
+        return 1
+    print(f"vault \"{passvault.vault_name()}\" ({provider().title}): {len(items)} login item(s)")
+    for i in items:
+        print(f"  {', '.join(i['sites']) or '(no usable https address)':40} {i['user_masked']:24} "
+              f"{'one-time code' if i['totp'] else ''}")
+    return 0
+
+
+def status() -> int:
+    p = provider()
+    print(f"switch:   LOGINS={'on' if logins.enabled() else 'off'}  (scripts/logins enable|disable)")
+    print(f"manager:  {p.title}  (LOGINS_PROVIDER={p.name}; others: scripts/logins providers)")
+    a = p.available()
+    print(f"cli:      {a.binary + (' ' + a.version if a.version else '') if a.ok else 'not installed or not usable (scripts/logins install-cli)' + (': ' + a.detail if a.detail else '')}")
+    st = p.status()
+    print(f"session:  {'logged in' + (' as ' + st.account if st.account else '') if st.signed_in else 'not logged in'}"
+          f"{(' (' + st.detail + ')') if st.detail else ''}")
+    print(f"vault:    {p.vault()}  ({p.vault_key})")
+    host = execute.Host()
+    for name in ("logins", "concierge"):
+        print(f"skill:    {name} {execute._skill_state(host, name)}")
+    limits = logins.limits()
+    shown = ", ".join(f"{k} {v.get('max')} {v.get('currency')}" for k, v in limits.items())
+    print(f"limits:   {shown or 'none: every purchase asks'}")
+    return 0
+
+
+def providers() -> int:
+    if len(ARGS) > 1:
+        p = vaults.get(ARGS[1])
+        print(f"{p.title} ({p.name}): what to do, in order (details: {p.docs})")
+        for n, step in enumerate(p.setup_steps, 1):
+            print(f"  {n}. {step}")
+        for key, question, default in p.questions:
+            print(f"  setting {key} (default {default or 'empty'}): {question}")
+        return 0
+    chosen = vaults.selected_name()
+    for name in vaults.names():
+        p = vaults.get(name)
+        c = p.capabilities
+        a = p.available()
+        print(f"{'*' if name == chosen else ' '} {name:<11} {p.title}")
+        print(f"    cli: {a.version if a.ok else 'not installed'}; one-time codes: {'yes' if c.supports_totp else 'no'}; "
+              f"scoped token: {'yes' if c.supports_scoped_tokens else 'no'}; "
+              f"restriction enforced by the server: {'yes' if c.supports_vault_restriction else 'no'}")
+        print(f"    restriction: {c.restriction}")
+    print("* = selected (LOGINS_PROVIDER). Setup steps: scripts/logins providers NAME. Adding one: docs/LOGIN_PROVIDERS.md")
+    return 0
+
+
+def use() -> int:
+    if len(ARGS) < 2 or ARGS[1] not in vaults.names():
+        print(f"usage: scripts/logins use {'|'.join(vaults.names())}", file=sys.stderr)
+        return 2
+    with store.Lock():
+        execute.write_setting("LOGINS_PROVIDER", ARGS[1])
+        store.audit(Redactor(), "-", "owner:host-shell", f"logins_provider {ARGS[1]}")
+    try:
+        os.remove(os.path.join(passvault.logins_dir(), "index.json"))
+    except OSError:
+        pass
+    p = vaults.get(ARGS[1])
+    print(f"LOGINS_PROVIDER={p.name} ({p.title}). Next: scripts/logins providers {p.name}")
+    return 0
+
+
+def doctor() -> int:
+    """One line per check, in the installer's format; exit 1 on a failure."""
+    ok = True
+
+    def line(good, text, fix="", advice=False):
+        nonlocal ok
+        print(f"  [{'ok' if good else ('todo' if advice else 'FAIL')}] {text}" + (f"\n         -> {fix}" if not good and fix else ""))
+        if not good and not advice:
+            ok = False
+        return good
+    try:
+        p = provider()
+    except vaults.ProviderError as e:
+        line(False, str(e), "LOGINS_PROVIDER in config/instance.env; scripts/logins providers")
+        return 1
+    print(f"logins ({p.title}, LOGINS_PROVIDER={p.name})")
+    a, st = p.available(), None
+    if line(a.ok, f"the {p.title} CLI is installed" + (f" ({a.version})" if a.version else ""),
+            (a.detail + "; " if a.detail else "") + "scripts/logins install-cli"):
+        st = p.status()
+        if line(st.signed_in, "the host is signed in" + (f" as {st.account}" if st.account else ""),
+                (st.detail + "; " if st.detail else "") + "scripts/logins login"
+                + (" or set-pat" if "set-pat" in p.owner_commands() else "")):
+            try:
+                items = passvault.index(fresh=True)
+                line(True, f"the vault \"{p.vault()}\" is readable: {len(items)} login(s)")
+                line(all(i["sites"] for i in items), "every login has an https address of a site",
+                     "scripts/logins check shows which have none", advice=True)
+            except vaults.ProviderError as e:
+                line(False, f"the vault: {e}", p.docs)
+        if not p.capabilities.supports_vault_restriction or (st and "whole vault" in (st.detail or "")):
+            line(False, "the restriction to one vault is enforced by the server", p.capabilities.restriction, advice=True)
+    line(execute.layout() == "legacy", "this layout can fill logins", "logins run on the older layout only for now",
+         advice=True)
+    line(logins.enabled(), "logins are switched on", "scripts/logins enable", advice=True)
+    return 0 if ok else 1
+
+
+def agents_path() -> str:
+    return os.path.join(ROOT, "openclaw", "workspace", "AGENTS.md")
+
+
+def agents_section(on: bool) -> str:
+    path = agents_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return "AGENTS.md not found; skipped"
+    has = AGENTS_BEGIN in text
+    if on == has:
+        return "AGENTS.md already " + ("has" if has else "lacks") + " the section"
+    shutil.copy2(path, f"{path}.bak-logins-{time.strftime('%Y%m%d-%H%M%S')}")
+    if on:
+        text = text.rstrip("\n") + "\n\n" + AGENTS_SECTION + "\n"
+    else:
+        a, b = text.index(AGENTS_BEGIN), text.index(AGENTS_END) + len(AGENTS_END)
+        text = text[:a].rstrip("\n") + "\n" + text[b:].lstrip("\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return "AGENTS.md section " + ("added" if on else "removed") + " (backup beside it)"
+
+
+def switch(on: bool) -> int:
+    if on:
+        if execute.layout() != "legacy":
+            print("logins run on the older layout only for now (docs/modules/logins.md)", file=sys.stderr)
+            return 1
+        if check() != 0:
+            print("the vault is not readable yet; finish the password manager's steps first (scripts/logins doctor)", file=sys.stderr)
+            return 1
+    host = execute.Host()
+    with store.Lock():
+        execute.write_setting("LOGINS", "on" if on else "off")
+        for name in ("logins", "concierge"):
+            if not execute._skill_write(host, name, "true" if on else "false"):
+                print(f"the gateway did not accept skills.entries.{name}.enabled", file=sys.stderr)
+        store.audit(Redactor(), "-", "owner:host-shell", f"logins_{'on' if on else 'off'}")
+    print(f"LOGINS={'on' if on else 'off'}; skills logins, concierge {'on' if on else 'off'}; {agents_section(on)}")
+    print("New conversations see the change (or restart the gateway).")
+    return 0
+
+
+def logout() -> int:
+    p = provider()
+    p.logout()
+    try:
+        os.remove(os.path.join(passvault.logins_dir(), "index.json"))
+    except OSError:
+        pass
+    print(f"the host's {p.title} session, token and index are gone")
+    return 0
+
+
+ARGS: list = []
+
+
+def main() -> int:
+    global ARGS
+    argv = sys.argv[1:]
+    if "--provider" in argv:
+        i = argv.index("--provider")
+        if i + 1 >= len(argv):
+            print("--provider needs a name: scripts/logins providers", file=sys.stderr)
+            return 2
+        os.environ["LOGINS_PROVIDER"] = argv[i + 1]
+        del argv[i:i + 2]
+    ARGS = argv or ["status"]
+    cmd = ARGS[0]
+    table = {"status": status, "providers": providers, "use": use, "install-cli": install_cli,
+             "login": interactive_login, "check": check, "doctor": doctor, "enable": lambda: switch(True),
+             "disable": lambda: switch(False), "logout": logout}
+    try:
+        if cmd not in table:
+            table.update(provider().owner_commands())
+        if cmd not in table:
+            print(__doc__, file=sys.stderr)
+            return 2
+        return table[cmd]()
+    except vaults.NotAvailable as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

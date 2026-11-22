@@ -1,0 +1,75 @@
+# Weekly, grouped update proposals for everything pinned in a place Dependabot can read.
+# Each pull request runs test.yml, install.yml and images.yml, so a bump is merged on proof.
+#
+# What this covers, and what it cannot (docs/DEVELOPMENT.md has the full table):
+#   github-actions   the commit SHAs in .github/workflows/
+#   docker           FROM lines (tag and digest) of every Dockerfile
+#   docker-compose   image: lines (tag and digest) of stack/compose.yml
+#   pip              requirements*.in and their hashed lock files
+#   gomod            the two Go tools of the Telegram backup
+# By hand: the gateway base (an ARG default, also written in stack/compose.yml), rclone and
+# tdl (version + checksum), the LiveSync bridge commit. `scripts/pins.py check` fails CI when
+# such an edit leaves two places disagreeing.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "ci" }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /graph-tools
+      - /graph-ui
+      - /media-proxy
+      - /secrets-panel
+      - /whatsapp-importer
+      - /telegram-backup
+      - /stack/backup
+      - /stack/gateway
+      - /stack/scheduler
+      - /stack/sync/bridge
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "chore(images)" }
+    groups:
+      base-images:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker-compose
+    directory: /stack
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "chore(stack)" }
+    # One pull request per service image: each of these is an upgrade with its own notes
+    # (a database, the login portal, the proxy), not something to merge in a bundle.
+    ignore:
+      - dependency-name: neo4j
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]   # stay on the 5.26 LTS line
+
+  - package-ecosystem: pip
+    directories:
+      - /
+      - /graph-tools
+      - /graph-ui
+      - /whatsapp-importer
+      - /telegram-backup
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "chore(deps)" }
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directories:
+      - /telegram-backup/tools/getmedia
+      - /telegram-backup/tools/getcontacts
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "chore(telegram-backup)" }
+    groups:
+      go:
+        patterns: ["*"]

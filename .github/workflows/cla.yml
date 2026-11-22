@@ -1,0 +1,44 @@
+# The contributor licence agreement check (CLA.md; how it works for a contributor:
+# CONTRIBUTING.md). Every author of a pull request signs once by commenting the sentence below;
+# the action records signatures in signatures/cla.json on the branch `cla-signatures` and marks
+# the pull request until everyone has signed.
+#
+# DORMANT: nothing runs until the repository variable CLA_CHECK is set to "on" (Settings ->
+# Secrets and variables -> Actions -> Variables). No secret beyond the workflow's own token.
+# It uses pull_request_target so that it can comment on pull requests from forks; it never
+# checks out or runs the pull request's code.
+name: cla
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  cla:
+    name: contributor licence agreement signed
+    if: >-
+      vars.CLA_CHECK == 'on' && (github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request && (github.event.comment.body == 'recheck' ||
+      github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write        # commits signatures/cla.json to the cla-signatures branch
+      pull-requests: write   # asks the authors to sign, in a comment
+      actions: write         # re-runs the check after a signature
+      statuses: write        # the result on the pull request
+    steps:
+      - uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-document: https://github.com/${{ github.repository }}/blob/main/CLA.md
+          path-to-signatures: signatures/cla.json
+          branch: cla-signatures
+          allowlist: dependabot[bot]
+          lock-pullrequest-aftermerge: false

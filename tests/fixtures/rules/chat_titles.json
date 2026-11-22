@@ -1,0 +1,10 @@
+{
+  "_about": "Words from this installation's own chat titles, as regular-expression fragments, for the roster and alias scripts. group_title_words: a title containing one is a group, not a person (scripts/infer-aliases.py, infer-fullnames.py). label_words: a display name containing one is a label, not a real name (scripts/build-roster.py, resolve-aliases.py). The generic marks (channel, chat, group, bot, #, digits) are in the code.",
+  "group_title_words": [
+    "Клуб",
+    "Standup"
+  ],
+  "label_words": [
+    "Клуб"
+  ]
+}

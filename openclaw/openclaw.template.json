@@ -1,0 +1,275 @@
+{
+  "agents": {
+    "defaults": {
+      "workspace": "/home/node/.openclaw/workspace",
+      "model": {
+        "primary": "anthropic/claude-sonnet-5"
+      },
+      "thinkingDefault": "adaptive",
+      "heartbeat": {
+        "every": "0m"
+      }
+    },
+    "entries": {
+      "main": {
+        "identity": {
+          "name": "Assistant",
+          "theme": "personal AI assistant",
+          "emoji": "🦞"
+        }
+      }
+    }
+  },
+  "channels": {
+    "telegram": {
+      "dmPolicy": "allowlist",
+      "allowFrom": [],
+      "groupPolicy": "disabled",
+      "streaming": {
+        "mode": "progress"
+      },
+      "enabled": true,
+      "groupAllowFrom": []
+    }
+  },
+  "auth": {
+    "profiles": {
+      "anthropic:default": {
+        "provider": "anthropic",
+        "mode": "api_key"
+      }
+    },
+    "order": {}
+  },
+  "gateway": {
+    "mode": "local",
+    "bind": "lan",
+    "auth": {
+      "mode": "trusted-proxy",
+      "password": "${OPENCLAW_GATEWAY_PASSWORD}",
+      "trustedProxy": {
+        "userHeader": "Remote-User",
+        "allowLoopback": true
+      }
+    },
+    "remote": {
+      "password": "${OPENCLAW_GATEWAY_PASSWORD}"
+    },
+    "trustedProxies": [],
+    "controlUi": {
+      "basePath": "",
+      "allowedOrigins": []
+    }
+  },
+  "skills": {
+    "entries": {
+      "rag-query": {
+        "enabled": false
+      },
+      "capture": {
+        "enabled": true
+      },
+      "vault-fs": {
+        "enabled": true
+      },
+      "people": {
+        "enabled": true
+      },
+      "advise": {
+        "enabled": true
+      },
+      "exit-node": {
+        "enabled": false
+      },
+      "1password": {
+        "enabled": false
+      },
+      "blogwatcher": {
+        "enabled": false
+      },
+      "blucli": {
+        "enabled": false
+      },
+      "camsnap": {
+        "enabled": false
+      },
+      "coding-agent": {
+        "enabled": false
+      },
+      "eightctl": {
+        "enabled": false
+      },
+      "gemini": {
+        "enabled": false
+      },
+      "gh-issues": {
+        "enabled": false
+      },
+      "gifgrep": {
+        "enabled": false
+      },
+      "github": {
+        "enabled": false
+      },
+      "gog": {
+        "enabled": false
+      },
+      "goplaces": {
+        "enabled": false
+      },
+      "himalaya": {
+        "enabled": false
+      },
+      "mcporter": {
+        "enabled": false
+      },
+      "nano-pdf": {
+        "enabled": false
+      },
+      "obsidian": {
+        "enabled": false
+      },
+      "openai-whisper": {
+        "enabled": false
+      },
+      "openhue": {
+        "enabled": false
+      },
+      "oracle": {
+        "enabled": false
+      },
+      "ordercli": {
+        "enabled": false
+      },
+      "sag": {
+        "enabled": false
+      },
+      "session-logs": {
+        "enabled": false
+      },
+      "sherpa-onnx-tts": {
+        "enabled": false
+      },
+      "songsee": {
+        "enabled": false
+      },
+      "sonoscli": {
+        "enabled": false
+      },
+      "spotify-player": {
+        "enabled": false
+      },
+      "summarize": {
+        "enabled": false
+      },
+      "tmux": {
+        "enabled": false
+      },
+      "trello": {
+        "enabled": false
+      },
+      "video-frames": {
+        "enabled": false
+      },
+      "xurl": {
+        "enabled": false
+      },
+      "model-usage": {
+        "enabled": false
+      },
+      "logins": {
+        "enabled": false
+      },
+      "concierge": {
+        "enabled": false
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "graphiti": {
+        "url": "http://graphiti-proxy:8000/mcp",
+        "transport": "streamable-http"
+      },
+      "graph-tools": {
+        "url": "http://graph-tools-proxy:8000/mcp",
+        "transport": "streamable-http"
+      }
+    }
+  },
+  "browser": {
+    "enabled": true,
+    "executablePath": "/home/node/.cache/chromium/chrome-linux/chrome",
+    "headless": true,
+    "noSandbox": true,
+    "extraArgs": [],
+    "ssrfPolicy": {
+      "dangerouslyAllowPrivateNetwork": false
+    }
+  },
+  "plugins": {
+    "entries": {
+      "parallel": {
+        "enabled": true
+      },
+      "anthropic": {
+        "enabled": true
+      },
+      "browser": {
+        "enabled": true
+      },
+      "duckduckgo": {
+        "enabled": true
+      },
+      "memory-core": {
+        "config": {}
+      }
+    },
+    "allow": [
+      "parallel",
+      "anthropic",
+      "browser",
+      "duckduckgo",
+      "memory-core",
+      "telegram"
+    ]
+  },
+  "tools": {
+    "web": {
+      "search": {
+        "enabled": true,
+        "provider": "parallel-free"
+      }
+    },
+    "exec": {
+      "host": "gateway",
+      "mode": "ask"
+    },
+    "media": {
+      "audio": {
+        "enabled": true
+      },
+      "models": [
+        {
+          "type": "cli",
+          "command": "node",
+          "args": [
+            "/home/node/.openclaw/bin/scribe-diarize.mjs",
+            "{{MediaPath}}"
+          ],
+          "timeoutSeconds": 180,
+          "capabilities": [
+            "audio"
+          ]
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-4o-transcribe",
+          "capabilities": [
+            "audio"
+          ]
+        }
+      ]
+    }
+  }
+}

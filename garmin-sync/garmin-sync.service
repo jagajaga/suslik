@@ -1,0 +1,11 @@
+# A systemd user unit (systemctl --user link garmin-sync/garmin-sync.service garmin-sync/garmin-sync.timer).
+# %h is the home directory of the user running it; change the two paths if the checkout is not ~/suslik.
+[Unit]
+Description=garmin-sync: the owner's Garmin data into the assistant's store (suslik)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/suslik
+ExecStart=%h/suslik/garmin-sync/.venv/bin/python %h/suslik/garmin-sync/sync.py
+TimeoutStartSec=1800
+Nice=10

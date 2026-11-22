@@ -1,0 +1,50 @@
+# Auth proxy, AUTH_MODE=local: plain HTTP for a private listener (127.0.0.1, an SSH tunnel,
+# `tailscale serve`). One user, password checked here. Rendered by scripts/stack-init.py.
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	route {
+		# Identity headers are set by this proxy only.
+		request_header -Remote-User
+		request_header -Remote-Groups
+		request_header -Remote-Name
+		request_header -Remote-Email
+#if module:media
+
+		# Media links carry their own signed token; a note's <img> has no session.
+		handle_path /secure/media* {
+			reverse_proxy media-proxy:8000
+		}
+#endif
+#if module:sync
+
+		# Obsidian LiveSync endpoint (CouchDB checks its own credentials).
+		handle_path /sync/* {
+			reverse_proxy couchdb:5984
+		}
+#endif
+
+		handle /secure/* {
+			basic_auth {
+				{{AUTH_USER}} {{AUTH_PASSWORD_HASH}}
+			}
+			request_header Remote-User {http.auth.user.id}
+
+			handle {{CONTROL_UI_PATH}}* {
+				reverse_proxy openclaw-gateway:18789
+			}
+			handle_path /secure/secrets* {
+				reverse_proxy secrets-panel:8000
+			}
+			handle_path /secure/people_merge* {
+				reverse_proxy graph-ui:8000
+			}
+			respond "Not Found" 404
+		}
+
+		respond "Not Found" 404
+	}
+}

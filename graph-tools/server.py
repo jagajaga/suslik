@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""graph-tools MCP server — exposes the roster-grounded retrieval engine to the bot over Streamable
+HTTP MCP (same transport as graphiti-mcp). The `advise`/`people` skills compose these tools with
+graphiti's semantic search to answer relational + contextual questions over the grounded graph.
+
+Reached by the gateway at http://graph-tools-proxy:8000/mcp (a Caddy sidecar rewrites Host to satisfy
+the MCP SDK's DNS-rebinding allowlist, exactly like graphiti). Tools return readable markdown that the
+calling model reasons over — every line is a real graph fact it can cite.
+"""
+import os
+
+from mcp.server.fastmcp import FastMCP
+
+import sys
+
+import engine as _engine
+import vault_search as _vault_search
+import ask as _ask
+import graphs_api as _graphs_api
+
+ENG = _engine.from_env()
+_VAULT_DIR = _vault_search.vault_dir()
+_ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG))
+
+# Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
+# straight from these tools without invoking the advise skill, which is where the verification mandate
+# used to live. An opt-in guard the caller can skip is not a guard. Verified failure this prevents:
+# from a generic "Your parcel is on its way" notice plus an unrelated delivery address, the model
+# produced a fully-specified MUSTERHOF shipment with the tracking number "XX0 000 000 000" — a string that
+# exists nowhere in the vault. ground_check() flags all of it; nothing had called it.
+_VERIFY_FOOTER = (
+    "\n\n⚠ BEFORE you state ANY specific taken from the above — a phone, address, tracking or booking "
+    "number, date/time, price — call ground_check([...]) with it and DROP every ✗ UNSUPPORTED. The lines "
+    "above are real, but COMBINING them into a story is where invention happens: a plausible tracking "
+    "number, a date borrowed from a different thread, two separate matters merged into one. State a "
+    "specific only if it appears verbatim above or ground_check confirms it."
+)
+mcp = FastMCP("graph-tools", host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
+
+# Shared gazetteer — built once from the roster file at startup (same file Engine uses).
+_ROSTER_PATH = os.environ.get("GRAPH_TOOLS_ROSTER", "/roster/roster.json")
+
+try:
+    import context_reflex as _cr
+    _GAZ = _cr.build_gaz_from_roster_path(_ROSTER_PATH)
+    _CONTEXT_REFLEX_OK = True
+except Exception as _cr_exc:
+    _cr = None; _GAZ = {}; _CONTEXT_REFLEX_OK = False
+    print(f"context_reflex unavailable, context_pointers disabled: {_cr_exc}", file=sys.stderr)
+
+
+@mcp.tool()
+def ask(question: str, terms: list[str] | None = None) -> str:
+    """START HERE for any question about the user's own life: a person (who is X, what do I know
+    about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
+    event (when did I go to Y, where did I stay), an email or chat, his notes/diary, or a count (how many
+    meetings/emails with X). Pass the user's question VERBATIM as `question` — any language, names in
+    any case form. Optional `terms`: extra keywords such as synonyms or the other language
+    (e.g. ['одиночество'] for 'loneliness').
+
+    One call fans out to every store: the people registry (identity, emails, phones, Telegram), People
+    notes (last contact), recorded meetings (summary, decisions, action items), the calendar, Gmail,
+    Telegram/WhatsApp chats, the diary, raw full-text and the graph — and returns one evidence pack where
+    every line has a date and a [source path]. Answer from it; use about/vault_search/trajectory only to
+    dig further when the pack lacks something."""
+    return _ASKER.ask(question, terms=terms)
+
+
+@mcp.tool()
+def people_for(terms: list[str], limit: int = 15) -> str:
+    """Find the user's REAL CONTACTS connected to a place or topic, ranked, each with evidence facts.
+    Noise (Ferraris, channels, one-off mentions) is auto-filtered by grounding against the user's roster.
+    `terms` is a list — EXPAND it yourself with synonyms and both scripts before calling, e.g.
+    ['Berlin','Берлин'] or ['cycling','gravel','велоспорт','MTB']. After calling, JUDGE each contact's true
+    link from the evidence (lives there / visits / only did logistics / declined) — don't just list them.
+    Use for: 'who do I know in <place>?', 'who's into <topic>?', 'who should I see in <city>?'."""
+    return ENG.people_for(terms, limit=limit)
+
+
+@mcp.tool()
+def relationship(a: str, b: str, limit: int = 25) -> str:
+    """How two people/entities relate — facts mentioning BOTH, grouped by WHOSE chat they came from
+    (the perspective). Use for 'what is X to Y?', 'what does X think about Y?', 'how do X and Y know each
+    other?'. Opinions are rarely stated outright: report the interactions and be honest about whose
+    vantage they are from (e.g. 'mostly from Y's chat, so it's Y's side').
+    Each side may be a name or a people-registry person id (`p_…`); a person is matched across ALL their
+    chats/emails and every name they go by. An ambiguous name returns a list of people with ids — ask
+    the user which one, then call again with the id."""
+    return ENG.relationship(a, b, limit=limit)
+
+
+@mcp.tool()
+def about(person: str, limit: int = 30) -> str:
+    """A contact's profile from the graph: summary + facts from THEIR OWN chat, plus how OTHER chats
+    refer to them, with current facts separated from superseded ones. Use for 'what do you know about
+    <person>?'. Prefer this over a flat search for a single known person.
+    `person` may be a name (any script/order) or a people-registry person id (`p_…`). The profile joins
+    ALL of that person's Telegram chats and email threads under one identity. If the name matches several
+    people you get a short list (name — hint (p_…)): ask the user which one, then call about(p_…)."""
+    return ENG.about(person, limit=limit)
+
+
+@mcp.tool()
+def verify(refs: list[str], group_id: str | None = None) -> dict:
+    """Verify fact ids before citing them.
+
+    Pass the fact ids (the short tokens from the ⟦…⟧ citation markers) you are
+    about to cite. Drop any id returned as invalid — never cite a fact id that is
+    not confirmed present in the graph. Optionally scope to a group_id namespace.
+
+    Returns {"valid": [...], "invalid": [...]}.
+    """
+    return ENG.verify(refs, group_id=group_id)
+
+
+@mcp.tool()
+def recall(terms: list[str], limit: int = 25) -> str:
+    """General fact recall about a topic, each labelled with whose chat — and the user's OWN facts pulled
+    out separately. Use to GROUND a task (an incoming email, a plan) in what the graph already knows about
+    the user, e.g. recall(['camping','tent','hiking','trail']) before answering a gear-shop email.
+    EXPAND terms with synonyms / both scripts yourself.
+
+    HYBRID: this also blends in raw full-text hits from the vault notes (emails/chats) under a
+    "Raw notes" heading — details the entity graph never extracted (addresses, order/ticket
+    confirmations, one-off brand names). Treat those raw lines as real evidence and FOLLOW their
+    LEADS (a raw hit naming a new brand/place → search it again with vault_search)."""
+    out = ENG.recall(terms, limit=limit)
+    raw = _vault_search.search(_VAULT_DIR, terms)
+    if raw:
+        out += "\n\n── Raw notes (full-text; specifics the graph didn't extract — verify & follow leads) ──\n" + raw
+        # Auto-bridge: pull rare identifying literals (an address, a booking ref, a tracking id) out
+        # of those raw hits and report which OTHER sources share them. This is the cross-source join
+        # the graph cannot make — it has no cross-namespace edges at all. Hubs are refused, so
+        # this adds a link or adds nothing.
+        bridges = _vault_search.auto_bridges(_VAULT_DIR, raw)
+        if bridges:
+            out += ("\n\n── Bridges (rare literals shared across sources — the cross-source join) ──\n"
+                    + bridges)
+    return out + _VERIFY_FOOTER
+
+
+@mcp.tool()
+def vault_search(terms: list[str], limit: int = 8) -> str:
+    """Raw full-text search across ALL the user's notes (emails, Telegram, WhatsApp, own notes) — the
+    exact-string layer the entity graph lacks. Use whenever recall/about/people_for come back thin or
+    return facts that DON'T join into an answer, or when you need a SPECIFIC detail — an address, order
+    number, booking/ticket, shop/clinic name, a confirmation — that lives verbatim in a raw email or
+    message. Terms are OR-matched; a note matching MORE of them ranks first. FOLLOW LEADS: a hit often
+    names an unexpected entity (a brand, shop, place, person the graph never captured) that you then
+    search AGAIN to complete the chain. EXPAND terms with synonyms + both scripts yourself, e.g.
+    ['tent','Zelt','tente','палатка','trailgear']. NEVER report 'I don't have
+    that' before trying this."""
+    block = _vault_search.search(_VAULT_DIR, terms, max_files=limit, per_file=4)
+    if not block:
+        return f"(no raw vault notes matched: {', '.join(terms)})"
+    return block + _VERIFY_FOOTER
+
+
+@mcp.tool()
+def bridge(literal: str, df_gate: int = 5) -> str:
+    """Find which OTHER sources share a RARE literal — the cross-source join the graph cannot make.
+
+    The graph has ZERO cross-namespace edges (by design): each chat and each email correspondent is
+    its own island, so no traversal links a trip to the shop it is for. But the raw text still holds
+    the join key — a rare string both sides quote verbatim, which per-episode extraction dropped.
+
+    Pass ONE identifying literal: a street address, booking/order reference, tracking number, email,
+    or distinctive brand. Rare (low document-frequency) literals ARE the join keys; common ones carry
+    no information and are refused as hubs. Measured here: 'Erika-Mustermann-Weg' → DF=2, and those two
+    files are exactly the email and the chat that needed connecting; the owner's first name → DF in the thousands, refused.
+
+    Use it when two threads must be connected and no fact links them: take a distinctive literal from
+    one side and see who else says it. Do NOT pass generic words — pass the identifier."""
+    return _vault_search.bridge(_VAULT_DIR, literal, df_gate=df_gate)
+
+
+@mcp.tool()
+def ground_check(claims: list[str]) -> str:
+    """Verify — BEFORE stating them — that concrete specifics are literally in the vault. Pass EVERY
+    specific your answer will assert: a phone, email, street address, building/room, appointment
+    date/time, price. Each is normalized (spacing/punctuation ignored, so '+49 3011 22-33444' matches
+    a signature stored '22 33 444') and confirmed against the raw notes. DROP every ✗ UNSUPPORTED
+    result — it is CONFABULATED or CONFLATED from another thread, not a real fact, no matter how
+    plausible it feels. Run this as the last step before answering, alongside verify() for graph
+    citations. This is the guard against inventing phone numbers, buildings, or appointment times."""
+    return _vault_search.ground_check(_VAULT_DIR, claims)
+
+
+@mcp.tool()
+def trajectory(person: str, kind: str | None = None) -> str:
+    """Temporal progression of facts for a known contact — ordered oldest to newest.
+
+    Returns a dated list of facts from the person's own chat namespace, with the
+    current fact marked '← current' and earlier ones marked '(superseded)'.
+
+    Use for temporal questions: 'where does X live now?', 'what changed about X?',
+    'show me X's history with Y', 'what happened to X's project over time?'.
+    Optional `kind` filters facts by a keyword (e.g. kind='city' or kind='job').
+    `person` may be a name or a people-registry person id (`p_…`); an ambiguous name returns a list of
+    people with ids to choose from.
+    """
+    return ENG.trajectory(person, kind=kind)
+
+
+@mcp.tool()
+def staleness(days: int = 90) -> str:
+    """List roster contacts whose newest graph fact is older than `days` days.
+
+    Returns each person with the date of their last recorded fact. Use for
+    'what's gone quiet?', 'who haven't we heard about in a while?',
+    'what are the gaps in the graph?', 'what don't we know any more?'.
+    Default threshold is 90 days.
+    """
+    return ENG.staleness(days=days)
+
+
+@mcp.tool()
+def connection(person: str, source: str | None = None, limit: int = 5) -> str:
+    """How the user is connected to `person` (or how `source` is): the chats/emails/groups/meetings
+    where they meet, mutual contacts, and if there is no direct tie the shortest chain of people —
+    each with cited facts. Joins every source by the people registry. Use for 'how do I know X?',
+    'who could introduce me to X?', 'how are X and Y connected?'. Names or registry ids (`p_…`)."""
+    return ENG.connection(person, source=source, limit=limit)
+
+
+@mcp.tool()
+def circles(person: str | None = None, limit: int = 8) -> str:
+    """The user's social circles: groups of people linked to EACH OTHER (work, school, a group chat
+    crowd), with where they meet and the people bridging circles. With `person`: their circle and
+    direct ties. Use for 'what are my circles/clusters?', 'which crowd is X from?'."""
+    return ENG.circles(person, limit=limit)
+
+
+@mcp.tool()
+def key_people(scope: str | None = None, limit: int = 15) -> str:
+    """Who matters. No scope: the most-linked people and the bridges in the user's whole network.
+    scope = a group chat's name, a namespace id or 'meetings': the people with the most facts there,
+    each with their newest fact. For a TOPIC or place use people_for instead."""
+    return ENG.key_people(scope, limit=limit)
+
+
+@mcp.tool()
+def related_meetings(meeting: str, limit: int = 5) -> str:
+    """Recorded meetings that share the most people and topics with one meeting, picked by words of
+    its title and/or its date (YYYY-MM-DD; the latest if several match). Use for 'what else did we
+    discuss about this?', 'earlier meetings like the one with X'."""
+    return ENG.related_meetings(meeting, limit=limit)
+
+
+@mcp.tool()
+def graph_view(mode: str = "person", subject: str | None = None, source: str | None = None,
+               limit: int = 40, lang: str = "en") -> dict:
+    """A PICTURE of part of the user's network, as an interactive widget for the Suslik chat. Use when
+    he wants to SEE it: 'show/draw how I know X' (mode=connection, subject=X; source=Y for 'how are
+    X and Y connected'), 'show my circles' (mode=circles), 'draw my network around X' / 'X's circle'
+    (mode=person, subject=X), 'what meetings connect to this one' (mode=meeting, subject=words of the
+    title and/or YYYY-MM-DD). limit = nodes (3-60, default 40); lang = 'en' or 'ru' (the chat's).
+
+    Returns {ok, summary, widget: {title, html, height}, graph}. Pass `widget` to suslik_widget
+    unchanged and do NOT read or print the html (it is ~25 KB): in code mode
+    `const v = JSON.parse((await MCP.graphTools.graphView({...})).content[0].text);
+     const [w] = await catalog.search("suslik_widget"); return {summary: v.summary, ok: v.ok && await w(v.widget)};`
+    Then reply with one line from `summary`. ok=false: say `summary` in text, no widget. Taps on a
+    dot show who/what it is; its buttons send the owner's follow-up ('Tell me about X') to you."""
+    return ENG.graph_view(mode, subject=subject, source=source, limit=limit, lang=lang)
+
+
+@mcp.tool()
+def context_pointers(text: str) -> str:
+    """Call at the start of a turn with the user's message to surface known contacts you should pull
+    profiles for before answering.  Returns an advisory block listing roster contacts found in the
+    message with a one-line graph recall each — so you know a profile exists and can call
+    ``graph-tools__about(name)`` proactively.  Returns empty string when no known contacts are named.
+
+    The block is advisory — zero LLM calls, fail-open (never errors).  Example output:
+        Known contacts mentioned (pull their profile before answering):
+        - Николай — lives in Riga, works in shipping
+        - Илья Бобриков — carpenter at a boatyard, keen on sailing
+
+    Prefer calling this at turn start when the user's message names people, before retrieving
+    more detailed data with ``about``, ``people_for``, or ``recall``."""
+    if not _CONTEXT_REFLEX_OK:
+        return ""
+    return _cr.pointers(text, _GAZ, ENG)
+
+
+# ── JSON graphs for the Suslik apps (graphs_api.py) ─────────────────────────────────────────────────
+# A plain HTTP route next to /mcp, for the Suslik gateway only (it joins this compose network and
+# serves them as /api/v1/graphs/*, owner only). Not an MCP tool: the bot draws with graph_view.
+_GRAPHS = _graphs_api.Graphs(ENG, _VAULT_DIR)
+
+
+@mcp.custom_route("/graphs/{view}", methods=["GET"])
+async def graphs(request):
+    import anyio
+    from starlette.responses import JSONResponse
+    view = request.path_params.get("view", "")
+    try:
+        body = await anyio.to_thread.run_sync(_GRAPHS.handle, view, dict(request.query_params))
+        return JSONResponse(body)
+    except _graphs_api.ApiError as e:
+        return JSONResponse({"error": e.message, **e.extra}, status_code=e.status)
+    except Exception as e:                               # a query slip must not look like "no data"
+        print(f"graphs {view}: {type(e).__name__}: {e}", file=sys.stderr)
+        return JSONResponse({"error": "the graph query failed"}, status_code=502)
+
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http")

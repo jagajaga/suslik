@@ -1,0 +1,4 @@
+# shellcheck settings for `scripts/dev lint` (severity: warning and above).
+# SC1090/SC1091: scripts source config/instance_settings.sh and files named at run time.
+# SC2046: optional arguments and file lists are built with an unquoted $(...) on purpose.
+disable=SC1090,SC1091,SC2046

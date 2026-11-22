@@ -1,0 +1,152 @@
+{
+ "name": "Bella Fictional",
+ "type": "personal_chat",
+ "id": 100000002,
+ "messages": [
+  {
+   "id": 1,
+   "type": "service",
+   "date": "2023-12-31T22:00:00",
+   "date_unixtime": "1704060000",
+   "actor": "Bella Fictional",
+   "actor_id": "user100000002",
+   "action": "phone_call",
+   "text": "",
+   "text_entities": []
+  },
+  {
+   "id": 2,
+   "type": "message",
+   "date": "2023-12-31T22:15:02",
+   "date_unixtime": "1704060902",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "Happy new year!\nSee you at the lake house?",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Happy new year!\nSee you at the lake house?"
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "type": "message",
+   "date": "2023-12-31T22:16:00",
+   "date_unixtime": "1704060960",
+   "from": "Alex E.",
+   "from_id": "user100000001",
+   "text": [
+    "Yes, details: ",
+    {
+     "type": "link",
+     "text": "https://example.com/lake"
+    }
+   ],
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Yes, details: "
+    },
+    {
+     "type": "link",
+     "text": "https://example.com/lake"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "message",
+   "date": "2024-01-01T09:00:00",
+   "date_unixtime": "1704099600",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "The view",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "The view"
+    }
+   ],
+   "photo": "photos/photo_1@01-01-2024_09-00-00.jpg",
+   "width": 1280,
+   "height": 960
+  },
+  {
+   "id": 5,
+   "type": "message",
+   "date": "2024-01-01T09:01:02",
+   "date_unixtime": "1704099662",
+   "from": "Alex E.",
+   "from_id": "user100000001",
+   "text": "",
+   "text_entities": [],
+   "file": "voice_messages/audio_1@01-01-2024_09-01-02.ogg",
+   "media_type": "voice_message",
+   "mime_type": "audio/ogg",
+   "duration_seconds": 18
+  },
+  {
+   "id": 6,
+   "type": "message",
+   "date": "2024-01-01T09:02:02",
+   "date_unixtime": "1704099722",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "ok",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "ok"
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "type": "message",
+   "date": "2024-01-01T09:02:07",
+   "date_unixtime": "1704099727",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "ok",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "ok"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "message",
+   "date": "2024-01-01T09:03:22",
+   "date_unixtime": "1704099802",
+   "from": "Bella Fictional",
+   "from_id": "user100000002",
+   "text": "quoting you:\n**2024-01-01 08:00 · Alex Example**\nnot a real header",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "quoting you:\n**2024-01-01 08:00 · Alex Example**\nnot a real header"
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "type": "message",
+   "date": "2024-01-01T09:05:02",
+   "date_unixtime": "1704099902",
+   "from": "Alex E.",
+   "from_id": "user100000001",
+   "text": "Trip plan",
+   "text_entities": [
+    {
+     "type": "plain",
+     "text": "Trip plan"
+    }
+   ],
+   "file": "files/plan.pdf",
+   "mime_type": "application/pdf"
+  }
+ ]
+}

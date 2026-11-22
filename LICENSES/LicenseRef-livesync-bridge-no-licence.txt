@@ -1,0 +1,10 @@
+No licence.
+
+The files marked with this identifier contain lines of livesync-bridge
+(https://github.com/vrtmrz/livesync-bridge), whose author has not published a licence for
+it. Without a licence no permission to copy, modify or distribute those lines is granted by
+anyone, and none is granted here. The lines written for suslik in the same files are
+licensed under AGPL-3.0-only.
+
+What this means for the `sync` module, and what has been asked of the upstream author:
+docs/modules/sync.md.

@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The google-actions service: three additive verbs, nothing else (docs/SECURITY.md)."""
+import importlib.util
+import json
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKILL = os.path.join(ROOT, "openclaw", "skills", "google-actions")
+sys.path.insert(0, SKILL)
+spec = importlib.util.spec_from_file_location("ga_sidecar", os.path.join(SKILL, "sidecar.py"))
+side = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(side)
+ga = side.gactions
+
+EVENT = {"account": "personal", "title": "Dentist", "start": "2026-06-12T15:00:00", "end": "2026-06-12T16:00:00"}
+DRAFT = {"account": "personal", "to": "pat@example.com", "subject": "Hello", "body": "Hi Pat"}
+
+
+@pytest.fixture
+def google(monkeypatch):
+    """Credentials in the environment and a recording stand-in for Google."""
+    calls = []
+    for key in [k for k in os.environ if k.startswith("GOOGLE_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_OAUTH_CLIENT_SECRET", "s3cret-value")
+    monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_PERSONAL", "refresh-value")
+    monkeypatch.setattr(ga, "access_token", lambda label: (
+        "tok" if label in ga.linked_accounts() else ga.fail(f"account '{label}' is not linked")))
+    monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: calls.append((url, payload)) or {"id": "x1"})
+    return calls
+
+
+def post(path, payload):
+    return side.handle("POST", path, json.dumps(payload).encode())
+
+
+def test_the_three_verbs(google):
+    assert side.handle("GET", "/accounts", b"") == (200, ["personal"])
+    status, out = post("/event", EVENT)
+    assert status == 200 and out["created"] == "event"
+    assert google[-1][0].endswith("/calendars/primary/events") and google[-1][1]["summary"] == "Dentist"
+    status, out = post("/draft", DRAFT)
+    assert status == 200 and out["created"] == "draft" and google[-1][0].endswith("/users/me/drafts")
+    assert side.handle("GET", "/healthz", b"") == (200, {"ok": True})
+
+
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/"), ("GET", "/token"), ("GET", "/event"), ("POST", "/accounts"), ("POST", "/send"),
+    ("POST", "/drafts/send"), ("DELETE", "/event"), ("PUT", "/draft"), ("GET", "/env"), ("POST", "/event/"),
+])
+def test_nothing_else_exists(google, method, path):
+    assert side.handle(method, path, json.dumps(EVENT).encode())[0] == 404
+    assert google == []
+
+
+def test_guests_need_the_owner_to_switch_invitations_on(google, monkeypatch):
+    status, out = post("/event", {**EVENT, "attendees": "x@example.org"})
+    assert status == 400 and "GOOGLE_ACTIONS_INVITES" in out["error"] and google == []
+    monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "on")
+    assert post("/event", {**EVENT, "attendees": "x@example.org"})[0] == 200
+    assert google[-1][0].endswith("?sendUpdates=all")
+
+
+@pytest.mark.parametrize("verb,change", [
+    ("event", {"account": "../x"}), ("event", {"account": "work"}), ("event", {"start": "tomorrow"}),
+    ("event", {"title": ""}), ("event", {"raw": "x"}), ("event", {"title": 5}), ("event", {"reminders": "x"}),
+    ("draft", {"to": ""}), ("draft", {"send": "true"}), ("draft", {"bcc": "x@example.org"}),
+])
+def test_bad_requests_reach_nobody(google, verb, change):
+    status, out = post(f"/{verb}", {**(EVENT if verb == "event" else DRAFT), **change})
+    assert status == 400 and "error" in out and google == []
+    assert side.handle("POST", "/event", b"not json")[0] == 400
+    assert side.handle("POST", "/event", b"[1]")[0] == 400
+
+
+def test_answers_never_carry_credentials(google):
+    for answer in (side.handle("GET", "/accounts", b""), post("/event", {**EVENT, "account": "nope"}),
+                   post("/draft", DRAFT), side.handle("GET", "/x", b"")):
+        text = json.dumps(answer)
+        assert "s3cret-value" not in text and "refresh-value" not in text
+
+
+def test_calendar_id_cannot_escape_its_path_segment(google):
+    post("/event", {**EVENT, "calendar": "a/../../users/me/drafts/send"})
+    assert "/calendars/a%2F..%2F..%2Fusers%2Fme%2Fdrafts%2Fsend/events" in google[-1][0]
+
+
+def test_the_skill_uses_the_service_only_without_local_credentials(monkeypatch, capsys):
+    for key in [k for k in os.environ if k.startswith("GOOGLE_")]:
+        monkeypatch.delenv(key)
+    assert not ga.use_sidecar()
+    monkeypatch.setenv("GOOGLE_SIDECAR_URL", "http://google-actions:8000")
+    assert ga.use_sidecar()
+    sent = []
+    monkeypatch.setattr(ga, "sidecar_call", lambda path, payload=None: sent.append((path, payload)) or ["personal"])
+    monkeypatch.setattr(sys, "argv", ["gactions.py", "event", "--account", "personal", "--title", "T",
+                                      "--start", "2026-01-01", "--end", "2026-01-02"])
+    ga.main()
+    assert sent == [("/event", {"account": "personal", "calendar": "primary", "title": "T",
+                               "start": "2026-01-01", "end": "2026-01-02"})]
+    monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_PERSONAL", "t")
+    assert not ga.use_sidecar()                       # credentials here (first host): direct calls
+
+
+# ----------------------------------------------------------------------------- the gmail skill
+
+G = side.gmail_tool
+
+
+def test_the_gmail_skill_is_loaded_into_the_service():
+    assert G is not None and hasattr(G, "call") and hasattr(G, "Fail")
+
+
+@pytest.mark.parametrize("url", [
+    "https://gmail.googleapis.com.evil.example/gmail/v1/users/me/profile",
+    "https://gmail.googleapis.com@evil.example/gmail/v1/users/me/profile",
+    "https://evil.example/https://gmail.googleapis.com/", "http://gmail.googleapis.com/gmail/v1/users/me/profile",
+    "https://gmail.googleapis.com:8443/x", "https://www.googleapis.com/drive/v3/files",
+    "https://www.googleapis.com/calendarx/v3", "https://oauth2.googleapis.com/token",
+])
+def test_a_token_is_only_ever_sent_to_the_three_apis(url):
+    assert not G.allowed_url(url)
+    with pytest.raises(G.Fail):
+        G.call("personal", "GET", url, token="t", http=lambda *a, **k: pytest.fail("a request was made"))
+
+
+def test_the_three_apis_are_allowed():
+    for url in ("https://gmail.googleapis.com/gmail/v1/users/me/profile", "https://people.googleapis.com/v1/people/me",
+                "https://www.googleapis.com/calendar/v3/users/me/calendarList"):
+        assert G.allowed_url(url), url
+
+
+@pytest.fixture
+def mail(google, monkeypatch):
+    sent = []
+    monkeypatch.setattr(G, "access_token", lambda account, **kw: "tok")
+    monkeypatch.setattr(G, "_http", lambda req, timeout=60: sent.append((req.get_method(), req.full_url)) or (200, b'{"ok": 1}'))
+    return sent
+
+
+def call(**payload):
+    return post("/gmail/call", {"account": "personal", **payload})
+
+
+def test_gmail_calls_go_through_the_skills_own_gate(mail):
+    assert call(method="GET", path="/gmail/v1/users/me/profile") == (200, {"ok": 1})
+    assert mail == [("GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")]
+    assert call(method="POST", path="/gmail/v1/users/me/messages/batchModify",
+                data={"ids": ["a"], "removeLabelIds": ["INBOX"]})[0] == 200
+    for method, path in (("POST", "/gmail/v1/users/me/messages/send"), ("POST", "/gmail/v1/users/me/drafts/send"),
+                         ("DELETE", "/gmail/v1/users/me/messages/abc"), ("POST", "/gmail/v1/users/me/messages/batchDelete"),
+                         ("POST", "/gmail/v1/users/me/messages/import"), ("GET", "https://evil.example/x"),
+                         ("GET", "https://gmail.googleapis.com@evil.example/x"), ("GET", "/gmail/../../x"),
+                         ("TRACE", "/gmail/v1/users/me/profile")):
+        before = len(mail)
+        status, out = call(method=method, path=path)
+        assert status == 400 and "error" in out and len(mail) == before, (method, path)
+
+
+def test_gmail_calls_need_a_wellformed_request(mail):
+    for bad in ({"account": "../x", "path": "/gmail/v1/users/me/profile"}, {"path": ""}, {"path": 5},
+                {"path": "/gmail/v1/x", "data": "raw"}, {"path": "/gmail/v1/x", "token": "t"},
+                {"path": "/gmail/v1/x", "params": [1]}):
+        assert post("/gmail/call", {"account": "personal", **bad})[0] == 400
+    assert side.handle("POST", "/gmail/call", b"nope")[0] == 400 and mail == []
+
+
+def test_mail_access_can_be_switched_off_and_raw_calendar_writes_need_invitations(mail, monkeypatch):
+    status, out = call(method="POST", path="https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                       data={"attendees": [{"email": "x@example.org"}]})
+    assert status == 400 and mail == []                       # would mail a guest: use /event
+    assert call(method="GET", path="https://www.googleapis.com/calendar/v3/users/me/calendarList")[0] == 200
+    monkeypatch.setenv("GOOGLE_MAIL_TOOL", "off")
+    status, out = call(method="GET", path="/gmail/v1/users/me/profile")
+    assert status == 400 and "GOOGLE_MAIL_TOOL" in out["error"] and len(mail) == 1
+    assert post("/event", EVENT)[0] == 200                    # events and drafts are unaffected
+
+
+def test_the_gmail_skill_uses_the_service_only_without_local_credentials(monkeypatch):
+    env = {"GOOGLE_SIDECAR_URL": "http://google-actions:8000/"}
+    assert G.sidecar_url(env) == "http://google-actions:8000"
+    assert G.sidecar_url({**env, "GOOGLE_REFRESH_TOKEN_HOME": "r"}) == ""      # first host: direct
+    assert G.sidecar_url({}) == ""
+    seen = []
+
+    def http(req, timeout=60):
+        seen.append((req.full_url, json.loads(req.data)))
+        return 200, b'{"emailAddress": "a@example.com"}'
+    out = G.call("personal", "get", "/gmail/v1/users/me/profile", params={"a": "1"}, env=env, http=http)
+    assert out == {"emailAddress": "a@example.com"}
+    assert seen == [("http://google-actions:8000/gmail/call", {
+        "account": "personal", "method": "GET", "path": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+        "data": None, "params": {"a": "1"}})]
+    with pytest.raises(G.Fail):                                # refused before anything leaves the process
+        G.call("personal", "POST", "/gmail/v1/users/me/messages/send", env=env, http=lambda *a, **k: pytest.fail("sent"))

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Slack's MCP server for the assistant, with the owner's token added here, not in the gateway.
+# OpenClaw connects to http://slack-mcp-proxy:8000/<label>/mcp (no credentials in its config);
+# this forwards to https://mcp.slack.com/mcp with "Authorization: Bearer <token>", the token read
+# from /run/slack/<label>.token on every request (so a re-link needs no restart).
+# Each linked workspace is one line in /run/slack/<label>.caddy ("import slack_workspace <label>"),
+# written by scripts/slack_mcp.py after the owner's consent; an unknown path gets 404.
+{
+	admin off
+	auto_https off
+}
+
+(slack_workspace) {
+	@ws_{args[0]} path /{args[0]}/mcp
+	handle @ws_{args[0]} {
+		rewrite * /mcp
+		reverse_proxy https://mcp.slack.com {
+			header_up Host mcp.slack.com
+			header_up Authorization "Bearer {file./run/slack/{args[0]}.token}"
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			# MCP streamable-http answers with SSE: never buffer.
+			flush_interval -1
+		}
+	}
+}
+
+:8000 {
+	import /run/slack/*.caddy
+	handle {
+		respond "unknown Slack workspace" 404
+	}
+}

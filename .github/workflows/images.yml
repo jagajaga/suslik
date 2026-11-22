@@ -1,0 +1,303 @@
+# Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only
+# for a full release — publish it. Runs on pushes to main that touch an image, nightly, on release
+# tags, by hand, and called by release-draft.yml. A pull request builds and scans only the images
+# it changes, amd64 only, in the `image` job of test.yml (the same scan, scripts/ci-image-scan.sh).
+#
+# Publishing happens in ONE place: release-draft.yml calls this workflow with `release: vX.Y.Z`
+# for a full release (never for a pre-release). Then, after the scan, each image is pushed to
+# ghcr.io/<owner>/<repository>/<name> BY DIGEST ONLY (no tag moves), with its SBOM and provenance,
+# and its digest is kept as the artifact `digest-<name>`; release-draft.yml writes them into the
+# release's images.lock, which servers pull by (scripts/images_lock.py). While the repository is
+# private the packages are private too; release day makes them public (scripts/release/flip.py).
+#
+# Every other run pushes nothing. On the tag of a full release, once the repository variable
+# PUBLISH_IMAGES is "true" (flip.py sets it with the flip), the `tags` job also names the
+# release's locked digests vX.Y.Z and `latest` (no rebuild: the same digests).
+#
+# The list of images is not written here: scripts/pins.py reads it from stack/compose.yml
+# (every service with a `build:`), so a new image is built and scanned without touching CI.
+#
+# Scan policy (scripts/ci-scan-gate.py): a CRITICAL vulnerability with a fix available fails
+# the job when it sits in a layer this repository adds; findings in the pinned base image's
+# layers are reported in the job summary and do not fail it (they are fixed by moving the pin).
+name: images
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths:
+      - "**/Dockerfile"
+      - "**/requirements.txt"
+      - "stack/**"
+      - "graph-tools/**"
+      - "graph-ui/**"
+      - "embedder/**"
+      - "media-proxy/**"
+      - "secrets-panel/**"
+      - "telegram-backup/**"
+      - "whatsapp-importer/**"
+      - "scripts/pins.py"
+      - "scripts/ci-scan-gate.py"
+      - "scripts/ci-image-scan.sh"
+      - ".github/workflows/images.yml"
+  # Nightly: every image, both architectures, against the day's vulnerability database.
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: "The full release (vX.Y.Z) whose images to build, scan and push by digest"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Called by release-draft.yml, github.ref is the caller's: the release keeps a group of its own.
+concurrency:
+  group: images-${{ inputs.release || github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
+
+env:
+  REGISTRY: ghcr.io
+  TRIVY_IMAGE: aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
+
+jobs:
+  plan:
+    name: which images, and whether to publish
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      publish: ${{ steps.plan.outputs.publish }}
+      namespace: ${{ steps.plan.outputs.namespace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          python3 scripts/pins.py check
+          echo "matrix=$(python3 scripts/pins.py images)" >> "$GITHUB_OUTPUT"
+          echo "namespace=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          # only a full release, named by release-draft.yml: v1.2.3 (a pre-release has a `-`)
+          if [[ "${RELEASE:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then publish=true; else publish=false; fi
+          [ -z "${RELEASE:-}" ] || [ "$publish" = true ] || { echo "not a full release: '$RELEASE'" >&2; exit 1; }
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Images"
+            echo "Publish by digest: **$publish** (release: ${RELEASE:-none})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.image.name }}
+    needs: plan
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write        # push to GHCR; used only when the plan says publish
+      id-token: write        # sign the attestations
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      NAME: ${{ matrix.image.name }}
+      IMAGE: ghcr.io/${{ needs.plan.outputs.namespace }}/${{ matrix.image.name }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The largest image (openclaw) is loaded twice, once in the daemon and once exported by Trivy.
+      - name: Disk space
+        run: df -h / | tail -n 1
+          df -h / | tail -n 1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      # The runners share one user, so one ~/.docker: `use: true` would make this job's builder the
+      # current one for every job on the CI server, and the job that set it last takes the others' builds
+      # down when it removes its builder. Each build names its own (tests/test_ci_containers.py).
+      - id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          use: false
+          # Docker Hub allows 100 anonymous pulls an hour per address, and the CI server's 20 runners share
+          # one; a fresh builder per job has no cache of its own, so a busy run got 429 on the base
+          # images. Google's Docker Hub mirror first, Docker Hub when it misses; images are pinned
+          # by digest, so the mirror cannot change what is built.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      # 1. The amd64 image, loaded into the runner's daemon so it can be scanned before
+      #    anything is pushed.
+      - name: Build (linux/amd64, for the scan)
+        # no build record artifact or job summary: buildx's trace in it holds the runner's own address
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.context }}/${{ matrix.image.dockerfile }}
+          build-args: ${{ matrix.image.build_args }}
+          platforms: linux/amd64
+          load: true
+          tags: scan/${{ matrix.image.name }}:ci
+          provenance: false
+          # A release is built from scratch: a cached `apt-get install` layer would ship the
+          # Debian packages of the day it was first built. So is the nightly build, which then
+          # writes the fresh layers to the cache that pull requests build from.
+          no-cache: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || env.PUBLISH == 'true' }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-amd64
+
+      # 2. Scan: one JSON report (every severity, also the base image's), an SBOM, the gate.
+      - name: Scan with Trivy
+        env:
+          BASE: ${{ matrix.image.base }}
+        run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      - name: Keep the scan report and the SBOM
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-${{ matrix.image.name }}
+          path: scan/
+          retention-days: 30
+
+      # 3. Both architectures. Without publishing this only proves that the arm64 build works.
+      - name: Labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image.name }}
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (linux/amd64 + linux/arm64); push only when publishing
+        id: build
+        # no build record artifact or job summary: buildx's trace in it holds the runner's own address
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.context }}/${{ matrix.image.dockerfile }}
+          build-args: ${{ matrix.image.build_args }}
+          platforms: linux/amd64,linux/arm64
+          # by digest only: no tag is created or moved, the release's images.lock names the digest
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # BuildKit's own attestations, stored next to the image in the registry.
+          sbom: ${{ env.PUBLISH == 'true' }}
+          provenance: ${{ env.PUBLISH == 'true' && 'mode=max' || 'false' }}
+          # On a tag the amd64 half comes from the from-scratch build of step 1 (same builder),
+          # and arm64 is built from scratch too: the caches below are read on other runs only.
+          cache-from: |
+            type=gha,scope=${{ matrix.image.name }}-amd64
+            type=gha,scope=${{ matrix.image.name }}-multi
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-multi
+
+      # 4. Signed attestations (GitHub's attestation store and the registry): who built this
+      #    digest from which commit, and what is inside it.
+      - name: Attest build provenance
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the SBOM
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: scan/${{ matrix.image.name }}.spdx.json
+          push-to-registry: true
+      # 5. The digest, for the release's images.lock (release-draft.yml collects every digest-*).
+      - name: Record the digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest from the build: '$DIGEST'" >&2; exit 1; }
+          mkdir -p digest
+          printf '%s %s@%s\n' "$NAME" "$IMAGE" "$DIGEST" > "digest/$NAME"
+      - name: Keep the digest
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image.name }}
+          path: digest/${{ matrix.image.name }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Summary
+        if: always()
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            echo "Published \`$IMAGE@$DIGEST\` (amd64, arm64; by digest, no tag) with SBOM and provenance." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built \`$NAME\` for amd64 and arm64. Nothing was pushed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # The tag of a full release, once the images are public (PUBLISH_IMAGES, set by flip.py): name the
+  # release's locked digests vX.Y.Z and `latest`. Nothing is built or pushed but those two names.
+  tags:
+    name: name the release's images
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_IMAGES == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write        # the two tags, nothing else
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The release's images.lock, checked against SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir lock
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p images.lock -p SHA256SUMS -D lock
+          (cd lock && grep ' images.lock$' SHA256SUMS | sha256sum -c -)
+          python3 scripts/images_lock.py check lock/images.lock
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the locked digests
+        run: |
+          set -euo pipefail
+          grep -v "^#" lock/images.lock | while read -r _name ref; do
+            image="${ref%@*}"
+            docker buildx imagetools create --tag "$image:$GITHUB_REF_NAME" --tag "$image:latest" "$ref"
+            echo "\`$image\`: $GITHUB_REF_NAME and latest -> \`${ref#*@}\`" >> "$GITHUB_STEP_SUMMARY"
+          done

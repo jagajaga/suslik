@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Sourced by the graph feeders' wrappers (feeder-incremental.sh, whatsapp-graph-incremental.sh,
+# maps-graph-incremental.sh). Several feeders may write the graph at once, each on its own namespaces; this
+# keeps the host safe while they do:
+#
+#   feeder_slot_acquire [max_wait_s]  take one of FEEDER_MAX_CONCURRENT host-wide slots (default 6), waiting
+#                                     for one to free up; 1 if none did in time. The slot is a flock on
+#                                     .feeder-slots/slot-N.lock, inherited by the docker-compose child, so it
+#                                     is held until that pass ends even if the wrapper dies.
+#   feeder_slot_release               give it back.
+#   feeder_resources_ok               0 when the host can take one more feeder: MemAvailable at least
+#                                     FEEDER_MIN_AVAIL_MB (default 3072), swap-in below FEEDER_MAX_SWAPIN_KBS
+#                                     (default 2048 KiB/s over 2 s), memory pressure (PSI "some", last 60 s)
+#                                     below FEEDER_MAX_MEM_PSI % (default 25) and the 1-min load below
+#                                     FEEDER_MAX_LOAD (default 2 x CPUs); else 1, with the reason in
+#                                     $FEEDER_RESOURCES_WHY. (2026-11-19: another job's burst evicted the page
+#                                     cache while MemAvailable still looked fine; PSI saw it.)
+#   feeder_wait_resources [max_wait_s] wait (re-checking every 30 s) until feeder_resources_ok; 1 on time-out.
+#
+# Paths are relative to the repo dir (the wrappers cd there). FEEDER_PROC (default /proc) is for tests.
+
+FEEDER_SLOT_FD=""
+FEEDER_SLOT=""
+
+feeder_slot_acquire() {
+  local max="${FEEDER_MAX_CONCURRENT:-6}" wait_s="${1:-86400}" i fd deadline
+  deadline=$(( $(date +%s) + wait_s ))
+  mkdir -p .feeder-slots
+  while :; do
+    for i in $(seq 1 "$max"); do
+      exec {fd}>".feeder-slots/slot-$i.lock"
+      if flock -n "$fd"; then
+        FEEDER_SLOT_FD=$fd
+        FEEDER_SLOT=$i
+        return 0
+      fi
+      exec {fd}>&-
+    done
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    sleep "${FEEDER_SLOT_POLL_S:-20}"
+  done
+}
+
+feeder_slot_release() {
+  if [ -n "$FEEDER_SLOT_FD" ]; then
+    exec {FEEDER_SLOT_FD}>&-
+  fi
+  FEEDER_SLOT_FD=""
+  FEEDER_SLOT=""
+}
+
+feeder_resources_ok() {
+  local proc="${FEEDER_PROC:-/proc}" avail_mb swap1 swap2 swapin_kbs load max_load psi
+  avail_mb=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "$proc/meminfo")
+  swap1=$(awk '/^pswpin / {print $2}' "$proc/vmstat")
+  sleep "${FEEDER_SWAP_SAMPLE_S:-2}"
+  swap2=$(awk '/^pswpin / {print $2}' "$proc/vmstat")
+  swapin_kbs=$(awk -v a="${swap1:-0}" -v b="${swap2:-0}" -v s="${FEEDER_SWAP_SAMPLE_S:-2}" \
+    'BEGIN { print int((b - a) * 4 / (s > 0 ? s : 1)) }')                       # 4 KiB pages
+  load=$(awk '{print int($1)}' "$proc/loadavg")
+  psi=$(awk '/^some/ { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub("avg60=", "", $i); print int($i) } }' \
+    "$proc/pressure/memory" 2>/dev/null)
+  max_load="${FEEDER_MAX_LOAD:-$(( $(nproc 2>/dev/null || echo 4) * 2 ))}"
+  FEEDER_RESOURCES_WHY=""
+  if [ "${avail_mb:-0}" -lt "${FEEDER_MIN_AVAIL_MB:-3072}" ]; then
+    FEEDER_RESOURCES_WHY="only ${avail_mb} MB available (need ${FEEDER_MIN_AVAIL_MB:-3072})"
+  elif [ "$swapin_kbs" -ge "${FEEDER_MAX_SWAPIN_KBS:-2048}" ]; then
+    FEEDER_RESOURCES_WHY="swapping in ${swapin_kbs} KiB/s"
+  elif [ "${psi:-0}" -ge "${FEEDER_MAX_MEM_PSI:-25}" ]; then
+    FEEDER_RESOURCES_WHY="memory pressure ${psi}% (limit ${FEEDER_MAX_MEM_PSI:-25}%)"
+  elif [ "${load:-0}" -ge "$max_load" ]; then
+    FEEDER_RESOURCES_WHY="load ${load} (limit ${max_load})"
+  fi
+  [ -z "$FEEDER_RESOURCES_WHY" ]
+}
+
+feeder_wait_resources() {
+  local deadline=$(( $(date +%s) + ${1:-86400} ))
+  until feeder_resources_ok; do
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    sleep "${FEEDER_RESOURCES_POLL_S:-30}"
+  done
+}

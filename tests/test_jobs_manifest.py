@@ -1,0 +1,331 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The jobs manifest (config/jobs.toml): its parsers, the scheduler's timing decisions, and
+the guarantee that the systemd units of a hand-installed host say the same as the manifest."""
+import datetime as dt
+import importlib.util
+import os
+import sys
+import time
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import jobs  # noqa: E402
+
+
+def _scheduler(tmp_path, monkeypatch):
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("MYBOT_ROOT", ROOT)
+    spec = importlib.util.spec_from_file_location(
+        "scheduler_under_test", os.path.join(ROOT, "stack", "scheduler", "scheduler.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    os.makedirs(mod.LOG_DIR, exist_ok=True)
+    return mod
+
+
+def _job(**kw):
+    raw = {"module": "core", "run": ["true"], "cron": ["0 12 * * *"], **kw}
+    if "every" in kw:
+        raw.pop("cron")
+    return jobs._job("t", raw)
+
+
+# ----------------------------------------------------------------------------- parsers
+
+def test_parse_span():
+    assert jobs.parse_span("30s") == 30
+    assert jobs.parse_span("10m") == jobs.parse_span("10min") == 600
+    assert jobs.parse_span("8h") == 28800
+    assert jobs.parse_span("14400") == 14400
+    assert jobs.parse_span("2h 30m") == 9000
+    assert jobs.parse_span("infinity") is None and jobs.parse_span(None) is None
+    with pytest.raises(jobs.ManifestError):
+        jobs.parse_span("5 parsecs")
+
+
+def test_cron_fields():
+    c = jobs.parse_cron("7,37 * * * *")
+    assert c.minutes == {7, 37} and c.hours == set(range(24)) and c.dow == set(range(7))
+    assert jobs.parse_cron("20 */3 * * *").hours == {0, 3, 6, 9, 12, 15, 18, 21}
+    assert jobs.parse_cron("0 9-17/4 * * 1-5").hours == {9, 13, 17}
+    assert jobs.parse_cron("0 0 * * 7").dow == {0}          # 7 is Sunday too
+    assert jobs.parse_cron("5/20 * * * *").minutes == {5, 25, 45}
+    for bad in ("61 * * * *", "0 12 1 * *", "0 12 * 6 *", "0 12 * *", "a * * * *", "*/0 * * * *"):
+        with pytest.raises(jobs.ManifestError):
+            jobs.parse_cron(bad)
+
+
+def test_cron_matches_wall_clock():
+    monday_915 = dt.datetime(2026, 10, 12, 9, 15)
+    c = jobs.parse_cron("15 9 * * 1")
+    assert c.matches(monday_915)
+    assert not c.matches(monday_915 + dt.timedelta(days=1))
+    assert not c.matches(monday_915 + dt.timedelta(minutes=1))
+
+
+@pytest.mark.parametrize("oncal,cron", [
+    ("hourly", "0 * * * *"),
+    ("*:0/15", "*/15 * * * *"),
+    ("*-*-* 04:30", "30 4 * * *"),
+    ("*-*-* *:07,37:00", "7,37 * * * *"),
+    ("Mon *-*-* 09:15", "15 9 * * 1"),
+    ("*-*-* 11,15,19:00", "0 11,15,19 * * *"),
+    ("*-*-* 00/3:20:00", "20 */3 * * *"),
+    ("Mon..Fri 08:00", "0 8 * * 1-5"),
+    ("Sat,Sun 10:00", "0 10 * * 6,0"),
+])
+def test_oncalendar_equals_cron(oncal, cron):
+    assert jobs.parse_oncalendar(oncal) == jobs.parse_cron(cron)
+
+
+def test_oncalendar_rejects_what_it_cannot_compare():
+    for bad in ("*-*-01 04:30", "*-*-* 04:30:15", "weekly-ish", "2026-01-01 00:00"):
+        with pytest.raises(jobs.ManifestError):
+            jobs.parse_oncalendar(bad)
+
+
+# ----------------------------------------------------------------------------- manifest
+
+def test_manifest_loads_and_is_consistent():
+    all_jobs = jobs.load()
+    assert len(all_jobs) >= 20
+    for j in all_jobs.values():
+        assert j.run and all(argv for argv in j.run)
+        assert os.path.isdir(os.path.join(ROOT, j.cwd)), j.name
+        for argv in j.run:                                   # every script the job starts exists
+            for a in argv[:2]:
+                if "/" in a or a.endswith((".py", ".sh")):
+                    assert os.path.exists(os.path.join(ROOT, j.cwd, a)), f"{j.name}: {a}"
+
+
+def test_manifest_rejects_bad_entries():
+    for raw in ({"module": "core", "run": ["x"]},                                  # no schedule
+                {"module": "core", "run": ["x"], "cron": ["0 0 * * *"], "every": "1h"},
+                {"module": "core", "cron": ["0 0 * * *"]},                         # no run
+                {"module": "core", "run": ["x"], "every": "1h", "colour": "red"},
+                {"module": "core", "run": ["x"], "every": "1h", "runner": "moon"},
+                {"module": "core", "run": ["x"], "every": "0"}):
+        with pytest.raises(jobs.ManifestError):
+            jobs._job("bad", raw)
+
+
+def test_active_filters_by_module_and_runner():
+    all_jobs = jobs.load()
+    core = jobs.active(all_jobs, set())
+    assert "health-monitor" in core and "gmail-incremental" not in core
+    assert "gmail-incremental" in jobs.active(all_jobs, {"gmail"})
+    # the backup is the scheduler's too: its tools run as the stack's own containers
+    assert {"bot-backup", "backup-recover"} <= set(jobs.active(all_jobs, {"backup"}))
+    assert not [n for n, j in jobs.active(all_jobs, {"backup"}, runner="host").items() if j.module == "backup"]
+    # the one core job on the host: Maps uploads -> graph reads the bot inbound media and starts a container
+    assert list(jobs.active(all_jobs, set(), runner="host")) == ["maps-graph"]
+    host = {**all_jobs, "x": jobs._job("x", {"module": "core", "run": ["x"], "every": "1h", "runner": "host"})}
+    assert "x" not in jobs.active(host, set()) and "x" in jobs.active(host, set(), runner="host")
+
+
+def test_interval_is_the_widest_gap():
+    assert _job(cron=["0 7 * * *", "30 16 * * *"]).interval() == int(14.5 * 3600)
+    assert _job(cron=["15 9 * * 1"]).interval() == 7 * 86400
+    assert _job(every="10m").interval() == 600
+
+
+# ----------------------------------------------------------------------------- units vs manifest
+
+NO_UNITS = "this tree has no systemd units: the public tree runs every job from the scheduler"
+
+
+def test_repo_units_match_the_manifest():
+    if not os.path.isdir(jobs.UNIT_DIR):
+        pytest.skip(NO_UNITS)
+    assert jobs.check_repo_units(jobs.load()) == []
+
+
+def _units(tmp_path, timer, service):
+    (tmp_path / "x.timer").write_text(timer)
+    (tmp_path / "x.service").write_text(service)
+    return str(tmp_path)
+
+
+SERVICE = ("[Service]\nWorkingDirectory=%h/suslik\n"
+           "ExecStart=/usr/bin/python3 %h/suslik/scripts/x.py --flag\nTimeoutStartSec=10min\n")
+TIMER = "[Timer]\nOnCalendar=*-*-* 04:30\nPersistent=true\nRandomizedDelaySec=300\n"
+GOOD = {"module": "core", "cron": ["30 4 * * *"], "run": ["python3 scripts/x.py --flag"],
+        "timeout": "10m", "jitter": "5m", "catch_up": True, "systemd": "x"}
+
+
+def test_unit_comparison_accepts_an_equal_pair(tmp_path):
+    assert jobs.unit_mismatches(jobs._job("x", GOOD), _units(tmp_path, TIMER, SERVICE)) == []
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"cron": ["31 4 * * *"]}, "fire at different times"),
+    ({"cron": ["30 4 * * 1"]}, "fire at different times"),
+    ({"jitter": "1m"}, "jitter"),
+    ({"catch_up": False}, "catch_up"),
+    ({"run": ["python3 scripts/x.py"]}, "ExecStart"),
+    ({"run": ["python3 scripts/y.py --flag"]}, "ExecStart"),
+    ({"timeout": "11m"}, "timeout"),
+    ({"cwd": "scripts", "run": ["python3 x.py --flag"]}, "cwd"),
+    ({"on_failure": "notify"}, "on_failure"),
+    ({"keep_going": True}, "keep_going"),
+])
+def test_unit_comparison_reports_each_kind_of_drift(tmp_path, change, needle):
+    found = jobs.unit_mismatches(jobs._job("x", {**GOOD, **change}), _units(tmp_path, TIMER, SERVICE))
+    assert any(needle in m for m in found), found
+
+
+def test_interval_unit_comparison(tmp_path):
+    timer = "[Timer]\nOnBootSec=3min\nOnUnitActiveSec=10min\n"
+    service = "[Service]\nExecStart=-%h/suslik/scripts/a.sh\nExecStart=-%h/suslik/scripts/b.sh\n"
+    raw = {"module": "core", "every": "10m", "run": ["scripts/a.sh", "scripts/b.sh"],
+           "keep_going": True, "systemd": "x"}
+    d = _units(tmp_path, timer, service)
+    assert jobs.unit_mismatches(jobs._job("x", raw), d) == []
+    assert jobs.unit_mismatches(jobs._job("x", {**raw, "every": "5m"}), d)
+    assert jobs.unit_mismatches(jobs._job("x", {**raw, "run": ["scripts/b.sh", "scripts/a.sh"]}), d)
+
+
+def test_unlisted_timer_is_reported(tmp_path):
+    d = _units(tmp_path, TIMER, SERVICE)
+    assert jobs.check_repo_units({}, d, retired_units=[]) == [
+        "x.timer: no job in config/jobs.toml (add it, or list it under [retired])"]
+    assert jobs.check_repo_units({}, d, retired_units=["x"]) == []
+
+
+def test_installed_units_comparison(tmp_path):
+    repo, user = tmp_path / "repo", tmp_path / "user"
+    repo.mkdir()
+    (user / "timers.target.wants").mkdir(parents=True)
+    d = _units(repo, TIMER, SERVICE)
+    job = {"x": jobs._job("x", GOOD)}
+    assert jobs.check_installed_units(job, str(user), d, []) == [
+        "x.timer is in the manifest but not enabled on this host"]
+    (user / "timers.target.wants" / "x.timer").write_text("")
+    (user / "x.timer").write_text(TIMER)
+    (user / "x.service").write_text(SERVICE + "Nice=5\n")
+    assert jobs.check_installed_units(job, str(user), d, []) == [
+        "x.service: the installed unit differs from deploy/systemd/"]
+    (user / "x.service").write_text(SERVICE)
+    assert jobs.check_installed_units(job, str(user), d, []) == []
+    assert jobs.check_installed_units({}, str(user), d, ["x"]) == [
+        "x.timer is retired in the manifest but enabled on this host"]
+
+
+def test_installed_units_on_this_host_match_the_manifest():
+    """Only on a host whose timers are this repo's units (the first installation)."""
+    if not os.path.isdir(jobs.UNIT_DIR):
+        pytest.skip(NO_UNITS)
+    user_dir = os.path.expanduser("~/.config/systemd/user")
+    probe = os.path.join(user_dir, "health-monitor.timer")
+    if not os.path.islink(probe) or "/deploy/systemd/" not in os.path.realpath(probe):
+        pytest.skip("this host does not run the jobs from systemd units")
+    assert jobs.check_installed_units(jobs.load(), user_dir) == []
+
+
+# ----------------------------------------------------------------------------- scheduler
+
+def test_is_due_calendar_and_interval(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    noon = dt.datetime(2026, 10, 13, 12, 0)
+    assert s.is_due(_job(), noon, None, 0)
+    assert not s.is_due(_job(), noon + dt.timedelta(minutes=1), None, 0)
+    every = _job(every="10m")
+    assert s.is_due(every, noon, None, 1000)                 # never ran
+    assert not s.is_due(every, noon, 1000, 1000 + 540)       # the ninth tick
+    assert s.is_due(every, noon, 1000, 1000 + 599.9)         # the tenth, a hair early
+    assert s.is_due(every, noon, 1000, 1000 + 600)
+
+
+def test_missed_while_down(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    job = _job(catch_up=True)
+    now = dt.datetime(2026, 10, 13, 15, 0)
+    noon = dt.datetime(2026, 10, 13, 12, 0).timestamp()
+    assert not s.missed_while_down(job, now, None)           # never ran: nothing was missed
+    assert s.missed_while_down(job, now, noon - 60)          # last start was before today's slot
+    assert not s.missed_while_down(job, now, noon + 1)
+    assert not s.missed_while_down(_job(), now, None)        # catch_up off
+    assert not s.missed_while_down(_job(every="1h", catch_up=True), now, None)
+
+
+def test_run_job_records_success_and_failure(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    sent = []
+    monkeypatch.setattr(s, "notify", sent.append)
+    assert s.run_job(_job(run=["true"])) == "success"
+    assert s.read_state("t")["result"] == "success" and s.read_state("t")["running"] is False
+    assert s.run_job(_job(run=["false", "true"])) == "failed"
+    assert s.read_state("t")["status"] == 1 and sent == []   # reported by the health monitor
+    assert s.run_job(_job(run=["false", "true"], keep_going=True)) == "success"
+    assert s.run_job(_job(run=["false"], on_failure="notify")) == "failed"
+    assert len(sent) == 1 and "job t failed" in sent[0]
+    assert s.run_job(_job(run=["/no/such/binary"])) == "failed"
+    log = open(os.path.join(s.LOG_DIR, "t.log")).read()
+    assert "START t" in log and "result=failed status=127" in log
+
+
+def test_run_job_times_out_and_kills_the_whole_group(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    marker = tmp_path / "survived"
+    job = _job(run=[f"bash -c '(sleep 3; touch {marker}) & sleep 30'"], timeout="1s")
+    t0 = time.time()
+    assert s.run_job(job) == "timeout"
+    assert time.time() - t0 < 15
+    time.sleep(3.5)
+    assert not marker.exists()                                # the grandchild died with it
+
+
+def test_run_job_refuses_a_second_instance(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    import fcntl
+    held = open(os.path.join(s.STATE_DIR, "t.lock"), "w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    assert s.run_job(_job(run=["true"])) == "busy"
+    fcntl.flock(held, fcntl.LOCK_UN)
+    assert s.run_job(_job(run=["true"])) == "success"
+
+
+def test_two_runs_of_one_job_do_not_overlap(tmp_path, monkeypatch):
+    import threading
+    s = _scheduler(tmp_path, monkeypatch)
+    slow = _job(run=["sleep 2"])
+    results = []
+    first = threading.Thread(target=lambda: results.append(s.run_job(slow)))
+    first.start()
+    time.sleep(0.5)
+    assert s.run_job(slow) == "busy"
+    first.join()
+    assert results == ["success"]
+
+
+def test_a_module_switched_on_is_seen_without_a_restart(tmp_path, monkeypatch):
+    """./install module add rewrites MODULES while the scheduler runs; its jobs must start."""
+    env = tmp_path / "instance.env"
+    env.write_text("MODULES=auth\n")
+    monkeypatch.setenv("MYBOT_INSTANCE_ENV", str(env))
+    monkeypatch.delenv("MODULES", raising=False)
+    s = _scheduler(tmp_path, monkeypatch)
+    s.settings.reload()
+    before = set(s.current_jobs())
+    assert "health-monitor" in before and "people-notes" not in before
+    env.write_text("MODULES=auth,people\n")
+    after = set(s.current_jobs())
+    assert after - before == {"people-digest", "people-notes"}
+    s.settings.reload()
+
+
+def test_a_start_waiting_out_its_delay_does_not_block_a_run_by_hand(tmp_path, monkeypatch):
+    s = _scheduler(tmp_path, monkeypatch)
+    marker = tmp_path / "ran"
+    job = _job(run=[f"bash -c 'echo x >> {marker}'"], jitter="10m")
+    delays = iter([1.0, 1.7])
+    monkeypatch.setattr(s.random, "uniform", lambda a, b: next(delays))
+    s.start(job)
+    s.start(job)                                              # a second tick while it waits: one start only
+    time.sleep(0.3)
+    assert not marker.exists() and s.run_job(job) == "success"      # --once is not "busy"
+    assert marker.read_text() == "x\n"
+    time.sleep(2.4)
+    assert marker.read_text() == "x\nx\n" and not s._pending       # the delayed start ran once, not twice

@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Prepare an installation made from stack/compose.yml: directories, generated secrets and
+the rendered config of the auth proxy, the login portal, CouchDB and the gateway.
+
+    stack-init.py            create what is missing; never overwrites a secret or a password
+    stack-init.py --secrets  only rewrite the per-service secret files from secrets.env + .env;
+                             prints `restart: SERVICE ...` for the services whose file changed
+
+Safe to re-run: templates are re-rendered, generated values are kept. Nothing secret is
+printed; first-login passwords go to STATE_DIR/auth/initial-password.txt (local mode) and
+initial-password-portal.txt (domain mode), both mode 600.
+Refuses to run unless STACK_LAYOUT=hardened, so it cannot touch a host on the legacy layout.
+
+What goes where (STATE_DIR defaults to <checkout>/state):
+    .env                              bootstrap passwords compose interpolates (Neo4j, CouchDB, ...)
+    STATE_DIR/secrets/<scope>.env     the subset of secrets.env one service may see (SCOPES)
+    STATE_DIR/auth/Caddyfile          from stack/auth/Caddyfile.<AUTH_MODE>.tmpl
+    STATE_DIR/auth/authelia/          configuration.yml, users_database.yml, secrets/, data/
+    STATE_DIR/sync/livesync.ini       from stack/sync/livesync.ini.tmpl
+    DATA_DIR/media/config/            hmac.secret, rclone.conf (crypt over DATA_DIR/media/store), KEY-BACKUP.txt,
+                                      media.env (MEDIA_S3_ENV: where the importers put media and how notes link to it)
+    OPENCLAW_CONFIG_DIR/openclaw.json from scripts/render-openclaw.py (only when absent)
+"""
+from __future__ import annotations
+
+import os
+import re
+import secrets as pysecrets
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
+sys.path.insert(1, os.path.join(ROOT, "scripts"))
+import instance_settings as settings  # noqa: E402
+
+import pins  # noqa: E402
+
+# The helpers below run the same pinned images the stack runs (stack/compose.yml, scripts/pins.py).
+CADDY_IMAGE = pins.compose_image("edge")
+AUTHELIA_IMAGE = pins.compose_image("authelia")
+RCLONE_IMAGE = pins.dockerfile_stage("media-proxy/Dockerfile", "rclone")
+
+# Which secrets each service receives. A key that is not listed for a service never reaches
+# it; the scheduler is the only place that reads secrets.env whole (docs/PACKAGING.md §7).
+SCOPES: dict[str, list[str]] = {
+    "gateway": ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
+                "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD"],
+    "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
+    "graph-ui": ["ANTHROPIC_API_KEY"],
+    "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN"],
+    "google": [],               # every key matching GOOGLE_KEYS: the google-actions sidecar
+    "selfadmin": ["TELEGRAM_BOT_TOKEN"],     # to send the owner approval requests itself
+    "whatsapp": [],             # every key matching WHATSAPP_KEYS: the run-on-demand importer
+    "telegram": ["TG_API_ID", "TG_API_HASH"],   # the backup's own Telegram application
+}
+# The services that read each file; `stack-init.py --secrets` names the ones to recreate.
+SCOPE_SERVICES = {"gateway": ["openclaw-gateway"], "graph": ["graphiti-mcp"], "graph-ui": ["graph-ui"],
+                  "meetings": ["meeting-sync"], "google": ["google-actions"], "selfadmin": ["selfadmin"],
+                  "whatsapp": [], "telegram": []}          # started per run; nothing to recreate
+# The Google credentials go to the google-actions sidecar. GATEWAY_GOOGLE_ACTIONS=on (the
+# first host) also hands them to the gateway, where a prompt-injected assistant with shell
+# access could read them; off by default.
+GOOGLE_KEYS = re.compile(r"^(GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|GOOGLE_REFRESH_TOKEN_[A-Z0-9_]+)$")
+# The 64-digit keys of the WhatsApp backups (one shared, or one per phone number). They decrypt
+# the owner's whole WhatsApp history and go to the importer's container only.
+WHATSAPP_KEYS = re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$")
+# Generated once into .env when missing.
+BOOTSTRAP = {"NEO4J_USER": "neo4j", "NEO4J_PASSWORD": None, "GRAPHITI_GROUP_ID": "main",
+             "OPENCLAW_GATEWAY_PASSWORD": None, "COUCHDB_USER": "admin", "COUCHDB_PASSWORD": None,
+             "LIVESYNC_DB": "obsidian", "LIVESYNC_PASSPHRASE": None}
+KEY_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
+
+
+# ----------------------------------------------------------------------------- pure pieces
+
+def render_template(text: str, values: dict[str, str], modules: set[str]) -> str:
+    """{{KEY}} substitution plus line blocks:  #if module:NAME | #if KEY=value ... #endif."""
+    out, stack = [], []
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*#if\s+(\S+)\s*", line)
+        if m:
+            cond = m.group(1)
+            if cond.startswith("module:"):
+                ok = cond[7:] in modules
+            elif "=" in cond:
+                k, v = cond.split("=", 1)
+                ok = values.get(k, "") == v
+            else:
+                raise ValueError(f"bad condition: {line.strip()}")
+            stack.append(ok)
+            continue
+        if re.fullmatch(r"\s*#endif\s*", line):
+            if not stack:
+                raise ValueError("#endif without #if")
+            stack.pop()
+            continue
+        if all(stack):
+            out.append(line)
+    if stack:
+        raise ValueError("#if without #endif")
+    text = "\n".join(out) + "\n"
+
+    def sub(m: re.Match) -> str:
+        if m.group(1) not in values:
+            raise KeyError(f"template needs {m.group(1)}")
+        return values[m.group(1)]
+    return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", sub, text)
+
+
+def read_env_lines(path: str) -> dict[str, str]:
+    """KEY -> the whole original line (values are passed through untouched, never parsed)."""
+    out: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f.read().split("\n"):
+                m = KEY_LINE.match(line)
+                if m:
+                    out[m.group(1)] = line
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False) -> list[str]:
+    """The lines one service gets. Empty values are dropped."""
+    keep = [lines[k] for k in SCOPES[scope] if k in lines and lines[k].split("=", 1)[1]]
+    if scope == "google" or (scope == "gateway" and google_in_gateway):
+        keep += [line for k, line in sorted(lines.items()) if GOOGLE_KEYS.match(k) and line.split("=", 1)[1]]
+    if scope == "whatsapp":
+        keep += [line for k, line in sorted(lines.items()) if WHATSAPP_KEYS.match(k) and line.split("=", 1)[1]]
+    return keep
+
+
+def missing_bootstrap(existing: set[str], modules: set[str]) -> dict[str, str]:
+    """Bootstrap keys to append to .env (generated where no fixed default exists)."""
+    out = {}
+    for key, default in BOOTSTRAP.items():
+        if key in existing:
+            continue
+        if key.startswith(("COUCHDB_", "LIVESYNC_")) and "sync" not in modules:
+            continue
+        # Hex only: some of these end up on a command line inside an image's entrypoint (Neo4j),
+        # where a leading "-" reads as an option.
+        out[key] = default if default is not None else pysecrets.token_hex(24)
+    return out
+
+
+def site_values(get, modules: set[str]) -> dict[str, str]:
+    """Template values that follow from the settings (no secrets)."""
+    domain = get("DOMAIN")
+    tls = get("EDGE_TLS", "auto")
+    if tls not in ("auto", "internal", "off"):
+        raise SystemExit("stack-init: EDGE_TLS must be auto, internal or off")
+    def site(host: str) -> str:
+        if tls == "off":
+            return f"http://{host}:80"
+        return host if tls == "auto" else f"{host}:443"
+    sync_domain = get("SYNC_DOMAIN") or f"sync.{domain}"       # an empty value means "derive it"
+    origins = f",https://{sync_domain}" if get("AUTH_MODE", "local") == "domain" else ""
+    return {
+        "DOMAIN": domain, "EDGE_TLS": tls,
+        "SITE_ADDRESS": site(domain), "SYNC_SITE_ADDRESS": site(sync_domain),
+        "MEETINGS_SITE_ADDRESS": site(get("MEETINGS_DOMAIN") or f"meetings.{domain}"),
+        "CONTROL_UI_PATH": get("CONTROL_UI_PATH", "/secure/bot/admin"),
+        "AUTH_USER": get("AUTH_USER", "admin"),
+        "AUTH_POLICY": get("AUTH_POLICY", "two_factor"),
+        "SYNC_ORIGINS": origins,
+    }
+
+
+# ----------------------------------------------------------------------------- I/O
+
+def write_private(path: str, text: str, mode: int = 0o600) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    if os.getuid() == 0:
+        # Run by root on a machine whose files belong to the containers' user: a root-owned
+        # mode-600 file would be unreadable to the scheduler. Follow the directory's owner.
+        owner = os.stat(os.path.dirname(path))
+        os.chown(path, owner.st_uid, owner.st_gid)
+
+
+def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -> tuple[list[str], list[str]]:
+    """Rewrite the per-service files. Returns (report lines, scopes whose content changed);
+    an unchanged file is left alone, so its service is not recreated."""
+    lines = {**read_env_lines(os.path.join(root, ".env")),
+             **read_env_lines(os.path.join(root, "secrets.env"))}
+    report, changed = [], []
+    for scope in SCOPES:
+        kept = scoped(lines, scope, google_in_gateway)
+        text = "".join(l + "\n" for l in kept)
+        path = os.path.join(state, "secrets", f"{scope}.env")
+        try:
+            with open(path, encoding="utf-8") as f:
+                same = f.read() == text
+        except FileNotFoundError:
+            same = False
+        if not same:
+            write_private(path, text)
+            changed.append(scope)
+        report.append(f"{scope}: {len(kept)} key(s)")
+    return report, changed
+
+
+def caddy_hash(password: str) -> str:
+    """bcrypt via the Caddy image; the password goes in on stdin, never on a command line."""
+    r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", CADDY_IMAGE,
+                        "caddy", "hash-password"], input=password + "\n", capture_output=True,
+                       text=True, timeout=180, check=True)
+    return r.stdout.strip().splitlines()[-1]
+
+
+def authelia_random_user() -> tuple[str, str]:
+    """(password, argon2 digest) from the Authelia image's own generator."""
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", AUTHELIA_IMAGE, "authelia",
+                        "crypto", "hash", "generate", "argon2", "--random", "--random.length", "24"],
+                       capture_output=True, text=True, timeout=180, check=True)
+    pw = re.search(r"Random Password: (\S+)", r.stdout)
+    digest = re.search(r"Digest: (\S+)", r.stdout)
+    if not pw or not digest:
+        raise SystemExit("stack-init: could not read Authelia's generated password")
+    return pw.group(1), digest.group(1)
+
+
+def rclone_obscure(value: str) -> str:
+    """rclone's config-file encoding of a password (stdin in, never on a command line)."""
+    r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", RCLONE_IMAGE, "obscure", "-"],
+                       input=value, capture_output=True, text=True, timeout=300, check=True)
+    return r.stdout.strip()
+
+
+def media_config(store: str, obscure=rclone_obscure) -> tuple[str, str]:
+    """(rclone.conf, key backup) for a fresh encrypted media store in a local directory.
+    Point `remote` at an object-store remote later; the two passwords stay the same."""
+    password, salt = pysecrets.token_urlsafe(32), pysecrets.token_urlsafe(32)
+    conf = ("# Encrypted media store (rclone crypt). Written by scripts/stack-init.py.\n"
+            "[mediacrypt]\ntype = crypt\n"
+            f"remote = {store}\n"
+            f"password = {obscure(password)}\npassword2 = {obscure(salt)}\n")
+    backup = ("Media encryption keys. Without them the stored media cannot be read.\n"
+              "Keep a copy somewhere that is not this server.\n"
+              f"password: {password}\npassword2: {salt}\n")
+    return conf, backup
+
+
+def media_settings(get) -> str:
+    """The media pipeline's settings file (MEDIA_S3_ENV), read by the Telegram and WhatsApp
+    importers: where media goes and how notes link to it. No secret in it; the link secret is
+    named by its path. Links follow the auth mode, so the file is rewritten on every run."""
+    data = get("DATA_DIR")
+    if get("MEDIA_PROXY_BASE"):
+        base = get("MEDIA_PROXY_BASE").rstrip("/")
+    elif get("AUTH_MODE", "local") == "domain":
+        base = f"{'http' if get('EDGE_TLS', 'auto') == 'off' else 'https'}://{get('DOMAIN')}/secure/media"
+    else:
+        base = f"http://127.0.0.1:{get('EDGE_HTTP_PORT', '8080')}/secure/media"
+    return ("# Written by scripts/stack-init.py on every run; changes here are lost.\n"
+            f'S3_REMOTE="{get("MEDIA_REMOTE", "mediacrypt:")}"\n'
+            f'MEDIA_PROXY_BASE="{base}"\n'
+            f'MEDIA_HMAC_SECRET_FILE="{data}/media/config/hmac.secret"\n')
+
+
+def main(argv: list[str]) -> int:
+    get, modules = settings.get, set(settings.get_list("MODULES"))
+    if get("STACK_LAYOUT", "legacy") != "hardened":
+        print("stack-init: STACK_LAYOUT is not 'hardened' in config/instance.env — this host "
+              "runs the legacy layout; nothing done.", file=sys.stderr)
+        return 1
+    state = get("STATE_DIR") or os.path.join(ROOT, "state")
+    google = get("GATEWAY_GOOGLE_ACTIONS", "off").lower() in ("on", "1", "true", "yes")
+
+    env_path = os.path.join(ROOT, ".env")
+    add = missing_bootstrap(set(read_env_lines(env_path)), modules)
+    if add and "--secrets" not in argv:
+        old = open(env_path, encoding="utf-8").read() if os.path.exists(env_path) else ""
+        if old and not old.endswith("\n"):
+            old += "\n"
+        write_private(env_path, old + "".join(f"{k}={v}\n" for k, v in add.items()))
+        print(f".env: added {', '.join(add)}")
+
+    report, changed = write_secret_scopes(state, google)
+    for line in report:
+        print(f"secrets/{line}")
+    if "--secrets" in argv:
+        print("restart:" + "".join(f" {svc}" for scope in changed for svc in SCOPE_SERVICES[scope]))
+        return 0
+
+    for d in (get("VAULT_HOST_DIR"), os.path.join(get("VAULT_HOST_DIR"), "Telegram"),
+              os.path.join(get("DATA_DIR"), "home"), os.path.join(ROOT, "secrets-panel", "data"),
+              os.path.join(ROOT, "graph-ui", "data"), os.path.join(ROOT, "openclaw", "people-registry"),
+              os.path.join(ROOT, "openclaw", "workspace")):
+        os.makedirs(d, exist_ok=True)
+    os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
+
+    values = site_values(get, modules)
+    tdir = os.path.join(ROOT, "stack")
+    if "auth" in modules:
+        mode = get("AUTH_MODE", "local")
+        if mode not in ("local", "domain"):
+            raise SystemExit("stack-init: AUTH_MODE must be local or domain")
+        if mode == "domain" and not values["DOMAIN"]:
+            raise SystemExit("stack-init: AUTH_MODE=domain needs DOMAIN")
+        # One file per mode: switching modes must not overwrite a login that was not read yet.
+        first_login = os.path.join(state, "auth", "initial-password.txt" if mode == "local"
+                                   else "initial-password-portal.txt")
+        if mode == "local":
+            hash_file = os.path.join(state, "auth", "password.bcrypt")
+            if not os.path.exists(hash_file):
+                password = pysecrets.token_urlsafe(18)
+                write_private(hash_file, caddy_hash(password) + "\n")
+                write_private(first_login, f"user: {values['AUTH_USER']}\npassword: {password}\n")
+                print(f"auth: generated the login; read it once from {first_login}")
+            values["AUTH_PASSWORD_HASH"] = open(hash_file, encoding="utf-8").read().strip()
+        else:
+            adir = os.path.join(state, "auth", "authelia")
+            for name in ("session", "storage", "jwt"):
+                p = os.path.join(adir, "secrets", name)
+                if not os.path.exists(p):
+                    write_private(p, pysecrets.token_hex(48))
+            os.makedirs(os.path.join(adir, "data"), exist_ok=True)
+            users = os.path.join(adir, "users_database.yml")
+            if not os.path.exists(users):
+                password, digest = authelia_random_user()
+                email = (settings.get_list("OWNER_EMAILS") or [f"{values['AUTH_USER']}@{values['DOMAIN']}"])[0]
+                write_private(users, "users:\n"
+                              f"  {values['AUTH_USER']}:\n"
+                              f"    displayname: \"{get('OWNER_NAME', values['AUTH_USER'])}\"\n"
+                              f"    password: \"{digest}\"\n"
+                              f"    email: \"{email}\"\n"
+                              "    groups:\n      - admins\n")
+                write_private(first_login, f"user: {values['AUTH_USER']}\npassword: {password}\n")
+                print(f"auth: generated the login; read it once from {first_login}")
+            with open(os.path.join(tdir, "auth", "authelia.configuration.yml.tmpl"), encoding="utf-8") as f:
+                write_private(os.path.join(adir, "configuration.yml"), render_template(f.read(), values, modules), 0o644)
+        with open(os.path.join(tdir, "auth", f"Caddyfile.{mode}.tmpl"), encoding="utf-8") as f:
+            write_private(os.path.join(state, "auth", "Caddyfile"), render_template(f.read(), values, modules), 0o644)
+        print(f"auth: rendered the {mode} proxy config")
+
+    if "sync" in modules:
+        ini = os.path.join(state, "sync", "livesync.ini")
+        with open(os.path.join(tdir, "sync", "livesync.ini.tmpl"), encoding="utf-8") as f:
+            write_private(ini, render_template(f.read(), values, modules), 0o644)
+        print("sync: CouchDB settings in place")
+
+    if "media" in modules:
+        mdir = os.path.join(get("DATA_DIR"), "media")
+        os.makedirs(os.path.join(mdir, "store"), exist_ok=True)
+        if not os.path.exists(os.path.join(mdir, "config", "hmac.secret")):
+            write_private(os.path.join(mdir, "config", "hmac.secret"), pysecrets.token_hex(32))
+        if not os.path.exists(os.path.join(mdir, "config", "rclone.conf")):
+            conf, backup = media_config(os.path.join(mdir, "store"))
+            write_private(os.path.join(mdir, "config", "rclone.conf"), conf)
+            write_private(os.path.join(mdir, "config", "KEY-BACKUP.txt"), backup)
+            print(f"media: new encrypted store; copy {mdir}/config/KEY-BACKUP.txt off this server")
+        write_private(get("MEDIA_S3_ENV") or os.path.join(mdir, "config", "media.env"), media_settings(get), 0o644)
+        print("media: link secret, rclone config and the importers' media settings in place")
+
+    if "telegram" in modules:
+        # The backup's data home must exist and be ours before its container first mounts it
+        # (Docker would create a missing one as root).
+        home = get("TELEGRAM_BACKUP_DIR")
+        if not home:
+            raise SystemExit("stack-init: module telegram needs TELEGRAM_BACKUP_DIR")
+        for sub_dir in ("config", "data", "logs", "vault", "home"):
+            os.makedirs(os.path.join(home, sub_dir), exist_ok=True)
+        os.chmod(os.path.join(home, "config"), 0o700)
+        print("telegram: backup data home in place")
+
+    if "whatsapp" in modules:
+        # The importer's sandbox (token, encrypted and decrypted backup) lives in the data
+        # directory; the scripts reach it as whatsapp-importer/data, as on the first host.
+        wa, link = get("WHATSAPP_DATA_DIR"), os.path.join(ROOT, "whatsapp-importer", "data")
+        if not wa:
+            raise SystemExit("stack-init: module whatsapp needs WHATSAPP_DATA_DIR")
+        os.makedirs(os.path.join(wa, "tokens"), mode=0o700, exist_ok=True)
+        os.chmod(wa, 0o700)
+        if not os.path.lexists(link):
+            os.symlink(wa, link)
+        print("whatsapp: importer data directory in place")
+
+    oc = os.path.join(get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"), "openclaw.json")
+    if not os.path.exists(oc):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render-openclaw.py"),
+                            "--write", oc], check=False)
+        print("gateway: rendered openclaw.json" if r.returncode == 0 else "gateway: render FAILED")
+        return r.returncode
+    print("gateway: openclaw.json exists; left as is (scripts/render-openclaw.py --compare shows drift)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,26 @@
+; CouchDB settings Obsidian LiveSync needs. Rendered by scripts/stack-init.py.
+[couchdb]
+single_node = true
+max_document_size = 50000000
+
+[chttpd]
+bind_address = 0.0.0.0
+max_http_request_size = 4294967296
+require_valid_user = true
+; The health probe must work without credentials.
+require_valid_user_except_for_up = true
+enable_cors = true
+
+[chttpd_auth]
+timeout = 604800
+
+[httpd]
+WWW-Authenticate = Basic realm="couchdb"
+enable_cors = true
+
+[cors]
+origins = app://obsidian.md,capacitor://localhost,http://localhost{{SYNC_ORIGINS}}
+credentials = true
+headers = accept, authorization, content-type, origin, referer
+methods = GET, PUT, POST, HEAD, DELETE
+max_age = 3600

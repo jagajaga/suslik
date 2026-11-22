@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A stand-in for Bitwarden's `bw` CLI, for tests: the commands selfadmin/vaults/bitwarden.py
+uses, answered from `$BITWARDENCLI_APPDATA_DIR/../fake-bw.json` with TEST data only.
+
+    {"email", "master", "apikey": {"id", "secret"}, "two_factor_secret" (optional),
+     "paid": true, "noisy": false, "organizations": [{"id", "name"}],
+     "collections": [{"id", "organizationId", "name"}], "folders": [{"id", "name"}],
+     "items": [{"id", "type": 1, "name", "organizationId", "folderId", "collectionIds": [...],
+                "reprompt": 0, "deletedDate": null,
+                "login": {"username", "password", "totp", "uris": [{"uri"}]}}]}
+
+Like the real one: `status` is "unlocked" only with the BW_SESSION of the last unlock, a
+`login` with a password prints the session key in a sentence, `list` with several filters ORs
+them, `get totp` needs a paid plan. With "noisy": true it writes every secret it knows to stderr
+on every call (the provider must drop stderr unread). Each invocation appends its arguments
+(not the password file's content) to `fake-calls.log` beside the data file.
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import struct
+import sys
+import time
+
+app = os.environ.get("BITWARDENCLI_APPDATA_DIR", "")
+home = os.path.dirname(app.rstrip("/"))
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2026.10.0")
+    sys.exit(0)
+with open(os.path.join(home, "fake-bw.json"), encoding="utf-8") as f:
+    data = json.load(f)
+with open(os.path.join(home, "fake-calls.log"), "a", encoding="utf-8") as f:
+    f.write(" ".join(args) + "\n")
+os.makedirs(app, exist_ok=True)
+state_path = os.path.join(app, "fake-state.json")
+try:
+    state = json.load(open(state_path))
+except OSError:
+    state = {"auth": False, "server": None, "session": ""}
+if data.get("noisy"):
+    sys.stderr.write(json.dumps(data) + " " + os.environ.get("BW_SESSION", "") + "\n")
+
+
+def save():
+    json.dump(state, open(state_path, "w"))
+
+
+def totp(secret):
+    secret = secret.split("secret=")[-1].split("&")[0] if secret.startswith("otpauth://") else secret
+    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    d = hmac.new(key, struct.pack(">Q", int(time.time() // 30)), hashlib.sha1).digest()
+    o = d[-1] & 0x0F
+    return f"{(struct.unpack('>I', d[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def status():
+    if not state["auth"]:
+        return "unauthenticated"
+    s = os.environ.get("BW_SESSION", "")
+    return "unlocked" if s and s == state["session"] else "locked"
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def password_file_ok():
+    path = opt("--passwordfile")
+    if not path:
+        return False
+    with open(path, encoding="utf-8") as f:
+        return f.readline().rstrip("\n") == data["master"]
+
+
+def fail(msg, code=1):
+    print(msg)
+    sys.exit(code)
+
+
+if args[:1] == ["status"]:
+    out = {"serverUrl": state["server"], "lastSync": None, "status": status()}
+    if state["auth"]:
+        out.update({"userEmail": data["email"], "userId": "u-1"})
+    print(json.dumps(out))
+    sys.exit(0)
+if args[:2] == ["config", "server"]:
+    if len(args) > 2:
+        state["server"] = args[2]
+        save()
+        print("Saved setting `config`.")
+    else:
+        print(state["server"] or "https://bitwarden.com")
+    sys.exit(0)
+if args[:1] == ["login"]:
+    if state["auth"]:
+        fail(f"You are already logged in as {data['email']}.")
+    if "--apikey" in args:
+        k = data.get("apikey") or {}
+        if os.environ.get("BW_CLIENTID") != k.get("id") or os.environ.get("BW_CLIENTSECRET") != k.get("secret"):
+            fail("client_id or client_secret is incorrect. Try again.")
+        state.update(auth=True, session="")
+        save()
+        print("You are logged in!\n\nTo unlock your vault, use the `unlock` command. ex:\n$ bw unlock")
+        sys.exit(0)
+    if len(args) < 2 or args[1] != data["email"] or not password_file_ok():
+        fail("Username or password is incorrect. Try again.")
+    if data.get("two_factor_secret") and (opt("--method") != "0" or opt("--code") != totp(data["two_factor_secret"])):
+        fail("Two-step login code is invalid.")
+    state.update(auth=True, session=secrets.token_urlsafe(48).replace("-", "+").replace("_", "/"))
+    save()
+    print(f'You are logged in!\n\nexport BW_SESSION="{state["session"]}"')
+    sys.exit(0)
+if args[:1] == ["unlock"]:
+    if not state["auth"]:
+        fail("You are not logged in.")
+    if not password_file_ok():
+        fail("Invalid master password.")
+    state["session"] = secrets.token_urlsafe(48).replace("-", "+").replace("_", "/")
+    save()
+    print(state["session"] if "--raw" in args else f'Your vault is now unlocked!\nexport BW_SESSION="{state["session"]}"')
+    sys.exit(0)
+if args[:1] == ["lock"]:
+    state["session"] = ""
+    save()
+    print("Your vault is locked.")
+    sys.exit(0)
+if args[:1] == ["logout"]:
+    state.update(auth=False, session="")
+    save()
+    print("You have logged out.")
+    sys.exit(0)
+if status() == "unauthenticated":
+    fail("You are not logged in.")
+if status() == "locked":
+    fail("Vault is locked.")
+if args[:1] == ["sync"]:
+    print("Syncing complete.")
+    sys.exit(0)
+if args[:2] == ["list", "items"]:
+    filters = [(k, opt(f"--{k}id")) for k in ("collection", "folder", "organization") if opt(f"--{k}id")]
+
+    def match(it):
+        if not filters:
+            return True
+        return any((k == "collection" and v in (it.get("collectionIds") or []))
+                   or (k == "folder" and it.get("folderId") == v)
+                   or (k == "organization" and it.get("organizationId") == v) for k, v in filters)   # OR, like bw
+    print(json.dumps([it for it in data["items"] if match(it) and not it.get("deletedDate")]))
+    sys.exit(0)
+if args[:1] == ["list"] and len(args) > 1 and args[1] in ("collections", "folders", "organizations"):
+    print(json.dumps(data.get(args[1], [])))
+    sys.exit(0)
+if args[:2] == ["get", "item"]:
+    for it in data["items"]:
+        if it["id"] == args[2]:
+            print(json.dumps(it))
+            sys.exit(0)
+    fail("Not found.")
+if args[:2] == ["get", "totp"]:
+    for it in data["items"]:
+        if it["id"] == args[2]:
+            if not data.get("paid"):
+                fail("A paid plan is required to use this feature.")
+            if not (it.get("login") or {}).get("totp"):
+                fail("No TOTP available for this login.")
+            print(totp(it["login"]["totp"]))
+            sys.exit(0)
+    fail("Not found.")
+sys.exit(2)

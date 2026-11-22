@@ -1,0 +1,49 @@
+# gitleaks (https://github.com/gitleaks/gitleaks) on the public tree: the default rules, plus
+# an allow-list of the invented credentials the tests use. Each entry is one file AND the exact
+# fake value, so a real key added to the same file is still reported. Run by
+# scripts/publish-export.sh (tests/test_public_safety.py, CI).
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "invented test credentials in tests/e2e/selfadmin_dryrun.py"
+condition = "AND"
+paths = ['''(^|/)tests/e2e/selfadmin_dryrun\.py$''']
+regexes = ['''^abcdef0123456789abcdef$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_go_tools.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_go_tools\.py$''']
+regexes = ['''^0123456789abcdef0123456789abcdef$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_logins.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_logins\.py$''']
+regexes = ['''^Test\-Passw0rd\-for\-rec$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_selfadmin.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_selfadmin\.py$''']
+regexes = ['''^sk\-test\-0123456789abcdefghijklmnop$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_slack_mcp.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_slack_mcp\.py$''']
+regexes = ['''^0123456789abcdef0123456789abcdef$''', '''^xoxp\-1111\-2222\-3333\-abcdefabcdef$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_stack.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_stack\.py$''']
+regexes = ['''^ANTHROPIC_API_KEY=a=$''', '''^ANTHROPIC_API_KEY=k$''']
+
+[[allowlists]]
+description = "invented test credentials in tests/test_vault_providers.py"
+condition = "AND"
+paths = ['''(^|/)tests/test_vault_providers\.py$''']
+regexes = ['''^GEZDGNBVGY3TQOJQ$''', '''^KRSXG5CTMVRXEZLU$''', '''^Test\-Passw0rd\-for\-rec$''']

@@ -1,0 +1,14 @@
+suslik — Copyright (C) 2026 Arseniy Seroka (@jagajaga). Licensed under the GNU Affero General
+Public License version 3 only (AGPL-3.0-only); see LICENSE. Commercial licences that permit
+use without the AGPL's obligations are available from the copyright holder — see
+COMMERCIAL.md.
+
+This repository contains this project's own code only. The installer and the image builds
+download third-party software (container images, Python packages, Go modules, the `tdl`
+program, the LiveSync bridge); each keeps its own licence. They are listed, with their
+licences and the notices they require, in THIRD_PARTY_LICENSES.md. No commercial licence
+from the copyright holder covers them.
+
+Contributions are accepted under the contributor licence agreement in CLA.md.
+
+Contact: a@jagajaga.me (commercial licences, security reports)

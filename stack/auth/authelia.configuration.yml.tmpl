@@ -1,0 +1,47 @@
+# Authelia for AUTH_MODE=domain. Rendered by scripts/stack-init.py. The three secrets are not
+# in this file: the container reads them from files (AUTHELIA_*_FILE in stack/compose.yml).
+theme: auto
+
+# Served under /authelia so the portal and the panels share one host name.
+server:
+  address: tcp://0.0.0.0:9091/authelia
+
+log:
+  level: info
+
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+
+access_control:
+  # Nobody gets anything that a rule does not name.
+  default_policy: deny
+  rules:
+    - domain: "{{DOMAIN}}"
+      subject: "group:admins"
+      policy: {{AUTH_POLICY}}
+
+session:
+  name: authelia_session
+  same_site: lax
+  expiration: 2h
+  inactivity: 2h
+  cookies:
+    - domain: "{{DOMAIN}}"
+      authelia_url: "https://{{DOMAIN}}/authelia"
+
+storage:
+  local:
+    path: /config/data/db.sqlite3
+
+# Enrolment and reset links are written to this file instead of e-mailed:
+#   <STATE_DIR>/auth/authelia/data/notification.txt
+# Replace with an `smtp:` block to send real mail (and give the service a route out).
+notifier:
+  filesystem:
+    filename: /config/data/notification.txt
+
+regulation:
+  max_retries: 3
+  find_time: 10m
+  ban_time: 2h

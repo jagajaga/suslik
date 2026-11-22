@@ -1,0 +1,34 @@
+# Copyright and licence of every file in this repository, in one place (https://reuse.software,
+# specification 3.3). Source files repeat the licence in an `SPDX-License-Identifier` line;
+# none names a person: the copyright line is here only. scripts/spdx.py checks both, and
+# `make reuse` runs `reuse lint` on the exported tree.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Arseniy Seroka (@jagajaga)"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Changes to upstream livesync-bridge, applied when its image is built. The patch quotes
+# upstream lines as context and as the lines it replaces, and upstream publishes no licence:
+# see docs/modules/sync.md and THIRD_PARTY_LICENSES.md.
+[[annotations]]
+path = "stack/sync/bridge/bridge.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Arseniy Seroka (@jagajaga)", "vrtmrz (livesync-bridge)"]
+SPDX-License-Identifier = "AGPL-3.0-only AND LicenseRef-livesync-bridge-no-licence"
+
+# Build-time patches of two Python packages in the WhatsApp importer's image, and the test of
+# one of them: each quotes the upstream line(s) it matches.
+[[annotations]]
+path = ["whatsapp-importer/patch_wabdd.py", "tests/test_wabdd_patch.py"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Giacomo Ferretti (wabdd)"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "whatsapp-importer/patch_vcard.py"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2021-2026 Knugi (WhatsApp-Chat-Exporter)"
+SPDX-License-Identifier = "MIT"

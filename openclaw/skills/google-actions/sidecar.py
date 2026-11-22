@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The google-actions service: holds the Google credentials so the assistant does not.
+
+Runs as its own container (stack/compose.yml, profile `google`) on the internal network the
+gateway shares with its tool servers. It can do exactly what the skill's command line can:
+
+    GET  /accounts    labels of the linked accounts
+    POST /event       create a calendar event   (fields of `gactions.py event`)
+    POST /draft       create a mail draft       (fields of `gactions.py draft`); never sent
+    POST /gmail/call  one Gmail / Calendar / People API call for the `gmail` skill
+                      ({account, method, path, data, params}), through that skill's own
+                      gate: only those three APIs, and never send, import, insert or
+                      permanent delete. Off with GOOGLE_MAIL_TOOL=off.
+
+With /gmail/call the assistant can READ mail (and archive, label, mark read) as far as the
+scopes of the linked account go; without it this service only adds events and drafts.
+There is no way to obtain a token, to send mail, or to delete permanently. An event with guests
+makes Google mail them an invitation — the one path by which a hijacked assistant could send
+text to an address of its choice — so it is refused unless GOOGLE_ACTIONS_INVITES=on.
+Whoever can reach this port can use these verbs; only the gateway and its two tool proxies
+can (docs/SECURITY.md).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gactions  # noqa: E402
+
+# The gmail skill's module does the API calls and owns the refusals (no send, no permanent
+# delete), so the service and the direct path cannot drift apart.
+for _dir in (os.environ.get("GMAIL_TOOL_DIR", ""), os.path.join(os.path.dirname(HERE), "gmail"), "/gmail"):
+    if _dir and os.path.isfile(os.path.join(_dir, "gmail.py")):
+        sys.path.insert(0, _dir)
+        break
+try:
+    import gmail as gmail_tool  # noqa: E402
+except ImportError:                                    # the skill is not installed: /gmail/call answers so
+    gmail_tool = None
+
+MAX_BODY = 256 * 1024
+FIELDS = {
+    "event": {"required": ("account", "title", "start", "end"),
+              "optional": {"calendar": "primary", "description": "", "location": "", "attendees": "",
+                           "tz": "", "reminders": ""}},
+    "draft": {"required": ("account", "to", "subject", "body"), "optional": {"cc": ""}},
+}
+WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?")
+
+
+def invites_allowed() -> bool:
+    return os.environ.get("GOOGLE_ACTIONS_INVITES", "off").strip().lower() in ("on", "1", "true", "yes")
+
+
+def _on(name: str, default: str) -> bool:
+    return os.environ.get(name, default).strip().lower() in ("on", "1", "true", "yes")
+
+
+def gmail_call(payload):
+    """One API call on behalf of the gmail skill, after the same checks that skill makes."""
+    if gmail_tool is None or not _on("GOOGLE_MAIL_TOOL", "on"):
+        gactions.fail("mail access through this service is switched off (GOOGLE_MAIL_TOOL)")
+    if not isinstance(payload, dict) or set(payload) - {"account", "method", "path", "data", "params"}:
+        gactions.fail("expected account, method, path and optionally data, params")
+    account, method, path = payload.get("account"), str(payload.get("method") or "GET").upper(), payload.get("path")
+    data, params = payload.get("data"), payload.get("params")
+    if not isinstance(account, str) or not re.fullmatch(r"[a-z0-9_]{1,40}", account):
+        gactions.fail("account must be a label such as 'personal'")
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE") or not isinstance(path, str) or not path:
+        gactions.fail("bad method or path")
+    if (data is not None and not isinstance(data, dict)) or (params is not None and not isinstance(params, dict)):
+        gactions.fail("data and params must be JSON objects")
+    if any(ch in path for ch in "\r\n\t \\") or ".." in path:
+        gactions.fail("bad path")
+    if "/calendar/" in path and method != "GET" and not invites_allowed():
+        # A raw calendar write could add guests, and Google would mail them: use /event.
+        gactions.fail("calendar changes go through the event operation, not through raw API calls")
+    try:
+        return gmail_tool.call(account, method, path, data=data, params=params, http=gmail_tool._http)
+    except gmail_tool.Fail as e:
+        gactions.fail(str(e))
+
+
+def to_args(verb: str, payload) -> argparse.Namespace:
+    """Validate a request body and turn it into the namespace gactions' functions take."""
+    spec = FIELDS[verb]
+    if not isinstance(payload, dict):
+        gactions.fail("the request body must be a JSON object")
+    unknown = set(payload) - set(spec["required"]) - set(spec["optional"])
+    if unknown:
+        gactions.fail(f"unknown field(s): {', '.join(sorted(unknown))}")
+    values = dict(spec["optional"])
+    for key, value in payload.items():
+        if not isinstance(value, str):
+            gactions.fail(f"{key} must be a string")
+        values[key] = value
+    missing = [k for k in spec["required"] if not values.get(k)]
+    if missing:
+        gactions.fail(f"missing field(s): {', '.join(missing)}")
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", values["account"]):
+        gactions.fail("account must be a label such as 'personal'")
+    if verb == "event":
+        for key in ("start", "end"):
+            if not WHEN.fullmatch(values[key]):
+                gactions.fail(f"{key} must be an ISO date or datetime")
+        if values["reminders"] and not re.fullmatch(r"\d{1,5}(\s*,\s*\d{1,5})*", values["reminders"]):
+            gactions.fail("reminders must be minutes, comma-separated")
+        if values["attendees"] and not invites_allowed():
+            gactions.fail("events with guests are switched off here, because Google would mail them an "
+                          "invitation. Create the event without attendees, or the owner sets "
+                          "GOOGLE_ACTIONS_INVITES=on in config/instance.env")
+    return argparse.Namespace(**values)
+
+
+def handle(method: str, path: str, raw: bytes) -> tuple[int, object]:
+    """(status, JSON-able answer) for one request. Everything unknown is 404."""
+    try:
+        if method == "GET" and path == "/healthz":
+            return 200, {"ok": True}
+        if method == "GET" and path == "/accounts":
+            return 200, sorted(gactions.linked_accounts())
+        if method == "POST" and path in ("/event", "/draft"):
+            verb = path[1:]
+            try:
+                payload = json.loads(raw or b"{}")
+            except ValueError:
+                return 400, {"error": "the request body is not JSON"}
+            args = to_args(verb, payload)
+            return 200, (gactions.create_event(args) if verb == "event" else gactions.create_draft(args))
+        if method == "POST" and path == "/gmail/call":
+            try:
+                payload = json.loads(raw or b"{}")
+            except ValueError:
+                return 400, {"error": "the request body is not JSON"}
+            return 200, gmail_call(payload)
+    except gactions.ActionError as e:
+        return 400, {"error": e.message}
+    return 404, {"error": "no such operation; there are only /accounts, /event, /draft and /gmail/call"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _answer(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            status, out = 413, {"error": "request too large"}
+        else:
+            status, out = handle(self.command, self.path.split("?")[0], self.rfile.read(length) if length else b"")
+        body = json.dumps(out, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _answer
+
+    def log_message(self, fmt, *args):                 # method, path and status only: no bodies
+        print(f"{self.command} {self.path.split('?')[0]} -> {args[1] if len(args) > 1 else ''}", flush=True)
+
+
+def main() -> int:
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8000"))), Handler)
+    print(f"google-actions: {len(gactions.linked_accounts())} account(s) linked, "
+          f"invitations {'on' if invites_allowed() else 'off'}", flush=True)
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

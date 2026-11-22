@@ -1,0 +1,1595 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Install, extend and check an installation. Run it as ./install from the checkout.
+
+    ./install                        ask a few questions, write the config, start the stack
+    ./install --answers FILE         the same without questions (CI, re-runs); see
+                                     config/install.answers.example.env
+    ./install check                  only test this machine (Docker, memory, disk, ports)
+    ./install telegram-id            find your Telegram id: message the bot, the id is printed
+    ./install module list            modules, whether each is on, and what it needs
+    ./install module add NAME        switch a module on (asks for what it needs)
+    ./install module remove NAME     switch it off (its data stays)
+    ./install module login NAME      the interactive sign-in a module needs (telegram, google)
+    ./install doctor [NAME]          check the installation, or one module
+    ./install secret KEY             set one secret (typed hidden) and apply it
+    ./install auth local|domain      change how the web panel is reached
+    ./install auth totp              enrol a second factor for the portal without e-mail
+    ./install status                 what is running and where the web panel is
+
+Safe to run again: answers already given are the defaults, generated passwords are kept,
+and nothing is deleted. It never prints a secret; values you type for one are not echoed.
+It refuses to touch a checkout whose config/instance.env says STACK_LAYOUT=legacy.
+
+Python 3.9+ standard library only. Design: docs/PACKAGING.md §12, guide: docs/INSTALL.md.
+"""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and the Dockerfiles)
+CONFIG = os.path.join(ROOT, "config")
+INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
+EXAMPLE_ENV = os.path.join(CONFIG, "instance.example.env")
+SECRETS_ENV = os.path.join(ROOT, "secrets.env")
+SECRETS_TEMPLATE = os.path.join(ROOT, "secrets.template.env")
+
+MIN_DOCKER, MIN_COMPOSE = (24, 0), (2, 20)
+CONTAINER_UID = 1000                      # the gateway image's own user; files must be its
+FORBIDDEN = set('"$\\`')                 # config/instance.env has no quoting rules for these
+SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSPHRASE)(_[A-Z0-9]+)?$")
+
+
+class Stop(Exception):
+    """A problem the person has to fix; the message says how."""
+
+
+# ============================================================================ pure pieces
+
+# -- names --------------------------------------------------------------------------------
+_CYR = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z",
+        "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
+        "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh",
+        "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+        "і": "i", "ї": "yi", "є": "ye", "ґ": "g"}
+_LAT = [("shch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"), ("yu", "ю"),
+        ("ya", "я"), ("yo", "ё"), ("ck", "к"), ("ph", "ф"), ("th", "т"), ("ee", "и"), ("oo", "у"),
+        ("a", "а"), ("b", "б"), ("c", "к"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"),
+        ("h", "х"), ("i", "и"), ("j", "дж"), ("k", "к"), ("l", "л"), ("m", "м"), ("n", "н"),
+        ("o", "о"), ("p", "п"), ("q", "к"), ("r", "р"), ("s", "с"), ("t", "т"), ("u", "у"),
+        ("v", "в"), ("w", "в"), ("x", "кс"), ("y", "и"), ("z", "з")]
+
+
+def is_cyrillic(text: str) -> bool:
+    return any("а" <= ch.lower() <= "я" or ch.lower() in "ёіїєґ" for ch in text)
+
+
+def transliterate(word: str) -> str:
+    """The same word in the other script (Cyrillic <-> Latin); "" when it has neither.
+    A starting point the owner edits: Latin -> Cyrillic in particular is a guess."""
+    low = word.lower()
+    if is_cyrillic(low):
+        out = "".join(_CYR.get(ch, ch) for ch in low)
+    elif re.search(r"[a-z]", low):
+        out, i = "", 0
+        while i < len(low):
+            for src, dst in _LAT:
+                if low.startswith(src, i):
+                    out, i = out + dst, i + len(src)
+                    break
+            else:
+                out, i = out + low[i], i + 1
+    else:
+        return ""
+    return out.capitalize() if word[:1].isupper() else out
+
+
+def _unique(items) -> list[str]:
+    seen, out = set(), []
+    for item in items:
+        item = item.strip()
+        if item and item.lower() not in seen:
+            seen.add(item.lower())
+            out.append(item)
+    return out
+
+
+def derive_identity(display_name: str, nicknames: list[str] | None = None,
+                    with_other_script: bool = True) -> dict[str, str]:
+    """The seven name settings from one display name ("Alex Example").
+
+    The five lists are different sets on purpose (docs/PACKAGING.md §3); this fills each
+    with the forms that follow from the name, in both scripts, plus the nicknames given."""
+    words = [w for w in re.split(r"\s+", display_name.strip()) if w]
+    if not words:
+        raise Stop("the owner's name is empty")
+    if FORBIDDEN & set(display_name) or "," in display_name or "=" in display_name:
+        raise Stop("the name may not contain \" $ \\ ` , or =")
+    first = words[0]
+    full = " ".join(words)
+    parts = _unique(words)
+    other_words = [transliterate(w) for w in words] if with_other_script else []
+    other_full = " ".join(other_words) if other_words and all(other_words) else ""
+    other_parts = _unique(w for w in other_words if w)
+    nick = _unique(nicknames or [])
+    nick_other = _unique(t for t in (transliterate(n) for n in nick) if t) if with_other_script else []
+    long_enough = lambda ws: [w for w in ws if len(w) >= 2]                      # noqa: E731
+    lower = lambda ws: [w.lower() for w in ws]                                   # noqa: E731
+    return {
+        "OWNER_NAME": full,
+        "OWNER_FIRST_NAME": first,
+        "OWNER_GRAPH_FORMS": ",".join(_unique(lower([full, other_full] + parts + other_parts))),
+        "OWNER_NICKNAMES": ",".join(_unique(lower(long_enough(parts + other_parts) + nick + nick_other))),
+        "OWNER_EMAIL_NAMES": ",".join(_unique(lower([full, other_full, first] + other_parts[:1]))),
+        "OWNER_ALIASES": ",".join(_unique(long_enough(parts + other_parts) + nick + nick_other)),
+        "OWNER_MENTION_WORDS": ",".join(_unique(long_enough(parts + other_parts))),
+    }
+
+
+# -- machine ------------------------------------------------------------------------------
+def parse_version(text: str) -> tuple[int, ...]:
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(g) for g in m.groups(default="0")) if m else ()
+
+
+def sizing(ram_mb: int, disk_free_gb: float) -> dict:
+    """Neo4j memory for this machine, and whether it is big enough at all.
+
+    The core needs roughly: gateway 0.6-1 GB, Neo4j heap + page cache + 0.3 GB, the graph
+    server 0.4 GB, everything else 0.3 GB. Below 2 GB it does not fit."""
+    out = {"errors": [], "warnings": [], "settings": {}}
+    if ram_mb < 1900:
+        out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
+        return out
+    if ram_mb < 3800:
+        heap0, heap, cache, browser = "256m", "512m", "256m", "0"
+        out["warnings"].append(f"{ram_mb} MB of memory is tight: Neo4j is set small and the assistant's "
+                               "browser is left out (GATEWAY_BROWSER=0). Add swap, and expect slow imports")
+    elif ram_mb < 7600:
+        heap0, heap, cache, browser = "512m", "1G", "512m", "1"
+    elif ram_mb < 15500:
+        heap0, heap, cache, browser = "1G", "2G", "1G", "1"
+    else:
+        heap0, heap, cache, browser = "2G", "4G", "2G", "1"
+    out["settings"] = {"NEO4J_HEAP_INITIAL": heap0, "NEO4J_HEAP_MAX": heap, "NEO4J_PAGECACHE": cache,
+                       "GATEWAY_BROWSER": browser, "BROWSER_ENABLED": "on" if browser == "1" else "off"}
+    if disk_free_gb < 10:
+        out["errors"].append(f"{disk_free_gb:.0f} GB free: the images alone need about 8 GB; free at least 10 GB")
+    elif disk_free_gb < 20:
+        out["warnings"].append(f"{disk_free_gb:.0f} GB free is enough to start; a few years of chats, mail "
+                               "and the graph want 20 GB or more")
+    return out
+
+
+def pick_stack_net(taken: list[str], wanted: str = "10.213.7") -> str:
+    """First three octets for the stack's networks that no existing Docker network overlaps."""
+    import ipaddress
+    nets = []
+    for cidr in taken:
+        try:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            pass
+    for cand in [wanted] + [f"10.213.{n}" for n in range(8, 250)]:
+        block = ipaddress.ip_network(f"{cand}.0/24")
+        if not any(block.overlaps(n) for n in nets if n.version == 4):
+            return cand
+    raise Stop("no free 10.213.x.0/24 range for the stack's networks; set STACK_NET yourself")
+
+
+# -- settings files -----------------------------------------------------------------------
+def env_value(value: str) -> str:
+    if FORBIDDEN & set(value) or "\n" in value:
+        raise Stop(f"a setting may not contain \" $ \\ ` or a line break: {value[:20]!r}...")
+    return f'"{value}"' if re.search(r"[\s,=#]", value) else value
+
+
+def parse_env(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line)
+        if m:
+            value = m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            out[m.group(1)] = value
+    return out
+
+
+def merge_env(text: str, updates: dict[str, str], quote=env_value) -> str:
+    """`text` with each key of `updates` set: replaced in place where the key exists (comments
+    and order are kept), appended otherwise."""
+    left = dict(updates)
+    lines = []
+    for line in text.splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=", line)
+        if m and m.group(1) in left:
+            lines.append(f"{m.group(1)}={quote(left.pop(m.group(1)))}")
+        else:
+            lines.append(line)
+    if left:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [f"{k}={quote(v)}" for k, v in left.items()]
+    return "\n".join(lines) + "\n"
+
+
+def is_secret(key: str) -> bool:
+    return bool(SECRET_NAME.search(key))
+
+
+def split_answers(answers: dict[str, str]) -> tuple[dict, dict, dict]:
+    """(installer options, settings, secrets) from an answers file. Installer options are the
+    lower-case-free keys the installer itself reads; they are not written anywhere."""
+    options = {k: answers[k] for k in OPTION_KEYS if k in answers}
+    rest = {k: v for k, v in answers.items() if k not in OPTION_KEYS}
+    return (options, {k: v for k, v in rest.items() if not is_secret(k)},
+            {k: v for k, v in rest.items() if is_secret(k)})
+
+
+OPTION_KEYS = ("DATA_ROOT", "OWNER_EXTRA_NICKNAMES", "START", "WAIT_SECONDS", "SKIP_CHECKS")
+
+# -- what a fresh install starts from -------------------------------------------------------
+def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: str) -> dict[str, str]:
+    """Values for a new config/instance.env: the example's placeholders for other people's
+    accounts are emptied, every data path sits under one directory."""
+    data = os.path.join(data_root, "data")
+    return {
+        "OWNER_EMAILS": "", "OWNER_EMAIL_LOCALPART_HINTS": "", "OWNER_IDENTIFIERS": "",
+        "GMAIL_ACCOUNTS": "", "GOOGLE_PRIMARY_ACCOUNT": "", "DOMAIN": "",
+        "PROJECT_ROOT": root, "VAULT_HOST_DIR": os.path.join(data_root, "vault"), "DATA_DIR": data,
+        "WHATSAPP_DATA_DIR": os.path.join(data, "whatsapp"),
+        "TELEGRAM_BACKUP_DIR": os.path.join(data, "telegram-backup"),
+        "MEETING_SYNC_DATA": os.path.join(data, "meeting-sync"), "MEETING_SYNC_URL": "",
+        "MEDIA_S3_ENV": os.path.join(data, "media", "config", "media.env"),
+        "OBSIDIAN_DIR": "", "AUTH_GATEWAY_DIR": "", "STATIC_SITE_ROOT": "", "LIGHTRAG_ENV_FILE": "",
+        "BACKUP_REMOTE": "", "BACKUP_MIRROR": "", "BACKUP_HOSTNAME": "bot",
+        "RCLONE_BIN": "rclone", "PUID": str(uid), "PGID": str(gid), "DOCKER_GID": docker_gid,
+        "COMPOSE_PROJECT_NAME": "mybot", "STACK_LAYOUT": "hardened", "MODULES": "auth",
+        "AUTH_MODE": "local", "EDGE_BIND": "127.0.0.1",
+        # the graph server (graphiti-mcp) and the importers' default: OpenAI for both jobs
+        "GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "gpt-4o-mini",
+        "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
+        # a new vault is small; the sync module's safety floor is for an established one
+        "RECONCILE_MIN_FS_FILES": "1",
+    }
+
+
+def validate_settings(s: dict[str, str]) -> list[str]:
+    """Problems that would make the stack unsafe or unable to start."""
+    errors = []
+    if not re.fullmatch(r"\d{4,15}", s.get("TELEGRAM_OWNER_ID", "")):
+        errors.append("TELEGRAM_OWNER_ID must be your numeric Telegram id (./install telegram-id finds it)")
+    if not s.get("OWNER_NAME"):
+        errors.append("OWNER_NAME is empty")
+    tz = s.get("OWNER_TZ", "")
+    if not re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}", tz):
+        errors.append(f"OWNER_TZ must be an IANA time zone such as Europe/London (got {tz!r})")
+    mode, bind = s.get("AUTH_MODE", "local"), s.get("EDGE_BIND", "127.0.0.1")
+    if mode not in ("local", "domain"):
+        errors.append("AUTH_MODE must be local or domain")
+    if bind not in ("127.0.0.1", "::1", "localhost") and mode != "domain":
+        errors.append("EDGE_BIND other than 127.0.0.1 needs AUTH_MODE=domain: local mode is one "
+                      "password over plain HTTP and must not face a network")
+    if mode == "domain" and not s.get("DOMAIN"):
+        errors.append("AUTH_MODE=domain needs DOMAIN")
+    unknown = set(csv(s.get("MODULES", ""))) - set(MODULES)
+    if unknown:
+        errors.append(f"unknown module(s): {', '.join(sorted(unknown))}")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s.get("COMPOSE_PROJECT_NAME", "")):
+        errors.append("COMPOSE_PROJECT_NAME must be lower-case letters, digits, - or _")
+    for key in ("PROJECT_ROOT", "VAULT_HOST_DIR", "DATA_DIR"):
+        if not os.path.isabs(s.get(key, "")):
+            errors.append(f"{key} must be an absolute path")
+    return errors
+
+
+def csv(value: str) -> list[str]:
+    return [x.strip() for x in value.split(",") if x.strip()]
+
+
+def llm_plan(secrets_set: set[str], settings: dict[str, str]) -> dict:
+    """What the keys present are enough for. {'errors': [...], 'notes': [...], 'settings': {...}}"""
+    out = {"errors": [], "notes": [], "settings": {}}
+    model = settings.get("BOT_MODEL", "")
+    custom = bool(settings.get("BOT_LLM_BASE_URL"))
+    if custom:
+        if not model or "/" not in model:
+            out["errors"].append("BOT_LLM_BASE_URL needs BOT_MODEL=<provider>/<model id>")
+    elif "ANTHROPIC_API_KEY" in secrets_set:
+        if not model.startswith("anthropic/"):
+            out["settings"]["BOT_MODEL"] = "anthropic/claude-sonnet-5"
+    elif "OPENAI_API_KEY" in secrets_set:
+        if not model.startswith("openai/"):
+            out["errors"].append("with only an OpenAI key, name the assistant's model: BOT_MODEL=openai/<model id>")
+    else:
+        out["errors"].append("the assistant needs one model key: ANTHROPIC_API_KEY, or OPENAI_API_KEY with "
+                             "BOT_MODEL=openai/<model id>, or BOT_LLM_BASE_URL + BOT_LLM_API_KEY for an "
+                             "OpenAI-compatible endpoint of your own")
+    if "OPENAI_API_KEY" not in secrets_set:
+        out["notes"].append("no OPENAI_API_KEY: the assistant, the vault and notes work; the knowledge graph "
+                            "cannot store or search memories until you add one (it needs embeddings): "
+                            "./install secret OPENAI_API_KEY")
+    return out
+
+
+# ============================================================================ modules
+
+MODULES: dict[str, dict] = {
+    "auth": {
+        "what": "web panel: assistant control UI, secrets form, people panel",
+        "secrets": [], "requires": [],
+        "next": "Local mode: open http://127.0.0.1:{EDGE_HTTP_PORT}{CONTROL_UI_PATH}/ (from another machine: "
+                "ssh -L {EDGE_HTTP_PORT}:127.0.0.1:{EDGE_HTTP_PORT} <host>). The first login is in "
+                "{STATE}/auth/initial-password.txt — store it, then delete the file. "
+                "For a domain and a second factor: ./install auth domain",
+    },
+    "sync": {
+        "what": "Obsidian LiveSync: the vault on your phone and laptop",
+        "secrets": [], "requires": ["auth"],
+        "next": "Install the Self-hosted LiveSync plugin in Obsidian and connect it: ./install module login sync "
+                "prints the address and where the credentials are (docs/modules/sync.md)",
+    },
+    "media": {
+        "what": "encrypted store for attachments, served through signed links",
+        "secrets": [], "requires": ["auth"],
+        "next": "Copy {DATA_DIR}/media/config/KEY-BACKUP.txt off this machine now, then check the store "
+                "end to end: ./install doctor media (docs/modules/media.md)",
+    },
+    "telegram": {
+        "what": "daily backup of your Telegram history into the vault and the graph",
+        "secrets": ["TG_API_ID", "TG_API_HASH", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"], "requires": ["media"],
+        "next": "TG_API_ID and TG_API_HASH are your own Telegram application's (my.telegram.org > API "
+                "development tools). Sign the backup tool in to your account once: ./install module login telegram "
+                "(docs/modules/telegram.md). To try with an export instead: docs/VAULT_FORMAT.md",
+    },
+    "whatsapp": {
+        "what": "daily import of your WhatsApp backup from Google Drive",
+        "secrets": ["WHATSAPP_DECRYPTION_KEY"], "requires": ["media"],
+        "next": "In WhatsApp switch the chat backup to a 64-digit key and back up once. Then: "
+                "./install secret WHATSAPP_DECRYPTION_KEY (the key), ./install module login whatsapp (the Google "
+                "account of the backup), ./install doctor whatsapp (docs/modules/whatsapp.md)",
+    },
+    "gmail": {
+        "what": "mail into the vault and the graph; drafts from the assistant",
+        "secrets": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"],
+        "requires": [],
+        "next": "Create the Google OAuth client and link each account: ./install module login gmail "
+                "(docs/modules/google.md)",
+    },
+    "calendar": {
+        "what": "calendar and contacts export; events from the assistant",
+        "secrets": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"], "requires": [],
+        "next": "Create the Google OAuth client and link each account: ./install module login calendar "
+                "(docs/modules/google.md)",
+    },
+    "meetings": {
+        "what": "recorder uploads, transcription and meeting notes (Suslik's meetings server, built from a "
+                "suslik-gateway checkout: meetings/server)",
+        "secrets": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "UPLOAD_TOKEN"], "requires": ["auth"],
+        "next": "Point the recorder app at the meetings address with UPLOAD_TOKEN: docs/modules/meetings.md",
+    },
+    "people": {
+        "what": "people registry digests and People notes in the vault",
+        "secrets": [], "requires": [],
+        "next": "Nothing to sign in to. It starts proposing people once chats or mail are imported "
+                "(docs/modules/people.md)",
+    },
+    "proactive": {
+        "what": "morning brief, promise tracking and nudges on Telegram",
+        "secrets": ["ANTHROPIC_API_KEY"], "requires": [],
+        "next": "Nothing to sign in to. Quiet hours and the brief time follow OWNER_TZ (docs/modules/proactive.md)",
+    },
+    "tailnet": {
+        "what": "route the assistant's browser through a Tailscale exit node",
+        "secrets": [], "requires": [],
+        "next": "Join the tailnet: ./install module login tailnet, then set EXIT_NODE_HOST (docs/modules/tailnet.md)",
+    },
+    "backup": {
+        "what": "nightly encrypted backup (restic over any rclone remote) with a restore test",
+        "secrets": [], "requires": [],
+        "next": "Copy the repository password {DATA_DIR}/backups/config/restic-password into a password "
+                "manager now: without it the backup cannot be read. For storage off this machine: "
+                "./install module login backup (creates the rclone remote), set BACKUP_REMOTE=<remote>:<bucket>, "
+                "./install module add backup again (docs/modules/backup.md)",
+    },
+    "selfadmin": {
+        "what": "the assistant can inspect and, with your approval each time, change its own installation",
+        "secrets": [], "requires": ["auth"],
+        "next": "It stays off until you finish: scripts/selfadmin enroll (adds an approval code to your "
+                "authenticator app), then scripts/selfadmin on. Read docs/SELF_ADMIN.md first",
+    },
+    "logins": {
+        "what": "sign-ins with your password manager's saved logins (Proton Pass, Bitwarden or Vaultwarden), "
+                "filled by the host; Pay / Book only after your code each time",
+        "secrets": [], "requires": ["selfadmin"],
+        "next": "Set up the password manager you chose: scripts/logins providers {LOGINS_PROVIDER} lists the steps "
+                "(install-cli, ./install module login logins, scripts/logins check); ./install doctor logins checks "
+                "it. Read docs/modules/logins.md before scripts/logins enable",
+    },
+}
+
+
+# Modules whose build uses third-party code that nobody has licensed (docs/LICENSING.md). The
+# notice is shown whenever such a module is switched on; interactively it must be accepted.
+LICENCE_NOTICES: dict[str, str] = {
+    "sync": "sync requires upstream licence; build-from-source at your own discretion. Its bridge is built on "
+            "this machine from livesync-bridge (github.com/vrtmrz/livesync-bridge), whose author has published "
+            "no licence for it, plus this project's patch, which quotes upstream lines. Only that author can "
+            "grant a licence to their code; until they do, building and running it is your own decision "
+            "(docs/modules/sync.md).",
+}
+
+
+def licence_notices(modules: list[str]) -> list[str]:
+    return [f"  NOTE: {LICENCE_NOTICES[m]}" for m in modules if m in LICENCE_NOTICES]
+
+
+# Images of containers a module's job starts when it runs; `up` never starts them.
+ON_DEMAND = {"telegram": ["telegram-backup"], "backup": ["backup"], "whatsapp": ["whatsapp-importer"]}
+
+# What the from-scratch install test (scripts/e2e-install-test.sh) shows about each module.
+#   proven        its jobs ran in a clean installation on synthetic data and did their work
+#   experimental  part of it cannot be shown without a real account, key or export: `limits`
+#                 says which part and what you must do yourself
+#   unavailable   cannot be installed yet
+STATES: dict[str, tuple[str, str]] = {
+    "auth": ("proven", ""),
+    "sync": ("proven", "server side; a real Obsidian client is not part of the test"),
+    "media": ("proven", "store and signed links; an object-storage remote is not part of the test"),
+    "people": ("proven", ""),
+    "proactive": ("proven", "with a stand-in for the model; the meeting digest needs module meetings"),
+    "backup": ("proven", "to a directory through rclone; a remote of your own is rclone's part and is not "
+                         "exercised: run the job once and read ./install doctor backup"),
+    "telegram": ("experimental", "the sign-in and the export from Telegram need a real account and were never "
+                                 "run by the test; rendering, encrypted media and the vault are proven from a "
+                                 "synthetic export. After ./install module login telegram run the job once by hand"),
+    "whatsapp": ("experimental", "the download from Google Drive needs a real backup and a Google sign-in and was "
+                                 "never run by the test; decrypting with the 64-digit key, daily increments, "
+                                 "encrypted media and the vault are proven from a synthetic backup"),
+    "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
+    "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
+    "tailnet": ("experimental", "never run by the test: it needs a tailnet"),
+    "selfadmin": ("experimental", "exercised on the first host only; off until you enrol and switch it on"),
+    "meetings": ("experimental", "never run by the test: transcription needs real ElevenLabs and Anthropic keys and "
+                                 "a recorder; the server's own tests run in Suslik's CI (suslik-gateway). Upload one "
+                                 "recording and read ./install doctor meetings"),
+    "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
+                               "and a test site. Filling logins needs the older layout for now: here the module "
+                               "sets the password manager up and checks it, and scripts/logins enable refuses"),
+}
+
+
+def with_requirements(modules: list[str]) -> list[str]:
+    """`modules` plus everything they need, each once, requirements first."""
+    out: list[str] = []
+
+    def add(name: str) -> None:
+        if name not in MODULES:
+            raise Stop(f"unknown module {name!r}; ./install module list")
+        for req in MODULES[name]["requires"]:
+            add(req)
+        if name not in out:
+            out.append(name)
+    for name in modules:
+        add(name)
+    return out
+
+
+def dependents(name: str, enabled: list[str]) -> list[str]:
+    return [m for m in enabled if name in MODULES[m]["requires"]]
+
+
+def missing_secrets(modules: list[str], have: set[str]) -> dict[str, list[str]]:
+    out = {}
+    for name in modules:
+        miss = [k for k in MODULES[name]["secrets"] if k not in have]
+        if miss:
+            out[name] = miss
+    return out
+
+
+# ============================================================================ I/O helpers
+
+def say(text: str = "") -> None:
+    print(text, flush=True)
+
+
+def read_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write_file(path: str, text: str, mode: int = 0o644) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    if os.getuid() == 0:
+        # Run by root on a machine whose files belong to the containers' user: a root-owned
+        # mode-600 file would be unreadable to the scheduler. Follow the directory's owner.
+        owner = os.stat(os.path.dirname(path))
+        os.chown(path, owner.st_uid, owner.st_gid)
+
+
+def settings_now() -> dict[str, str]:
+    return parse_env(read_file(INSTANCE_ENV))
+
+
+def secret_names() -> set[str]:
+    """Names of the secrets that have a value. Values are never returned."""
+    return {k for k, v in parse_env(read_file(SECRETS_ENV)).items() if v}
+
+
+def set_secrets(values: dict[str, str]) -> None:
+    for key, value in values.items():
+        if "\n" in value or "\r" in value:
+            raise Stop(f"{key}: a secret cannot contain a line break")
+    text = read_file(SECRETS_ENV) or read_file(SECRETS_TEMPLATE)
+    write_file(SECRETS_ENV, merge_env(text, values, quote=lambda v: v), 0o600)
+
+
+def set_settings(values: dict[str, str]) -> None:
+    write_file(INSTANCE_ENV, merge_env(read_file(INSTANCE_ENV) or read_file(EXAMPLE_ENV), values))
+
+
+def refuse_legacy() -> None:
+    if os.path.exists(INSTANCE_ENV) and settings_now().get("STACK_LAYOUT", "legacy") != "hardened":
+        raise Stop("config/instance.env says this checkout runs the older layout (STACK_LAYOUT is not "
+                   "'hardened'). The installer does not touch such a host.")
+
+
+def run(cmd: list[str], check: bool = True, quiet: bool = False, timeout: int | None = None,
+        env: dict | None = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(cmd, cwd=ROOT, text=True, timeout=timeout, env=env,
+                       stdout=subprocess.PIPE if quiet else None,
+                       stderr=subprocess.STDOUT if quiet else None)
+    if check and r.returncode != 0:
+        tail = "\n".join((r.stdout or "").splitlines()[-15:]) if quiet else ""
+        raise Stop(f"`{' '.join(cmd[:4])} ...` failed (exit {r.returncode})" + (f":\n{tail}" if tail else ""))
+    return r
+
+
+def stack(*args: str, **kw) -> subprocess.CompletedProcess:
+    return run([os.path.join(ROOT, "scripts", "stack"), *args], **kw)
+
+
+def out_of(cmd: list[str]) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+class Asker:
+    """Questions, or their answers from a file."""
+
+    def __init__(self, answers: dict[str, str] | None):
+        self.answers, self.interactive = answers or {}, answers is None
+
+    def ask(self, key: str, question: str, default: str = "", secret: bool = False,
+            check=None, help_text: str = "") -> str:
+        if not self.interactive:
+            value = self.answers.get(key, default)
+            problem = check(value) if check and value else None
+            if problem:
+                raise Stop(f"{key}: {problem}")
+            return value
+        if help_text:
+            say(help_text)
+        while True:
+            shown = "(kept)" if secret and default else default
+            prompt = f"{question}{f' [{shown}]' if shown else ''}: "
+            value = (getpass.getpass(prompt) if secret else input(prompt)).strip() or default
+            problem = check(value) if check and value else None
+            if not problem:
+                return value
+            say(f"  {problem}")
+
+    def yes(self, key: str, question: str, default: bool = True) -> bool:
+        if not self.interactive:
+            return self.answers.get(key, "yes" if default else "no").lower() in ("1", "y", "yes", "on", "true")
+        answer = input(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        return default if not answer else answer.startswith("y")
+
+
+# ============================================================================ checks
+
+def machine_facts() -> dict:
+    facts = {"uid": os.getuid(), "gid": os.getgid(), "ram_mb": 0, "disk_gb": 0.0}
+    for line in read_file("/proc/meminfo").splitlines():
+        if line.startswith("MemTotal:"):
+            facts["ram_mb"] = int(line.split()[1]) // 1024
+    facts["disk_gb"] = shutil.disk_usage(ROOT).free / 1e9
+    facts["docker"] = parse_version(out_of(["docker", "version", "--format", "{{.Server.Version}}"]))
+    compose = out_of(["docker", "compose", "version", "--short"]) or out_of(["docker-compose", "version", "--short"])
+    facts["compose"] = parse_version(compose)
+    facts["docker_gid"] = str(os.stat("/var/run/docker.sock").st_gid) if os.path.exists("/var/run/docker.sock") else ""
+    facts["subnets"] = []
+    for net in out_of(["docker", "network", "ls", "-q"]).split():
+        facts["subnets"] += out_of(["docker", "network", "inspect", net, "--format",
+                                    "{{range .IPAM.Config}}{{.Subnet}} {{end}}"]).split()
+    return facts
+
+
+def check_machine(facts: dict) -> tuple[list[str], list[str], dict]:
+    """(errors, warnings, sizing settings)"""
+    errors, warnings = [], []
+    if sys.version_info < (3, 9):
+        errors.append("Python 3.9 or newer is needed")
+    if not facts["docker"]:
+        errors.append("Docker is not installed, not running, or this user may not use it "
+                      "(https://docs.docker.com/engine/install/ ; then add yourself to the docker group)")
+    elif facts["docker"][:2] < MIN_DOCKER:
+        errors.append(f"Docker {'.'.join(map(str, facts['docker']))} is too old; {MIN_DOCKER[0]}+ is needed")
+    if not facts["compose"]:
+        errors.append("Docker Compose v2 is missing (the docker-compose-plugin package)")
+    elif facts["compose"][:2] < MIN_COMPOSE:
+        errors.append(f"Docker Compose {'.'.join(map(str, facts['compose']))} is too old; 2.20+ is needed")
+    if facts["uid"] not in (0, CONTAINER_UID):
+        errors.append(f"your user id is {facts['uid']}; the assistant's container works as user {CONTAINER_UID} "
+                      f"and must own its files. Install as the user with id {CONTAINER_UID} (the first user "
+                      "on most systems) or as root")
+    for tool in ("bash", "git"):
+        if not shutil.which(tool):
+            errors.append(f"{tool} is not installed")
+    size = sizing(facts["ram_mb"], facts["disk_gb"])
+    return errors + size["errors"], warnings + size["warnings"], size["settings"]
+
+
+def port_free(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+# ============================================================================ Telegram id
+
+def telegram_call(token: str, method: str, api_root: str = "", **params) -> dict:
+    url = f"{(api_root or 'https://api.telegram.org').rstrip('/')}/bot{token}/{method}"
+    data = urllib.parse.urlencode(params).encode() if params else None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=40) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 404):
+            raise Stop("Telegram does not accept this bot token (create one with @BotFather, /newbot)")
+        raise Stop(f"Telegram answered HTTP {e.code}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise Stop(f"cannot reach Telegram ({e.__class__.__name__})")       # never the URL: it holds the token
+
+
+def discover_telegram_id(token: str, api_root: str = "", wait: int = 180, announce=say) -> str:
+    """Wait for someone to message the bot and return their id."""
+    me = telegram_call(token, "getMe", api_root).get("result", {})
+    announce(f"Open Telegram, find @{me.get('username', 'your bot')} and send it any message "
+             f"(waiting up to {wait // 60} min)...")
+    deadline, offset = time.time() + wait, 0
+    while time.time() < deadline:
+        updates = telegram_call(token, "getUpdates", api_root, timeout=25, offset=offset).get("result", [])
+        for update in updates:
+            offset = max(offset, update.get("update_id", 0) + 1)
+            sender = (update.get("message") or {}).get("from") or {}
+            if sender.get("id") and not sender.get("is_bot"):
+                announce(f"Message from {sender.get('first_name', '?')} — id {sender['id']}")
+                return str(sender["id"])
+    raise Stop("no message arrived. If the assistant is already running it takes the messages itself: "
+               "stop it first (scripts/stack stop openclaw-gateway)")
+
+
+# ============================================================================ the install
+
+def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, list]:
+    """(settings to write, secrets to write, notes to show) for a first or repeated run."""
+    current, first_run = settings_now(), not os.path.exists(INSTANCE_ENV)
+    options, given_settings, given_secrets = split_answers(asker.answers)
+    settings: dict[str, str] = {}
+    if first_run:
+        default_root = os.path.join(os.path.dirname(ROOT), os.path.basename(ROOT) + "-data")
+        data_root = asker.ask("DATA_ROOT", "Directory for the vault and all data", default_root,
+                              check=lambda v: None if os.path.isabs(v) else "an absolute path, please")
+        gid = facts["gid"] if facts["uid"] == CONTAINER_UID else CONTAINER_UID
+        settings.update(fresh_settings(ROOT, os.path.abspath(data_root), CONTAINER_UID, gid, facts["docker_gid"]))
+        settings.update(size_settings)
+        settings["STACK_NET"] = pick_stack_net(facts["subnets"])
+        port = 8080
+        while not port_free(port) and port < 8100:
+            port += 1
+        settings["EDGE_HTTP_PORT"], settings["EDGE_HTTPS_PORT"] = str(port), str(port + 363)
+
+    say("\n— You —")
+    name = asker.ask("OWNER_NAME", "Your name as it appears on your own messages (e.g. Alex Example)",
+                     current.get("OWNER_NAME", ""))
+    if not name:
+        raise Stop("OWNER_NAME is needed")
+    if first_run or name != current.get("OWNER_NAME"):
+        nicks = csv(asker.ask("OWNER_EXTRA_NICKNAMES", "Nicknames people call you, comma-separated (optional)", ""))
+        identity = derive_identity(name, nicks)
+        settings.update(identity)
+        if asker.interactive:
+            say("  Derived name forms (edit config/instance.env later to tune them):")
+            for key in ("OWNER_GRAPH_FORMS", "OWNER_NICKNAMES", "OWNER_EMAIL_NAMES", "OWNER_ALIASES",
+                        "OWNER_MENTION_WORDS"):
+                settings[key] = input(f"    {key} [{identity[key]}]: ").strip() or identity[key]
+    tz_default = current.get("OWNER_TZ") if not first_run else (
+        read_file("/etc/timezone").strip() or os.path.realpath("/etc/localtime").split("zoneinfo/")[-1])
+    if not re.fullmatch(r"[A-Za-z_]+/[A-Za-z0-9_+/-]+", tz_default or ""):
+        tz_default = "UTC"
+    settings["OWNER_TZ"] = asker.ask("OWNER_TZ", "Your time zone (IANA name)", tz_default)
+
+    say("\n— Telegram —")
+    secrets: dict[str, str] = {}
+    have = secret_names()
+    token = asker.ask("TELEGRAM_BOT_TOKEN", "Bot token from @BotFather", "kept" if "TELEGRAM_BOT_TOKEN" in have else "",
+                      secret=True, help_text="  Create a bot: message @BotFather, send /newbot, copy the token it gives you.")
+    if token and token != "kept":
+        secrets["TELEGRAM_BOT_TOKEN"] = token
+    elif "TELEGRAM_BOT_TOKEN" not in have:
+        raise Stop("TELEGRAM_BOT_TOKEN is needed (from @BotFather)")
+    owner = asker.ask("TELEGRAM_OWNER_ID", "Your numeric Telegram id (empty: find it by messaging the bot)",
+                      current.get("TELEGRAM_OWNER_ID", "") if not first_run else "",
+                      check=lambda v: None if re.fullmatch(r"\d{4,15}", v) else "digits only")
+    if not owner:
+        if not asker.interactive:
+            raise Stop("TELEGRAM_OWNER_ID is needed in the answers file (./install telegram-id finds it)")
+        real = secrets.get("TELEGRAM_BOT_TOKEN") or parse_env(read_file(SECRETS_ENV)).get("TELEGRAM_BOT_TOKEN", "")
+        owner = discover_telegram_id(real, given_settings.get("TELEGRAM_API_ROOT", current.get("TELEGRAM_API_ROOT", "")))
+    settings["TELEGRAM_OWNER_ID"] = owner
+    if first_run or not current.get("TELEGRAM_EXPORT_SELF_ID"):
+        settings["TELEGRAM_EXPORT_SELF_ID"] = owner
+
+    say("\n— Model keys —")
+    for key, question, text in (
+            ("ANTHROPIC_API_KEY", "Anthropic API key (the assistant; empty to skip)",
+             "  The assistant needs ONE of: an Anthropic key, an OpenAI key, or your own OpenAI-compatible endpoint.\n"
+             "  The knowledge graph additionally needs an OpenAI key (embeddings). With both, everything works."),
+            ("OPENAI_API_KEY", "OpenAI API key (graph memory, voice notes; empty to skip)", "")):
+        value = asker.ask(key, question, "kept" if key in have else "", secret=True, help_text=text)
+        if value and value != "kept":
+            secrets[key] = value
+    secrets.update({k: v for k, v in given_secrets.items() if v and k not in secrets})
+
+    say("\n— Modules —")
+    wanted = csv(asker.answers["MODULES"]) if "MODULES" in asker.answers else None
+    if wanted is None:
+        wanted = csv(current.get("MODULES", "")) if not first_run else (
+            ["auth"] if asker.yes("AUTH", "Start the web panel (reachable only from this machine)?") else [])
+        if asker.interactive and first_run:
+            say("  Everything else is added later, one at a time: ./install module list")
+    given_settings.pop("MODULES", None)
+    settings.update(given_settings)                       # explicit answers win over what was derived
+    settings["MODULES"] = ",".join(with_requirements(wanted))
+    for line in licence_notices([m for m in csv(settings["MODULES"]) if m not in csv(current.get("MODULES", ""))]):
+        say(line)
+
+    merged = {**parse_env(read_file(EXAMPLE_ENV)), **current, **settings}
+    plan = llm_plan(have | set(secrets), merged)
+    settings.update(plan["settings"])
+    merged.update(plan["settings"])
+    problems = validate_settings(merged) + plan["errors"]
+    if problems:
+        raise Stop("cannot continue:\n  - " + "\n  - ".join(problems))
+    return settings, secrets, plan["notes"]
+
+
+def take_ownership(settings: dict[str, str]) -> None:
+    """As root: hand the checkout and the data directories to the containers' user."""
+    if os.getuid() != 0:
+        return
+    for path in (settings["VAULT_HOST_DIR"], settings["DATA_DIR"]):
+        os.makedirs(path, exist_ok=True)
+    for path in (ROOT, settings["VAULT_HOST_DIR"], settings["DATA_DIR"]):
+        subprocess.run(["chown", "-R", f"{CONTAINER_UID}:{CONTAINER_UID}", path], check=True)
+    subprocess.run(["git", "config", "--global", "--add", "safe.directory", ROOT], check=False)
+    say(f"  running as root: the checkout and the data directories now belong to user {CONTAINER_UID}")
+
+
+def service_states() -> dict[str, tuple[str, str]]:
+    """service -> (state, health) of every container of the stack."""
+    r = stack("ps", "-a", "--format", "json", check=False, quiet=True)
+    text = (r.stdout or "").strip()
+    rows = []
+    try:
+        rows = json.loads(text) if text.startswith("[") else [json.loads(l) for l in text.splitlines() if l.startswith("{")]
+    except ValueError:
+        pass
+    return {row.get("Service", "?"): (row.get("State", ""), row.get("Health", "")) for row in rows}
+
+
+def wait_healthy(seconds: int, announce=say) -> list[str]:
+    """Wait until every service runs and every health check passes; returns what did not."""
+    deadline, bad = time.time() + seconds, ["nothing started"]
+    while time.time() < deadline:
+        states = service_states()
+        bad = [f"{name} ({state}{'/' + health if health else ''})" for name, (state, health) in sorted(states.items())
+               if state != "running" or health not in ("", "healthy")]
+        if states and not bad:
+            return []
+        time.sleep(5)
+    return bad
+
+
+def meetings_server_dir(settings: dict[str, str]) -> str:
+    """Where the meeting-sync image is built from: meetings/server of a suslik-gateway checkout
+    (MEETINGS_SERVER_DIR, relative to this repository; stack/compose.yml has the same default)."""
+    return os.path.normpath(os.path.join(ROOT, settings.get("MEETINGS_SERVER_DIR") or "../suslik-gateway/meetings/server"))
+
+
+def fetch_images(settings: dict[str, str], *services: str) -> None:
+    """The stack's own images: built from this checkout, or pulled when IMAGE_SOURCE=pull
+    (scripts/stack turns the setting into image names)."""
+    if settings.get("IMAGE_SOURCE", "build") == "pull":
+        if not services:
+            say(f"\nPulling images from {settings.get('IMAGE_REGISTRY') or 'ghcr.io'}/{settings.get('IMAGE_NAMESPACE', '')} "
+                "(the first time this downloads several GB)...")
+        stack("pull", *services, quiet=True, timeout=3600)
+        return
+    if not services:
+        say("\nBuilding images (the first time this downloads several GB)...")
+    stack("build", *services, quiet=True, timeout=3600)
+
+
+def apply(settings: dict[str, str], build: bool = True) -> None:
+    """Render the generated config, build what is missing and start what MODULES asks for."""
+    merged = settings_now()
+    take_ownership(merged)
+    env = dict(os.environ)
+    proxy_config = os.path.join(merged.get("STATE_DIR") or os.path.join(ROOT, "state"), "auth", "Caddyfile")
+    proxy_before = read_file(proxy_config)
+    run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py")], env=env)
+    take_ownership(merged)
+    run([sys.executable, os.path.join(ROOT, "scripts", "render-openclaw.py"), "--update",
+         os.path.join(merged.get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"), "openclaw.json")],
+        quiet=True)
+    if build:
+        fetch_images(merged)
+        for module in csv(merged.get("MODULES", "")):
+            for service in ON_DEMAND.get(module, ()):                        # run on demand, not part of `up`
+                fetch_images(merged, service)
+    say("Starting...")
+    stack("up", "-d", "--remove-orphans", quiet=True, timeout=1800)
+    if proxy_before and proxy_changed(proxy_before, read_file(proxy_config)):
+        # The proxy reads its config once, from a file mounted into it: a module that adds a
+        # route (media links, vault sync) is reachable only after the proxy is recreated.
+        stack("up", "-d", "--force-recreate", "--no-deps", "edge", quiet=True, timeout=300)
+        say("  the auth proxy was recreated with its new routes.")
+
+
+def proxy_changed(before: str, after: str) -> bool:
+    """Did the rendered proxy config change in anything but nothing at all?"""
+    return before.strip() != after.strip()
+
+
+def next_steps(settings: dict[str, str], notes: list[str]) -> None:
+    state = settings.get("STATE_DIR") or os.path.join(ROOT, "state")
+    fmt = {**settings, "STATE": state}
+    say("\nWhat to do next")
+    say("  1. Send your bot a message on Telegram. It answers only the Telegram id you gave.")
+    step = 2
+    for name in csv(settings.get("MODULES", "")):
+        say(f"  {step}. {name}: " + MODULES[name]["next"].format_map(_Blank(fmt)))
+        step += 1
+    say(f"  {step}. Add what you want next, one module at a time: ./install module list")
+    say(f"  {step + 1}. Check any time: ./install doctor      Logs: scripts/stack logs -f openclaw-gateway")
+    for note in notes:
+        say(f"\n  Note: {note}")
+
+
+class _Blank(dict):
+    def __missing__(self, key):
+        return ""
+
+
+def cmd_install(args: list[str]) -> int:
+    answers = None
+    if "--answers" in args:
+        path = args[args.index("--answers") + 1]
+        if not os.path.isfile(path):
+            raise Stop(f"answers file not found: {path}")
+        answers = parse_env(read_file(path))
+    refuse_legacy()
+    asker = Asker(answers)
+    say("Checking this machine...")
+    facts = machine_facts()
+    errors, warnings, size_settings = check_machine(facts)
+    for w in warnings:
+        say(f"  warning: {w}")
+    if errors and (answers or {}).get("SKIP_CHECKS") != "yes":
+        raise Stop("this machine is not ready:\n  - " + "\n  - ".join(errors))
+    say(f"  Docker {'.'.join(map(str, facts['docker']))}, Compose {'.'.join(map(str, facts['compose']))}, "
+        f"{facts['ram_mb']} MB memory, {facts['disk_gb']:.0f} GB free")
+    settings, secrets, notes = gather(asker, facts, size_settings)
+    set_settings(settings)
+    if secrets or not os.path.exists(SECRETS_ENV):
+        set_secrets(secrets)
+    say(f"\nWrote config/instance.env ({len(settings)} settings) and secrets.env "
+        f"({len(secrets)} value(s) set; file mode 600).")
+    if (answers or {}).get("START", "yes") == "no" or "--no-start" in args:
+        say("Not starting (START=no). Start with: scripts/stack-init.py && scripts/stack up -d --build")
+        return 0
+    apply(settings)
+    wait = int((answers or {}).get("WAIT_SECONDS", "600"))
+    say(f"Waiting for the services to report healthy (up to {wait // 60} min)...")
+    bad = wait_healthy(wait)
+    if bad:
+        say("  not healthy yet: " + ", ".join(bad))
+        say("  Look at: scripts/stack ps   and   scripts/stack logs <service>")
+        return 1
+    say("  all services are running and healthy.")
+    next_steps(settings_now(), notes)
+    return 0
+
+
+def cmd_check(_args: list[str]) -> int:
+    facts = machine_facts()
+    errors, warnings, size = check_machine(facts)
+    say(f"Docker {'.'.join(map(str, facts['docker'])) or 'missing'}, Compose "
+        f"{'.'.join(map(str, facts['compose'])) or 'missing'}, {facts['ram_mb']} MB memory, "
+        f"{facts['disk_gb']:.0f} GB free, user id {facts['uid']}")
+    for w in warnings:
+        say(f"warning: {w}")
+    for e in errors:
+        say(f"PROBLEM: {e}")
+    if size:
+        say("Neo4j would get: heap " + size["NEO4J_HEAP_MAX"] + ", page cache " + size["NEO4J_PAGECACHE"]
+            + ("" if size["GATEWAY_BROWSER"] == "1" else "; no browser in the assistant"))
+    say("This machine is ready." if not errors else "Fix the problems above first.")
+    return 1 if errors else 0
+
+
+def cmd_telegram_id(_args: list[str]) -> int:
+    token = parse_env(read_file(SECRETS_ENV)).get("TELEGRAM_BOT_TOKEN") or getpass.getpass("Bot token: ").strip()
+    found = discover_telegram_id(token, settings_now().get("TELEGRAM_API_ROOT", ""))
+    say(f"TELEGRAM_OWNER_ID={found}")
+    return 0
+
+
+# ============================================================================ modules: commands
+
+def cmd_module(args: list[str]) -> int:
+    refuse_legacy()
+    settings = settings_now()
+    enabled = csv(settings.get("MODULES", ""))
+    action = args[0] if args else "list"
+    if action == "list":
+        have = secret_names()
+        say(f"{'module':<10} {'on':<4} {'state':<13} what it adds")
+        for name, spec in MODULES.items():
+            need = [k for k in spec["secrets"] if k not in have]
+            extra = (f"  [needs: {', '.join(spec['requires'])}]" if spec["requires"] else "") + \
+                    ("  [requires upstream licence]" if name in LICENCE_NOTICES else "") + \
+                    (f"  [secrets missing: {', '.join(need)}]" if need else "")
+            state, limits = STATES[name]
+            say(f"{name:<10} {'yes' if name in enabled else '-':<4} {state:<13} {spec['what']}{extra}")
+            if state != "proven":
+                say(f"{'':<29} {state}: {limits}")
+        say("\ncore (always on): the Telegram assistant, the knowledge graph, the vault, the scheduler")
+        say("Maps Timeline is not a module: three scripts over an export (docs/modules/timeline.md; experimental).")
+        say("State = what the from-scratch install test shows (docs/INSTALL.md, section 6).")
+        return 0
+    if len(args) < 2 or args[1] not in MODULES:
+        raise Stop(f"usage: ./install module {action} NAME   (names: {', '.join(MODULES)})")
+    name = args[1]
+    if action == "add":
+        new = with_requirements(enabled + [name])
+        added = [m for m in new if m not in enabled]
+        asker = Asker(None if sys.stdin.isatty() else {})
+        for line in licence_notices(added):
+            say(line)
+        if asker.interactive and licence_notices(added) and not asker.yes("LICENCE_NOTICE", "Build it anyway?", default=False):
+            raise Stop("nothing changed")
+        have, values = secret_names(), {}
+        for mod, keys in missing_secrets(added, have).items():
+            for key in keys:
+                value = asker.ask(key, f"{key} (for {mod}; empty to add it later)", secret=True)
+                if value:
+                    values[key] = value
+        if values:
+            set_secrets(values)
+        set_settings({"MODULES": ",".join(new)})
+        say(f"MODULES is now: {', '.join(new)}" + (f"  (added {', '.join(added)})" if len(added) > 1 else ""))
+        for mod in [name] if name in enabled else added:
+            module_questions(mod, asker)
+        if "--no-start" not in args:
+            apply(settings_now())
+            bad = wait_healthy(300)
+            say("  all services are running and healthy." if not bad else "  not healthy yet: " + ", ".join(bad))
+            for mod in [name] if name in enabled else added:
+                module_setup(mod, settings_now())
+        fmt = {**settings_now(), "STATE": settings.get("STATE_DIR") or os.path.join(ROOT, "state")}
+        for mod in added:
+            say(f"\n{mod}: " + MODULES[mod]["next"].format_map(_Blank(fmt)))
+            if STATES[mod][0] != "proven":
+                say(f"  {STATES[mod][0]}: {STATES[mod][1]}")
+        still = missing_secrets(added, secret_names())
+        for mod, keys in still.items():
+            say(f"  {mod} still needs: {', '.join(keys)}  (./install secret KEY)")
+        return 0
+    if action == "remove":
+        if name not in enabled:
+            say(f"{name} is not on")
+            return 0
+        needed_by = dependents(name, enabled)
+        if needed_by:
+            raise Stop(f"{name} is needed by: {', '.join(needed_by)}. Remove those first.")
+        new = [m for m in enabled if m != name]
+        services = lambda: set((stack("config", "--services", check=False, quiet=True).stdout or "").split())  # noqa: E731
+        before = services()
+        set_settings({"MODULES": ",".join(new)})
+        gone = sorted(before - services())
+        if gone and "--no-start" not in args:
+            # Their profile is no longer active, so name it once more to reach them.
+            stack("--profile", name, "--profile", "google", "--profile", "authelia", "rm", "-sf", *gone,
+                  check=False, quiet=True, timeout=300)
+            say(f"stopped and removed: {', '.join(gone)}")
+        say(f"MODULES is now: {', '.join(new) or '(core only)'}. The module's data was not touched.")
+        return 0
+    if action == "login":
+        return module_login(name, settings)
+    raise Stop("usage: ./install module list|add|remove|login NAME")
+
+
+def backup_target(remote: str, data_dir: str) -> str:
+    """'' when BACKUP_REMOTE can be used, else what is wrong with it. A directory is allowed
+    only where the backup container may write."""
+    if not remote:
+        return "BACKUP_REMOTE is not set"
+    if remote.startswith("/"):
+        base = os.path.join(data_dir, "backups") + "/"
+        return "" if os.path.normpath(remote).startswith(base) else \
+            f"a directory target must be under {base} (mount the other disk there)"
+    return "" if re.fullmatch(r"[A-Za-z0-9_.-]+:.+", remote) else "expected <rclone remote>:<bucket or path>"
+
+
+def module_questions(name: str, asker: "Asker") -> None:
+    """Settings a module needs beyond secrets, asked when it is added."""
+    settings = settings_now()
+    if name == "backup" and not settings.get("BACKUP_REMOTE"):
+        local = os.path.join(settings.get("DATA_DIR", ""), "backups", "repo")
+        value = asker.ask("BACKUP_REMOTE", "Where do backups go? An rclone remote as <remote>:<bucket> (create it with "
+                          "./install module login backup), or a directory under the data directory for a copy "
+                          "on this machine", default=local) if asker.interactive else ""
+        if value:
+            set_settings({"BACKUP_REMOTE": value})
+    if name == "whatsapp" and asker.interactive:
+        values = {}
+        if not settings.get("WHATSAPP_BACKUP_EMAIL"):
+            values["WHATSAPP_BACKUP_EMAIL"] = asker.ask(
+                "WHATSAPP_BACKUP_EMAIL", "Google account WhatsApp backs up to (WhatsApp > Settings > Chats > Chat backup)")
+        if not settings.get("WHATSAPP_NUMBERS"):
+            values["WHATSAPP_NUMBERS"] = asker.ask(
+                "WHATSAPP_NUMBERS", "Your WhatsApp phone number, digits only with the country code (several: separated by spaces)",
+                check=lambda v: None if re.fullmatch(r"\d{7,15}( \d{7,15})*", v) else "digits only, e.g. 15550100199")
+        set_settings({k: v for k, v in values.items() if v})
+    if name == "logins":
+        logins_questions(asker, settings)
+
+
+def login_providers():
+    """selfadmin/vaults: the password managers logins can use (stdlib only, nothing runs on import)."""
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import selfadmin.vaults as vaults
+    return vaults
+
+
+def logins_questions(asker: "Asker", settings: dict[str, str]) -> None:
+    """Which password manager, its settings, then what the owner does for it."""
+    v = login_providers()
+    names = v.names()
+    choice = asker.ask("LOGINS_PROVIDER", f"Password manager the logins come from ({', '.join(names)}; "
+                       "compare them: scripts/logins providers)", default=settings.get("LOGINS_PROVIDER") or v.DEFAULT,
+                       check=lambda x: None if x in names else "one of: " + ", ".join(names))
+    cls = v.provider_class(choice)
+    values = {"LOGINS_PROVIDER": choice}
+    for key, question, default in cls.questions:
+        value = asker.ask(key, question, default=settings.get(key) or default,
+                          check=(lambda x: None if x in ("collection", "folder") else "collection or folder")
+                          if key == "LOGINS_BW_RESTRICT" else None)
+        if value or key in settings:
+            values[key] = value
+    set_settings(values)
+    say(f"  logins: {cls.title}. What to do, in order (docs/modules/logins.md):")
+    for n, step in enumerate(cls.setup_steps, 1):
+        say(f"    {n}. {step}")
+
+
+def module_setup(name: str, settings: dict[str, str]) -> None:
+    """One-time preparation after a module's containers and images exist."""
+    if name == "backup":
+        problem = backup_target(settings.get("BACKUP_REMOTE", ""), settings.get("DATA_DIR", ""))
+        if problem:
+            say(f"  backup: {problem}. Set it in config/instance.env, then ./install module add backup again.")
+            return
+        r = run([sys.executable, os.path.join(ROOT, "scripts", "backup.py"), "init"], check=False)
+        take_ownership(settings)
+        if r.returncode != 0:
+            raise Stop("backup: the repository could not be created (see above). A remote must exist in "
+                       "rclone's config first: ./install module login backup")
+        say("  backup: the repository is ready.")
+
+
+def module_login(name: str, settings: dict[str, str]) -> int:
+    project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
+    if name == "whatsapp":
+        email = settings.get("WHATSAPP_BACKUP_EMAIL", "")
+        if not email:
+            raise Stop("set WHATSAPP_BACKUP_EMAIL in config/instance.env first (./install module add whatsapp asks for it)")
+        take_ownership(settings)
+        say("Signing the importer in to the Google account that holds the WhatsApp backup. Google has no\n"
+            "ordinary consent screen for this storage: the tool prints the steps (sign in in a browser, copy\n"
+            "one cookie, paste it here). The resulting token is stored in\n"
+            f"{settings.get('WHATSAPP_DATA_DIR')}/tokens/ (mode 700) and reads that account's app backups only.")
+        stack("build", "whatsapp-importer", quiet=True, timeout=3600)
+        return stack("run", "--rm", "whatsapp-importer", "wabdd", "token", email, "--master-token",
+                     f"/wa/tokens/{email}_master.txt", check=False).returncode
+    if name == "backup":
+        os.makedirs(os.path.join(settings.get("DATA_DIR", ""), "backups", "config"), mode=0o700, exist_ok=True)
+        take_ownership(settings)
+        say("rclone's own setup: create a remote for a PRIVATE bucket or folder, name it, then quit. Its\n"
+            f"credentials are stored in {settings.get('DATA_DIR')}/backups/config/rclone.conf (mode 600).")
+        stack("build", "backup", quiet=True, timeout=3600)
+        return stack("run", "--rm", "backup", "rclone", "config", check=False).returncode
+    if name == "telegram":
+        home = settings.get("TELEGRAM_BACKUP_DIR", "")
+        for sub in ("config", "data", "logs", "vault", "home"):
+            os.makedirs(os.path.join(home, sub), exist_ok=True)
+        take_ownership(settings)
+        say("Signing the backup tool in to YOUR Telegram account (not the bot). A QR code appears: scan it in\n"
+            "Telegram > Settings > Devices > Link Desktop Device. The session is stored in\n"
+            f"{home}/config/session — whoever has that file can read your account; it is never uploaded.")
+        fetch_images(settings, "telegram-backup")
+        return stack("run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr", "--storage",
+                     f"type=bolt,path={home}/config/session", check=False).returncode
+    if name in ("gmail", "calendar"):
+        return run([sys.executable, os.path.join(ROOT, "scripts", "google-link.py"), *sys.argv[4:]],
+                   check=False).returncode
+    if name == "tailnet":
+        return run(["docker", "exec", "-it", f"{project}-ts-openclaw-1", "tailscale", "up"], check=False).returncode
+    if name == "sync":
+        port = settings.get("EDGE_HTTP_PORT", "8080")
+        url = (f"https://{settings.get('SYNC_DOMAIN') or 'sync.' + settings.get('DOMAIN', '')}"
+               if settings.get("AUTH_MODE") == "domain" else f"http://127.0.0.1:{port}/sync")
+        say(f"Self-hosted LiveSync settings\n  URI:       {url}\n  Database, user, password and end-to-end "
+            "passphrase: the lines LIVESYNC_DB, COUCHDB_USER,\n  COUCHDB_PASSWORD and LIVESYNC_PASSPHRASE in "
+            f"{ROOT}/.env (read them there; they are not printed).\n  Steps for each device: docs/modules/sync.md")
+        return 0
+    if name == "logins":
+        return run([sys.executable, os.path.join(ROOT, "scripts", "logins"), "login", *sys.argv[4:]],
+                   check=False).returncode
+    say(f"{name} has no sign-in step. " + MODULES[name]["next"].format_map(_Blank(settings)))
+    return 0
+
+
+# ============================================================================ doctor
+
+def _check(ok: bool, text: str, fix: str = "", advice: bool = False) -> bool:
+    """One line per check. `advice` marks something to do that is not a fault."""
+    mark = "ok" if ok else ("todo" if advice else "FAIL")
+    say(f"  [{mark}] {text}" + (f"\n         -> {fix}" if not ok and fix else ""))
+    return ok
+
+
+def doctor_core(settings: dict[str, str], states: dict) -> bool:
+    ok = True
+    have = secret_names()
+    merged = {**parse_env(read_file(EXAMPLE_ENV)), **settings}
+    for problem in validate_settings(merged):
+        ok &= _check(False, problem)
+    ok &= _check("TELEGRAM_BOT_TOKEN" in have, "bot token is set", "./install secret TELEGRAM_BOT_TOKEN")
+    plan = llm_plan(have, merged)
+    ok &= _check(not plan["errors"], "a model key for the assistant is set", "; ".join(plan["errors"]))
+    _check("OPENAI_API_KEY" in have, "OpenAI key for graph memory is set",
+           "the graph cannot store or search without it: ./install secret OPENAI_API_KEY", advice=True)
+    for svc in ("openclaw-gateway", "neo4j", "graphiti-mcp", "graphiti-proxy", "graph-tools",
+                "graph-tools-proxy", "scheduler", "docker-proxy"):
+        state, health = states.get(svc, ("missing", ""))
+        ok &= _check(state == "running" and health in ("", "healthy"), f"{svc}: {state}{' / ' + health if health else ''}",
+                     f"scripts/stack logs {svc}")
+    project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
+    r = run(["docker", "exec", f"{project}-scheduler-1", "python3", "stack/scheduler/scheduler.py", "--list"],
+            check=False, quiet=True)
+    failed = [l.split()[0] for l in (r.stdout or "").splitlines() if re.search(r"\bfail", l, re.I)]
+    ok &= _check(r.returncode == 0 and not failed, "scheduler jobs" + (f": failing {', '.join(failed)}" if failed else ""),
+                 "DATA_DIR/home/.local/state/suslik/scheduler/logs/<job>.log")
+    return ok
+
+
+def module_jobs(name: str, manifest_text: str | None = None) -> list[str]:
+    """Names of the scheduler's jobs of one module, read from config/jobs.toml (jobs marked
+    runner = "host" are not the scheduler's)."""
+    text = read_file(os.path.join(CONFIG, "jobs.toml")) if manifest_text is None else manifest_text
+    out = []
+    for block in re.split(r"(?m)^(?=\[jobs\.)", text):
+        head = re.match(r"\[jobs\.([a-z0-9-]+)\]", block)
+        if head and re.search(rf'(?m)^module = "{re.escape(name)}"$', block) \
+                and not re.search(r'(?m)^runner = "host"$', block):
+            out.append(head.group(1))
+    return out
+
+
+def job_report(state: dict, now: float) -> tuple[str, str]:
+    """('ok' | 'todo' | 'FAIL', text) for one job's state file. A job that never ran is not a
+    fault; a job whose last run failed is."""
+    if not state.get("last_start"):
+        return "todo", "has not run yet"
+    age = max(0, int(now - state["last_start"]))
+    when = f"{age // 3600} h ago" if age >= 7200 else f"{age // 60} min ago"
+    if state.get("running"):
+        return "ok", f"running since {when}"
+    result = state.get("result", "unknown")
+    return ("ok" if result == "success" else "FAIL"), f"last run {when}: {result}"
+
+
+def doctor_jobs(name: str, settings: dict[str, str]) -> bool:
+    """One line per job of the module: did its last run in the scheduler succeed?"""
+    ok = True
+    base = os.path.join(settings.get("DATA_DIR", ""), "home", ".local", "state", "suslik", "scheduler")
+    for job in module_jobs(name):
+        try:
+            state = json.loads(read_file(os.path.join(base, f"{job}.json")) or "{}")
+        except ValueError:
+            state = {}
+        mark, text = job_report(state, time.time())
+        project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
+        fix = (f"log: {base}/logs/{job}.log" if mark == "FAIL" else
+               f"docker exec {project}-scheduler-1 python3 stack/scheduler/scheduler.py --once {job}")
+        _check(mark == "ok", f"job {job}: {text}", fix, advice=(mark == "todo"))
+        ok &= mark != "FAIL"
+    return ok
+
+
+def read_status(data_dir: str, name: str) -> dict:
+    try:
+        return json.loads(read_file(os.path.join(data_dir, "home", ".local", "state", "suslik", name)) or "{}")
+    except ValueError:
+        return {}
+
+
+def backup_report(st: dict, now: float) -> list[tuple[bool, str, str, bool]]:
+    """(ok, text, fix, advice-only) lines from scripts/backup.py's status file."""
+    run_it = "docker exec <project>-scheduler-1 python3 stack/scheduler/scheduler.py --once bot-backup"
+    if not st.get("last_backup_ok") and not st.get("last_backup_failed"):
+        return [(False, "no backup has run yet", run_it, True)]
+    out = []
+    age = (now - st.get("last_backup_ok", 0)) / 3600
+    result = st.get("last_backup_result")
+    good = result == "ok" and age < 26
+    text = f"last backup: {result}" + (f", {age:.0f} h ago" if st.get("last_backup_ok") else ", none has succeeded")
+    if result == "partial":
+        text += " (the graph dump was skipped: " + str(st.get("graph_dump_skipped", ""))[:120] + ")"
+    if result == "failed":
+        text += ": " + str(st.get("last_backup_error", ""))[:200]
+    out.append((good, text, "scheduler log: <data>/home/.local/state/suslik/scheduler/logs/bot-backup.log", False))
+    test = st.get("last_restore_test") or {}
+    counts = test.get("restored_counts") or {}
+    restored = st.get("last_restore_result") == "ok"
+    detail = (f"graph counts match ({counts.get('entities')} entities, {counts.get('nodes')} nodes), "
+              f"{test.get('sqlite_checked')} SQLite copies, {test.get('files_checksummed')} checksums"
+              + (f"; {len(test['sqlite_unverified'])} SQLite copies use features this SQLite lacks and were "
+                 "compared by checksum only" if test.get("sqlite_unverified") else "")) if restored \
+        else "; ".join(test.get("problems") or [str(test.get("error", "it has not run"))])[:300]
+    out.append((restored, f"restore test: {st.get('last_restore_result', 'never run')} — {detail}",
+                "python3 scripts/backup.py restore-test (inside the scheduler container)", False))
+    if st.get("mirror_error"):
+        out.append((False, "second copy (BACKUP_MIRROR) failed: " + str(st["mirror_error"])[:200], "check the mirror remote", False))
+    return out
+
+
+def own_image_here(service: str) -> bool:
+    """Is the image of one of the stack's own services on this machine (built or pulled)?"""
+    image = out_of([os.path.join(ROOT, "scripts", "stack"), "image-name", service])
+    return bool(image and out_of(["docker", "image", "ls", "-q", image]))
+
+
+def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
+    ok, have = True, secret_names()
+    data, state_dir = settings.get("DATA_DIR", ""), settings.get("STATE_DIR") or os.path.join(ROOT, "state")
+    running = lambda svc: states.get(svc, ("missing", ""))[0] == "running" and states[svc][1] in ("", "healthy")  # noqa: E731
+    for key in MODULES[name]["secrets"]:
+        ok &= _check(key in have, f"secret {key} is set", f"./install secret {key}")
+    if name == "auth":
+        ok &= _check(running("edge"), "auth proxy is running", "scripts/stack logs edge")
+        if settings.get("AUTH_MODE", "local") == "domain":
+            ok &= _check(running("authelia"), "login portal is running", "scripts/stack logs authelia")
+        else:
+            port = settings.get("EDGE_HTTP_PORT", "8080")
+            code = 0
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}{settings.get('CONTROL_UI_PATH', '/secure/bot/admin')}/", timeout=5)
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except (urllib.error.URLError, OSError):
+                code = -1
+            ok &= _check(code == 401, f"the panel asks for a password on 127.0.0.1:{port}", "scripts/stack logs edge")
+        for name_ in ("initial-password.txt", "initial-password-portal.txt"):
+            _check(not os.path.exists(os.path.join(state_dir, "auth", name_)),
+                   f"first-login file {name_} has been read and deleted",
+                   f"store it, then delete {state_dir}/auth/{name_}", advice=True)
+    elif name == "sync":
+        ok &= _check(running("couchdb"), "CouchDB is healthy", "scripts/stack logs couchdb")
+        ok &= _check(running("bridge"), "the bridge is running", "scripts/stack logs bridge")
+    elif name == "media":
+        conf = os.path.join(data, "media", "config")
+        ok &= _check(os.path.exists(os.path.join(conf, "rclone.conf")) and os.path.exists(os.path.join(conf, "hmac.secret")),
+                     "store keys and link secret exist", "scripts/stack-init.py")
+        _check(not os.path.exists(os.path.join(conf, "KEY-BACKUP.txt")), "the key backup has been moved off this machine",
+               f"copy {conf}/KEY-BACKUP.txt somewhere safe, then delete it here", advice=True)
+        ok &= _check(running("media-proxy"), "media proxy is running", "scripts/stack logs media-proxy")
+        ok &= _check(media_roundtrip(settings), "a file written to the store reads back identical",
+                     "docs/modules/media.md")
+    elif name == "telegram":
+        home = settings.get("TELEGRAM_BACKUP_DIR", "")
+        image = out_of([os.path.join(ROOT, "scripts", "stack"), "image-name", "telegram-backup"])
+        pulled = settings.get("IMAGE_SOURCE", "build") == "pull"
+        built = bool(image and out_of(["docker", "image", "ls", "-q", image]))
+        ok &= _check(built, "backup image is here", f"scripts/stack {'pull' if pulled else 'build'} telegram-backup")
+        ok &= _check({"TG_API_ID", "TG_API_HASH"} <= secret_names(), "your Telegram application is set (TG_API_ID, TG_API_HASH)",
+                     "create one at my.telegram.org > API development tools, then ./install secret TG_API_ID and "
+                     "./install secret TG_API_HASH (docs/modules/telegram.md)")
+        if built:       # the pipeline's own account of what a run would do; it asks Telegram about the session
+            r = stack("run", "--rm", "-T", "telegram-backup", "bash", "bin/daily.sh", "--check", "--online",
+                      check=False, quiet=True, timeout=180)
+            ok &= _check("signed in: yes" in " ".join((r.stdout or "").split()), "Telegram accepts the backup tool's session",
+                         "./install module login telegram")
+            plan = " | ".join(" ".join(l.split()) for l in (r.stdout or "").splitlines() if l.startswith(("media:", "notes go to:")))
+            ok &= _check(r.returncode == 0 and "NOT" not in plan, f"the pipeline accepts the settings ({plan or 'no answer'})",
+                         "./install (it writes the media settings), then ./install doctor media")
+    elif name in ("gmail", "calendar"):
+        ok &= _check(running("google-actions"), "google-actions service is running", "scripts/stack logs google-actions")
+        labels = [p.split("=")[0].strip() for p in csv(settings.get("GMAIL_ACCOUNTS", ""))]
+        ok &= _check(bool(labels), "GMAIL_ACCOUNTS lists at least one account", "./install module login " + name)
+        for label in labels:
+            ok &= _check(f"GOOGLE_REFRESH_TOKEN_{label.upper()}" in have, f"account '{label}' is linked",
+                         f"./install module login {name} --account {label}")
+        if labels and ok:
+            r = run([sys.executable, os.path.join(ROOT, "scripts", "check-google-tokens.py")], check=False, quiet=True)
+            ok &= _check(r.returncode == 0, "Google accepts the stored tokens", "re-link the account")
+    elif name == "whatsapp":
+        wa, email = settings.get("WHATSAPP_DATA_DIR", ""), settings.get("WHATSAPP_BACKUP_EMAIL", "")
+        ok &= _check(bool(email), "WHATSAPP_BACKUP_EMAIL names the Google account of the backup", "./install module add whatsapp")
+        ok &= _check(bool(re.fullmatch(r"\d{7,15}( \d{7,15})*", settings.get("WHATSAPP_NUMBERS", ""))),
+                     "WHATSAPP_NUMBERS lists the phone number(s), digits only", "./install module add whatsapp")
+        keys = read_file(os.path.join(state_dir, "secrets", "whatsapp.env"))
+        ok &= _check(all(re.fullmatch(r"[A-Z0-9_]+=[0-9a-fA-F\s]{64,}", l) for l in keys.splitlines()) and bool(keys.strip()),
+                     "the 64-digit key reached the importer's own secrets file and looks like one",
+                     "./install secret WHATSAPP_DECRYPTION_KEY  (64 hexadecimal digits; a password-protected backup cannot be read)")
+        ok &= _check(os.path.islink(os.path.join(ROOT, "whatsapp-importer", "data")) and os.path.isdir(wa),
+                     "the importer's data directory exists", "./install")
+        ok &= _check(bool(email) and os.path.exists(os.path.join(wa, "tokens", f"{email}_master.txt")),
+                     "the importer is signed in to that Google account", "./install module login whatsapp")
+        ok &= _check(own_image_here("whatsapp-importer"), "importer image is here",
+                     f"scripts/stack {'pull' if settings.get('IMAGE_SOURCE', 'build') == 'pull' else 'build'} whatsapp-importer")
+    elif name == "meetings":
+        image = settings.get("MEETING_SYNC_IMAGE", "")
+        if image:   # an image of the owner's own instead of the one built from Suslik's meetings/server
+            ok &= _check(bool(out_of(["docker", "image", "ls", "-q", image])), f"image {image} exists", "docs/modules/meetings.md")
+        else:
+            server = meetings_server_dir(settings)
+            ok &= _check(os.path.isfile(os.path.join(server, "Dockerfile")),
+                         f"Suslik's meetings server is checked out ({server})",
+                         "clone suslik-gateway (the Suslik server repository) next to this checkout, or set "
+                         "MEETINGS_SERVER_DIR to its meetings/server (docs/modules/meetings.md)")
+            ok &= _check(own_image_here("meeting-sync"), "meeting-sync image is here",
+                         f"scripts/stack {'pull' if settings.get('IMAGE_SOURCE', 'build') == 'pull' else 'build'} meeting-sync")
+        ok &= _check(running("meeting-sync"), "meeting-sync is running", "scripts/stack logs meeting-sync")
+    elif name == "backup":
+        remote, base = settings.get("BACKUP_REMOTE", ""), os.path.join(data, "backups")
+        problem = backup_target(remote, data)
+        ok &= _check(not problem, "BACKUP_REMOTE names where backups go" + (f": {problem}" if problem else ""),
+                     "docs/modules/backup.md")
+        _check(not remote.startswith("/"), "backups leave this machine",
+               "the repository is a directory on this machine's own disk: it protects against a mistake, "
+               "not against losing the disk. ./install module login backup", advice=True)
+        ok &= _check(os.path.exists(os.path.join(base, "config", "restic-password")),
+                     "the repository password file exists", "./install module add backup")
+        ok &= _check(own_image_here("backup"), "backup tools image is here",
+                     f"scripts/stack {'pull' if settings.get('IMAGE_SOURCE', 'build') == 'pull' else 'build'} backup")
+        r = run([sys.executable, os.path.join(ROOT, "scripts", "backup.py"), "restic", "cat", "config"], check=False, quiet=True)
+        ok &= _check(r.returncode == 0, "the repository answers and the password opens it",
+                     "./install module add backup (creates it); for a remote: ./install module login backup first")
+        for line_ok, text, fix, advice in backup_report(read_status(data, "backup-status.json"), time.time()):
+            _check(line_ok, text, fix, advice=advice)
+            ok &= line_ok or advice
+    elif name == "tailnet":
+        ok &= _check(running("ts-openclaw"), "tailscale sidecar is running", "scripts/stack logs ts-openclaw")
+    elif name == "logins":       # the selected password manager's own checks, one line each
+        r = run([sys.executable, os.path.join(ROOT, "scripts", "logins"), "doctor"], check=False)
+        ok &= _check(r.returncode == 0, "the password manager is installed, signed in and its vault readable",
+                     "scripts/logins doctor; docs/modules/logins.md")
+    elif name in ("people", "proactive"):
+        ok &= _check(os.path.isdir(os.path.join(ROOT, "openclaw", "people-registry")), "people registry directory exists",
+                     "scripts/stack-init.py")
+    ok &= doctor_jobs(name, settings)
+    return ok
+
+
+def media_roundtrip(settings: dict[str, str]) -> bool:
+    """Write a random file into the encrypted store and read it back (the restore test)."""
+    import hashlib
+    import secrets as pysecrets
+    conf = os.path.join(settings.get("DATA_DIR", ""), "media", "config")
+    store = os.path.join(settings.get("DATA_DIR", ""), "media", "store")
+    payload = pysecrets.token_bytes(4096)
+    remote = settings.get("MEDIA_REMOTE", "mediacrypt:")
+    name = f"doctor-{pysecrets.token_hex(6)}.bin"
+    base = ["docker", "run", "--rm", "-i", "--network", "none", "--user", f"{CONTAINER_UID}:{CONTAINER_UID}",
+            "-v", f"{conf}:/config:ro", "-v", f"{store}:{store}", pins.dockerfile_stage("media-proxy/Dockerfile", "rclone"), "--config", "/config/rclone.conf"]
+    try:
+        put = subprocess.run(base + ["rcat", f"{remote}_doctor/{name}"], input=payload, capture_output=True, timeout=120)
+        got = subprocess.run(base + ["cat", f"{remote}_doctor/{name}"], capture_output=True, timeout=120)
+        subprocess.run(base + ["purge", f"{remote}_doctor"], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    stored_plain = any(payload in open(os.path.join(dp, f), "rb").read()
+                       for dp, _, fs in os.walk(store) for f in fs) if os.path.isdir(store) else False
+    return put.returncode == 0 and hashlib.sha256(got.stdout).digest() == hashlib.sha256(payload).digest() \
+        and not stored_plain
+
+
+def cmd_doctor(args: list[str]) -> int:
+    refuse_legacy()
+    settings, states = settings_now(), service_states()
+    enabled = csv(settings.get("MODULES", ""))
+    names = args[:1] if args else ["core"] + enabled
+    ok = True
+    for name in names:
+        say(f"{name}")
+        if name == "core":
+            ok &= doctor_core(settings, states)
+        elif name in MODULES:
+            if name not in enabled:
+                say(f"  (not switched on: ./install module add {name})")
+                continue
+            ok &= doctor_module(name, settings, states)
+        else:
+            raise Stop(f"unknown module {name!r}")
+    say("\nNo failures." if ok else "\nSome checks failed; each line above says what to do.")
+    return 0 if ok else 1
+
+
+# ============================================================================ secrets, auth
+
+def cmd_secret(args: list[str]) -> int:
+    refuse_legacy()
+    if not args or not re.fullmatch(r"[A-Z][A-Z0-9_]*", args[0]):
+        raise Stop("usage: ./install secret KEY     (the value is asked for, hidden)")
+    value = sys.stdin.readline().rstrip("\n") if not sys.stdin.isatty() else getpass.getpass(f"{args[0]}: ")
+    if not value:
+        raise Stop("empty value; nothing changed")
+    set_secrets({args[0]: value})
+    say(f"{args[0]} stored in secrets.env.")
+    if "--no-start" not in args:
+        run(["bash", os.path.join(ROOT, "scripts", "sync-secrets.sh")], check=False)
+    return 0
+
+
+def cmd_auth(args: list[str]) -> int:
+    refuse_legacy()
+    settings = settings_now()
+    action = args[0] if args else ""
+    if action in ("local", "domain"):
+        asker = Asker(None if sys.stdin.isatty() else {})
+        updates = {"AUTH_MODE": action}
+        if action == "domain":
+            domain = (args[1] if len(args) > 1 else "") or asker.ask("DOMAIN", "Domain that points at this machine",
+                                                                      settings.get("DOMAIN", ""))
+            if not domain:
+                raise Stop("a domain is needed: ./install auth domain bot.example.org")
+            tls = settings.get("EDGE_TLS", "auto")
+            updates.update({"DOMAIN": domain})
+            if tls == "off":
+                say("EDGE_TLS=off: another proxy terminates TLS; the auth proxy stays on 127.0.0.1.")
+            else:
+                updates.update({"EDGE_BIND": "0.0.0.0", "EDGE_HTTP_PORT": "80", "EDGE_HTTPS_PORT": "443"})
+        else:
+            updates.update({"EDGE_BIND": "127.0.0.1"})
+            if settings.get("EDGE_HTTP_PORT") == "80":
+                updates.update({"EDGE_HTTP_PORT": "8080", "EDGE_HTTPS_PORT": "8443"})
+        enabled = with_requirements(csv(settings.get("MODULES", "")) + ["auth"])
+        updates["MODULES"] = ",".join(enabled)
+        set_settings(updates)
+        if "--no-start" in args:
+            return 0
+        if action == "local":
+            # the portal belongs to domain mode only; its profile is about to disappear
+            run([os.path.join(ROOT, "scripts", "stack"), "--profile", "authelia", "rm", "-sf", "authelia"],
+                check=False, quiet=True)
+        apply(settings_now(), build=False)
+        stack("up", "-d", "--force-recreate", "--no-deps", "edge", "openclaw-gateway", quiet=True)
+        bad = wait_healthy(300)
+        say("  all services are running and healthy." if not bad else "  not healthy yet: " + ", ".join(bad))
+        state = settings.get("STATE_DIR") or os.path.join(ROOT, "state")
+        if action == "domain":
+            say(f"\nPortal: https://{updates['DOMAIN']}/authelia  — first login in {state}/auth/initial-password-portal.txt\n"
+                "Then enrol a second factor without e-mail: ./install auth totp")
+        else:
+            say(f"\nPanel: http://127.0.0.1:{settings_now().get('EDGE_HTTP_PORT', '8080')}"
+                f"{settings.get('CONTROL_UI_PATH', '/secure/bot/admin')}/  — the local login is the one from "
+                f"{state}/auth/initial-password.txt")
+        return 0
+    if action == "totp":
+        if settings.get("AUTH_MODE") != "domain":
+            raise Stop("a second factor exists in domain mode only (./install auth domain)")
+        project, user = settings.get("COMPOSE_PROJECT_NAME", "mybot"), settings.get("AUTH_USER", "admin")
+        uri = None
+        for _ in range(8):                  # a portal that has just started is still preparing its storage
+            r = run(["docker", "exec", f"{project}-authelia-1", "authelia", "storage", "user", "totp", "generate",
+                     user, "--force", "--config", "/config/configuration.yml"], check=False, quiet=True)
+            uri = re.search(r"otpauth://\S+", r.stdout or "")
+            if r.returncode == 0 and uri:
+                break
+            time.sleep(5)
+        if r.returncode != 0 or not uri:
+            raise Stop("the portal did not produce a TOTP secret; is it running? (scripts/stack logs authelia)")
+        say("Add this to your authenticator app (it is shown once, here, and nowhere else):\n")
+        say("  " + uri.group(0).rstrip("'\"."))
+        if shutil.which("qrencode"):
+            subprocess.run(["qrencode", "-t", "ANSIUTF8", uri.group(0).rstrip("'\".")], check=False)
+        else:
+            say("\n  (install `qrencode` to get a QR code here; otherwise type the secret= part into the app)")
+        say("\nThe next login at the portal asks for the code.")
+        return 0
+    raise Stop("usage: ./install auth local | domain [DOMAIN] | totp")
+
+
+def cmd_status(_args: list[str]) -> int:
+    refuse_legacy()
+    settings = settings_now()
+    for name, (state, health) in sorted(service_states().items()):
+        say(f"  {name:<20} {state}{' / ' + health if health else ''}")
+    say(f"modules: {settings.get('MODULES') or '(core only)'}")
+    if "auth" in csv(settings.get("MODULES", "")):
+        say("panel: " + (f"https://{settings.get('DOMAIN')}" if settings.get("AUTH_MODE") == "domain"
+                         else f"http://127.0.0.1:{settings.get('EDGE_HTTP_PORT', '8080')}")
+            + settings.get("CONTROL_UI_PATH", "/secure/bot/admin") + "/")
+    return 0
+
+
+COMMANDS = {"check": cmd_check, "telegram-id": cmd_telegram_id, "module": cmd_module, "doctor": cmd_doctor,
+            "secret": cmd_secret, "auth": cmd_auth, "status": cmd_status}
+
+
+def main(argv: list[str]) -> int:
+    try:
+        if argv and argv[0] in ("-h", "--help", "help"):
+            say(__doc__)
+            return 0
+        if argv and argv[0] in COMMANDS:
+            return COMMANDS[argv[0]](argv[1:])
+        if argv and not argv[0].startswith("--"):
+            raise Stop(f"unknown command {argv[0]!r}; ./install --help")
+        return cmd_install(argv)
+    except Stop as e:
+        say(f"\ninstall: {e}")
+        return 2
+    except (KeyboardInterrupt, EOFError):
+        say("\ninstall: stopped; nothing half-written (run it again to continue)")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,2080 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The owner's graphs as JSON for the Suslik apps' Graphs section (gateway /api/v1/graphs/* -> here).
+
+graph_view.py draws one picture for the chat. The apps draw their own (SwiftUI on the Mac, Compose on
+Android), so they need ids, deep links and structured evidence instead of a page:
+
+  network   his circles as the places he is in them: small group chats, meeting series, organisations
+  person    one person's ties and the ties between those people
+  path      how he (or someone) knows a person: shared chats/groups/meetings, mutual contacts, or a chain
+  meetings  recent recorded meetings and the people and topics they share, and their storylines
+
+Every tie says what it rests on (evidence.py): strong (a direct chat, a small group both are in, a
+meeting both attended) or weak (only named together). Mutual contacts and chains use strong ties only.
+  pulse     who is fading, who is new, who he saw lately: active days per month per person
+  health    every source's freshness and size, recent writes, the registry, warnings
+  issues    data-quality problems, each with the action that fixes it (and whether that action exists)
+
+Served on plain HTTP routes of the graph-tools server (server.py) for the gateway only; the bot never
+calls them. Read-only. Every graph is capped at MAX_NODES nodes; the slow views are cached here, and
+the gateway caches every answer again.
+
+Contract: docs in the design notes (the gateway's docs/API.md links it). Node ids are
+registry person ids (p_…) for people, "ns:<namespace>" for chats and groups, "m:<episode uuid>" for
+meetings and "t:<name>" for topics.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import threading
+import time
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+
+import evidence as _ev
+import network as _nw
+
+MAX_NODES = 80
+DEFAULT_NODES = 60
+MAX_EDGES = 240
+MAX_CIRCLE_NODES = 250             # network only: every member of his circles, revealed by rank as he zooms in
+CIRCLE_EDGES_PER_PERSON = 3        # network: at most this many lines per person shown (on average)
+CIRCLE_TIES_UP = 2                 # network: each person's strongest ties to people ranked above them
+CIRCLE_LEADS = 2                   # network: each circle's most important people come first
+MAX_GROUPS = 8                     # colour slots; circles past these are grey (group -1)
+LABEL_MAX = 24
+VIEWS = ("network", "person", "path", "meetings", "pulse", "health", "issues")
+
+
+class ApiError(Exception):
+    """An answer other than 200: status and a message the app may show."""
+
+    def __init__(self, status: int, message: str, **extra):
+        super().__init__(message)
+        self.status, self.message, self.extra = status, message, extra
+
+
+# ── small helpers ───────────────────────────────────────────────────────────────────────────────
+
+def short(text, n: int = LABEL_MAX) -> str:
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+
+
+def clamp(value, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
+def iso_day(v) -> str:
+    """'YYYY-MM-DD' of a driver datetime or an ISO string; '' when there is none."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v[:10] if re.match(r"\d{4}-\d{2}-\d{2}", v) else ""
+    try:
+        return f"{v.year:04d}-{v.month:02d}-{v.day:02d}"
+    except AttributeError:
+        return ""
+
+
+def iso_time(v) -> str:
+    """'YYYY-MM-DDTHH:MM:SSZ' (UTC) of a driver datetime or an ISO string; '' when there is none."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    try:
+        native = v.to_native() if hasattr(v, "to_native") else v
+        if native.tzinfo is not None:
+            native = native.astimezone(timezone.utc)
+        return native.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return ""
+
+
+def person_link(pid: str | None) -> str | None:
+    return f"suslik://person/{pid}" if pid and re.match(r"^p_[0-9a-f]{6,}$", pid) else None
+
+
+def meeting_link(recording_id: str | None) -> str | None:
+    return f"suslik://meeting/{recording_id}" if recording_id else None
+
+
+def node(nid: str, kind: str, label: str, *, name: str | None = None, group: int = -1, weight: float = 0.0,
+         subtitle: str = "", detail: str = "", link: str | None = None, focus: bool = False, pin=None,
+         flags=(), place: dict | None = None, meta: dict | None = None, evidence: list | None = None) -> dict:
+    d = {"id": nid, "kind": kind, "label": short(label), "name": short(name or label, 160), "group": group,
+         "weight": round(max(0.0, min(1.0, weight)), 3)}
+    if subtitle:
+        d["subtitle"] = short(subtitle, 120)
+    if detail:
+        d["detail"] = short(detail, 300)
+    if link:
+        d["link"] = link
+    if focus:
+        d["focus"] = True
+    if pin is not None:
+        d["pin"] = [round(pin[0], 3), round(pin[1], 3)]
+    if flags:
+        d["flags"] = list(flags)
+    if place:
+        d["place"] = place
+    if meta:
+        d["meta"] = meta
+    if evidence:
+        d["evidence"] = evidence
+    return d
+
+
+def evidence_text(evs: list[dict], limit: int = 3) -> str:
+    """English for a tie's evidence, strong first (the `detail` strings; the apps compose their own)."""
+    parts = []
+    for e in evs[:limit]:
+        k, c, t = e["kind"], e.get("count", 1), e.get("title") or (e.get("place") or {}).get("name") or ""
+        if k == "dm":
+            parts.append(f"direct chat ({c} days with messages)" if c > 1 else "direct chat")
+        elif k == "email":
+            parts.append("emails")
+        elif k == "group":
+            parts.append(f"both in group «{t}»" + (f" ({e['members']} members)" if e.get("members") else
+                                                   f" ({e['writers']} people wrote there)" if e.get("writers") else ""))
+        elif k == "attended":
+            parts.append(f"both at {c} meetings" if c > 1 else f"both at «{t}»")
+        elif k == "org":
+            parts.append(f"both at {t}")
+        elif k == "meeting":
+            parts.append(f"named together in {c} meeting{'s' if c != 1 else ''}")
+        elif k == "fact":
+            parts.append(f"{c} fact{'s' if c != 1 else ''} in {place_text(e['place'])}" if e.get("place", {}).get("kind") else f"{c} facts")
+        elif k == "mention":
+            parts.append(f"mentioned in {place_text(e['place'])}" if e.get("place", {}).get("kind") else "mentioned")
+    return "; ".join(parts)
+
+
+class Graph:
+    """Nodes and edges of one answer; edges are kept once per pair, the strongest wins."""
+
+    def __init__(self, view: str, title: str):
+        self.view, self.title = view, short(title, 80)
+        self.nodes: list[dict] = []
+        self.ids: set[str] = set()
+        self.edges: dict[tuple[str, str], dict] = {}
+        self.max_edges = MAX_EDGES
+
+    def add(self, d: dict) -> None:
+        if d["id"] not in self.ids:
+            self.ids.add(d["id"])
+            self.nodes.append(d)
+
+    def edge(self, a: str, b: str, w: float, kinds=(), detail: str = "", evidence=None, strength: str | None = None,
+             extra: dict | None = None) -> None:
+        if a == b or a not in self.ids or b not in self.ids or w <= 0:
+            return
+        k = (a, b) if a <= b else (b, a)
+        old = self.edges.get(k)
+        if old is None or w > old["raw"]:
+            ev = evidence or []
+            self.edges[k] = {"raw": w, "kinds": list(kinds), "detail": detail, "evidence": ev,
+                             "strength": strength or (_ev.strength_of(ev) if ev else None), "extra": extra or {}}
+
+    def to_dict(self, **more) -> dict:
+        top = max((e["raw"] for e in self.edges.values()), default=1.0) or 1.0
+        edges = sorted(self.edges.items(), key=lambda kv: (-kv[1]["raw"], kv[0]))[:self.max_edges]
+        out = []
+        for (a, b), e in sorted(edges):
+            d = {"source": a, "target": b, "weight": round(math.log1p(e["raw"]) / math.log1p(top), 3)}
+            if e["kinds"]:
+                d["kinds"] = e["kinds"]
+            if e["detail"]:
+                d["detail"] = short(e["detail"], 200)
+            if e["evidence"]:
+                d["evidence"] = e["evidence"]
+            if e.get("strength"):
+                d["strength"] = e["strength"]
+            d.update(e.get("extra") or {})
+            out.append(d)
+        return {"view": self.view, "title": self.title, "nodes": self.nodes, "edges": out, **more}
+
+
+
+# ── circles: who is tied to whom, who matters, what shows first ───────────────────────────────────
+
+def _pair(a: str, b: str) -> tuple[str, str]:
+    return (a, b) if a <= b else (b, a)
+
+
+def circle_ties(cx: _ev.Contexts, people: set) -> dict:
+    """{(a, b): strength} for every two of `people` who actually share a small group or took part in
+    the same meeting (evidence.Contexts.score; a workplace alone and co-mentions are no tie)."""
+    pairs: set = set()
+    for g in cx.groups.values():
+        if g.small:
+            ms = sorted(g.members & people)
+            pairs.update((ms[i], ms[j]) for i in range(len(ms)) for j in range(i + 1, len(ms)))
+    for m in cx.meetings.values():
+        ms = sorted(m.attendees & people)
+        pairs.update((ms[i], ms[j]) for i in range(len(ms)) for j in range(i + 1, len(ms)))
+    out = {}
+    for a, b in pairs:
+        s = cx.score(a, b)
+        if s > 0:
+            out[(a, b)] = s
+    return out
+
+
+def last_contact(cx: _ev.Contexts, p: str) -> str:
+    """The newest day he and p were in touch: their chat or email, a small group both are in, a meeting."""
+    days = [o.last for o in cx.own.get(p, ()) if o.last]
+    days += [cx.groups[ns].last for ns in cx.groups_of.get(p, ()) if cx.groups[ns].last]
+    days += [cx.meetings[m].date for m in cx.attended.get(p, ()) if cx.meetings[m].date]
+    return max(days, default="")
+
+
+def person_importance(people, strength: dict, ties: dict, places: dict, last: dict, today: date) -> dict:
+    """0..1 per person: half how strongly he is tied to them (log-scaled to the strongest), 0.3 how
+    central they are among his circles (strong ties to others, being in two or more worlds), 0.2 how
+    recently they were in touch (halves every year)."""
+    deg = Counter()
+    for a, b in ties:
+        deg[a] += 1
+        deg[b] += 1
+    top_s = max((strength.get(p, 0.0) for p in people), default=0.0)
+    top_d = max((deg[p] for p in people), default=0) or 1
+    out = {}
+    for p in people:
+        tie = math.log1p(strength.get(p, 0.0)) / math.log1p(top_s) if top_s > 0 else 0.0
+        cen = 0.7 * deg[p] / top_d + 0.3 * min(1.0, max(0, places.get(p, 0) - 1) / 2)
+        try:
+            rec = 0.5 ** ((today - date.fromisoformat(last.get(p) or "")).days / 365) if last.get(p) else 0.0
+        except ValueError:
+            rec = 0.0
+        out[p] = max(0.0, min(1.0, 0.5 * tie + 0.3 * cen + 0.2 * min(1.0, rec)))
+    return out
+
+
+def reveal_order(importance: dict, circles: list, leads: int = CIRCLE_LEADS) -> tuple[list, set]:
+    """(everyone in the order the apps reveal them, the circles' leads): each circle's `leads` most
+    important people first (so every circle shows at the first zoom level), then by importance."""
+    key = lambda p: (-importance[p], p)                       # noqa: E731
+    first = set()
+    for ms in circles:
+        first.update(sorted((p for p in ms if p in importance), key=key)[:leads])
+    return sorted(first, key=key) + sorted(set(importance) - first, key=key), first
+
+
+def prune_ties(ties: dict, position: dict, pg=None, up: int = CIRCLE_TIES_UP) -> list:
+    """The ties to draw, strongest first: for each person their `up` strongest ties to people revealed
+    before them (so whoever appears as he zooms in comes with their lines) and their strongest tie of
+    all. Equal ties (everyone in one small group) go to the pair talked about together more (the person
+    graph's weight, `pg`), then to whoever is revealed first."""
+    by: dict = defaultdict(list)
+    for (a, b), s in ties.items():
+        by[a].append((b, s))
+        by[b].append((a, s))
+    keep = set()
+    for p, lst in by.items():
+        def k(x, p=p):
+            return (-x[1], -(pg.weight(p, x[0]) if pg is not None else 0.0), position.get(x[0], 1 << 30), x[0])
+        above = sorted((x for x in lst if position.get(x[0], 1 << 30) < position.get(p, 1 << 30)), key=k)[:up]
+        keep.update(_pair(p, q) for q, _ in above)
+        keep.add(_pair(p, min(lst, key=k)[0]))
+    return sorted(keep, key=lambda pr: (-ties.get(pr, ties.get((pr[1], pr[0]), 0.0)), pr))
+
+
+def circle_meetings(cx: _ev.Contexts, members: set, most: int = 5) -> list:
+    """The newest recorded meetings two or more of a circle's people took part in: [{id, title, date, link?}]."""
+    out, seen = [], set()
+    for m in sorted(cx.meetings.values(), key=lambda m: (m.date, m.time, m.id), reverse=True):
+        if len(m.attendees & members) >= 2 and (m.rid or m.id) not in seen:
+            seen.add(m.rid or m.id)
+            out.append({"id": m.rid or m.id, "title": m.title, "date": m.date, **({"link": m.link} if m.link else {})})
+            if len(out) >= most:
+                break
+    return out
+
+
+def world_key(w: _ev.World) -> str:
+    """A circle's lasting id (its anchor place: tgchat_…, org:<domain>, meetings:m:<uuid>); the gateway
+    keys names and the owner's renames by it."""
+    return w.anchor.id or ("title:" + _ev._key(w.anchor.title))
+
+
+# ── names of places (chats, groups, meetings) ──────────────────────────────────────────────────
+
+class TelegramTitles:
+    """chat id -> the chat's title, from the vault's Telegram notes (`Telegram/<slug>/<slug>.md`, front
+    matter `chat_id:` and a `# Title` heading). The roster names only the groups someone curated; these
+    notes name nearly all of them. Re-read at most every TTL seconds."""
+
+    TTL = 600.0
+
+    def __init__(self, vault_dir: str | None):
+        self.root = os.path.join(vault_dir, "Telegram") if vault_dir else ""
+        self.titles: dict[str, str] = {}
+        self.at = 0.0
+        self.lock = threading.Lock()
+
+    def get(self, chat_id: str) -> str | None:
+        with self.lock:
+            if time.monotonic() - self.at > self.TTL or not self.at:
+                self.titles = self._read()
+                self.at = time.monotonic()
+            return self.titles.get(str(chat_id))
+
+    def _read(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        if not self.root or not os.path.isdir(self.root):
+            return out
+        for slug in os.listdir(self.root):
+            d = os.path.join(self.root, slug)
+            try:
+                files = sorted(f for f in os.listdir(d) if f.endswith(".md"))
+            except OSError:
+                continue
+            # one note per chat, or one per year ("Name (2019).md"): the first that says which chat it is
+            for f in sorted(files, key=lambda f: (f != slug + ".md", f))[:4]:
+                try:
+                    with open(os.path.join(d, f), encoding="utf-8") as fh:
+                        head = fh.read(2000)
+                except OSError:
+                    continue
+                cid = re.search(r"^chat_id:\s*(-?\d+)\s*$", head, re.M)
+                if not cid:
+                    continue
+                alias = re.search(r'^aliases:\s*\["([^"]+)"', head, re.M)
+                title = re.search(r"^# (.+)$", head, re.M)
+                name = alias.group(1) if alias else (re.sub(r"\s*\(\d{4}\)$", "", title.group(1)) if title else "")
+                if name.strip():
+                    out[cid.group(1).lstrip("-")] = name.strip()
+                break
+        return out
+
+
+class TelegramSenders:
+    """chat id -> the names of who wrote in that group, from the vault's group notes ("**2025-07-03 11:50 ·
+    Иван Петров**" opens each message). The Telegram backup's group list (GRAPHS_TELEGRAM_GROUPS) says who
+    is in the groups it backs up now; the notes also cover the older, restored ones. Files are re-read
+    only when they change."""
+
+    _SENDER = re.compile(r"^\*\*\d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.+?)\*\*\s*$", re.M)
+
+    def __init__(self, vault_dir: str | None, app: str = "Telegram"):
+        """`app`: the vault folder and the notes' header word (Telegram, WhatsApp: the same note format)."""
+        self.root = os.path.join(vault_dir, app) if vault_dir else ""
+        self._HEAD = re.compile(r"^> " + re.escape(app) + r" · group\b", re.M)
+        self._PRIVATE = re.compile(r"^> " + re.escape(app) + r" · private\b", re.M)
+        self.files: dict[str, tuple[float, str | None, set]] = {}   # path -> (mtime, chat id, senders)
+        self.titles: dict[str, str] = {}                              # chat id -> the note's title
+        self.lock = threading.Lock()
+
+    def all(self) -> dict[str, set]:
+        """chat id -> sender names (groups only)."""
+        return {cid: c["writers"] for cid, c in self.chats().items() if c["kind"] == "group"}
+
+    def chats(self) -> dict[str, dict]:
+        """chat id -> {kind: group|private, writers: {names}, days: {YYYY-MM-DD}} for every chat note."""
+        out: dict[str, dict] = {}
+        if not self.root or not os.path.isdir(self.root):
+            return out
+        with self.lock:
+            seen = set()
+            for dirpath, _, files in os.walk(self.root):
+                for f in files:
+                    if not f.endswith(".md"):
+                        continue
+                    path = os.path.join(dirpath, f)
+                    seen.add(path)
+                    try:
+                        m = os.path.getmtime(path)
+                    except OSError:
+                        continue
+                    hit = self.files.get(path)
+                    if not hit or hit[0] != m:
+                        hit = (m, *self._read(path))
+                        self.files[path] = hit
+                    _, cid, kind, writers, days = hit
+                    if cid:
+                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set()})
+                        c["writers"] |= writers
+                        c["days"] |= days
+            for gone in set(self.files) - seen:
+                self.files.pop(gone, None)
+        return out
+
+    _DAY = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · ", re.M)
+
+    def _read(self, path: str):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                head = fh.read(1500)
+                cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
+                kind = "group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head) else None
+                if not cid or not kind:
+                    return None, None, set(), set()
+                text = head + fh.read()
+        except OSError:
+            return None, None, set(), set()
+        alias = re.search(r'^aliases:\s*\["([^"]+)"', head, re.M)
+        if alias:
+            self.titles[cid.group(1).lstrip("-")] = alias.group(1).strip()
+        return (cid.group(1).lstrip("-"), kind, {n.strip() for n in self._SENDER.findall(text) if n.strip()},
+                set(self._DAY.findall(text)))
+
+
+def place(eng, ns: str, titles: TelegramTitles | None = None) -> dict:
+    """{ns, kind, name, person?}: kind chat (a person's Telegram chat), email (their email thread),
+    group, meetings, assistant (the bot's own chat), other. name is None for a group nobody named."""
+    from engine import ASSISTANT_NAMESPACES
+    if ns in ASSISTANT_NAMESPACES:
+        return {"ns": ns, "kind": "assistant", "name": "Assistant's chat"}
+    if ns == "meetings":
+        return {"ns": ns, "kind": "meetings", "name": "Recorded meetings"}
+    if ns.startswith("wachat_"):
+        return {"ns": ns, "kind": "group", "name": None}
+    if ns.startswith("wa_"):
+        return {"ns": ns, "kind": "chat", "name": "WhatsApp +" + ns[3:]}
+    if ns.startswith("tgchat_"):
+        name = getattr(eng, "group_names", {}).get(ns) or (titles.get(ns[7:]) if titles else None)
+        return {"ns": ns, "kind": "group", "name": name}
+    if ns.startswith("tg_") or ns.startswith("gmail_"):
+        p = eng._ns_person(ns)
+        d = {"ns": ns, "kind": "chat" if ns.startswith("tg_") else "email",
+             "name": p.name if p else (eng.uid2canon.get(ns[3:]) if ns.startswith("tg_") else ns[6:])}
+        if p:
+            d["person"] = p.id
+        return d
+    return {"ns": ns, "kind": "other", "name": ns}
+
+
+def place_text(pl: dict) -> str:
+    """English words for a place (the `detail` strings; the apps may compose their own)."""
+    k, n = pl["kind"], pl.get("name")
+    if k == "group":
+        return f"group «{n}»" if n else f"group {pl['ns'][7:]}"
+    if k == "chat":
+        return f"{n}'s chat"
+    if k == "email":
+        return f"emails with {n}"
+    if k == "meetings":
+        return "recorded meetings"
+    return n or pl["ns"]
+
+
+def evidence(eng, ctx: Counter, titles, limit: int = 3) -> tuple[list[dict], list[str], str]:
+    """A tie's contexts as ([{kind, count, place}], kinds, English detail), most telling first."""
+    out, kinds, cache = [], [], {}
+
+    def pl(ns):
+        if ns not in cache:
+            cache[ns] = place(eng, ns, titles)
+        return cache[ns]
+    for kind, ns, c in _nw.best_contexts(ctx, limit):
+        out.append({"kind": kind, "count": c, "place": pl(ns)})
+        if kind not in kinds:
+            kinds.append(kind)
+    detail = _nw.describe_tie(ctx, lambda ns: place_text(pl(ns)), limit)
+    return out, kinds, detail
+
+
+# ── the views ───────────────────────────────────────────────────────────────────────────────────
+
+class Graphs:
+    """Builds the views from an engine.Engine (its cached person graph and its driver)."""
+
+    PULSE_TTL = 1800.0
+    ISSUES_TTL = 600.0
+    HEALTH_TTL = 60.0
+    MEETINGS_TTL = 300.0
+
+    CONTEXTS_TTL = 600.0
+
+    def __init__(self, eng, vault_dir: str | None = None, now=None, contexts=None, groups_file: str | None = None):
+        self.eng = eng
+        self.vault_dir = vault_dir
+        self.titles = TelegramTitles(vault_dir)
+        self.senders = TelegramSenders(vault_dir)
+        self.wa_senders = TelegramSenders(vault_dir, "WhatsApp")
+        self.wa_meta_file = os.environ.get("GRAPHS_WHATSAPP_META", "/bot-data/whatsapp-graph/meta.json")
+        self.maps_status_file = os.environ.get("GRAPHS_MAPS_STATUS", "/bot-data/maps-graph/status.json")
+        self.groups_file = groups_file if groups_file is not None else os.environ.get(
+            "GRAPHS_TELEGRAM_GROUPS", "/bot-data/telegram-groups.json")
+        self.now = now or (lambda: datetime.now(tz=timezone.utc))
+        self._cache: dict = {}
+        self._lock = threading.Lock()
+        self._meeting_ids: tuple[float, dict] | None = None
+        self._contexts_fn = contexts            # tests: () -> evidence.Contexts
+        self._names: dict = {}
+
+    # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
+    def contexts(self) -> _ev.Contexts:
+        if self._contexts_fn is not None:
+            return self._contexts_fn()
+        return self._cached("contexts", self.CONTEXTS_TTL, self._load_contexts)
+
+    def _pid_for(self, name: str, ns: str) -> str | None:
+        """A registry id for a name said in `ns` (a meeting's speaker, a group's sender); the owner's
+        own names give the owner. None for anyone the registry does not know."""
+        key = (name.casefold(), ns)
+        if key in self._names:
+            return self._names[key]
+        from engine import OWNER_FORMS
+        pl = self.eng._people()
+        pid = None
+        if name.casefold() in OWNER_FORMS:
+            o = pl.owner()
+            pid = o.id if o else None
+        if pid is None:
+            try:
+                pid = pl.identify(name, ns, None)
+            except Exception:
+                pid = None
+        if pid is None:
+            try:
+                uid = self.eng.match_person(name)
+                p = pl.by_tg(uid) if uid else None
+                pid = p.id if p else None
+            except Exception:
+                pid = None
+        self._names[key] = pid
+        return pid
+
+    def _load_contexts(self) -> _ev.Contexts:
+        import json
+        net = self._net()
+        pl = self.eng._people()
+        owner = net["owner"]
+        skip = set(net["skip"])
+        self._names = {}
+        noise, params = self.eng._meeting_noise()
+        with self.eng.driver.session() as s:
+            stats = {r["g"]: r for r in (x.data() for x in s.run(
+                "MATCH (e:Episodic) WHERE e.group_id STARTS WITH 'tg_' OR e.group_id STARTS WITH 'gmail_' "
+                "OR e.group_id STARTS WITH 'tgchat_' OR e.group_id STARTS WITH 'wa_' OR e.group_id STARTS WITH 'wachat_' "
+                "RETURN e.group_id AS g, count(e) AS c, min(e.valid_at) AS first, max(e.valid_at) AS last"))}
+            rows = [r.data() for r in s.run(
+                "MATCH (m:Episodic {group_id: 'meetings'}) "
+                "OPTIONAL MATCH (m)-[:MENTIONS]->(x:Entity) WHERE " + noise + " "
+                "RETURN m.uuid AS uuid, m.name AS name, m.valid_at AS at, substring(m.content, 0, 1500) AS head, "
+                "collect(DISTINCT {name: x.name, pid: x.person_id}) AS xs", **params)]
+        names: dict = {}
+
+        def keep(pid):
+            if not pid or pid in skip:
+                return None
+            p = pl.person(pid)                  # merge-resolved; None for a record no longer active
+            pid = p.id if p else None
+            if not pid or pid in skip:
+                return None
+            if pid != owner and pid not in names:
+                names[pid] = self.eng._pname(pid)
+            return pid
+
+        # their own chats and email threads with him
+        own: dict = defaultdict(list)
+        for ns, pid in self._namespaces_of_people().items():
+            pid = keep(pid)
+            st = stats.get(ns)
+            if not pid or pid == owner or not st or not st["c"]:
+                continue
+            kind = "dm" if ns.startswith("tg_") else "email"
+            own[pid].append(_ev.Own(ns, kind, st["c"], iso_day(st["first"]), iso_day(st["last"]),
+                                    f"tg://user?id={ns[3:]}" if kind == "dm" and ns[3:].isdigit() else None))
+        groups: dict = {}
+        # WhatsApp: a 1:1 chat is wa_<phone> (the registry knows the phone), a group wachat_<id> (at most 25
+        # members: the feeder takes no bigger one); who is in a group: who wrote in it
+        try:
+            with open(self.wa_meta_file, encoding="utf-8") as fh:
+                wa = json.load(fh)
+        except (OSError, ValueError):
+            wa = {}
+        phones = {k: v for k, v in (wa.get("phones") or {}).items() if isinstance(v, dict)}
+        wa_chats = self.wa_senders.chats()
+        # WhatsApp's export writes a line into every chat on the day it was made: that day is no sign of life
+        wa_ends = Counter(max(c["days"]) for c in wa_chats.values() if c["days"])
+        wa_export = next((d for d, n in wa_ends.most_common(1) if n >= 5 and n * 4 >= len(wa_chats)), None)
+
+        def wa_days(cid):
+            days = sorted(wa_chats[cid]["days"])
+            return days[:-1] if len(days) > 1 and days[-1] == wa_export else days
+        for cid, c in wa_chats.items():
+            # the chat in the vault (days with messages), whether or not the feeder has reached it yet
+            phone = re.sub(r"\D", "", cid)
+            if c["kind"] != "private" or not c["days"] or not phone:
+                continue
+            ns = "wa_" + phone
+            pid = keep((phones.get(phone) or {}).get("person"))
+            if pid and pid != owner:
+                days = wa_days(cid)
+                own[pid].append(_ev.Own(ns, "dm", len(days), days[0], days[-1], f"https://wa.me/{phone}"))
+        wa_groups = {re.sub(r"[^A-Za-z0-9_-]", "_", k): v for k, v in (wa.get("groups") or {}).items() if isinstance(v, dict)}
+        wa_wrote = {cid: c["writers"] for cid, c in wa_chats.items() if c["kind"] == "group"}
+        for cid, writers in wa_wrote.items():
+            key = re.sub(r"[^A-Za-z0-9_-]", "_", cid)
+            ns = "wachat_" + key
+            st = stats.get(ns)
+            members = set()
+            for n in writers:
+                d = re.sub(r"\D", "", n)
+                pid = keep((phones.get(d) or {}).get("person")) if re.fullmatch(r"\+?[\d ()-]{7,20}", n.strip()) else None
+                pid = pid or keep(self._pid_for(n, ns))
+                if pid:
+                    members.add(pid)
+            meta = wa_groups.get(key) or {}
+            if not meta.get("members"):
+                continue                     # a size WhatsApp's backup does not know: left out (the feeder's rule)
+            size = meta["members"]
+            days = wa_days(cid)
+            groups[ns] = _ev.Group(ns, meta.get("subject") or self.wa_senders.titles.get(cid), members, size,
+                                   days[0] if days else iso_day(st["first"]) if st else "",
+                                   days[-1] if days else iso_day(st["last"]) if st else "", listed=True)
+        # the groups he is in, and who is in them
+        listed = {}
+        try:
+            with open(self.groups_file, encoding="utf-8") as fh:
+                listed = {str(g["id"]): g for g in json.load(fh).get("groups", [])}
+        except (OSError, ValueError, AttributeError):
+            listed = {}
+        wrote = self.senders.all()
+        for cid in set(listed) | set(wrote):
+            ns = "tgchat_" + cid
+            st = stats.get(ns)
+            members, size = set(), 0
+            if cid in listed:
+                ms = listed[cid].get("members") or []
+                size = len(ms)
+                for m in ms:
+                    p = pl.by_tg(str(m.get("id"))) if m.get("id") else None
+                    pid = keep(p.id) if p else None
+                    if pid:
+                        members.add(pid)
+            for n in wrote.get(cid, ()):
+                pid = keep(self._pid_for(n, ns))
+                if pid:
+                    members.add(pid)
+            if not size:
+                size = len(wrote.get(cid, ())) or len(members)
+            title = (listed.get(cid) or {}).get("title") or getattr(self.eng, "group_names", {}).get(ns) or self.titles.get(cid)
+            groups[ns] = _ev.Group(ns, title, members, size, iso_day(st["first"]) if st else "", iso_day(st["last"]) if st else "",
+                                   listed=cid in listed)
+        # meetings: who took part, who was named
+        meetings: dict = {}
+        for r in rows:
+            name = re.sub(r"^\s*(?:meeting|встреча)\s*:\s*", "", r["name"] or "", flags=re.I)
+            mtime = re.search(r"\((\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\)\s*$", name)
+            name = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*$", "", name)
+            att = {keep(self._pid_for(n, "meetings")) for n in _ev.meeting_people(r["head"])} - {None}
+            named, topics = set(), []
+            for x in r["xs"]:
+                if not x or not x.get("name"):
+                    continue
+                if x.get("pid"):
+                    pid = keep(x["pid"])
+                    if pid:
+                        named.add(pid)
+                else:
+                    topics.append(x["name"])
+            mid = "m:" + r["uuid"]
+            ev = re.search(r"^Calendar event:\s*(.+?)(?:;\s*invited:.*)?\.?\s*$", r["head"] or "", re.M)
+            meetings[mid] = _ev.Meeting(mid, name, iso_day(r["at"]), mtime.group(2) if mtime else "",
+                                        self.recording_id(r["name"] or ""), att, named, topics,
+                                        ev.group(1).strip() if ev else "")
+        # organisations: a work address on a shared domain, only for people he actually knows
+        orgs: dict = {}
+        cx = _ev.Contexts(owner, own, groups, meetings, {}, names)
+        known = cx.neighbours(owner)
+        with pl._lock:
+            pl._fresh()
+            rows = pl.reg.db.execute("SELECT value, person_id FROM identifier WHERE kind = 'email'").fetchall()
+        for r in rows:
+            dom = (r["value"] or "").rsplit("@", 1)[-1].lower().strip()
+            if not dom or "." not in dom or dom in _ev.PUBLIC_DOMAINS:
+                continue
+            pid = keep(r["person_id"])
+            if pid and (pid in known or pid == owner):
+                orgs.setdefault(dom, _ev.Org(dom, _ev.org_name(dom))).members.add(pid)
+        orgs = {d: o for d, o in orgs.items() if len(o.members - {owner}) >= 3}
+        return _ev.Contexts(owner, own, groups, meetings, orgs, names)
+
+    def _place_fn(self):
+        cache: dict = {}
+
+        def pl(ns):
+            if ns not in cache:
+                cache[ns] = place(self.eng, ns, self.titles)
+            return cache[ns]
+        return pl
+
+    def _evidence(self, cx, a: str, b: str, pg=None, pl=None) -> list[dict]:
+        """Everything that ties a and b, strong first."""
+        pg = pg if pg is not None else self._net()["g"]
+        return cx.evidence(a, b, pg.ctx.get(_nw._key(a, b)), pl or self._place_fn())
+
+    # one answer per view; ApiError for 4xx/5xx
+    def handle(self, view: str, q: dict) -> dict:
+        if view not in VIEWS:
+            raise ApiError(404, f"no graph view '{view}'", views=list(VIEWS))
+        self.eng.reload_if_changed()
+        if view == "network":
+            return self.network(q.get("limit"))
+        if view == "person":
+            return self.person(q.get("id") or "", q.get("limit"))
+        if view == "path":
+            return self.path(q.get("to") or "", q.get("from") or "", q.get("limit"))
+        if view == "meetings":
+            return self.meetings(q.get("days"), q.get("limit"))
+        if view == "pulse":
+            return self.pulse(q.get("months"), q.get("limit"))
+        if view == "health":
+            return self.health()
+        return self.issues(q.get("kind") or "all", q.get("limit"))
+
+    def _cached(self, key, ttl: float, build):
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and time.monotonic() - hit[0] < ttl:
+                return hit[1]
+        value = build()
+        with self._lock:
+            self._cache[key] = (time.monotonic(), value)
+        return value
+
+    def _net(self) -> dict:
+        net = self.eng._network()
+        if net is None:
+            raise ApiError(503, "the people registry is unavailable, so people cannot be joined across chats")
+        return net
+
+    def _person_node(self, net, pid, *, group=-1, weight=0.0, subtitle="", detail="", focus=False, pin=None,
+                     flags=(), meta=None, kind="person", evidence=None) -> dict:
+        name = self.eng._pname(pid)
+        return node(pid, kind, name, name=name, group=group, weight=weight, subtitle=subtitle, detail=detail,
+                    link=person_link(pid), focus=focus, pin=pin, flags=flags, meta=meta, evidence=evidence)
+
+    def _ties(self, g: Graph, pg: _nw.PersonGraph, keep, must=(), cap: int = MAX_EDGES) -> None:
+        """Edges among the shown people: `must` first, then the strongest, up to cap."""
+        ks = set(keep)
+        first = sorted({_nw._key(a, b) for a, b in must if pg.weight(a, b) > 0}, key=lambda k: (-pg.weight(*k), k))
+        rest = sorted({_nw._key(a, b) for a in keep for b in pg.adj.get(a, ()) if b in ks} - set(first),
+                      key=lambda k: (-pg.weight(*k), k))
+        for a, b in (first + rest[: max(0, cap - len(first))])[:MAX_EDGES]:
+            ev, kinds, detail = evidence(self.eng, pg.ctx[_nw._key(a, b)], self.titles, 2)
+            g.edge(a, b, pg.weight(a, b), kinds, detail, ev)
+
+    def _circle_places(self, core, members, n: int = 3) -> list[dict]:
+        cnt = Counter()
+        for a in members:
+            for b in core.adj.get(a, ()):
+                if b in members and a < b:
+                    for (kind, ns), _ in core.ctx[(a, b)].items():
+                        if kind in (_nw.GROUP, _nw.MEETING) or ns.startswith("tgchat_"):
+                            cnt[ns] += 1
+        return [place(self.eng, ns, self.titles) for ns, _ in cnt.most_common(n)]
+
+    def _circles(self, net) -> list[dict]:
+        """[{id, label, size, places, top}] for every circle; the label is where they meet, made unique
+        with the circle's best-linked person when several circles meet in the same place."""
+        core = net["core"]
+        out = []
+        for i, c in enumerate(net["circles"]):
+            ranked = sorted(c, key=lambda p: (-sum(core.weight(p, q) for q in core.adj.get(p, ()) if q in c), p))
+            places = self._circle_places(core, c)
+            out.append({"id": i, "size": len(c), "places": places, "top": ranked[:5], "_ranked": ranked})
+        firsts = Counter((x["places"][0].get("name") if x["places"] else None) for x in out)
+        for x in out:
+            first = x["places"][0].get("name") if x["places"] else None
+            lead = self.eng._pname(x["top"][0]) if x["top"] else ""
+            if first and firsts[first] == 1:
+                x["label"] = short(first, 40)
+            elif first:                      # several circles meet there: add who leads this one
+                x["label"] = short(f"{first} · {lead.split()[0] if lead else ''}", 40)
+            else:
+                x["label"] = short(lead, 40)
+        return out
+
+    # network ─────────────────────────────────────────────────────────────────────────────────────
+    MAX_CIRCLES = MAX_GROUPS                # every circle has a colour of its own
+    NETWORK_TTL = 600.0
+
+    def network(self, limit=None) -> dict:
+        """His circles: the worlds he lives in (evidence.worlds_from), each made of the small group chats,
+        meeting series and workplace that share its people, named after its lasting place (the gateway
+        gives them human names). Members on strong evidence only, real people only. Someone in two or
+        more worlds (a workplace does not count) is a bridge.
+
+        Owner 2026-11-19 on the first version: "show lines, make it more interactive and if I zoom in show
+        more people". So every member comes (up to `limit`, at most MAX_CIRCLE_NODES) with `rank`, the
+        order in which the apps reveal people as he zooms in, and the strong ties between them are drawn:
+        each person's strongest ties to people ranked above them, so lines appear with the dots."""
+        limit = clamp(limit, DEFAULT_NODES, 10, MAX_CIRCLE_NODES)
+        if self._contexts_fn is not None:
+            return self._network(limit)
+        return self._cached(("network", limit), self.NETWORK_TTL, lambda: self._network(limit))
+
+    def _units(self, net, cx, real, today) -> list:
+        """Everything a circle can be made of: small groups, meeting series, organisations."""
+        units = []
+        for ns, g in cx.groups.items():
+            ms = {p for p in g.members if real(p)}
+            if not g.small or len(ms) < 2:
+                continue
+            e = _ev._ev("group", _ev.STRONG, 1, id=ns, title=g.title or f"group {ns[7:]}", date=g.last, first=g.first,
+                        link=g.link, members=g.size if g.listed else None, place={"ns": ns, "kind": "group", "name": g.title})
+            if not g.listed:
+                e["writers"] = g.size
+            units.append(_ev.Unit("group", g.title or f"group {ns[7:]}", ms, g.first, g.last, e, {p: [e] for p in ms},
+                                  g.link, ns))
+        since = (today - timedelta(days=365)).isoformat()
+        recent = [m for m in cx.meetings.values() if m.date >= since]
+        df = Counter()
+        for m in recent:
+            df.update({("p", p) for p in m.attendees} | {("t", t) for t in set(m.topics)})
+        for t in _ev.threads(recent):
+            if len(t) < 3:
+                continue
+            count = Counter(p for m in t for p in m.attendees)
+            ms = {p for p, c in count.items() if c >= 2 and real(p)}
+            if len(ms) < 2:
+                continue
+            title, _, _ = _ev.thread_title(t, lambda x: x, self.eng._pname, df, len(recent))
+            src = cx._meeting_ev("attended", _ev.STRONG, {m.id for m in t})
+            why = {p: [cx._meeting_ev("attended", _ev.STRONG, {m.id for m in t if p in m.attendees})] for p in ms}
+            units.append(_ev.Unit("meetings", title, ms, t[0].date, t[-1].date, src, why, None, "meetings:" + t[0].id))
+        for d, o in cx.orgs.items():
+            ms = {p for p in o.members if real(p)}
+            if len(ms) < 3:
+                continue
+            e = _ev._ev("org", _ev.STRONG, len(ms), id=d, title=o.name)
+            seen = sorted(x for x in (last_contact(cx, p) for p in ms) if x)     # a workplace is as alive as its people
+            units.append(_ev.Unit("org", o.name, ms, seen[0] if seen else "", seen[-1] if seen else "", e,
+                                  {p: [e] for p in ms}, None, "org:" + d))
+        return units
+
+    def _network(self, limit: int) -> dict:
+        net = self._net()
+        owner = net["owner"]
+        pg = net["g"]
+        cx = self.contexts()
+        today = self.now().date()
+
+        def real(p):
+            return p and p != owner and p not in net["skip"] and not junk_reason(self.eng._pname(p))
+
+        units = self._units(net, cx, real, today)
+        close = {p: cx.score(owner, p) for u in units for p in u.members}
+        top_c = max(close.values(), default=0.0)
+        close = {p: (math.log1p(s) / math.log1p(top_c) if top_c > 0 else 0.0) for p, s in close.items()}
+        chosen, dropped = _ev.worlds_from(units, today.isoformat(), self.MAX_CIRCLES, close)
+        circles_of: dict = defaultdict(list)
+        for i, w in enumerate(chosen):
+            for p in w.members:
+                circles_of[p].append(i)
+        # their own circle first: the smallest group or meeting series; a workplace only says where they
+        # work, so it never makes someone a bridge (everyone at Org A would be one)
+        for p, cs in circles_of.items():
+            cs.sort(key=lambda i: (chosen[i].kind == "org", len(chosen[i].members), i))
+
+        def places(p):
+            return [i for i in circles_of[p] if chosen[i].kind != "org"]
+        everyone = set(circles_of)
+        strength = {p: cx.score(owner, p) for p in everyone}
+        ties = circle_ties(cx, everyone)
+        last = {p: last_contact(cx, p) for p in everyone}
+        importance = person_importance(everyone, strength, ties, {p: len(places(p)) for p in everyone}, last, today)
+        order, leads = reveal_order(importance, [w.members for w in chosen])
+        leads_of = [sorted(w.members, key=lambda p: (-importance[p], p))[:CIRCLE_LEADS] for w in chosen]
+        rank = {p: (1.0 - i / (len(order) - 1)) if len(order) > 1 else 1.0 for i, p in enumerate(order)}
+        people = order[:limit]
+        kept = set(people)
+        degree = Counter()
+        for a, b in ties:
+            degree[a] += 1
+            degree[b] += 1
+        top = max((strength[p] for p in people), default=1.0) or 1.0
+        g = Graph("network", "Your circles")
+        g.max_edges = MAX_EDGES if limit <= MAX_NODES else CIRCLE_EDGES_PER_PERSON * limit
+        for p in people:
+            cs = circles_of[p]
+            labels = [chosen[i].label for i in cs]
+            ev = [e for i in cs for u in chosen[i].units if p in u.members for e in u.why.get(p, [])][:12]
+            meta = {"circle": cs[0], "circles": cs, "importance": round(importance[p], 3), "ties": degree[p]}
+            if last[p]:
+                meta["last"] = last[p]
+            if p in leads:
+                meta["lead"] = True
+            d = self._person_node(
+                net, p, group=cs[0] if cs[0] < MAX_GROUPS else -1,
+                weight=math.sqrt(strength[p] / top) if strength[p] else 0.2,
+                subtitle=" · ".join(labels[:3]), detail=("in " + ", ".join(f"«{l}»" for l in labels[:4])),
+                flags=["bridge"] if len(places(p)) > 1 else [], meta=meta, evidence=ev)
+            d["rank"] = round(rank[p], 4)
+            g.add(d)
+        # lines: strong ties only (a small group both are in, a meeting both took part in); being named
+        # together is never drawn here, and a workplace alone is the circle, not a line
+        own = {p: circles_of[p][0] for p in people}
+        for a, b in prune_ties({k: v for k, v in ties.items() if k[0] in kept and k[1] in kept},
+                               {p: i for i, p in enumerate(order)}, pg):
+            strong = cx.strong(a, b)
+            extra = {"rank": round(min(rank[a], rank[b]), 4)}
+            if own[a] != own[b]:
+                extra["bridge"] = True
+            g.edge(a, b, ties[(a, b)], sorted({e["kind"] for e in strong}), evidence_text(strong, 2), strong,
+                   _ev.STRONG, extra=extra)
+        groups = []
+        for i, w in enumerate(chosen):
+            a = w.anchor
+            ms = sorted(w.members, key=lambda p: -importance[p])
+            src = [u.evidence for u in w.units][:12]
+            d = {"id": i, "circle": i, "key": world_key(w), "label": short(w.label, 60), "title": a.title,
+                 "kind": w.kind, "size": len(w.members), "shown": len(w.members & kept),
+                 "color": i if i < MAX_GROUPS else -1,
+                 "top": sorted(w.members & kept, key=lambda p: (-strength[p], p))[:5], "evidence": src,
+                 "places": [e["place"] for e in src if e.get("place")],
+                 "members": ms, "leads": leads_of[i]}
+            if a.link:
+                d["link"] = a.link
+            if w.last:
+                d["last"] = w.last
+            if w.merged:
+                d["merged"] = w.merged[:20]
+            met = circle_meetings(cx, w.members)
+            if met:
+                d["meetings"] = met
+            groups.append(d)
+        bridges = [p for p in people if len(places(p)) > 1]
+        return g.to_dict(
+            layout="contexts", groups=groups,
+            bridges=[{"id": p, "name": self.eng._pname(p), "score": float(len(circles_of[p])), "circles": circles_of[p]}
+                     for p in bridges],
+            dropped=dropped[:30],
+            metrics={"people": len(everyone), "circles": len(chosen), "candidates": len(units),
+                     "dropped": len(dropped), "ties": len(ties)},
+            truncated={"total": len(everyone), "shown": len(people)})
+
+    # person ──────────────────────────────────────────────────────────────────────────────────────
+    def _resolve(self, who: str, field: str):
+        who = (who or "").strip()
+        if not who:
+            raise ApiError(400, f"{field} is required (a registry person id p_… or a name)")
+        p, note, dis = self.eng._resolve(who)
+        if dis:
+            pl = self.eng._people()
+            cands = []
+            try:
+                res = pl.resolve(who)
+                cands = [{"id": c.id, "name": c.name, "hint": c.hint()} for c in res.candidates[:10]]
+            except Exception:
+                pass
+            raise ApiError(409, f"'{who}' matches several people", candidates=cands)
+        if p is None:
+            raise ApiError(404, f"'{who}' is not in the people registry")
+        return p
+
+    def person(self, who: str, limit=None) -> dict:
+        """Someone's network on strong evidence: the people they share a direct chat, a small group or
+        a meeting with (him excluded: everyone is tied to him), best first, and the ties among those."""
+        limit = clamp(limit, 40, 5, MAX_NODES)
+        net = self._net()
+        p = self._resolve(who, "id")
+        owner = net["owner"]
+        cx = self.contexts()
+        pg = net["g"]
+        plf = self._place_fn()
+        exclude = set(net["skip"]) | ({owner} - {None})
+        nb = sorted((q for q in cx.neighbours(p.id) - exclude if not junk_reason(self.eng._pname(q))),
+                    key=lambda q: (-cx.score(p.id, q), q))
+        if not nb:
+            out = self.path(p.id, "", limit)
+            out["note"] = "they share no chat, small group or meeting with anyone but you: this is how you know them"
+            return out
+        keep = [p.id] + nb[: limit - 1]
+        circles = {}
+        for q in keep:
+            gs = sorted(cx._groups(q) & cx._groups(p.id), key=lambda ns: (-len(cx.groups[ns].members), ns)) if q != p.id else []
+            circles[q] = gs[0] if gs else ("meetings" if q != p.id and cx._meetings(q) & cx._meetings(p.id) else None)
+        order = [c for c, _ in Counter(c for c in circles.values() if c).most_common(MAX_GROUPS)]
+        slot = {c: i for i, c in enumerate(order)}
+        top = max((cx.score(p.id, q) for q in nb), default=1.0) or 1.0
+        g = Graph("person", f"Network around {p.name}")
+        for q in keep:
+            c = circles.get(q)
+            e = [] if q == p.id else self._evidence(cx, p.id, q, pg, plf)
+            label = (cx.groups[c].title or f"group {c[7:]}") if c and c in cx.groups else ("meetings together" if c else "")
+            g.add(self._person_node(net, q, group=slot.get(c, -1), weight=1.0 if q == p.id else math.sqrt(cx.score(p.id, q) / top),
+                                    subtitle=label, detail=f"{len(nb)} people" if q == p.id else evidence_text(e),
+                                    focus=q == p.id, pin=(0.0, 0.0) if q == p.id else None,
+                                    meta={"circle": slot.get(c)}, evidence=e or None))
+        pairs = sorted({_nw._key(a, b) for a in keep for b in keep if a < b and cx.score(a, b) > 0},
+                       key=lambda k: (k[0] != p.id and k[1] != p.id, -cx.score(*k), k))[: 3 * len(keep)]
+        for a, b in pairs:
+            e = self._evidence(cx, a, b, pg, plf)
+            g.edge(a, b, cx.score(a, b), [x["kind"] for x in e], evidence_text(e), e)
+        groups = [{"id": slot[c], "label": (cx.groups[c].title or f"group {c[7:]}") if c in cx.groups else "meetings together",
+                   "size": sum(1 for v in circles.values() if v == c), "circle": slot[c], "color": slot[c]} for c in order]
+        return g.to_dict(subject={"id": p.id, "name": p.name, "link": person_link(p.id)}, groups=groups,
+                         metrics={"ties": len(nb)}, truncated={"total": len(nb) + 1, "shown": len(keep)})
+
+    # path ────────────────────────────────────────────────────────────────────────────────────────
+    def path(self, to: str, src: str = "", limit=None) -> dict:
+        """How he (or `src`) knows `to`, on strong evidence only: what ties them directly (their chat,
+        the small groups and the meetings they share), the people both actually talk to (best first,
+        by the weaker of the two ties), else the shortest chain of such ties. People merely named
+        together with them come apart in `summary.alsoMentioned`, never as nodes."""
+        limit = clamp(limit, 30, 5, MAX_NODES)
+        net = self._net()
+        pg, owner = net["g"], net["owner"]
+        pt = self._resolve(to, "to")
+        if src and src.strip():
+            ps = self._resolve(src, "from")
+        else:
+            ps = self.eng._people().owner()
+            if ps is None:
+                raise ApiError(503, "the registry has no owner record")
+        if ps.id == pt.id:
+            raise ApiError(400, "the same person on both sides")
+        you = ps.id == owner
+        cx = self.contexts()
+        plf = self._place_fn()
+
+        def ev(a, b):
+            return self._evidence(cx, a, b, pg, plf)
+        g = Graph("path", f"How you know {pt.name}" if you else f"{ps.name} and {pt.name}")
+        if you:
+            g.add(node(ps.id, "you", "You", name=ps.name, group=0, weight=1.0, focus=True, pin=(-0.82, 0.0)))
+        else:
+            g.add(self._person_node(net, ps.id, group=0, weight=1.0, focus=True, pin=(-0.82, 0.0)))
+        direct = self._with_facts(cx, ps.id, pt.id, ev(ps.id, pt.id))
+        strong_direct = [e for e in direct if e["strength"] == _ev.STRONG]
+        g.add(self._person_node(net, pt.id, group=0, weight=1.0, focus=True, pin=(0.82, 0.0),
+                                detail=evidence_text(direct) or "nothing ties you directly", evidence=direct))
+        room = limit - 2
+        # where they actually talk: one square per chat or small group, one for the meetings together
+        places = []
+        for e in strong_direct[: min(5, room)]:
+            pl = e.get("place") or {"ns": e.get("id") or e["kind"], "kind": "other", "name": e.get("title")}
+            places.append(pl)
+            nid = "ns:" + pl["ns"]
+            sub = {"dm": "direct chat", "email": "email", "group": f"group, {e.get('members') or '?'} members",
+                   "attended": f"{e['count']} meeting{'s' if e['count'] != 1 else ''} together"}.get(e["kind"], pl["kind"])
+            g.add(node(nid, "place", pl.get("name") or place_text(pl), name=pl.get("name") or place_text(pl), group=2,
+                       weight=0.5, subtitle=sub, place=pl, link=e.get("link") or person_link(pl.get("person")),
+                       evidence=[e]))
+            g.edge(ps.id, nid, 1.0, [pl["kind"]], evidence_text([e]), [e], _ev.STRONG)
+            g.edge(nid, pt.id, 1.0, [pl["kind"]], evidence_text([e]), [e], _ev.STRONG)
+        room -= len(places)
+        exclude = set(net["skip"]) | ({owner} - {None}) | {ps.id, pt.id}
+        both = (cx.neighbours(ps.id) & cx.neighbours(pt.id)) - exclude
+        mutual = sorted(((m, min(cx.score(ps.id, m), cx.score(m, pt.id))) for m in both
+                         if not junk_reason(self.eng._pname(m))), key=lambda t: (-t[1], t[0]))
+        mtop = max((w for _, w in mutual), default=1.0) or 1.0
+        for m, w in mutual[: min(room, 24)]:
+            with_them = ev(m, pt.id)
+            g.add(self._person_node(net, m, group=1, weight=math.sqrt(w / mtop), subtitle="mutual contact",
+                                    detail=evidence_text(with_them), flags=["mutual"]))
+            for a, b in ((ps.id, m), (m, pt.id)):
+                e = ev(a, b)
+                g.edge(a, b, max(cx.score(a, b), 0.05), [x["kind"] for x in e], evidence_text(e), e)
+        if direct:
+            g.edge(ps.id, pt.id, max(cx.score(ps.id, pt.id), 0.05), [x["kind"] for x in direct], evidence_text(direct), direct)
+        chain = None
+        if not strong_direct and not mutual:
+            chain = self._strong_chain(cx, ps.id, pt.id, avoid={owner, *net["skip"]} - {None, ps.id, pt.id})
+            if chain:
+                for k, p in enumerate(chain[1:-1], 1):
+                    x = -0.82 + 1.64 * k / (len(chain) - 1)
+                    e = ev(chain[k - 1], p)
+                    g.add(self._person_node(net, p, group=1, weight=0.6, subtitle="chain", pin=(x, 0.0), flags=["chain"],
+                                            detail=evidence_text(e)))
+                for a, b in zip(chain, chain[1:]):
+                    e = ev(a, b)
+                    g.edge(a, b, max(cx.score(a, b), 1.0), [x["kind"] for x in e], evidence_text(e), e)
+        # named together with both, not contacts: listed apart, never drawn
+        named = ((pg.neighbours(ps.id) & pg.neighbours(pt.id)) | (self._named_with(cx, pt.id) & self._named_with(cx, ps.id))) \
+            - exclude - {m for m, _ in mutual} - set(chain or [])
+        named = sorted((m for m in named if not junk_reason(self.eng._pname(m))),
+                       key=lambda m: (-min(pg.weight(ps.id, m), pg.weight(m, pt.id)), m))
+        also = []
+        for m in named[:12]:
+            e = [x for x in ev(m, pt.id) if x["strength"] == _ev.WEAK][:2] or ev(m, pt.id)[:2]
+            also.append({"id": m, "name": self.eng._pname(m), "link": person_link(m), "evidence": e})
+        return g.to_dict(
+            subject={"id": pt.id, "name": pt.name, "link": person_link(pt.id)},
+            source={"id": ps.id, "name": ps.name, "you": you},
+            summary={"direct": bool(strong_direct), "places": places, "mutual": [m for m, _ in mutual[:24]],
+                     "mutualTotal": len(mutual), "chain": chain, "directEvidence": direct,
+                     "alsoMentioned": also, "alsoMentionedTotal": len(named)},
+            groups=[{"id": 0, "label": "you and them" if you else "the two people", "color": 0},
+                    *([{"id": 1, "label": "mutual contacts" if mutual else "chain of people", "color": 1}] if mutual or chain else []),
+                    *([{"id": 2, "label": "chats, groups, meetings", "color": 2}] if places else [])])
+
+    def _with_facts(self, cx, a: str, b: str, evs: list[dict]) -> list[dict]:
+        """The facts behind a pair's `fact` evidence, as items (sentence, day, the meeting it came from)."""
+        if not any(e["kind"] == "fact" for e in evs):
+            return evs
+        try:
+            with self.eng.driver.session() as s:
+                rows = [r.data() for r in s.run(
+                    "MATCH (x:Entity {person_id: $a})-[e:RELATES_TO]-(y:Entity {person_id: $b}) "
+                    "RETURN DISTINCT e.uuid AS uuid, e.fact AS fact, e.group_id AS g, e.valid_at AS v, e.episodes AS eps "
+                    "ORDER BY v DESC LIMIT 40", a=a, b=b)]
+        except Exception:
+            return evs
+        by_ns: dict = defaultdict(list)
+        for r in rows:
+            item = {"id": r["uuid"] or "", "title": short(r["fact"], 200)}
+            if iso_day(r["v"]):
+                item["date"] = iso_day(r["v"])
+            for ep in (r["eps"] or [])[:3]:
+                m = cx.meetings.get("m:" + str(ep))
+                if m and m.link:
+                    item["link"] = m.link
+                    break
+            by_ns[r["g"]].append(item)
+        for e in evs:
+            if e["kind"] == "fact" and by_ns.get(e.get("id")):
+                e["items"] = by_ns[e["id"]][: _ev.MAX_ITEMS]
+        return evs
+
+    @staticmethod
+    def _named_with(cx, p: str) -> set:
+        """Everyone named in a meeting that names (or was attended by) p."""
+        mids = cx.named_in.get(p, set()) | cx.attended.get(p, set())
+        out = set()
+        for mid in mids:
+            m = cx.meetings[mid]
+            out |= m.named | m.attendees
+        return out
+
+    @staticmethod
+    def _strong_chain(cx, src: str, dst: str, avoid=(), max_hops: int = 4) -> list[str] | None:
+        """The fewest strong hops from src to dst, the strongest first among equals."""
+        if src == dst:
+            return [src]
+        prev = {src: None}
+        frontier = [src]
+        for _ in range(max_hops):
+            nxt = []
+            for u in frontier:
+                for v in sorted(cx.neighbours(u), key=lambda v: (-cx.score(u, v), v)):
+                    if v in prev or (v in avoid and v != dst):
+                        continue
+                    prev[v] = u
+                    if v == dst:
+                        out = [v]
+                        while prev[out[-1]] is not None:
+                            out.append(prev[out[-1]])
+                        return out[::-1]
+                    nxt.append(v)
+            frontier = nxt
+            if not frontier:
+                break
+        return None
+
+    # meetings ────────────────────────────────────────────────────────────────────────────────────
+    _MEETING_NAME = re.compile(r"^Meeting:\s*(.*?)\s*\((\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\)\s*$")
+
+    def meeting_ids(self) -> dict:
+        """(date, 'HH:MM') -> [(title, recording id)] from the vault's `Real Meetings/<date>/*.md` front
+        matter (meeting_id is Meeting Sync's recording id, the one suslik://meeting/<id> opens)."""
+        if self._meeting_ids and time.monotonic() - self._meeting_ids[0] < 600:
+            return self._meeting_ids[1]
+        out: dict = defaultdict(list)
+        root = os.path.join(self.vault_dir or "", "Real Meetings")
+        if self.vault_dir and os.path.isdir(root):
+            for dirpath, _, files in os.walk(root):
+                for f in files:
+                    if not f.endswith(".md"):
+                        continue
+                    try:
+                        with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
+                            text = fh.read(6000)
+                    except OSError:
+                        continue
+                    fm = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
+                    if not fm:
+                        continue
+                    props = dict(re.findall(r"^([A-Za-z_]\w*):[ \t]*(.*?)[ \t]*$", fm.group(1), re.M))
+                    mid, d, t = props.get("meeting_id", "").strip("'\""), props.get("date", "").strip("'\""), \
+                        props.get("time", "12:00").strip("'\"")
+                    title = re.search(r"^# (.+)$", text[fm.end():], re.M)
+                    if mid and d:
+                        out[(d, t)].append(((title.group(1).strip() if title else ""), mid))
+        self._meeting_ids = (time.monotonic(), dict(out))
+        return self._meeting_ids[1]
+
+    def recording_id(self, episode_name: str) -> str | None:
+        m = self._MEETING_NAME.match(episode_name or "")
+        if not m:
+            return None
+        cands = self.meeting_ids().get((m.group(2), m.group(3)), [])
+        exact = [mid for t, mid in cands if t == m.group(1)]
+        if exact:
+            return exact[0]
+        return cands[0][1] if len(cands) == 1 else None
+
+    def meetings(self, days=None, limit=None) -> dict:
+        days = clamp(days, 60, 7, 730)
+        limit = clamp(limit, DEFAULT_NODES, 10, MAX_NODES)
+        return self._cached(("meetings", days, limit), self.MEETINGS_TTL, lambda: self._meetings(days, limit))
+
+    def _meetings(self, days: int, limit: int) -> dict:
+        since = self.now() - timedelta(days=days)
+        noise, params = self.eng._meeting_noise()
+        with self.eng.driver.session() as s:
+            rows = [r.data() for r in s.run(
+                "MATCH (m:Episodic {group_id: 'meetings'}) WHERE m.valid_at >= $since "
+                "OPTIONAL MATCH (m)-[:MENTIONS]->(x:Entity) WHERE " + noise + " "
+                "RETURN m.uuid AS uuid, m.name AS name, m.valid_at AS at, "
+                "collect(DISTINCT {name: x.name, pid: x.person_id}) AS xs ORDER BY at DESC",
+                since=since, **params)]
+        total = len(rows)
+        mlimit = max(4, min(24, limit // 3))
+        rows = rows[:mlimit]
+        count: Counter = Counter()
+        pid_of: dict = {}
+        for r in rows:
+            seen = set()
+            for x in r["xs"]:
+                if not x or not x.get("name"):
+                    continue
+                key = x["pid"] or ("t:" + x["name"].casefold())
+                if key in seen:
+                    continue
+                seen.add(key)
+                count[key] += 1
+                if x["pid"]:
+                    pid_of[key] = x["pid"]
+                else:
+                    pid_of.setdefault(key, x["name"])
+        shared = [k for k, c in count.most_common() if c >= 2][: max(0, limit - len(rows))]
+        top = max((count[k] for k in shared), default=1) or 1
+        g = Graph("meetings", f"Meetings of the last {days} days")
+        n_people = n_topics = 0
+        for r in rows:
+            name = re.sub(r"^\s*(?:meeting|встреча)\s*:\s*", "", r["name"] or "", flags=re.I)
+            name = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*$", "", name)
+            day = iso_day(r["at"])
+            rid = self.recording_id(r["name"] or "")
+            g.add(node("m:" + r["uuid"], "meeting", _day_label(day) or name, name=name, group=0, weight=0.8,
+                       subtitle=day, link=meeting_link(rid), meta={"date": day, "recordingId": rid}))
+        for k in shared:
+            if k.startswith("t:"):
+                n_topics += 1
+                g.add(node(k, "topic", pid_of[k], group=2, weight=math.sqrt(count[k] / top),
+                           subtitle=f"in {count[k]} meetings", meta={"meetings": count[k]}))
+            else:
+                n_people += 1
+                pname = self.eng._pname(pid_of[k])
+                g.add(node(pid_of[k], "person", pname, group=1, weight=math.sqrt(count[k] / top),
+                           subtitle=f"in {count[k]} meetings", link=person_link(pid_of[k]), meta={"meetings": count[k]}))
+        for r in rows:
+            for x in r["xs"]:
+                if x and x.get("name"):
+                    key = x["pid"] or ("t:" + x["name"].casefold())
+                    target = pid_of[key] if not key.startswith("t:") else key
+                    g.edge("m:" + r["uuid"], target, 1.0, ["mention"])
+        threads, loose = self._threads(since)
+        return g.to_dict(
+            groups=[{"id": 0, "label": "meetings", "color": 0}, {"id": 1, "label": "people", "color": 1},
+                    {"id": 2, "label": "topics", "color": 2}],
+            metrics={"meetings": total, "shownMeetings": len(rows), "people": n_people, "topics": n_topics, "days": days,
+                     "threads": len(threads)},
+            truncated={"total": total, "shown": len(rows)},
+            threads=threads, loose=loose)
+
+    _ORG_WORDS = re.compile(r"\b(foundation|university|labs?|inc|ltd|bank|capital|ventures|fund|group|summit|conference|"
+                            r"protocol|network|school|institute|college|club|company|corp|council|team|project)\b", re.I)
+
+    def _first_names(self) -> set:
+        """Single-word names the registry knows people by (Мира, Robin): a topic that is one of these is
+        someone nobody linked, not a subject."""
+        def build():
+            pl = self.eng._people()
+            out = set()
+            try:
+                with pl._lock:
+                    pl._fresh()
+                    for r in pl.reg.db.execute("SELECT a.text FROM alias a JOIN person p ON p.id = a.person_id "
+                                               "WHERE p.status = 'active'"):
+                        t = (r["text"] or "").strip()
+                        if t and " " not in t and t[:1].isupper():
+                            out.add(t.casefold())
+            except Exception:
+                pass
+            return out
+        return self._cached("first_names", 3600.0, build)
+
+    _ADDRESS = re.compile(r"\b\d{5}\b|\d+\s+\w+.*\b(road|street|st|ave|avenue|blvd|drive|way|lane)\b|\b(улица|проспект|ул\.)",
+                          re.I)
+
+    @classmethod
+    def _person_like(cls, name: str) -> bool:
+        """'Jordan Rivera', 'Иван Петров': a name nobody linked, not a subject (they belong in avatars)."""
+        toks = name.split()
+        return 2 <= len(toks) <= 3 and all(re.fullmatch(r"[A-ZА-ЯЁ][a-zа-яё'\-]+", t) for t in toks) \
+            and not cls._ORG_WORDS.search(name)
+
+    def _threads(self, since) -> tuple[list[dict], list[dict]]:
+        """The meetings since `since` as storylines (evidence.threads), topics merged across languages
+        (the same folded spelling, one edit apart, or their embeddings evidence.TOPIC_MERGE_THRESHOLD alike)."""
+        cx = self.contexts()
+        day = iso_day(since)
+        ms = sorted((m for m in cx.meetings.values() if m.date and m.date >= day), key=lambda m: (m.date, m.time, m.id))
+        if not ms:
+            return [], []
+        first = self._first_names()
+        raw = [t for m in ms for t in m.topics
+               if not self._person_like(t) and t.casefold() not in first and not self._ADDRESS.search(t) and len(t) <= 60]
+        freq = Counter(raw)
+        names = [n for n, _ in freq.most_common(400)]
+        vectors = {}
+        try:
+            with self.eng.driver.session() as s:
+                for r in s.run("MATCH (m:Episodic {group_id: 'meetings'})-[:MENTIONS]->(x:Entity) "
+                               "WHERE m.valid_at >= $since AND x.person_id IS NULL WITH DISTINCT x "
+                               "WHERE x.name IN $names AND x.name_embedding IS NOT NULL RETURN x.name AS n, x.name_embedding AS v",
+                               names=names, since=since):
+                    if r["n"] not in vectors:
+                        vectors[r["n"]] = list(r["v"][: _ev.DIMS])
+        except Exception:
+            vectors = {}
+        canon = _ev.merge_topics(raw, vectors)
+        shown: dict = {}
+        for k, v in canon.items():
+            shown[k] = v
+        view = []
+        for m in ms:
+            ts = list(dict.fromkeys(canon[t] for t in m.topics if t in canon and t in freq))
+            view.append(_ev.Meeting(m.id, m.title, m.date, m.time, m.rid, set(m.attendees), set(m.named), ts, m.event))
+        df = Counter()
+        for m in view:
+            df.update({("p", p) for p in m.attendees} | {("t", t) for t in set(m.topics)})
+
+        def mjson(m):
+            d = {"id": m.id, "title": m.title, "date": m.date, "people": sorted(m.attendees),
+                 "topics": [t for t in m.topics if df[("t", t)] >= 2][:6]}
+            if m.time:
+                d["time"] = m.time
+            if m.rid:
+                d["recordingId"] = m.rid
+                d["link"] = m.link
+            return d
+        out, used = [], set()
+        for t in _ev.threads(view):
+            title, topics, people = _ev.thread_title(t, lambda x: x, self.eng._pname, df, len(view))
+            used |= {m.id for m in t}
+            out.append({"id": "th:" + t[0].id[2:], "title": short(title, 80), "topics": topics,
+                        "people": [{"id": p, "name": self.eng._pname(p), "link": person_link(p), "count": c} for p, c in people[:12]],
+                        "meetings": [mjson(m) for m in t]})
+        loose = [mjson(m) for m in view if m.id not in used]
+        return out, loose
+
+    # pulse ───────────────────────────────────────────────────────────────────────────────────────
+    def pulse(self, months=None, limit=None) -> dict:
+        months = clamp(months, 12, 3, 24)
+        limit = clamp(limit, 15, 1, 50)
+        return self._cached(("pulse", months, limit), self.PULSE_TTL, lambda: self._pulse(months, limit))
+
+    def _namespaces_of_people(self) -> dict[str, str]:
+        """namespace -> active registry person id, for every person's own Telegram chat and email."""
+        from people_link import gmail_namespace, tg_namespace
+        pl = self.eng._people()
+        out: dict[str, str] = {}
+        with pl._lock:
+            pl._fresh()
+            reg = pl.reg
+            for r in reg.db.execute("SELECT kind, value, person_id FROM identifier WHERE kind IN ('tg', 'email')"):
+                pid = reg.resolve(r["person_id"])
+                ns = tg_namespace(r["value"]) if r["kind"] == "tg" else gmail_namespace(r["value"])
+                if ns in out and out[ns] != pid:
+                    out[ns] = ""                       # shared by two people: says nothing about either
+                else:
+                    out[ns] = pid
+        return {ns: p for ns, p in out.items() if p}
+
+    def _pulse(self, months: int, limit: int) -> dict:
+        from engine import ASSISTANT_NAMESPACES
+        net = self._net()
+        skip = set(net["skip"]) | ({net["owner"]} - {None})
+        owners = {ns: p for ns, p in self._namespaces_of_people().items() if ns not in ASSISTANT_NAMESPACES}
+        with self.eng.driver.session() as s:
+            eps = [r.data() for r in s.run(
+                "MATCH (e:Episodic) WHERE e.group_id IN $nss RETURN e.group_id AS g, e.valid_at AS v",
+                nss=sorted(owners))]
+            marks = {r["k"]: r["v"] for r in (x.data() for x in s.run(
+                "MATCH (e:Episodic) WHERE e.group_id STARTS WITH 'tg_' OR e.group_id STARTS WITH 'gmail_' "
+                "OR e.group_id = 'meetings' "
+                "WITH CASE WHEN e.group_id STARTS WITH 'tg_' THEN 'telegram' "
+                "WHEN e.group_id STARTS WITH 'gmail_' THEN 'email' ELSE 'meetings' END AS k, e.valid_at AS v "
+                "RETURN k, max(v) AS v"))}
+        # a meeting counts for the people who took part in it, not for everyone it named
+        mts = [{"p": p, "v": m.date} for m in self.contexts().meetings.values() for p in m.attendees]
+        return pulse_from(eps, mts, owners, marks, skip, self.eng._pname, self.now().date(), months, limit)
+
+    # health ──────────────────────────────────────────────────────────────────────────────────────
+    def health(self) -> dict:
+        return self._cached("health", self.HEALTH_TTL, self._health)
+
+    def _health(self) -> dict:
+        from engine import ASSISTANT_NAMESPACES
+        now = self.now()
+        with self.eng.driver.session() as s:
+            ns_rows = [r.data() for r in s.run(
+                "MATCH (e:Episodic) RETURN e.group_id AS g, count(e) AS c, max(e.valid_at) AS newest, "
+                "min(e.valid_at) AS oldest, max(e.created_at) AS written")]
+            recent = [r.data() for r in s.run(
+                "MATCH (e:Episodic) WHERE e.created_at >= $since RETURN e.group_id AS g, e.created_at AS at",
+                since=now - timedelta(days=7))]
+            ent = s.run("MATCH (n:Entity) RETURN count(n) AS n, count(n.person_id) AS linked").single()
+            facts = s.run("MATCH ()-[e:RELATES_TO]->() RETURN count(e) AS n").single()["n"]
+            bare = s.run("MATCH (n:Entity) WHERE NOT (n)-[:RELATES_TO]-() RETURN count(n) AS n").single()["n"]
+            dates = s.run(
+                "MATCH ()-[e:RELATES_TO]->() RETURN "
+                "sum(CASE WHEN e.valid_at > $soon THEN 1 ELSE 0 END) AS future, "
+                "sum(CASE WHEN e.valid_at < $old THEN 1 ELSE 0 END) AS before1990, "
+                "sum(CASE WHEN e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at "
+                "THEN 1 ELSE 0 END) AS invalidBeforeValid, "
+                "sum(CASE WHEN e.valid_at IS NULL THEN 1 ELSE 0 END) AS undated",
+                soon=now + timedelta(days=1), old=datetime(1990, 1, 1, tzinfo=timezone.utc)).single()
+        registry = self._registry_stats()
+        try:
+            net = self._net()
+            network = {"people": len(net["g"].nodes), "ties": len(net["g"].w), "circles": len(net["circles"])}
+        except ApiError:
+            network = None
+        return health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, {
+            "entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts, "entitiesWithoutFacts": bare,
+        }, dict(dates.data()), registry, network, modules=_modules(),
+            extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports))
+
+    EXPORTS_TTL = 600.0
+
+    def _exports(self) -> dict:
+        """catalog id -> {"where", "lastWrite"}: when each source's export last wrote a note in the vault.
+        A source fed by the owner's uploads (Google Maps timeline) has its upload status instead."""
+        out = {}
+        for c in CATALOG:
+            if c["vault"] and self.vault_dir:
+                last = vault_last_write(os.path.join(self.vault_dir, c["vault"]))
+                out[c["id"]] = {"where": f"vault/{c['vault']}", "lastWrite": last} if last else None
+        try:
+            with open(self.maps_status_file, encoding="utf-8") as f:
+                up = json.load(f)
+        except (OSError, ValueError):
+            up = None
+        if isinstance(up, dict):
+            out["location"] = upload_export(up)
+        return out
+
+    def _registry_stats(self) -> dict | None:
+        pl = self.eng._people()
+        if pl is None:
+            return None
+        with pl._lock:
+            pl._fresh()
+            db = pl.reg.db
+            st = dict(db.execute("SELECT status, count(*) FROM person GROUP BY status").fetchall())
+            pend = db.execute("SELECT count(*) FROM candidate WHERE state = 'pending'").fetchone()[0]
+            kinds = dict(db.execute("SELECT kind, count(*) FROM identifier GROUP BY kind").fetchall())
+        return {"active": st.get("active", 0), "merged": st.get("merged", 0), "pendingQuestions": pend,
+                "identifiers": kinds}
+
+    # issues ──────────────────────────────────────────────────────────────────────────────────────
+    ISSUE_KINDS = ("stale_source", "junk_person", "duplicate", "unnamed_group", "stray_namespace", "bad_date")
+
+    def issues(self, kind: str = "all", limit=None) -> dict:
+        limit = clamp(limit, 50, 1, 200)
+        kinds = self.ISSUE_KINDS if kind in ("", "all") else tuple(k for k in kind.split(",") if k)
+        bad = [k for k in kinds if k not in self.ISSUE_KINDS]
+        if bad:
+            raise ApiError(400, f"unknown issue kind {bad[0]}", kinds=list(self.ISSUE_KINDS))
+        every = self._cached("issues", self.ISSUES_TTL, self._issues)
+        items = [i for i in every if i["kind"] in kinds]
+        counts = Counter(i["kind"] for i in every)
+        return {"view": "issues", "kinds": list(self.ISSUE_KINDS),
+                "counts": {k: counts.get(k, 0) for k in self.ISSUE_KINDS},
+                "items": items[:limit], "truncated": {"total": len(items), "shown": min(limit, len(items))}}
+
+    def _issues(self) -> list[dict]:
+        out: list[dict] = []
+        out += [i for i in stale_issues(self.health())]
+        net = self._net()
+        out += self._junk(net)
+        out += self._duplicates(net)
+        out += self._groups()
+        out += self._stray()
+        out += self._dates()
+        rank = {"high": 0, "medium": 1, "low": 2}
+        return sorted(out, key=lambda i: (rank[i["severity"]], -i.get("score", 0), i["id"]))
+
+    def _junk(self, net) -> list[dict]:
+        """Registry 'people' that are services, bots, lists or nameless: by their name, or because the
+        summary of their own chat calls them a bot. Only the ones in the network (they pollute graphs)."""
+        pl = self.eng._people()
+        g = net["g"]
+        people = [p for p in (pl.person(x) for x in g.nodes) if p is not None and not p.owner]
+        found: dict[str, str] = {}
+        for p in people:
+            why = junk_reason(p.name)
+            if why:
+                found[p.id] = why
+        own = [{"pid": p.id, "ns": ns, "names": sorted({p.name, *p.aliases})} for p in people
+               if p.id not in found for ns in p.namespaces if ns.startswith("tg_")]
+        if own:
+            with self.eng.driver.session() as s:
+                rows = [r.data() for r in s.run(
+                    "UNWIND $own AS o MATCH (n:Entity {group_id: o.ns}) WHERE n.name IN o.names "
+                    "RETURN o.pid AS pid, n.summary AS summary", own=own)]
+            for r in rows:
+                if r["pid"] not in found and BOT_SUMMARY.search((r["summary"] or "")[:200]):
+                    found[r["pid"]] = "their own chat describes them as a bot"
+        out = []
+        for pid, why in found.items():
+            name = self.eng._pname(pid)
+            ties = len(g.adj.get(pid, ()))
+            out.append(issue(
+                "junk_person", pid, "high" if ties >= 5 else "medium",
+                (f"«{name}» may be a bot, not a person" if why.startswith("their own chat") else f"«{name}» is listed as a person"),
+                f"{why}; linked to {ties} people in your network",
+                subject={"type": "person", "id": pid, "name": name, "link": person_link(pid)}, score=ties,
+                actions=[act_open(pid), act_rename(pid, name),
+                         act_unavailable("hide", "Not a person",
+                                         "the people registry has no 'not a person' state yet; rename it or ask Suslik"),
+                         act_ask(f"«{name}» ({pid}) in my people registry is not a real person. What is it, and how "
+                                 f"should we clean it up?")]))
+        return out
+
+    def _duplicates(self, net) -> list[dict]:
+        """Likely one person in two records: the registry's own pending questions, then active records
+        with the same full name, then records sharing a full-name alias (never pairs marked different)."""
+        pl = self.eng._people()
+        seen, out = set(), []
+        with pl._lock:
+            pl._fresh()
+            db = pl.reg.db
+            not_same = {tuple(sorted(r)) for r in db.execute("SELECT a, b FROM not_same").fetchall()}
+            pairs = [(r["a"], r["b"], "the registry asks: same person?", r["score"])
+                     for r in db.execute("SELECT a, b, score FROM candidate WHERE state = 'pending' ORDER BY score DESC")]
+            for grp in db.execute(
+                    "SELECT group_concat(id, ' ') AS ids FROM person WHERE status = 'active' AND display_name LIKE '% %' "
+                    "GROUP BY lower(display_name) HAVING count(*) > 1"):
+                ids = sorted(grp["ids"].split())
+                pairs += [(ids[0], b, "same full name", 0.9) for b in ids[1:]]
+            for grp in db.execute(
+                    "SELECT group_concat(DISTINCT a.person_id) AS ids FROM alias a JOIN person p ON p.id = a.person_id "
+                    "WHERE p.status = 'active' AND a.norm LIKE '% %' GROUP BY a.norm HAVING count(DISTINCT a.person_id) > 1"):
+                ids = sorted(grp["ids"].split(","))
+                pairs += [(ids[0], b, "share a full-name alias", 0.8) for b in ids[1:]]
+        g = net["g"]
+        for a, b, why, score in pairs:
+            a, b = pl.reg.resolve(a), pl.reg.resolve(b)
+            key = tuple(sorted((a, b)))
+            if a == b or key in seen or key in not_same:
+                continue
+            pa, pb = pl.person(a), pl.person(b)
+            if pa is None or pb is None:
+                continue
+            seen.add(key)
+            inside = (a in g.nodes) + (b in g.nodes)
+            out.append(issue(
+                "duplicate", f"{key[0]}+{key[1]}", "medium" if inside else "low",
+                f"«{pa.name}» and «{pb.name}» may be one person", f"{why}; {pa.hint()} / {pb.hint()}",
+                subject={"type": "pair", "a": {"id": a, "name": pa.name, "link": person_link(a)},
+                         "b": {"id": b, "name": pb.name, "link": person_link(b)}},
+                score=round(float(score or 0) + inside, 3),
+                actions=[act_open(a), act_open(b), act_merge(a, b), act_different(a, b)]))
+        return out
+
+    def _groups(self) -> list[dict]:
+        """Group chats without a name in the roster: the bot's answers say 'group 1000000042'."""
+        names = getattr(self.eng, "group_names", {})
+        with self.eng.driver.session() as s:
+            rows = [r.data() for r in s.run(
+                "MATCH (e:Episodic) WHERE e.group_id STARTS WITH 'tgchat_' "
+                "RETURN e.group_id AS g, count(e) AS c, max(e.valid_at) AS last")]
+        out = []
+        for r in sorted(rows, key=lambda r: -r["c"]):
+            ns = r["g"]
+            if names.get(ns):
+                continue
+            title = self.titles.get(ns[7:])
+            out.append(issue(
+                "unnamed_group", ns, "low" if title else "medium",
+                f"Group {ns[7:]} has no name in the roster" + (f" (Telegram calls it «{title}»)" if title else ""),
+                f"{r['c']} episodes, last {iso_day(r['last']) or '?'}; "
+                + ("the apps show Telegram's title, the bot's answers still say the number" if title
+                   else "no title found in the Telegram notes either"),
+                subject={"type": "group", "ns": ns, "name": title, "suggestedName": title}, score=r["c"],
+                actions=[act_unavailable("name", "Name it", "only the web People panel (graph-ui) can name a group today"),
+                         act_ask(f"The Telegram group {ns} has no name in my roster"
+                                 + (f"; Telegram calls it «{title}»" if title else "") + ". What is it?")]))
+        return out
+
+    def _stray(self) -> list[dict]:
+        """Namespaces outside the known sources: facts written there are found by no per-chat question."""
+        with self.eng.driver.session() as s:
+            rows = [r.data() for r in s.run(
+                "MATCH (e:Episodic) WHERE NOT (e.group_id STARTS WITH 'tg_' OR e.group_id STARTS WITH 'tgchat_' "
+                "OR e.group_id STARTS WITH 'gmail_' OR e.group_id STARTS WITH 'notes_' "
+                "OR e.group_id IN ['meetings', 'location']) "
+                "WITH e ORDER BY e.created_at DESC "
+                "RETURN e.group_id AS g, count(e) AS c, max(e.created_at) AS last, collect(e.name)[..3] AS names")]
+        out = []
+        for r in rows:
+            ns = r["g"] or "(none)"
+            out.append(issue(
+                "stray_namespace", ns, "medium" if r["c"] else "low",
+                f"{r['c']} episodes in the namespace «{ns}»",
+                f"last written {iso_day(r['last']) or '?'}: " + "; ".join(short(n, 40) for n in r["names"]),
+                subject={"type": "namespace", "ns": ns, "episodes": r["c"], "examples": [short(n, 80) for n in r["names"]]},
+                score=r["c"], actions=[act_ask(f"The graph has {r['c']} episodes in the namespace «{ns}» "
+                                               f"(e.g. {short(r['names'][0] if r['names'] else '', 60)}). "
+                                               "Where should they live?")]))
+        return out
+
+    def _dates(self) -> list[dict]:
+        """Facts that end before they start, and facts dated more than a year ahead."""
+        now = self.now()
+        with self.eng.driver.session() as s:
+            rows = [r.data() for r in s.run(
+                "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) "
+                "WHERE (e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at) "
+                "OR e.valid_at > $far "
+                "RETURN e.uuid AS uuid, e.fact AS fact, e.group_id AS g, e.valid_at AS valid, e.invalid_at AS invalid "
+                "LIMIT 100", far=now + timedelta(days=365))]
+        out = []
+        for r in rows:
+            valid, invalid = iso_day(r["valid"]), iso_day(r["invalid"])
+            why = (f"ends {invalid} before it starts {valid}" if invalid and valid and invalid < valid
+                   else f"dated {valid}, more than a year ahead")
+            pl = place(self.eng, r["g"] or "", self.titles)
+            out.append(issue(
+                "bad_date", r["uuid"] or (r["g"] + ":" + short(r["fact"], 30)), "low", short(r["fact"], 120),
+                f"{why}; in {place_text(pl)}",
+                subject={"type": "fact", "uuid": r["uuid"], "fact": short(r["fact"], 300), "validAt": valid,
+                         "invalidAt": invalid, "place": pl},
+                actions=[act_ask(f"This fact in my graph has a wrong date ({why}): «{short(r['fact'], 200)}». "
+                                 "What is the right date?")]))
+        return out
+
+
+def _day_label(day: str) -> str:
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", day or "")
+    if not m:
+        return ""
+    return f"{int(m.group(3))} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(m.group(2)) - 1]}"
+
+
+# ── issues: words and actions ───────────────────────────────────────────────────────────────────
+
+_JUNK = [
+    (re.compile(r"^\s*telegram\s*$", re.I), "Telegram's service account"),
+    (re.compile(r"(backup|sync|notification|newsletter|no-?reply|support\b|\bnews\b)", re.I), "named like a service"),
+    (re.compile(r"(\bbot\b|\bбот\b)", re.I), "named like a bot"),
+    (re.compile(r"(channel|канал\b|\bgroup\b|группа)", re.I), "named like a channel or group"),
+    (re.compile(r"^[^@\s]+@[^@\s]+\.\w+$"), "no name, only an email address"),
+    (re.compile(r"\?"), "named like a question"),
+    (re.compile(r"^[\W\d_]+$"), "no letters in the name"),
+]
+BOT_SUMMARY = re.compile(r"(\bbot\b|\bбот\b|telegram[- ]bot|бот в telegram)", re.I)
+
+
+def junk_reason(name: str) -> str | None:
+    for rx, why in _JUNK:
+        if rx.search(name or ""):
+            return why
+    return None
+
+
+def issue(kind, ident, severity, title, detail, subject, actions, score=0) -> dict:
+    return {"id": f"{kind}:{ident}", "kind": kind, "severity": severity, "title": title, "detail": detail,
+            "subject": subject, "actions": actions, "score": score}
+
+
+def act_open(pid) -> dict:
+    return {"kind": "open", "label": "Open", "link": person_link(pid), "available": bool(person_link(pid))}
+
+
+def act_rename(pid, name) -> dict:
+    return {"kind": "rename", "label": "Rename", "available": True, "method": "POST",
+            "path": f"/api/v1/meetings/v1/people/{pid}/rename", "body": {"name": name}, "input": "name"}
+
+
+def act_merge(a, b) -> dict:
+    return {"kind": "merge", "label": "Same person", "available": True, "method": "POST",
+            "path": f"/api/v1/meetings/v1/people/{a}/same", "body": {"other": b}}
+
+
+def act_different(a, b) -> dict:
+    return {"kind": "different", "label": "Different people", "available": True, "method": "POST",
+            "path": f"/api/v1/meetings/v1/people/{a}/different", "body": {"other": b}}
+
+
+def act_ask(prompt: str) -> dict:
+    return {"kind": "ask", "label": "Ask Suslik", "available": True, "prompt": short(prompt, 400)}
+
+
+def act_unavailable(kind: str, label: str, why: str) -> dict:
+    return {"kind": kind, "label": label, "available": False, "why": why}
+
+
+# ── pure parts of pulse and health (unit-tested without a database) ────────────────────────────
+
+def _months_back(today: date, n: int) -> list[str]:
+    y, m = today.year, today.month
+    out = []
+    for _ in range(n):
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    return out[::-1]
+
+
+def pulse_from(eps, mts, owners: dict, marks: dict, skip: set, pname, today: date, months: int, limit: int) -> dict:
+    """Active days per person: a day counts when their own chat or email thread has an episode that day,
+    or a recorded meeting names them. Each source is judged up to its own newest data (`marks`), so a
+    source that stopped importing does not make everyone in it look like they faded.
+
+    fading: at least 2 active days a month over the 6 months before the last 2, and at most a quarter of
+    that in the last 2. rising: at least 2 a month in the last 2, at most 3 days in the year before.
+    lately: anyone active in the last 14 days of their source."""
+    marks = {k: iso_day(v) for k, v in marks.items() if iso_day(v)}
+    cap = today.isoformat()
+    days: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    for r in eps:
+        p = owners.get(r["g"])
+        d = iso_day(r["v"])
+        if p and d and p not in skip and d <= cap:
+            days[p]["telegram" if r["g"].startswith("tg_") else "email"].add(d)
+    for r in mts:
+        d = iso_day(r["v"])
+        if r["p"] and d and r["p"] not in skip and d <= cap:
+            days[r["p"]]["meetings"].add(d)
+    labels = _months_back(today, months)
+
+    def window(src, a_days, b_days):
+        end = date.fromisoformat(min(marks.get(src) or cap, cap))
+        return (end - timedelta(days=a_days)).isoformat(), (end - timedelta(days=b_days)).isoformat()
+    rows = []
+    for p, by in days.items():
+        recent = base = prior = lately = 0
+        for src, ds in by.items():
+            r0, r1 = window(src, 60, 0)
+            b0, _ = window(src, 240, 0)
+            y0, _ = window(src, 425, 0)
+            l0, _ = window(src, 14, 0)
+            recent += sum(1 for d in ds if r0 < d <= r1)
+            base += sum(1 for d in ds if b0 < d <= r0)
+            prior += sum(1 for d in ds if y0 < d <= r0)
+            lately += sum(1 for d in ds if l0 < d <= r1)
+        every = set().union(*by.values())
+        per_month = Counter(d[:7] for d in every)
+        rows.append({"id": p, "recent": recent / 2.0, "base": base / 6.0, "prior": prior, "lately": lately,
+                     "months": [per_month.get(m, 0) for m in labels], "last": max(every), "first": min(every),
+                     "sources": {k: len(v) for k, v in sorted(by.items())},
+                     "year": sum(per_month.get(m, 0) for m in labels)})
+
+    def item(r, why=""):
+        d = {"id": r["id"], "name": pname(r["id"]), "link": person_link(r["id"]), "months": r["months"],
+             "recentPerMonth": round(r["recent"], 1), "beforePerMonth": round(r["base"], 1),
+             "lately": r["lately"], "last": r["last"], "first": r["first"], "sources": r["sources"]}
+        if why:
+            d["why"] = why
+        return d
+    fading = sorted((r for r in rows if r["base"] >= 2 and r["recent"] <= 0.25 * r["base"]),
+                    key=lambda r: (-(r["base"] - r["recent"]), r["id"]))
+    rising = sorted((r for r in rows if r["recent"] >= 2 and r["prior"] <= 3),
+                    key=lambda r: (-r["recent"], r["id"]))
+    lately = sorted((r for r in rows if r["lately"] > 0), key=lambda r: (-r["lately"], r["last"], r["id"]))
+    top = sorted((r for r in rows if r["year"] > 0), key=lambda r: (-r["year"], r["id"]))
+    return {
+        "view": "pulse", "months": labels, "asOf": marks, "today": cap,
+        "fading": [item(r, f"{r['base']:.1f} active days a month before, {r['recent']:.1f} lately") for r in fading[:limit]],
+        "rising": [item(r, f"{r['recent']:.1f} active days a month lately, new this year") for r in rising[:limit]],
+        "lately": [item(r) for r in lately[:limit]],
+        "top": [item(r) for r in top[:limit]],
+        "counts": {"people": len(rows), "fading": len(fading), "rising": len(rising), "lately": len(lately)},
+    }
+
+
+SOURCES = [
+    # id, label, matcher, expected days between imports (None: imported by hand, never "stale")
+    ("telegram", "Telegram chats", lambda g, a: g.startswith("tg_") and g not in a, 2),
+    ("groups", "Telegram groups", lambda g, a: g.startswith("tgchat_"), 2),
+    ("whatsapp", "WhatsApp chats", lambda g, a: g.startswith("wa_"), 2),
+    ("wagroups", "WhatsApp groups", lambda g, a: g.startswith("wachat_"), 2),
+    ("email", "Email", lambda g, a: g.startswith("gmail_"), 2),
+    ("meetings", "Recorded meetings", lambda g, a: g == "meetings", 7),
+    # the owner's Telegram chat with the assistant: fed by the Telegram import like any chat
+    ("assistant", "Assistant's own chat", lambda g, a: g in a, 2),
+    ("location", "Location history", lambda g, a: g == "location", None),
+    ("notes", "Notes and diary", lambda g, a: g.startswith("notes_"), None),
+    ("other", "Other namespaces", lambda g, a: True, None),
+]
+
+# Every source the bot has, in the graph or not (the design notes §5 Health, `catalog`). module: the
+# MODULES entry it comes with (None: listed when it has graph data or its vault folder exists; "extra": listed
+# when HEALTH_EXTRA_SOURCES names it). graph: the SOURCES ids holding its data (empty: never in the graph).
+# vault: the folder its export writes, for export.lastWrite. how: one plain sentence on how it gets here.
+CATALOG = [
+    {"id": "telegram", "label": "Telegram", "module": "telegram", "graph": ("telegram", "groups", "assistant"),
+     "vault": "Telegram", "how": "Backed up daily and fed into the graph daily."},
+    {"id": "whatsapp", "label": "WhatsApp", "module": "whatsapp", "graph": ("whatsapp", "wagroups"),
+     "vault": "WhatsApp", "how": "Backed up daily from the phone's Google Drive backup and fed into the graph daily, "
+                                 "newest months first; groups of more than 25 people stay out."},
+    {"id": "gmail", "label": "Gmail", "module": "gmail", "graph": ("email",), "vault": "Gmail",
+     "how": "Imported and fed into the graph daily."},
+    {"id": "meetings", "label": "Recorded meetings", "module": "meetings", "graph": ("meetings",),
+     "vault": "Real Meetings", "how": "Fed into the graph daily."},
+    {"id": "calendar", "label": "Google Calendar", "module": "calendar", "graph": (), "vault": "Calendar",
+     "how": "Exported to the vault every hour; Suslik reads it directly, it is not fed into the graph."},
+    {"id": "contacts", "label": "Google Contacts", "module": "calendar", "graph": (), "vault": None,
+     "how": "Synced daily into the people registry, which names people across sources; not fed into the graph."},
+    {"id": "location", "label": "Google Maps timeline", "module": None, "graph": ("location",), "vault": "Maps",
+     "how": "Fed into the graph by itself whenever a Timeline export from the phone is sent to the assistant "
+            "(Google Takeout no longer includes Timeline)."},
+    {"id": "notes", "label": "Notes and diary", "module": None, "graph": ("notes",), "vault": None,
+     "how": "Fed into the graph by hand (notes-feeder); no daily job."},
+    {"id": "garmin", "label": "Garmin", "module": "extra", "graph": (), "vault": None,
+     "how": "Synced every 30 minutes for Suslik to read; not fed into the graph."},
+    {"id": "slack", "label": "Slack", "module": "extra", "graph": (), "vault": None,
+     "how": "Read live by Suslik; neither backed up nor fed into the graph."},
+]
+
+
+def _modules() -> set[str] | None:
+    """MODULES from the instance settings; None (everything on) when unset or unreadable."""
+    try:
+        import instance_settings as settings
+        mods = settings.get_list("MODULES")
+    except Exception:  # noqa: BLE001 — health must not fail on settings
+        return None
+    return set(mods) or None
+
+
+def _extra_sources() -> set[str]:
+    try:
+        import instance_settings as settings
+        return set(settings.get_list("HEALTH_EXTRA_SOURCES"))
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def vault_last_write(root: str, depth: int = 3, max_entries: int = 60000) -> str:
+    """ISO time of the newest .md written under `root` (at most `depth` folders down), "" if none."""
+    newest, seen, stack = 0.0, 0, [(root, 0)]
+    while stack and seen < max_entries:
+        d, level = stack.pop()
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                seen += 1
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if level < depth:
+                            stack.append((e.path, level + 1))
+                    elif e.name.endswith(".md"):
+                        newest = max(newest, e.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    continue
+    return datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if newest else ""
+
+
+def source_of(g: str, assistant) -> str:
+    for sid, _, match, _ in SOURCES:
+        if match(g or "", assistant):
+            return sid
+    return "other"
+
+
+UPLOAD_LATE_H = 6   # an export the owner sent that is not in the graph after this long: the source is behind
+
+
+def upload_export(up: dict) -> dict:
+    """The catalog `export` of an upload-fed source from scripts/maps_upload.py's status file."""
+    last = up.get("lastUpload") or {}
+    return {"where": "phone export", "lastWrite": last.get("at", ""), "upload": {
+        "lastUpload": last.get("at", ""), "newest": up.get("newestAt", ""), "lastIngest": up.get("lastIngest") or "",
+        "pending": [p.get("at", "") for p in up.get("pending") or []]}}
+
+
+def _apply_upload(a: dict, up: dict, now: datetime) -> str | None:
+    """A source the owner feeds by sending an export: it is as new as his last export, so no age makes it
+    stale. Its newest data is the export's (a trip episode is dated by its first day) once the graph has
+    it; it is behind only while an export he sent waits more than UPLOAD_LATE_H. Returns a warning."""
+    pending = [t for t in up.get("pending") or [] if t]
+    if not pending and up.get("newest", "") > a["newest"]:
+        a["newest"] = up["newest"]
+    a.update(lastUpload=up.get("lastUpload", ""), lastIngest=up.get("lastIngest", ""), pendingUploads=len(pending))
+    late = [t for t in pending if (_age_days(now, t) or 0) * 24 > UPLOAD_LATE_H]
+    a["status"] = "stale" if late else "ok"
+    if late:
+        return f"the export sent {min(late)[:10]} is not in the graph after {UPLOAD_LATE_H} h"
+    return None
+
+
+def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: dict, registry, network,
+                modules: set[str] | None = None, extra=(), exports: dict | None = None) -> dict:
+    owner = {g: c["id"] for c in CATALOG for g in c["graph"]}
+    agg = {sid: {"id": sid, "label": label, "namespaces": 0, "episodes": 0, "newest": "", "oldest": "", "lastWrite": "",
+                 "expectEveryDays": every, "written24h": 0, "written7d": 0, "catalog": owner.get(sid)}
+           for sid, label, _, every in SOURCES}
+    for r in ns_rows:
+        a = agg[source_of(r["g"], assistant)]
+        a["namespaces"] += 1
+        a["episodes"] += r["c"]
+        for key, val in (("newest", iso_time(r["newest"])), ("lastWrite", iso_time(r["written"]))):
+            if val and val > a[key]:
+                a[key] = val
+        old = iso_time(r.get("oldest"))
+        if old and (not a["oldest"] or old < a["oldest"]):
+            a["oldest"] = old
+    on = (lambda m: True) if modules is None else (lambda m: m in modules)
+    # A source that belongs in the graph but has nothing there yet still gets a card: "Behind", 0 episodes.
+    expected = {c["graph"][0] for c in CATALOG if c["graph"] and c["module"] not in (None, "extra") and on(c["module"])}
+    day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for r in recent:
+        a = agg[source_of(r["g"], assistant)]
+        a["written7d"] += 1
+        if iso_time(r["at"]) >= day_ago:
+            a["written24h"] += 1
+    warnings, sources = [], []
+    for sid, label, _, every in SOURCES:
+        a = agg[sid]
+        a["inGraph"] = a["episodes"] > 0
+        if not a["episodes"]:
+            if sid in expected:
+                a.update(ageDays=None, dataAgeDays=None, status="stale")
+                sources.append(a)
+            continue
+        age = None
+        if a["lastWrite"]:
+            try:
+                age = (now - datetime.fromisoformat(a["lastWrite"].replace("Z", "+00:00"))).total_seconds() / 86400
+            except ValueError:
+                age = None
+        a["ageDays"] = round(age, 1) if age is not None else None
+        up = ((exports or {}).get(a["catalog"]) or {}).get("upload")
+        late = _apply_upload(a, up, now) if up and every is None else None
+        data_age = _age_days(now, a["newest"])
+        a["dataAgeDays"] = round(data_age, 1) if data_age is not None else None
+        # Stale: no write for longer than the import cadence, or writes that bring nothing newer (an
+        # import that runs but finds no new messages). Meetings' newest data is the last recording, so
+        # their cadence is a week.
+        if up and every is None:
+            if late:
+                warnings.append({"level": "warn", "source": sid, "text": f"{label}: {late}"})
+        elif every is None:
+            a["status"] = "manual"
+        elif age is None or age > every or (data_age is not None and data_age > every + 1):
+            a["status"] = "stale"
+            warnings.append({"level": "warn", "source": sid,
+                             "text": f"{label}: newest data {a['newest'][:10] or 'none'}"
+                                     + (f" ({int(data_age)} days old)" if data_age is not None else "")
+                                     + f", last import {a['lastWrite'][:10] or 'never'}"})
+        else:
+            a["status"] = "ok"
+        if sid == "other":
+            warnings.append({"level": "info", "source": sid,
+                             "text": f"{a['episodes']} episodes in namespaces outside the known sources"})
+        sources.append(a)
+    total = {"namespaces": sum(a["namespaces"] for a in agg.values()), "episodes": sum(a["episodes"] for a in agg.values()),
+             **counts}
+    catalog = catalog_from(agg, modules, extra, exports or {})
+    missing = [c for c in catalog if not c["inGraph"] and c["graphSources"]]
+    for c in missing:
+        warnings.append({"level": "warn", "source": c["id"], "text": f"{c['label']}: not in the graph yet. {c['how']}"})
+    outside = [c["label"] for c in catalog if not c["graphSources"]]
+    if outside:
+        # Said plainly where today's apps look (they show "warn" lines); an app that shows `catalog` can drop it.
+        warnings.append({"level": "warn", "source": "catalog",
+                         "text": f"Not in the graph: {', '.join(outside)}. Suslik reads them directly."})
+    return {"view": "health", "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "totals": total, "sources": sources,
+            "catalog": catalog, "dates": {k: int(v or 0) for k, v in dates.items()}, "registry": registry,
+            "network": network, "warnings": warnings}
+
+
+def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict) -> list[dict]:
+    """Every source the bot has: is it in the graph, how much, and one plain sentence on how it gets there."""
+    out = []
+    for c in CATALOG:
+        parts = [agg[g] for g in c["graph"]]
+        episodes = sum(p["episodes"] for p in parts)
+        if c["module"] == "extra":
+            if c["id"] not in set(extra):
+                continue
+        elif c["module"] is None:
+            if not episodes and not exports.get(c["id"]):
+                continue
+        elif modules is not None and c["module"] not in modules:
+            continue
+        newest = max((p["newest"] for p in parts if p["newest"]), default="")
+        oldest = min((p["oldest"] for p in parts if p["oldest"]), default="")
+        up = (exports.get(c["id"]) or {}).get("upload")
+        if episodes:
+            note = f"In the graph: {episodes:,} episodes, {oldest[:10] or '?'} to {newest[:10] or '?'}. "
+            if up and up.get("lastUpload"):
+                note += f"Last export {up['lastUpload'][:10]}" + (
+                    ", waiting to be fed into the graph. " if up.get("pending")
+                    else f", in the graph since {up['lastIngest'][:10]}. " if up.get("lastIngest") else ". ")
+            note += c["how"]
+        elif c["graph"]:
+            note = "Not in the graph yet. " + c["how"]
+        else:
+            note = "Not in the graph. " + c["how"]
+        statuses = [p.get("status") for p in parts if p.get("status")]
+        status = ("stale" if "stale" in statuses else "ok" if "ok" in statuses else "manual" if statuses
+                  else "outside")
+        out.append({"id": c["id"], "label": c["label"], "inGraph": episodes > 0, "graphSources": list(c["graph"]),
+                    "episodes": episodes, "newest": newest, "oldest": oldest, "status": status, "how": c["how"],
+                    "note": note, "export": exports.get(c["id"])})
+    return out
+
+
+def _age_days(now: datetime, iso: str):
+    if not iso:
+        return None
+    try:
+        return (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() / 86400
+    except ValueError:
+        return None
+
+
+def stale_issues(health: dict) -> list[dict]:
+    out = []
+    for s in health.get("sources", []):
+        if s.get("status") == "stale" and not s.get("episodes"):
+            out.append(issue(
+                "stale_source", s["id"], "high", f"{s['label']}: not in the graph yet",
+                "backed up, but nothing of it has been fed into the graph",
+                subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": "", "newest": ""},
+                score=999, actions=[act_ask(f"{s['label']} is backed up but not in the graph. When will it be?")]))
+        elif s.get("status") == "stale" and s.get("pendingUploads"):
+            out.append(issue(
+                "stale_source", s["id"], "high", f"{s['label']}: an export is waiting for the graph",
+                f"sent {s.get('lastUpload', '')[:10] or '?'}, not in the graph after {UPLOAD_LATE_H} h; "
+                f"the graph has data up to {s['newest'][:10] or '?'}",
+                subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": s["lastWrite"],
+                         "newest": s["newest"]}, score=s.get("dataAgeDays") or 0,
+                actions=[act_ask(f"The {s['label']} export I sent on {s.get('lastUpload', '')[:10] or '?'} is "
+                                 "not in the graph yet. Why?")]))
+        elif s.get("status") == "stale":
+            out.append(issue(
+                "stale_source", s["id"], "high",
+                f"{s['label']}: nothing newer than {s['newest'][:10] or '?'} ({int(s.get('dataAgeDays') or 0)} days)",
+                f"last write {s['lastWrite'][:10] or 'never'}, newest data {s['newest'][:10] or '?'}; "
+                f"expected every {s['expectEveryDays']} days",
+                subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": s["lastWrite"],
+                         "newest": s["newest"]}, score=s.get("dataAgeDays") or 0,
+                actions=[act_ask(f"The graph has nothing from {s['label']} newer than {s['newest'][:10] or '?'} "
+                                 f"(last import {s['lastWrite'][:10] or 'never'}). Why is the import not bringing "
+                                 "new data?")]))
+    return out

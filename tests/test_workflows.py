@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The promises the workflows make, checked on their text: nothing is published by default,
+no secret is needed, every action is pinned, every command is one a contributor can run
+(.github/workflows/, docs/DEVELOPMENT.md)."""
+import os
+import re
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WF = os.path.join(ROOT, ".github", "workflows")
+NAMES = sorted(n for n in os.listdir(WF) if n.endswith(".yml")) if os.path.isdir(WF) else []
+pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
+
+
+def _text(name):
+    with open(os.path.join(WF, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _load(name):
+    data = yaml.safe_load(_text(name))
+    data["on"] = data.pop(True, data.get("on"))        # YAML reads the key `on` as a boolean
+    return data
+
+
+def _steps(workflow):
+    return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
+
+
+def test_the_five_workflows_exist():
+    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "test.yml"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
+    uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", _text(name), re.M)
+    assert uses or name == "release.yml"
+    for ref, rest in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{name}: {ref}"
+        assert re.search(r"#\s*v\d+\.\d+\.\d+", rest), f"{name}: {ref} has no version comment"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_no_secret_but_the_workflow_s_own_token(name):
+    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"}, name
+    assert not re.search(r"\$\{\{[^}]*\bsecrets\s*[\[)}]|toJSON\(secrets", _text(name)), name   # nor all of them at once
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_permissions_are_read_only_unless_a_job_says_why(name):
+    wf = _load(name)
+    assert wf["permissions"] == {"contents": "read"}, name
+    writers = {job: {k for k, v in spec.get("permissions", {}).items() if v == "write"}
+               for job, spec in wf["jobs"].items() if spec.get("permissions")}
+    assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"}},
+                       "release.yml": {"release": {"contents"}},
+                       "cla.yml": {"cla": {"contents", "pull-requests", "actions", "statuses"}}}.get(name, {})
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_no_pull_request_text_is_pasted_into_a_shell(name):
+    for _job, step in _steps(_load(name)):
+        assert not re.search(r"\$\{\{\s*github\.(event\.|head_ref)", step.get("run", "")), step.get("name")
+    # The one exception runs a pinned action and no step of its own: the CLA check, which must
+    # comment on pull requests from forks (test_the_cla_check_is_dormant_and_runs_no_contributed_code).
+    assert "pull_request_target" not in _text(name) or name == "cla.yml"
+
+
+def test_images_are_pushed_only_for_a_release_tag_with_the_variable_set():
+    wf, text = _load("images.yml"), _text("images.yml")
+    plan = next(s for _j, s in _steps(wf) if s.get("id") == "plan")
+    # the one place that decides: both conditions, and anything else means false
+    assert '[ "$GITHUB_REF_TYPE" = tag ] && [ "${PUBLISH_IMAGES:-}" = true ]' in plan["run"]
+    assert plan["env"] == {"PUBLISH_IMAGES": "${{ vars.PUBLISH_IMAGES }}"}
+    assert wf["jobs"]["build"]["env"]["PUBLISH"] == "${{ needs.plan.outputs.publish }}"
+    builds = [s for _j, s in _steps(wf) if "docker/build-push-action" in s.get("uses", "")]
+    assert len(builds) == 2
+    scan, multi = builds
+    assert scan["with"].get("push") is None and scan["with"]["load"] is True and scan["with"]["platforms"] == "linux/amd64"
+    assert multi["with"]["push"] == "${{ env.PUBLISH == 'true' }}"
+    assert multi["with"]["platforms"] == "linux/amd64,linux/arm64"
+    # everything that talks to the registry or signs is behind the same switch
+    for _job, step in _steps(wf):
+        if re.search(r"login-action|attest-", step.get("uses", "")):
+            assert step.get("if") == "env.PUBLISH == 'true'", step.get("name")
+    assert text.count("push: ") == 1 and "docker push" not in text
+    # the scan comes before the push, and the gate is the repository's own script
+    order = [s.get("name", s.get("uses", "")) for _j, s in _steps(wf)]
+    assert order.index("Scan with Trivy") < order.index("Build (linux/amd64 + linux/arm64); push only when publishing")
+    assert "scripts/ci-scan-gate.py" in text and "sbom: " in text and "provenance: " in text
+
+
+def test_no_other_workflow_can_push_an_image_or_write_packages():
+    for name in NAMES:
+        if name != "images.yml":
+            text = _text(name)
+            assert "packages:" not in text and "login-action" not in text and "docker push" not in text, name
+
+
+def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():
+    wf = _load("install.yml")
+    assert set(wf["on"]) == {"push", "pull_request", "schedule", "workflow_dispatch"}
+    assert wf["on"]["push"]["tags"] == ["v*"]
+    full = wf["jobs"]["e2e"]["env"]["FULL"]
+    assert "github.event_name == 'schedule'" in full and "startsWith(github.ref, 'refs/tags/v')" in full
+    run = next(s["run"] for _j, s in _steps(wf) if s.get("name") == "make e2e")
+    assert 'if [ "$FULL" = 1 ]; then make e2e-full; else make e2e; fi' in run
+
+
+def test_every_make_target_a_workflow_runs_exists_and_goes_through_scripts_dev():
+    with open(os.path.join(ROOT, "Makefile"), encoding="utf-8") as f:
+        makefile = f.read()
+    targets = dict(re.findall(r"^([a-z0-9-]+):\s*;\s*(.+)$", makefile, re.M))
+    used = set()
+    for name in NAMES:
+        for _job, step in _steps(_load(name)):
+            used |= set(re.findall(r"\bmake ([a-z0-9-]+)", step.get("run", "")))
+    assert used >= {"lint", "test", "guard", "compose", "go", "e2e", "e2e-full"}
+    for target in used:
+        assert targets.get(target, "").startswith("scripts/dev "), target
+
+
+def test_the_unit_job_runs_both_pythons_with_the_pinned_scratch_graph():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pins_for_workflows", os.path.join(ROOT, "scripts", "pins.py"))
+    pins = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pins)
+    unit = _load("test.yml")["jobs"]["unit"]
+    assert unit["strategy"]["matrix"]["python"] == ["3.11", "3.12"]
+    assert unit["services"]["neo4j"]["image"] == pins.compose_image("neo4j")
+
+
+def test_dependabot_covers_every_place_a_pin_lives():
+    with open(os.path.join(ROOT, ".github", "dependabot.yml"), encoding="utf-8") as f:
+        conf = yaml.safe_load(f)
+    by = {u["package-ecosystem"]: u for u in conf["updates"]}
+    assert set(by) == {"github-actions", "docker", "docker-compose", "pip", "gomod"}
+    assert all(u["schedule"]["interval"] == "weekly" for u in by.values())
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pins_for_dependabot", os.path.join(ROOT, "scripts", "pins.py"))
+    pins = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pins)
+    built = {"/" + m["context"] for m in pins.build_matrix()}
+    assert set(by["docker"]["directories"]) == built
+    import subprocess
+    tracked = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout.split("\n")
+    locks = {"/" + os.path.dirname(p) for p in tracked if re.fullmatch(r"(.*/)?requirements(-dev)?\.in", p)
+             and not p.startswith(("voice/", "eval/"))}
+    assert set(by["pip"]["directories"]) == locks
+    mods = {"/" + os.path.dirname(p) for p in tracked if os.path.basename(p) == "go.mod"}
+    assert set(by["gomod"]["directories"]) == mods
+
+
+def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
+    wf = _load("cla.yml")
+    assert wf["jobs"]["cla"]["if"].startswith("vars.CLA_CHECK == 'on' && ")
+    assert "pull_request_target" in wf["on"]
+    assert all("actions/checkout" not in step.get("uses", "") and "run" not in step for _, step in _steps(wf))

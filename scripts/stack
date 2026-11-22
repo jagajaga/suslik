@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# One entry point for the compose stack. Picks the compose files, the settings files and the
+# profiles of the modules that are switched on, then hands everything else to docker compose.
+#
+#   scripts/stack up -d            start what MODULES (config/instance.env) asks for
+#   scripts/stack ps | logs -f SERVICE | run --rm SERVICE ... | down
+#   scripts/stack profiles         print the profiles in use
+#   scripts/stack image-name NAME  the full name of one of the stack's own images
+#
+# IMAGE_SOURCE=build      the stack's own images are built from this checkout (the default)
+# IMAGE_SOURCE=pull       they are pulled from IMAGE_REGISTRY/IMAGE_NAMESPACE at IMAGE_TAG, and
+#                         `up`, `run` and `create` pull what is missing instead of building it
+#
+# STACK_LAYOUT=hardened   stack/compose.yml: own auth proxy, split networks, scheduler
+# STACK_LAYOUT=legacy     docker-compose.yml, the first host as it runs today. Also what an
+#                         unset STACK_LAYOUT means, so this script can never re-shape that host.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+. "$ROOT/config/instance_settings.sh"
+
+if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
+
+# Where the stack's own images come from. Build: the local names, whatever else is set.
+# Pull: the registry's names; the tag is IMAGE_TAG, else the release tag this checkout is
+# at, else `latest`.
+if [ "${IMAGE_SOURCE:-build}" = pull ]; then
+  [ -n "${IMAGE_NAMESPACE:-}" ] || {
+    echo "stack: IMAGE_SOURCE=pull needs IMAGE_NAMESPACE (owner/repository of the published images)" >&2; exit 1; }
+  IMAGE_PREFIX="${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE}"
+  [ -n "${IMAGE_TAG:-}" ] || IMAGE_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || echo latest)"
+elif [ "${IMAGE_SOURCE:-build}" = build ]; then
+  IMAGE_PREFIX=mybot IMAGE_TAG=latest
+else
+  echo "stack: IMAGE_SOURCE must be build or pull (got ${IMAGE_SOURCE})" >&2; exit 1
+fi
+export IMAGE_PREFIX IMAGE_TAG
+if [ "${1:-}" = image-name ]; then printf '%s/%s:%s\n' "$IMAGE_PREFIX" "${2:?image-name NAME}" "$IMAGE_TAG"; exit 0; fi
+
+if [ "${STACK_LAYOUT:-legacy}" = legacy ]; then
+  cd "$ROOT" && exec "${COMPOSE[@]}" "$@"
+fi
+
+if [ "${IMAGE_SOURCE:-build}" = pull ]; then
+  case "${1:-}" in
+    up) set -- up --no-build --pull missing "${@:2}" ;;
+    run|create) set -- "$1" --pull missing "${@:2}" ;;
+  esac
+fi
+
+profiles=() google=
+while IFS= read -r module; do
+  profiles+=(--profile "$module")
+  # The login portal exists only when there is a domain to put a cookie on.
+  if [ "$module" = auth ] && [ "${AUTH_MODE:-local}" = domain ]; then profiles+=(--profile authelia); fi
+  # One Google service for both Google modules (calendar events and mail drafts).
+  if [ "$module" = gmail ] || [ "$module" = calendar ]; then google=1; fi
+done < <(instance_list MODULES)
+[ -z "${google:-}" ] || profiles+=(--profile google)
+
+if [ "${1:-}" = profiles ]; then printf '%s\n' "${profiles[@]}" | grep -v '^--profile$' || true; exit 0; fi
+
+env_files=(--env-file "$(instance_settings_file)")
+[ -f "$ROOT/.env" ] && env_files+=(--env-file "$ROOT/.env")
+
+cd "$ROOT"
+exec "${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" \
+  "${env_files[@]}" "${profiles[@]}" "$@"

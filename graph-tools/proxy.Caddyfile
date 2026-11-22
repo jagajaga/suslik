@@ -1,0 +1,18 @@
+# Host-rewriting proxy in front of graph-tools (same pattern as graphiti-proxy).
+# The MCP SDK's streamable-http transport enforces a DNS-rebinding host allowlist
+# (localhost/127.0.0.1) and rejects the docker service host with 421. We're
+# server-to-server on an internal network, so this forwards with a Host it accepts.
+# OpenClaw connects here at http://graph-tools-proxy:8000/mcp.
+{
+	admin off
+	auto_https off
+}
+
+:8000 {
+	reverse_proxy graph-tools:8000 {
+		header_up Host localhost:8000
+		header_up Origin http://localhost:8000
+		# MCP streamable-http uses SSE/chunked streaming; disable response buffering.
+		flush_interval -1
+	}
+}

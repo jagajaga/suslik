@@ -1,0 +1,111 @@
+# Auth proxy, AUTH_MODE=domain: https://{{DOMAIN}} with the Authelia portal in front of every
+# panel. Rendered by scripts/stack-init.py.
+#   EDGE_TLS=auto      certificates from Let's Encrypt (needs ports 80/443 from the internet)
+#   EDGE_TLS=internal  Caddy's own CA (private networks, tests)
+#   EDGE_TLS=off       plain HTTP on :80, for a TLS-terminating proxy in front
+{
+	admin off
+#if EDGE_TLS=off
+	auto_https off
+#endif
+}
+
+(portal_auth) {
+	forward_auth authelia:9091 {
+		uri /authelia/api/verify?rd=https://{{DOMAIN}}/authelia
+		copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {{DOMAIN}}
+	}
+}
+
+{{SITE_ADDRESS}} {
+#if EDGE_TLS=internal
+	tls internal
+#endif
+	route {
+		# Identity headers are set by the portal only.
+		request_header -Remote-User
+		request_header -Remote-Groups
+		request_header -Remote-Name
+		request_header -Remote-Email
+
+		# The portal itself. It serves under /authelia; its API, assets and locales are
+		# requested from the root.
+		handle /authelia* {
+			@portal_doc not path /authelia/static/*
+			header @portal_doc Cache-Control "no-store"
+			reverse_proxy authelia:9091 {
+				header_up X-Forwarded-Proto https
+				header_up X-Forwarded-Host {{DOMAIN}}
+			}
+		}
+		@portal_assets path /api* /static* /locales*
+		handle @portal_assets {
+			reverse_proxy authelia:9091 {
+				header_up X-Forwarded-Proto https
+				header_up X-Forwarded-Host {{DOMAIN}}
+			}
+		}
+
+		# The assistant's control panel. The path is kept: it is the gateway's basePath.
+		@control path {{CONTROL_UI_PATH}}*
+		handle @control {
+			import portal_auth
+			reverse_proxy openclaw-gateway:18789 {
+				header_up X-Forwarded-Proto https
+			}
+		}
+
+		@secrets path /secure/secrets*
+		handle @secrets {
+			import portal_auth
+			handle_path /secure/secrets* {
+				reverse_proxy secrets-panel:8000 {
+					header_up X-Forwarded-Proto https
+				}
+			}
+		}
+
+		@people path /secure/people_merge*
+		handle @people {
+			import portal_auth
+			handle_path /secure/people_merge* {
+				reverse_proxy graph-ui:8000 {
+					header_up X-Forwarded-Proto https
+				}
+			}
+		}
+#if module:media
+
+		# Media links carry their own signed token; a note's <img> has no session.
+		handle_path /secure/media* {
+			reverse_proxy media-proxy:8000 {
+				header_up X-Forwarded-Proto https
+			}
+		}
+#endif
+
+		respond "Not Found" 404
+	}
+}
+#if module:sync
+
+# Obsidian LiveSync endpoint (CouchDB checks its own credentials; notes are end-to-end encrypted).
+{{SYNC_SITE_ADDRESS}} {
+#if EDGE_TLS=internal
+	tls internal
+#endif
+	reverse_proxy couchdb:5984
+}
+#endif
+#if module:meetings
+
+# Meeting recorder upload target (meeting-sync checks its own upload token).
+{{MEETINGS_SITE_ADDRESS}} {
+#if EDGE_TLS=internal
+	tls internal
+#endif
+	reverse_proxy meeting-sync:8000
+}
+#endif

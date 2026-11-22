@@ -1,0 +1,427 @@
+# Every pull request and push to main: one run, one verdict (the job "CI verdict", which is the
+# only check a merge needs to wait for). Needs no secret and no instance settings: the tests run
+# against the synthetic persona in tests/fixtures/. Every job runs a `make` target or a
+# scripts/dev command, so the same command works on a laptop (docs/DEVELOPMENT.md).
+#
+# Every pull request: lint, the publish guards (`make guard`: gitleaks on the exported tree, pins,
+# licences), gitleaks on the new commits, the unit tests in shards.
+# The rest only when the pull request touches it (scripts/ci-changes.py decides, and says what
+# and why in the run's summary): the suslik/ suites (suslik.yml), `make compose`, `make go`, the
+# setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and scan of each changed image.
+# A push to main runs all of it but the images; images.yml builds and scans those on main,
+# nightly and on tags, for both architectures.
+#
+# Runners: while the repository is private, no GitHub-hosted ones. Every job of every workflow here
+# runs on the project's CI build server (label suslik-linux; a pool of runners, memory-capped). Its
+# Docker daemon is shared: jobs name their containers by run and prune nothing, and every job keeps
+# its tools and caches in its own RUNNER_TEMP (tests/test_workflows.py, tests/test_ci_containers.py). Each job
+# carries the owner guard: this repository's branches only, never a fork's pull request
+# (scripts/check_workflows.py).
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      # Plans the run like a pull request against this base (scripts/ci-changes.py), images included:
+      # dependabot-licences.yml starts such a run for the commit it pushes, which no push event runs.
+      base:
+        description: "Run as a pull request onto this base commit (empty: everything but the images)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays: also ask the registries whether a pinned tag moved
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run of the one before; main runs every commit.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
+# python3 child (a test's fake CLI, with a clean environment) fails anywhere else.
+env:
+  AGENT_TOOLSDIRECTORY: /opt/hostedtoolcache
+  TRIVY_IMAGE: aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
+  # setup.yml's pinned Playwright image (tests/test_workflows.py keeps the two equal): the changes
+  # job chowns root-owned leftovers with it, an image the box already has from the browsers job.
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+
+jobs:
+  changes:
+    name: what changed, what to run
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
+    outputs:
+      pythons: ${{ steps.plan.outputs.pythons }}
+      shards: ${{ steps.plan.outputs.shards }}
+      gateway: ${{ steps.plan.outputs.gateway }}
+      meetings: ${{ steps.plan.outputs.meetings }}
+      compose: ${{ steps.plan.outputs.compose }}
+      go: ${{ steps.plan.outputs.go }}
+      setup: ${{ steps.plan.outputs.setup }}
+      install: ${{ steps.plan.outputs.install }}
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      # A setup browsers run from before it ran as the runner's uid left root-owned files in the
+      # shared workspace, which actions/checkout cannot delete. The first job of every run gives
+      # them back, so a run landing on such a runner heals it (setup.yml's jobs do the same).
+      - name: Give root-owned leftovers of earlier runs back to the runner's user
+        working-directory: .
+        run: |
+          if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
+            docker run --rm --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0          # the diff against the pull request's base
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+        run: python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
+
+  lint:
+    name: lint (pins, ruff, shellcheck, actionlint, reuse)
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
+      # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
+      # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the locked tools
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: make lint
+        run: make lint
+        env:
+          PYTHON: python
+          DEV_TOOLS: docker   # shellcheck and actionlint from the pinned images, as on a laptop
+      - name: make reuse (copyright and licence of every file of the exported tree)
+        run: make reuse
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/setup-e2e/package-lock.json
+      # The harness's browser tests (page driver, dry run, destinations, secrets in the log) run
+      # here too: E2E_REQUIRE_BROWSER=1 fails them instead of skipping when Chromium is missing.
+      # Chromium lives in this job's own runner.temp, never in ~/.cache/ms-playwright: every runner
+      # on the box shares that HOME, and a job untarring the cache there rewrote the files another
+      # job's Chromium was starting from ("Failed to initialize ICU", 2026-11-24).
+      - name: Install the setup-e2e harness
+        working-directory: tests/setup-e2e
+        run: npm ci
+      - name: Restore the Playwright browser cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
+      - name: Install Chromium for the harness
+        working-directory: tests/setup-e2e
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
+      - name: scripts/dev setup-e2e unit
+        timeout-minutes: 8
+        env:
+          E2E_REQUIRE_BROWSER: "1"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: scripts/dev setup-e2e unit
+
+  # The publish guards, on every change: they need gitleaks, not a graph.
+  guard:
+    name: publish guards (gitleaks on the exported tree, pins, licences)
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
+      # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
+      # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the locked test requirements
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: There are no instance settings here
+        run: test ! -e config/instance.env && test ! -e secrets.env && test ! -e .env
+      - name: make guard (public-tree export with its gitleaks scan, pins, licences)
+        run: make guard
+        env:
+          PYTHON: python
+
+  # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); both Pythons when code
+  # changed, the newest only when the change is docs, suslik/ or the Go tools.
+  unit:
+    name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
+    needs: changes
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.changes.outputs.pythons) }}
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
+      # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
+      # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install the locked test requirements
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      # A scratch graph for tests/test_people_graph.py, which loads its own synthetic data: the
+      # Memgraph stack/compose.yml pins. A step, not a service container: it needs its flags.
+      - name: Start a scratch Memgraph
+        env:
+          IMAGE: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
+        run: |
+          # The CI box's daemon is shared: a name of this job, a free port of the host's choosing.
+          name="scratch-memgraph-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}"
+          echo "MEMGRAPH=$name" >> "$GITHUB_ENV"
+          docker run -d --name "$name" -p 127.0.0.1::7687 \
+            -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
+            "$IMAGE" --telemetry-enabled=false --storage-properties-on-edges=true
+          echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp | head -1)" >> "$GITHUB_ENV"
+          for _ in $(seq 1 60); do
+            if docker exec "$name" sh -c "echo 'RETURN 1;' | mgconsole --username pgtest --password pgtestpassword" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$name"
+          exit 1
+      - name: make test
+        run: mkdir -p "$HOME" && make test
+        env:
+          PYTHON: python
+          # A home of this job: the CI box's runners share one user, and tests keep state under ~.
+          HOME: ${{ runner.temp }}/home
+          PYTEST_SHARD: ${{ matrix.shard }}
+          PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
+      - name: Stop the scratch Memgraph
+        if: always()
+        timeout-minutes: 3
+        run: '[ -z "${MEMGRAPH:-}" ] || scripts/ci-containers.sh remove-own "$MEMGRAPH"'
+
+  # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a
+  # secret committed and removed again in the same branch still fails (history is kept now).
+  history:
+    name: secrets in the new commits (gitleaks)
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks on the new commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.base || github.event.before }}
+        run: |
+          # A new branch (no "before") or an unknown base: only the last commit (the tree scan covers the rest).
+          if [ -n "$BASE" ] && ! echo "$BASE" | grep -q '^0*$' && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            range="$BASE..HEAD"
+          else
+            range="-1 HEAD"
+          fi
+          echo "range: $range"
+          "$(scripts/dev gitleaks)" git . --no-banner --redact --config .gitleaks.toml --log-opts="$range"
+      - name: No key files or dependency trees in git
+        run: |
+          bad=$(git ls-files -- '**/keys/*' 'keys/*' '**/node_modules/*' '*.token' '*.key' '*.pem' '*.p12' '*.p8' '*.jks' '*.keystore' '.env' '**/.env')
+          if [ -n "$bad" ]; then echo "tracked but must not be: $bad"; exit 1; fi
+
+  compose:
+    name: compose config (every profile combination)
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.compose == 'true'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: make compose
+        run: make compose
+
+  go:
+    name: go tools (modules verify, offline reproducible build)
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.go == 'true'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: make go
+        run: make go
+
+  pins-moved:
+    name: pinned tags still resolve to their digests
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.base == ''))
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A tag that moved was rebuilt upstream (usually OS patches): move the digest on purpose.
+      - name: scripts/pins.py verify
+        run: python3 scripts/pins.py verify
+
+  suslik:
+    name: suslik
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.meetings == 'true'
+    uses: ./.github/workflows/suslik.yml
+    with:
+      gateway: ${{ needs.changes.outputs.gateway == 'true' }}
+      meetings: ${{ needs.changes.outputs.meetings == 'true' }}
+
+  # The setup page and its gate: the proofs are re-checked on every change under setup/.
+  setup:
+    name: setup
+    needs: changes
+    if: needs.changes.outputs.setup == 'true' && github.event_name != 'schedule'
+    uses: ./.github/workflows/setup.yml
+
+  install:
+    name: install
+    needs: changes
+    # (the schedule here is the Monday pin check; install.yml has its own nightly, full)
+    if: needs.changes.outputs.install == 'true' && github.event_name != 'schedule'
+    permissions:
+      contents: read
+      actions: read   # install.yml's sweep asks whether a leftover container's run is finished
+    uses: ./.github/workflows/install.yml
+
+  # The images a pull request changes: built for amd64 from main's layer cache, scanned with the
+  # gate of images.yml. Both architectures and the publishing stay in images.yml.
+  image:
+    name: image ${{ matrix.image.name }} (amd64, scan)
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'pull_request' || inputs.base != '') && needs.changes.outputs.images != '[]'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
+    env:
+      NAME: ${{ matrix.image.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # its own builder, never the shared ~/.docker's current one (images.yml says why)
+      - id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          use: false
+          # Docker Hub allows 100 anonymous pulls an hour per address, and the CI server's 20 runners share
+          # one; a fresh builder per job has no cache of its own, so a busy run got 429 on the base
+          # images. Google's Docker Hub mirror first, Docker Hub when it misses; images are pinned
+          # by digest, so the mirror cannot change what is built.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Build (linux/amd64, for the scan)
+        # no build record artifact or job summary: buildx's trace in it holds the runner's own address
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.context }}/${{ matrix.image.dockerfile }}
+          build-args: ${{ matrix.image.build_args }}
+          platforms: linux/amd64
+          load: true
+          tags: scan/${{ matrix.image.name }}:ci
+          provenance: false
+          # read the cache images.yml writes on main; a pull request writes none (it would only
+          # push main's layers out of the repository's cache)
+          cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
+      - name: Scan with Trivy
+        env:
+          BASE: ${{ matrix.image.base }}
+        run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+
+  # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
+  verdict:
+    name: CI verdict
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
+    needs: [changes, lint, guard, history, unit, compose, go, suslik, setup, install, image]
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 5
+    steps:
+      - name: Every job that ran passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          needs = {k: v["result"] for k, v in json.loads(os.environ["NEEDS"]).items()}
+          for k, v in sorted(needs.items()):
+              print(f"{v:10} {k}")
+          bad = [k for k, v in needs.items() if v in ("failure", "cancelled")]
+          bad += [k for k in ("changes", "lint", "guard", "history", "unit") if needs[k] != "success"]
+          if bad:
+              raise SystemExit(f"not passed: {', '.join(sorted(set(bad)))}")
+          PY

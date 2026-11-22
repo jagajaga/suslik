@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Daily end-to-end pipeline (cron 12:00 + bot /run):
+#   1. incremental export of new messages + download ALL new media (no cap)
+#   2. render notes + organize media by type (idempotent), staged OUTSIDE the vault
+#   3. notes -> bridge vault (CouchDB -> LiveSync -> devices)
+#   4. ALL media -> S3 (public), mirrored to Dropbox
+# Media is NEVER stored in the vault or CouchDB, and (after a clean upload) not on
+# local disk either. Devices sync only the lightweight notes, which link to S3 URLs.
+# S3 mode is MANDATORY: media must never be staged in the vault at any step.
+#
+#   daily.sh              the whole pipeline
+#   daily.sh --no-export  skip step 1 (no Telegram session needed): render and publish what is
+#                         already in data/ — after a manual export, and for the install test
+#   daily.sh --check      print what a run would do with the current settings and exit;
+#                         with --online also ask Telegram whether the session is signed in
+#
+# Notes-only mode (no media is downloaded, media messages render as "(missing)"): when
+# TELEGRAM_MEDIA=off, or on an installation made by ./install whose `media` module is off.
+set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
+EXPORT=1 CHECK=0 ONLINE=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-export) EXPORT=0 ;;
+    --check) CHECK=1 ;;
+    --online) ONLINE=1 ;;
+    *) echo "daily.sh: unknown argument $arg" >&2; exit 2 ;;
+  esac
+done
+MEDIA_MODE=on
+if [ "${TELEGRAM_MEDIA:-on}" = off ]; then
+  MEDIA_MODE=off
+elif [ "${STACK_LAYOUT:-legacy}" = hardened ] && ! instance_list MODULES | grep -qx media; then
+  MEDIA_MODE=off
+fi
+if [ "$MEDIA_MODE" = on ]; then tb_require VAULT_HOST_DIR RCLONE_BIN MEDIA_REMOTE; else tb_require VAULT_HOST_DIR; fi
+cd "$ROOT" || exit 1
+BRIDGE_VAULT="$VAULT_HOST_DIR"
+# Encrypted media remote (primary) and the optional secondary mirror (empty = no mirror).
+MEDIA_DEST="${MEDIA_REMOTE:-}Telegram/media"
+DROPBOX="${TELEGRAM_MEDIA_MIRROR_REMOTE:-}"
+RCLONE="${RCLONE_BIN:-rclone}"
+# S3 publishing config (MEDIA_S3_ENV, default config/s3.env: S3_REMOTE, S3_PREFIX, S3_PUBLIC_BASE).
+[ -f "$S3_ENV_FILE" ] && { set -a; . "$S3_ENV_FILE"; set +a; }
+if [ "$CHECK" = 1 ]; then
+  echo "data home:    $ROOT"
+  # The session file exists from the first attempt on, signed in or not; only Telegram knows.
+  echo "session file: $([ -e config/session ] && echo present || echo "absent (never signed in)")"
+  if [ "$ONLINE" = 1 ]; then
+    if "$TDL" chat ls -o json --storage "type=bolt,path=$ROOT/config/session" 2>/dev/null | jq -e 'type == "array"' >/dev/null 2>&1; then
+      echo "signed in:    yes"
+    else
+      echo "signed in:    no (the export step will fail; sign in first)"
+    fi
+  fi
+  echo "notes go to:  $BRIDGE_VAULT/Telegram"
+  if [ "$MEDIA_MODE" = off ]; then
+    echo "media:        off (notes only; media messages render as missing)"
+  elif [ -z "${S3_REMOTE:-}" ]; then
+    echo "media:        NOT CONFIGURED: $S3_ENV_FILE does not set S3_REMOTE; a run would refuse to start"; exit 1
+  else
+    echo "media:        $MEDIA_DEST, links $([ -n "${MEDIA_PROXY_BASE:-}" ] && [ -r "${MEDIA_HMAC_SECRET_FILE:-/nonexistent}" ] && echo "through the decrypting proxy" || echo "NOT through the proxy")"
+    echo "mirror:       ${DROPBOX:-none}"
+  fi
+  exit 0
+fi
+mkdir -p logs
+LOG="logs/daily-$(date +%F).log"
+exec >> "$LOG" 2>&1
+
+# single-run lock for the whole pipeline
+LOCK="$ROOT/config/.daily.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then echo "$(date) another daily run in progress, skipping"; exit 0; fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+echo "================ DAILY RUN $(date -u +%FT%TZ) ================"
+
+# Media goes to S3 (public) + Dropbox, never the vault/CouchDB. Fail fast otherwise so
+# a misconfigured run can't fall back to staging media inside the vault.
+if [ "$MEDIA_MODE" = on ] && [ -z "${S3_REMOTE:-}" ]; then
+  echo "FATAL: S3_REMOTE unset (config/s3.env missing?). Refusing to run so media never lands in the vault."
+  exit 1
+fi
+# Stage media OUTSIDE the vault so the vault stays notes-only.
+MEDIA_STAGE="data/media-stage"; export MEDIA_STAGE; mkdir -p "$MEDIA_STAGE"
+
+EXPORT_RC=0
+if [ "$EXPORT" = 1 ]; then
+  echo "[0/6] group member counts (backup.sh leaves out groups over ${TELEGRAM_MAX_GROUP_MEMBERS:-25}) ..."
+  python3 "$BIN/group-sizes.py" || echo "  group-sizes had errors (keeping the previous counts)"
+  echo "[1/6] incremental export + download all media ..."
+  if [ "$MEDIA_MODE" = on ]; then bash "$BIN/backup.sh"; else bash "$BIN/backup.sh" --no-media; fi
+  EXPORT_RC=$?
+  [ "$EXPORT_RC" = 0 ] || echo "  backup.sh reported errors (continuing)"
+else
+  echo "[1/6] export skipped (--no-export)"
+fi
+
+echo "[2/6] render notes + organize media (staged outside the vault) ..."
+bash "$BIN/build-all.sh" --move || echo "  build-all reported errors (continuing)"
+
+echo "[3/6] sync notes -> bridge vault (content-changed only) ..."
+mkdir -p "$BRIDGE_VAULT/Telegram"
+rsync -a -c --exclude 'media/' vault/Telegram/ "$BRIDGE_VAULT/Telegram/"
+
+if [ "$MEDIA_MODE" = off ]; then
+  echo "[4-6/6] media is off: notes only"
+  echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"
+  exit "$EXPORT_RC"
+fi
+
+# S3 mode: notes link to public S3 URLs; media lives in S3 (+ Dropbox backup),
+# NOT in CouchDB and NOT on local disk. Devices sync only the lightweight notes.
+S3_OK=1
+echo "[4/6] upload ALL media -> ENCRYPTED S3 (mediacrypt, private), deleting each local file as it lands ..."
+# `move` (not copy): rclone removes each staged file the instant it's confirmed in S3,
+# so local disk frees up DURING the upload instead of holding the full staging copy to
+# the end of the run. Files that fail to upload stay on disk and retry next run.
+"$RCLONE" move "$MEDIA_STAGE" "$MEDIA_DEST" \
+  --transfers 8 --tpslimit 16 --delete-empty-src-dirs --stats 0 \
+  || { S3_OK=0; echo "  S3 upload had errors (un-uploaded files kept locally for next run)"; }
+
+echo "[5/6] refresh S3 manifest + media-stats + free local media copy ..."
+MTMP="config/.manifest.$$.tmp"
+if "$RCLONE" lsf -R --files-only "$MEDIA_DEST" \
+      > "$MTMP" 2>/dev/null && [ -s "$MTMP" ]; then
+  mv "$MTMP" config/media-manifest.txt
+  if [ "$S3_OK" = 1 ]; then
+    # step [4/6]'s `move` already drained the stage as it uploaded; this just sweeps any
+    # leftover empty dirs + the raw download dir so nothing lingers locally.
+    rm -rf "${MEDIA_STAGE:?}"/* 2>/dev/null || true
+    find data/media -mindepth 1 -delete 2>/dev/null || true
+    echo "  local media cleared ($(wc -l < config/media-manifest.txt) files live in S3 + Dropbox)"
+  else
+    echo "  S3 upload incomplete -> kept un-uploaded media locally this run"
+  fi
+else
+  rm -f "$MTMP"
+  echo "  manifest refresh failed -> keeping local media this run"
+fi
+# media-stats for the bot, straight from S3 — refreshed HERE (before the slow Dropbox
+# mirror) so /status shows the real size promptly even if Dropbox is throttled.
+"$RCLONE" size "$MEDIA_DEST" --json 2>/dev/null | python3 -c '
+import sys,json,time
+try:
+    d=json.load(sys.stdin)
+    json.dump({"size":d.get("bytes",0),"files":d.get("count",0),"ts":time.time(),"where":"s3"},
+              open("config/media-stats.json","w"))
+except Exception: pass
+' || true
+
+# Add NEW Telegram contacts to Google Contacts (ADD-ONLY: create new + append a changed
+# number to the existing same-name contact; never deletes/renames). No-op unless
+# config/google.env exists. Best-effort. Runs BEFORE the Dropbox mirror so the bot's
+# /status contacts line updates promptly. Session bolt isn't contended (backup done in [1/6]).
+if [ -f config/google.env ]; then
+  echo "[contacts] Telegram contacts -> Google Contacts (add-only) ..."
+  CJSON="config/.contacts.$$.json"
+  if "$BIN/getcontacts" -storage config/session > "$CJSON" 2>>"$LOG" && [ -s "$CJSON" ]; then
+    python3 "$BIN/sync-google-contacts.py" "$CJSON" 2>&1 || echo "  contacts sync had errors (backup unaffected)"
+  else
+    echo "  getcontacts failed; skipping contacts sync"
+  fi
+  rm -f "$CJSON"
+fi
+
+# Telegram groups and their members for meeting-sync's speaker matching (the session is free here, as above).
+echo "[groups] Telegram groups -> data/telegram-groups.json ..."
+python3 "$BIN/export-groups.py" || echo "  export-groups had errors (backup unaffected)"
+
+echo "[6/6] mirror media S3 -> Dropbox (secondary backup, runs LAST, best-effort) ..."
+# S3 is primary; Dropbox is a backup. Doing it last means a slow/throttled Dropbox mirror
+# (e.g. after a big restore backlog) never holds up notes, media-stats, or the contacts
+# sync above. Low concurrency: Dropbox rejects bursty writes (too_many_write_operations);
+# whatever doesn't finish here is healed by the next run's incremental mirror.
+if [ -n "$DROPBOX" ]; then
+  "$RCLONE" copy "$MEDIA_DEST" "$DROPBOX" \
+    --transfers 4 --tpslimit 8 --stats 0 || echo "  Dropbox copy had errors (S3 has it; next run heals)"
+else
+  echo "  TELEGRAM_MEDIA_MIRROR_REMOTE unset -> no secondary mirror"
+fi
+
+echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"
+# The notes and the media of earlier exports were handled either way; a failed export (not signed
+# in, network) still fails the run, so the scheduler and the health monitor report it.
+exit "$EXPORT_RC"

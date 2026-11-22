@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""One health monitor for suslik. Run every 30 min by health-monitor.timer.
+
+    healthcheck.py                     run all checks, alert on changes (the timer)
+    healthcheck.py --summary           weekly one-message summary (health-summary.timer)
+    healthcheck.py --list              print current problems + silences, send nothing
+    healthcheck.py --silence KEY [--days N]   stop alerting KEY for N days (default 7)
+    healthcheck.py --unsilence KEY
+
+Alerting (Telegram DM via scripts/notify-telegram.sh):
+  * a problem must be seen on 2 consecutive runs before it alerts (critical: immediately),
+  * then it re-alerts at most once a day while still broken,
+  * and a single "recovered" line is sent when an alerted problem goes away;
+  * quiet hours 22:00-09:00 (OWNER_TZ) hold everything except CRITICAL (deferred alerts go
+    out on the first run after 09:00).
+State: ~/.local/state/suslik/health-state.json. Checks and keys: docs/HEALTH.md. Stdlib only.
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
+import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import maps_upload  # noqa: E402  (where Timeline uploads land + which are in the graph)
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROJECT = settings.get("COMPOSE_PROJECT_NAME", "suslik")
+LIVE = settings.get("PROJECT_ROOT") or ROOT        # logs/data of the live checkout
+OBS = settings.get("OBSIDIAN_DIR")
+# Where the two importers keep their state. A host with OBSIDIAN_DIR has them under it; an
+# installation made by ./install has no such directory and names each one.
+TELEGRAM_HOME = f"{OBS}/telegram-backup" if OBS else settings.get("TELEGRAM_BACKUP_DIR")
+WHATSAPP_HOME = f"{OBS}/whatsapp-importer-data" if OBS else settings.get("WHATSAPP_DATA_DIR")
+
+
+def _mount_point(path: str) -> str:
+    """The filesystem mount that holds `path` (the data volume whose free space is watched)."""
+    path = os.path.realpath(path or "/")
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
+VOL = _mount_point(OBS)
+STATE_DIR = f"{HOME}/.local/state/suslik"
+STATE_FILE = f"{STATE_DIR}/health-state.json"
+BACKUP_STATUS = f"{STATE_DIR}/backup-status.json"
+UPDATE_STATUS = f"{STATE_DIR}/update-status.json"        # written daily by update-check.py
+NOTIFY = os.path.join(ROOT, "scripts", "notify-telegram.sh")
+PROBE = os.path.join(ROOT, "scripts", "mcp-probe.py")
+TZ = ZoneInfo(settings.get("OWNER_TZ", "UTC"))
+QUIET_START, QUIET_END = 22, 9
+CONFIRM_RUNS = 2
+REMIND_S = 24 * 3600
+H = 3600
+
+# Max age of a timer's last trigger before it counts as stale. Unlisted timers: 26h, or twice
+# their own interval if that is longer (so a new weekly timer does not false-alarm).
+TIMER_MAX_AGE_H = {
+    "people-notes.timer": 1, "openclaw-watch.timer": 1, "health-monitor.timer": 2,
+    "calendar-export.timer": 3, "vault-snapshot.timer": 3, "link-people.timer": 14,
+    "health-summary.timer": 8 * 24,
+}
+# The live graph database: memgraph | neo4j (config/instance.env; docs/MEMGRAPH.md). The other one
+# is stopped on purpose (kept for the rollback) and is not expected to run.
+GRAPH_BACKEND = (settings.get("GRAPH_BACKEND") or "neo4j").strip().lower()
+GRAPH_DB = "memgraph" if GRAPH_BACKEND == "memgraph" else "neo4j"
+EXPECTED_CONTAINERS = [f"{PROJECT}-{svc}-1" for svc in (
+    "openclaw-gateway", "ts-openclaw", GRAPH_DB, "graphiti-mcp", "graphiti-proxy", "graph-tools",
+    "graph-tools-proxy", "graph-ui", "media-proxy",
+)] + settings.get_list("HEALTH_EXTERNAL_CONTAINERS")   # other stacks this host runs
+# Down on purpose while the nightly backup holds Neo4j stopped (Memgraph's backup is online).
+GRAPH_CONTAINERS = {f"{PROJECT}-neo4j-1", f"{PROJECT}-graphiti-mcp-1", f"{PROJECT}-graph-tools-1"}
+# Memgraph keeps the whole graph in RAM and refuses queries past its --memory-limit.
+MEMGRAPH_MEM_WARN = 0.85
+MCP_PROBES = {f"{PROJECT}-graph-tools-1": "recall", f"{PROJECT}-graphiti-mcp-1": "get_status"}
+DISK_WARN, DISK_CRIT = min(float(settings.get("HEALTH_DISK_WARN_PCT") or 92), 94.0), 95.0
+MEM_AVAILABLE_MIN_KB = 1_500_000
+FRESHNESS_H = {"telegram": 26, "whatsapp": 72, "calendar": 3, "gmail": 26, "graph": 48,
+               "meetings": 26, "backup": 26, "restore": 26,
+               # daily at 13:45, may wait for the Telegram feeder's lock and runs at most until 11:00
+               "whatsapp_graph": 50}
+MEETING_SYNC_HEALTHZ = settings.get("MEETING_SYNC_HEALTHZ", "http://127.0.0.1:8792/healthz")
+# Installs made from stack/compose.yml (docs/PACKAGING.md): the jobs run in the scheduler
+# container instead of systemd timers, and the set of containers follows MODULES.
+SCHEDULER = os.environ.get("SCHEDULER") or settings.get("SCHEDULER", "systemd")
+HARDENED = settings.get("STACK_LAYOUT", "legacy") == "hardened"
+SCHEDULER_STATE = os.path.join(os.environ.get("MYBOT_STATE_DIR") or STATE_DIR, "scheduler")
+STACK = os.path.join(ROOT, "scripts", "stack")
+# Problem-key prefix -> the module that must be on for the problem to mean anything.
+KEY_MODULE = {"fresh:telegram": "telegram", "telegram:": "telegram", "fresh:whatsapp": "whatsapp", "whatsapp-graph:": "whatsapp",
+              "fresh:calendar": "calendar", "gtoken:": "calendar", "fresh:gmail": "gmail",
+              "fresh:meetings": "meetings", "meetings:": "meetings", "meeting-sync:": "meetings",
+              "backup:": "backup"}
+
+
+class Problem:
+    def __init__(self, key: str, msg: str, severity: str = "warn", alert: bool = True):
+        self.key, self.msg, self.severity, self.alert = key, msg, severity, alert
+
+    def __repr__(self) -> str:
+        return f"Problem({self.key!r}, {self.severity})"
+
+
+# ----------------------------------------------------------------------------- pure logic
+
+def is_quiet(now: dt.datetime) -> bool:
+    h = now.astimezone(TZ).hour
+    return h >= QUIET_START or h < QUIET_END
+
+
+def decide(state: dict, problems: list[Problem], now: float, quiet: bool):
+    """Return (new_alerts, reminders, recovered, new_state). Pure: no I/O.
+
+    new_state marks alerts as sent; the caller only persists it if the message went out."""
+    old = state.get("problems", {})
+    silenced = {k: v for k, v in state.get("silenced", {}).items() if v > now}
+    cur: dict = {}
+    new_alerts, reminders, recovered = [], [], []
+    for p in problems:
+        e = dict(old.get(p.key) or {"first": now, "seen": 0, "alerted": None})
+        e.update(seen=e["seen"] + 1, msg=p.msg, severity=p.severity, alert=p.alert)
+        cur[p.key] = e
+        if not p.alert or p.key in silenced:
+            continue
+        crit = p.severity == "critical"
+        if quiet and not crit:
+            continue
+        if e["alerted"] is None:
+            if crit or e["seen"] >= CONFIRM_RUNS:
+                new_alerts.append(p)
+                e["alerted"] = now
+        elif now - e["alerted"] >= REMIND_S:
+            reminders.append(p)
+            e["alerted"] = now
+    for key, e in old.items():
+        if key in cur or not e.get("alerted"):
+            continue
+        if quiet and e.get("severity") != "critical":
+            cur[key] = e                # hold the "recovered" note until quiet hours end
+        else:
+            recovered.append((key, e.get("msg", "")))
+    return new_alerts, reminders, recovered, {**state, "problems": cur, "silenced": silenced}
+
+
+def compose(new_alerts, reminders, recovered) -> str | None:
+    if not (new_alerts or reminders or recovered):
+        return None
+    parts = []
+    if new_alerts:
+        parts.append("🚨 New problem(s):\n" + "\n".join(
+            f"• {'‼️ ' if p.severity == 'critical' else ''}{p.msg}" for p in new_alerts))
+    if reminders:
+        parts.append("⏰ Still broken:\n" + "\n".join(f"• {p.msg}" for p in reminders))
+    if recovered:
+        parts.append("✅ Recovered:\n" + "\n".join(f"• {m}" for _, m in recovered))
+    parts.append("(silence one: healthcheck.py --silence KEY · keys: healthcheck.py --list)")
+    return truncate("\n\n".join(parts))
+
+
+def truncate(msg: str, limit: int = 3900) -> str:
+    return msg if len(msg) <= limit else msg[: limit - 20] + "\n… (truncated)"
+
+
+def timer_max_age_s(timer: str, last_us: int, next_us: int) -> float:
+    if timer in TIMER_MAX_AGE_H:
+        return TIMER_MAX_AGE_H[timer] * H
+    interval = (next_us - last_us) / 1e6 if next_us and last_us and next_us > last_us else 0
+    return max(26 * H, 2 * interval)
+
+
+def timer_problems(timers: list[dict], services: dict, now: float) -> list[Problem]:
+    """timers: systemctl list-timers JSON; services: unit -> `systemctl show` properties."""
+    out = []
+    for t in timers:
+        timer, svc = t.get("unit", ""), t.get("activates", "")
+        last, nxt = t.get("last") or 0, t.get("next") or 0
+        props = services.get(svc, {})
+        if props.get("Result", "success") != "success" and props.get("ActiveState") != "activating":
+            out.append(Problem(f"unit:{svc}", f"{svc} last run failed (result={props.get('Result')}, "
+                               f"status={props.get('ExecMainStatus')}) — journalctl --user -u {svc} -n 50"))
+        if last:
+            age = now - last / 1e6
+            overdue = nxt and now - nxt / 1e6 > H        # systemd should have fired it by now
+            if overdue or age > timer_max_age_s(timer, last, nxt):
+                out.append(Problem(f"stale:{timer}", f"{timer} has not fired for {age / H:.0f}h"))
+    return out
+
+
+def scheduler_problems(jobs: dict, states: dict, now: float, heartbeat: float | None) -> list[Problem]:
+    """jobs: name -> manifest Job the scheduler runs; states: name -> its state JSON."""
+    out = []
+    if heartbeat is None or now - heartbeat > 10 * 60:
+        out.append(Problem("scheduler:down", "the scheduler has not ticked for 10 min — "
+                           "docker logs <project>-scheduler-1", severity="critical"))
+    for name, job in jobs.items():
+        st = states.get(name) or {}
+        if st.get("result", "success") != "success" and not st.get("running"):
+            out.append(Problem(f"unit:{name}", f"job {name} last run {st.get('result')} "
+                               f"(status={st.get('status')}) — scheduler/logs/{name}.log"))
+        last = st.get("last_start")
+        if last:
+            limit = TIMER_MAX_AGE_H.get(f"{name}.timer", 0) * H or max(26 * H, 2 * job.interval())
+            if now - last > limit:
+                out.append(Problem(f"stale:{name}", f"job {name} has not started for "
+                                   f"{(now - last) / H:.0f}h"))
+    return out
+
+
+def module_filter(problems: list[Problem], modules: set[str] | None) -> list[Problem]:
+    """Drop problems of modules that are switched off. modules=None (no MODULES key: a host
+    that predates modules) keeps everything."""
+    if modules is None:
+        return problems
+
+    def on(key: str) -> bool:
+        need = next((m for prefix, m in KEY_MODULE.items() if key.startswith(prefix)), None)
+        return need is None or need in modules
+    return [p for p in problems if on(p.key)]
+
+
+def parse_props(text: str) -> dict:
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def container_problems(rows: list[tuple[str, str]], skip: set[str],
+                       expected: list[str] | None = None) -> list[Problem]:
+    """rows: (name, docker-ps Status). Status like 'Up 2 days (healthy)' / 'Exited (1) 3h ago'."""
+    status = dict(rows)
+    out = []
+    for name in EXPECTED_CONTAINERS if expected is None else expected:
+        if name in skip:
+            continue
+        s = status.get(name)
+        if s is None:
+            out.append(Problem(f"container:{name}", f"container {name} is missing"))
+        elif not s.startswith("Up"):
+            out.append(Problem(f"container:{name}", f"container {name} is not running ({s})"))
+        elif "(unhealthy)" in s:
+            out.append(Problem(f"container:{name}", f"container {name} is unhealthy ({s})"))
+        elif "Restarting" in s:
+            out.append(Problem(f"container:{name}", f"container {name} is restart-looping ({s})"))
+    return out
+
+
+LOG_TS = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]")
+
+
+def last_block(lines: list[str], start_marker: str) -> list[str]:
+    idx = max((i for i, l in enumerate(lines) if start_marker in l), default=None)
+    return lines[idx:] if idx is not None else []
+
+
+def log_time(line: str) -> float | None:
+    m = LOG_TS.match(line)
+    if not m:
+        return None
+    return dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ).timestamp()
+
+
+def meetings_problems(lines: list[str], now: float) -> list[Problem]:
+    out = []
+    block = last_block(lines, "meetings-incremental START")
+    end = next((log_time(l) for l in reversed(block) if "meetings-incremental END" in l), None)
+    if end is None or now - end > FRESHNESS_H["meetings"] * H:
+        out.append(Problem("fresh:meetings", "meetings feeder has not completed a run in "
+                           f"{FRESHNESS_H['meetings']}h (meetings-incremental.log)"))
+    if any("exited non-zero" in l for l in block):
+        out.append(Problem("meetings:failed", "meetings feeder exited non-zero on its last run"))
+    done = next((l for l in reversed(block) if l.startswith("DONE:")), "")
+    m = re.search(r"DONE: (\d+) ingested, (\d+) already-done, (\d+) too recent, (\d+) failed", done)
+    if m:
+        ing, already, young, failed = map(int, m.groups())
+        if ing == 0 and already == 0 and young > 0:
+            out.append(Problem("meetings:stuck", f"meetings feeder ingests nothing: all {young} notes "
+                               "are 'too recent' (vault mtimes keep being refreshed)"))
+        if failed:
+            out.append(Problem("meetings:failed", f"meetings feeder: {failed} note(s) failed"))
+    return out
+
+
+def whatsapp_graph_problems(lines: list[str], now: float) -> list[Problem]:
+    """The WhatsApp -> graph feeder (whatsapp-graph-incremental.sh): a finished run lately, and no failed pass."""
+    out = []
+    end = max((t for t in (log_time(l) for l in lines if "whatsapp-graph END" in l) if t), default=None)
+    if end is None or now - end > FRESHNESS_H["whatsapp_graph"] * H:
+        out.append(Problem("fresh:whatsapp-graph", "WhatsApp graph feeder has not finished a run in "
+                           f"{FRESHNESS_H['whatsapp_graph']}h (whatsapp-graph.log)"))
+    block = last_block(lines, "whatsapp-graph START")
+    if any("pass failed" in l or l.startswith("aborted:") or "meta FAILED" in l for l in block):
+        out.append(Problem("whatsapp-graph:failed", "WhatsApp graph feeder failed on its last run (whatsapp-graph.log)"))
+    return out
+
+
+def maps_graph_problems(uploads: list[dict], ledger: dict, lines: list[str], now: float) -> list[Problem]:
+    """Google Maps timeline (maps-graph-incremental.sh). No fixed age: the data is as new as the owner's last
+    phone export. What must hold is that every export he sent is in the graph within 6 h of the upload,
+    and that the last run did not fail."""
+    out = []
+    late = maps_upload.unprocessed(uploads, ledger, now)
+    if late:
+        hours = (now - min(u["mtime"] for u in late)) / H
+        names = ", ".join(os.path.basename(u["path"]) for u in late[:3])
+        out.append(Problem("maps-graph:unprocessed", f"Google Maps timeline upload not in the graph {hours:.0f}h "
+                           f"after it arrived: {names} (maps-graph.log)"))
+    block = last_block(lines, "maps-graph START")
+    if any(l.startswith("aborted:") or "FAILED" in l for l in block):
+        out.append(Problem("maps-graph:failed", "Google Maps timeline -> graph failed on its last run (maps-graph.log)"))
+    return out
+
+
+def backup_problems(st: dict, now: float) -> list[Problem]:
+    out = []
+    ok = st.get("last_backup_ok")
+    running = st.get("running_since")
+    if running and now - running > 8 * H:
+        out.append(Problem("backup:stuck", f"backup has been running for {(now - running) / H:.0f}h"))
+    fails = st.get("consecutive_failures", 0)
+    if not ok:
+        out.append(Problem("backup:age", "no backup has ever succeeded", "critical"))
+    elif fails >= 2 or now - ok > 50 * H:
+        out.append(Problem("backup:age", f"BACKUP FAILING: last success {(now - ok) / H:.0f}h ago, "
+                           f"{fails} failed night(s): {st.get('last_backup_error', '')[:200]}",
+                           "critical"))
+    elif st.get("last_backup_result") == "failed" or now - ok > FRESHNESS_H["backup"] * H:
+        out.append(Problem("backup:age", f"last backup failed or is {(now - ok) / H:.0f}h old: "
+                           f"{st.get('last_backup_error', '')[:200]}"))
+    if st.get("graph_dump_skipped") and st.get("last_backup_result") == "partial":
+        out.append(Problem("backup:graph", "last backup skipped the graph dump: "
+                           + st["graph_dump_skipped"][:200]))
+    if st.get("mirror_error"):
+        out.append(Problem("backup:mirror", "Dropbox mirror of the backup failed: "
+                           + st["mirror_error"][-200:]))
+    rok = st.get("last_restore_ok")
+    if st.get("last_restore_result") == "failed":
+        lt = st.get("last_restore_test", {})
+        why = lt.get("error") or "; ".join(lt.get("problems", []))
+        out.append(Problem("backup:restore", f"restore test FAILED: {why[:300]}"))
+    elif ok and (not rok or now - rok > FRESHNESS_H["restore"] * H):
+        out.append(Problem("backup:restore", "no successful restore test in "
+                           f"{FRESHNESS_H['restore']}h"))
+    return out
+
+
+def disk_problem(mount: str, pct: float) -> Problem | None:
+    if pct >= DISK_CRIT:
+        return Problem(f"disk:{mount}", f"disk {mount} is {pct:.0f}% full", "critical")
+    if pct >= DISK_WARN:
+        return Problem(f"disk:{mount}", f"disk {mount} is {pct:.0f}% full")
+    return None
+
+
+UPDATE_STATUS_MAX_AGE_H = 3 * 24
+
+
+def update_problems(st: dict, now: float) -> list[Problem]:
+    """Security findings of update-check.py (low-severity advisories are summary-only), plus a
+    warning when its status is too old to trust."""
+    out = [Problem(p["key"], p["msg"], alert=p.get("alert", True))
+           for p in st.get("security", [])]
+    checked = st.get("checked_at")
+    if checked and now - checked > UPDATE_STATUS_MAX_AGE_H * H:
+        out.append(Problem("update:stale", f"update check has not run for {(now - checked) / H:.0f}h "
+                           "— systemctl --user status update-check.timer"))
+    return out
+
+
+def age_problem(key: str, what: str, ts: float | None, now: float) -> Problem | None:
+    limit = FRESHNESS_H[key]
+    if ts is None:
+        return Problem(f"fresh:{key}", f"{what}: no data found")
+    if now - ts > limit * H:
+        return Problem(f"fresh:{key}", f"{what} is {(now - ts) / H:.0f}h old (limit {limit}h)")
+    return None
+
+
+# ----------------------------------------------------------------------------- probes (I/O)
+
+def sh(cmd: list[str], timeout: int = 60, stdin=None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=stdin is None, timeout=timeout,
+                          check=False, stdin=stdin)
+
+
+def read_lines(path: str, tail_bytes: int = 200_000) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - tail_bytes))
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def load_json(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def check_scheduler(now: float) -> list[Problem]:
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import jobs as manifest
+    todo = manifest.active(manifest.load(), set(settings.get_list("MODULES")))
+    states = {n: load_json(os.path.join(SCHEDULER_STATE, f"{n}.json")) for n in todo}
+    try:
+        with open(os.path.join(SCHEDULER_STATE, "heartbeat")) as f:
+            beat = float(f.read().strip())
+    except (OSError, ValueError):
+        beat = None
+    return scheduler_problems(todo, states, now, beat)
+
+
+def stack_containers() -> list[str]:
+    """The containers `scripts/stack up` keeps running for the modules that are on."""
+    r = sh([STACK, "config", "--services"], timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"scripts/stack config failed: {r.stderr.strip()[-200:]}")
+    return [f"{PROJECT}-{svc}-1" for svc in r.stdout.split()]
+
+
+def check_timers(now: float, ctx: dict) -> list[Problem]:
+    if SCHEDULER == "container":
+        return check_scheduler(now)
+    r = sh(["systemctl", "--user", "list-timers", "--output=json"])
+    timers = json.loads(r.stdout or "[]")
+    services = {}
+    for t in timers:
+        svc = t.get("activates")
+        if svc:
+            p = sh(["systemctl", "--user", "show", svc, "-p", "Result", "-p", "ExecMainStatus",
+                    "-p", "ActiveState"])
+            services[svc] = parse_props(p.stdout)
+    return timer_problems(timers, services, now)
+
+
+def check_failed_units(now: float, ctx: dict) -> list[Problem]:
+    out = []
+    if not shutil.which("systemctl"):          # inside the scheduler container
+        return out
+    for scope, args in (("user", ["--user"]), ("system", [])):
+        r = sh(["systemctl", *args, "list-units", "--state=failed", "--plain", "--no-legend"])
+        for line in r.stdout.splitlines():
+            unit = line.split()[0] if line.split() else ""
+            if unit:
+                key = f"unit:{unit}" if scope == "user" else f"sysunit:{unit}"
+                out.append(Problem(key, f"{scope} unit {unit} is in failed state"))
+    return out
+
+
+def check_containers(now: float, ctx: dict) -> list[Problem]:
+    r = sh(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"])
+    rows = [tuple(l.split("\t", 1)) for l in r.stdout.splitlines() if "\t" in l]
+    skip = GRAPH_CONTAINERS if ctx["backup_running"] else set()
+    expected = stack_containers() + settings.get_list("HEALTH_EXTERNAL_CONTAINERS") if HARDENED else None
+    out = container_problems(rows, skip, expected)
+    if not ctx["backup_running"]:
+        for c, tool in MCP_PROBES.items():
+            if any(p.key == f"container:{c}" for p in out):
+                continue
+            with open(PROBE, "rb") as f:
+                pr = sh(["docker", "exec", "-i", c, "python3", "-", tool], timeout=150, stdin=f)
+            if pr.returncode != 0:
+                out.append(Problem(f"mcp:{c}", f"{c} does not answer a real MCP call: "
+                                   f"{pr.stdout.decode(errors='replace').strip()[:200]}"))
+    return out
+
+
+def check_telegram(now: float, ctx: dict) -> list[Problem]:
+    logs = sorted(glob.glob(f"{TELEGRAM_HOME}/logs/daily-*.log"))
+    if not logs:
+        return [Problem("fresh:telegram", "no Telegram daily backup logs found")]
+    newest = logs[-1]
+    text = "\n".join(read_lines(newest))
+    out = []
+    p = age_problem("telegram", "newest Telegram backup run", os.path.getmtime(newest), now)
+    if p:
+        out.append(p)
+    if "DAILY RUN DONE" not in text and now - os.path.getmtime(newest) > 2 * H:
+        out.append(Problem("telegram:incomplete", f"Telegram daily run did not finish ({newest})"))
+    if "FATAL" in text:
+        out.append(Problem("telegram:fatal", f"Telegram daily run logged FATAL ({newest})"))
+    return out
+
+
+def whatsapp_newest(state: dict) -> float | None:
+    path = f"{WHATSAPP_HOME}/whatsapp-messages.jsonl"
+    try:
+        stt = os.stat(path)
+    except OSError:
+        return None
+    cache = state.get("cache", {}).get("whatsapp", {})
+    sig = [stt.st_mtime, stt.st_size]
+    if cache.get("sig") == sig:
+        return cache.get("newest")
+    newest = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.search(r'"ts": (\d+)', line)
+            if m:
+                newest = max(newest, int(m.group(1)))
+    state.setdefault("cache", {})["whatsapp"] = {"sig": sig, "newest": newest}
+    return newest or None
+
+
+def graph_query(q: str) -> subprocess.CompletedProcess:
+    """One read query on the live graph DB, credentials read inside its container (never on argv)."""
+    if GRAPH_DB == "memgraph":
+        return sh(["docker", "exec", f"{PROJECT}-memgraph-1", "sh", "-c",
+                   'printf "%s;\\n" "$0" | mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" '
+                   '--output-format=csv', q], timeout=120)
+    return sh(["docker", "exec", f"{PROJECT}-neo4j-1", "sh", "-c",
+               'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" --format plain "$0"', q], timeout=120)
+
+
+def parse_graph_time(val: str) -> float | None:
+    """Neo4j prints 2026-06-17T14:56Z, Memgraph 2026-06-17T14:56:00.000000+00:00[Etc/UTC]."""
+    val = re.sub(r"\[[^\]]*\]$", "", val.strip().strip('"')).replace("Z", "+00:00")
+    try:
+        return dt.datetime.fromisoformat(val).timestamp()
+    except ValueError:
+        return None
+
+
+def graph_newest_episode() -> float | None:
+    r = graph_query("MATCH (e:Episodic) RETURN max(e.created_at)")
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return parse_graph_time(r.stdout.strip().splitlines()[-1])
+
+
+def size_bytes(text: str) -> float | None:
+    """'2.37GiB' / '512.00MiB' / '1.5KiB' / '12B' -> bytes."""
+    m = re.fullmatch(r"([\d.]+)\s*([KMGT]i)?B", text.strip().strip('"'))
+    if not m:
+        return None
+    return float(m.group(1)) * 1024 ** " KMGT".index((m.group(2) or " ")[0])
+
+
+def memgraph_memory_problem(info: dict) -> Problem | None:
+    """SHOW STORAGE INFO rows -> a problem when resident memory nears Memgraph's own limit."""
+    used, limit = size_bytes(info.get("memory_res", "")), size_bytes(info.get("allocation_limit", ""))
+    if not used or not limit:
+        return None
+    if used > MEMGRAPH_MEM_WARN * limit:
+        return Problem("memgraph:memory", f"Memgraph uses {used / 2**30:.1f} of its {limit / 2**30:.1f} GiB limit "
+                       "(queries fail past it; raise MEMGRAPH_MEMORY_LIMIT_MB / MEMGRAPH_MEM_LIMIT, docs/MEMGRAPH.md)")
+    return None
+
+
+def check_freshness(now: float, ctx: dict) -> list[Problem]:
+    out = []
+    p = age_problem("whatsapp", "newest WhatsApp message", whatsapp_newest(ctx["state"]), now)
+    if p:
+        p.msg += " (phone's Google Drive backup or the importer)"
+        out.append(p)
+    cal = f"{LIVE}/data/calendar-events.jsonl"
+    out.append(age_problem("calendar", "calendar export",
+                           os.path.getmtime(cal) if os.path.exists(cal) else None, now))
+    gl = read_lines(f"{OBS}/bot-data/gmail/incremental.log")
+    gend = next((log_time(l) for l in reversed(gl) if "gmail-incremental END" in l), None)
+    out.append(age_problem("gmail", "last Gmail incremental run", gend, now))
+    if not ctx["backup_running"]:
+        out.append(age_problem("graph", "newest graph episode", graph_newest_episode(), now))
+    out += meetings_problems(read_lines(f"{LIVE}/meetings-incremental.log"), now)
+    out += whatsapp_graph_problems(read_lines(f"{LIVE}/whatsapp-graph.log"), now)
+    out += maps_graph_problems(maps_upload.find_uploads(maps_upload.upload_dirs()),
+                               maps_upload.load_ledger(os.path.join(maps_upload.base_dir(), "uploads.json")),
+                               read_lines(f"{LIVE}/maps-graph.log"), now)
+    lp = last_block(read_lines(f"{LIVE}/link-people.log"), "link-people START")
+    if any("exited non-zero" in l for l in lp):
+        out.append(Problem("link-people:failed", "link-people exited non-zero on its last run"))
+    return [p for p in out if p]
+
+
+def check_backup(now: float, ctx: dict) -> list[Problem]:
+    return backup_problems(load_json(BACKUP_STATUS), now)
+
+
+def check_resources(now: float, ctx: dict) -> list[Problem]:
+    out = []
+    for mount in dict.fromkeys(("/", VOL)):
+        u = shutil.disk_usage(mount)
+        p = disk_problem(mount, 100.0 * u.used / u.total)
+        if p:
+            out.append(p)
+    with open("/proc/meminfo") as f:
+        mem = {l.split(":")[0]: int(l.split()[1]) for l in f if l.split()[1:]}
+    if mem.get("MemAvailable", 1 << 40) < MEM_AVAILABLE_MIN_KB:
+        out.append(Problem("memory", f"only {mem['MemAvailable'] // 1024} MB RAM available"))
+    if GRAPH_DB == "memgraph":
+        r = graph_query("SHOW STORAGE INFO")
+        if r.returncode == 0:
+            info = dict(row for row in csv.reader(r.stdout.splitlines()) if len(row) == 2)
+            p = memgraph_memory_problem(info)
+            if p:
+                out.append(p)
+    return out
+
+
+def check_google_tokens(now: float, ctx: dict) -> list[Problem]:
+    # check-google-tokens.py (daily) already DMs on expiry; list them for the summary only.
+    return [Problem(f"gtoken:{os.path.basename(s)[len('gtoken-expired-'):]}",
+                    f"Google token expired: {os.path.basename(s)[len('gtoken-expired-'):]} "
+                    "(re-link at /secure/secrets)", alert=False)
+            for s in glob.glob(f"{LIVE}/.monitor/gtoken-expired-*")]
+
+
+def check_meeting_sync(now: float, ctx: dict) -> list[Problem]:
+    try:
+        with urllib.request.urlopen(MEETING_SYNC_HEALTHZ, timeout=10) as r:
+            if r.status == 200:
+                return []
+            return [Problem("meeting-sync:healthz", f"meeting-sync /healthz returned {r.status}")]
+    except Exception as e:  # noqa: BLE001
+        return [Problem("meeting-sync:healthz", f"meeting-sync /healthz unreachable: {e}")]
+
+
+def check_updates(now: float, ctx: dict) -> list[Problem]:
+    return update_problems(load_json(UPDATE_STATUS), now)
+
+def selfadmin_problems(enabled: bool, oldest_request_age_s: float | None, locked: bool) -> list[Problem]:
+    """Self-administration (docs/SELF_ADMIN.md): a request nobody consumed means the host
+    service is not running. A lock is the owner's doing and only shows in the summary."""
+    out = []
+    if enabled and oldest_request_age_s is not None and oldest_request_age_s > 300:
+        out.append(Problem("selfadmin:stuck", "a self-administration request has waited "
+                           f"{oldest_request_age_s / 60:.0f} min unread: the host service is not running"))
+    if enabled and locked:
+        out.append(Problem("selfadmin:locked", "self-administration is locked (scripts/selfadmin unlock)", alert=False))
+    return out
+
+
+def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
+    inbox = os.path.join(ROOT, "openclaw", "selfadmin", "requests")
+    ages = []
+    try:
+        for name in os.listdir(inbox):
+            if name.endswith(".json") and not name.startswith("."):
+                ages.append(now - os.lstat(os.path.join(inbox, name)).st_mtime)
+    except OSError:
+        pass
+    locked = os.path.exists(os.path.join(os.environ.get("MYBOT_STATE_DIR") or STATE_DIR, "selfadmin", "locked.json"))
+    return selfadmin_problems(settings.get("SELFADMIN", "off") == "on", max(ages) if ages else None, locked)
+
+
+CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
+          check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates]
+
+
+def collect(state: dict, now: float) -> list[Problem]:
+    st = load_json(BACKUP_STATUS)
+    running = st.get("running_since")
+    ctx = {"state": state, "backup_running": bool(running and now - running < 8 * H)}
+    problems: dict[str, Problem] = {}
+    for check in CHECKS:
+        try:
+            found = check(now, ctx)
+        except Exception as e:  # noqa: BLE001 — a broken check must itself be visible
+            found = [Problem(f"check:{check.__name__}", f"health check {check.__name__} crashed: "
+                             f"{type(e).__name__}: {e}")]
+        for p in found:
+            problems.setdefault(p.key, p)      # first wins (timer result vs failed-unit list)
+    modules = set(settings.get_list("MODULES")) if settings.get("MODULES", None) is not None else None
+    return module_filter(list(problems.values()), modules)
+
+
+# ----------------------------------------------------------------------------- main
+
+def notify(msg: str) -> bool:
+    try:
+        return subprocess.run([NOTIFY, msg], timeout=60, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def save_state(state: dict) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=1, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, STATE_FILE)
+
+
+def summary_text(problems: list[Problem], state: dict, now: float) -> str:
+    st = load_json(BACKUP_STATUS)
+    bs = st.get("last_backup_stats", {})
+    rs = st.get("last_restore_test", {})
+    lines = []
+    if not problems:
+        lines.append("✅ Weekly check: all systems OK.")
+    else:
+        lines.append(f"⚠️ Weekly check: {len(problems)} issue(s):")
+        silenced = state.get("silenced", {})
+        for p in sorted(problems, key=lambda p: (p.severity != "critical", p.key)):
+            tag = " (silenced)" if silenced.get(p.key, 0) > now else ""
+            lines.append(f"• {p.msg}{tag}")
+    if st.get("last_backup_ok"):
+        repo = bs.get("repo_stats", {})
+        lines.append(f"\nBackup: last ok {(now - st['last_backup_ok']) / H:.0f}h ago, "
+                     f"repo {repo.get('total_size', 0) / 1e9:.1f} GB, "
+                     f"graph {bs.get('graph_counts', {}).get('episodes', '?')} episodes; "
+                     f"restore test {st.get('last_restore_result', 'never')} "
+                     f"({rs.get('snapshot_id', '-')}).")
+    for mount in dict.fromkeys(("/", VOL)):
+        u = shutil.disk_usage(mount)
+        lines.append(f"Disk {mount}: {100.0 * u.used / u.total:.0f}% ({u.free / 1e9:.0f} GB free)")
+    upd = load_json(UPDATE_STATUS).get("weekly_line")
+    if upd:                              # only present when something is behind
+        lines.append(upd)
+    return truncate("\n".join(lines))
+
+
+def main(argv: list[str]) -> int:
+    state = load_json(STATE_FILE)
+    now = time.time()
+    if argv[:1] == ["--silence"] and len(argv) >= 2:
+        days = float(argv[argv.index("--days") + 1]) if "--days" in argv else 7.0
+        state.setdefault("silenced", {})[argv[1]] = now + days * 86400
+        save_state(state)
+        print(f"silenced {argv[1]} for {days:g} days")
+        return 0
+    if argv[:1] == ["--unsilence"] and len(argv) >= 2:
+        state.get("silenced", {}).pop(argv[1], None)
+        save_state(state)
+        print(f"unsilenced {argv[1]}")
+        return 0
+    problems = collect(state, now)
+    if argv[:1] == ["--list"]:
+        for p in problems:
+            print(f"{p.severity:8} {p.key:45} {p.msg}")
+        for k, v in state.get("silenced", {}).items():
+            print(f"silenced {k} until {dt.datetime.fromtimestamp(v):%F %H:%M}")
+        return 0
+    if argv[:1] == ["--summary"]:
+        ok = notify(summary_text(problems, state, now))
+        return 0 if ok else 1
+    quiet = is_quiet(dt.datetime.fromtimestamp(now, TZ))
+    new_alerts, reminders, recovered, new_state = decide(state, problems, now, quiet)
+    msg = compose(new_alerts, reminders, recovered)
+    print(f"{len(problems)} problem(s): {', '.join(p.key for p in problems) or 'none'}"
+          f"{' [quiet hours]' if quiet else ''}")
+    if msg:
+        if notify(msg):
+            print("alert sent")
+        else:
+            # keep the old alert marks so the next run retries; still record what we saw
+            prev = state.get("problems", {})
+            for k, e in new_state["problems"].items():
+                e["alerted"] = (prev.get(k) or {}).get("alerted")
+            for k, _ in recovered:
+                new_state["problems"][k] = prev[k]      # retry the "recovered" note next run
+            print("ALERT FAILED TO SEND", file=sys.stderr)
+            save_state(new_state)
+            return 1
+    save_state(new_state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

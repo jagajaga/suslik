@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Installer and day-to-day helper. `./install --help` lists the commands; docs/INSTALL.md is the guide.
+exec python3 "$(dirname "$(readlink -f "$0")")/scripts/installer.py" "$@"

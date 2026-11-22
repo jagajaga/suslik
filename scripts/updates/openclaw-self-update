@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The detached run of a self-update the owner asked for in chat: `openclaw-self-update <request id>`.
+Started by the self-administration service (selfadmin/selfupdate.py, which explains every step);
+never by hand - from the shell use `scripts/selfadmin update`."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+from selfadmin import selfupdate  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(selfupdate.main(sys.argv[1:]))

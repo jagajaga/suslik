@@ -1,0 +1,7 @@
+bin/tdl
+bin/getmedia
+bin/getcontacts
+**/__pycache__
+restore-app/venv
+restore-app/verify.jpg
+README.md

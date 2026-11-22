@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The checks CI runs, runnable on any machine with docker and python3. The workflows in
+# .github/workflows/ call these same commands through `make`, so a green run here means a
+# green run there (docs/DEVELOPMENT.md).
+#
+#   scripts/dev lint            pins, python (ruff), shell (shellcheck), workflows (actionlint)
+#   scripts/dev test            unit tests with the python on this machine (pytest, node --test)
+#   scripts/dev test-clean [V]  the same tests on the committed public tree in a clean
+#                               python:V container (3.11 and 3.12 when V is not given)
+#   scripts/dev compose         `docker compose config` for every combination of profiles
+#   scripts/dev go              the Go tools: modules verify, and an offline build is reproducible
+#   scripts/dev e2e [full]      the from-scratch install test (scripts/e2e-install-test.sh)
+#   scripts/dev export DEST     the public tree as a fresh repository (scripts/publish-export.sh)
+#   scripts/dev gitleaks        print the path of the pinned gitleaks (fetched once when not on PATH)
+#   scripts/dev guard           the publish guards: owner literals, the export's scans (deny-list,
+#                               gitleaks, which it fetches pinned when not on PATH), pins, licences
+#   scripts/dev reuse           `reuse lint` (REUSE.toml, licences, SPDX lines) on the exported tree
+#   scripts/dev lock            regenerate the hashed requirements*.txt from their .in files
+#                               of their own (MEETING_SYNC_VENV, default under /tmp)
+#   scripts/dev ci              lint + test + compose (what a pull request must pass)
+#
+# Tools that are not on PATH run from pinned images (TOOLS below); nothing is installed.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$ROOT"
+
+# Tool images, pinned like everything else. Not part of the stack, so not in scripts/pins.py.
+SHELLCHECK_IMAGE="koalaman/shellcheck-alpine:v0.11.0@sha256:9955be09ea7f0dbf7ae942ac1f2094355bb30d96fffba0ec09f5432207544002"
+ACTIONLINT_IMAGE="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
+PY311_IMAGE="python:3.11.17-slim-bookworm@sha256:0a310eeecf4e1f5a0743f9a6520c90c88d089c903ca5fd283f501e3a805f5f89"
+PY312_IMAGE="python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70"
+GO_IMAGE="golang:1.26.3-bookworm@sha256:386d475a660466863d9f8c766fec64d7fdad3edac2c6a05020c09534d71edb4b"
+PIP_TOOLS="pip-tools==7.5.1"
+# gitleaks for the export's secret scan: a release binary, checked against its sha256.
+GITLEAKS_VERSION="8.30.1"
+GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"   # linux_x64
+GUARD_TESTS=(tests/test_no_owner_literals.py tests/test_publish_export.py tests/test_publish_github.py
+             tests/test_public_safety.py
+             tests/test_pins.py tests/test_reuse.py tests/test_third_party_licenses.py)
+# Requirement files: "input:python image" — the image is the python the lock is resolved for.
+LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IMAGE"
+       "graph-ui/requirements.in:$PY312_IMAGE" "whatsapp-importer/requirements.in:$PY312_IMAGE"
+       "telegram-backup/requirements.in:$PY312_IMAGE" "requirements-reuse.in:$PY312_IMAGE")
+
+PYTHON="${PYTHON:-python3}"
+if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
+step() { printf '\n== %s ==\n' "$*"; }
+
+# Every tracked shell script: *.sh, and files without that suffix whose first line says sh/bash.
+shell_files() {
+  git ls-files -z | while IFS= read -r -d '' f; do
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.sh) printf '%s\n' "$f" ;;
+      *.*) ;;
+      *) if head -c 64 "$f" | head -n 1 | grep -Eq '^#!.*[/ ](ba)?sh( |$)'; then printf '%s\n' "$f"; fi ;;
+    esac
+  done
+}
+
+cmd_lint() {
+  step "pins: every third-party image by version and digest"
+  "$PYTHON" scripts/pins.py check
+  step "python: ruff (ruff.toml)"
+  "$PYTHON" -m ruff check --no-cache .
+  step "shell: shellcheck (.shellcheckrc)"
+  mapfile -t files < <(shell_files)
+  if command -v shellcheck >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
+    shellcheck -S warning "${files[@]}"
+  else
+    docker run --rm -v "$ROOT:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" shellcheck -S warning "${files[@]}"
+  fi
+  echo "shellcheck: ${#files[@]} files clean"
+  if [ -d .github/workflows ]; then
+    step "workflows: actionlint"
+    if command -v actionlint >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
+      actionlint
+    else
+      docker run --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+    fi
+    echo "actionlint: $(find .github/workflows -name '*.yml' | wc -l) workflows clean"
+  fi
+}
+
+cmd_test() {
+  step "unit tests ($("$PYTHON" -V 2>&1); live tests are deselected by pytest.ini)"
+  "$PYTHON" -m pytest -q -p no:cacheprovider "$@"
+  if command -v node >/dev/null 2>&1; then
+    step "node tests"
+    node --test tests/*.test.mjs
+  fi
+}
+
+# The proof CI gives, without CI: the committed public tree, a clean interpreter, no settings.
+cmd_test_clean() {
+  local versions=("$@") v image tree net="mybot-dev-test-$$" rc=0
+  [ "${#versions[@]}" -gt 0 ] || versions=(3.11 3.12)
+  tree="$(mktemp)"
+  scripts/publish-export.sh --tar > "$tree"
+  # The scratch graph of CI's unit job (tests/test_people_graph.py loads its own synthetic
+  # data into it): the pinned Neo4j on a network of its own, nothing published.
+  step "scratch Neo4j ($(python3 scripts/pins.py image neo4j | cut -d@ -f1))"
+  docker network create "$net" >/dev/null
+  # shellcheck disable=SC2064  # expand now: the names are local to this function
+  trap "docker rm -f $net-neo4j >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1; rm -f $tree" EXIT
+  docker run -d --name "$net-neo4j" --network "$net" --network-alias neo4j -e NEO4J_AUTH=neo4j/pgtestpassword \
+    -e NEO4J_server_memory_heap_max__size=512m -e NEO4J_server_memory_pagecache_size=128m \
+    "$(python3 scripts/pins.py image neo4j)" >/dev/null
+  for _ in $(seq 1 60); do
+    docker exec "$net-neo4j" wget -q -O /dev/null http://localhost:7474 2>/dev/null && break; sleep 2
+  done
+  for v in "${versions[@]}"; do
+    case "$v" in 3.11) image="$PY311_IMAGE" ;; 3.12) image="$PY312_IMAGE" ;; *) echo "dev: no pinned image for python $v" >&2; exit 2 ;; esac
+    step "unit tests on the public tree, clean python $v, no instance settings"
+    docker run --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+      -e PEOPLE_GRAPH_TEST_NEO4J=bolt://neo4j:7687 -e PEOPLE_GRAPH_TEST_PASSWORD=pgtestpassword "$image" sh -ec '
+      apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1
+      useradd -m dev && mkdir /src && tar -x -C /src && chown -R dev /src && cd /src
+      pip install -q --require-hashes -r requirements-dev.txt
+      su dev -c "git init -q -b main && git add -A && git -c user.name=dev -c user.email=dev@example.invalid commit -q -m tree"
+      [ ! -e config/instance.env ]
+      su dev -c "python scripts/pins.py check && python -m ruff check --no-cache . && python -m pytest -q -p no:cacheprovider -rs"' < "$tree" || rc=1
+  done
+  return "$rc"
+}
+
+# Every subset of the profiles, plus the pull naming once. Uses the example settings and the
+# two values stack-init.py would generate.
+# A gitleaks to run: the one on PATH, else the pinned release, fetched once into the user's cache.
+gitleaks_bin() {
+  if command -v gitleaks >/dev/null 2>&1; then command -v gitleaks; return; fi
+  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/suslik/gitleaks-$GITLEAKS_VERSION"
+  if [ ! -x "$dir/gitleaks" ]; then
+    [ "$(uname -sm)" = "Linux x86_64" ] || { echo "dev: install gitleaks $GITLEAKS_VERSION yourself on $(uname -sm)" >&2; return 1; }
+    mkdir -p "$dir"
+    curl -fsSL -o "$dir/gitleaks.tar.gz" \
+      "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+    echo "$GITLEAKS_SHA256  $dir/gitleaks.tar.gz" | sha256sum -c --quiet - >&2
+    tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks && rm -f "$dir/gitleaks.tar.gz"
+  fi
+  echo "$dir/gitleaks"
+}
+
+cmd_guard() {
+  local gl; gl="$(gitleaks_bin)"
+  step "publish guards (gitleaks: $("$gl" version))"
+  GITLEAKS="$gl" PUBLISH_REQUIRE_GITLEAKS=1 cmd_test "${GUARD_TESTS[@]}" "$@"
+}
+
+cmd_compose() {
+  local profiles n total=0 failed=0 mask args i out
+  mapfile -t profiles < <(grep -oE 'profiles: \["[a-z-]+"\]' stack/compose.yml | grep -oE '[a-z-]+' | grep -v '^profiles$' | sort -u)
+  n="${#profiles[@]}"
+  step "compose config: all $((1 << n)) combinations of ${profiles[*]}"
+  export NEO4J_PASSWORD=ci-not-a-secret DOCKER_GID=999
+  check() { "${COMPOSE[@]}" --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env "$@" config -q; }
+  for ((mask = 0; mask < (1 << n); mask++)); do
+    args=()
+    for ((i = 0; i < n; i++)); do if (( mask >> i & 1 )); then args+=(--profile "${profiles[i]}"); fi; done
+    total=$((total + 1))
+    if ! out="$(check "${args[@]}" 2>&1)"; then failed=$((failed + 1)); echo "FAIL ${args[*]:-(core)}: $(tail -n 1 <<<"$out")"; fi
+  done
+  IMAGE_PREFIX=ghcr.io/example/bot IMAGE_TAG=v0.0.0 check --profile '*' || failed=$((failed + 1))
+  if "${COMPOSE[@]}" --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env --profile '*' config --images \
+       | grep -Ev '@sha256:[0-9a-f]{64}$|^mybot/[a-z-]+:latest$'; then
+    echo "FAIL the images above are neither pinned by digest nor the stack's own"; failed=$((failed + 1))
+  fi
+  echo "compose config: $total combinations, $failed failed"
+  [ "$failed" = 0 ]
+}
+
+# go.sum pins the modules; this proves it is complete (verify) and that, once the modules are
+# downloaded, the build needs no network and gives the same bytes twice.
+cmd_go() {
+  step "go: modules verify; offline build twice, same checksums"
+  docker run --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
+    for tool in getmedia getcontacts; do
+      cd /src/$tool && go mod download && go mod verify && go vet ./... && go test -count=1 ./...
+    done
+    export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
+    for arch in amd64 arm64; do for run in 1 2; do for tool in getmedia getcontacts; do
+      (cd /src/$tool && GOOS=linux GOARCH=$arch go build -trimpath -o /tmp/out-$run/$arch-$tool .)
+    done; done; done
+    (cd /tmp/out-1 && sha256sum *) > /tmp/1.sum; (cd /tmp/out-2 && sha256sum *) > /tmp/2.sum
+    cmp /tmp/1.sum /tmp/2.sum && cat /tmp/1.sum'
+}
+
+# The public tree, as the export writes it, must pass the REUSE linter (copyright and licence
+# for every file). The linter is locked by hash and runs in a clean image.
+cmd_reuse() {
+  local tree
+  tree="$(mktemp)"
+  # shellcheck disable=SC2064  # expand now
+  trap "rm -f $tree" RETURN
+  scripts/publish-export.sh --tar > "$tree"
+  step "reuse lint on the exported tree"
+  docker run --rm -i -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY312_IMAGE" sh -ec '
+    apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libmagic1 >/dev/null 2>&1
+    mkdir /src && tar -x -C /src && cd /src
+    pip install -q --require-hashes -r requirements-reuse.txt
+    reuse lint' < "$tree"
+}
+
+cmd_e2e() {
+  if [ "${1:-}" = full ]; then export E2E_FULL=1; fi
+  scripts/e2e-install-test.sh
+}
+
+cmd_lock() {
+  local entry in image out
+  for entry in "${LOCKS[@]}"; do
+    in="${entry%%:*}"; image="${entry#*:}"; out="${in%.in}.txt"
+    step "lock $out"
+    docker run --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+      -e CUSTOM_COMPILE_COMMAND="make lock" "$image" sh -ec "
+        pip install -q $PIP_TOOLS
+        pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'
+        chown $(id -u):$(id -g) '$out'"
+  done
+}
+
+case "${1:-}" in
+  lint) cmd_lint ;;
+  test) shift; cmd_test "$@" ;;
+  test-clean) shift; cmd_test_clean "$@" ;;
+  guard) shift; cmd_guard "$@" ;;
+  compose) cmd_compose ;;
+  go) cmd_go ;;
+  e2e) shift; cmd_e2e "$@" ;;
+  export) shift; scripts/publish-export.sh "$@" ;;
+  gitleaks) gitleaks_bin ;;
+  lock) cmd_lock ;;
+  reuse) cmd_reuse ;;
+  ci) cmd_lint; cmd_test; cmd_compose ;;
+  *) sed -n '3,24p' "$0"; exit 2 ;;
+esac

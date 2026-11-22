@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Shared plumbing for the proactive host jobs: paths, config, time zone, LLM calls, Telegram send.
+
+Everything is stdlib so the jobs run under /usr/bin/python3 like the other host timers.
+Senders never print secrets; every sender has a dry-run that writes the exact message to a file.
+"""
+import fcntl
+import html
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+CODE = Path(__file__).resolve().parents[1]                       # this checkout (worktree or primary)
+ROOT = Path(os.environ.get("BOT_ROOT") or CODE)                  # where the live data lives
+SKILLS = CODE / "openclaw" / "skills"
+os.environ.setdefault("PROACTIVE_DIR", str(ROOT / "openclaw" / "proactive"))
+os.environ.setdefault("PEOPLE_DB", str(ROOT / "openclaw" / "people-registry" / "people.db"))
+for _d in ("promises", "proactive", "people-registry"):
+    sys.path.insert(0, str(SKILLS / _d))
+
+import promises_store  # noqa: E402
+import proactive_config  # noqa: E402
+
+sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
+import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+
+STATE = Path(os.environ["PROACTIVE_DIR"])
+VAULT = Path(os.environ.get("VAULT_DIR") or settings.get("VAULT_HOST_DIR"))
+MSYNC = Path(os.environ.get("MEETING_SYNC_DATA") or settings.get("MEETING_SYNC_DATA"))
+DATA = ROOT / "data"
+OWNER_TG_ID = os.environ.get("OWNER_TG_ID") or settings.get("TELEGRAM_OWNER_ID")
+
+MODEL = settings.get("PROACTIVE_MODEL", "claude-sonnet-5")
+PRICES = {"claude-sonnet-5": (2.0, 10.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0),
+          "claude-haiku-4-5": (1.0, 5.0)}                        # $ per 1M input / output tokens
+# Both endpoints can be moved (a gateway of your own; the install test's stand-ins).
+ANTHROPIC_URL = (settings.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/") + "/v1/messages"
+TELEGRAM_API = (settings.get("TELEGRAM_API_ROOT") or "https://api.telegram.org").rstrip("/")
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------- config / state
+def config() -> dict:
+    return proactive_config.load()
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, obj) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def job_lock(name: str):
+    """One instance per job; a second concurrent run exits quietly."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = open(STATE / ("." + name + ".lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log(name + ": already running")
+        sys.exit(0)
+    try:
+        yield
+    finally:
+        f.close()
+
+
+# --------------------------------------------------------------------------- time zone
+def resolve_tz(cfg: dict | None = None) -> str:
+    """Config override, else the owner's Google Calendar time zone setting, else the fallback."""
+    cfg = cfg or config()
+    tz = cfg.get("tz") or "auto"
+    if tz == "auto":
+        zones = read_json(DATA / "calendar-settings.json", {}).get("time_zones") or {}
+        tz = zones.get(cfg.get("tz_account", "")) or ""
+        if not tz and zones:
+            vals = [z for z in zones.values() if z]
+            tz = max(set(vals), key=vals.count) if vals else ""
+        tz = tz or cfg.get("fallback_tz") or settings.get("OWNER_TZ", "UTC")
+    try:
+        ZoneInfo(tz)
+    except Exception:
+        tz = cfg.get("fallback_tz") or settings.get("OWNER_TZ", "UTC")
+    rt = read_json(STATE / "runtime.json", {})
+    if rt.get("tz") != tz:                       # lets the bot's skills use the same "today"
+        write_json(STATE / "runtime.json", {**rt, "tz": tz})
+    return tz
+
+
+def now_local(tz: str) -> datetime:
+    fake = os.environ.get("PROACTIVE_NOW")       # tests / samples: ISO timestamp
+    if fake:
+        d = datetime.fromisoformat(fake)
+        return d.astimezone(ZoneInfo(tz)) if d.tzinfo else d.replace(tzinfo=ZoneInfo(tz))
+    return datetime.now(ZoneInfo(tz))
+
+
+def parse_instant(s: str, tz: str) -> datetime | None:
+    """Calendar 'start' (RFC3339 or YYYY-MM-DD) -> aware datetime in tz. Dates become local midnight."""
+    if not s:
+        return None
+    try:
+        if len(s) == 10:
+            return datetime.fromisoformat(s).replace(tzinfo=ZoneInfo(tz))
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(ZoneInfo(tz))
+    except ValueError:
+        return None
+
+
+DAYS_INDEX = {d: i for i, d in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
+
+
+def due_window(now: datetime, hhmm: str, hours: float = 4.0) -> bool:
+    """True from hh:mm local until `hours` later (a late timer still fires; a day-late one doesn't)."""
+    h, m = (int(x) for x in hhmm.split(":"))
+    start = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    return 0 <= (now - start).total_seconds() < hours * 3600
+
+
+# --------------------------------------------------------------------------- secrets
+def secret(name: str) -> str:
+    try:
+        for line in (ROOT / "secrets.env").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line)
+            if m and m.group(1) == name:
+                return m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return os.environ.get(name, "")
+
+
+# --------------------------------------------------------------------------- LLM
+def spent_today() -> float:
+    day = datetime.now(timezone.utc).date().isoformat()
+    total = 0.0
+    try:
+        with open(STATE / "llm-usage.jsonl", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if str(r.get("at", "")).startswith(day):
+                    total += float(r.get("usd") or 0)
+    except OSError:
+        pass
+    return total
+
+
+class LLMUnavailable(RuntimeError):
+    pass
+
+
+def llm_json(purpose: str, system: str, user: str, schema: dict, max_tokens: int = 4000,
+             model: str | None = None) -> dict:
+    """One Messages API call with a JSON-schema output; usage + cost appended to llm-usage.jsonl.
+
+    Raises LLMUnavailable (no key, over the daily budget, API error) - callers degrade without it.
+    """
+    model = model or MODEL
+    budget = float(config().get("llm_daily_budget_usd") or 0)
+    if budget and spent_today() >= budget:
+        raise LLMUnavailable("daily LLM budget reached")
+    key = secret("ANTHROPIC_API_KEY")
+    if not key:
+        raise LLMUnavailable("ANTHROPIC_API_KEY missing")
+    body = {"model": model, "max_tokens": max_tokens, "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"format": {"type": "json_schema", "schema": schema}}}
+    if model == "claude-sonnet-5":
+        body["thinking"] = {"type": "disabled"}      # short extraction/writing: no thinking spend
+    else:
+        body["output_config"]["effort"] = "low"      # models where thinking can't be disabled
+    req = urllib.request.Request(ANTHROPIC_URL, data=json.dumps(body).encode(), headers={
+        "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
+    resp = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                resp = json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            msg = e.read()[:300].decode("utf-8", "replace")
+            if e.code in (429, 500, 502, 503, 529) and attempt < 2:
+                time.sleep(5 * (attempt + 1))
+                continue
+            raise LLMUnavailable("HTTP " + str(e.code) + ": " + msg) from None
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < 2:
+                time.sleep(5)
+                continue
+            raise LLMUnavailable(str(e)) from None
+    usage = resp.get("usage") or {}
+    pin, pout = PRICES.get(model, (4.0, 20.0))
+    usd = (usage.get("input_tokens", 0) * pin + usage.get("output_tokens", 0) * pout) / 1e6
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "llm-usage.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "purpose": purpose,
+                            "model": model, "in": usage.get("input_tokens", 0),
+                            "out": usage.get("output_tokens", 0), "usd": round(usd, 5)}) + "\n")
+    if resp.get("stop_reason") not in ("end_turn", "stop_sequence"):
+        raise LLMUnavailable("stop_reason " + str(resp.get("stop_reason")))
+    text = "".join(b.get("text", "") for b in resp.get("content") or [] if b.get("type") == "text")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise LLMUnavailable("non-JSON output") from None
+
+
+# --------------------------------------------------------------------------- Telegram
+def esc(s) -> str:
+    return html.escape(str(s or ""), quote=False)
+
+
+def chunks(text: str, limit: int = 3900) -> list[str]:
+    out, cur = [], ""
+    for para in text.split("\n"):
+        if len(cur) + len(para) + 1 > limit and cur:
+            out.append(cur.rstrip("\n"))
+            cur = ""
+        cur += para + "\n"
+    if cur.strip():
+        out.append(cur.rstrip("\n"))
+    return out
+
+
+def deliver(text: str, *, dry_run: bool, out: str | None, label: str) -> None:
+    """Send `text` (Telegram HTML) to the owner, or in dry-run write it verbatim to `out`."""
+    if dry_run:
+        path = Path(out or (Path.home() / "proactive-samples" / (label + ".txt")))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8")
+        log(label + ": dry-run -> " + str(path))
+        return
+    token = secret("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN missing")
+    for part in chunks(text):
+        body = urllib.parse.urlencode({"chat_id": OWNER_TG_ID, "text": part, "parse_mode": "HTML",
+                                       "disable_web_page_preview": "true"}).encode()
+        try:
+            urllib.request.urlopen(TELEGRAM_API + "/bot" + token + "/sendMessage",
+                                   data=body, timeout=30).read()
+        except urllib.error.HTTPError as e:   # never echo the URL (it holds the token)
+            raise RuntimeError("telegram HTTP " + str(e.code) + ": " +
+                               e.read()[:200].decode("utf-8", "replace")) from None
+    log(label + ": sent")
+
+
+# --------------------------------------------------------------------------- people
+_REG = None
+
+
+def registry():
+    global _REG
+    if _REG is None:
+        from people_registry import Registry
+        _REG = Registry()
+    return _REG
+
+
+def owner() -> dict:
+    """{'id', 'name', 'aliases', 'emails'} of the owner from the registry (fallbacks if absent)."""
+    reg = registry()
+    row = reg.db.execute("SELECT id FROM person WHERE is_owner=1 AND status='active' LIMIT 1").fetchone()
+    if not row:
+        return {"id": None, "name": settings.get("OWNER_NAME"), "aliases": settings.get_list("OWNER_ALIASES"), "emails": []}
+    c = reg.card(row["id"])
+    return {"id": c["id"], "name": c["name"], "aliases": c["aliases"],
+            "emails": [i["value"] for i in c["identifiers"] if i["kind"] == "email"]}
+
+
+def person_name(pid: str | None) -> str:
+    if not pid:
+        return ""
+    p = registry().person(registry().resolve(pid) or pid)
+    return p["display_name"] if p else ""

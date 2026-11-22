@@ -1,0 +1,909 @@
+# The whole system as one compose project. Start it through scripts/stack, which adds the
+# settings files and one profile per module named in MODULES (config/instance.env):
+#
+#   scripts/stack-init.py          render the generated config and secrets into STATE_DIR (once)
+#   scripts/stack up -d            start core + the chosen modules
+#
+# Profiles (= modules)   services
+#   (none: core)         openclaw-gateway, neo4j, graphiti-mcp, graphiti-proxy, graph-tools,
+#                        graph-tools-proxy, scheduler, docker-proxy
+#   auth                 edge (Caddy), secrets-panel, graph-ui; with AUTH_MODE=domain also authelia
+#   selfadmin            selfadmin (the assistant's requests to change itself; docs/SELF_ADMIN.md)
+#   sync                 couchdb, bridge (Obsidian LiveSync <-> the vault directory)
+#   media                media-proxy
+#   meetings             meeting-sync
+#   tailnet              ts-openclaw (browser egress through a Tailscale exit node)
+#   google               google-actions (calendar events and mail drafts for the assistant);
+#                        scripts/stack adds it when `gmail` or `calendar` is in MODULES
+#   feeder, jobs         run-on-demand containers the scheduler starts; never part of `up`
+#
+# Defaults follow docs/PACKAGING.md §7: nothing is published except the auth proxy (on
+# 127.0.0.1 unless EDGE_BIND says otherwise), every service sits only on the networks it needs,
+# each gets only its own secrets (STATE_DIR/secrets/<scope>.env, written by stack-init.py),
+# and all run with no-new-privileges.
+#
+# Paths are relative to the checkout (scripts/stack passes --project-directory).
+#
+# Images. Third-party images are pinned by version and digest (scripts/pins.py check). The
+# stack's own images are built from this checkout as mybot/<name>:latest, or — with
+# IMAGE_SOURCE=pull in config/instance.env — pulled as
+# IMAGE_REGISTRY/IMAGE_NAMESPACE/<name>:IMAGE_TAG; scripts/stack sets IMAGE_PREFIX and
+# IMAGE_TAG accordingly (docs/INSTALL.md §3).
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+
+x-config: &config ./config:/opt/mybot/config:ro      # instance settings + rule files + their loader
+
+x-neo4j-env: &neo4j-env
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: ${NEO4J_USER:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
+  GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
+
+x-feeder: &feeder
+  <<: *hardening
+  image: zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
+  profiles: ["feeder"]
+  env_file:
+    - path: ${STATE_DIR:-./state}/secrets/graph.env
+      required: false
+  working_dir: /app/mcp
+  depends_on:
+    - neo4j
+  networks:
+    - graph
+    - egress
+
+services:
+  # ── core: the assistant ────────────────────────────────────────────────────────────
+  openclaw-gateway:
+    <<: *hardening
+    # Upstream at a pinned version plus a browser (stack/gateway/Dockerfile).
+    build:
+      context: ./stack/gateway
+      args:
+        OPENCLAW_BASE: ${OPENCLAW_BASE_IMAGE:-ghcr.io/openclaw/openclaw:2026.10.2@sha256:32490a7091ca02acde649af3a214704d5c0fa9d774890f6ab231a8c2c958c36f}
+        WITH_BROWSER: ${GATEWAY_BROWSER:-1}
+    image: ${OPENCLAW_IMAGE:-${IMAGE_PREFIX:-mybot}/openclaw:${IMAGE_TAG:-latest}}
+    restart: unless-stopped
+    env_file:
+      # Only what the gateway itself uses (model key, bot token, transcription keys).
+      - path: ${STATE_DIR:-./state}/secrets/gateway.env
+        required: false
+    environment:
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      HOME: /home/node
+      OPENCLAW_HOME: /home/node
+      TERM: xterm-256color
+      OPENCLAW_STATE_DIR: /home/node/.openclaw
+      OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
+      OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+      OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
+      OPENCLAW_DISABLE_BONJOUR: "1"
+      VAULT_DIR: /vault
+      TZ: ${OWNER_TZ:-UTC}
+      # The google-actions and gmail skills call this service instead of holding Google credentials.
+      GOOGLE_SIDECAR_URL: http://google-actions:8000
+    volumes:
+      - *config
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}:/home/node/.openclaw
+      - ${OPENCLAW_WORKSPACE_DIR:-./openclaw/workspace}:/home/node/.openclaw/workspace
+      - ${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-./openclaw/.auth-secrets}:/home/node/.config/openclaw
+      - openclaw_ts_sock:/var/run/tailscale
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault
+      # The Telegram export is the feeders' source of truth: read-only for the assistant.
+      - ${VAULT_HOST_DIR}/Telegram:/vault/Telegram:ro
+    cap_drop:
+      - NET_RAW
+      - NET_ADMIN
+    networks:
+      # `gateway` holds this service and the auth proxy only; the proxy's address is pinned
+      # and is the single entry of gateway.trustedProxies in openclaw.json.
+      - gateway
+      - mcp
+      - browser
+    depends_on:
+      ts-openclaw:
+        condition: service_started
+        required: false
+    init: true
+    command: ["node", "dist/index.js", "gateway", "--bind", "lan", "--port", "18789"]
+    healthcheck:
+      test:
+        ["CMD", "node", "-e", "fetch('http://127.0.0.1:18789/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── core: the knowledge graph ──────────────────────────────────────────────────────
+  neo4j:
+    <<: *hardening
+    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
+      # Sized for a small box; raise on a big one (the first host runs 4G / 8G / 8G).
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL:-512m}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-1G}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-512m}
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    networks:
+      - graph
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:7474"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  graphiti-mcp:
+    <<: *hardening
+    image: zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
+    restart: unless-stopped
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    environment:
+      <<: *neo4j-env
+      CONFIG_PATH: /app/mcp/config/config.yaml
+      SEMAPHORE_LIMIT: "10"
+    volumes:
+      - ./graphiti/config.yaml:/app/mcp/config/config.yaml:ro
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    command: ["uv", "run", "main.py"]
+    networks:
+      - graph
+      - egress
+    healthcheck:
+      test:
+        ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+
+  graphiti-proxy:
+    <<: *hardening
+    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    restart: unless-stopped
+    volumes:
+      - ./graphiti/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - graphiti-mcp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE      # the caddy binary carries this file capability and will not start without it
+    networks:
+      - graph
+      - mcp
+
+  graph-tools:
+    <<: *hardening
+    build:
+      context: ./graph-tools
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GRAPH_TOOLS_ROSTER: /roster/roster.json
+      GRAPHITI_FEEDER_DIR: /roster
+      VAULT_DIR: /vault
+      PEOPLE_DB: /people-db/people.db
+      PEOPLE_REGISTRY_CODE: /people-registry
+    volumes:
+      - *config
+      - ./graphiti-feeder:/roster:ro
+      - ./openclaw/skills/people-registry:/people-registry:ro
+      - ./openclaw/people-registry:/people-db
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    networks:
+      - graph
+
+  graph-tools-proxy:
+    <<: *hardening
+    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    restart: unless-stopped
+    volumes:
+      - ./graph-tools/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - graph-tools
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE      # the caddy binary carries this file capability and will not start without it
+    networks:
+      - graph
+      - mcp
+
+  # ── core: the scheduler (every periodic job; config/jobs.toml) ─────────────────────
+  # It is the installation's operator: it runs the repo's scripts the way a host user would,
+  # so it reads secrets.env and starts this stack's own containers. It reaches Docker only
+  # through docker-proxy (below), publishes nothing, and shares a network with no service
+  # but that proxy. The checkout, the vault and the data directory are mounted at their host
+  # paths, because the scripts start sibling containers whose bind mounts are host paths.
+  scheduler:
+    <<: *hardening
+    build:
+      context: ./stack/scheduler
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      MYBOT_ROOT: ${PROJECT_ROOT:?set PROJECT_ROOT in config/instance.env}
+      MYBOT_STATE_DIR: ${DATA_DIR:?set DATA_DIR in config/instance.env}/home/.local/state/suslik
+      HOME: ${DATA_DIR}/home
+      SCHEDULER: container
+      DOCKER_HOST: tcp://docker-proxy:2375
+      TZ: ${OWNER_TZ:-UTC}
+      PYTHONUNBUFFERED: "1"
+    working_dir: ${PROJECT_ROOT}
+    volumes:
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
+      - ${DATA_DIR}:${DATA_DIR}
+    cap_drop:
+      - ALL
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
+    networks:
+      - egress
+      - control
+    command: ["python3", "stack/scheduler/scheduler.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; p=os.path.join(os.environ['MYBOT_STATE_DIR'],'scheduler','heartbeat'); sys.exit(0 if time.time()-os.path.getmtime(p) < 180 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  # The only holder of the Docker socket. It forwards what the scheduler's jobs need — reads,
+  # and create/start/stop/exec for containers of THIS compose project that are unprivileged
+  # and mount only the installation's own directories — and refuses the rest
+  # (stack/dockerproxy/proxy.py; limits in docs/SECURITY.md). The directories are mounted
+  # read-only so it can resolve symlinks in a bind source before allowing it.
+  docker-proxy:
+    <<: *hardening
+    image: python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in config/instance.env (getent group docker)}"
+    read_only: true
+    environment:
+      PROXY_PROJECT: ${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME in config/instance.env}
+      PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${VAULT_HOST_DIR}:${DATA_DIR}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./stack/dockerproxy/proxy.py:/proxy.py:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}:ro
+      - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}:ro
+      - ${DATA_DIR}:${DATA_DIR}:ro
+    cap_drop:
+      - ALL
+    networks:
+      - control
+    command: ["python3", "/proxy.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 2375), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # ── auth: the only published service ───────────────────────────────────────────────
+  # AUTH_MODE=local   plain HTTP on EDGE_BIND:EDGE_HTTP_PORT (127.0.0.1:8080), one user with
+  #                   a password (basic auth). Reach it over an SSH tunnel or `tailscale serve`.
+  # AUTH_MODE=domain  https://DOMAIN with the Authelia portal (password + second factor).
+  edge:
+    <<: *hardening
+    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    profiles: ["auth"]
+    restart: unless-stopped
+    volumes:
+      - ${STATE_DIR:-./state}/auth/Caddyfile:/etc/caddy/Caddyfile:ro
+      - edge_data:/data
+      - edge_config:/config
+    ports:
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT:-8080}:80"
+      - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTPS_PORT:-8443}:443"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    networks:
+      # Its route out (certificates) and its published ports go through `gateway`. It must not
+      # join `egress`: names of services that are on both would resolve to their egress
+      # address, where containers cannot talk to each other.
+      gateway:
+        ipv4_address: ${STACK_NET:-10.213.7}.2
+      edge:
+
+  authelia:
+    <<: *hardening
+    image: authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    profiles: ["authelia"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      AUTHELIA_SESSION_SECRET_FILE: /secrets/session
+      AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE: /secrets/storage
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE: /secrets/jwt
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ${STATE_DIR:-./state}/auth/authelia/configuration.yml:/config/configuration.yml:ro
+      - ${STATE_DIR:-./state}/auth/authelia/users_database.yml:/config/users_database.yml:ro
+      - ${STATE_DIR:-./state}/auth/authelia/secrets:/secrets:ro
+      - ${STATE_DIR:-./state}/auth/authelia/data:/config/data
+    cap_drop:
+      - ALL
+    networks:
+      - edge
+
+  # Web form for secrets. Powerless by design: no docker socket, no secrets.env — it stages
+  # changes in its own directory and the scheduler's secrets-apply job applies them.
+  secrets-panel:
+    <<: *hardening
+    build:
+      context: ./secrets-panel
+    image: ${IMAGE_PREFIX:-mybot}/secrets-panel:${IMAGE_TAG:-latest}
+    profiles: ["auth"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      PANEL_DATA: /data
+      PANEL_PORT: "8000"
+      PANEL_INSECURE_COOKIE: ${PANEL_INSECURE_COOKIE:-0}
+    volumes:
+      - ./secrets-panel/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=1777
+    cap_drop:
+      - ALL
+    networks:
+      - edge
+
+  # People panel (merge and curate graph identities).
+  graph-ui:
+    <<: *hardening
+    build:
+      context: ./graph-ui
+    image: ${IMAGE_PREFIX:-mybot}/graph-ui:${IMAGE_TAG:-latest}
+    profiles: ["auth"]
+    restart: unless-stopped
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph-ui.env
+        required: false
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      PANEL_PORT: "8000"
+      ROSTER_FILE: /roster/roster.json
+      TELEGRAM_DIR: /telegram
+    volumes:
+      - *config
+      - ./graph-ui/data:/data
+      - ./graphiti-feeder:/roster:rw
+      - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
+    cap_drop:
+      - ALL
+    depends_on:
+      - neo4j
+    networks:
+      - graph
+      - edge
+      - egress
+
+  # ── sync: Obsidian LiveSync ────────────────────────────────────────────────────────
+  couchdb:
+    <<: *hardening
+    image: couchdb:3.5.2.1@sha256:5fc596110eac7f412173a7d9de14f70aa5d3e816790fb6e70642755d4a4cf464
+    profiles: ["sync"]
+    restart: unless-stopped
+    environment:
+      COUCHDB_USER: ${COUCHDB_USER:-admin}
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD:-}
+    volumes:
+      - couchdb_data:/opt/couchdb/data
+      # Named to sort before docker.ini: CouchDB saves the hashed admin password into the last
+      # file of local.d, and that must be its own file, not this rendered one.
+      - ${STATE_DIR:-./state}/sync/livesync.ini:/opt/couchdb/etc/local.d/00-livesync.ini
+    networks:
+      - sync
+      - edge
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5984/_up"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+
+  # LiveSync database <-> the vault directory, with the local patches in stack/sync/bridge/.
+  bridge:
+    <<: *hardening
+    build:
+      context: ./stack/sync/bridge
+      args:
+        BRIDGE_REPO: ${LIVESYNC_BRIDGE_REPO:-https://github.com/vrtmrz/livesync-bridge.git}
+        BRIDGE_REF: ${LIVESYNC_BRIDGE_REF:-95e8ce6d567e1b928a1c269711c5df1330f2727d}
+    image: ${IMAGE_PREFIX:-mybot}/livesync-bridge:${IMAGE_TAG:-latest}
+    profiles: ["sync"]
+    restart: unless-stopped
+    environment:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USER: ${COUCHDB_USER:-admin}
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD:-}
+      LIVESYNC_DB: ${LIVESYNC_DB:-obsidian}
+      LIVESYNC_PASSPHRASE: ${LIVESYNC_PASSPHRASE:-}
+      BRIDGE_DISPATCH_CONCURRENCY: ${BRIDGE_DISPATCH_CONCURRENCY:-1}
+      # Regex of paths that never leave the server (default: audio and video). "" = sync all.
+      BRIDGE_IGNORE: ${BRIDGE_IGNORE-__default__}
+      BRIDGE_CREATE_DB: "1"
+      RECONCILE_MIN_FS_FILES: ${RECONCILE_MIN_FS_FILES:-1000}
+      BRIDGE_RECONCILE_FIRST_DELAY: ${BRIDGE_RECONCILE_FIRST_DELAY:-300}
+    volumes:
+      - ${VAULT_HOST_DIR}:/vault
+      - bridge_state:/app/dat
+    depends_on:
+      couchdb:
+        condition: service_healthy
+    networks:
+      - sync
+
+  # ── media: decrypting proxy for attachments kept in an rclone crypt remote ─────────
+  media-proxy:
+    <<: *hardening
+    build:
+      context: ./media-proxy
+    image: ${IMAGE_PREFIX:-mybot}/media-proxy:${IMAGE_TAG:-latest}
+    profiles: ["media"]
+    restart: unless-stopped
+    environment:
+      PANEL_PORT: "8000"
+      RCLONE_CONFIG: /config/rclone.conf
+      MEDIA_REMOTE: ${MEDIA_REMOTE:-mediacrypt:}
+      MEDIA_HMAC_SECRET_FILE: /config/hmac.secret
+    user: "${PUID:-1000}:${PGID:-1000}"
+    volumes:
+      - ${DATA_DIR}/media/config:/config:ro
+      # A fresh install keeps the encrypted files here; unused once the remote is an object store.
+      - ${DATA_DIR}/media/store:${DATA_DIR}/media/store:ro
+    cap_drop:
+      - ALL
+    networks:
+      - edge
+      - egress
+
+  # ── meetings: recorder upload target + transcription ───────────────────────────────
+  # Suslik's meetings server, built from the meetings/server directory of a suslik-gateway
+  # checkout (the Suslik server repository), next to this one by default
+  # (MEETINGS_SERVER_DIR; docs/modules/meetings.md). The mounts and variable names below are
+  # the ones the first host runs with.
+  meeting-sync:
+    <<: *hardening
+    build:
+      context: ${MEETINGS_SERVER_DIR:-../suslik-gateway/meetings/server}
+    image: ${MEETING_SYNC_IMAGE:-${IMAGE_PREFIX:-mybot}/meeting-sync:${IMAGE_TAG:-latest}}
+    profiles: ["meetings"]
+    restart: unless-stopped
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/meetings.env
+        required: false
+    environment:
+      DATA_DIR: /data
+      MEETINGS_DIR: /vault/Real Meetings
+      PEOPLE_DB: /people/people.db
+      PEOPLE_REGISTRY_DIR: /opt/people-registry
+      TELEGRAM_CHAT_ID: ${TELEGRAM_OWNER_ID:-}
+      OWNER_NAME: ${OWNER_NAME:-}
+      OWNER_ALIASES: ${OWNER_ALIASES:-}
+      MEETING_TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ${MEETING_SYNC_DATA:-./state/meetings}/data:/data
+      - ${MEETING_SYNC_DATA:-./state/meetings}/models:/models
+      - ${VAULT_HOST_DIR}/Real Meetings:/vault/Real Meetings
+      - ./graphiti-feeder:/roster:ro
+      - ./openclaw/people-registry:/people
+      - ./openclaw/skills/people-registry:/opt/people-registry:ro
+      - ./data:/bot-data
+    networks:
+      - edge
+      - egress
+
+  # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
+  ts-openclaw:
+    <<: *hardening
+    image: tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c609131460dd1be1874c250cc41d
+    profiles: ["tailnet"]
+    hostname: ${TS_HOSTNAME:-openclaw-bot}
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "adduser -u ${PUID:-1000} -D -H openclaw 2>/dev/null || true; exec tailscaled --tun=userspace-networking --socks5-server=0.0.0.0:1055 --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    volumes:
+      - openclaw_ts_state:/var/lib/tailscale
+      - openclaw_ts_sock:/var/run/tailscale
+    networks:
+      - browser
+
+  # ── google: the assistant's access to Google, without the credentials ─────────────
+  # Holds the Google credentials so the gateway does not. Operations: list the linked
+  # accounts, create a calendar event, create a mail draft, and - for the gmail skill - single
+  # Gmail/Calendar/People API calls behind that skill's gate (never send, never permanent
+  # delete; GOOGLE_MAIL_TOOL=off removes it). Events with guests (Google mails them an
+  # invitation) need GOOGLE_ACTIONS_INVITES=on.
+  google-actions:
+    <<: *hardening
+    image: python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
+    profiles: ["google"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/google.env
+        required: false
+    environment:
+      GOOGLE_ACTIONS_INVITES: ${GOOGLE_ACTIONS_INVITES:-off}
+      GOOGLE_MAIL_TOOL: ${GOOGLE_MAIL_TOOL:-on}
+      TZ: ${OWNER_TZ:-UTC}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./openclaw/skills/google-actions:/app:ro
+      - ./openclaw/skills/gmail:/gmail:ro
+    tmpfs:
+      - /tmp:size=1m,mode=1777          # short-lived access tokens, in memory only
+    cap_drop:
+      - ALL
+    networks:
+      - mcp
+      - egress
+    command: ["python3", "/app/sidecar.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # ── selfadmin: the assistant's self-administration, host side (docs/SELF_ADMIN.md) ──
+  # Reads the requests the assistant writes under ./openclaw/selfadmin, asks the owner, and
+  # executes a fixed list of verbs. Off unless the module is in MODULES, and then still off
+  # until SELFADMIN=on. It needs the checkout (settings, code proposals) but not the secrets:
+  # the two secrets files and the per-service secret directory are covered by empty read-only
+  # mounts, and its own file holds the bot token only. Docker goes through docker-proxy.
+  selfadmin:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    profiles: ["selfadmin"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/selfadmin.env
+        required: false
+    environment:
+      MYBOT_STATE_DIR: ${DATA_DIR}/home/.local/state/suslik
+      HOME: ${DATA_DIR}/home
+      DOCKER_HOST: tcp://docker-proxy:2375
+      TZ: ${OWNER_TZ:-UTC}
+      PYTHONUNBUFFERED: "1"
+    working_dir: ${PROJECT_ROOT}
+    volumes:
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${DATA_DIR}/home:${DATA_DIR}/home
+      - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/secrets.env:ro
+      - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/.env:ro
+      - ./stack/selfadmin/mask/dir:${STATE_DIR:-${PROJECT_ROOT}/state}/secrets:ro
+    cap_drop:
+      - ALL
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
+    networks:
+      - egress
+      - control
+    command: ["python3", "scripts/selfadmin", "serve"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; p=os.path.join(os.environ['MYBOT_STATE_DIR'],'selfadmin','heartbeat'); sys.exit(0 if time.time()-os.path.getmtime(p) < 120 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ── run-on-demand: the Telegram history backup (module telegram) ───────────────────
+  # Started by the scheduler's telegram-backup job, and by hand for the one-time login:
+  #   ./install module login telegram
+  # Media goes to the encrypted store of the media module, which it therefore needs.
+  telegram-backup:
+    <<: *hardening
+    build:
+      context: ./telegram-backup
+    image: ${IMAGE_PREFIX:-mybot}/telegram-backup:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # TG_API_ID and TG_API_HASH only: the Telegram application the helpers present.
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/telegram.env
+        required: false
+    environment:
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      HOME: ${TELEGRAM_BACKUP_DIR:-/nonexistent}/home
+      RCLONE_BIN: /usr/local/bin/rclone
+      RCLONE_CONFIG: ${DATA_DIR}/media/config/rclone.conf
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - *config
+      - ${TELEGRAM_BACKUP_DIR:-/nonexistent}:${TELEGRAM_BACKUP_DIR:-/nonexistent}
+      - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
+      - ${DATA_DIR}/media:${DATA_DIR}/media
+    cap_drop:
+      - ALL
+    networks:
+      - egress
+
+  # ── run-on-demand: the WhatsApp importer (module whatsapp; scripts/whatsapp-import.sh) ──
+  # Downloads the backup from Google Drive, decrypts it with the owner's 64-digit key and
+  # parses it. The key reaches this container only (its own secrets file); the decrypted
+  # database stays in WHATSAPP_DATA_DIR, which no other service mounts. No vault, no Docker.
+  whatsapp-importer:
+    <<: *hardening
+    build:
+      context: ./whatsapp-importer
+    image: ${IMAGE_PREFIX:-mybot}/whatsapp-importer:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/whatsapp.env
+        required: false
+    environment:
+      HOME: /wa
+      WHATSAPP_BACKUP_EMAIL: ${WHATSAPP_BACKUP_EMAIL:-}
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ./whatsapp-importer:/work/whatsapp-importer:ro
+      - ${WHATSAPP_DATA_DIR:-/nonexistent}:/wa
+    cap_drop:
+      - ALL
+    networks:
+      - egress
+
+  # rclone for the importers that have none of their own: copies decrypted WhatsApp media
+  # into the encrypted store of the media module.
+  media-upload:
+    <<: *hardening
+    image: rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      HOME: /tmp
+      RCLONE_CONFIG: ${DATA_DIR}/media/config/rclone.conf
+    volumes:
+      - ${DATA_DIR}/media:${DATA_DIR}/media
+      - ${WHATSAPP_DATA_DIR:-/nonexistent}:${WHATSAPP_DATA_DIR:-/nonexistent}
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    networks:
+      - egress
+
+  # ── run-on-demand: the nightly backup's tools (module backup; scripts/backup.py) ────
+  # restic and rclone. It reads the checkout, the vault and the data directory and writes
+  # only under DATA_DIR/backups: the staging area, the cache, the restore scratch, and the
+  # repository itself when BACKUP_REMOTE is a directory there. No Docker access.
+  backup:
+    <<: *hardening
+    build:
+      context: ./stack/backup
+    image: ${IMAGE_PREFIX:-mybot}/backup:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      HOME: /tmp
+      RCLONE_CONFIG: ${DATA_DIR}/backups/config/rclone.conf
+      RESTIC_REPOSITORY: rclone:${BACKUP_REMOTE:-}/restic
+      RESTIC_PASSWORD_FILE: ${DATA_DIR}/backups/config/restic-password
+      RESTIC_CACHE_DIR: ${DATA_DIR}/backups/restic-cache
+      RESTIC_PACK_SIZE: "32"
+      RESTIC_PROGRESS_FPS: "0.0167"
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}:ro
+      - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}:ro
+      - ${DATA_DIR}:${DATA_DIR}:ro
+      - ${DATA_DIR}/backups:${DATA_DIR}/backups
+      - graphiti_feeder_state:/feeder-state:ro
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    networks:
+      - egress
+
+  # The offline dump: Neo4j's own tool on the graph volume while the database is stopped.
+  neo4j-admin:
+    <<: *hardening
+    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    profiles: ["jobs"]
+    network_mode: none
+    volumes:
+      - neo4j_data:/data
+      - ${DATA_DIR}/backups/staging/neo4j:/backups
+
+  # The restore test: a throwaway Neo4j with no network, loaded from the restored dump. Its
+  # data is a scratch directory, so it runs as the installation's user and leaves no volume.
+  neo4j-restore:
+    <<: *hardening
+    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    profiles: ["jobs"]
+    network_mode: none
+    hostname: localhost          # Neo4j resolves its own name at start; there is no DNS here
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      NEO4J_AUTH: none
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-1G}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-512m}
+    volumes:
+      - ${DATA_DIR}/backups/restore-test/neo4j-data:/data
+      - ${DATA_DIR}/backups/restore-test/neo4j-dump:/backups:ro
+    tmpfs:
+      - /logs
+    cap_drop:
+      - ALL
+
+  # ── run-on-demand: graph feeders (started by the scheduler's jobs) ─────────────────
+  graphiti-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
+      - graphiti_feeder_state:/state
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      TELEGRAM_DIR: /telegram
+      STATE_FILE: /state/feeder-state.json
+      FEEDER_WATERMARK_MODE: ${FEEDER_WATERMARK_MODE:-}
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_MSGS: "50"
+      FEEDER_MAX_COROUTINES: "3"
+      FEEDER_FASTPATH: "1"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/feeder.py"]
+
+  notes-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${VAULT_HOST_DIR}:/vault:ro
+      - graphiti_feeder_state:/state
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      VAULT_DIR: /vault
+      NOTES_STATE_FILE: /state/notes-feeder-state.json
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_COROUTINES: "3"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/notes_feeder.py"]
+
+  meetings-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${VAULT_HOST_DIR}:/vault:ro
+      - graphiti_feeder_state:/state
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      MEETINGS_STATE_FILE: /state/meetings-feeder-state.json
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_COROUTINES: "3"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/meetings_feeder.py"]
+
+  gmail-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${VAULT_HOST_DIR}:/vault:ro
+      - graphiti_feeder_state:/state
+    environment:
+      <<: *neo4j-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GMAIL_VAULT: /vault/Gmail
+      GMAIL_STATE_FILE: /state/gmail-feeder-state.json
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_COROUTINES: "3"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/gmail_feeder.py"]
+
+# Every network has a fixed subnet under STACK_NET (default 10.213.7.x): the auth proxy's
+# address must be known in advance, and a host with many compose projects can run out of
+# Docker's automatic address pools. Change STACK_NET if that range is taken.
+networks:
+  # Auth proxy <-> gateway, nothing else.
+  gateway:
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.0/29
+          # The host's side of the bridge. Named, because Docker would otherwise take it
+          # from ip_range.
+          gateway: ${STACK_NET:-10.213.7}.1
+          # Automatic addresses come from .4-.7, so .2 stays free for the auth proxy.
+          ip_range: ${STACK_NET:-10.213.7}.4/30
+  # Gateway <-> the two MCP proxies. No route out.
+  mcp:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.8/29
+  # Neo4j and its clients. No route out.
+  graph:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.16/28
+  # Auth proxy <-> portal, panels, CouchDB. No route out.
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.32/28
+  # CouchDB <-> bridge. No route out.
+  sync:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.48/29
+  # Gateway <-> Tailscale SOCKS proxy.
+  browser:
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.56/29
+  # Scheduler <-> docker-proxy. No route out.
+  control:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.96/29
+  # Outbound internet for the services that call APIs. Members cannot reach each other.
+  egress:
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.64/27
+
+volumes:
+  neo4j_data:
+  neo4j_logs:
+  graphiti_feeder_state:
+  couchdb_data:
+  bridge_state:
+  edge_data:
+  edge_config:
+  openclaw_ts_state:
+  openclaw_ts_sock:

@@ -1,0 +1,58 @@
+# What never goes into the public tree (docs/PUBLISH_CHECKLIST.md §1). Read by
+# scripts/publish-export.sh, which builds that tree from `git ls-files`.
+#
+#   -PATH     leave out this file, or everything under this directory (trailing /)
+#   +PATH     keep it after all (wins over a - line)
+
+# The first host's own files
+-HANDOFF.md
+-PLAN.md
+-openclaw/openclaw.json
+-deploy-daykey.sh
+-ab-test-llm.sh
+-scripts/watch-catchup.sh
+-scripts/watch-grounded.sh
+-scripts/watch-shard9.sh
+-scripts/deploy-panel-update.sh
+-openclaw-browser/
+
+# The older hand-installed layout: compose files started by hand and systemd user units.
+# The public tree has one way in, ./install with stack/compose.yml and the scheduler; the
+# host that still runs the older layout keeps these in its own checkout.
+-docker-compose.yml
+-docker-compose.stack.yml
+# deploy/: this host's systemd user units and host units (java.slice, java-governor)
+-deploy/
+
+# One-off backfill, shard and migration helpers of that host
+-run-backfill.sh
+-run-shard.sh
+-run-shards.sh
+-run-grounded-shards.sh
+-gmail-feed-shards.sh
+-gmail-merge-shard-state.sh
+-scripts/shard-chats.py
+-scripts/merge-shard-state.py
+-scripts/check-backfill.sh
+-scripts/apply-pending-setup.sh
+-scripts/reorder-messages.py
+-graphiti-feeder/proto-rebuild.py
+
+# The owner's personal voice profile and its evaluation
+-.claude/
+-voice/
+-eval/
+
+# Documents: only the ones written for a reader who is not the owner
+-docs/
++docs/INSTALL.md
++docs/SECURITY.md
++docs/PACKAGING.md
++docs/VAULT_FORMAT.md
++docs/modules/
++docs/HEALTH.md
++docs/DEVELOPMENT.md
++docs/SELF_ADMIN.md
++docs/LANGUAGE_PACK.md
++docs/LICENSING.md
++docs/LOGIN_PROVIDERS.md

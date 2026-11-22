@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Pure logic of scripts/update-check.py: version parsing/comparison, security detection,
+the weekly line, and the problems handed to the health monitor. No I/O."""
+import importlib.util
+import os
+
+_spec = importlib.util.spec_from_file_location(
+    "update_check", os.path.join(os.path.dirname(__file__), "..", "scripts", "update-check.py"))
+uc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(uc)
+
+DAY = 86400
+T0 = 1_800_000_000.0
+
+
+def test_parse_version_takes_first_dotted_number():
+    assert uc.parse_version("authelia version v4.39.28") == (4, 39, 28)
+    assert uc.parse_version("v2.11.7 h1:yj0Y4fYZ=") == (2, 11, 7)
+    assert uc.parse_version("OpenClaw 2026.10.2 (b8952d4)") == (2026, 10, 2)
+    assert uc.parse_version("4.141.0 8b41915d with Code 1.141.0") == (4, 141, 0)
+    assert uc.parse_version("3.5.2.1") == (3, 5, 2, 1)
+    assert uc.parse_version("") is None
+
+
+def test_four_part_versions_compare_after_three_part():
+    assert uc.is_behind((3, 5, 2), (3, 5, 2, 1))
+    assert not uc.is_behind((3, 5, 2, 1), (3, 5, 2))
+    assert not uc.is_behind((4, 39, 28), (4, 39, 28))
+    assert uc.is_behind((4, 9, 0), (4, 10, 0))          # numeric, not lexical
+
+
+def test_newest_ignores_prereleases_and_respects_line():
+    rel = [{"tag_name": "v2026.10.5-beta.2", "prerelease": True},
+           {"tag_name": "v2026.10.2"}, {"tag_name": "v2026.9.9"}]
+    assert uc.newest(uc.stable_release_versions(rel)) == (2026, 10, 2)
+    assert uc.newest([(5, 26, 32), (2026, 9, 0), (5, 26, 0)], line=(5, 26)) == (5, 26, 32)
+
+
+def test_security_notes_only_for_newer_stable_releases():
+    rel = [{"tag_name": "v2.11.7", "body": "fixes HTTP/2 crash"},
+           {"tag_name": "v2.11.6", "body": "Security: GHSA-6365-7ppr-5r92"},
+           {"tag_name": "v2.11.0-beta.1", "prerelease": True, "body": "CVE-2026-1"},
+           {"tag_name": "v2.8.4", "body": "security fix (already running)"}]
+    assert uc.security_notes(rel, (2, 8, 4)) == ["2.11.6"]
+
+
+def status(**components):
+    return {"checked_at": T0, "components": components, "os": {}}
+
+
+def test_medium_advisory_alerts_low_only_informs():
+    st = status(authelia={"running": "4.38.19", "latest": "4.39.28", "behind": True,
+                          "advisories": [{"id": "GHSA-a", "severity": "low"}]},
+                caddy={"running": "2.8.4", "latest": "2.11.7", "behind": True,
+                       "advisories": [{"id": "GHSA-b", "severity": "low"},
+                                      {"id": "GHSA-c", "severity": "high"}]})
+    probs = {p["key"]: p for p in uc.security_problems(st)}
+    assert probs["update:security:authelia"]["alert"] is False
+    assert probs["update:security:caddy"]["alert"] is True
+    assert "GHSA-c (high)" in probs["update:security:caddy"]["msg"]
+
+
+def test_os_security_alerts_only_when_stuck_or_disabled():
+    st = {"checked_at": T0, "components": {},
+          "os": {"security_pending": 2, "security_pending_since": T0 - DAY,
+                 "auto_security_updates": True}}
+    assert uc.security_problems(st) == []
+    st["os"]["security_pending_since"] = T0 - 4 * DAY
+    assert [p["key"] for p in uc.security_problems(st)] == ["update:security:os-pending"]
+    st["os"].update(security_pending=0, auto_security_updates=False)
+    assert [p["key"] for p in uc.security_problems(st)] == ["update:security:os-auto"]
+
+
+def test_new_couchdb_cve_alerts():
+    st = status(couchdb={"running": "3.5.2.1", "new_cves": ["CVE-2026-9999"]})
+    [p] = uc.security_problems(st)
+    assert p["alert"] and "CVE-2026-9999" in p["msg"]
+
+
+def test_weekly_line_none_when_current():
+    st = status(authelia={"running": "4.39.28", "latest": "4.39.28", "behind": False})
+    assert uc.weekly_line(st) is None
+
+
+def test_weekly_line_lists_behind_rebuild_reboot_and_failures():
+    st = status(**{"code-server": {"running": "4.134.0", "latest": "4.141.0", "behind": True},
+                   "caddy": {"running": "2.8.4", "latest": "2.11.7", "behind": True,
+                             "security_releases": ["2.11.6"]},
+                   "meeting-sync python": {"running": "3.12.15", "latest": "3.12.15",
+                                           "behind": False, "rebuild_due": True,
+                                           "image_age_days": 40},
+                   "openclaw": {"error": "HTTPError 403"}})
+    st["os"] = {"security_pending": 0, "reboot_required_days": 3, "reboot_pkgs": ["kernel", "libc6"]}
+    line = uc.weekly_line(st)
+    assert line.startswith("⬆️ Updates: ")
+    assert "code-server 4.134.0→4.141.0;" in line
+    assert "caddy 2.8.4→2.11.7 security" in line
+    assert "meeting-sync python image 40d old, rebuild" in line
+    assert "reboot pending 3d (kernel, libc6)" in line
+    assert "check failed: openclaw" in line
+    assert "\n" not in line
+
+
+def test_reboot_pkgs_collapse_kernels():
+    pkgs = ["apparmor", "libc6", "linux-base", "linux-image-6.8.0-146-generic"]
+    assert uc.reboot_pkg_summary(pkgs) == ["apparmor", "libc6", "kernel"]
+
+
+def test_count_security_upgrades_from_apt_simulation():
+    out = ("Inst libx11-6 [2:1.8.7-1build1] (2:1.8.7-1ubuntu0.1 Ubuntu:24.04/noble-security [amd64])\n"
+           "Inst dnsmasq-base [2.90] (2.91 Ubuntu:24.04/noble-updates [amd64])\n"
+           "Conf libx11-6 (2:1.8.7-1ubuntu0.1 Ubuntu:24.04/noble-security [amd64])\n")
+    assert uc.count_security_upgrades(out) == 1
+
+
+def test_couchdb_cves_first_run_is_baseline_then_new_ids_flag_for_14_days():
+    first = uc.track_cves({}, {"CVE-2023-1", "CVE-2024-2"}, T0)
+    assert first["new_cves"] == [] and first["cves_seen"] == ["CVE-2023-1", "CVE-2024-2"]
+    again = uc.track_cves(first, {"CVE-2023-1", "CVE-2024-2", "CVE-2026-3"}, T0 + DAY)
+    assert again["new_cves"] == ["CVE-2026-3"]
+    later = uc.track_cves(again, {"CVE-2023-1", "CVE-2024-2", "CVE-2026-3"}, T0 + 10 * DAY)
+    assert later["new_cves"] == ["CVE-2026-3"]
+    expired = uc.track_cves(later, {"CVE-2023-1", "CVE-2024-2", "CVE-2026-3"}, T0 + 16 * DAY)
+    assert expired["new_cves"] == []
+
+
+def test_osv_items_collapse_aliases_and_keep_ghsa_severity():
+    vulns = [{"id": "GO-2026-5430", "aliases": ["CVE-2026-47203", "GHSA-hjj4-hfjm-fmrj"]},
+             {"id": "GHSA-hjj4-hfjm-fmrj", "aliases": ["CVE-2026-47203", "GO-2026-5430"],
+              "database_specific": {"severity": "MODERATE"}},
+             {"id": "GHSA-old", "withdrawn": "2026-01-01T00:00:00Z"}]
+    assert uc.osv_items(vulns) == [{"id": "GHSA-hjj4-hfjm-fmrj", "severity": "moderate",
+                                    "summary": ""}]
+
+
+ATOM = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+ <entry><title>openclaw 2026.10.5-beta.2</title>
+  <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/v2026.10.5-beta.2"/>
+  <content type="html">beta</content></entry>
+ <entry><title>openclaw 2026.10.2</title>
+  <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/v2026.10.2"/>
+  <content type="html">&lt;p&gt;Fixes CVE-2026-1234&lt;/p&gt;</content></entry>
+ <entry><title>release-publish/2040d1b</title>
+  <link rel="alternate" type="text/html" href="https://github.com/openclaw/openclaw/releases/tag/release-publish/2040d1b"/>
+  <content type="html">x</content></entry>
+</feed>"""
+
+
+def test_atom_feed_stable_versions_and_security_notes():
+    rel = uc.atom_entries(ATOM)
+    assert uc.newest(uc.stable_release_versions(rel)) == (2026, 10, 2)
+    assert uc.security_notes(rel, (2026, 9, 9)) == ["2026.10.2"]
+
+
+# ----------------------------------------------------------------------------- container names
+
+def _settings(**kw):
+    return (lambda k, d="": kw.get(k, d)), (lambda k: [x for x in kw.get(k, "").split(",") if x])
+
+
+def test_a_new_install_checks_only_what_its_modules_run():
+    core = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot"))
+    assert core["gateway"] == "bot-openclaw-gateway-1" and core["neo4j"] == "bot-neo4j-1"
+    assert not any(core[k] for k in ("proxy", "portal", "code_server", "couchdb", "meeting_sync"))
+    assert sorted(uc.components(core, host_caddy=False)) == ["neo4j", "openclaw"]
+    full = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot",
+                                         MODULES="auth,sync,meetings", AUTH_MODE="domain"))
+    assert (full["proxy"], full["portal"], full["couchdb"], full["meeting_sync"]) == (
+        "bot-edge-1", "bot-authelia-1", "bot-couchdb-1", "bot-meeting-sync-1")
+    local = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot", MODULES="auth"))
+    assert local["proxy"] == "bot-edge-1" and local["portal"] == ""          # no portal without a domain
+    comps = uc.components(full, host_caddy=False)
+    assert comps["authelia"]["run"][2] == "bot-authelia-1" and comps["couchdb"]["env"][0] == "bot-couchdb-1"
+    assert "caddy (host)" not in comps and "code-server" not in comps
+
+
+def test_the_tree_s_pins_are_what_an_installation_is_meant_to_run():
+    # nothing readable from the container: check the pinned version instead of giving up
+    assert uc.with_pin(None, (5, 26, 0)) == ((5, 26, 0), {"pinned": "5.26.0", "running_from": "pin"})
+    assert uc.with_pin((5, 26, 0), (5, 26, 0)) == ((5, 26, 0), {"pinned": "5.26.0", "drift": False})
+    assert uc.with_pin((5, 26, 0), (5, 26, 4)) == ((5, 26, 0), {"pinned": "5.26.4", "drift": True})
+    assert uc.with_pin((2, 11), (2, 11, 0))[1]["drift"] is False            # 2.11 is 2.11.0
+    assert uc.with_pin((1, 2), None) == ((1, 2), {}) and uc.with_pin(None, None) == (None, {})
+    # which components the tree's pins govern: all of a new install's, two on the older layout
+    full = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot",
+                                         MODULES="auth,sync", AUTH_MODE="domain"))
+    new = uc.components(full, host_caddy=True, hardened=True)
+    assert {n: s["pinned"] for n, s in new.items() if "pinned" in s} == {
+        "openclaw": "openclaw", "neo4j": "neo4j", "authelia": "authelia", "caddy (auth-gateway)": "caddy",
+        "couchdb": "couchdb"}
+    old = uc.components(full, host_caddy=True)
+    assert {n for n, s in old.items() if "pinned" in s} == {"openclaw", "neo4j"}
+    # the pins come from the files that pin (scripts/pins.py), and every governed one is there
+    assert set(uc.PINNED) >= {"openclaw", "neo4j", "authelia", "caddy", "couchdb"}
+    assert uc.parse_version(uc.PINNED["neo4j"])[:2] == (5, 26)
+    line = uc.weekly_line({"components": {"neo4j": {"running": "5.26.0", "pinned": "5.26.4", "drift": True}}})
+    assert "neo4j runs 5.26.0 but the tree pins 5.26.4" in line
+    assert uc.weekly_line({"components": {"neo4j": {"running": "5.26.0", "pinned": "5.26.0", "drift": False}}}) is None
+
+
+def test_the_older_layout_names_its_neighbouring_projects_after_their_directories():
+    names = uc.container_names(*_settings(AUTH_GATEWAY_DIR="/srv/infra/gate/", OBSIDIAN_DIR="/srv/notes",
+                                          MEETING_SYNC_DATA="/srv/ms/data", COUCHDB_CONTAINER="db-1"))
+    assert (names["proxy"], names["portal"], names["code_server"]) == ("gate-caddy-1", "gate-authelia-1", "gate-code_server-1")
+    assert names["couchdb"] == "db-1" and names["meeting_sync"] == "meeting-sync-meeting-sync-1"
+    assert len(uc.components(names, host_caddy=True)) == 8
+
+
+def test_on_memgraph_the_first_host_checks_memgraph_not_the_stopped_neo4j():
+    names = uc.container_names(*_settings(COMPOSE_PROJECT_NAME="bot", GRAPH_BACKEND="memgraph"))
+    assert names["memgraph"] == "bot-memgraph-1" and names["neo4j"] == ""
+    comps = uc.components(names, host_caddy=False)
+    assert "memgraph" in comps and "neo4j" not in comps
+    assert comps["memgraph"]["hub"] == "memgraph/memgraph"
+    # a new install stays on Neo4j whatever the setting says (docs/MEMGRAPH.md)
+    hard = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot", GRAPH_BACKEND="memgraph"))
+    assert hard["neo4j"] == "bot-neo4j-1" and not hard.get("memgraph")

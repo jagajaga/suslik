@@ -1,0 +1,129 @@
+# Working on the code
+
+Everything CI checks can be run on your own machine with the same commands. You need
+`docker`, `git`, `make` and `python3` (3.11 or newer).
+
+## The checks
+
+```
+python3 -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements-dev.txt
+
+make lint          # pins, ruff, shellcheck, actionlint
+make test          # unit tests (pytest; node --test when node is installed)
+make compose       # docker compose config for every combination of module profiles
+make ci            # the three above: what a pull request must pass
+
+make guard         # only the guard tests: owner-literal scan, public-tree export, pins
+make test-clean    # the unit tests on the committed tree in clean python 3.11 and 3.12 containers
+make go            # the Go tools: modules verify, offline build is reproducible
+make e2e           # the from-scratch install test, quick profile (about 15 minutes)
+make e2e-full      # ... with the media, sync and Google modules and domain mode
+```
+
+`make` only forwards to `scripts/dev`; `scripts/dev` with no argument lists the commands.
+shellcheck and actionlint run from pinned images when they are not installed, so nothing but
+the Python packages above is installed on your machine.
+
+| Workflow | Runs | When |
+|---|---|---|
+| `test.yml` | `make lint`, `make guard`, `make test` on Python 3.11 and 3.12 with a scratch Neo4j, `make compose`, `make go` | every push and pull request |
+| | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
+| `install.yml` | `make e2e` | every pull request and push to `main` |
+| | `make e2e-full` | nightly, and on a release tag |
+| `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pull requests that touch an image, release tags |
+| `release.yml` | the GitHub release with a changelog | a tag `vX.Y.Z` |
+
+### Tests
+
+`pytest` runs against an invented installation (`tests/fixtures/instance.env`, "Alex
+Example") and never reads `config/instance.env`. Tests marked `live` need the author's own
+graph and are deselected by `pytest.ini`. A few tests skip themselves when what they compare
+with is not there (a real `config/instance.env`, a scratch Neo4j named by
+`PEOPLE_GRAPH_TEST_NEO4J`); `make test-clean` and CI provide the Neo4j.
+
+The guard (`tests/test_no_owner_literals.py`) fails when tracked code contains a home
+directory path, a hard-coded container name or — on a machine that has one — a value from
+`config/instance.env`. Write paths relative to the checkout and names through
+`COMPOSE_PROJECT_NAME`.
+
+### Lint
+
+`ruff.toml` selects mistakes only (syntax errors, undefined names, comparisons that cannot be
+meant). There is no formatter and no style rule: do not reformat files you are not changing.
+`.shellcheckrc` lists the three shellcheck rules the scripts break on purpose.
+
+## Pinned versions
+
+An install must get the same software next year as today, so nothing is taken from a moving
+tag. `scripts/pins.py list` prints every pin; `scripts/pins.py check` (part of `make lint`)
+fails when one is missing.
+
+| What | Pinned how | Where | Who proposes an update |
+|---|---|---|---|
+| Service images (Neo4j, the graph server, Caddy, Authelia, CouchDB, Tailscale, Python for the socket proxy and the Google service) | `name:version@sha256:digest` | `stack/compose.yml` | Dependabot (`docker-compose`) |
+| Base images of built images | `FROM name:version@sha256:digest` | each `Dockerfile` | Dependabot (`docker`) |
+| The gateway base (OpenClaw) | the same, as an `ARG` default | `stack/gateway/Dockerfile` **and** the default in `stack/compose.yml` | by hand; the two must agree (`pins.py check`) |
+| Python packages in images | exact versions with hashes, installed with `--require-hashes` | `<image>/requirements.in` → `requirements.txt` | Dependabot (`pip`), or `make lock` |
+| Test and lint tools | the same | `requirements-dev.in` → `requirements-dev.txt` | Dependabot (`pip`) |
+| Go modules of the Telegram tools | `go.sum`, built with `-mod=readonly` | `telegram-backup/tools/*/` | Dependabot (`gomod`) |
+| rclone, tdl | version + sha256 of the archive, one per architecture, checked at build | `telegram-backup/Dockerfile`, `telegram-backup/tools/build.sh` | by hand, from upstream's checksum file |
+| The LiveSync bridge | upstream commit + a patch whose result is checksummed | `stack/sync/bridge/` | by hand (`stack/sync/bridge/README.md`) |
+| GitHub Actions | commit SHA with the version in a comment | `.github/workflows/` | Dependabot (`github-actions`) |
+| Lint tool images | digest | `scripts/dev` | by hand |
+
+Not pinned, and why:
+
+- **Debian packages** installed in the images (`apt-get install chromium`, `git`, `curl`, …).
+  Debian has no lock file; the pinned base image fixes the release, and a rebuild picks up
+  that release's security updates, which is wanted. Chromium is the large one.
+- **Deno packages of the bridge**: `deno install` resolves them at build time. The upstream
+  commit and the checksum of the patched sources fix the code, not every package under it.
+
+Moving a pin by hand: change the version, then the digest
+(`docker buildx imagetools inspect name:version --format '{{.Manifest.Digest}}'` — use the
+digest of the multi-architecture index, not of one platform), run `make lint test`, then
+`make e2e`. `scripts/update-check.py` on a running installation reports what is behind
+upstream and compares what runs with what the tree pins.
+
+`make lock` regenerates the hashed `requirements*.txt` files; it keeps the versions already
+locked unless the `.in` file asks for something else (`DEV_LOCK_UPGRADE=1 make lock` takes
+the newest of everything).
+
+## Images: built locally, or pulled
+
+`./install` builds the stack's own images on the machine (`IMAGE_SOURCE=build`, the
+default). `IMAGE_SOURCE=pull` pulls them instead, from
+`IMAGE_REGISTRY/IMAGE_NAMESPACE/<name>:IMAGE_TAG` (docs/INSTALL.md §3). `scripts/stack` is the
+only place that turns these settings into image names; `scripts/stack image-name scheduler`
+prints one.
+
+`images.yml` builds, scans and — only when asked — publishes them. Publishing needs **both** a
+release tag and the repository variable `PUBLISH_IMAGES` set to `true`; without the variable a
+tag builds and scans everything and pushes nothing. Published images go to
+`ghcr.io/<owner>/<repository>/<name>` with the release tag and `latest`, for amd64 and arm64,
+with an SBOM and build provenance attached and attested.
+
+The scan fails the job only for a critical vulnerability that has a fix and sits in a layer
+this repository adds (`scripts/ci-scan-gate.py`). Findings in the pinned base image are listed
+in the job summary; the fix for those is to move the pin.
+
+Which images exist is read from `stack/compose.yml` (`scripts/pins.py images`): a service with
+a `build:` section is built, scanned and published without a change to the workflow.
+
+## A release
+
+1. `make ci && make e2e-full` on the commit.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. `release.yml` writes the release notes from the commit subjects since the previous tag,
+   grouped by type, so write subjects as `type(scope): what changed`
+   (`feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `ci`, `chore`).
+   `python3 scripts/changelog.py vX.Y.Z` prints the same text beforehand.
+
+## The public tree
+
+The public repository is an export of the author's working repository
+(`scripts/publish-export.sh`, `make export DEST=/new/dir`): the tracked files minus
+`config/publish-exclude.txt`, scanned for the author's own values, as one commit with no
+history. In a clone of the public repository the export of a tree is the tree itself, and the
+tests that check it (`tests/test_publish_export.py`) still run.

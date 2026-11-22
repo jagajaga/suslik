@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Daily FORWARD Gmail sync + incremental graph feed — the Gmail analogue of
+# feeder-incremental.sh (Telegram).
+#
+# WHY THIS EXISTS: run-backfill.sh (gmail-backfill.service) only walks history
+# BACKWARD via the per-account checkpoint. It was stuck in old years and never
+# reached recent mail, so the vault + graph silently fell ~2.5 weeks behind
+# (the reason the bot couldn't answer questions about recent email). This job
+# pulls the RECENT window forward every day and feeds it into the graph, exactly
+# like telegram-incremental keeps Telegram current.
+#
+# flock = never overlap a still-running pass. Each step self-bounds with `timeout`
+# so the systemd unit can run with TimeoutStartSec=infinity.
+set -u
+export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
+. config/instance_settings.sh || exit 1
+
+G="${DATA_DIR:?set DATA_DIR in config/instance.env}/gmail"
+LOG="$G/incremental.log"
+mkdir -p "$G"
+
+mapfile -t ACCOUNTS < <(instance_list GMAIL_ACCOUNTS | cut -d= -f1)   # sync order = settings order
+# Overlap window. gmail_backup.py checkpoints processed thread-ids, so re-fetching
+# a few already-seen days is free and safe; the window only bounds the API scan.
+WINDOW="${GMAIL_SYNC_WINDOW:-newer_than:4d}"
+# MUST match the backfill shard count. Shard assignment is md5(email)%N, and each
+# shard i owns its own day-key watermark file gmail-feeder-state-shard-i.json.
+# Changing N reassigns correspondents and desyncs every watermark -> keep at 8.
+N="${GMAIL_FEED_SHARDS:-8}"
+# Extraction model for NEW content — matches the backfill/shards: DeepSeek via its
+# OpenAI-compatible API (embeddings still OpenAI). Cheap, no Anthropic cap.
+LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
+         -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}")
+
+exec 9>./.gmail-incremental.lock
+flock -n 9 || { echo "[$(date '+%F %T')] previous gmail-incremental still running; skipping" >> "$LOG"; exit 0; }
+
+echo "[$(date '+%F %T')] gmail-incremental START (window=$WINDOW, shards=$N)" >> "$LOG"
+
+# 1) Forward-sync recent mail into the vault. Fast: --query bounds the scan to the
+#    window; the per-account checkpoint skips already-imported threads. secrets.env
+#    (GOOGLE_REFRESH_TOKEN_*) is loaded by gmail_backup.py itself — no env_file here.
+for acct in "${ACCOUNTS[@]}"; do
+  echo "[$(date '+%F %T')] sync $acct ($WINDOW)" >> "$LOG"
+  timeout 3600 python3 gmail-importer/gmail_backup.py --account "$acct" --query "$WINDOW" >> "$LOG" 2>&1 \
+    || echo "[$(date '+%F %T')]   $acct sync exited non-zero (resumes next run)" >> "$LOG"
+done
+
+# 2) Feed the new mail into the graph. Day-key watermark -> only days not already
+#    in the graph are ingested; fully resumable. N disjoint shards, run to completion.
+echo "[$(date '+%F %T')] feed -> graph ($N shards)" >> "$LOG"
+pids=()
+for i in $(seq 0 $((N-1))); do
+  timeout 5400 docker-compose --profile feeder run --rm --no-deps \
+    "${LLM_ENV[@]}" \
+    -e GMAIL_STATE_FILE=/state/gmail-feeder-state-shard-${i}.json \
+    gmail-feeder --all-accounts --shard ${i}/${N} \
+    >"$G/feed-shard-${i}.log" 2>&1 </dev/null &
+  pids+=($!)
+  sleep 2   # stagger sink inits so N schema-create calls don't hit Neo4j at once
+done
+wait "${pids[@]}"
+
+# Reap any container a killed `timeout` may have orphaned.
+docker ps -q --filter name=gmail-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
+
+echo "[$(date '+%F %T')] gmail-incremental END: $(grep -hE '^done:' "$G"/feed-shard-*.log 2>/dev/null | tail -1)" >> "$LOG"
+exit 0

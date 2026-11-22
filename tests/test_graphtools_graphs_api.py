@@ -1,0 +1,509 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""graph-tools graphs_api: the JSON the Suslik apps' Graphs section draws (gateway /api/v1/graphs/*).
+
+Pinned here is what the owner must see, not the maths: never himself or the assistant as somebody's
+contact, at most MAX_NODES dots whatever the app asks, every edge between dots that are there, a
+person link the app can open, a source that stopped importing reported as stale (and not turned into
+"everyone in it faded"), and junk people named for what they are. The queries ran on the production
+graph (latencies in the design notes)."""
+from __future__ import annotations
+
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+import evidence as EV
+import graphs_api as GA
+import network as NW
+from test_graphtools_network import ANNA, BORIS, BOT, OWNER, PEOPLE, VERA, _P, _Link, _engine, _two_cliques
+
+
+class _AnyLink(_Link):
+    """Every id is a person (the big generated graphs have no registry)."""
+
+    def resolve(self, q):
+        from people_link import Resolution
+        return Resolution(person=PEOPLE.get(q) or _P(q, q))
+
+    def person(self, pid):
+        return PEOPLE.get(pid) or _P(pid, pid)
+
+
+def _with_owner(g):
+    for n in list(g.nodes):
+        g.add(n, OWNER.id, 1, NW.MENTION, "tg_x")
+        g.add(n, BOT.id, 1, NW.FACT, "tg_bot")
+    return g
+
+
+def _graphs(g, cx=None, **kw):
+    """Graphs over person graph g; `cx` is who actually shares a chat, a small group or a meeting
+    (evidence.Contexts; none: nobody does)."""
+    cx = cx if cx is not None else EV.Contexts(OWNER.id)
+    return GA.Graphs(_engine(g, {}, **kw), vault_dir=None, contexts=lambda: cx)
+
+
+def _cx(groups=(), meetings=(), dms=(), owner=OWNER.id):
+    """Contexts from small tuples: groups (title, [members]), meetings (title, [attendees], [named]), dms [pid]."""
+    gs = {f"tgchat_{i}": EV.Group(f"tgchat_{i}", t, set(ms) | {owner}, len(ms) + 1, "2026-01-01", "2026-11-01")
+          for i, (t, ms) in enumerate(groups)}
+    mts = {f"m:{i}": EV.Meeting(f"m:{i}", t, f"2026-11-{i + 1:02d}", "10:00", f"rec{i}", set(att), set(named), [])
+           for i, (t, att, named) in enumerate(meetings)}
+    own = {p: [EV.Own(f"tg_{p}", "dm", 5, "2026-01-01", "2026-11-01")] for p in dms}
+    return EV.Contexts(owner, own, gs, mts, {})
+
+
+def _edges_ok(out):
+    ids = {n["id"] for n in out["nodes"]}
+    assert all(e["source"] in ids and e["target"] in ids and e["source"] != e["target"] for e in out["edges"])
+
+
+# ── network: his circles are the places he is in ────────────────────────────────────────────────
+
+def _two_groups():
+    return _cx(groups=[("Climbing", ["a1", "a2", "a3", "a4"]), ("Lab", ["b1", "b2", "b3", "b4", "a1"])])
+
+
+def test_network_circles_are_his_groups_named_after_them_and_never_show_the_owner_or_the_assistant():
+    cx = _two_groups()
+    cx.groups["tgchat_0"].members.add(BOT.id)
+    out = _graphs(_with_owner(_two_cliques()), cx).handle("network", {})
+    assert out["layout"] == "contexts"
+    ids = {n["id"] for n in out["nodes"]}
+    assert ids == {"a1", "a2", "a3", "a4", "b1", "b2", "b3", "b4"}
+    assert not {OWNER.id, BOT.id} & ids
+    assert sorted(g["label"] for g in out["groups"]) == ["Climbing", "Lab"]
+    assert all(g["kind"] == "group" and g["evidence"][0]["strength"] == "strong" for g in out["groups"])
+    colour = {n["id"]: n["group"] for n in out["nodes"]}
+    assert colour["a2"] != colour["b2"] and colour["a2"] >= 0
+    # lines only where two people actually share a small group (here: each group is a clique)
+    assert out["edges"] and all(e["strength"] == "strong" and e["kinds"] == ["group"] for e in out["edges"])
+    _edges_ok(out)
+    pairs = {frozenset((e["source"], e["target"])) for e in out["edges"]}
+    assert frozenset(("a2", "b2")) not in pairs and frozenset(("a2", "b1")) not in pairs
+
+
+def test_someone_in_two_circles_is_a_bridge_and_says_why_they_are_in_each():
+    out = _graphs(_with_owner(_two_cliques()), _two_groups()).handle("network", {})
+    a1 = next(n for n in out["nodes"] if n["id"] == "a1")
+    assert "bridge" in a1["flags"] and len(a1["meta"]["circles"]) == 2
+    assert sorted(e["title"] for e in a1["evidence"]) == ["Climbing", "Lab"]
+    assert out["bridges"][0]["id"] == "a1"
+
+
+def _chat_note(vault, uid, lines, kind="private"):
+    d = vault / "Telegram" / f"chat{uid}"
+    d.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"**2026-0{1 + i % 8}-1{i % 9} 10:00 · {who}**  \n{text}\n\n" for i, (who, text) in enumerate(lines))
+    (d / f"chat{uid}.md").write_text(f"---\nchat_id: {uid}\n---\n\n# chat\n\n> Telegram · {kind} · {len(lines)} messages\n\n" + body)
+
+
+def test_a_big_group_or_a_bot_is_no_circle(tmp_path, monkeypatch):
+    """A bot is told by its chat (the owner talks to it in commands), a service by never being
+    answered: not by words in their names ("Tennis bot", "Backup" are just names here)."""
+    monkeypatch.setattr(GA, "_owner_name", lambda: "Alex Example")
+    _chat_note(tmp_path, 91, [("Alex Example", "/start"), ("Tennis", "Courts free at 9"), ("Alex Example", "/book 9")])
+    _chat_note(tmp_path, 92, [("Backup", f"Backup {i} done") for i in range(GA.JUNK_ONE_WAY)])
+    PEOPLE["t1"], PEOPLE["t2"] = _P("t1", "Tennis", tg=["91"]), _P("t2", "Backup", tg=["92"])
+    try:
+        big = [f"x{i}" for i in range(30)]
+        cx = _cx(groups=[("Audience", big), ("Two", ["t1", "t2"])])
+        cx.groups["tgchat_0"].size = 31
+        gr = GA.Graphs(_engine(NW.PersonGraph(), {}), vault_dir=str(tmp_path), contexts=lambda: cx)
+        assert gr.junk_of("t1").startswith("a bot") and gr.junk_of("t2").startswith("a service")
+        out = gr.handle("network", {})
+        assert out["groups"] == [] and out["nodes"] == []
+    finally:
+        PEOPLE.pop("t1"), PEOPLE.pop("t2")
+
+
+def test_what_a_chat_says_about_its_other_side():
+    assert GA.chat_junk_reason({"kind": "channel", "talk": {}}) == "a channel, not a person"
+    assert GA.chat_junk_reason({"kind": "private", "talk": {"owner": 4, "other": 9, "commands": 1}}).startswith("a bot")
+    assert GA.chat_junk_reason({"kind": "private", "talk": {"owner": 0, "other": 25, "commands": 0}}).startswith("a service")
+    # a person: the owner writes to them, in words; someone who wrote a little and got no answer yet
+    assert GA.chat_junk_reason({"kind": "private", "talk": {"owner": 40, "other": 50, "commands": 0}}) is None
+    assert GA.chat_junk_reason({"kind": "private", "talk": {"owner": 0, "other": 3, "commands": 0}}) is None
+    assert GA.chat_junk_reason(None) is None
+
+
+def test_no_app_can_ask_for_more_than_max_nodes():
+    g = NW.PersonGraph()
+    groups = []
+    for c in range(12):                                # 12 groups of 15: 180 people
+        members = [f"c{c:02d}m{i}" for i in range(15)]
+        groups.append((f"g{c}", members + ([f"c{c - 1:02d}m0"] if c else [])))
+        for i, x in enumerate(members):
+            for y in members[i + 1:]:
+                g.add(x, y, 1, NW.FACT)
+    gr = _graphs(g, _cx(groups=groups))
+    gr.eng.people = _AnyLink()
+    for view, q in (("network", {"limit": "500"}), ("person", {"id": "c00m0", "limit": "9999"}),
+                    ("path", {"to": "c00m1", "from": "c11m1", "limit": "1000"})):
+        out = gr.handle(view, q)
+        most = GA.MAX_CIRCLE_NODES if view == "network" else GA.MAX_NODES
+        assert 2 <= len(out["nodes"]) <= most, view
+        assert len(out["edges"]) <= (GA.CIRCLE_EDGES_PER_PERSON * most if view == "network" else GA.MAX_EDGES)
+        _edges_ok(out)
+    out = gr.handle("network", {})                      # an app that does not ask gets what it always got
+    assert len(out["nodes"]) == GA.DEFAULT_NODES and len(out["edges"]) <= GA.MAX_EDGES
+    assert GA.clamp("abc", 60, 10, 80) == 60 and GA.clamp("-5", 60, 10, 80) == 10
+
+
+def test_people_link_to_their_person_screen():
+    cx = _cx(groups=[("Lab", ["p_0123456789", "p_abcdef0123", "p_fedcba9876"])])
+    out = _graphs(NW.PersonGraph(), cx).handle("network", {})
+    assert {n["link"] for n in out["nodes"]} == {f"suslik://person/{p}" for p in
+                                                 ("p_0123456789", "p_abcdef0123", "p_fedcba9876")}
+    assert GA.person_link("tg:123") is None and GA.person_link(None) is None
+
+
+# ── person and path ─────────────────────────────────────────────────────────────────────────────
+
+def test_person_view_puts_them_in_the_middle_with_their_strongest_ties_first():
+    cx = _cx(groups=[("Small", [ANNA.id, "p0"]), ("Bigger", [ANNA.id, "p0", "p1", "p2", "p3", "p4"])],
+             meetings=[("Sync", [ANNA.id, "p0"], [])])
+    out = _graphs(NW.PersonGraph(), cx).handle("person", {"id": "Anna", "limit": "5"})
+    assert out["view"] == "person" and out["subject"]["id"] == ANNA.id
+    assert out["nodes"][0]["id"] == ANNA.id and out["nodes"][0]["focus"] and out["nodes"][0]["pin"] == [0.0, 0.0]
+    assert out["nodes"][1]["id"] == "p0" and len(out["nodes"]) == 5
+    edge = next(e for e in out["edges"] if {e["source"], e["target"]} == {ANNA.id, "p0"})
+    assert edge["strength"] == "strong" and {e["kind"] for e in edge["evidence"]} == {"group", "attended"}
+
+
+def test_person_unknown_is_404_and_tied_only_to_the_owner_falls_back_to_the_path():
+    g = NW.PersonGraph()
+    g.add(VERA.id, OWNER.id, 3, NW.FACT, "tg_1")
+    gr = _graphs(g, _cx(dms=[VERA.id]))
+    with pytest.raises(GA.ApiError) as e:
+        gr.handle("person", {"id": "Nobody"})
+    assert e.value.status == 404
+    out = gr.handle("person", {"id": "Vera"})
+    assert out["view"] == "path" and out["note"]
+    assert out["summary"]["direct"] and out["summary"]["directEvidence"][0]["kind"] == "dm"
+    with pytest.raises(GA.ApiError) as e:
+        gr.handle("person", {})
+    assert e.value.status == 400
+
+
+def test_path_shows_mutual_contacts_but_never_the_owner_or_the_assistant():
+    g = NW.PersonGraph()
+    cx = _cx(groups=[("Climbing", [ANNA.id, BORIS.id, BOT.id]), ("Chess", [VERA.id, BORIS.id, BOT.id])])
+    out = _graphs(g, cx).handle("path", {"to": "Vera", "from": "Anna"})
+    assert out["summary"]["mutual"] == [BORIS.id]
+    ids = {n["id"] for n in out["nodes"]}
+    assert BORIS.id in ids and OWNER.id not in ids and BOT.id not in ids
+    assert any("group «Climbing»" in (e.get("detail") or "") for e in out["edges"])
+    _edges_ok(out)
+
+
+def test_path_from_the_owner_is_you_and_falls_back_to_a_chain_of_strong_ties():
+    cx = _cx(groups=[("g1", [ANNA.id, BORIS.id]), ("g2", [BORIS.id, "p_carl"]), ("g3", ["p_carl", VERA.id])])
+    out = _graphs(NW.PersonGraph(), cx).handle("path", {"to": VERA.id, "from": ANNA.id})
+    assert out["summary"]["chain"] == [ANNA.id, BORIS.id, "p_carl", VERA.id]
+    out = _graphs(NW.PersonGraph(), cx).handle("path", {"to": VERA.id})
+    assert out["nodes"][0]["kind"] == "you" and out["source"]["you"]
+    assert out["summary"]["direct"]                   # he is in g3 with her
+    with pytest.raises(GA.ApiError) as e:
+        _graphs(NW.PersonGraph(), cx).handle("path", {"to": OWNER.id})
+    assert e.value.status == 400
+
+
+def test_unknown_view_and_issue_kind_are_refused():
+    gr = _graphs(NW.PersonGraph())
+    with pytest.raises(GA.ApiError) as e:
+        gr.handle("everything", {})
+    assert e.value.status == 404 and "network" in e.value.extra["views"]
+    with pytest.raises(GA.ApiError) as e:
+        gr.issues("junk_person,nonsense")
+    assert e.value.status == 400
+
+
+# ── pulse ───────────────────────────────────────────────────────────────────────────────────────
+
+def _days(start: date, n: int, step: int = 1):
+    return [(start + timedelta(days=i * step)).isoformat() + "T10:00:00Z" for i in range(n)]
+
+
+def test_pulse_judges_each_source_up_to_its_own_newest_data():
+    """Telegram stopped importing on Oct 31 (its newest data); Anna wrote every few days until then.
+    She must NOT be reported fading because Telegram went quiet; Boris, who stopped in June, must."""
+    today = date(2026, 11, 19)
+    eps = [{"g": "tg_1", "v": d} for d in _days(date(2026, 3, 1), 81, 3)]           # Anna until Oct 31
+    eps += [{"g": "tg_2", "v": d} for d in _days(date(2026, 1, 5), 40, 4)]          # Boris until Jun 10
+    eps += [{"g": "gmail_v", "v": d} for d in _days(date(2026, 10, 1), 20, 2)]      # Vera: new, by email
+    owners = {"tg_1": ANNA.id, "tg_2": BORIS.id, "gmail_v": VERA.id}
+    marks = {"telegram": "2026-10-31T12:00:00Z", "email": "2026-11-18T07:00:00Z"}
+    names = {ANNA.id: "Anna", BORIS.id: "Boris", VERA.id: "Vera"}.get
+    out = GA.pulse_from(eps, [], owners, marks, set(), names, today, 12, 10)
+    assert [x["id"] for x in out["fading"]] == [BORIS.id]
+    assert [x["id"] for x in out["rising"]] == [VERA.id]
+    assert ANNA.id in [x["id"] for x in out["lately"]]
+    assert out["months"][-1] == "2026-11" and len(out["months"]) == 12
+    anna = next(x for x in out["top"] if x["id"] == ANNA.id)
+    assert anna["sources"] == {"telegram": 81} and anna["last"] == "2026-10-27"
+
+
+def test_pulse_leaves_out_the_owner_and_counts_meetings():
+    today = date(2026, 11, 19)
+    mts = [{"p": ANNA.id, "v": d} for d in _days(date(2026, 10, 1), 6, 7)] + [{"p": OWNER.id, "v": "2026-11-01"}]
+    out = GA.pulse_from([], mts, {}, {"meetings": "2026-11-17"}, {OWNER.id}, lambda p: p, today, 6, 10)
+    assert [x["id"] for x in out["top"]] == [ANNA.id]
+    assert out["top"][0]["sources"] == {"meetings": 6}
+
+
+# ── health ──────────────────────────────────────────────────────────────────────────────────────
+
+def test_health_calls_a_source_stale_when_imports_run_but_bring_nothing_new():
+    now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [
+        {"g": "tg_1", "c": 10, "newest": "2026-11-11T07:50:00Z", "written": "2026-11-19T05:13:00Z"},  # runs, nothing new
+        {"g": "gmail_a", "c": 5, "newest": "2026-11-18T07:00:00Z", "written": "2026-11-18T12:00:00Z"},
+        {"g": "meetings", "c": 3, "newest": "2026-11-14T19:00:00Z", "written": "2026-11-19T01:00:00Z"},
+        {"g": "location", "c": 2, "newest": "2026-06-27T12:00:00Z", "written": "2026-07-11T14:00:00Z"},
+        {"g": "tg_bot", "c": 4, "newest": "2026-11-01T00:00:00Z", "written": "2026-11-01T00:00:00Z"},
+        {"g": "default", "c": 6, "newest": "2026-11-17T19:00:00Z", "written": "2026-11-17T19:00:00Z"},
+    ]
+    recent = [{"g": "gmail_a", "at": "2026-11-18T12:00:00Z"}, {"g": "meetings", "at": "2026-11-19T01:00:00Z"}]
+    h = GA.health_from(rows, recent, {"tg_bot"}, now, {"facts": 1}, {"future": 2}, None, None,
+                       modules={"telegram", "gmail", "meetings"})
+    st = {s["id"]: s["status"] for s in h["sources"]}
+    # the assistant's chat is a Telegram chat: imported daily, so it can fall behind too
+    assert st == {"telegram": "stale", "email": "ok", "meetings": "ok", "assistant": "stale",
+                  "location": "manual", "other": "manual"}
+    tg = next(s for s in h["sources"] if s["id"] == "telegram")
+    assert tg["dataAgeDays"] == pytest.approx(7.9, abs=0.1) and tg["written7d"] == 0
+    assert any(w["source"] == "telegram" and "2026-11-11" in w["text"] for w in h["warnings"])
+    issues = GA.stale_issues(h)
+    assert [i["id"] for i in issues] == ["stale_source:telegram", "stale_source:assistant"]
+    assert issues[0]["severity"] == "high"
+    ask = next(a for a in issues[0]["actions"] if a["kind"] == "ask")["prompt"]
+    assert "newer than 2026-11-11" in ask and "last import 2026-11-19" in ask
+    assert h["totals"]["episodes"] == 30 and h["dates"] == {"future": 2}
+
+
+OLD_SOURCE_FIELDS = {"id", "label", "namespaces", "episodes", "newest", "lastWrite", "ageDays", "dataAgeDays",
+                     "expectEveryDays", "written24h", "written7d", "status"}
+
+
+def _catalog_health(**kw):
+    now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [
+        {"g": "tg_1", "c": 10, "newest": "2026-11-18T07:50:00Z", "oldest": "2015-03-01T10:00:00Z",
+         "written": "2026-11-19T05:13:00Z"},
+        {"g": "gmail_a", "c": 5, "newest": "2026-11-18T07:00:00Z", "written": "2026-11-18T12:00:00Z"},
+    ]
+    args = dict(modules={"telegram", "whatsapp", "gmail", "calendar"}, extra={"garmin"},
+                exports={"calendar": {"where": "vault/Calendar", "lastWrite": "2026-11-19T05:00:00Z"}})
+    args.update(kw)
+    return GA.health_from(rows, [], set(), now, {}, {}, None, None, **args)
+
+
+def test_health_lists_every_source_and_says_plainly_whether_it_is_in_the_graph():
+    h = _catalog_health()
+    cat = {c["id"]: c for c in h["catalog"]}
+    # the modules that are on, plus the extra sources the settings name; meetings is off here
+    assert list(cat) == ["telegram", "whatsapp", "gmail", "calendar", "contacts", "garmin"]
+    assert {i: c["inGraph"] for i, c in cat.items()} == {
+        "telegram": True, "whatsapp": False, "gmail": True, "calendar": False, "contacts": False, "garmin": False}
+    assert cat["telegram"]["note"].startswith("In the graph: 10 episodes, 2015-03-01 to 2026-11-18.")
+    assert cat["whatsapp"]["note"].startswith("Not in the graph yet.") and cat["whatsapp"]["status"] == "stale"
+    assert cat["calendar"]["note"].startswith("Not in the graph.") and cat["calendar"]["status"] == "outside"
+    assert cat["calendar"]["export"] == {"where": "vault/Calendar", "lastWrite": "2026-11-19T05:00:00Z"}
+    warn = [w["text"] for w in h["warnings"] if w["level"] == "warn"]
+    assert any(t.startswith("WhatsApp: not in the graph yet.") for t in warn)
+    assert "Not in the graph: Google Calendar, Google Contacts, Garmin. Suslik reads them directly." in warn
+
+
+def test_a_source_that_belongs_in_the_graph_but_is_empty_gets_a_behind_card_and_an_issue():
+    h = _catalog_health()
+    wa = next(s for s in h["sources"] if s["id"] == "whatsapp")
+    assert (wa["status"], wa["episodes"], wa["inGraph"]) == ("stale", 0, False)
+    assert OLD_SOURCE_FIELDS <= set(wa)                    # today's apps parse it like any card
+    issue = next(i for i in GA.stale_issues(h) if i["id"] == "stale_source:whatsapp")
+    assert issue["title"] == "WhatsApp chats: not in the graph yet"
+    # a module that is off is not expected
+    assert "whatsapp" not in {s["id"] for s in _catalog_health(modules={"telegram"})["sources"]}
+
+
+def test_whatsapp_namespaces_are_their_own_sources_and_old_fields_stay():
+    assert GA.source_of("wa_79990001122", set()) == "whatsapp"
+    assert GA.source_of("wachat_111-222", set()) == "wagroups"
+    assert GA.source_of("tgchat_5", set()) == "groups"
+    h = _catalog_health()
+    for s in h["sources"]:
+        assert OLD_SOURCE_FIELDS <= set(s), s["id"]
+        assert {"inGraph", "oldest", "catalog"} <= set(s)
+    assert {"view", "generatedAt", "totals", "sources", "dates", "registry", "network", "warnings"} <= set(h)
+
+
+def test_vault_last_write_finds_the_newest_note(tmp_path):
+    import os
+    (tmp_path / "Chat" / "2026").mkdir(parents=True)
+    old, new, other = tmp_path / "Chat" / "a.md", tmp_path / "Chat" / "2026" / "b.md", tmp_path / "Chat" / "c.json"
+    for f, t in ((old, 1_700_000_000), (new, 1_763_500_000), (other, 1_800_000_000)):
+        f.write_text("x")
+        os.utime(f, (t, t))
+    assert GA.vault_last_write(str(tmp_path)) == "2025-11-18T21:06:40Z"
+    assert GA.vault_last_write(str(tmp_path / "missing")) == ""
+
+
+# ── issues: junk names, and naming things from the vault ───────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["На чай?", "someone@example.org", "04.05", "🎉"])
+def test_junk_names_are_recognised_by_their_shape(name):
+    assert GA.junk_reason(name)
+
+
+@pytest.mark.parametrize("name", ["Kirill Vetrov", "Мария", "Botvinnik", "Talbot", "Abbott", "Петя Сосед-Пример",
+                                  "Weather Bot", "fooCo support"])     # words in a name decide nothing
+def test_people_are_not_junk(name):
+    assert GA.junk_reason(name) is None
+
+
+def test_group_titles_come_from_the_vaults_telegram_notes(tmp_path):
+    one = tmp_path / "Telegram" / "Climbing"
+    one.mkdir(parents=True)
+    (one / "Climbing.md").write_text('---\ntags: [telegram]\naliases: ["Climbing club"]\nchat_id: 555\n---\n\n# Climbing\n')
+    years = tmp_path / "Telegram" / "Old_friends"
+    years.mkdir()
+    (years / "Old_friends (2019).md").write_text("---\nchat_id: -100777\n---\n\n# Old friends (2019)\n")
+    (years / "Old_friends (2020).md").write_text("---\nchat_id: -100777\n---\n\n# Old friends (2020)\n")
+    t = GA.TelegramTitles(str(tmp_path))
+    assert t.get("555") == "Climbing club" and t.get("100777") == "Old friends" and t.get("1") is None
+    e = _engine(NW.PersonGraph(), {})
+    assert GA.place(e, "tgchat_555", t) == {"ns": "tgchat_555", "kind": "group", "name": "Climbing club"}
+    assert GA.place(e, "tgchat_9", t)["name"] is None
+    assert GA.place_text(GA.place(e, "tgchat_9", t)) == "group 9"
+
+
+def test_a_recorded_meeting_links_to_its_recording(tmp_path):
+    d = tmp_path / "Real Meetings" / "2026-11-17"
+    d.mkdir(parents=True)
+    (d / "18-05 Weekly.md").write_text("---\nmeeting_id: 20261117-180231-ea35a03b\ndate: 2026-11-17\ntime: 18:05\n---\n\n# Weekly sync\n")
+    (d / "16-49 Scope.md").write_text("---\nmeeting_id: 20261118-003045-ff77c26a\ndate: 2026-11-17\ntime: 16:49\n---\n\n# Scope\n")
+    gr = GA.Graphs(_engine(NW.PersonGraph(), {}), vault_dir=str(tmp_path))
+    assert gr.recording_id("Meeting: Weekly sync (2026-11-17 18:05)") == "20261117-180231-ea35a03b"
+    assert gr.recording_id("Meeting: renamed later (2026-11-17 16:49)") == "20261118-003045-ff77c26a"
+    assert gr.recording_id("Meeting: nothing (2026-11-18 09:00)") is None
+    assert GA.meeting_link("20261117-180231-ea35a03b") == "suslik://meeting/20261117-180231-ea35a03b"
+
+
+def test_issue_actions_say_whether_the_app_can_do_them():
+    rename = GA.act_rename("p_0123456789", "Telegram")
+    assert rename["available"] and rename["path"] == "/api/v1/meetings/v1/people/p_0123456789/rename"
+    merge = GA.act_merge("p_a", "p_b")
+    assert merge["method"] == "POST" and merge["body"] == {"other": "p_b"}
+    hide = GA.act_unavailable("hide", "Not a person", "no such state")
+    assert hide["available"] is False and hide["why"]
+    assert len(GA.act_ask("x" * 1000)["prompt"]) <= 400
+
+
+def test_a_junk_person_is_marked_not_a_person_in_one_tap_and_every_view_is_rebuilt(monkeypatch):
+    q = _P("p_q", "На пиццу?")
+    PEOPLE[q.id] = q
+    try:
+        g = NW.PersonGraph()
+        for p in (ANNA.id, BORIS.id, VERA.id):
+            g.add(q.id, p, 1, NW.FACT)
+        eng = _engine(g, {})
+        gone = set()
+        eng.people.not_people = lambda: frozenset(gone)
+        gr = GA.Graphs(eng)
+        [junk] = gr._junk(eng._net)
+        fix = next(a for a in junk["actions"] if a["kind"] == "not_person")
+        assert fix["available"] and fix["method"] == "POST" and fix["body"] == {"what": "junk"}
+        assert fix["path"] == "/api/v1/meetings/v1/people/p_q/not-person"
+        assert all(a["kind"] != "hide" for a in junk["actions"])        # no "not possible yet" any more
+        built = []
+        assert gr._cached("issues", 600, lambda: built.append(1) or "old") == "old"
+        assert gr._cached("issues", 600, lambda: built.append(1) or "new") == "old"
+        gone.add(q.id)                                                  # the owner tapped it
+        assert gr._cached("issues", 600, lambda: built.append(1) or "new") == "new" and len(built) == 2
+    finally:
+        PEOPLE.pop("p_q")
+
+
+@pytest.mark.parametrize("why,what", [("a channel, not a person", "channel"),
+                                      ("a bot: the owner writes to it in bot commands", "bot"),
+                                      ("a service: only they write, the owner never answered", "bot"),
+                                      ("Telegram's service account", "bot"), ("named like a question", "junk"),
+                                      ("no name, only an email address", "junk")])
+def test_the_one_tap_fix_marks_it_as_what_it_looks_like(why, what):
+    assert GA.not_person_kind(why) == what
+
+
+MAPS_ROWS = [{"g": "location", "c": 500, "newest": "2026-06-27T12:00:00Z", "oldest": "2015-01-01T12:00:00Z",
+              "written": "2026-07-11T14:00:00Z"}]
+
+
+def _maps_health(now, **status):
+    up = {"lastUpload": {"name": "Timeline.json", "at": "2026-11-16T19:00:00Z", "first": "2026-03-01",
+                         "last": "2026-11-16"}, "newestAt": "2026-11-16T18:00:00Z",
+          "lastIngest": "2026-11-19T10:00:00Z", "pending": []}
+    up.update(status)
+    return GA.health_from(MAPS_ROWS, [], set(), now, {}, {}, None, None, modules={"telegram"},
+                          exports={"location": GA.upload_export(up)})
+
+
+def test_location_is_as_new_as_the_last_phone_export_and_says_when_it_reached_the_graph():
+    now = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    h = _maps_health(now)
+    loc = next(s for s in h["sources"] if s["id"] == "location")
+    # the newest data is the export's end, not the first day of the last trip episode
+    assert (loc["status"], loc["newest"][:10], loc["lastUpload"][:10]) == ("ok", "2026-11-16", "2026-11-16")
+    cat = next(c for c in h["catalog"] if c["id"] == "location")
+    assert cat["note"].startswith("In the graph: 500 episodes, 2015-01-01 to 2026-11-16. "
+                                  "Last export 2026-11-16, in the graph since 2026-11-19. ")
+    assert "Takeout export" not in cat["note"] and "until the next export" not in cat["note"]
+    assert cat["export"]["where"] == "phone export" and cat["status"] == "ok"
+    assert not [w for w in h["warnings"] if w["source"] == "location"]
+    # months later with no new export it is still fine: no fixed age
+    assert next(s for s in _maps_health(now + timedelta(days=200))["sources"] if s["id"] == "location")["status"] == "ok"
+
+
+def test_location_is_behind_only_while_an_export_waits_more_than_six_hours():
+    now = datetime(2026, 11, 16, 22, 0, tzinfo=timezone.utc)
+    waiting = dict(pending=[{"name": "Timeline.json", "at": "2026-11-16T19:00:00Z"}], lastIngest=None)
+    loc = next(s for s in _maps_health(now, **waiting)["sources"] if s["id"] == "location")
+    # not in the graph yet: the card shows what the graph has, and is not behind before 6 h
+    assert (loc["status"], loc["newest"][:10], loc["pendingUploads"]) == ("ok", "2026-06-27", 1)
+    h = _maps_health(now + timedelta(hours=4), **waiting)
+    loc = next(s for s in h["sources"] if s["id"] == "location")
+    assert loc["status"] == "stale"
+    assert any(w["source"] == "location" and "the export sent 2026-11-16 is not in the graph after 6 h" in w["text"]
+               for w in h["warnings"])
+    cat = next(c for c in h["catalog"] if c["id"] == "location")
+    assert "Last export 2026-11-16, waiting to be fed into the graph." in cat["note"]
+    issue = next(i for i in GA.stale_issues(h) if i["id"] == "stale_source:location")
+    assert issue["title"] == "Location history: an export is waiting for the graph"
+    assert "None" not in issue["detail"]
+
+
+def test_without_an_upload_status_location_stays_a_manual_source():
+    now = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    h = GA.health_from(MAPS_ROWS, [], set(), now, {}, {}, None, None, modules={"telegram"}, exports={})
+    assert next(s for s in h["sources"] if s["id"] == "location")["status"] == "manual"
+
+
+def test_a_source_he_has_not_turned_on_is_never_behind():
+    """Telegram's old data in the graph, but its import is off: not stale, no warning, no issue (the apps' Memory badge
+    counts only sources he turned on)."""
+    now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [{"g": "tg_1", "c": 10, "newest": "2026-11-01T07:50:00Z", "written": "2026-11-02T05:13:00Z"},
+            {"g": "gmail_a", "c": 5, "newest": "2026-11-18T07:00:00Z", "written": "2026-11-18T12:00:00Z"}]
+    h = GA.health_from(rows, [], set(), now, {}, {}, None, None, modules={"gmail"})
+    st = {s["id"]: s["status"] for s in h["sources"]}
+    assert st["telegram"] == "off" and st["email"] == "ok"
+    assert not [w for w in h["warnings"] if w["source"] == "telegram"]
+    assert not [i for i in GA.stale_issues(h) if i["id"].endswith(":telegram")]
+    on = GA.health_from(rows, [], set(), now, {}, {}, None, None, modules={"gmail", "telegram"})
+    warn = next(w for w in on["warnings"] if w["source"] == "telegram")
+    assert warn["text"] == "Telegram chats: 17 days behind (newest 2026-11-01, last import 2026-11-02)"
+
+
+def test_stray_namespaces_are_health_s_other_and_never_a_known_source():
+    rows = [{"g": g} for g in ("wa_1", "wachat_2", "tg_3", "tgchat_4", "gmail_x", "notes_d", "meetings", "location",
+                               "assistant_ns", "main", "", "scratch")]
+    assert [r["g"] for r in GA.strays_of(rows, {"assistant_ns"})] == ["main", "", "scratch"]

@@ -1,0 +1,27 @@
+# Standalone, run-on-demand importer — DELIBERATELY separate from the main stack's
+# docker-compose.yml so it can never interfere with the running backfill's compose invocations.
+# Does ONLY download+decrypt+parse; the host orchestrator (scripts/whatsapp-import.sh) does the
+# S3 upload (host rclone) + vault render. So this container needs NO vault, NO network, NO creds.
+#
+#   Settings (WHATSAPP_DATA_DIR, PUID, PGID) come from config/instance.env; for manual commands
+#   load them first:  . config/instance_settings.sh
+#   Build:   docker-compose -f whatsapp-importer/docker-compose.yml build
+#   Token:   docker-compose -f whatsapp-importer/docker-compose.yml run --rm wa wabdd token <email>
+#   Import:  scripts/whatsapp-import.sh   (host orchestrator — call THIS, not the container directly)
+services:
+  wa:
+    build: .
+    image: mybot/whatsapp-importer:latest
+    user: "${PUID:-1000}:${PGID:-1000}"   # files in ./data stay owned by the host user for the rclone step
+    volumes:
+      - ..:/work                      # project (import.sh, renderer)
+      # SENSITIVE sandbox on the big data volume (root disk is near-full): token, 64-hex key,
+      # 4.3GB media cache, decrypted msgstore.db, result.json. (whatsapp-importer/data symlinks here.)
+      - ${WHATSAPP_DATA_DIR:?run via scripts/whatsapp-import.sh, or source config/instance_settings.sh first}:/wa
+    environment:
+      HOME: /wa                       # tool configs/caches write into the sandbox, not a missing ~
+      TZ: ${OPENCLAW_TZ:-UTC}
+    security_opt:
+      - no-new-privileges:true
+    stdin_open: true                  # interactive for the one-time `wabdd token` step
+    tty: true

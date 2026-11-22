@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Google write-actions for the OpenClaw `google-actions` skill. Stdlib only.
+
+DELIBERATELY LIMITED SURFACE — the only verbs that exist are ADDITIVE and REVERSIBLE:
+  * accounts                      — list linked account labels (from env)
+  * event   --account … --title … --start … --end …   — CREATE a calendar event
+  * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (NEVER sends)
+
+No send, no delete, no modify: the OAuth scope (gmail.compose) would technically allow
+sending, so prevention is enforced HERE, at the tool layer — there is nothing to call.
+
+Two ways to run, chosen by the environment:
+  * GOOGLE_SIDECAR_URL set and no Google credentials here (the default on a new install):
+    the three verbs are sent to the google-actions service (sidecar.py in this directory),
+    which holds the credentials. The assistant's container never sees them.
+  * GOOGLE_OAUTH_CLIENT_ID/SECRET + GOOGLE_REFRESH_TOKEN_<LABEL> in this process's environment
+    (GATEWAY_GOOGLE_ACTIONS=on, or inside the sidecar): Google is called directly.
+Soft-fails with a clear message on any error rather than crashing the agent turn.
+"""
+import argparse
+import base64
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from email.message import EmailMessage
+
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+CAL_API = "https://www.googleapis.com/calendar/v3"
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
+TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
+
+
+class ActionError(SystemExit):
+    """Exit status 1 for the command line; the sidecar catches it and answers with `message`."""
+
+    def __init__(self, message: str):
+        super().__init__(1)
+        self.message = message
+
+
+def fail(msg: str) -> None:
+    print(f"google-actions: {msg}", file=sys.stderr)
+    raise ActionError(msg)
+
+
+def linked_accounts() -> dict[str, str]:
+    return {k[len(TOKEN_PREFIX):].lower(): v for k, v in os.environ.items()
+            if k.startswith(TOKEN_PREFIX) and v}
+
+
+def access_token(label: str) -> str:
+    tokens = linked_accounts()
+    if label not in tokens:
+        fail(f"account '{label}' is not linked (have: {', '.join(sorted(tokens)) or 'none'}). "
+             "Link it in the secrets panel first.")
+    cid = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+    csec = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+    if not cid or not csec:
+        fail("GOOGLE_OAUTH_CLIENT_ID/SECRET missing from environment")
+    body = urllib.parse.urlencode({
+        "grant_type": "refresh_token", "refresh_token": tokens[label],
+        "client_id": cid, "client_secret": csec}).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(TOKEN_URL, data=body), timeout=30) as r:
+            return str(json.load(r)["access_token"])
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError) as e:
+        fail(f"token refresh failed for '{label}': {e}")
+    raise AssertionError  # unreachable
+
+
+def api_post(url: str, payload: dict, tok: str) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        fail(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"request failed: {e}")
+    raise AssertionError  # unreachable
+
+
+def build_event_body(args: argparse.Namespace) -> dict:
+    tz = args.tz or os.environ.get("TZ") or "UTC"
+    def when(v: str) -> dict:                       # all-day if a bare date was given
+        return {"date": v} if len(v) == 10 else {"dateTime": v, "timeZone": tz}
+    body: dict = {"summary": args.title, "start": when(args.start), "end": when(args.end)}
+    if args.description:
+        body["description"] = args.description
+    if args.location:
+        body["location"] = args.location
+    if args.attendees:
+        body["attendees"] = [{"email": a.strip()} for a in args.attendees.split(",") if a.strip()]
+    if getattr(args, "reminders", None):
+        mins = [int(m.strip()) for m in args.reminders.split(",") if m.strip()]
+        body["reminders"] = {"useDefault": False,
+                             "overrides": [{"method": "popup", "minutes": m} for m in mins]}
+    return body
+
+
+def build_draft_raw(to: str, subject: str, body: str, cc: str = "") -> str:
+    msg = EmailMessage()
+    msg["To"] = to
+    if cc:
+        msg["Cc"] = cc
+    msg["Subject"] = subject
+    msg.set_content(body)
+    return base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
+
+
+def create_event(args: argparse.Namespace) -> dict:
+    tok = access_token(args.account)
+    ev = api_post(f"{CAL_API}/calendars/{urllib.parse.quote(args.calendar, safe='')}/events"
+                  + ("?sendUpdates=all" if args.attendees else ""),
+                  build_event_body(args), tok)
+    return {"created": "event", "id": ev.get("id"),
+            "link": ev.get("htmlLink"), "summary": ev.get("summary"),
+            "start": ev.get("start"), "end": ev.get("end")}
+
+
+def create_draft(args: argparse.Namespace) -> dict:
+    tok = access_token(args.account)
+    raw = build_draft_raw(args.to, args.subject, args.body, args.cc)
+    d = api_post(f"{GMAIL_API}/users/me/drafts", {"message": {"raw": raw}}, tok)
+    return {"created": "draft", "id": d.get("id"),
+            "note": "draft saved in Gmail — NOT sent; review and send it yourself"}
+
+
+def sidecar_base() -> str:
+    return (os.environ.get("GOOGLE_SIDECAR_URL") or os.environ.get("GOOGLE_ACTIONS_URL") or "").rstrip("/")
+
+
+def use_sidecar() -> bool:
+    return bool(sidecar_base()) and not linked_accounts()
+
+
+def sidecar_call(path: str, payload: dict | None = None):
+    """One call to the google-actions service; its error text becomes ours."""
+    url = sidecar_base() + path
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            fail(str(json.load(e).get("error") or f"HTTP {e.code}"))
+        except (ValueError, AttributeError):
+            fail(f"HTTP {e.code} from the google-actions service")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"the google-actions service is not reachable ({e.__class__.__name__}); "
+             "is the gmail or calendar module switched on?")
+    raise AssertionError  # unreachable
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("accounts")
+    pe = sub.add_parser("event")
+    pe.add_argument("--account", required=True)
+    pe.add_argument("--calendar", default="primary")
+    pe.add_argument("--title", required=True)
+    pe.add_argument("--start", required=True, help="ISO datetime, or YYYY-MM-DD for all-day")
+    pe.add_argument("--end", required=True)
+    pe.add_argument("--description", default="")
+    pe.add_argument("--location", default="")
+    pe.add_argument("--attendees", default="", help="comma-separated emails")
+    pe.add_argument("--tz", default="", help="IANA tz; defaults to container TZ")
+    pe.add_argument("--reminders", default="", help="comma-separated reminder minutes before event")
+    pd = sub.add_parser("draft")
+    pd.add_argument("--account", required=True)
+    pd.add_argument("--to", required=True)
+    pd.add_argument("--subject", required=True)
+    pd.add_argument("--body", required=True)
+    pd.add_argument("--cc", default="")
+    args = ap.parse_args()
+    if use_sidecar():
+        fields = {k: v for k, v in vars(args).items() if k != "cmd" and v != ""}
+        out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(f"/{args.cmd}", fields)
+    elif args.cmd == "accounts":
+        out = sorted(linked_accounts())
+    elif args.cmd == "event":
+        out = create_event(args)
+    else:
+        out = create_draft(args)
+    print(json.dumps(out, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

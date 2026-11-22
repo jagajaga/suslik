@@ -1,0 +1,19 @@
+# Tiny Host-rewriting proxy in front of graphiti-mcp.
+# graphiti-mcp's MCP SDK enforces DNS-rebinding host allowlisting (localhost/
+# 127.0.0.1 only) and rejects the docker service host with 421. We're
+# server-to-server on an internal network (no browser reaches it), so this proxy
+# forwards to graphiti-mcp with a Host/Origin it accepts. OpenClaw connects here
+# at http://graphiti-proxy:8000/mcp instead of graphiti-mcp directly.
+{
+	admin off
+	auto_https off
+}
+
+:8000 {
+	reverse_proxy graphiti-mcp:8000 {
+		header_up Host localhost:8000
+		header_up Origin http://localhost:8000
+		# MCP streamable-http uses SSE/chunked streaming; disable response buffering.
+		flush_interval -1
+	}
+}

@@ -1,0 +1,326 @@
+# Design: settings, modules, the stack, the installer
+
+How one person's hand-built system became something `./install` can set up for somebody else,
+and the decisions that follow from it. Read [INSTALL.md](INSTALL.md) to use it and
+[SECURITY.md](SECURITY.md) for what it defends; this page is for changing it.
+
+## 1. Three kinds of configuration, three places
+
+| Kind | File | In git | Read by |
+|---|---|---|---|
+| **Instance settings** — who the owner is and where things live | `config/instance.env` | no (example: `config/instance.example.env`) | everything |
+| **Rules** — word lists that depend on the owner's language and habits | `config/rules/<name>.json` | no (neutral default: `<name>.example.json`) | Python |
+| **Secrets** — tokens, passwords, keys | `secrets.env`, `.env` (two bootstrap passwords), rclone config, `hmac.secret` | no (template: `secrets.template.env`) | the host applier and compose only |
+
+The test for "setting or secret": if leaking it lets someone act as the owner or read their
+data, it is a secret. A bucket *name* is a setting; its access key is a secret. Settings may be
+mounted into any container; secrets go only to the services that need them (§7).
+
+Code carries neutral defaults only. A value that must exist (the vault path, the owner's
+Telegram id) has no default: the consumer stops with a message naming the key.
+
+## 2. The settings file
+
+`config/instance.env` is a plain `KEY=value` file, because that is the one format that Python,
+bash and docker compose (`env_file`) all read without a converter.
+
+```
+# comment
+KEY=value
+KEY="value with spaces"
+LIST="first,second,third"
+PAIRS="label=value,label=value"
+```
+
+No interpolation, no escapes, no trailing comments; a value may not contain `"`, `$`, a
+backslash or a backtick. The loaders reject anything else, so the readers cannot disagree.
+
+**Loaders** (the only code that parses the file):
+
+- Python — `config/instance_settings.py`: `get(key, default="")`, `get_list(key)`,
+  `get_map(key)`, `rules(name)`.
+- bash — `. config/instance_settings.sh` exports every key; `instance_list KEY` splits a list.
+- POSIX sh inside the gateway — `python3 "$MYBOT_CONFIG_DIR/instance_settings.py" get KEY`.
+
+**Lookup order:** process environment, then the file, then the caller's default. So a one-off
+override is `KEY=x ./script`, and tests point `MYBOT_INSTANCE_ENV` at a fixture.
+
+**How each runtime gets it:**
+
+| Runtime | Mechanism |
+|---|---|
+| Host scripts | locate `config/` relative to their own file, then load |
+| Containers running repo Python | compose mounts `./config` at `/opt/mybot/config` (read-only) and sets `MYBOT_CONFIG_DIR` |
+| Compose `${VARS}` | `scripts/stack` passes `config/instance.env` and `.env` to `docker compose` as environment files, with one profile per module |
+
+Naming rule: a key in `instance.env` never reuses a name that means something else inside a
+container. The host vault path is `VAULT_HOST_DIR` because `VAULT_DIR` is the in-container
+path (`/vault`).
+
+## 3. Identity schema
+
+All keys are documented in `config/instance.example.env`. The identity block:
+
+| Key | Meaning |
+|---|---|
+| `OWNER_NAME`, `OWNER_FIRST_NAME` | the name that signs the owner's own messages in the vault |
+| `OWNER_GRAPH_FORMS` | graph entity names that are the owner |
+| `OWNER_NICKNAMES` | forms others use to address the owner (never someone else's nickname) |
+| `OWNER_EMAIL_NAMES` | `From:` display names that mean "me" |
+| `OWNER_ALIASES` | aliases on the owner's people-registry record |
+| `OWNER_MENTION_WORDS` | words in meeting notes that refer to the owner |
+| `OWNER_EMAILS`, `OWNER_EMAIL_LOCALPART_HINTS`, `OWNER_IDENTIFIERS` | addresses and handles that are "me" |
+| `TELEGRAM_OWNER_ID`, `TELEGRAM_EXPORT_SELF_ID` | the account the bot answers; the account id inside old exports |
+| `GMAIL_ACCOUNTS`, `GOOGLE_PRIMARY_ACCOUNT` | `label=address` in sync order; the label upper-cased is the secret suffix |
+| `OWNER_TZ`, `BOT_NAME` | fallback time zone; the assistant's name in host notifications |
+
+The five name lists stay separate on purpose: they are different sets in practice (a mishearing that
+is safe to filter out of nickname suggestions would wrongly hide a real contact if it were a
+graph form). The installer asks for the name once and derives all five; an owner can
+then tune them.
+
+## 4. Modules
+
+| Module | Needs | Settings it reads |
+|---|---|---|
+| **core: Telegram bot** (gateway, skills) | bot token, LLM key | `TELEGRAM_OWNER_ID`, `DOMAIN`, `COMPOSE_PROJECT_NAME` |
+| **core: graph** (Neo4j, graphiti, graph-tools, people panel) | LLM + embedding keys | `OWNER_*`, `GRAPH_LLM_*`, `EMBEDDING_MODEL` |
+| **core: vault** (capture, vault-fs, snapshots) | — | `VAULT_HOST_DIR` |
+| Telegram history (`telegram-backup/`) | Telegram session | `TELEGRAM_BACKUP_DIR`, `TELEGRAM_EXPORT_SELF_ID`, `MEDIA_*` |
+| Gmail | Google OAuth per account | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*`, rules `gmail_senders` |
+| Calendar / Contacts | Google OAuth | `GOOGLE_PRIMARY_ACCOUNT` |
+| WhatsApp | backup key, Google token | `WHATSAPP_DATA_DIR`, `WHATSAPP_BACKUP_EMAIL`, `WHATSAPP_NUMBERS` |
+| Google Timeline | a Takeout in `DATA_DIR/maps-takeout` | `DATA_DIR` |
+| Meeting sync | the meeting-sync deployment | `MEETING_SYNC_DATA`, `MEETING_SYNC_URL` |
+| Proactive (brief, promises, nudges) | — | `PROACTIVE_MODEL`, `ANTHROPIC_BASE_URL`, `OWNER_TZ` |
+| Media (encrypted attachments) | rclone crypt remote, HMAC secret | `MEDIA_S3_ENV`, `MEDIA_REMOTE` |
+| Backups, health, updates | restic password, rclone remotes | `BACKUP_*`, `HEALTH_EXTERNAL_CONTAINERS` |
+| Self-administration | an authenticator app (approval codes) | `SELFADMIN`, `SELFADMIN_APPROVAL`, `SELFADMIN_NOTIFY`, `SELFADMIN_UPDATES`, `SELFADMIN_CODE`, `SECRETS_PANEL_URL` |
+| Logins and guarded payments | a password manager (Proton Pass, Bitwarden / Vaultwarden: [LOGIN_PROVIDERS.md](LOGIN_PROVIDERS.md)), self-administration | `LOGINS`, `LOGINS_PROVIDER`, `LOGINS_VAULT`, `LOGINS_BW_*`, `LOGINS_PASS_CLI` |
+
+A module is on when its name is in `MODULES` (`config/instance.env`). A module that is off has
+no container, no job, no health check and no required setting. §7 maps modules to services.
+
+## 5. The guards: nothing of one installation in the code
+
+Three checks keep an installation's own data out of the tree. The first two run in the test
+suite on every machine; all three run when the public tree is built (§13).
+
+**The owner's values** — `tests/test_no_owner_literals.py` fails when a tracked file contains
+
+- any identifying value from `config/instance.env` (names, ids, addresses, domain, paths,
+  account labels). The forbidden list is read from the settings themselves, minus the invented
+  values of `config/instance.example.env` and of the test persona in `tests/fixtures/`;
+- any value of an identifying rule file (`config/rules/own_chat.json`: the assistant's own chat
+  folder and graph namespace);
+- an absolute home or volume path (`/home/<user>`, `/Users/<user>`, anything under `/mnt`);
+- a hard-coded compose container name (`<project>-<service>-1`).
+
+The forbidden values exist only on an installation. On a checkout without
+`config/instance.env` (a clone, CI) only the generic patterns are checked.
+
+**Other people** — the guard above cannot know anybody but the owner.
+`scripts/name-audit.py` can, on a machine that has data: it reads every name, alias, address,
+phone number and id from the people registry, the roster and the contact files, and looks for
+them in the files that would be published. Full names, addresses and numbers always fail
+(`tests/test_name_audit.py`); a single surname fails only in the strict run of the export,
+after a person has read the hit, because one word proves nothing. Hits are printed masked.
+Without a registry the check is skipped and says so.
+
+**Language** — word lists and patterns in Russian are a language pack, not somebody's habits;
+`tests/test_language_pack.py` fails when a file with Cyrillic text is not classified in
+[LANGUAGE_PACK.md](LANGUAGE_PACK.md).
+
+The tests run against a synthetic persona (`tests/fixtures/`). Tests that need a real graph
+are marked `live`, deselected by default (`pytest.ini`), and read what they expect from
+`EVAL_*` environment variables.
+
+## 6. An installation is an instance
+
+Everything that differs between two installations is in three untracked places:
+`config/instance.env`, `config/rules/*.json` and the secrets files. The checkout itself is the
+same for everyone, so `git pull && ./install` is the update. Back those three up with the
+vault ([modules/backup.md](modules/backup.md)).
+
+## 7. The stack: one compose project, hardened by default
+
+`stack/compose.yml` is the whole system. It is started through `scripts/stack`, which passes
+the settings files and one profile per module in `MODULES`; `scripts/stack-init.py` writes the
+generated config first ([INSTALL.md](INSTALL.md)).
+
+| Module (`MODULES`) | Services | Jobs (`config/jobs.toml`) |
+|---|---|---|
+| core (always) | `openclaw-gateway`, `neo4j`, `graphiti-mcp`, `graphiti-proxy`, `graph-tools`, `graph-tools-proxy`, `scheduler`, `docker-proxy` | health-monitor, health-summary, update-check, vault-snapshot, openclaw-watch, link-people |
+| `auth` | `edge` (Caddy), `secrets-panel`, `graph-ui`; `authelia` when `AUTH_MODE=domain` | secrets-apply |
+| `sync` | `couchdb`, `bridge` (`stack/sync/bridge/`) | — (the bridge reconciles itself) |
+| `media` | `media-proxy` | — |
+| `meetings` | `meeting-sync` (Suslik's meetings server, built from `meetings/server` of a suslik-gateway checkout, `MEETINGS_SERVER_DIR`) | meetings-incremental, proactive-digest |
+| `tailnet` | `ts-openclaw` | — |
+| `telegram` | run-on-demand `telegram-backup`, `graphiti-feeder` | telegram-backup, telegram-incremental |
+| `whatsapp` | run-on-demand `whatsapp-importer`, `media-upload` | whatsapp-import |
+| `gmail` | `google-actions`; run-on-demand `gmail-feeder` | gmail-incremental |
+| `calendar` | `google-actions` | calendar-export, google-contacts, google-token-check |
+| `people` | — | people-digest, people-notes |
+| `proactive` | — | proactive-brief, proactive-nudges, proactive-promises |
+| `backup` | run-on-demand `backup` (restic, rclone), `neo4j-admin`, `neo4j-restore` | bot-backup, backup-recover |
+| `selfadmin` | `selfadmin` (the assistant's requests to change its installation; [SELF_ADMIN.md](SELF_ADMIN.md)) | — (the service polls) |
+
+Two ways in, chosen by `AUTH_MODE`:
+
+- `local` (default): plain HTTP on `127.0.0.1:8080`, one user, password checked by Caddy.
+  No DNS, no certificate. Reach it over an SSH tunnel or `tailscale serve`.
+- `domain`: `https://DOMAIN` with the Authelia portal (password + second factor);
+  `EDGE_TLS` picks Let's Encrypt, Caddy's own CA, or plain HTTP behind another proxy.
+
+**Hardening defaults** (each is asserted by `tests/test_stack.py`):
+
+| Default | How |
+|---|---|
+| Only the auth proxy is published, on loopback | `edge` is the only service with `ports`, bound to `EDGE_BIND` (127.0.0.1). `AUTH_MODE=domain` with public certificates needs `EDGE_BIND=0.0.0.0` and ports 80/443, set on purpose |
+| The gateway trusts one address | network `gateway` holds the proxy (pinned at `STACK_NET.2`) and the gateway only; `gateway.trustedProxies` is that one address. Both templates strip `Remote-*` headers from clients |
+| No flat network | `mcp` (gateway ↔ MCP proxies and the Google service), `graph` (Neo4j and its clients), `edge` (proxy ↔ portal, panels, CouchDB), `sync` (CouchDB ↔ bridge), `control` (scheduler ↔ socket proxy) are `internal`. Services that call APIs join `egress`, where containers cannot reach each other (`enable_icc=false`) |
+| Each service sees only its secrets | `stack-init.py` writes `STATE_DIR/secrets/<scope>.env` from `secrets.env` + `.env` (`SCOPES` in that file). The gateway gets the model key, bot token and transcription keys; no Google credentials, no Neo4j or CouchDB password |
+| Google credentials stay off the assistant | the scheduler's jobs (calendar, contacts, Gmail) and the `google-actions` service read them. The `google-actions` and `gmail` skills call that service (`GOOGLE_SIDECAR_URL`) when their own environment has no credentials: events and drafts (guests refused unless `GOOGLE_ACTIONS_INVITES=on`), and single API calls for the `gmail` skill through that skill's own gate — exact hosts, no send, no permanent delete; `GOOGLE_MAIL_TOOL=off` removes them (`openclaw/skills/google-actions/sidecar.py`) |
+| The Docker socket is behind a filter | only `docker-proxy` mounts it; the scheduler talks to the proxy (`DOCKER_HOST`) and can create and control only this project's unprivileged containers with mounts under the checkout, the vault and the data directory (`stack/dockerproxy/proxy.py`) |
+| Shell commands need approval | `EXEC_MODE=ask` → `tools.exec.mode` |
+| The browser cannot open private addresses | `BROWSER_PRIVATE_NETWORK=off` → `browser.ssrfPolicy` |
+| `no-new-privileges` everywhere, capabilities dropped where possible | every service has `no-new-privileges`. `cap_drop: ALL` on the auth proxy, the MCP proxies, the panels, graph-tools, media-proxy, the portal and the scheduler; the gateway drops `NET_RAW`/`NET_ADMIN`. Stock images that switch user at start (Neo4j, CouchDB, graphiti, the bridge, Tailscale) keep Docker's default set |
+| Non-root where the image allows | scheduler, secrets-panel, media-proxy, authelia run as `PUID:PGID`; graph-tools, graph-ui as their image user |
+
+**The scheduler is the exception, on purpose.** It runs the repo's scripts the way a host
+user would: it reads `secrets.env` and has the checkout, the vault and the data directory
+mounted read-write. It publishes nothing and shares a network with no service but the socket
+proxy. It is not root-equivalent on the host: Docker calls go through `docker-proxy`
+([SECURITY.md](SECURITY.md) lists what that proxy allows and its limits). A consequence: every path a
+job mounts into a container must sit under `PROJECT_ROOT`, `VAULT_HOST_DIR` or `DATA_DIR`,
+and a job cannot start another compose project.
+
+**`openclaw.json`** is rendered once by `scripts/render-openclaw.py` from
+`openclaw/openclaw.template.json` and the settings (`TELEGRAM_OWNER_ID`, `BOT_MODEL`,
+`EXEC_MODE`, `BROWSER_PRIVATE_NETWORK`, `GATEWAY_TRUSTED_PROXIES`, `CONTROL_UI_PATH`,
+`CONTROL_UI_ORIGINS`, `BOT_SKILLS`, `BOT_SKILLS_OFF`, `MODULES`). The gateway rewrites the file
+afterwards (`meta`, `wizard`), so it is rendered only when absent;
+`render-openclaw.py --compare FILE` lists the key paths that differ, never values, and
+`--update FILE` copies only the settings-derived keys into an existing file (used after a
+change of `AUTH_MODE`, `STACK_NET`, the model or the modules). Further settings:
+`TELEGRAM_API_ROOT` (a self-hosted Bot API), `BOT_LLM_BASE_URL` with `BOT_MODEL=<provider>/<id>`
+(any OpenAI-compatible endpoint; key `BOT_LLM_API_KEY`).
+
+**The gateway image** is built (`stack/gateway/Dockerfile`): upstream at a pinned version
+plus Debian's Chromium at the path the config names, and the tailscale CLI. No manual
+provisioning step; `GATEWAY_BROWSER=0` leaves the browser out.
+
+## 8. Jobs: one manifest
+
+`config/jobs.toml` defines every periodic job once: schedule (cron lines or an interval, in
+`OWNER_TZ`), commands, time limit, start jitter, catch-up after downtime, failure handling.
+
+The `scheduler` container (`stack/scheduler/scheduler.py`) runs them. It is a small Python
+loop rather than supercronic, because the same parser then serves the scheduler and the
+tests, there is no third-party binary to pin, and each job leaves a state file the health
+monitor reads. Per job: one instance at a time (a lock; an overlapping tick is skipped), a
+log in `<state>/scheduler/logs/<job>.log` (rotated at 5 MB), the whole process group killed
+at the time limit, a catch-up run at start when a scheduled time passed while it was down. A
+failed job shows up as `unit:<job>` in the health monitor ([HEALTH.md](HEALTH.md)), which
+alerts with its usual dedupe and quiet hours; jobs marked `on_failure = "notify"` (the
+monitor itself, the exports) also message the owner directly. `scheduler:down` is critical.
+
+Jobs whose tools are not in the scheduler image start one of the stack's run-on-demand
+services (profile `jobs`) through the socket proxy, each with only the mounts and the secrets
+file it needs:
+
+- `bot-backup` runs `scripts/backup.py` in the scheduler; restic and rclone run in `backup`
+  (the three directories read-only, `DATA_DIR/backups` read-write, no Docker), the dump in
+  `neo4j-admin` and the restore test in `neo4j-restore` (both without a network). A run killed
+  while Neo4j is stopped is repaired by `backup-recover` ([modules/backup.md](modules/backup.md)).
+- `telegram-backup` runs through `scripts/telegram-backup.sh`, which starts the
+  `telegram-backup` service (the image with tdl, 7-Zip and rclone).
+- `whatsapp-import` starts `whatsapp-importer` (the only service that receives the backup
+  keys) and `media-upload` (rclone into the encrypted store).
+
+A job's start delay (`jitter`) is waited out before its lock is taken, so `--once JOB` is
+never refused because a scheduled start is waiting. A job that has never run is not caught
+up: it waits for its first scheduled time (so switching the backup module on does not stop
+Neo4j there and then, and a first start sends no health summary of a stack still coming up).
+The scheduler re-reads `MODULES` and the manifest every minute.
+
+Worth knowing: interval jobs run on minute ticks; in the hour a clock change skips, a job
+scheduled in it does not run (and runs twice in a repeated hour).
+
+## 9. The legacy layout
+
+The code still carries branches for `STACK_LAYOUT=legacy`: the hand-installed predecessor of
+this layout (compose files started by hand, systemd user timers, a shared auth proxy), which
+the author's own server ran before the installer existed. Its compose files and units are not
+in this tree, `./install`, `scripts/stack` and `stack-init.py` refuse to touch such a host,
+and a new installation is always `hardened`. Where a document says "the older layout", this
+is what it means; nothing in it is a recommended configuration, and several of its settings
+(`EXEC_MODE=full`, `GATEWAY_GOOGLE_ACTIONS=on`, a trusted subnet instead of one address) are
+exactly the ones [SECURITY.md](SECURITY.md) warns about.
+
+## 10. Language
+
+The importers and the people registry have to recognise names, promises and group chats in
+the languages their owner writes. English and Russian are built in: transliteration both
+ways, diminutive families, case endings, stop words, promise phrases. That is a language
+pack, kept in the code and listed file by file in [LANGUAGE_PACK.md](LANGUAGE_PACK.md) with
+how to add a language. What depends on one person (folder names, chat-title words, sender
+lists) is in `config/rules/` instead (§1).
+
+## 11. Known gaps
+
+| Gap | State |
+|---|---|
+| `meetings` | the server is Suslik's (suslik-gateway, `meetings/`) and has its own tests there, but the install test never runs it: transcription needs real keys ([modules/meetings.md](modules/meetings.md)) |
+| `telegram-backup` as a service | compose service and `./install module login telegram`; everything after the export is proven from a synthetic export, the sign-in and the export need a real account ([modules/telegram.md](modules/telegram.md)) |
+| Modules on a new install | each module page says what has and has not been proven |
+| Images | five are built locally by `./install`; none is published |
+| Legacy branches | still in the scripts (§9) |
+
+## 12. The installer
+
+`./install` (`scripts/installer.py`, standard library only) is the one entry point for
+setting up, extending and checking an installation. Commands and questions:
+[INSTALL.md](INSTALL.md). Decisions:
+
+- **It refuses a legacy host** (§9). Every command stops when `config/instance.env` exists
+  and `STACK_LAYOUT` is not `hardened`, like `scripts/stack` and `stack-init.py`.
+- **Answers are settings.** There is no installer state: a re-run reads
+  `config/instance.env` and the *names* present in `secrets.env` and offers them as
+  defaults. The answers file of the non-interactive mode has the same format; a key whose
+  name ends in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD` or `_PASSPHRASE` goes to
+  `secrets.env`, anything else to `config/instance.env`.
+- **One name in, seven settings out.** `derive_identity` fills `OWNER_NAME`,
+  `OWNER_FIRST_NAME` and the five lists with the forms that follow from the name, in both
+  scripts (a transliteration table each way; Latin → Cyrillic is a guess and is shown for
+  editing), plus the nicknames given. The lists stay separate settings (§3).
+- **Sizing.** Below 2 GB of memory it stops. Up to 4 GB: Neo4j 512 MB heap / 256 MB page
+  cache and no browser in the gateway image. Then 1 G/512 M, 2 G/1 G, and 4 G/2 G from 16 GB.
+- **One data root.** Every data path is placed under one directory, because the scheduler
+  and the socket proxy know only the checkout, the vault and the data directory.
+- **User ids.** The gateway image runs as uid 1000 and cannot be told otherwise without
+  breaking its home directory, so the installing user must be uid 1000 — or root, in which
+  case the checkout and the data directories are handed to uid 1000.
+- **Network range and port** are chosen on the first run to avoid existing Docker networks
+  and a busy 8080.
+- **Which keys are enough.** One model key starts the assistant. Without an OpenAI key the
+  graph server cannot embed, so memory tools fail; the installer says so instead of failing.
+- **Modules** are a table in the installer (`MODULES`): what each adds, which secrets it
+  needs, which other modules it needs (`telegram` → `media` → `auth`), and what to do next.
+  A test keeps it in step with the manifest, the compose profiles and `docs/modules/`.
+  A module may ask for settings when it is added: `logins` asks which password manager and
+  that manager's own settings, then prints its setup steps.
+- **Doctor** checks print one line per check with the command that fixes a failure.
+  The media check writes a random file through the crypt remote, reads it back and verifies
+  that the stored bytes differ from the plain ones.
+
+## 13. The public tree and its proof
+
+The repository you are reading is an export. `scripts/publish-export.sh` builds it from the
+author's working repository: the tracked files minus `config/publish-exclude.txt` (personal
+notes, the legacy layout, one-off scripts), as a new repository with no history. It then runs
+the three checks of §5 on the result with no allow-list and fails on a hit.
+
+`scripts/e2e-install-test.sh` installs that tree in a nested Docker daemon with nothing else
+from the host and stand-ins for Telegram and the model. What it proves and does not prove is
+listed in [INSTALL.md §6](INSTALL.md#6-what-the-install-test-proves).
