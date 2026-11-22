@@ -23,7 +23,7 @@ private jagajaga/suslik repo. `scripts/check-features.sh` also compares the copy
 
 1. Here: add or update the feature in `features.yml` (status for both platforms; `deferred:` for the side that does
    not get it yet, naming the work item or the reason it will not come). Merge to `main`.
-2. In the app: `scripts/sync-features.sh` (or `SUSLIK_SERVER_DIR=<suslik checkout> scripts/sync-features.sh`),
+2. In the app: `scripts/sync-features.sh` (or `SUSLIK_SERVER_DIR=<jagajaga/suslik checkout> scripts/sync-features.sh`),
    put `// feature: <id>` above the code that implements it, run `scripts/check-features.sh`, commit both.
 3. When the other app catches up: set its status to `done`, drop `deferred:`, sync and mark that app too.
 
