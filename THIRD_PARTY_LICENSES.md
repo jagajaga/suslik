@@ -107,7 +107,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `bleach` | 6.4.0 | Apache-2.0 | whatsapp-importer |
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
-| `certifi` | 2026.7.22 | MPL-2.0 | graph-tools, whatsapp-importer |
+| `certifi` | 2026.10.18 | MPL-2.0 | graph-tools, whatsapp-importer |
 | `cffi` | 2.1.1 | MIT-0 | graph-tools |
 | `charset-normalizer` | 3.5.2 | MIT | whatsapp-importer |
 | `click` | 8.4.1, 8.5.0 | BSD-3-Clause | development, graph-tools, telegram-backup, whatsapp-importer |
