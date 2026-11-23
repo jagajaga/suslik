@@ -121,7 +121,7 @@ services:
   # ── core: the knowledge graph ──────────────────────────────────────────────────────
   neo4j:
     <<: *hardening
-    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
     restart: unless-stopped
     environment:
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
@@ -171,7 +171,7 @@ services:
 
   graphiti-proxy:
     <<: *hardening
-    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
     restart: unless-stopped
     volumes:
       - ./graphiti/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -215,7 +215,7 @@ services:
 
   graph-tools-proxy:
     <<: *hardening
-    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
     restart: unless-stopped
     volumes:
       - ./graph-tools/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -312,7 +312,7 @@ services:
   # AUTH_MODE=domain  https://DOMAIN with the Authelia portal (password + second factor).
   edge:
     <<: *hardening
-    image: caddy:2.11.7@sha256:504a44d7d74bd2bc28a66afc4774912fc21223ca8a67734af1c54ab2f999b489
+    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
     profiles: ["auth"]
     restart: unless-stopped
     volumes:
@@ -741,7 +741,7 @@ services:
   # The offline dump: Neo4j's own tool on the graph volume while the database is stopped.
   neo4j-admin:
     <<: *hardening
-    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
     profiles: ["jobs"]
     network_mode: none
     volumes:
@@ -752,7 +752,7 @@ services:
   # data is a scratch directory, so it runs as the installation's user and leaves no volume.
   neo4j-restore:
     <<: *hardening
-    image: neo4j:5.26.32@sha256:adaa077a3ab023015143b8f73f7076a7d053f12985f5b06f4c6a128c3a2f7240
+    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
     profiles: ["jobs"]
     network_mode: none
     hostname: localhost          # Neo4j resolves its own name at start; there is no DNS here
