@@ -603,13 +603,22 @@ def stage_feeder_state(out_dir: str) -> None:
          "cp", "-R", "/s/.", "/d/"], timeout=300)
 
 
+def excluded_by_name(rel: str, excludes: list[str]) -> bool:
+    """True when restic drops `rel` from the snapshot by a name pattern ("*.lock"): a pattern without
+    a "/" matches any component of the path."""
+    names = [ex for ex in excludes if "/" not in ex]
+    return any(fnmatch.fnmatch(part, ex) for part in rel.split(os.sep) for ex in names)
+
+
 def write_manifest(meta: dict) -> dict:
+    """Checksums of what the snapshot will hold: a staged file the excludes leave out (the feeders'
+    empty *.lock files, copied with their state) is not in the snapshot and would read as missing."""
     sums = {}
     for d, _, files in os.walk(STAGING):
         for f in files:
             p = os.path.join(d, f)
             rel = os.path.relpath(p, STAGING)
-            if rel != "manifest.json":
+            if rel != "manifest.json" and not excluded_by_name(rel, EXCLUDES):
                 sums[rel] = sha256(p)
     meta = {**meta, "sha256": sums}
     tmp = os.path.join(STAGING, "manifest.json.tmp")
