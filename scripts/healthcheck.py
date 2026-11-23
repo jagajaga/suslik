@@ -406,6 +406,17 @@ def read_lines(path: str, tail_bytes: int = 200_000) -> list[str]:
         return []
 
 
+def read_marker_lines(path: str) -> list[str]:
+    """The whole log's own lines ("[<time>] ..." and the lanes' "aborted:" verdicts), without the
+    per-episode chatter between them. One WhatsApp graph run writes ~400 KB of chatter, so a byte tail
+    loses the previous run's END (and the current START) while a run is going."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return [l.rstrip("\n") for l in f if l.startswith(("[", "aborted:"))]
+    except OSError:
+        return []
+
+
 def load_json(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as f:
@@ -579,7 +590,7 @@ def check_freshness(now: float, ctx: dict) -> list[Problem]:
     if not ctx["backup_running"]:
         out.append(age_problem("graph", "newest graph episode", graph_newest_episode(), now))
     out += meetings_problems(read_lines(f"{LIVE}/meetings-incremental.log"), now)
-    out += whatsapp_graph_problems(read_lines(f"{LIVE}/whatsapp-graph.log"), now)
+    out += whatsapp_graph_problems(read_marker_lines(f"{LIVE}/whatsapp-graph.log"), now)
     out += maps_graph_problems(maps_upload.find_uploads(maps_upload.upload_dirs()),
                                maps_upload.load_ledger(os.path.join(maps_upload.base_dir(), "uploads.json")),
                                read_lines(f"{LIVE}/maps-graph.log"), now)
