@@ -76,6 +76,8 @@ PUBLISHED_IDS = {
                           "fixed by the signed app, so the gateway must know it",
     "jagajaga/suslik": "this repository on GitHub: the Suslik deploy downloads the speaker "
                              "models from its models-v1 release",
+    "jagajaga/suslik": "this repository on GitHub after its rename from suslik: the Suslik apps "
+                       "fetch the feature registry (suslik/features.yml) from it",
 }
 # Rule files (config/rules/<name>.json) whose every value identifies the installation: the
 # assistant's own chat folder and graph namespace. The other rule files are lists of ordinary words.

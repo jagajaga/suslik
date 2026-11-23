@@ -16,14 +16,14 @@ What CI enforces (`scripts/features.py`, Python 3.9 standard library):
   done/partial for that app.
 
 The apps carry a vendored copy (`features.yml`, `scripts/features.py`), so their CI needs no network or token for the
-private gateway repo. `scripts/check-features.sh` also compares the copy with this repo's `main` when it can fetch it
+private jagajaga/suslik repo. `scripts/check-features.sh` also compares the copy with this repo's `main` when it can fetch it
 (`gh` or a token): a difference is a warning, or an error with `SUSLIK_FEATURES_STRICT=1`.
 
 ## Shipping a feature
 
 1. Here: add or update the feature in `features.yml` (status for both platforms; `deferred:` for the side that does
    not get it yet, naming the work item or the reason it will not come). Merge to `main`.
-2. In the app: `scripts/sync-features.sh` (or `SUSLIK_GATEWAY_DIR=<gateway checkout> scripts/sync-features.sh`),
+2. In the app: `scripts/sync-features.sh` (or `SUSLIK_SERVER_DIR=<jagajaga/suslik checkout> scripts/sync-features.sh`),
    put `// feature: <id>` above the code that implements it, run `scripts/check-features.sh`, commit both.
 3. When the other app catches up: set its status to `done`, drop `deferred:`, sync and mark that app too.
 
