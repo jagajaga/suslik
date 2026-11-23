@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Test stand-in for suslik's people_match: pending candidates clustered into groups."""
+"""Test stand-in for the bot's people_match: pending candidates clustered into groups."""
 import time
 
 

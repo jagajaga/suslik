@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The Anthropic client every Claude call goes through: the owner's Claude subscription first, the API key second.
 
-The subscription token is the one suslik's OpenClaw keeps (its SQLite state, table config_machine_state,
+The subscription token is the one the bot's OpenClaw keeps (its SQLite state, table config_machine_state,
 state_key 'authProfiles.store', profiles['anthropic:manual']['token']), read read-only and re-read whenever the
 database changes, so a token OpenClaw refreshes is picked up without a restart. A subscription request is
 authorised with `Authorization: Bearer`, needs the oauth beta, and its system prompt must open with the Claude Code

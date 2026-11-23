@@ -3,7 +3,7 @@
 
 The people of a meeting are often all in one Telegram group the owner is in: the calendar invite knows them by email
 and handle ("Skyfrog", "Quietmatrix"), the group by their real names. The Telegram backup on the host writes
-the owner's groups with their members and the emails each member posted there (suslik telegram-backup,
+the owner's groups with their members and the emails each member posted there (the bot's telegram-backup,
 bin/export-groups.py -> /bot-data/telegram-groups.json). For a meeting, the groups whose name is in the event's title,
 or that hold at least two of its invitees, give the candidates; an invitee is tied to a member only on evidence
 (the email they posted, their username, their surname in the username, the same name in another script).

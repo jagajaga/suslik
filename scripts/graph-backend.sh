@@ -11,7 +11,7 @@
 # the chosen database is up and healthy, then recreates ONLY the graph clients (graphiti-mcp,
 # graph-tools, graph-ui). The OpenClaw gateway is never restarted: it reaches the graph through those
 # MCP servers. Feeders and host scripts read the setting on their next run. The other database is stopped (its data stays):
-# Neo4j's volume suslik_neo4j_data and Memgraph's DATA_DIR/memgraph/data are never deleted here.
+# Neo4j's volume <project>_neo4j_data and Memgraph's DATA_DIR/memgraph/data are never deleted here.
 #
 # Refuses while a graph writer (feeder, link-people) runs, unless FORCE=1.
 set -euo pipefail

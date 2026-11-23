@@ -58,7 +58,7 @@ services:
       # Graphs (src/graphs.js): graph-tools' JSON routes on the bot's compose network (read-only views).
       GRAPH_TOOLS_URL: http://graph-tools:8000
       # Settings → Secrets (src/secrets.js): the web panel's internal JSON API on the auth-gateway network; its bearer
-      # token is made by the host (suslik scripts/refresh-secrets-status.py) and copied to keys/secrets-panel.token.
+      # token is made by the host (the bot's scripts/refresh-secrets-status.py) and copied to keys/secrets-panel.token.
       SECRETS_PANEL_URL: http://secrets-panel:8001
       SECRETS_PANEL_TOKEN_FILE: /keys/secrets-panel.token
       SECRETS_PANEL_PUBLIC_URL: ${SECRETS_PANEL_PUBLIC_URL:?set SECRETS_PANEL_PUBLIC_URL in deploy/.env}
@@ -83,7 +83,7 @@ services:
       # Its -wal and -shm files exist while OpenClaw runs, so a read-only mount still reads the latest token.
       - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/state:/oc-state:ro
     # default: this stack's network, where the meetings service is http://meetings:8000 (src/meetings-proxy.js).
-    networks: [default, auth-gateway_internal, suslik_default]
+    networks: [default, auth-gateway_internal, bot]
     mem_limit: 512m
     security_opt:
       - no-new-privileges:true
@@ -115,17 +115,17 @@ services:
       - ${SUSLIK_MEETINGS_HOME:?set SUSLIK_MEETINGS_HOME in deploy/.env}/models:/models:ro
       # Google Timeline export: where the owner was (place + time zone of old recordings), read-only.
       - "${SUSLIK_MEETINGS_TIMELINE_DIR:?set SUSLIK_MEETINGS_TIMELINE_DIR in deploy/.env}:/timeline:ro"
-      # suslik exports (hourly calendar with attendee names, Google Contacts), read-only.
+      # The bot's exports (hourly calendar with attendee names, Google Contacts), read-only.
       - "${SUSLIK_MEETINGS_BOT_DATA_DIR:?set SUSLIK_MEETINGS_BOT_DATA_DIR in deploy/.env}:/bot-data:ro"
       # People the bot already knows (Telegram roster), read-only.
       - "${SUSLIK_MEETINGS_ROSTER_DIR:?set SUSLIK_MEETINGS_ROSTER_DIR in deploy/.env}:/roster:ro"
       # Voice notes sent to the Telegram bot: the owner's voice, read-only.
       - "${SUSLIK_MEETINGS_OWNER_VOICE_DIR:?set SUSLIK_MEETINGS_OWNER_VOICE_DIR in deploy/.env}:/owner-voice:ro"
-      # The owner's people registry (suslik): its code read-only, its SQLite database (WAL, shared
+      # The owner's people registry (the bot): its code read-only, its SQLite database (WAL, shared
       # with the bot and host jobs) read-write. Empty folders turn the people features off.
       - "${SUSLIK_MEETINGS_PEOPLE_REGISTRY_CODE_DIR:?set SUSLIK_MEETINGS_PEOPLE_REGISTRY_CODE_DIR in deploy/.env}:/opt/people-registry:ro"
       - "${SUSLIK_MEETINGS_PEOPLE_REGISTRY_DB_DIR:?set SUSLIK_MEETINGS_PEOPLE_REGISTRY_DB_DIR in deploy/.env}:/people"
-      # suslik OpenClaw's state (openclaw.sqlite): the owner's Claude subscription token, which the
+      # The bot's OpenClaw state (openclaw.sqlite): the owner's Claude subscription token, which the
       # summaries use before ANTHROPIC_API_KEY (meetings/server/app/llm.py). Read-only; an empty folder = the API key only.
       - "${SUSLIK_MEETINGS_OPENCLAW_STATE_DIR:?set SUSLIK_MEETINGS_OPENCLAW_STATE_DIR in deploy/.env}:/openclaw-state:ro"
     # Host port for the system Caddy (deploy/meetings.Caddyfile.snippet): phone uploads and the bot use it.
@@ -139,6 +139,8 @@ services:
 networks:
   auth-gateway_internal:
     external: true
-  # suslik's compose network: graph-tools as http://graph-tools:8000 (src/graphs.js)
-  suslik_default:
+  # The bot's compose network (project suslik, stack/compose.yml or the host's own compose file): graph-tools as
+  # http://graph-tools:8000 (src/graphs.js), OpenClaw as ws://openclaw-gateway:18789/. Another project name: BOT_NETWORK.
+  bot:
     external: true
+    name: ${BOT_NETWORK:-suslik_default}

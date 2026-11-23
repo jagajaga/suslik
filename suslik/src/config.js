@@ -140,9 +140,9 @@ export function loadConfig (env = process.env) {
      */
     botFileRoots: parseBotFileRoots(env.SUSLIK_BOT_FILE_ROOTS),
     botFileMaxBytes: Number(env.SUSLIK_BOT_FILE_MAX_MB || 64) * 2 ** 20,
-    // The owner's phone ↔ the host's self-administration (secure.js; suslik selfadmin/appops.py).
+    // The owner's phone ↔ the host's self-administration (secure.js; the bot's selfadmin/appops.py).
     secureDir: env.SUSLIK_SECURE_DIR || path.join(dataDir, 'secure'),
-    // Settings → Secrets (secrets.js): the web panel's internal JSON API (suslik secrets-panel/app.py, port 8001)
+    // Settings → Secrets (secrets.js): the web panel's internal JSON API (the bot's secrets-panel/app.py, port 8001)
     // and the token the host made for it. Empty URL = the section is off (501).
     secretsPanel: {
       url: env.SECRETS_PANEL_URL || '',

@@ -4,7 +4,7 @@ Record a meeting on the phone → it lands in Obsidian with a summary and a
 speaker-separated transcript, and Telegram gets the audio + a PDF.
 
 Suslik's meetings service: the server the Suslik apps upload recordings to and read meetings from (through
-the gateway's `/api/v1/meetings/*`, `src/meetings-proxy.js`). It is also the server behind suslik's
+the gateway's `/api/v1/meetings/*`, `src/meetings-proxy.js`). It is also the server behind the bot's
 module `meetings`. It runs in the Suslik server's compose project (`../deploy/docker-compose.yml`, service `meetings`,
 container `suslik-meetings`), deployed with the gateway by `../deploy/deploy.sh`.
 
@@ -127,7 +127,7 @@ clips vs 2.5% / 4.3%; 0% on 3–10 s clips).
 - **Asking on Telegram**: for a recurring unknown voice with ≥ 20 s of speech, the server sends
   one voice message stitching 3 clips (from different meetings where possible) with dates,
   titles and quotes, ending `ref: voice-NNNN`. Reply with a name, "me" or "skip"; the bot's
-  `meeting-voices` skill (suslik) calls `POST /v1/voices/{id}/name|skip`. At most 3
+  `meeting-voices` skill (the bot) calls `POST /v1/voices/{id}/name|skip`. At most 3
   questions a day, none 22:00–09:00, one open question at a time, never the same voice twice
   within two weeks; "skip" silences a voice for a month.
   If the owner's Telegram privacy settings refuse voice messages from the bot
@@ -231,7 +231,7 @@ the bot chat, posts their context there and records topic -> recordings (below),
 bot chat itself (`tg://resolve?domain=<bot>`, else `https://t.me/<bot>`: no start payload, so no `/start` message)
 and say "Opened thread «📎 …» in Telegram". The same set within 10 minutes reuses its topic. If the call fails the
 app shows the error with Retry; when the retry fails too it falls back to the old `?start=` link below.
-In the topic, the bot loads the discussion itself (suslik's `meeting-discuss-context` hook,
+In the topic, the bot loads the discussion itself (the bot's `meeting-discuss-context` hook,
 `GET /v1/discussions/threads/{thread_id}`), not because the model decided to.
 
 Older apps open `https://t.me/<bot>?start=<payload>`; Telegram sends the bot `/start <payload>` and the bot's
@@ -261,7 +261,7 @@ A start parameter is at most 64 characters of `[A-Za-z0-9_-]`:
 
 ### Context: calendar, place, people
 
-- **Calendar** (`suslik/data/calendar-events.jsonl`, exported hourly by the bot with attendee
+- **Calendar** (the bot's `data/calendar-events.jsonl`, exported hourly by the bot with attendee
   names): the event a meeting happened during (largest overlap; an event with other people beats a
   solo block). Its title and invitees go into the note (`event`, `invited`), the PDF, the Telegram
   caption and the summarizer's context. Recent meetings are re-checked after each export, because
@@ -314,7 +314,7 @@ again answers 200 with the same job.
 
 ### People registry (who is who across Telegram, contacts, calendar and voices)
 
-The owner's people registry lives in suslik (`openclaw/skills/people-registry`, SQLite
+The owner's people registry lives in the bot (`openclaw/skills/people-registry`, SQLite
 `openclaw/people-registry/people.db`, shared with the Telegram bot and its daily "👥 Same person?" digest).
 The container mounts its code read-only and its database read-write (`PEOPLE_REGISTRY_DIR`, `PEOPLE_DB`);
 `server/app/people.py` imports it at runtime and fails open (no registry → `/v1/people*` answer 503, voices
@@ -362,7 +362,7 @@ kept in `summary.json` (`_error`). Such a summary is retried later (after 15 m,
 redone and Telegram gets the new PDF (not the audio again).
 `POST /v1/recordings/<id>/summary/retry` retries one meeting at once.
 
-Claude calls use the owner's Claude subscription (the token suslik's
+Claude calls use the owner's Claude subscription (the token the bot's
 OpenClaw keeps in `openclaw.sqlite`, mounted read-only from
 `SUSLIK_MEETINGS_OPENCLAW_STATE_DIR`) and fall back to `ANTHROPIC_API_KEY` only
 without a token or when the subscription answers 429 or 401 (`server/app/llm.py`).

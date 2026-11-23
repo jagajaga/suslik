@@ -1,7 +1,7 @@
 # Suslik architecture
 
 Suslik is a private Android messenger for one person (the owner) and his AI bot
-"suslik" (an OpenClaw agent). It reuses the Telegram X user interface but talks only
+"Суслик" (an OpenClaw agent). It reuses the Telegram X user interface but talks only
 to this gateway; there is no Telegram network, account or phone number anywhere.
 
 ```
@@ -14,7 +14,7 @@ to this gateway; there is no Telegram network, account or phone number anywhere.
  └───────────────────────────┘                                                                │ WS, protocol v4
                                                                                               ▼ trusted proxy
                                                                      ┌─────────────────────────────────────┐
-                                                                     │ OpenClaw gateway (suslik)      │
+                                                                     │ OpenClaw gateway (the bot)          │
                                                                      │ sessions, chat.send, live events     │
                                                                      └─────────────────────────────────────┘
 ```

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Test stand-in for suslik's people_registry: the same schema and method signatures, simplified.
+"""Test stand-in for the bot's people_registry: the same schema and method signatures, simplified.
 
 The meetings service never vendors the real registry; this fake only mirrors the interface app/people.py uses.
 """

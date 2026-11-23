@@ -47,7 +47,7 @@ class Deps:
     calendar: context.Calendar | None = None
     roster: context.Roster | None = None
     build_voice: Callable = asking.build_voice
-    people: people.People | None = None                   # the owner's people registry (suslik)
+    people: people.People | None = None                   # the owner's people registry (the bot)
     match_call: Callable | None = None                    # speaker -> person matching (match.py); None = off
     upcoming: context.Upcoming | None = None              # calendar-upcoming.jsonl: what is on now (live meetings)
 

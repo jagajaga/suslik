@@ -4,7 +4,7 @@
 // API keys, Google accounts, Slack workspaces, the payment card
 // and limits, and the assistant's self-administration requests, as on the web panel.
 //
-// The web panel (suslik secrets-panel/app.py) stays the only way to them. This module talks to its internal JSON
+// The web panel (the bot's secrets-panel/app.py) stays the only way to them. This module talks to its internal JSON
 // API (port 8001 on the auth-gateway network, bearer token from the host in keys/secrets-panel.token) and never reads
 // secrets.env, the panel's staged values or the host's state. It holds no secret: answers are redacted by the panel
 // and reduced here again to the documented fields (a field the panel adds does not reach the apps until it is listed

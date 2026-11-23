@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Settings → Secrets & payments in the app: the owner's secrets, logins, payment card, limits and
- * the assistant's waiting requests (suslik selfadmin/appops.py, docs/modules/app-secure.md).
+ * the assistant's waiting requests (the bot's selfadmin/appops.py, docs/modules/app-secure.md).
  *
  * This server only carries them. GET serves the redacted view the host writes; a change is left as
  * a file for the host, which applies it only when it is signed by a phone key the owner enrolled
