@@ -72,7 +72,9 @@ H = 3600
 # their own interval if that is longer (so a new weekly timer does not false-alarm).
 TIMER_MAX_AGE_H = {
     "people-notes.timer": 1, "openclaw-watch.timer": 1, "health-monitor.timer": 2,
-    "calendar-export.timer": 3, "vault-snapshot.timer": 3, "link-people.timer": 14,
+    # link-people fires at 07:00 and 16:30, each up to 5 min late (RandomizedDelaySec=300): the night
+    # gap is up to 14h35m, so 14h flagged it every morning before the 07:00 run.
+    "calendar-export.timer": 3, "vault-snapshot.timer": 3, "link-people.timer": 16,
     "health-summary.timer": 8 * 24,
 }
 # The live graph database: memgraph | neo4j (config/instance.env; docs/MEMGRAPH.md). The other one
