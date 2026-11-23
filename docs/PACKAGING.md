@@ -84,7 +84,7 @@ then tune them.
 | Module | Needs | Settings it reads |
 |---|---|---|
 | **core: Telegram bot** (gateway, skills) | bot token, LLM key | `TELEGRAM_OWNER_ID`, `DOMAIN`, `COMPOSE_PROJECT_NAME` |
-| **core: graph** (Neo4j, graphiti, graph-tools, people panel) | LLM + embedding keys | `OWNER_*`, `GRAPH_LLM_*`, `EMBEDDING_MODEL` |
+| **core: graph** (Memgraph, graphiti, graph-tools, people panel) | LLM + embedding keys | `OWNER_*`, `GRAPH_LLM_*`, `EMBEDDING_MODEL` |
 | **core: vault** (capture, vault-fs, snapshots) | — | `VAULT_HOST_DIR` |
 | Telegram history (`telegram-backup/`) | Telegram session | `TELEGRAM_BACKUP_DIR`, `TELEGRAM_EXPORT_SELF_ID`, `MEDIA_*` |
 | Gmail | Google OAuth per account | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*`, rules `gmail_senders` |
@@ -150,7 +150,7 @@ generated config first ([INSTALL.md](INSTALL.md)).
 
 | Module (`MODULES`) | Services | Jobs (`config/jobs.toml`) |
 |---|---|---|
-| core (always) | `openclaw-gateway`, `neo4j`, `graphiti-mcp`, `graphiti-proxy`, `graph-tools`, `graph-tools-proxy`, `scheduler`, `docker-proxy` | health-monitor, health-summary, update-check, vault-snapshot, openclaw-watch, link-people |
+| core (always) | `openclaw-gateway`, `memgraph`, `graphiti-mcp`, `graphiti-proxy`, `graph-tools`, `graph-tools-proxy`, `scheduler`, `docker-proxy` | health-monitor, health-summary, update-check, vault-snapshot, openclaw-watch, link-people |
 | `auth` | `edge` (Caddy), `secrets-panel`, `graph-ui`; `authelia` when `AUTH_MODE=domain` | secrets-apply |
 | `sync` | `couchdb`, `bridge` (`stack/sync/bridge/`) | — (the bridge reconciles itself) |
 | `media` | `media-proxy` | — |
@@ -162,7 +162,7 @@ generated config first ([INSTALL.md](INSTALL.md)).
 | `calendar` | `google-actions` | calendar-export, google-contacts, google-token-check |
 | `people` | — | people-digest, people-notes |
 | `proactive` | — | proactive-brief, proactive-nudges, proactive-promises |
-| `backup` | run-on-demand `backup` (restic, rclone), `neo4j-admin`, `neo4j-restore` | bot-backup, backup-recover |
+| `backup` | run-on-demand `backup` (restic, rclone), `memgraph-restore` | bot-backup, backup-recover |
 | `selfadmin` | `selfadmin` (the assistant's requests to change its installation; [SELF_ADMIN.md](SELF_ADMIN.md)) | — (the service polls) |
 
 Two ways in, chosen by `AUTH_MODE`:
@@ -178,14 +178,14 @@ Two ways in, chosen by `AUTH_MODE`:
 |---|---|
 | Only the auth proxy is published, on loopback | `edge` is the only service with `ports`, bound to `EDGE_BIND` (127.0.0.1). `AUTH_MODE=domain` with public certificates needs `EDGE_BIND=0.0.0.0` and ports 80/443, set on purpose |
 | The gateway trusts one address | network `gateway` holds the proxy (pinned at `STACK_NET.2`) and the gateway only; `gateway.trustedProxies` is that one address. Both templates strip `Remote-*` headers from clients |
-| No flat network | `mcp` (gateway ↔ MCP proxies and the Google service), `graph` (Neo4j and its clients), `edge` (proxy ↔ portal, panels, CouchDB), `sync` (CouchDB ↔ bridge), `control` (scheduler ↔ socket proxy) are `internal`. Services that call APIs join `egress`, where containers cannot reach each other (`enable_icc=false`) |
-| Each service sees only its secrets | `stack-init.py` writes `STATE_DIR/secrets/<scope>.env` from `secrets.env` + `.env` (`SCOPES` in that file). The gateway gets the model key, bot token and transcription keys; no Google credentials, no Neo4j or CouchDB password |
+| No flat network | `mcp` (gateway ↔ MCP proxies and the Google service), `graph` (Memgraph and its clients), `edge` (proxy ↔ portal, panels, CouchDB), `sync` (CouchDB ↔ bridge), `control` (scheduler ↔ socket proxy) are `internal`. Services that call APIs join `egress`, where containers cannot reach each other (`enable_icc=false`) |
+| Each service sees only its secrets | `stack-init.py` writes `STATE_DIR/secrets/<scope>.env` from `secrets.env` + `.env` (`SCOPES` in that file). The gateway gets the model key, bot token and transcription keys; no Google credentials, no graph or CouchDB password |
 | Google credentials stay off the assistant | the scheduler's jobs (calendar, contacts, Gmail) and the `google-actions` service read them. The `google-actions` and `gmail` skills call that service (`GOOGLE_SIDECAR_URL`) when their own environment has no credentials: events and drafts (guests refused unless `GOOGLE_ACTIONS_INVITES=on`), and single API calls for the `gmail` skill through that skill's own gate — exact hosts, no send, no permanent delete; `GOOGLE_MAIL_TOOL=off` removes them (`openclaw/skills/google-actions/sidecar.py`) |
 | The Docker socket is behind a filter | only `docker-proxy` mounts it; the scheduler talks to the proxy (`DOCKER_HOST`) and can create and control only this project's unprivileged containers with mounts under the checkout, the vault and the data directory (`stack/dockerproxy/proxy.py`) |
 | Shell commands need approval | `EXEC_MODE=ask` → `tools.exec.mode` |
 | The browser cannot open private addresses | `BROWSER_PRIVATE_NETWORK=off` → `browser.ssrfPolicy` |
-| `no-new-privileges` everywhere, capabilities dropped where possible | every service has `no-new-privileges`. `cap_drop: ALL` on the auth proxy, the MCP proxies, the panels, graph-tools, media-proxy, the portal and the scheduler; the gateway drops `NET_RAW`/`NET_ADMIN`. Stock images that switch user at start (Neo4j, CouchDB, graphiti, the bridge, Tailscale) keep Docker's default set |
-| Non-root where the image allows | scheduler, secrets-panel, media-proxy, authelia run as `PUID:PGID`; graph-tools, graph-ui as their image user |
+| `no-new-privileges` everywhere, capabilities dropped where possible | every service has `no-new-privileges`. `cap_drop: ALL` on the auth proxy, the MCP proxies, the panels, graph-tools, media-proxy, the portal, the scheduler and Memgraph; the gateway drops `NET_RAW`/`NET_ADMIN`. Stock images that switch user at start (CouchDB, graphiti, the bridge, Tailscale) keep Docker's default set |
+| Non-root where the image allows | scheduler, secrets-panel, media-proxy, authelia, Memgraph run as `PUID:PGID`; graph-tools, graph-ui as their image user |
 
 **The scheduler is the exception, on purpose.** It runs the repo's scripts the way a host
 user would: it reads `secrets.env` and has the checkout, the vault and the data directory
@@ -230,9 +230,10 @@ services (profile `jobs`) through the socket proxy, each with only the mounts an
 file it needs:
 
 - `bot-backup` runs `scripts/backup.py` in the scheduler; restic and rclone run in `backup`
-  (the three directories read-only, `DATA_DIR/backups` read-write, no Docker), the dump in
-  `neo4j-admin` and the restore test in `neo4j-restore` (both without a network). A run killed
-  while Neo4j is stopped is repaired by `backup-recover` ([modules/backup.md](modules/backup.md)).
+  (the three directories read-only, `DATA_DIR/backups` read-write, no Docker), and the restore
+  test boots the snapshot in `memgraph-restore` (no network). The graph's snapshot itself is
+  taken online in the running Memgraph. A run killed mid-way is recorded as failed by
+  `backup-recover` ([modules/backup.md](modules/backup.md)).
 - `telegram-backup` runs through `scripts/telegram-backup.sh`, which starts the
   `telegram-backup` service (the image with tdl, 7-Zip and rclone).
 - `whatsapp-import` starts `whatsapp-importer` (the only service that receives the backup
@@ -240,8 +241,8 @@ file it needs:
 
 A job's start delay (`jitter`) is waited out before its lock is taken, so `--once JOB` is
 never refused because a scheduled start is waiting. A job that has never run is not caught
-up: it waits for its first scheduled time (so switching the backup module on does not stop
-Neo4j there and then, and a first start sends no health summary of a stack still coming up).
+up: it waits for its first scheduled time (so switching the backup module on does not start a
+backup there and then, and a first start sends no health summary of a stack still coming up).
 The scheduler re-reads `MODULES` and the manifest every minute.
 
 Worth knowing: interval jobs run on minute ticks; in the hour a clock change skips, a job
@@ -294,8 +295,9 @@ setting up, extending and checking an installation. Commands and questions:
   `OWNER_FIRST_NAME` and the five lists with the forms that follow from the name, in both
   scripts (a transliteration table each way; Latin → Cyrillic is a guess and is shown for
   editing), plus the nicknames given. The lists stay separate settings (§3).
-- **Sizing.** Below 2 GB of memory it stops. Up to 4 GB: Neo4j 512 MB heap / 256 MB page
-  cache and no browser in the gateway image. Then 1 G/512 M, 2 G/1 G, and 4 G/2 G from 16 GB.
+- **Sizing.** Below 2 GB of memory it stops. Up to 4 GB: Memgraph's own limit
+  (`MEMGRAPH_MEMORY_LIMIT_MB`) 512 MB in a 1 GB container (`MEMGRAPH_MEM_LIMIT`) and no browser
+  in the gateway image. Then 1024 MB/2 GB, 2048 MB/3 GB, and 4096 MB/6 GB from 16 GB.
 - **One data root.** Every data path is placed under one directory, because the scheduler
   and the socket proxy know only the checkout, the vault and the data directory.
 - **User ids.** The gateway image runs as uid 1000 and cannot be told otherwise without

@@ -35,8 +35,8 @@ COMMIT_SUBJECT = re.compile(
 # Modules the assistant may switch. Never the panel (`auth`: approvals live there), never
 # backups, never the network modules, never self-administration itself.
 MODULES_SWITCHABLE = ("telegram", "whatsapp", "gmail", "calendar", "meetings", "people", "proactive")
-# Services of this stack it may restart. Not Neo4j: stopping it under a writer or a backup
-# costs data; a human does that.
+# Services of this stack it may restart. Not the graph database (memgraph): stopping it under a
+# writer or a backup costs data; a human does that.
 SERVICES_RESTARTABLE = ("openclaw-gateway", "graphiti-mcp", "graphiti-proxy", "graph-tools",
                         "graph-tools-proxy", "graph-ui", "media-proxy", "google-actions")
 UPDATE_COMPONENTS = ("openclaw",)

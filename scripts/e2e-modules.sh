@@ -113,8 +113,9 @@ assert new['2025-06-10']['source'] == 'timeline1' and len(new['2025-06-10']['tra
 PY"
 }
 
-# cypher QUERY: run a statement in the installation's Neo4j (its own password, never printed).
-cypher() { sh_in "docker exec mybot-neo4j-1 sh -c 'cypher-shell -u neo4j -p \"\${NEO4J_AUTH#*/}\" --format plain \"\$0\"' \"$1\""; }
+# cypher QUERY: run a statement in the installation's Memgraph (its own password, never printed);
+# CSV out, quotes removed.
+cypher() { sh_in "docker exec mybot-memgraph-1 sh -c 'printf \"%s;\\n\" \"\$0\" | mgconsole --username \"\$MEMGRAPH_USER\" --password \"\$MEMGRAPH_PASSWORD\" --output-format=csv' \"$1\" | tr -d '\"'"; }
 # backup_status EXPR: a Python expression over the backup's status file (st) must be true.
 backup_status() { sh_in "python3 - <<'PY'
 import json, sys
@@ -124,43 +125,52 @@ sys.exit(0 if ($1) else 1)
 PY"; }
 
 modules_backup() {
-  say "== 23. modules: backup (restic over rclone to a directory, Neo4j dump through the proxy, restore test) =="
+  say "== 23. modules: backup (restic over rclone to a directory, online Memgraph snapshot, restore test through the proxy) =="
   setting BACKUP_REMOTE "$DATA/backups/repo"
   add_module backup
   sleep 70      # one scheduler tick, so it has seen the new module
-  check "switching the module on started no backup and left Neo4j running (the first run is the scheduled one)" \
-    inside sh -c "[ ! -e $JOBLOGS/bot-backup.log ] && [ \"\$(docker inspect --format '{{.State.Status}}' mybot-neo4j-1)\" = running ] && docker logs mybot-scheduler-1 2>&1 | grep -q 'jobs changed: +.*bot-backup'"
+  check "switching the module on started no backup (the first run is the scheduled one)" \
+    inside sh -c "[ ! -e $JOBLOGS/bot-backup.log ] && docker logs mybot-scheduler-1 2>&1 | grep -q 'jobs changed: +.*bot-backup'"
+  local started; started="$(inside docker inspect --format '{{.State.StartedAt}}' mybot-memgraph-1)"
   check "the repository exists and its password is a private file" \
     sh_in "[ \"\$(stat -c '%a %u' $DATA/backups/config/restic-password)\" = '600 1000' ] && [ -d $DATA/backups/repo/restic/data ]"
   cypher "CREATE (a:Entity {name: 'E2E-GRAPH-ALPHA', group_id: 'main'})-[:RELATES_TO {fact: 'E2E-GRAPH-FACT'}]->(b:Entity {name: 'E2E-GRAPH-BETA', group_id: 'main'}), (:Episodic {name: 'e2e-episode'})-[:MENTIONS]->(a)" >/dev/null \
     && ok "a small graph: 2 entities, 1 fact, 1 episode" || bad "could not write the synthetic graph"
   if sched "python3 stack/scheduler/scheduler.py --once bot-backup" >/dev/null 2>&1; then ok "job bot-backup succeeds in the scheduler"; else bad "job bot-backup"; sh_in "tail -30 $JOBLOGS/bot-backup.log" || true; fi
-  check "status: backup ok with a fresh graph dump taken while Neo4j was stopped" \
-    backup_status "st['last_backup_result'] == 'ok' and st['last_backup_stats']['neo4j_downtime_s'] > 0 and st['last_backup_stats']['neo4j_dump_bytes'] > 0"
-  check "restore test: the dump loaded into a throwaway Neo4j has the live counts (2 entities, 1 fact, 1 episode)" \
+  check "status: backup ok with a fresh graph snapshot taken online (no downtime)" \
+    backup_status "st['last_backup_result'] == 'ok' and st['last_backup_stats']['graph_downtime_s'] == 0 and st['last_backup_stats']['memgraph_snapshot_bytes'] > 0"
+  check "restore test: the snapshot booted in a throwaway Memgraph has the live counts (2 entities, 1 fact, 1 episode)" \
     backup_status "st['last_restore_result'] == 'ok' and not t['problems'] and t['restored_counts'] == st['last_backup_stats']['graph_counts'] and (t['restored_counts']['entities'], t['restored_counts']['facts'], t['restored_counts']['episodes']) == (2, 1, 1)"
   check "restore test: SQLite online copies pass integrity_check, every staged file matches its checksum" \
     backup_status "t['sqlite_checked'] >= 1 and t['files_checksummed'] >= t['sqlite_checked'] + 1"
   check "the people registry is among the SQLite copies" sh_in "ls $DATA/backups/staging/sqlite | grep -q 'people-registry__people.db'"
-  for _ in $(seq 1 30); do [ "$(inside docker inspect --format '{{.State.Health.Status}}' mybot-neo4j-1 2>/dev/null)" = healthy ] && break; sleep 2; done
-  [ "$(cypher 'MATCH (n:Entity) RETURN count(n)' | tail -1)" = 2 ] && ok "Neo4j is back with its data" || bad "Neo4j after the backup"
-  check "both graph servers answered a real call after the restart" sh_in "grep -c 'probe mybot-.*OK' $JOBLOGS/bot-backup.log | grep -qx 2"
+  [ "$(cypher 'MATCH (n:Entity) RETURN count(n)' | tail -1)" = 2 ] && ok "the live graph still has its data" || bad "the live graph after the backup"
+  [ "$(inside docker inspect --format '{{.State.StartedAt}}' mybot-memgraph-1)" = "$started" ] \
+    && ok "the live graph was never stopped or restarted" || bad "the backup restarted the live graph"
   check "what is stored is ciphertext (no vault text, no graph name, no secret name)" \
     sh_in "! grep -rIlq -e 'E2E-GRAPH-ALPHA' -e 'Jordan Rivera' -e 'TELEGRAM_BOT_TOKEN' $DATA/backups/repo"
-  check "the throwaway Neo4j and the restore scratch are gone" \
+  check "the throwaway Memgraph and the restore scratch are gone" \
     inside sh -c "! docker ps -a --format '{{.Names}}' | grep -q restore-test && [ ! -e $DATA/backups/restore-test ]"
   local first; first="$(sh_in "python3 -c \"import json; print(json.load(open('$DATA/home/.local/state/suslik/backup-status.json'))['last_restore_test']['sqlite_checked'])\"")"
   cypher "CREATE (:Entity {name: 'E2E-GRAPH-GAMMA', group_id: 'main'})" >/dev/null
   if sched "python3 stack/scheduler/scheduler.py --once bot-backup" >/dev/null 2>&1; then ok "a second night's run succeeds"; else bad "second bot-backup run"; fi
-  check "second run: the new dump replaced the old one (3 entities restored) and the staging area was not scanned into itself" \
+  check "second run: the new snapshot replaced the old one (3 entities restored) and the staging area was not scanned into itself" \
     backup_status "st['last_restore_result'] == 'ok' and t['restored_counts']['entities'] == 3 and t['sqlite_checked'] == $first"
   check "two snapshots, readable with the repository password" \
     sched "bash -c 'python3 scripts/backup.py restic snapshots --json | python3 -c \"import json,sys; sys.exit(0 if len(json.load(sys.stdin)) == 2 else 1)\"'"
-  # a run killed while the database was stopped: the recover job starts it again
-  sh_in "docker stop -t 60 mybot-neo4j-1 >/dev/null && touch $DATA/home/.local/state/suslik/backup-neo4j-stopped && chown 1000:1000 $DATA/home/.local/state/suslik/backup-neo4j-stopped"
+  # a run killed mid-way (the scheduler container restarted): the recover job records it as failed
+  sh_in "python3 - <<'PY'
+import json, os, time
+p = '$DATA/home/.local/state/suslik/backup-status.json'
+st = json.load(open(p))
+st['running_since'] = time.time() - 600
+json.dump(st, open(p, 'w'))
+os.chown(p, 1000, 1000)
+PY"
   if run_job backup-recover; then ok "job backup-recover"; else bad "job backup-recover"; fi
-  [ "$(inside docker inspect --format '{{.State.Status}}' mybot-neo4j-1)" = running ] && ok "Neo4j left stopped by a killed backup was started again" || bad "Neo4j was not started by backup-recover"
-  for _ in $(seq 1 45); do [ "$(inside docker inspect --format '{{.State.Health.Status}}' mybot-neo4j-1 2>/dev/null)" = healthy ] && break; sleep 2; done
+  check "a killed run is recorded as failed, not left running" \
+    backup_status "'running_since' not in st and st['last_backup_result'] == 'failed' and 'interrupted' in st['last_backup_error']"
+  if sched "python3 stack/scheduler/scheduler.py --once bot-backup" >/dev/null 2>&1; then ok "the next run succeeds again"; else bad "bot-backup after a killed run"; fi
   doctor backup "it says the directory target is on this machine's own disk"
 }
 

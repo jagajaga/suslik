@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """TDD tests for graphiti-feeder/mention_prepass.py (Task 2).
 
-Uses FAKE in-memory driver + synthetic ChatDoc. NO real Neo4j, NO real roster.
+Uses FAKE in-memory driver + synthetic ChatDoc. NO real graph, NO real roster.
 Tests: correct (sender->mentioned) aggregation, idempotent MERGE Cypher,
 :GAZ_MENTIONS edge type only (NEVER :RELATES_TO), --report counts.
 """
@@ -88,7 +88,7 @@ GROUP_DOC = _make_doc(
 
 
 # ---------------------------------------------------------------------------
-# Fake Neo4j driver
+# Fake Bolt driver
 # ---------------------------------------------------------------------------
 
 class _FakeSession:
@@ -252,7 +252,7 @@ def test_idempotent_double_write(monkeypatch):
     first_count = len(drv.calls)
     mp.prepass_chat(PRIVATE_DOC, FAKE_ROSTER, drv, write=True)
     # Both runs should emit the same number of MERGE calls (idempotent structure)
-    assert len(drv.calls) == first_count * 2  # same Cypher twice; MERGE handles dedup in Neo4j
+    assert len(drv.calls) == first_count * 2  # same Cypher twice; MERGE handles dedup in the graph
 
 
 def test_write_false_emits_no_cypher(monkeypatch):

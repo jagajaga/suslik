@@ -124,14 +124,14 @@ with_login() { sh_in "u=\$(sed -n 's/^user: //p' state/auth/initial-password.txt
 [ "$(with_login http://127.0.0.1:8080/secure/bot/admin/)" = 200 ] && ok "panel with the generated login: 200" || bad "panel with the generated login"
 [ "$(with_login http://127.0.0.1:8080/secure/secrets/)" = 200 ] && ok "secrets form with the generated login: 200" || bad "secrets form with the generated login"
 [ "$(with_login http://127.0.0.1:8080/secure/people_merge/)" = 200 ] && ok "people panel with the generated login: 200" || bad "people panel with the generated login"
-check "gateway holds no Google, Neo4j or CouchDB secret (names only)" \
+check "gateway holds no Google, graph or CouchDB secret (names only)" \
   sh_in '! cut -d= -f1 state/secrets/gateway.env | grep -Eq "^(GOOGLE_|NEO4J_|COUCHDB_|DEEPSEEK_)"'
 check "secret files are private" sh_in '[ "$(stat -c %a secrets.env)" = 600 ] && [ -z "$(find state/secrets -type f ! -perm 600)" ]'
 
 check "the assistant reaches both tool servers (MCP initialize)" \
   sh_in 'docker cp tests/e2e/mcp_probe.js mybot-openclaw-gateway-1:/tmp/mcp_probe.js >/dev/null && docker exec mybot-openclaw-gateway-1 node /tmp/mcp_probe.js http://graph-tools-proxy:8000/mcp http://graphiti-proxy:8000/mcp'
-check "the assistant cannot open a connection to Neo4j or the socket proxy" \
-  sh_in 'docker cp tests/e2e/reach_probe.js mybot-openclaw-gateway-1:/tmp/reach_probe.js >/dev/null && ! docker exec mybot-openclaw-gateway-1 node /tmp/reach_probe.js neo4j:7687 docker-proxy:2375'
+check "the assistant cannot open a connection to the graph database or the socket proxy" \
+  sh_in 'docker cp tests/e2e/reach_probe.js mybot-openclaw-gateway-1:/tmp/reach_probe.js >/dev/null && ! docker exec mybot-openclaw-gateway-1 node /tmp/reach_probe.js memgraph:7687 docker-proxy:2375'
 check "the same probe does see a server it should reach" \
   sh_in 'docker exec mybot-openclaw-gateway-1 node /tmp/reach_probe.js graph-tools-proxy:8000'
 
@@ -173,13 +173,13 @@ deny "a container that mounts the host's root"   "docker run --rm -v /:/host alp
 deny "a privileged container"                    "docker run --rm --privileged alpine:3 true"
 deny "a container that mounts the docker socket" "docker run --rm -v /var/run/docker.sock:/s alpine:3 true"
 deny "a container outside this project"          "docker run --rm alpine:3 true"
-deny "copying files out of a container"          "docker cp mybot-neo4j-1:/data /tmp/x"
-deny "removing a volume"                         "docker volume rm mybot_neo4j_data"
+deny "copying files out of a container"          "docker cp mybot-memgraph-1:/var/lib/memgraph /tmp/x"
+deny "removing a volume"                         "docker volume rm mybot_graphiti_feeder_state"
 check "no service but the proxy has the docker socket" \
   inside sh -c '[ "$(docker ps -q | xargs docker inspect --format "{{.Name}} {{range .Mounts}}{{.Source}} {{end}}" | grep -c docker.sock)" = 1 ]'
 
 say "== 8. changing a secret restarts only what reads it =="
-ids() { inside docker inspect --format '{{.Id}}' mybot-openclaw-gateway-1 mybot-neo4j-1 mybot-graphiti-mcp-1 mybot-edge-1 2>/dev/null | tr '\n' ' '; }
+ids() { inside docker inspect --format '{{.Id}}' mybot-openclaw-gateway-1 mybot-memgraph-1 mybot-graphiti-mcp-1 mybot-edge-1 2>/dev/null | tr '\n' ' '; }
 before="$(ids)"
 # the way the web form does it: the scheduler applies, through the proxy
 sh_in 'printf "%s\n" "e2e-elevenlabs-fake" | ./install secret ELEVENLABS_API_KEY --no-start' >/dev/null
@@ -187,7 +187,7 @@ if sched "bash scripts/sync-secrets.sh" >/dev/null 2>&1; then ok "sync-secrets.s
 after="$(ids)"
 read -ra b <<<"$before"; read -ra a <<<"$after"
 [ "${b[0]}" != "${a[0]}" ] && ok "gateway was recreated" || bad "gateway was not recreated"
-[ "${b[1]}" = "${a[1]}" ] && [ "${b[2]}" = "${a[2]}" ] && [ "${b[3]}" = "${a[3]}" ] && ok "Neo4j, the graph server and the proxy were left alone" || bad "other services were recreated"
+[ "${b[1]}" = "${a[1]}" ] && [ "${b[2]}" = "${a[2]}" ] && [ "${b[3]}" = "${a[3]}" ] && ok "the graph database, the graph server and the proxy were left alone" || bad "other services were recreated"
 check "the new key reached the gateway's file (name only)" sh_in 'cut -d= -f1 state/secrets/gateway.env | grep -qx ELEVENLABS_API_KEY'
 for _ in $(seq 1 45); do [ "$(inside docker inspect --format '{{.State.Health.Status}}' mybot-openclaw-gateway-1 2>/dev/null)" = healthy ] && break; sleep 2; done
 
@@ -262,7 +262,7 @@ if [ "${E2E_FULL:-0}" = 1 ]; then
   # image built above is pushed there, the small ones are then deleted locally, and the
   # installer runs again with IMAGE_SOURCE=pull: it must fetch them and build nothing.
   REG=localhost:5000; NS=e2e/bot; TAG=e2e
-  own="openclaw graph-tools graph-ui secrets-panel scheduler"; small="graph-tools graph-ui secrets-panel scheduler"
+  own="openclaw graphiti-memgraph graph-tools graph-ui secrets-panel scheduler"; small="graphiti-memgraph graph-tools graph-ui secrets-panel scheduler"
   inside docker run -d --name e2e-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE" >/dev/null
   for _ in $(seq 1 30); do inside curl -fsS "http://$REG/v2/" >/dev/null 2>&1 && break; sleep 1; done
   pushed=1
@@ -273,18 +273,19 @@ if [ "${E2E_FULL:-0}" = 1 ]; then
   sh_in 'scripts/stack down' >/dev/null 2>&1 || true
   inside sh -c "for n in $small; do docker rmi -f mybot/\$n:latest $REG/$NS/\$n:$TAG; done" >/dev/null 2>&1 || true
   check "the small images are gone from this machine" \
-    inside sh -c "! docker image ls --format '{{.Repository}}' | grep -Eq '/(graph-tools|graph-ui|secrets-panel|scheduler)\$'"
+    inside sh -c "! docker image ls --format '{{.Repository}}' | grep -Eq '/(graphiti-memgraph|graph-tools|graph-ui|secrets-panel|scheduler)\$'"
   inside sh -c "cat /root/answers.env; printf 'IMAGE_SOURCE=pull\nIMAGE_REGISTRY=$REG\nIMAGE_NAMESPACE=$NS\nIMAGE_TAG=$TAG\n'" \
     | inside sh -c 'cat > /root/answers-pull.env'
   if sh_in './install --answers /root/answers-pull.env'; then ok "installer finished in pull mode, every service healthy"; else bad "installer in pull mode"; fi
   for n in $small; do
-    [ "$(inside docker inspect --format '{{.Config.Image}}' "mybot-$n-1" 2>/dev/null)" = "$REG/$NS/$n:$TAG" ] \
-      && ok "$n runs the pulled image" || bad "$n does not run $REG/$NS/$n:$TAG"
+    svc=$n; [ "$n" = graphiti-memgraph ] && svc=graphiti-mcp      # the image is named after what it is
+    [ "$(inside docker inspect --format '{{.Config.Image}}' "mybot-$svc-1" 2>/dev/null)" = "$REG/$NS/$n:$TAG" ] \
+      && ok "$svc runs the pulled image" || bad "$svc does not run $REG/$NS/$n:$TAG"
   done
   [ "$(inside docker inspect --format '{{.Config.Image}}' mybot-openclaw-gateway-1 2>/dev/null)" = "$REG/$NS/openclaw:$TAG" ] \
     && ok "the assistant runs the registry's image" || bad "the assistant does not run $REG/$NS/openclaw:$TAG"
   check "nothing was built: no local mybot/* copy of the pulled images" \
-    inside sh -c "! docker image ls --format '{{.Repository}}' | grep -Eq '^mybot/(graph-tools|graph-ui|secrets-panel|scheduler)\$'"
+    inside sh -c "! docker image ls --format '{{.Repository}}' | grep -Eq '^mybot/(graphiti-memgraph|graph-tools|graph-ui|secrets-panel|scheduler)\$'"
   check "the pulled images carry the registry's digest" \
     inside sh -c "for n in $small; do docker image inspect --format '{{index .RepoDigests 0}}' $REG/$NS/\$n:$TAG | grep -q '@sha256:' || exit 1; done"
   if sh_in './install doctor core'; then ok "doctor core in pull mode"; else bad "doctor core in pull mode"; fi

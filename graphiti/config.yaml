@@ -1,4 +1,4 @@
-# Graphiti MCP config for suslik (Phase 4) — Neo4j + OpenAI.
+# Graphiti MCP config for suslik (Phase 4) — Memgraph + OpenAI.
 # Mounted into the graphiti-mcp container at $CONFIG_PATH (/app/mcp/config/config.yaml).
 # All credentials come from the container env (.env + secrets.env) via ${VAR} expansion.
 
@@ -25,11 +25,13 @@ embedder:
       api_key: ${OPENAI_API_KEY}
       api_url: ${OPENAI_API_URL:https://api.openai.com/v1}
 
+# The graph is Memgraph. "neo4j" is the name of the MCP server's Bolt provider; the image's patched
+# graphiti-core (graphiti/memgraph) builds the Memgraph driver from these settings.
 database:
   provider: "neo4j"
   providers:
     neo4j:
-      uri: ${NEO4J_URI:bolt://neo4j:7687}
+      uri: ${NEO4J_URI:bolt://memgraph:7687}
       username: ${NEO4J_USER:neo4j}
       password: ${NEO4J_PASSWORD:demodemo}
       database: ${NEO4J_DATABASE:neo4j}

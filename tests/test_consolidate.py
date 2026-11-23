@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """tests/test_consolidate.py — Move #6: consolidate.py unit + live-graph tests.
 
-Unit tests use fake embeddings (no Neo4j, no I/O).
+Unit tests use fake embeddings (no graph, no I/O).
 Live-graph tests require the eval graph:
   NEO4J_URI=bolt://localhost:7690
   NEO4J_USER=neo4j
@@ -123,7 +123,7 @@ class TestClusterFactsPure:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Live-graph tests — eval Neo4j (skipped if not reachable)
+# Live-graph tests — eval graph (skipped if not reachable)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _known_dup_name() -> str:

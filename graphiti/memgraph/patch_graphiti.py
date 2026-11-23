@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Build-time patch of graphiti-core 0.28.2: `Graphiti(uri, user, password)` picks its driver from
-GRAPH_BACKEND (graphiti_memgraph.default_driver) instead of always building a Neo4jDriver.
+"""Build-time patch of graphiti-core 0.28.2: `Graphiti(uri, user, password)` builds the Memgraph
+driver (graphiti_memgraph.default_driver) instead of graphiti-core's stock Neo4jDriver.
 
 Both the MCP server and every feeder construct Graphiti that way, so this one line moves all of
 them to Memgraph without touching their code. Every assert below fails the image build when an
@@ -47,7 +47,7 @@ def inventory(root: pathlib.Path) -> dict[str, int]:
 
 
 def patch_source(src: str) -> str:
-    assert src.count(OLD) == 1, "graphiti.py changed: re-check the GRAPH_BACKEND driver patch"
+    assert src.count(OLD) == 1, "graphiti.py changed: re-check the Memgraph driver patch"
     return src.replace(OLD, NEW)
 
 

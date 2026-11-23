@@ -9,7 +9,8 @@ checksum of its archive. Nothing here keeps a second copy. Stdlib only.
     pins.py list              every pin: where, what, version, digest or checksum
     pins.py check             exit 1 when an image is not pinned by tag AND digest
     pins.py verify            ask the registries whether each tag still resolves to its digest
-                              (needs `docker buildx`; a moved tag means upstream rebuilt it)
+                              (a moved or vanished tag fails; a registry that does not answer
+                              after retries is a warning, unless none answered at all)
     pins.py images            JSON: the images this tree builds (the matrix of images.yml)
     pins.py image SERVICE     the pinned reference of one compose service
 
@@ -19,11 +20,17 @@ The first host's own files are outside the rule (LEGACY below, docs/DEVELOPMENT.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPOSE = "stack/compose.yml"
@@ -53,7 +60,7 @@ def split(ref: str) -> tuple[str, str, str]:
 
 
 def version_of(ref: str) -> str:
-    """The dotted number in a reference's tag: 'neo4j:5.26.0@sha256:…' -> '5.26.0'."""
+    """The dotted number in a reference's tag: 'memgraph/memgraph:3.14.0@sha256:…' -> '3.14.0'."""
     m = VERSION.search(split(ref)[1])
     return m.group(0) if m else ""
 
@@ -261,10 +268,15 @@ def pinned_versions(root: str = ROOT) -> dict[str, str]:
     """Component -> the version the tree pins, for scripts/update-check.py."""
     services = compose_services(root)
     out = {}
-    for component, service in (("neo4j", "neo4j"), ("caddy", "edge"), ("authelia", "authelia"),
+    for component, service in (("memgraph", "memgraph"), ("caddy", "edge"), ("authelia", "authelia"),
                                ("couchdb", "couchdb"), ("graphiti", "graphiti-mcp"), ("tailscale", "ts-openclaw")):
-        if service in services and services[service].get("image"):
-            out[component] = version_of(defaults(services[service]["image"]))
+        svc = services.get(service) or {}
+        build = svc.get("build")
+        if build and in_tree(build["context"]):          # built here: the version of the image it starts from
+            stages = dockerfile_images(root, os.path.join(build["context"], build["dockerfile"]))
+            out[component] = version_of(stages[-1][0]) if stages else ""
+        elif svc.get("image"):
+            out[component] = version_of(defaults(svc["image"]))
     try:
         out["openclaw"] = version_of(dockerfile_arg("stack/gateway/Dockerfile", "OPENCLAW_BASE", root))
     except (OSError, KeyError):
@@ -304,12 +316,140 @@ def build_matrix(root: str = ROOT) -> list[dict]:
     return out
 
 
-def resolve(ref: str) -> str:
-    """The digest a registry serves for name:tag right now ('' when it cannot be asked)."""
+# ── asking a registry what a tag points at (Docker Registry HTTP API v2, stdlib only) ──────────
+
+# The digest a registry reports for a tag is the one of what it serves under the tag: the
+# multi-platform index when there is one. These are the forms a pin can name.
+MANIFEST_TYPES = ", ".join((
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+))
+ATTEMPTS = 5                 # per image; anonymous pulls are rate limited (ECR Public: 429 at ~1/s)
+BACKOFF_S = 2.0              # 2, 4, 8, 16 s between attempts (plus jitter), or what Retry-After asks
+MAX_WAIT_S = 60.0
+
+
+class Unanswered(Exception):
+    """The registry did not give an answer (network error, rate limit, server error, refusal)."""
+
+
+class TagGone(Exception):
+    """The registry answered: this tag does not exist (any more)."""
+
+
+def registry_of(name: str) -> tuple[str, str]:
+    """'caddy' -> ('registry-1.docker.io', 'library/caddy'); 'public.ecr.aws/docker/library/python'
+    -> ('public.ecr.aws', 'docker/library/python'); 'ghcr.io/openclaw/openclaw' -> ('ghcr.io', ...)."""
+    first, _, rest = name.partition("/")
+    if rest and ("." in first or ":" in first or first == "localhost"):
+        host, repo = first, rest
+    else:
+        host, repo = "docker.io", name
+    if host in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+        host = "registry-1.docker.io"
+        repo = repo if "/" in repo else f"library/{repo}"
+    return host, repo
+
+
+def _bearer_challenge(header: str) -> dict[str, str]:
+    """`Bearer realm="…",service="…",scope="…"` -> {realm, service, scope}."""
+    if not header.lower().startswith("bearer "):
+        return {}
+    return dict(re.findall(r'(\w+)="([^"]*)"', header))
+
+
+def _http(req: urllib.request.Request, opener) -> tuple[int, dict, bytes]:
+    try:
+        with opener(req, timeout=30) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, b""
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        raise Unanswered(f"{type(e).__name__}: {getattr(e, 'reason', e)}") from e
+
+
+def _ask(ref: str, opener) -> str:
+    """One attempt: the digest the registry serves for name:tag now."""
     name, tag, _ = split(ref)
-    r = subprocess.run(["docker", "buildx", "imagetools", "inspect", f"{name}:{tag}", "--format", "{{.Manifest.Digest}}"],
-                       capture_output=True, text=True, timeout=120, check=False)
-    return r.stdout.strip() if r.returncode == 0 else ""
+    host, repo = registry_of(name)
+    url = f"https://{host}/v2/{repo}/manifests/{urllib.parse.quote(tag)}"
+    headers = {"Accept": MANIFEST_TYPES}
+    for method in ("HEAD", "GET"):          # a HEAD that names no digest is asked again with GET
+        status, h, body = _http(urllib.request.Request(url, headers=headers, method=method), opener)
+        if status == 401 and "authorization" not in headers:
+            ch = _bearer_challenge(h.get("www-authenticate", ""))
+            if not ch.get("realm"):
+                raise Unanswered("401 without a token endpoint")
+            q = {k: v for k, v in (("service", ch.get("service")),
+                                   ("scope", ch.get("scope") or f"repository:{repo}:pull")) if v}
+            ts, _, tb = _http(urllib.request.Request(f"{ch['realm']}?{urllib.parse.urlencode(q)}"), opener)
+            if ts != 200:
+                raise Unanswered(f"token endpoint answered {ts}")
+            tok = json.loads(tb or b"{}")
+            headers["Authorization"] = f"Bearer {tok.get('token') or tok.get('access_token') or ''}"
+            status, h, body = _http(urllib.request.Request(url, headers=headers, method=method), opener)
+        if status == 404:
+            raise TagGone(f"{name}:{tag} is not there")
+        if status == 429 or status >= 500 or status in (401, 403):
+            raise Unanswered(f"HTTP {status}" + (f", Retry-After {h['retry-after']}" if h.get("retry-after") else ""),
+                             h.get("retry-after"))
+        if status != 200:
+            raise Unanswered(f"HTTP {status}")
+        digest = h.get("docker-content-digest", "")
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            return digest
+        if method == "GET" and body:
+            return "sha256:" + hashlib.sha256(body).hexdigest()
+    raise Unanswered("no digest in the answer")
+
+
+def resolve(ref: str, opener=urllib.request.urlopen, sleep=time.sleep, attempts: int = ATTEMPTS) -> str:
+    """The digest a registry serves for name:tag right now. Retries an unanswered request with
+    exponential backoff (honouring Retry-After); raises Unanswered after the last attempt and
+    TagGone at once (a registry that says "no such tag" has answered)."""
+    for n in range(attempts):
+        try:
+            return _ask(ref, opener)
+        except Unanswered as e:
+            if n == attempts - 1:
+                raise
+            wait = BACKOFF_S * 2 ** n
+            after = e.args[1] if len(e.args) > 1 else None
+            if after and str(after).isdigit():
+                wait = max(wait, float(after))
+            sleep(min(MAX_WAIT_S, wait) + random.uniform(0, 1))
+    raise AssertionError("unreachable")
+
+
+def verify(refs, resolver=resolve, out=print) -> int:
+    """Each pinned tag against what its registry serves now. A moved tag (upstream rebuilt it) and
+    a vanished tag fail. A registry that does not answer after retries is a warning: it says
+    nothing about the pin. Only when no registry answered at all is that a failure too, since
+    then nothing was checked."""
+    moved = gone = unknown = same = 0
+    annotate = os.environ.get("GITHUB_ACTIONS") == "true"
+    for ref in sorted(set(refs)):
+        shown = ref.split("@")[0]
+        try:
+            now = resolver(ref)
+        except TagGone as e:
+            gone += 1
+            out(f"GONE    {shown}: {e}")
+            continue
+        except Unanswered as e:
+            unknown += 1
+            msg = f"{shown}: the registry did not answer after {ATTEMPTS} attempts ({e.args[0] if e.args else e})"
+            out(f"::warning title=pin not verified::{msg}" if annotate else f"WARNING {msg}")
+            continue
+        if now != split(ref)[2]:
+            moved += 1
+            out(f"MOVED   {shown}: pinned {split(ref)[2][:19]}, registry now serves {now[:19]}")
+        else:
+            same += 1
+    out(f"pins: {same} unchanged, {moved} moved, {gone} gone, {unknown} not answered")
+    return 1 if moved or gone or (unknown and not same) else 0
 
 
 def main(argv: list[str]) -> int:
@@ -327,17 +467,7 @@ def main(argv: list[str]) -> int:
               f"pins: {len(image_pins())} image references pinned by tag and digest, {len(downloads())} downloads by checksum")
         return 1 if problems else 0
     if cmd == "verify":
-        moved = failed = 0
-        for ref in sorted({p["ref"] for p in image_pins()}):
-            now = resolve(ref)
-            if not now:
-                failed += 1
-                print(f"UNKNOWN {ref.split('@')[0]} (registry did not answer)")
-            elif now != split(ref)[2]:
-                moved += 1
-                print(f"MOVED   {ref.split('@')[0]}: pinned {split(ref)[2][:19]}, registry now serves {now[:19]}")
-        print(f"pins: {moved} tag(s) moved, {failed} unknown")
-        return 1 if moved or failed else 0
+        return verify(p["ref"] for p in image_pins())
     if cmd == "images":
         print(json.dumps(build_matrix()))
         return 0

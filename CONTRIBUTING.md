@@ -41,7 +41,7 @@ that safe.
 ```
 git clone <this repository> && cd <the checkout>
 python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r requirements-dev.txt     # pytest, PyYAML, the Neo4j driver, ruff
+.venv/bin/pip install --require-hashes -r requirements-dev.txt     # pytest, PyYAML, the Bolt driver, ruff
 ```
 
 Python 3.9+ for the scripts, 3.12 in the containers. The scripts, the installer, the

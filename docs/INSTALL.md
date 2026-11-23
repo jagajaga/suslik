@@ -7,7 +7,7 @@ reasons: [PACKAGING.md](PACKAGING.md). Risks: [SECURITY.md](SECURITY.md).
 
 | | |
 |---|---|
-| Machine | Linux x86-64. 4 GB RAM and 20 GB free disk are comfortable for the core; 2 GB starts (the installer then leaves the assistant's browser out and sets Neo4j small) |
+| Machine | Linux x86-64. 4 GB RAM and 20 GB free disk are comfortable for the core; 2 GB starts (the installer then leaves the assistant's browser out and sets the graph database small) |
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
 | Telegram | a bot token: message @BotFather, `/newbot`, copy the token |
@@ -18,7 +18,7 @@ git clone <repository> suslik && cd suslik
 ./install check
 ```
 
-`check` prints Docker and Compose versions, memory, free disk and the Neo4j sizing it would
+`check` prints Docker and Compose versions, memory, free disk and the graph database sizing it would
 choose, and names anything missing.
 
 ## 2. Day one: the core
@@ -172,7 +172,7 @@ vault notes with `scripts/import-export.py`. See
 | `./install telegram-id` waits forever | the running assistant is consuming the messages: `scripts/stack stop openclaw-gateway` first |
 | port 8080 is taken | the installer picks the next free port on the first run; later, set `EDGE_HTTP_PORT` and run `./install` |
 | the address range `10.213.7.x` is taken | the installer picks a free `10.213.N` on the first run. Later: set `STACK_NET`, `scripts/stack down`, `./install` (the gateway's trusted proxy address is updated) |
-| Neo4j restarts on a small machine | lower `NEO4J_HEAP_MAX` / `NEO4J_PAGECACHE`, add swap |
+| Memgraph restarts on a small machine, or the health monitor reports `memgraph:memory` | raise `MEMGRAPH_MEMORY_LIMIT_MB` / `MEMGRAPH_MEM_LIMIT` (the whole graph lives in memory), or give the machine more |
 | a job fails in `./install doctor` | its log is named there |
 | you edited `secrets.env` by hand | `scripts/sync-secrets.sh` |
 | you edited `config/instance.env` by hand | `./install` (re-renders the generated config and applies it) |
@@ -195,13 +195,13 @@ else from the host, stand-ins for the Telegram Bot API and the model.
 | Five images build from the tree, including the gateway with a browser | the build is part of the install; the gateway build runs `chromium --version` |
 | Nothing is exposed | no port on a public address; exactly one container publishes ports, the auth proxy, on `127.0.0.1` |
 | The web panel is behind the generated login | 401 without it, 200 with it, for the control UI, the secrets form and the people panel |
-| The assistant holds only its own secrets | the gateway's secret file has no Google, Neo4j, CouchDB or DeepSeek key name; secret files are mode 600 |
-| The assistant reaches its tools and nothing behind them | from inside the gateway container both tool servers answer an MCP `initialize`; a connection to Neo4j or to the socket proxy cannot be opened |
+| The assistant holds only its own secrets | the gateway's secret file has no Google, graph database, CouchDB or DeepSeek key name; secret files are mode 600 |
+| The assistant reaches its tools and nothing behind them | from inside the gateway container both tool servers answer an MCP `initialize`; a connection to the graph database (Memgraph) or to the socket proxy cannot be opened |
 | A message from the owner is answered | the Telegram stand-in delivers "ping" from the owner's id; the gateway calls the model stand-in and sends the stand-in's text back to the owner's chat |
 | A stranger is ignored | a message from another id gets no model answer |
 | The core jobs work on an empty installation | `vault-snapshot`, `link-people`, `openclaw-watch`, `health-monitor`, `secrets-apply` each run once and succeed; `link-people` reports an empty registry rather than crashing |
 | The scheduler is confined | through the proxy it can list containers, and is refused: a container mounting `/`, a privileged one, one mounting the Docker socket, one outside the project, copying files out of a container, removing a volume. No container but the proxy mounts the socket |
-| A changed secret restarts only its readers | after `./install secret`, `sync-secrets.sh` run *inside the scheduler* (the web form's path) recreates the gateway and leaves Neo4j, the graph server and the proxy alone |
+| A changed secret restarts only its readers | after `./install secret`, `sync-secrets.sh` run *inside the scheduler* (the web form's path) recreates the gateway and leaves Memgraph, the graph server and the proxy alone |
 | The installer is idempotent | a second run exits 0, leaves generated passwords and the gateway config byte-identical, and recreates no container |
 | `./install doctor` | passes for core and `auth` |
 | A module switched on is picked up | after `./install module add`, the running scheduler starts the module's jobs without a restart |
@@ -225,7 +225,7 @@ And, each from synthetic data, run by the scheduler through the socket proxy:
 
 | Module | Proven | Page |
 |---|---|---|
-| `backup` | the nightly job with a directory as the target: Neo4j dumped while stopped and back with its data, SQLite online copies, an encrypted repository, the restore test finding the live graph counts in the restored dump, a second night, recovery of a Neo4j left stopped by a killed run | [modules/backup.md](modules/backup.md) |
+| `backup` | the nightly job with a directory as the target: the graph snapshotted online without a restart, SQLite online copies, an encrypted repository, the restore test finding the live graph counts in the restored snapshot, a second night, a killed run recorded as failed by `backup-recover` | [modules/backup.md](modules/backup.md) |
 | `telegram` | from an export in the export tool's format: the note, the photo through its signed link, ciphertext in the store, nothing but notes in the vault. The job without a session fails and says why | [modules/telegram.md](modules/telegram.md) |
 | `whatsapp` | from a backup encrypted with a 64-digit key given through `./install secret`: decryption, the daily increment merged, media through signed links, the vault. The job without a Google sign-in fails and says why | [modules/whatsapp.md](modules/whatsapp.md) |
 
@@ -250,10 +250,10 @@ And, each from synthetic data, run by the scheduler through the socket proxy:
 |---|---|---|
 | `config/instance.env` | who you are, where things live, which modules are on | yes |
 | `secrets.env` | every secret you supplied (mode 600) | yes, encrypted |
-| `.env` | generated passwords (Neo4j, CouchDB, gateway, sync passphrase) | yes, encrypted |
+| `.env` | generated passwords (the graph database, CouchDB, gateway, sync passphrase) | yes, encrypted |
 | `state/secrets/<service>.env` | the subset of secrets each service gets; regenerated | no |
 | `state/auth/` | proxy config, password hash, portal data | yes |
 | `openclaw/openclaw.json` | gateway config, rendered once, then updated key by key | yes |
 | `<data>/vault/` | your notes | **yes** |
 | `<data>/data/` | job state and logs, media store and keys, importer data | yes |
-| Docker volume `<project>_neo4j_data` | the graph; can be rebuilt from the vault, at a cost in API calls | yes (`backup` dumps it) |
+| `DATA_DIR/memgraph` | the graph (Memgraph's snapshots and write-ahead log); can be rebuilt from the vault, at a cost in API calls | yes (`backup` takes an online snapshot of it) |

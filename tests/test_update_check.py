@@ -161,9 +161,9 @@ def _settings(**kw):
 
 def test_a_new_install_checks_only_what_its_modules_run():
     core = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot"))
-    assert core["gateway"] == "bot-openclaw-gateway-1" and core["neo4j"] == "bot-neo4j-1"
+    assert core["gateway"] == "bot-openclaw-gateway-1" and core["memgraph"] == "bot-memgraph-1"
     assert not any(core[k] for k in ("proxy", "portal", "code_server", "couchdb", "meeting_sync"))
-    assert sorted(uc.components(core, host_caddy=False)) == ["neo4j", "openclaw"]
+    assert sorted(uc.components(core, host_caddy=False)) == ["memgraph", "openclaw"]
     full = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot",
                                          MODULES="auth,sync,meetings", AUTH_MODE="domain"))
     assert (full["proxy"], full["portal"], full["couchdb"], full["meeting_sync"]) == (
@@ -187,16 +187,16 @@ def test_the_tree_s_pins_are_what_an_installation_is_meant_to_run():
                                          MODULES="auth,sync", AUTH_MODE="domain"))
     new = uc.components(full, host_caddy=True, hardened=True)
     assert {n: s["pinned"] for n, s in new.items() if "pinned" in s} == {
-        "openclaw": "openclaw", "neo4j": "neo4j", "authelia": "authelia", "caddy (auth-gateway)": "caddy",
+        "openclaw": "openclaw", "memgraph": "memgraph", "authelia": "authelia", "caddy (auth-gateway)": "caddy",
         "couchdb": "couchdb"}
     old = uc.components(full, host_caddy=True)
-    assert {n for n, s in old.items() if "pinned" in s} == {"openclaw", "neo4j"}
+    assert {n for n, s in old.items() if "pinned" in s} == {"openclaw", "memgraph"}
     # the pins come from the files that pin (scripts/pins.py), and every governed one is there
-    assert set(uc.PINNED) >= {"openclaw", "neo4j", "authelia", "caddy", "couchdb"}
-    assert uc.parse_version(uc.PINNED["neo4j"])[:2] == (5, 26)
-    line = uc.weekly_line({"components": {"neo4j": {"running": "5.26.0", "pinned": "5.26.4", "drift": True}}})
-    assert "neo4j runs 5.26.0 but the tree pins 5.26.4" in line
-    assert uc.weekly_line({"components": {"neo4j": {"running": "5.26.0", "pinned": "5.26.0", "drift": False}}}) is None
+    assert set(uc.PINNED) >= {"openclaw", "memgraph", "authelia", "caddy", "couchdb"}
+    assert uc.parse_version(uc.PINNED["memgraph"])[:2] == (3, 14)
+    line = uc.weekly_line({"components": {"memgraph": {"running": "3.14.0", "pinned": "3.14.1", "drift": True}}})
+    assert "memgraph runs 3.14.0 but the tree pins 3.14.1" in line
+    assert uc.weekly_line({"components": {"memgraph": {"running": "3.14.0", "pinned": "3.14.0", "drift": False}}}) is None
 
 
 def test_the_older_layout_names_its_neighbouring_projects_after_their_directories():
@@ -207,12 +207,12 @@ def test_the_older_layout_names_its_neighbouring_projects_after_their_directorie
     assert len(uc.components(names, host_caddy=True)) == 8
 
 
-def test_on_memgraph_the_first_host_checks_memgraph_not_the_stopped_neo4j():
-    names = uc.container_names(*_settings(COMPOSE_PROJECT_NAME="bot", GRAPH_BACKEND="memgraph"))
-    assert names["memgraph"] == "bot-memgraph-1" and names["neo4j"] == ""
-    comps = uc.components(names, host_caddy=False)
-    assert "memgraph" in comps and "neo4j" not in comps
-    assert comps["memgraph"]["hub"] == "memgraph/memgraph"
-    # a new install stays on Neo4j whatever the setting says (docs/MEMGRAPH.md)
-    hard = uc.container_names(*_settings(STACK_LAYOUT="hardened", COMPOSE_PROJECT_NAME="bot", GRAPH_BACKEND="memgraph"))
-    assert hard["neo4j"] == "bot-neo4j-1" and not hard.get("memgraph")
+def test_both_layouts_check_memgraph_and_nothing_checks_neo4j():
+    for layout in ("legacy", "hardened"):
+        names = uc.container_names(*_settings(STACK_LAYOUT=layout, COMPOSE_PROJECT_NAME="bot"))
+        assert names["memgraph"] == "bot-memgraph-1" and "neo4j" not in names
+        comps = uc.components(names, host_caddy=False)
+        assert "memgraph" in comps and "neo4j" not in comps
+        assert comps["memgraph"]["hub"] == "memgraph/memgraph"
+    assert "neo4j" not in open(uc.__file__, encoding="utf-8").read().lower()
+

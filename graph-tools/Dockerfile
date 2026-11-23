@@ -11,7 +11,7 @@ COPY engine.py network.py evidence.py graph_view.py graph_view.html graphs_api.p
 
 ENV PORT=8000 \
     PYTHONUNBUFFERED=1 \
-    NEO4J_URI=bolt://neo4j:7687 \
+    NEO4J_URI=bolt://memgraph:7687 \
     GRAPH_TOOLS_ROSTER=/roster/roster.json \
     PEOPLE_DB=/people-db/people.db \
     PEOPLE_REGISTRY_CODE=/people-registry

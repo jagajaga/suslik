@@ -85,7 +85,7 @@ systemd = "maps-graph"
 
 # ── backup ───────────────────────────────────────────────────────────────────────────
 # On the first host a systemd timer running on the host itself. Under the scheduler the same
-# script starts restic, rclone and the Neo4j dump as this stack's own containers.
+# script starts restic, rclone and the restore test's Memgraph as this stack's own containers.
 [jobs.bot-backup]
 module = "backup"
 cron = ["30 4 * * *"]
@@ -94,7 +94,7 @@ timeout = "8h"
 catch_up = true
 systemd = "bot-backup"
 
-# Scheduler only: if the container was restarted while a backup held Neo4j stopped, start it.
+# Scheduler only: a backup killed mid-run (the container was restarted) is recorded as failed.
 [jobs.backup-recover]
 module = "backup"
 every = "10m"

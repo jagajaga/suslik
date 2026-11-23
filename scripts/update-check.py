@@ -79,11 +79,7 @@ def container_names(get=settings.get, get_list=settings.get_list) -> dict:
                          ("code_server", "CODE_SERVER_CONTAINER"), ("couchdb", "COUCHDB_CONTAINER"),
                          ("meeting_sync", "MEETING_SYNC_CONTAINER")):
         names[key] = get(setting, names[key])
-    names["gateway"], names["neo4j"] = f"{project}-openclaw-gateway-1", f"{project}-neo4j-1"
-    # Since 2026-11 the graph may run on Memgraph instead (docs/MEMGRAPH.md); the stopped Neo4j kept
-    # for the rollback is then not checked.
-    if (get("GRAPH_BACKEND") or "neo4j").strip().lower() == "memgraph" and get("STACK_LAYOUT", "legacy") != "hardened":
-        names["memgraph"], names["neo4j"] = f"{project}-memgraph-1", ""
+    names["gateway"], names["memgraph"] = f"{project}-openclaw-gateway-1", f"{project}-memgraph-1"
     return names
 
 
@@ -93,7 +89,7 @@ def components(names: dict, host_caddy: bool, hardened: bool = False) -> dict:
 
     `pinned` names the tree's pin for a component this repository's own stack runs: all of
     them on an install made from stack/compose.yml; on the older layout only the gateway and
-    Neo4j, because the proxy, the portal and CouchDB belong to neighbouring projects there."""
+    Memgraph, because the proxy, the portal and CouchDB belong to neighbouring projects there."""
     out = {}
     if names["portal"]:
         out["authelia"] = {"run": ["docker", "exec", names["portal"], "authelia", "--version"],
@@ -114,13 +110,8 @@ def components(names: dict, host_caddy: bool, hardened: bool = False) -> dict:
     if names["couchdb"]:
         out["couchdb"] = {"env": (names["couchdb"], "COUCHDB_VERSION"), "hub": "library/couchdb",
                           "tag": r"\d+\.\d+\.\d+(?:\.\d+)?"}
-    if names["neo4j"]:
-        out["neo4j"] = {"image": names["neo4j"], "hub": "library/neo4j",
-                        "tag": r"\d+\.\d+\.\d+", "same_line": True,
-                        "advisory": ("Maven", "org.neo4j:neo4j")}
-    if names.get("memgraph"):
-        out["memgraph"] = {"image": names["memgraph"], "hub": "memgraph/memgraph", "tag": r"\d+\.\d+\.\d+"}
-    own = {"openclaw": "openclaw", "neo4j": "neo4j"}
+    out["memgraph"] = {"image": names["memgraph"], "hub": "memgraph/memgraph", "tag": r"\d+\.\d+\.\d+"}
+    own = {"openclaw": "openclaw", "memgraph": "memgraph"}
     if hardened:
         own.update({"authelia": "authelia", "caddy (auth-gateway)": "caddy", "couchdb": "couchdb"})
     for name, key in own.items():
@@ -419,7 +410,7 @@ def check_component(name: str, spec: dict, prev: dict, now: float) -> dict:
     c: dict = {}
     if "run" in spec:
         running = parse_version(sh(spec["run"]))
-    elif "image" in spec:           # pinned tag, e.g. neo4j:5.26.0
+    elif "image" in spec:           # pinned tag, e.g. memgraph/memgraph:3.14.0
         running = parse_version(sh(["docker", "inspect", spec["image"], "--format",   # name:tag[@sha256:…]
                                     "{{.Config.Image}}"]).split("@")[0].split(":")[-1])
     else:

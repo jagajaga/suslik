@@ -13,7 +13,7 @@ initial-password-portal.txt (domain mode), both mode 600.
 Refuses to run unless STACK_LAYOUT=hardened, so it cannot touch a host on the legacy layout.
 
 What goes where (STATE_DIR defaults to <checkout>/state):
-    .env                              bootstrap passwords compose interpolates (Neo4j, CouchDB, ...)
+    .env                              bootstrap passwords compose interpolates (the graph, CouchDB, ...)
     STATE_DIR/secrets/<scope>.env     the subset of secrets.env one service may see (SCOPES)
     STATE_DIR/auth/Caddyfile          from stack/auth/Caddyfile.<AUTH_MODE>.tmpl
     STATE_DIR/auth/authelia/          configuration.yml, users_database.yml, secrets/, data/
@@ -141,8 +141,8 @@ def missing_bootstrap(existing: set[str], modules: set[str]) -> dict[str, str]:
             continue
         if key.startswith(("COUCHDB_", "LIVESYNC_")) and "sync" not in modules:
             continue
-        # Hex only: some of these end up on a command line inside an image's entrypoint (Neo4j),
-        # where a leading "-" reads as an option.
+        # Hex only: some of these end up on a command line inside a container (mgconsole's
+        # --password in the graph's health check), where a leading "-" reads as an option.
         out[key] = default if default is not None else pysecrets.token_hex(24)
     return out
 
@@ -294,6 +294,9 @@ def main(argv: list[str]) -> int:
 
     for d in (get("VAULT_HOST_DIR"), os.path.join(get("VAULT_HOST_DIR"), "Telegram"),
               os.path.join(get("DATA_DIR"), "home"), os.path.join(ROOT, "secrets-panel", "data"),
+              # Memgraph's snapshots + WAL and its log: made here, so they belong to the installation's
+              # user (the container runs as it) instead of being created by Docker as root
+              os.path.join(get("DATA_DIR"), "memgraph", "data"), os.path.join(get("DATA_DIR"), "memgraph", "log"),
               os.path.join(ROOT, "graph-ui", "data"), os.path.join(ROOT, "openclaw", "people-registry"),
               os.path.join(ROOT, "openclaw", "workspace")):
         os.makedirs(d, exist_ok=True)

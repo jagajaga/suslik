@@ -24,7 +24,7 @@ labels = lambda kind, ident: LABELS.get((kind, ident))                    # noqa
 
 def create(**host):
     hc = {"SecurityOpt": ["no-new-privileges:true"], "NetworkMode": "bot_graph",
-          "Binds": ["/opt/bot/config:/opt/mybot/config:ro", "bot_neo4j_data:/data"]}
+          "Binds": ["/opt/bot/config:/opt/mybot/config:ro", "bot_graphiti_feeder_state:/data"]}
     hc.update(host)
     return {"Image": "x", "Labels": dict(OWN), "HostConfig": hc}
 
@@ -43,7 +43,7 @@ def test_a_compose_run_of_this_project_is_allowed():
         assert decide("POST", f"/containers/mine/{verb}", {}) == "", verb
     assert decide("DELETE", "/containers/mine") == ""
     assert decide("POST", "/exec/abc/start", {"Detach": False}) == ""
-    assert decide("POST", "/images/create", None, {"fromImage": "neo4j", "tag": "5"}) == ""
+    assert decide("POST", "/images/create", None, {"fromImage": "memgraph/memgraph", "tag": "3"}) == ""
     assert decide("POST", "/networks/bot_graph/connect", {"Container": "mine"}) == ""
     assert decide("POST", "/volumes/create", {"Name": "bot_x", "Labels": dict(OWN)}) == ""
     for path in ("/_ping", "/version", "/containers/json", "/containers/theirs/json", "/images/x/json",
@@ -63,7 +63,7 @@ def test_a_compose_run_of_this_project_is_allowed():
     {"SecurityOpt": ["no-new-privileges:true", "apparmor=unconfined"]},
     {"SecurityOpt": ["no-new-privileges:false"]},
     {"Binds": ["/:/host"]}, {"Binds": ["/etc:/x:ro"]}, {"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]},
-    {"Binds": ["/opt/bot/../../etc:/x"]}, {"Binds": ["/opt/botx/a:/x"]}, {"Binds": ["other_neo4j_data:/data"]},
+    {"Binds": ["/opt/bot/../../etc:/x"]}, {"Binds": ["/opt/botx/a:/x"]}, {"Binds": ["other_graphiti_feeder_state:/data"]},
     {"Binds": ["/srv/data/docker.sock:/s"]},
     {"Mounts": [{"Type": "bind", "Source": "/root", "Target": "/x"}]},
     {"Mounts": [{"Type": "volume", "Source": "other_vol", "Target": "/x"}]},
@@ -104,7 +104,7 @@ def test_a_symlink_out_of_the_roots_is_refused():
     ("POST", "/networks/bot_graph/connect", {"Container": "theirs"}, None),
     ("POST", "/volumes/create", {"Name": "bot_x", "Labels": dict(OWN), "DriverOpts": {"device": "/"}}, None),
     ("POST", "/volumes/create", {"Name": "x", "Labels": dict(OWN)}, None),
-    ("DELETE", "/images/x", None, None), ("DELETE", "/volumes/bot_neo4j_data", None, None),
+    ("DELETE", "/images/x", None, None), ("DELETE", "/volumes/bot_graphiti_feeder_state", None, None),
     ("DELETE", "/networks/bot_graph", None, None), ("PUT", "/containers/mine/archive", None, None),
     ("GET", "/containers/mine/archive", None, None), ("GET", "/containers/mine/export", None, None),
     ("GET", "/images/get", None, None), ("GET", "/images/x/get", None, None), ("GET", "/secrets", None, None),

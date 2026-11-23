@@ -6,7 +6,7 @@
     backup.py restore-test   restore the latest snapshot to a temp dir and prove it is usable
     backup.py init           create the bucket + restic repository (once)
     backup.py restic ARGS..  run restic against the repository (snapshots, ls, restore, ...)
-    backup.py recover        start Neo4j again after a backup that was killed mid-dump
+    backup.py recover        record a backup that was killed mid-run as failed (hardened layout)
 
 Where it goes: one restic repository (client-side AES-256 + Poly1305, content-defined dedup,
 zstd) in a PRIVATE object storage bucket (BACKUP_REMOTE in config/instance.env), mirrored nightly
@@ -14,20 +14,18 @@ to a second rclone remote (BACKUP_MIRROR) so a second
 provider holds a complete, independently restorable copy. The password lives only in
 PASSWORD_FILE (mode 600) — and must ALSO be kept off-server by the owner (docs/BACKUP.md).
 
-Consistency: the graph is Memgraph since 2026-11 (GRAPH_BACKEND=memgraph, docs/MEMGRAPH.md): an
-online `CREATE SNAPSHOT` after waiting for every graph writer to finish, no downtime; the snapshot
-file is hard-linked into STAGING (same disk, no copy) and the restore test boots a throwaway,
-network-less Memgraph from it and compares counts. With GRAPH_BACKEND=neo4j (the rollback, and the
-hardened layout) Neo4j community has no online backup, so the DB is stopped for an offline
-`neo4j-admin database dump` (~1-2 min), after waiting for every graph writer to finish. SQLite
+Consistency: the graph (Memgraph) is captured with an online `CREATE SNAPSHOT` after waiting for
+every graph writer to finish, no downtime; the snapshot file is hard-linked into STAGING (same
+disk, no copy) and the restore test boots a throwaway, network-less Memgraph from it and compares
+counts. SQLite
 databases are copied with the online backup API (WAL-safe); the live files are excluded. Feeder
 watermarks are copied out of their root-owned docker volume. Everything else is read in place.
 
 Two layouts (STACK_LAYOUT in config/instance.env). On the first host (legacy) restic, rclone and
 docker are the host's own and the sources are that host's directories. On an installation made by
 ./install (hardened) this script runs inside the scheduler container: restic and rclone run in the
-stack's `backup` container, the dump and the restore test in `neo4j-admin` / `neo4j-restore`
-containers (stack/compose.yml), all started through the socket proxy; the sources are the checkout,
+stack's `backup` container and the restore test in a `memgraph-restore` container
+(stack/compose.yml), both started through the socket proxy; the sources are the checkout,
 the vault and the data directory, and everything the backup itself writes is under DATA_DIR/backups.
 
 Results go to STATUS_FILE, which scripts/healthcheck.py turns into alerts. This script never
@@ -72,21 +70,12 @@ TAG = "nightly"
 RETENTION = {"keep-daily": 7, "keep-weekly": 4, "keep-monthly": 6}
 PRUNE_WEEKDAY = 6                            # Sunday: prune + read a 10% sample of pack data
 
-# Which graph database is live: memgraph | neo4j (config/instance.env, scripts/graph-backend.sh).
-GRAPH_BACKEND = (settings.get("GRAPH_BACKEND") or "neo4j").strip().lower()
 MEMGRAPH_CONTAINER = f"{PROJECT}-memgraph-1"
 MEMGRAPH_IMAGE = "memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e"
 MEMGRAPH_DIR = f"{settings.get('DATA_DIR')}/memgraph"      # data/ (snapshots, wal), log/; never backed up as files
 MEMGRAPH_SNAPSHOT = "memgraph.snapshot"
-NEO4J_CONTAINER = f"{PROJECT}-neo4j-1"
-NEO4J_VOLUME = f"{PROJECT}_neo4j_data"
-NEO4J_IMAGE = "neo4j:5.26.32"
-# Every Neo4j container shares the live one's cap (deploy/host/java.slice).
-JAVA_SLICE = ["--cgroup-parent", "java.slice"]
 FEEDER_STATE_VOLUME = f"{PROJECT}_graphiti_feeder_state"
-MCP_PROBES = {f"{PROJECT}-graph-tools-1": "recall", f"{PROJECT}-graphiti-mcp-1": "get_status"}
-PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp-probe.py")
-# Units/containers that write to the graph: the DB is only stopped when none is running.
+# Units/containers that write to the graph: the snapshot is only taken when none is running.
 GRAPH_WRITER_UNITS = ("telegram-incremental.service", "gmail-incremental.service",
                       "meetings-incremental.service", "link-people.service",
                       "telegram-backfill.service", "telegram-backfill-shards.service",
@@ -103,7 +92,7 @@ COUNT_QUERIES = {
 }
 
 SOURCES = [
-    # STAGING (neo4j dump, SQLite copies, feeder state, manifest) is inside OBS below.
+    # STAGING (graph snapshot, SQLite copies, feeder state, manifest) is inside OBS below.
     REPO_DIR,                                 # code (local-only git!), secrets.env, roster, voice corpus
     f"{HOME}/meeting-sync-deploy/data",       # voice bank, transcripts (JSON), places
     f"{HOME}/meeting-sync-deploy/.env",
@@ -131,8 +120,8 @@ EXCLUDES = [
     f"{OBS}/telegram-backup/logs",
     f"{OBS}/data/vault/.obsidian/workspace*", f"{OBS}/data/vault/.smart-env",
     f"{OBS}/.claude",
-    # our own working dirs (STAGING itself is a source; the old June dump is superseded)
-    f"{BASE}/neo4j", RESTORE_DIR, CACHE_DIR,
+    # our own working dirs (STAGING itself is a source)
+    RESTORE_DIR, CACHE_DIR,
     # Memgraph's live files change under restic; STAGING holds a consistent snapshot of it instead
     MEMGRAPH_DIR,
     "*.lock", ".~lock.*",
@@ -182,6 +171,8 @@ if HARDENED:
         # the backup they unlock), the restore scratch, the cache, and a repository kept on this disk
         f"{BASE}/config", RESTORE_DIR, CACHE_DIR, f"{BASE}/repo",
         *([BUCKET] if BUCKET.startswith("/") else []),
+        # Memgraph's live files change under restic; STAGING holds a consistent snapshot instead
+        MEMGRAPH_DIR,
         "*.lock", ".~lock.*",
     ]
     # Checked by the restore test when they existed at backup time (the manifest lists which did).
@@ -193,7 +184,6 @@ if HARDENED:
         (f"{settings.get('TELEGRAM_BACKUP_DIR')}/config/state.json", "json"),
     ]
     SQLITE_SCAN_ROOTS = [REPO_DIR, DATA_DIR]
-NEO4J_DOWN_MARK = f"{STATE_DIR}/backup-neo4j-stopped"
 SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 SQLITE_MAGIC = b"SQLite format 3\x00"
 
@@ -297,7 +287,7 @@ def check_sample(path: str, kind: str) -> str | None:
 
 
 def parse_cypher_counts(out: str) -> int:
-    """cypher-shell --format plain prints a header line then the value."""
+    """mgconsole --output-format=csv prints a header line then the value (quotes already removed)."""
     lines = [x.strip() for x in out.strip().splitlines() if x.strip()]
     return int(lines[-1])
 
@@ -351,7 +341,7 @@ def own(path: str) -> None:
 def ensure_dirs() -> None:
     """The backup's working area under DATA_DIR/backups (hardened layout)."""
     for d, mode in ((BASE, 0o755), (f"{BASE}/config", 0o700), (STAGING, 0o700), (CACHE_DIR, 0o700),
-                    (os.path.join(STAGING, "neo4j"), 0o777), (STATE_DIR, 0o755)):
+                    (STATE_DIR, 0o755)):
         os.makedirs(d, exist_ok=True)
         if os.stat(d).st_uid == os.getuid() or os.getuid() == 0:
             os.chmod(d, mode)
@@ -359,22 +349,6 @@ def ensure_dirs() -> None:
     if not os.path.exists(RCLONE_CONF):             # a local directory needs no remote; rclone wants a file
         os.close(os.open(RCLONE_CONF, os.O_WRONLY | os.O_CREAT, 0o600))
         own(RCLONE_CONF)
-
-
-def cypher(container: str, query: str, auth_from_env: bool = True) -> str:
-    """Run a query via cypher-shell inside `container`. The live DB's password is taken from the
-    container's own NEO4J_AUTH inside `sh -c`, so it never appears in host argv or our output."""
-    if auth_from_env:
-        shell = 'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" --format plain "$0"'
-    else:
-        shell = 'cypher-shell --format plain "$0"'
-    return run(["docker", "exec", container, "sh", "-c", shell, query],
-               capture=True, timeout=300).stdout
-
-
-def graph_counts(container: str, auth_from_env: bool = True) -> dict:
-    return {k: parse_cypher_counts(cypher(container, q, auth_from_env))
-            for k, q in COUNT_QUERIES.items()}
 
 
 def unit_active(unit: str) -> bool:
@@ -407,88 +381,6 @@ def wait_for_quiet(max_wait: int = QUIET_WAIT_S) -> list[str]:
             return busy
         log(f"graph writers active ({', '.join(busy)}); waiting...")
         time.sleep(60)
-
-
-def container_health(name: str) -> str:
-    r = run(["docker", "inspect", "-f",
-             "{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}", name],
-            capture=True, check=False)
-    return r.stdout.strip() if r.returncode == 0 else "missing/"
-
-
-def wait_healthy(name: str, timeout: int = 300) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if container_health(name) in ("running/healthy", "running/"):
-            return True
-        time.sleep(5)
-    return False
-
-
-def mcp_probe(container: str, tool: str) -> bool:
-    with open(PROBE_SCRIPT, "rb") as f:
-        r = subprocess.run(["docker", "exec", "-i", container, "python3", "-", tool], stdin=f,
-                           capture_output=True, timeout=120, check=False)
-    log(f"probe {container}: {r.stdout.decode(errors='replace').strip()}")
-    return r.returncode == 0
-
-
-def ensure_mcp_servers() -> list[str]:
-    """After the DB comes back: prove each MCP server answers a Neo4j-backed call; restart it once
-    if it does not (stale driver), then prove it again. Returns the still-broken ones."""
-    broken = []
-    for container, tool in MCP_PROBES.items():
-        if mcp_probe(container, tool):
-            continue
-        log(f"{container} failed its probe after the Neo4j restart; restarting it")
-        run(["docker", "restart", container], check=False, timeout=180)
-        wait_healthy(container, 180)
-        if not mcp_probe(container, tool):
-            broken.append(container)
-    return broken
-
-
-def remove_stale_dump(out_dir: str) -> None:
-    """neo4j-admin's --overwrite-destination writes over the old file WITHOUT truncating it: when the
-    new dump is smaller, the previous night's tail stays behind the archive and `database load`
-    rejects the file ("Not a valid Neo4j archive ... Unknown frame descriptor"). It happened on the
-    second backup ever (2026-10-13) and only the restore test noticed. Always dump into an empty dir."""
-    for name in os.listdir(out_dir):
-        if name.endswith(".dump"):
-            os.unlink(os.path.join(out_dir, name))
-
-
-def dump_neo4j(out_dir: str) -> dict:
-    """Offline dump with the DB stopped as briefly as possible. Always restarts the DB."""
-    os.makedirs(out_dir, exist_ok=True)
-    os.chmod(out_dir, 0o777)        # the image drops to uid 7474 for neo4j-admin
-    remove_stale_dump(out_dir)
-    counts = graph_counts(NEO4J_CONTAINER)
-    log(f"live graph counts {counts}; stopping Neo4j")
-    t0 = time.time()
-    dump = ["neo4j-admin", "database", "dump", "neo4j", "--to-path=/backups", "--overwrite-destination=true"]
-    if HARDENED:
-        # If this process is killed while the DB is down (the scheduler container restarted),
-        # nothing would start it again: leave a note for `backup.py recover`.
-        with open(NEO4J_DOWN_MARK, "w", encoding="utf-8") as f:
-            f.write(str(int(time.time())))
-    run(["docker", "stop", "-t", "120", NEO4J_CONTAINER], timeout=300)
-    try:
-        if HARDENED:
-            run(in_stack("neo4j-admin", *dump), timeout=1800)
-        else:
-            run(["docker", "run", "--rm", *JAVA_SLICE, "--network", "none",
-                 "-v", f"{NEO4J_VOLUME}:/data", "-v", f"{out_dir}:/backups", NEO4J_IMAGE, *dump], timeout=1800)
-    finally:
-        run(["docker", "start", NEO4J_CONTAINER], check=False, timeout=120)
-        healthy = wait_healthy(NEO4J_CONTAINER, 300)
-        downtime = round(time.time() - t0)
-        log(f"Neo4j back (healthy={healthy}) after {downtime}s down")
-        if HARDENED and healthy:
-            os.unlink(NEO4J_DOWN_MARK)
-    if not healthy:
-        raise RuntimeError("Neo4j did not come back healthy after the dump")
-    return {"counts": counts, "downtime_s": downtime}
 
 
 def mgconsole(container: str, query: str, auth_from_env: bool = True) -> str:
@@ -547,13 +439,21 @@ def load_snapshot_and_count(snap_dir: str) -> dict:
     os.makedirs(os.path.join(data, "snapshots"))
     os.replace(os.path.join(snap_dir, MEMGRAPH_SNAPSHOT), os.path.join(data, "snapshots", MEMGRAPH_SNAPSHOT))
     try:
-        run(["docker", "run", "-d", "--name", name, "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
-             "--memory", "8g", "-v", f"{data}:/var/lib/memgraph", MEMGRAPH_IMAGE,
-             "--telemetry-enabled=false", "--data-recovery-on-startup=true", "--storage-wal-enabled=false",
-             "--storage-snapshot-interval-sec=0", "--storage-snapshot-on-exit=false",
-             "--storage-parallel-schema-recovery=true", "--memory-limit=6500",
-             # the image's /var/log/memgraph belongs to its own user, not ours: log into the scratch dir
-             "--log-file=/var/lib/memgraph/memgraph.log", "--also-log-to-stderr=true"], capture=True)
+        if HARDENED:
+            # this stack's own `memgraph-restore` service (the socket proxy creates only those),
+            # whose data is this scratch directory
+            name = f"{PROJECT}-restore-test-{os.getpid()}"
+            for d in (data, os.path.join(data, "snapshots")):
+                own(d)
+            run(in_stack("memgraph-restore", detach_as=name), capture=True, timeout=300)
+        else:
+            run(["docker", "run", "-d", "--name", name, "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+                 "--memory", "8g", "-v", f"{data}:/var/lib/memgraph", MEMGRAPH_IMAGE,
+                 "--telemetry-enabled=false", "--data-recovery-on-startup=true", "--storage-wal-enabled=false",
+                 "--storage-snapshot-interval-sec=0", "--storage-snapshot-on-exit=false",
+                 "--storage-parallel-schema-recovery=true", "--memory-limit=6500",
+                 # the image's /var/log/memgraph belongs to its own user, not ours: log into the scratch dir
+                 "--log-file=/var/lib/memgraph/memgraph.log", "--also-log-to-stderr=true"], capture=True)
         deadline = time.time() + 1800                # recovery rebuilds the HNSW and text indexes
         while True:
             r = run(["docker", "exec", name, "sh", "-c", 'echo "RETURN 1;" | mgconsole'],
@@ -684,30 +584,17 @@ def do_backup(st: dict, weekday: int) -> dict:
     os.makedirs(STAGING, exist_ok=True)
     os.chmod(STAGING, 0o700)
 
-    # 1) graph, only when no feeder is writing: Memgraph online snapshot, or Neo4j offline dump
+    # 1) graph, only when no feeder is writing: Memgraph's online snapshot
     busy = wait_for_quiet()
-    neo = None
-    memgraph = GRAPH_BACKEND == "memgraph" and not HARDENED
+    graph = None
     if busy:
         st["graph_dump_skipped"] = f"graph writers still active after {QUIET_WAIT_S // 60} min: {busy}"
         log(st["graph_dump_skipped"])
-    elif memgraph:
-        st.pop("graph_dump_skipped", None)
-        neo = snapshot_memgraph(os.path.join(STAGING, "memgraph"))
-        stats["memgraph_snapshot_s"] = neo["snapshot_s"]
-        stats["graph_downtime_s"] = 0
-        # last night's Neo4j dump would otherwise be restored and tested against Memgraph's counts
-        shutil.rmtree(os.path.join(STAGING, "neo4j"), ignore_errors=True)
     else:
         st.pop("graph_dump_skipped", None)
-        t = time.time()
-        neo = dump_neo4j(os.path.join(STAGING, "neo4j"))
-        stats["neo4j_dump_s"] = round(time.time() - t)
-        stats["neo4j_downtime_s"] = neo["downtime_s"]
-        broken = ensure_mcp_servers()
-        if broken:
-            raise RuntimeError(f"MCP servers not answering after the Neo4j restart: {broken}")
-        shutil.rmtree(os.path.join(STAGING, "memgraph"), ignore_errors=True)
+        graph = snapshot_memgraph(os.path.join(STAGING, "memgraph"))
+        stats["memgraph_snapshot_s"] = graph["snapshot_s"]
+        stats["graph_downtime_s"] = 0
 
     # 2) SQLite online copies + feeder watermarks
     t = time.time()
@@ -726,15 +613,14 @@ def do_backup(st: dict, weekday: int) -> dict:
     meta = write_manifest({
         **({"samples": [p for p, _ in RESTORE_SAMPLES if os.path.isfile(p) and os.path.getsize(p)]} if HARDENED else {}),
         "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "graph_backend": GRAPH_BACKEND if not HARDENED else "neo4j",
-        "neo4j_counts": neo["counts"] if neo else prev.get("neo4j_counts"),   # the graph's counts, either DB
-        "neo4j_dump_fresh": bool(neo),
+        # a skipped snapshot leaves the previous one in STAGING: its counts go with it
+        # (manifests before 2026-11-24 named them neo4j_counts)
+        "graph_counts": graph["counts"] if graph else prev.get("graph_counts", prev.get("neo4j_counts")),
+        "graph_snapshot_fresh": bool(graph),
         "sqlite": sqlite_map,
     })
     stats["staging_s"] = round(time.time() - t)
     stats["staging_bytes"] = du_bytes(STAGING)
-    if os.path.exists(os.path.join(STAGING, "neo4j", "neo4j.dump")):
-        stats["neo4j_dump_bytes"] = os.path.getsize(os.path.join(STAGING, "neo4j", "neo4j.dump"))
     if os.path.exists(os.path.join(STAGING, "memgraph", MEMGRAPH_SNAPSHOT)):
         stats["memgraph_snapshot_bytes"] = os.path.getsize(os.path.join(STAGING, "memgraph", MEMGRAPH_SNAPSHOT))
 
@@ -794,7 +680,7 @@ def do_backup(st: dict, weekday: int) -> dict:
     stats["repo_stats"] = json.loads(restic(["stats", "--mode", "raw-data", "--json"],
                                             capture=True, timeout=1800).stdout)
     stats["total_s"] = round(time.time() - t0)
-    stats["graph_counts"] = meta["neo4j_counts"]
+    stats["graph_counts"] = meta["graph_counts"]
     return stats
 
 
@@ -834,19 +720,12 @@ def do_restore_test() -> dict:
             problems.append(p)
 
     restored_counts = None
-    dump_dir = os.path.join(rstaging, "neo4j")
     snap_dir = os.path.join(rstaging, "memgraph")
-    if manifest.get("graph_backend") == "memgraph":
-        if os.path.exists(os.path.join(snap_dir, MEMGRAPH_SNAPSHOT)):
-            restored_counts = load_snapshot_and_count(snap_dir)
-            problems += compare_counts(manifest.get("neo4j_counts") or {}, restored_counts)
-        else:
-            problems.append("no Memgraph snapshot in the backup")
-    elif os.path.exists(os.path.join(dump_dir, "neo4j.dump")):
-        restored_counts = (load_dump_and_count_in_stack if HARDENED else load_dump_and_count)(dump_dir)
-        problems += compare_counts(manifest.get("neo4j_counts") or {}, restored_counts)
+    if os.path.exists(os.path.join(snap_dir, MEMGRAPH_SNAPSHOT)):
+        restored_counts = load_snapshot_and_count(snap_dir)
+        problems += compare_counts(manifest.get("graph_counts") or {}, restored_counts)
     else:
-        problems.append("no neo4j.dump in the snapshot")
+        problems.append("no Memgraph snapshot in the backup")
 
     shutil.rmtree(RESTORE_DIR, ignore_errors=True)
     return {"snapshot_id": snap["short_id"], "snapshot_time": snap["time"],
@@ -862,36 +741,6 @@ def samples_to_check(manifest: dict) -> list[tuple[str, str]]:
     all of them."""
     listed = manifest.get("samples")
     return [(p, kind) for p, kind in RESTORE_SAMPLES if listed is None or p in listed]
-
-
-def load_dump_and_count_in_stack(dump_dir: str) -> dict:
-    """The same proof with this stack's own containers: the restored dump is loaded into a
-    network-less Neo4j whose data is a scratch directory under RESTORE_DIR, owned by the
-    containers' user, so nothing needs a new volume or any right the socket proxy withholds."""
-    name = f"{PROJECT}-restore-test-{os.getpid()}"
-    data, dumps = os.path.join(RESTORE_DIR, "neo4j-data"), os.path.join(RESTORE_DIR, "neo4j-dump")
-    for d in (data, dumps):
-        if os.path.isdir(d):
-            shutil.rmtree(d)
-        os.makedirs(d)
-        own(d)
-    os.replace(os.path.join(dump_dir, "neo4j.dump"), os.path.join(dumps, "neo4j.dump"))
-    try:
-        run(in_stack("neo4j-restore", "neo4j-admin", "database", "load", "neo4j", "--from-path=/backups",
-                     "--overwrite-destination=true"), timeout=1800)
-        run(in_stack("neo4j-restore", detach_as=name), capture=True, timeout=300)
-        deadline = time.time() + 300
-        while True:
-            r = run(["docker", "exec", name, "cypher-shell", "--format", "plain", "RETURN 1"],
-                    capture=True, check=False, timeout=60)
-            if r.returncode == 0:
-                break
-            if time.time() > deadline:
-                raise RuntimeError(f"throwaway Neo4j never answered: {r.stderr[-300:]}")
-            time.sleep(5)
-        return graph_counts(name, auth_from_env=False)
-    finally:
-        run(["docker", "rm", "-f", name], check=False, capture=True)
 
 
 MISSING_IN_THIS_SQLITE = ("no such function", "unknown function", "no such collation", "no such module",
@@ -925,40 +774,10 @@ def sqlite_verdict(path: str) -> tuple[str, str]:
         con.close()
 
 
-def load_dump_and_count(dump_dir: str) -> dict:
-    """Load the dump into a throwaway, network-less Neo4j and count what is in it."""
-    name, vol = f"restore-test-neo4j-{os.getpid()}", f"restore-test-neo4j-{os.getpid()}"
-    os.chmod(dump_dir, 0o777)
-    run(["docker", "volume", "create", vol], capture=True)
-    try:
-        run(["docker", "run", "--rm", *JAVA_SLICE, "--network", "none", "-v", f"{vol}:/data",
-             "-v", f"{dump_dir}:/backups:ro", NEO4J_IMAGE, "neo4j-admin", "database", "load",
-             "neo4j", "--from-path=/backups", "--overwrite-destination=true"], timeout=1800)
-        # --hostname localhost: Neo4j resolves its own hostname at start, and with no network
-        # the random container hostname is unresolvable (UnknownHostException).
-        run(["docker", "run", "-d", *JAVA_SLICE, "--name", name, "--network", "none", "--hostname", "localhost",
-             "-e", "NEO4J_AUTH=none", "-e", "NEO4J_server_memory_heap_max__size=2G",
-             "-e", "NEO4J_server_memory_pagecache_size=1G", "-v", f"{vol}:/data", NEO4J_IMAGE],
-            capture=True)
-        deadline = time.time() + 300
-        while True:
-            r = run(["docker", "exec", name, "cypher-shell", "--format", "plain", "RETURN 1"],
-                    capture=True, check=False, timeout=60)
-            if r.returncode == 0:
-                break
-            if time.time() > deadline:
-                raise RuntimeError(f"throwaway Neo4j never answered: {r.stderr[-300:]}")
-            time.sleep(5)
-        return graph_counts(name, auth_from_env=False)
-    finally:
-        run(["docker", "rm", "-f", name], check=False, capture=True)
-        run(["docker", "volume", "rm", "-f", vol], check=False, capture=True)
-
-
 def cmd_recover() -> int:
     """After a backup that was killed mid-run (hardened layout; the scheduler runs this every few
-    minutes): start Neo4j if the dump left it stopped, and clear the "running" mark so the
-    health monitor stops excusing a stopped graph."""
+    minutes): record the run as failed and clear its "running" mark, so the health monitor stops
+    treating it as in progress."""
     import fcntl
     os.makedirs(STATE_DIR, exist_ok=True)
     lock = open(LOCK_FILE, "a")
@@ -966,21 +785,13 @@ def cmd_recover() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return 0                                     # a backup is running: nothing to recover
-    rc = 0
-    if os.path.exists(NEO4J_DOWN_MARK):
-        log("a backup was interrupted while Neo4j was stopped; starting it")
-        run(["docker", "start", NEO4J_CONTAINER], check=False, timeout=120)
-        if wait_healthy(NEO4J_CONTAINER, 240):
-            os.unlink(NEO4J_DOWN_MARK)
-        else:
-            rc = 1
     st = load_status()
     if st.get("running_since"):
         st.pop("running_since")
         st.update(last_backup_result="failed", last_backup_error="interrupted (the run was killed)",
                   consecutive_failures=st.get("consecutive_failures", 0) + 1, last_backup_failed=time.time())
         save_status(st)
-    return rc
+    return 0
 
 
 def cmd_run(only_restore: bool = False) -> int:

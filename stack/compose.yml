@@ -5,7 +5,7 @@
 #   scripts/stack up -d            start core + the chosen modules
 #
 # Profiles (= modules)   services
-#   (none: core)         openclaw-gateway, neo4j, graphiti-mcp, graphiti-proxy, graph-tools,
+#   (none: core)         openclaw-gateway, memgraph, graphiti-mcp, graphiti-proxy, graph-tools,
 #                        graph-tools-proxy, scheduler, docker-proxy
 #   auth                 edge (Caddy), secrets-panel, graph-ui; with AUTH_MODE=domain also authelia
 #   selfadmin            selfadmin (the assistant's requests to change itself; docs/SELF_ADMIN.md)
@@ -36,22 +36,25 @@ x-hardening: &hardening
 
 x-config: &config ./config:/opt/mybot/config:ro      # instance settings + rule files + their loader
 
-x-neo4j-env: &neo4j-env
-  NEO4J_URI: bolt://neo4j:7687
+# The graph's Bolt connection. The NEO4J_* names are what graphiti's MCP server and the Bolt driver
+# read; the database behind them is Memgraph.
+x-graph-env: &graph-env
+  NEO4J_URI: bolt://memgraph:7687
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
   GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
 
 x-feeder: &feeder
   <<: *hardening
-  image: zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
+  # graphiti-mcp's image (built from graphiti/memgraph): graphiti-core with the Memgraph driver
+  image: ${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}
   profiles: ["feeder"]
   env_file:
     - path: ${STATE_DIR:-./state}/secrets/graph.env
       required: false
   working_dir: /app/mcp
   depends_on:
-    - neo4j
+    - memgraph
   networks:
     - graph
     - egress
@@ -119,43 +122,66 @@ services:
       start_period: 20s
 
   # ── core: the knowledge graph ──────────────────────────────────────────────────────
-  neo4j:
+  # Memgraph Community: the whole graph in memory, snapshots and WAL in DATA_DIR/memgraph (the
+  # nightly backup takes an online snapshot; scripts/backup.py). The user comes from .env as
+  # NEO4J_USER/NEO4J_PASSWORD, the names every graph client reads. --memory-limit is Memgraph's own
+  # ceiling (queries fail past it); mem_limit stays above it because some allocations are not
+  # tracked. scripts/installer.py sizes both for the machine.
+  memgraph:
     <<: *hardening
-    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
+    image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
-      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
-      # Sized for a small box; raise on a big one (the first host runs 4G / 8G / 8G).
-      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL:-512m}
-      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-1G}
-      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-512m}
+      MEMGRAPH_USER: ${NEO4J_USER:-neo4j}
+      MEMGRAPH_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
+    command:
+      - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-1024}
+      - --telemetry-enabled=false
+      - --log-level=WARNING
+      - --also-log-to-stderr=true
+      - --storage-properties-on-edges=true
+      - --storage-wal-enabled=true
+      - --storage-snapshot-interval-sec=21600
+      - --storage-snapshot-retention-count=2
+      - --storage-snapshot-on-exit=false
+      - --query-execution-timeout-sec=600
     volumes:
-      - neo4j_data:/data
-      - neo4j_logs:/logs
+      - ${DATA_DIR:?set DATA_DIR in config/instance.env}/memgraph/data:/var/lib/memgraph
+      - ${DATA_DIR}/memgraph/log:/var/log/memgraph
+    mem_limit: ${MEMGRAPH_MEM_LIMIT:-2g}
+    memswap_limit: ${MEMGRAPH_MEM_LIMIT:-2g}
+    stop_grace_period: 2m
+    cap_drop:
+      - ALL
     networks:
       - graph
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:7474"]
+      test: ["CMD-SHELL", "echo 'RETURN 1;' | mgconsole --username \"$$MEMGRAPH_USER\" --password \"$$MEMGRAPH_PASSWORD\" >/dev/null"]
       interval: 10s
-      timeout: 5s
+      timeout: 10s
       retries: 10
-      start_period: 40s
+      # recovering a large snapshot with its vector and text indexes takes minutes
+      start_period: 300s
 
   graphiti-mcp:
     <<: *hardening
-    image: zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
+    # Upstream's MCP server with graphiti-core patched to drive Memgraph (graphiti/memgraph).
+    build:
+      context: ./graphiti/memgraph
+    image: ${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
       - path: ${STATE_DIR:-./state}/secrets/graph.env
         required: false
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       CONFIG_PATH: /app/mcp/config/config.yaml
       SEMAPHORE_LIMIT: "10"
     volumes:
       - ./graphiti/config.yaml:/app/mcp/config/config.yaml:ro
     depends_on:
-      neo4j:
+      memgraph:
         condition: service_healthy
     command: ["uv", "run", "main.py"]
     networks:
@@ -192,7 +218,7 @@ services:
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GRAPH_TOOLS_ROSTER: /roster/roster.json
       GRAPHITI_FEEDER_DIR: /roster
@@ -206,7 +232,7 @@ services:
       - ./openclaw/people-registry:/people-db
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
     depends_on:
-      neo4j:
+      memgraph:
         condition: service_healthy
     cap_drop:
       - ALL
@@ -392,7 +418,7 @@ services:
       - path: ${STATE_DIR:-./state}/secrets/graph-ui.env
         required: false
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       PANEL_PORT: "8000"
       ROSTER_FILE: /roster/roster.json
@@ -405,7 +431,7 @@ services:
     cap_drop:
       - ALL
     depends_on:
-      - neo4j
+      - memgraph
     networks:
       - graph
       - edge
@@ -738,34 +764,26 @@ services:
     networks:
       - egress
 
-  # The offline dump: Neo4j's own tool on the graph volume while the database is stopped.
-  neo4j-admin:
+  # The restore test: a throwaway Memgraph with no network and no auth, recovered from the
+  # restored snapshot (the live one's snapshot is taken online; nothing is stopped). Its data is a
+  # scratch directory, so it runs as the installation's user and leaves no volume.
+  memgraph-restore:
     <<: *hardening
-    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
+    image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     profiles: ["jobs"]
     network_mode: none
-    volumes:
-      - neo4j_data:/data
-      - ${DATA_DIR}/backups/staging/neo4j:/backups
-
-  # The restore test: a throwaway Neo4j with no network, loaded from the restored dump. Its
-  # data is a scratch directory, so it runs as the installation's user and leaves no volume.
-  neo4j-restore:
-    <<: *hardening
-    image: neo4j:5.26.32@sha256:42ef3ebfd671ebd01fdebb6dcbe80cf7b45eef2aa3d346ef4132f7ef31e67d2f
-    profiles: ["jobs"]
-    network_mode: none
-    hostname: localhost          # Neo4j resolves its own name at start; there is no DNS here
     user: "${PUID:-1000}:${PGID:-1000}"
-    environment:
-      NEO4J_AUTH: none
-      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX:-1G}
-      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE:-512m}
+    command:
+      - --telemetry-enabled=false
+      - --data-recovery-on-startup=true
+      - --storage-wal-enabled=false
+      - --storage-snapshot-interval-sec=0
+      - --storage-snapshot-on-exit=false
+      - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-1024}
+      - --log-file=/var/lib/memgraph/memgraph.log
+      - --also-log-to-stderr=true
     volumes:
-      - ${DATA_DIR}/backups/restore-test/neo4j-data:/data
-      - ${DATA_DIR}/backups/restore-test/neo4j-dump:/backups:ro
-    tmpfs:
-      - /logs
+      - ${DATA_DIR}/backups/restore-test/memgraph-data:/var/lib/memgraph
     cap_drop:
       - ALL
 
@@ -778,7 +796,7 @@ services:
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       TELEGRAM_DIR: /telegram
       STATE_FILE: /state/feeder-state.json
@@ -798,7 +816,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       VAULT_DIR: /vault
       NOTES_STATE_FILE: /state/notes-feeder-state.json
@@ -815,7 +833,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       MEETINGS_STATE_FILE: /state/meetings-feeder-state.json
       SEMAPHORE_LIMIT: "4"
@@ -831,7 +849,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *neo4j-env
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GMAIL_VAULT: /vault/Gmail
       GMAIL_STATE_FILE: /state/gmail-feeder-state.json
@@ -860,7 +878,7 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.8/29
-  # Neo4j and its clients. No route out.
+  # Memgraph and its clients. No route out.
   graph:
     internal: true
     ipam:
@@ -898,8 +916,6 @@ networks:
         - subnet: ${STACK_NET:-10.213.7}.64/27
 
 volumes:
-  neo4j_data:
-  neo4j_logs:
   graphiti_feeder_state:
   couchdb_data:
   bridge_state:

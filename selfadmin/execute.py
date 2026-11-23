@@ -319,7 +319,7 @@ EXPLAIN = [
     ("unit:", "The last run of that job failed. Read `logs <job>`, then `job.run <job>` once the cause is clear.", "docs/HEALTH.md"),
     ("stale:", "A job has not run within its limit. `status` shows its timer; `job.run <job>` starts it.", "docs/HEALTH.md"),
     ("container:", "A service is missing, stopped, unhealthy or restarting. Read `logs <service>`; `restart <service>` if it is in my list.", "docs/HEALTH.md"),
-    ("mcp:", "A graph tool server does not answer. Usually Neo4j or the server itself: `logs graph-tools`, `restart graph-tools`.", "docs/HEALTH.md"),
+    ("mcp:", "A graph tool server does not answer. Usually the graph database (memgraph) or the server itself: `logs graph-tools`, `restart graph-tools`.", "docs/HEALTH.md"),
     ("fresh:", "An import has not produced new data in time. Find its job in `status`, read its log.", "docs/HEALTH.md"),
     ("backup:", "The nightly backup or its restore test has a problem. I can show `backup.status`; fixing it is for a human.", "docs/BACKUP.md"),
     ("disk:", "A disk is nearly full. I cannot delete data; tell the owner what is large.", "docs/HEALTH.md"),

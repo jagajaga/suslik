@@ -2,7 +2,7 @@
 """Additive GAZ_MENTIONS pre-pass for the graphiti-feeder (Move #1).
 
 Runs zero-LLM roster-gazetteer mention extraction over a chat's messages and
-emits additive `(:Entity)-[:GAZ_MENTIONS]->(:Entity)` edges into Neo4j.
+emits additive `(:Entity)-[:GAZ_MENTIONS]->(:Entity)` edges into the graph.
 
 Key design:
 - Reuses ``feeder.ground_chat`` for namespace + sender rewriting (no parallel
@@ -17,7 +17,7 @@ Key design:
 
 CLI (``python -m mention_prepass``):
     --report            count only, no writes (quantifies LLM-skip opportunity)
-    --write             emit edges to Neo4j (env: NEO4J_URI/NEO4J_USER/NEO4J_PASSWORD)
+    --write             emit edges to the graph (env: NEO4J_URI/NEO4J_USER/NEO4J_PASSWORD)
     --chats a,b,...     restrict to named chat dirs (default: all)
 """
 
@@ -94,7 +94,7 @@ def prepass_chat(
     Args:
         doc:    Parsed ChatDoc (from feeder.parse_chat / feeder.parse_chat_md).
         roster: Roster dict {uid: {canonical, aliases, ...}}.
-        driver: Neo4j driver (or fake); only used when write=True.
+        driver: Bolt driver (or fake); only used when write=True.
         write:  If True, emit MERGE Cypher; if False, dry-run (no I/O).
 
     Returns a summary dict:
@@ -241,7 +241,7 @@ def report_chats(
 
 def _make_driver(env: dict):
     from neo4j import GraphDatabase
-    uri = env.get("NEO4J_URI") or "bolt://localhost:7687"
+    uri = env.get("NEO4J_URI") or "bolt://memgraph:7687"
     user = env.get("NEO4J_USER") or "neo4j"
     password = env.get("NEO4J_PASSWORD") or ""
     return GraphDatabase.driver(uri, auth=(user, password))
@@ -256,7 +256,7 @@ def main(argv=None, env=None) -> int:
     parser.add_argument("--report", action="store_true",
                         help="Count messages with >= 1 roster mention (no writes).")
     parser.add_argument("--write", action="store_true",
-                        help="Emit :GAZ_MENTIONS edges to Neo4j (env NEO4J_URI/USER/PASSWORD).")
+                        help="Emit :GAZ_MENTIONS edges to the graph (env NEO4J_URI/USER/PASSWORD).")
     parser.add_argument("--chats", default=None,
                         help="Comma-separated chat dir names (default: all).")
     args = parser.parse_args(argv)

@@ -29,7 +29,7 @@ when the module is in `MODULES`.
 | `unit:<job>` | the job's last run failed or hit its time limit (`<state>/scheduler/logs/<job>.log`) | warn |
 | `stale:<job>` | the job has not started within its limit: 1 h for people-notes and openclaw-watch, 3 h for calendar-export and vault-snapshot, 14 h for link-people, otherwise 26 h or twice its own interval | warn |
 | `scheduler:down` | the scheduler's heartbeat is older than 10 min. Only visible to a monitor run started by hand, since the scheduler starts the monitor; the container's own health check and restart policy are the first line, the Monday summary the dead-man switch | **critical** |
-| `container:<name>` | missing, not running, unhealthy or restart-looping. The expected set is what `scripts/stack config --services` lists for the modules in `MODULES`, plus `HEALTH_EXTERNAL_CONTAINERS`. Neo4j and its clients are skipped while the nightly backup holds Neo4j stopped. The graph database expected is the one `GRAPH_BACKEND` names (memgraph or neo4j) | warn |
+| `container:<name>` | missing, not running, unhealthy or restart-looping. The expected set is what `scripts/stack config --services` lists for the modules in `MODULES`, plus `HEALTH_EXTERNAL_CONTAINERS`. The graph database expected is `memgraph` | warn |
 | `mcp:<name>` | the graph tool servers do not answer a real graph-backed MCP call (`scripts/mcp-probe.py`) | warn |
 | `memgraph:memory` | Memgraph's resident memory is above 85% of its own `--memory-limit` (past it, queries fail): raise `MEMGRAPH_MEMORY_LIMIT_MB` / `MEMGRAPH_MEM_LIMIT` | warn |
 | `fresh:telegram`, `telegram:incomplete`, `telegram:fatal` | the newest Telegram backup log is older than 26 h, finished without `DAILY RUN DONE`, or logged `FATAL` | warn |

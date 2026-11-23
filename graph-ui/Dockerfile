@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# People-merge graph-curation UI. Stdlib http.server + the neo4j bolt driver. Minimal surface.
+# People-merge graph-curation UI. Stdlib http.server + the Bolt driver (`neo4j` package). Minimal surface.
 FROM python:3.12.15-slim-trixie@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
 
 WORKDIR /app
@@ -12,7 +12,7 @@ COPY app.py nickname_detect.py index.html ./
 ENV PANEL_DATA=/data \
     PANEL_PORT=8000 \
     GRAPHITI_GROUP_ID=main \
-    NEO4J_URI=bolt://neo4j:7687 \
+    NEO4J_URI=bolt://memgraph:7687 \
     PYTHONUNBUFFERED=1
 
 # Unprivileged (host bind-mounts /data as uid 1000).

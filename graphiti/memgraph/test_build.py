@@ -2,9 +2,7 @@
 """Build-time tests of the Memgraph adapter against the graphiti-core installed in the image.
 
 Run by the Dockerfile after patch_graphiti.py; any failure fails the build. No database needed:
-these check the query text Graphiti really emits and the adapter's pure functions. The live
-behaviour (search recipes, add_episode) is covered by scripts/memgraph/graphiti_check.py against a
-running Memgraph.
+these check the query text Graphiti really emits and the adapter's pure functions.
 """
 from __future__ import annotations
 
@@ -129,21 +127,26 @@ def ddl_is_complete():
 
 
 @case
-def graphiti_picks_driver_from_env():
+def graphiti_builds_the_memgraph_driver():
     from graphiti_core import Graphiti
-    from graphiti_core.driver.neo4j_driver import Neo4jDriver
 
     async def build():
-        os.environ["GRAPH_BACKEND"] = "memgraph"
+        os.environ.pop("GRAPH_BACKEND", None)
         a = default_driver("bolt://localhost:1", "u", "p")
-        os.environ["GRAPH_BACKEND"] = "neo4j"
-        b = default_driver("bolt://localhost:1", "u", "p")
+        os.environ["GRAPH_BACKEND"] = "neo4j"           # a stale setting is refused, not ignored
+        try:
+            default_driver("bolt://localhost:1", "u", "p")
+            refused = False
+        except RuntimeError:
+            refused = True
+        finally:
+            os.environ.pop("GRAPH_BACKEND", None)
         await asyncio.sleep(0)
-        return a, b
+        return a, refused
 
-    a, b = asyncio.run(build())
+    a, refused = asyncio.run(build())
     assert isinstance(a, MemgraphDriver) and a.search_interface is not None
-    assert type(b) is Neo4jDriver
+    assert refused
     import inspect
     assert "default_driver(uri, user, password)" in inspect.getsource(Graphiti.__init__)
 

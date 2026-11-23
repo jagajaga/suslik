@@ -8,8 +8,8 @@ in three places:
   * schema: build_indices_and_constraints() creates Memgraph indexes, each in its own auto-commit
     query (Memgraph refuses index DDL inside a transaction), only the ones that are missing.
 
-Index DDL on a loaded graph is expensive (the HNSW build takes minutes), so it is created once by
-the migration (scripts/memgraph/load_memgraph.py) and here only if missing.
+Index DDL on a loaded graph is expensive (the HNSW build takes minutes), so it is created here only
+if missing.
 """
 from __future__ import annotations
 

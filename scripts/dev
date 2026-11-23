@@ -105,22 +105,23 @@ cmd_test_clean() {
   tree="$(mktemp)"
   scripts/publish-export.sh --tar > "$tree"
   # The scratch graph of CI's unit job (tests/test_people_graph.py loads its own synthetic
-  # data into it): the pinned Neo4j on a network of its own, nothing published.
-  step "scratch Neo4j ($(python3 scripts/pins.py image neo4j | cut -d@ -f1))"
+  # data into it): the pinned Memgraph on a network of its own, nothing published.
+  step "scratch Memgraph ($(python3 scripts/pins.py image memgraph | cut -d@ -f1))"
   docker network create "$net" >/dev/null
   # shellcheck disable=SC2064  # expand now: the names are local to this function
-  trap "docker rm -f $net-neo4j >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1; rm -f $tree" EXIT
-  docker run -d --name "$net-neo4j" --network "$net" --network-alias neo4j -e NEO4J_AUTH=neo4j/pgtestpassword \
-    -e NEO4J_server_memory_heap_max__size=512m -e NEO4J_server_memory_pagecache_size=128m \
-    "$(python3 scripts/pins.py image neo4j)" >/dev/null
+  trap "docker rm -f $net-memgraph >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1; rm -f $tree" EXIT
+  docker run -d --name "$net-memgraph" --network "$net" --network-alias memgraph \
+    -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
+    "$(python3 scripts/pins.py image memgraph)" --telemetry-enabled=false --storage-properties-on-edges=true >/dev/null
   for _ in $(seq 1 60); do
-    docker exec "$net-neo4j" wget -q -O /dev/null http://localhost:7474 2>/dev/null && break; sleep 2
+    docker exec "$net-memgraph" sh -c "echo 'RETURN 1;' | mgconsole --username pgtest --password pgtestpassword" \
+      >/dev/null 2>&1 && break; sleep 2
   done
   for v in "${versions[@]}"; do
     case "$v" in 3.11) image="$PY311_IMAGE" ;; 3.12) image="$PY312_IMAGE" ;; *) echo "dev: no pinned image for python $v" >&2; exit 2 ;; esac
     step "unit tests on the public tree, clean python $v, no instance settings"
     docker run --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
-      -e PEOPLE_GRAPH_TEST_NEO4J=bolt://neo4j:7687 -e PEOPLE_GRAPH_TEST_PASSWORD=pgtestpassword "$image" sh -ec '
+      -e PEOPLE_GRAPH_TEST_BOLT=bolt://memgraph:7687 -e PEOPLE_GRAPH_TEST_PASSWORD=pgtestpassword "$image" sh -ec '
       apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1
       useradd -m dev && mkdir /src && tar -x -C /src && chown -R dev /src && cd /src
       pip install -q --require-hashes -r requirements-dev.txt

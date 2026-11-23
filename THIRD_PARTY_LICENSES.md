@@ -21,7 +21,7 @@ copyright notices are part of each component (the package's metadata, the module
   decrypted as data) and `whatsapp-chat-exporter` (MIT, by `patch_vcard.py`: contact cards).
 - **MPL-2.0** (`certifi`, `jinxed`, `tqdm`, `ca-certificates`): used unmodified; their
   source is where the version below is published.
-- **GPL, AGPL** (Neo4j, `tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them
+- **GPL, AGPL** (`tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them
   — an image that contains them, for instance — must offer their source. This project
   only downloads them from their publishers; the sources are at the URLs below. `tdl` is
   run as a separate program and is not linked with this project's code. `wa-crypt-tools`
@@ -29,6 +29,11 @@ copyright notices are part of each component (the package's metadata, the module
   container they run as one program, which the GPL allows under this project's AGPL.
 - **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not
   shipped, pinned or linked; the host runs them as separate programs. Listed below.
+- **Business Source License 1.1** (Memgraph Community, the graph database): source-available,
+  not open source. Its grant allows production use for your own internal purposes only, not
+  distributing it or offering it to third parties as a service; each version becomes
+  Apache-2.0 four years after release. Pulled from its publisher, never modified; see
+  docs/LICENSING.md.
 - **No licence** (`livesync-bridge`): see docs/modules/sync.md before enabling `sync`.
 
 ## Images and programs
@@ -43,7 +48,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `docker` | 29.9.0-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
 | `ghcr.io/openclaw/openclaw` | 2026.10.2 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.26.3-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
-| `neo4j` | 5.26.32 | GPL-3.0-only | database service (Community Edition), over Bolt | https://github.com/neo4j/neo4j |
+| `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
 | `node` | 24.22.3-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |
 | `public.ecr.aws/docker/library/python` | 3.12.15-slim-trixie | PSF-2.0 | base of the Suslik meetings image (Docker's python image, via AWS ECR Public) | https://github.com/docker-library/python |
 | `python` | 3.12.15-slim-bookworm, 3.12.15-slim-trixie | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
@@ -52,7 +57,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
 | `tailscale/tailscale` | v1.104.1 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
 | `tdl` | 0.20.3 | AGPL-3.0-only | separate program run by the telegram backup; not linked into this project's code | https://github.com/iyear/tdl |
-| `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | graph service; base of the feeder image | https://github.com/getzep/graphiti |
+| `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | base of the graph service and feeder image (graphiti/memgraph) | https://github.com/getzep/graphiti |
 
 ## Programs the owner installs
 
@@ -232,4 +237,4 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `gopkg.in/yaml.v2` | v2.4.0 | Apache-2.0 AND MIT |
 | `rsc.io/qr` | v0.2.0 | BSD-3-Clause |
 
-Copyleft or unlicensed, in summary: `bridge`, `neo4j`, `python-debian`, `reuse`, `tdl`, `wa-crypt-tools`.
+Copyleft, source-available or unlicensed, in summary: `bridge`, `memgraph/memgraph`, `python-debian`, `reuse`, `tdl`, `wa-crypt-tools`.

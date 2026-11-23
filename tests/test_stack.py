@@ -368,7 +368,7 @@ def test_networks_are_split():
     subnets = [v["ipam"]["config"][0]["subnet"] for v in nets.values()]
     assert len(set(subnets)) == len(nets) and all(s.startswith("${STACK_NET:-10.213.7}.") for s in subnets)
     assert set(SERVICES["edge"]["networks"]) == {"gateway", "edge"}        # never egress (see compose)
-    assert SERVICES["neo4j"]["networks"] == ["graph"]
+    assert SERVICES["memgraph"]["networks"] == ["graph"]
     assert "graph" not in SERVICES["openclaw-gateway"]["networks"]         # reaches it via MCP only
     assert "edge" not in SERVICES["openclaw-gateway"]["networks"]
 
@@ -382,9 +382,8 @@ MOVING_ON_THE_FIRST_HOST = {
     ("zepai/knowledge-graph-mcp:1.0.2-standalone", "zepai/knowledge-graph-mcp:standalone"),
     ("tailscale/tailscale:v1.104.1", "tailscale/tailscale:latest"),
 }
-# The first host's graph runs on Memgraph (docs/MEMGRAPH.md): its Graphiti services use the same
-# upstream image plus the Memgraph adapter (graphiti/memgraph/Dockerfile), built locally. New
-# installs stay on Neo4j until the Memgraph licence question for hosted use is settled.
+# The Graphiti services of both layouts run the upstream image plus the Memgraph adapter
+# (graphiti/memgraph/Dockerfile), built locally; the first host tags it with graphiti-core's version.
 GRAPHITI_MEMGRAPH_ON_THE_FIRST_HOST = {"graphiti-mcp", "graphiti-feeder", "notes-feeder", "meetings-feeder",
                                        "gmail-feeder"}
 
@@ -399,23 +398,25 @@ def test_shared_services_do_not_drift_from_the_legacy_file():
     same_image_var = {"openclaw-gateway"}
     for name in shared:
         for key in ("image", "build", "entrypoint", "healthcheck"):
-            if name == "neo4j" and key == "healthcheck":
-                continue                                   # more retries for a small box
+            if name == "memgraph" and key == "healthcheck":
+                continue                                   # a shorter recovery window on a small box
             if name == "openclaw-gateway" and key in ("image", "build"):
                 continue        # new installs build the browser in; the first host has its own image
             if name in GRAPHITI_MEMGRAPH_ON_THE_FIRST_HOST and key in ("image", "build"):
                 assert legacy[name]["image"] == "mybot/graphiti-memgraph:0.28.2", f"{name}.image"
-                assert SERVICES[name]["image"].startswith("zepai/knowledge-graph-mcp:1.0.2-standalone@"), name
+                assert SERVICES[name]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", name
                 continue
             mine, theirs = SERVICES[name].get(key), legacy[name].get(key)
             if key == "image":
                 # New installs pin by digest (tests/test_pins.py). The first host keeps the
                 # references its containers were created from, so compare what they name.
                 mine = mine.split("@")[0].replace("${IMAGE_PREFIX:-mybot}", "mybot").replace("${IMAGE_TAG:-latest}", "latest")
+                theirs = theirs.split("@")[0]
                 assert (mine, theirs) in MOVING_ON_THE_FIRST_HOST or mine == theirs, f"{name}.image"
                 continue
             assert mine == theirs, f"{name}.{key}"
-        if name not in same_image_var:
+        # Memgraph's flags size it (memory limit, parallel recovery of the first host's 12 GB graph)
+        if name not in same_image_var and name != "memgraph":
             assert SERVICES[name].get("command") == legacy[name].get("command"), f"{name}.command"
 
 
@@ -506,9 +507,27 @@ def test_backup_containers_have_no_docker_and_write_only_under_backups():
     writable = [v for v in b["volumes"] if not v.endswith(":ro")]
     assert writable == ["${DATA_DIR}/backups:${DATA_DIR}/backups"]
     assert "DOCKER_HOST" not in b["environment"]
-    for name in ("neo4j-admin", "neo4j-restore"):
-        svc = SERVICES[name]
-        assert svc["profiles"] == ["jobs"] and svc["network_mode"] == "none" and "networks" not in svc, name
-        assert svc["image"] == SERVICES["neo4j"]["image"], name                # the same Neo4j as the live one
-    assert "neo4j_data:/data" in SERVICES["neo4j-admin"]["volumes"]
-    assert not any("neo4j_data" in v for v in SERVICES["neo4j-restore"]["volumes"])   # never the live graph
+    r = SERVICES["memgraph-restore"]
+    assert r["profiles"] == ["jobs"] and r["network_mode"] == "none" and "networks" not in r
+    assert r["image"] == SERVICES["memgraph"]["image"]                      # the same Memgraph as the live one
+    assert r["volumes"] == ["${DATA_DIR}/backups/restore-test/memgraph-data:/var/lib/memgraph"]   # never the live graph
+    assert r["cap_drop"] == ["ALL"] and r["user"] == SERVICES["memgraph"]["user"]
+
+
+def test_the_graph_is_memgraph_and_nothing_else():
+    """Neo4j was removed (2026-11): one graph database, every client pointed at it."""
+    text = open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read()
+    assert not re.search(r"neo4j[:/_-]|\bneo4j:", text.replace("NEO4J_", "")), "a Neo4j service, image or volume"
+    mg = SERVICES["memgraph"]
+    assert mg["image"].startswith("memgraph/memgraph:") and mg["user"] == "${PUID:-1000}:${PGID:-1000}"
+    assert mg["cap_drop"] == ["ALL"] and mg["networks"] == ["graph"] and "ports" not in mg
+    assert "--storage-properties-on-edges=true" in mg["command"]           # Graphiti's facts are edge properties
+    assert all(v.startswith("${DATA_DIR") for v in mg["volumes"])         # made by stack-init as the user
+    clients = [n for n, s in SERVICES.items() if "NEO4J_URI" in (s.get("environment") or {})]
+    assert {"graphiti-mcp", "graph-tools", "graph-ui", "graphiti-feeder"} <= set(clients)
+    for n in clients:
+        assert SERVICES[n]["environment"]["NEO4J_URI"] == "bolt://memgraph:7687", n
+    # the MCP server and the feeders run graphiti-core with the Memgraph driver patched in
+    assert SERVICES["graphiti-mcp"]["build"]["context"] == "./graphiti/memgraph"
+    for n in ("graphiti-mcp", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder"):
+        assert SERVICES[n]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", n

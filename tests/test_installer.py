@@ -56,12 +56,12 @@ def test_derived_values_survive_the_settings_loader():
 def test_sizing_tiers():
     assert ins.sizing(1500, 50)["errors"] and not ins.sizing(1500, 50)["settings"]
     small = ins.sizing(2000, 50)
-    assert small["settings"]["NEO4J_HEAP_MAX"] == "512m" and small["settings"]["GATEWAY_BROWSER"] == "0"
+    assert small["settings"]["MEMGRAPH_MEMORY_LIMIT_MB"] == "512" and small["settings"]["GATEWAY_BROWSER"] == "0"
     assert small["settings"]["BROWSER_ENABLED"] == "off" and small["warnings"] and not small["errors"]
-    assert ins.sizing(4000, 50)["settings"]["NEO4J_HEAP_MAX"] == "1G"
+    assert ins.sizing(4000, 50)["settings"]["MEMGRAPH_MEMORY_LIMIT_MB"] == "1024"
     assert ins.sizing(4000, 50)["settings"]["GATEWAY_BROWSER"] == "1" and not ins.sizing(4000, 50)["warnings"]
-    assert ins.sizing(8000, 50)["settings"]["NEO4J_PAGECACHE"] == "1G"
-    assert ins.sizing(32000, 50)["settings"]["NEO4J_HEAP_MAX"] == "4G"
+    assert ins.sizing(8000, 50)["settings"]["MEMGRAPH_MEM_LIMIT"] == "3g"
+    assert ins.sizing(32000, 50)["settings"]["MEMGRAPH_MEMORY_LIMIT_MB"] == "4096"
     assert ins.sizing(8000, 5)["errors"] and ins.sizing(8000, 15)["warnings"] and not ins.sizing(8000, 15)["errors"]
 
 

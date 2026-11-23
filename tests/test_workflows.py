@@ -144,7 +144,17 @@ def test_the_unit_job_runs_both_pythons_with_the_pinned_scratch_graph():
     changes = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(changes)
     assert changes.PYTHONS == ["3.11", "3.12"] and changes.plan(None, [])["pythons"] == ["3.11", "3.12"]
-    assert unit["services"]["neo4j"]["image"] == pins.compose_image("neo4j")
+    assert "services" not in unit                      # the scratch graph is a step (it needs flags)
+    scratch = next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")
+    assert scratch["env"]["IMAGE"] == pins.compose_image("memgraph")
+    names = [s.get("name") for s in unit["steps"]]
+    assert names.index("Start a scratch Memgraph") < names.index("make test")
+    # the variable the live people-graph tests read, pointed at the port the step publishes
+    make_test = next(s for s in unit["steps"] if s.get("name") == "make test")
+    assert make_test["env"]["PEOPLE_GRAPH_TEST_BOLT"] == "bolt://127.0.0.1:7687"
+    assert "-p 127.0.0.1:7687:7687" in scratch["run"]
+    with open(os.path.join(ROOT, "tests", "test_people_graph.py"), encoding="utf-8") as f:
+        assert 'os.environ.get("PEOPLE_GRAPH_TEST_BOLT")' in f.read()
 
 
 def test_dependabot_covers_every_place_a_pin_lives():

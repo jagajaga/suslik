@@ -145,25 +145,26 @@ def parse_version(text: str) -> tuple[int, ...]:
 
 
 def sizing(ram_mb: int, disk_free_gb: float) -> dict:
-    """Neo4j memory for this machine, and whether it is big enough at all.
+    """The graph database's memory for this machine, and whether it is big enough at all.
 
-    The core needs roughly: gateway 0.6-1 GB, Neo4j heap + page cache + 0.3 GB, the graph
-    server 0.4 GB, everything else 0.3 GB. Below 2 GB it does not fit."""
+    The core needs roughly: gateway 0.6-1 GB, Memgraph (the whole graph in memory, up to
+    MEMGRAPH_MEMORY_LIMIT_MB; its container may use MEMGRAPH_MEM_LIMIT), the graph server 0.4 GB,
+    everything else 0.3 GB. Below 2 GB it does not fit."""
     out = {"errors": [], "warnings": [], "settings": {}}
     if ram_mb < 1900:
         out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
         return out
     if ram_mb < 3800:
-        heap0, heap, cache, browser = "256m", "512m", "256m", "0"
-        out["warnings"].append(f"{ram_mb} MB of memory is tight: Neo4j is set small and the assistant's "
+        graph, ceiling, browser = "512", "1g", "0"
+        out["warnings"].append(f"{ram_mb} MB of memory is tight: the graph is set small and the assistant's "
                                "browser is left out (GATEWAY_BROWSER=0). Add swap, and expect slow imports")
     elif ram_mb < 7600:
-        heap0, heap, cache, browser = "512m", "1G", "512m", "1"
+        graph, ceiling, browser = "1024", "2g", "1"
     elif ram_mb < 15500:
-        heap0, heap, cache, browser = "1G", "2G", "1G", "1"
+        graph, ceiling, browser = "2048", "3g", "1"
     else:
-        heap0, heap, cache, browser = "2G", "4G", "2G", "1"
-    out["settings"] = {"NEO4J_HEAP_INITIAL": heap0, "NEO4J_HEAP_MAX": heap, "NEO4J_PAGECACHE": cache,
+        graph, ceiling, browser = "4096", "6g", "1"
+    out["settings"] = {"MEMGRAPH_MEMORY_LIMIT_MB": graph, "MEMGRAPH_MEM_LIMIT": ceiling,
                        "GATEWAY_BROWSER": browser, "BROWSER_ENABLED": "on" if browser == "1" else "off"}
     if disk_free_gb < 10:
         out["errors"].append(f"{disk_free_gb:.0f} GB free: the images alone need about 8 GB; free at least 10 GB")
@@ -954,7 +955,8 @@ def cmd_check(_args: list[str]) -> int:
     for e in errors:
         say(f"PROBLEM: {e}")
     if size:
-        say("Neo4j would get: heap " + size["NEO4J_HEAP_MAX"] + ", page cache " + size["NEO4J_PAGECACHE"]
+        say("The graph would get: " + size["MEMGRAPH_MEMORY_LIMIT_MB"] + " MB (container limit "
+            + size["MEMGRAPH_MEM_LIMIT"] + ")"
             + ("" if size["GATEWAY_BROWSER"] == "1" else "; no browser in the assistant"))
     say("This machine is ready." if not errors else "Fix the problems above first.")
     return 1 if errors else 0
@@ -1204,7 +1206,7 @@ def doctor_core(settings: dict[str, str], states: dict) -> bool:
     ok &= _check(not plan["errors"], "a model key for the assistant is set", "; ".join(plan["errors"]))
     _check("OPENAI_API_KEY" in have, "OpenAI key for graph memory is set",
            "the graph cannot store or search without it: ./install secret OPENAI_API_KEY", advice=True)
-    for svc in ("openclaw-gateway", "neo4j", "graphiti-mcp", "graphiti-proxy", "graph-tools",
+    for svc in ("openclaw-gateway", "memgraph", "graphiti-mcp", "graphiti-proxy", "graph-tools",
                 "graph-tools-proxy", "scheduler", "docker-proxy"):
         state, health = states.get(svc, ("missing", ""))
         ok &= _check(state == "running" and health in ("", "healthy"), f"{svc}: {state}{' / ' + health if health else ''}",

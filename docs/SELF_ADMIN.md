@@ -104,7 +104,7 @@ in there already is everything ([SECURITY.md](SECURITY.md), "someone with root")
 | | `google.relink <label>` | the host sends you the sign-in link for that account |
 | **propose** - sandboxed, changes nothing live | `code.propose` | see "Code" |
 | **low** - your approval; "always allow this kind" is offered | `job.run <job>` | start one job (not the backup) |
-| | `restart <service>` | restart one service of this stack (not Neo4j, not the panel or proxy) |
+| | `restart <service>` | restart one service of this stack (not the graph database, not the panel or proxy) |
 | | `module.set <module> on\|off` | telegram, whatsapp, gmail, calendar, meetings, people, proactive |
 | | `skill.set <skill> on\|off` | through the gateway's own `config set` |
 | | `setting.set <KEY> <value>` | one of: `PROACTIVE_MODEL`, `GRAPH_LLM_MODEL`, `OWNER_TZ`, `BOT_NAME`, `GOOGLE_PRIMARY_ACCOUNT`, `NUDGE_QUIET_DAYS`, `NUDGE_RENUDGE_DAYS`, `HEALTH_DISK_WARN_PCT`, each with a validator |

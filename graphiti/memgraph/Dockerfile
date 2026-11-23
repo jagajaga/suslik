@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Graphiti MCP + feeders image with the Memgraph backend (docs/MEMGRAPH.md).
+# Graphiti MCP + feeders image on Memgraph, the graph's only database.
 #
-# The upstream image the stack ran as the floating `standalone` tag (= 1.0.2-standalone, same digest), plus the
-# graphiti_memgraph adapter. GRAPH_BACKEND picks the database at run time (memgraph | neo4j), so
-# this one image serves both and the rollback to Neo4j is an env change, not a rebuild.
+# The upstream image (zepai/knowledge-graph-mcp 1.0.2-standalone, pinned by digest) plus the
+# graphiti_memgraph adapter, which replaces graphiti-core's Neo4j driver with a Memgraph one.
 #
 # The build FAILS if graphiti-core is not 0.28.2, if the patched line moved, if Neo4j-only Cypher
 # appears anywhere new in graphiti-core, or if any build-time test fails: an upgrade cannot silently

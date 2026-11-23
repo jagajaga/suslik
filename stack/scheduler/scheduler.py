@@ -77,8 +77,7 @@ def is_due(job: manifest.Job, minute: dt.datetime, last_start: float | None, now
 def missed_while_down(job: manifest.Job, now_local: dt.datetime, last_start: float | None) -> bool:
     """catch_up: a scheduled minute passed after the last start. A job that has never run has
     missed nothing: it waits for its first scheduled time. (Catching it up meant a health
-    summary of a stack still starting, and a backup stopping Neo4j the moment its module was
-    switched on.)"""
+    summary of a stack still starting, and a backup the moment its module was switched on.)"""
     if not job.catch_up or job.every or last_start is None:
         return False
     prev = job.previous_fire(now_local)

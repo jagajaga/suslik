@@ -18,7 +18,7 @@ After `./install` and five questions:
   the vault, query and extend the knowledge graph, capture notes, browse, search the web.
 - **A vault**: a directory of Markdown that survives this software. It starts empty; the
   assistant writes notes into it and the importers fill it.
-- **A knowledge graph** (Neo4j + [Graphiti]): people, places, events and how they changed
+- **A knowledge graph** ([Memgraph] + [Graphiti]): people, places, events and how they changed
   over time, with a people registry on top.
 - **Operations**: a scheduler, a health monitor that messages you when something breaks,
   update checks, hourly vault snapshots.
@@ -50,7 +50,7 @@ encrypted backups.
  .                     |    +-----+------+-----+-----+   |    | CouchDB (sync)   |        .
  .                     |          |  net "graph"|        |    | media proxy      |        .
  .   +-----------------+---+   +--+-------------+--+     |    +------------------+        .
- .   | VAULT (Markdown)    |   | Neo4j              |    +--> Google APIs                 .
+ .   | VAULT (Markdown)    |   | Memgraph           |    +--> Google APIs                 .
  .   +----------+----------+   +--------------------+                                     .
  .              ^                        ^                                                .
  .              |    importers, feeders, | health, snapshots, secrets-apply               .
@@ -250,5 +250,6 @@ importers understand today: [docs/LANGUAGE_PACK.md](docs/LANGUAGE_PACK.md).
 
 [OpenClaw]: https://github.com/openclaw/openclaw
 [Graphiti]: https://github.com/getzep/graphiti
+[Memgraph]: https://github.com/memgraph/memgraph
 [restic]: https://restic.net
 [rclone]: https://rclone.org

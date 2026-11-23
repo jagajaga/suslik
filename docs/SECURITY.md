@@ -9,7 +9,7 @@ of it. This page says what it defends, how, and where the defence ends.
 | Asset | Where it lives |
 |---|---|
 | The vault (notes, chat and mail history in plain text) | `VAULT_HOST_DIR` on the server |
-| The knowledge graph (facts extracted from the vault) | Neo4j volume |
+| The knowledge graph (facts extracted from the vault) | Memgraph's snapshots and write-ahead log in `DATA_DIR/memgraph` |
 | Secrets: model keys, bot token, Google refresh tokens, WhatsApp key, backup password | `secrets.env`, `.env`, `STATE_DIR/secrets/`, module data directories |
 | The assistant's ability to act: send you messages, write notes, browse, create drafts and events | the gateway container |
 
@@ -29,10 +29,10 @@ Each is asserted by a test (`tests/test_stack.py`, `tests/test_dockerproxy.py`,
 
 | Default | Detail |
 |---|---|
-| Nothing is published except the auth proxy, and that on `127.0.0.1` | Neo4j, CouchDB, the gateway, the panels and the tool servers have no host port. Opening the proxy to the network requires domain mode; the installer refuses the combination "local mode + public bind" |
+| Nothing is published except the auth proxy, and that on `127.0.0.1` | Memgraph, CouchDB, the gateway, the panels and the tool servers have no host port. Opening the proxy to the network requires domain mode; the installer refuses the combination "local mode + public bind" |
 | The bot answers one Telegram id | `dmPolicy: allowlist`, groups disabled. A stranger's message is dropped before the model sees it |
 | A password, and in domain mode a second factor, in front of every web page | the control UI trusts exactly one address (the proxy's) to vouch for a signed-in user, and the proxy strips `Remote-*` headers sent by clients |
-| Networks are split | the gateway reaches the graph only through its two tool proxies; Neo4j, CouchDB and the panels sit on networks with no route out; services that call APIs cannot open connections to each other |
+| Networks are split | the gateway reaches the graph only through its two tool proxies; Memgraph, CouchDB and the panels sit on networks with no route out; services that call APIs cannot open connections to each other |
 | Each service gets only its own secrets | the gateway holds the model key and the bot token. It holds no Google credential, no database password, no backup or WhatsApp key |
 | Google credentials stay out of the assistant | the `google-actions` service holds them. It creates events and drafts, and makes single Gmail/Calendar/People API calls for the `gmail` skill behind that skill's gate: exact API hosts only, never send or permanent delete. No operation returns a token; invitations to guests are off until you switch them on; `GOOGLE_MAIL_TOOL=off` removes mail access |
 | Shell commands need your approval | `EXEC_MODE=ask` |
@@ -74,7 +74,7 @@ What an injected assistant **can** do with the defaults:
   The approval prompt is the last line of defence, and an approval given on reflex is none.
 
 What it **cannot** do with the defaults: send mail or delete it permanently; read Google, database or backup credentials; reach
-Neo4j, CouchDB, the Docker socket or the scheduler; message anyone but you on
+Memgraph, CouchDB, the Docker socket or the scheduler; message anyone but you on
 Telegram; open ports.
 
 Settings that remove these limits, and what each costs:
@@ -112,7 +112,7 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 Known limits of that proxy:
 
 - A job can still do anything to **this installation**: stop services, exec into the gateway
-  or Neo4j, read every secret. The proxy protects the rest of the host, not the stack from
+  or Memgraph, read every secret. The proxy protects the rest of the host, not the stack from
   its own scheduler.
 - A container it creates may run as root inside and write root-owned files into the
   installation's directories.

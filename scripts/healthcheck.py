@@ -77,16 +77,10 @@ TIMER_MAX_AGE_H = {
     "calendar-export.timer": 3, "vault-snapshot.timer": 3, "link-people.timer": 16,
     "health-summary.timer": 8 * 24,
 }
-# The live graph database: memgraph | neo4j (config/instance.env; docs/MEMGRAPH.md). The other one
-# is stopped on purpose (kept for the rollback) and is not expected to run.
-GRAPH_BACKEND = (settings.get("GRAPH_BACKEND") or "neo4j").strip().lower()
-GRAPH_DB = "memgraph" if GRAPH_BACKEND == "memgraph" else "neo4j"
 EXPECTED_CONTAINERS = [f"{PROJECT}-{svc}-1" for svc in (
-    "openclaw-gateway", "ts-openclaw", GRAPH_DB, "graphiti-mcp", "graphiti-proxy", "graph-tools",
+    "openclaw-gateway", "ts-openclaw", "memgraph", "graphiti-mcp", "graphiti-proxy", "graph-tools",
     "graph-tools-proxy", "graph-ui", "media-proxy",
 )] + settings.get_list("HEALTH_EXTERNAL_CONTAINERS")   # other stacks this host runs
-# Down on purpose while the nightly backup holds Neo4j stopped (Memgraph's backup is online).
-GRAPH_CONTAINERS = {f"{PROJECT}-neo4j-1", f"{PROJECT}-graphiti-mcp-1", f"{PROJECT}-graph-tools-1"}
 # Memgraph keeps the whole graph in RAM and refuses queries past its --memory-limit.
 MEMGRAPH_MEM_WARN = 0.85
 MCP_PROBES = {f"{PROJECT}-graph-tools-1": "recall", f"{PROJECT}-graphiti-mcp-1": "get_status"}
@@ -478,9 +472,8 @@ def check_failed_units(now: float, ctx: dict) -> list[Problem]:
 def check_containers(now: float, ctx: dict) -> list[Problem]:
     r = sh(["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"])
     rows = [tuple(l.split("\t", 1)) for l in r.stdout.splitlines() if "\t" in l]
-    skip = GRAPH_CONTAINERS if ctx["backup_running"] else set()
     expected = stack_containers() + settings.get_list("HEALTH_EXTERNAL_CONTAINERS") if HARDENED else None
-    out = container_problems(rows, skip, expected)
+    out = container_problems(rows, set(), expected)
     if not ctx["backup_running"]:
         for c, tool in MCP_PROBES.items():
             if any(p.key == f"container:{c}" for p in out):
@@ -531,17 +524,14 @@ def whatsapp_newest(state: dict) -> float | None:
 
 
 def graph_query(q: str) -> subprocess.CompletedProcess:
-    """One read query on the live graph DB, credentials read inside its container (never on argv)."""
-    if GRAPH_DB == "memgraph":
-        return sh(["docker", "exec", f"{PROJECT}-memgraph-1", "sh", "-c",
-                   'printf "%s;\\n" "$0" | mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" '
-                   '--output-format=csv', q], timeout=120)
-    return sh(["docker", "exec", f"{PROJECT}-neo4j-1", "sh", "-c",
-               'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" --format plain "$0"', q], timeout=120)
+    """One read query on the graph (Memgraph), credentials read inside its container (never on argv)."""
+    return sh(["docker", "exec", f"{PROJECT}-memgraph-1", "sh", "-c",
+               'printf "%s;\\n" "$0" | mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" '
+               '--output-format=csv', q], timeout=120)
 
 
 def parse_graph_time(val: str) -> float | None:
-    """Neo4j prints 2026-06-17T14:56Z, Memgraph 2026-06-17T14:56:00.000000+00:00[Etc/UTC]."""
+    """Memgraph prints 2026-06-17T14:56:00.000000+00:00[Etc/UTC]; plain ISO forms parse as well."""
     val = re.sub(r"\[[^\]]*\]$", "", val.strip().strip('"')).replace("Z", "+00:00")
     try:
         return dt.datetime.fromisoformat(val).timestamp()
@@ -615,13 +605,12 @@ def check_resources(now: float, ctx: dict) -> list[Problem]:
         mem = {l.split(":")[0]: int(l.split()[1]) for l in f if l.split()[1:]}
     if mem.get("MemAvailable", 1 << 40) < MEM_AVAILABLE_MIN_KB:
         out.append(Problem("memory", f"only {mem['MemAvailable'] // 1024} MB RAM available"))
-    if GRAPH_DB == "memgraph":
-        r = graph_query("SHOW STORAGE INFO")
-        if r.returncode == 0:
-            info = dict(row for row in csv.reader(r.stdout.splitlines()) if len(row) == 2)
-            p = memgraph_memory_problem(info)
-            if p:
-                out.append(p)
+    r = graph_query("SHOW STORAGE INFO")
+    if r.returncode == 0:
+        info = dict(row for row in csv.reader(r.stdout.splitlines()) if len(row) == 2)
+        p = memgraph_memory_problem(info)
+        if p:
+            out.append(p)
     return out
 
 

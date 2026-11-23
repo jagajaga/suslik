@@ -1,7 +1,7 @@
 # Module `backup`: nightly encrypted backups
 
-`scripts/backup.py` backs up the vault, the Neo4j graph (it stops Neo4j briefly for a
-consistent dump), the checkout with its settings and secrets, and the modules' data into a
+`scripts/backup.py` backs up the vault, the Memgraph graph (an online snapshot: nothing is
+stopped), the checkout with its settings and secrets, and the modules' data into a
 [restic] repository reached through any [rclone] remote. restic encrypts on the server; the
 storage provider sees ciphertext only. After the backup it restores a sample and compares it.
 
@@ -38,28 +38,27 @@ started through the socket proxy:
 
 | Step | Container | What it can touch |
 |---|---|---|
-| wait until no importer is writing to the graph (at most 45 min, then the dump is skipped and the backup marked `partial`) | — | — |
-| stop Neo4j, dump it, start it | `neo4j-admin` (no network) | the graph volume; `DATA_DIR/backups/staging/neo4j`, emptied first (the dump tool overwrites without truncating) |
-| the two graph servers must answer a real call again | — | restarted once if not |
+| wait until no importer is writing to the graph (at most 45 min, then the snapshot is skipped and the backup marked `partial`) | — | — |
+| `CREATE SNAPSHOT` in the running Memgraph, then the new snapshot file hard-linked into `DATA_DIR/backups/staging/memgraph` | `memgraph` (through `docker exec`) | the graph's own snapshot directory |
 | online copies of every SQLite database (people registry, promises, importer state) | — (the scheduler) | read-only on the source |
 | `restic backup`, `forget`, `check` (Sundays: prune and read back 10 %) | `backup` (restic + rclone, no Docker access) | the checkout, the vault and the data directory read-only; `DATA_DIR/backups` read-write |
 | optional `rclone sync` to `BACKUP_MIRROR` | `backup` | the same |
-| restore test | `backup`, `neo4j-restore` (no network, a scratch directory, never the live graph) | `DATA_DIR/backups/restore-test`, removed afterwards |
+| restore test | `backup`, `memgraph-restore` (no network, a scratch directory, never the live graph) | `DATA_DIR/backups/restore-test`, removed afterwards |
 
 Backed up: the checkout (code, `config/`, `secrets.env`, `.env`, `state/`, the registry and
 the assistant's state), the vault, the data directory (importer state, the media store and its
-keys, job state), the graph dump, the SQLite copies, the importers' watermarks. Left out:
+keys, job state), the graph snapshot, the SQLite copies, the importers' watermarks. Left out:
 caches and toolchains, importer media that is already in the media store, the backup's own
-scratch areas, its password and remote credentials.
+scratch areas, its password and remote credentials, and Memgraph's live files (they change
+while restic reads them; the snapshot in the staging area is the consistent copy).
 
 The **restore test** restores the staging area and sample files from the new snapshot, checks
 every staged file against its SHA-256, runs `PRAGMA integrity_check` on every SQLite copy, and
-loads the graph dump into a throwaway Neo4j, where the entity, fact, episode, node and
-relationship counts must equal the counts taken from the live graph just before the dump.
+boots the graph snapshot in a throwaway Memgraph, where the entity, fact, episode, node and
+relationship counts must equal the counts taken from the live graph just before the snapshot.
 
-If the scheduler container is restarted while Neo4j is stopped for the dump (an update in the
-middle of the night), the `backup-recover` job starts Neo4j again within ten minutes and
-marks the run as failed.
+If the scheduler container is restarted in the middle of a run (an update in the middle of the
+night), the `backup-recover` job marks the run as failed within ten minutes.
 
 ## Results
 
@@ -76,9 +75,11 @@ docker exec -it <project>-scheduler-1 python3 scripts/backup.py restic restore l
     --target <DATA_DIR>/backups/restore --include <path>
 ```
 
-- **Graph:** `scripts/stack stop neo4j`, put `neo4j.dump` into `DATA_DIR/backups/staging/neo4j/`,
-  `scripts/stack run --rm neo4j-admin neo4j-admin database load neo4j --from-path=/backups --overwrite-destination=true`,
-  `scripts/stack start neo4j`.
+- **Graph:** `scripts/stack stop memgraph`; move `DATA_DIR/memgraph/data/snapshots` and
+  `DATA_DIR/memgraph/data/wal` aside; put the restored `staging/memgraph/memgraph.snapshot` into
+  a new, empty `DATA_DIR/memgraph/data/snapshots/` (owned by the installation's user);
+  `scripts/stack start memgraph`. It recovers from the snapshot at start (minutes for a large
+  graph: the vector and text indexes are rebuilt).
 - **SQLite:** the copies are in `staging/sqlite/`, named after their path with `/` → `__`;
   `manifest.json` maps each back. Stop the owning service before copying one back.
 - **From another machine** (server lost): install restic and rclone, re-create the rclone
@@ -87,11 +88,12 @@ docker exec -it <project>-scheduler-1 python3 scripts/backup.py restic restore l
 
 ## Checked by the install test (`E2E_FULL=1`)
 
-On a clean machine with a small synthetic graph: the job succeeds in the scheduler; the dump is
-taken with Neo4j stopped and Neo4j comes back with its data; the restore test loads the dump
-and finds the live counts; SQLite copies pass their integrity check; the repository holds no
-readable text; a second night's run replaces the dump and does not scan its own staging area;
-two snapshots are listed; a Neo4j left stopped by a killed run is started by `backup-recover`.
+On a clean machine with a small synthetic graph: the job succeeds in the scheduler; the graph
+snapshot is taken online and the live graph is never restarted; the restore test boots the
+snapshot and finds the live counts; SQLite copies pass their integrity check; the repository
+holds no readable text; a second night's run replaces the snapshot and does not scan its own
+staging area; two snapshots are listed; a run killed mid-way is recorded as failed by
+`backup-recover`, and the next run succeeds.
 
 **Not checked:** a cloud remote, the weekly prune and data read-back, a restore onto a new
 machine, hours-long runs on a large graph.

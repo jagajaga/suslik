@@ -155,7 +155,7 @@ def main(argv=None):
         print(f"no people registry at {a.db} yet; nothing to link.")
         return 0
     from neo4j import GraphDatabase
-    driver = GraphDatabase.driver(os.environ.get("NEO4J_URI", "bolt://neo4j:7687"),
+    driver = GraphDatabase.driver(os.environ.get("NEO4J_URI", "bolt://memgraph:7687"),
                                   auth=(os.environ.get("NEO4J_USER", "neo4j"), os.environ.get("NEO4J_PASSWORD", "")))
     try:
         run(driver, a.db, a.dry_run, a.examples)

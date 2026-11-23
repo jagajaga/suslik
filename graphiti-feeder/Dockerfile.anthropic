@@ -9,7 +9,7 @@ WORKDIR /app/mcp
 RUN uv pip install "anthropic<1"
 
 # The Memgraph adapter, exactly as graphiti/memgraph/Dockerfile installs it (patch + build-time tests),
-# so GRAPH_BACKEND works here too. compose passes ./graphiti/memgraph as the `graphiti-memgraph` context.
+# so this image writes to Memgraph too. compose passes ./graphiti/memgraph as the `graphiti-memgraph` context.
 ARG SITE=/app/mcp/.venv/lib/python3.11/site-packages
 COPY --from=graphiti-memgraph graphiti_memgraph ${SITE}/graphiti_memgraph
 COPY --from=graphiti-memgraph patch_graphiti.py test_build.py /tmp/graphiti-memgraph/

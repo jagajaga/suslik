@@ -14,11 +14,18 @@ FROM tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c60
 
 FROM ${OPENCLAW_BASE}
 ARG WITH_BROWSER=1
+# The oldest Chromium this image may ship: Debian's security fix that the image scan asks for.
+# Raising it is also what makes a cached build of this layer install a fresh one; a newer
+# security release is fine. (Debian keeps only the newest in its index, so not an exact pin.)
+ARG CHROMIUM_MIN=156.0.8078.108-1~deb12u1
 USER root
 COPY --from=tailscale-cli /usr/local/bin/tailscale /usr/local/bin/tailscale
 RUN if [ "$WITH_BROWSER" = 1 ]; then \
       apt-get update \
    && apt-get install -y --no-install-recommends chromium fonts-liberation ca-certificates \
+   && installed="$(dpkg-query -W -f '${Version}' chromium)" \
+   && if ! dpkg --compare-versions "$installed" ge "$CHROMIUM_MIN"; then \
+        echo "chromium $installed is older than CHROMIUM_MIN $CHROMIUM_MIN" >&2; exit 1; fi \
    && rm -rf /var/lib/apt/lists/* \
    && mkdir -p /home/node/.cache/chromium/chrome-linux \
    && ln -sf /usr/bin/chromium /home/node/.cache/chromium/chrome-linux/chrome \

@@ -59,7 +59,7 @@ for i in $(seq 0 $((N-1))); do
     gmail-feeder --all-accounts --shard ${i}/${N} \
     >"$G/feed-shard-${i}.log" 2>&1 </dev/null &
   pids+=($!)
-  sleep 2   # stagger sink inits so N schema-create calls don't hit Neo4j at once
+  sleep 2   # stagger sink inits so N schema-create calls don't hit the graph at once
 done
 wait "${pids[@]}"
 

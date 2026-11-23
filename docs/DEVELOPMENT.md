@@ -33,7 +33,7 @@ and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your mac
 | Workflow | Runs | When |
 |---|---|---|
 | `test.yml` | `make lint`, `make guard` (owner literals, the keyed deny-list, gitleaks), gitleaks on the new commits | every push and pull request |
-| | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Neo4j | every push and pull request |
+| | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Memgraph | every push and pull request |
 | | `make compose`, `make go`, the `suslik.yml` suites, the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
 | | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
@@ -46,8 +46,8 @@ and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your mac
 `pytest` runs against an invented installation (`tests/fixtures/instance.env`, "Alex
 Example") and never reads `config/instance.env`. Tests marked `live` need the author's own
 graph and are deselected by `pytest.ini`. A few tests skip themselves when what they compare
-with is not there (a real `config/instance.env`, a scratch Neo4j named by
-`PEOPLE_GRAPH_TEST_NEO4J`); `make test-clean` and CI provide the Neo4j.
+with is not there (a real `config/instance.env`, a scratch Memgraph named by
+`PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
 
 The guard (`tests/test_no_owner_literals.py`) fails when tracked code contains a home
 directory path, a hard-coded container name or — on a machine that has one — a value from
@@ -68,7 +68,7 @@ fails when one is missing.
 
 | What | Pinned how | Where | Who proposes an update |
 |---|---|---|---|
-| Service images (Neo4j, the graph server, Caddy, Authelia, CouchDB, Tailscale, Python for the socket proxy and the Google service) | `name:version@sha256:digest` | `stack/compose.yml` | Dependabot (`docker-compose`) |
+| Service images (Memgraph, the graph server's base, Caddy, Authelia, CouchDB, Tailscale, Python for the socket proxy and the Google service) | `name:version@sha256:digest` | `stack/compose.yml` | Dependabot (`docker-compose`) |
 | Base images of built images | `FROM name:version@sha256:digest` | each `Dockerfile` | Dependabot (`docker`) |
 | The gateway base (OpenClaw) | the same, as an `ARG` default | `stack/gateway/Dockerfile` **and** the default in `stack/compose.yml` | by hand; the two must agree (`pins.py check`) |
 | Python packages in images | exact versions with hashes, installed with `--require-hashes` | `<image>/requirements.in` → `requirements.txt` | Dependabot (`pip`), or `make lock` |

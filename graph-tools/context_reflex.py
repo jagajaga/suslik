@@ -59,7 +59,7 @@ _ensure_gazetteer_importable()
 import gazetteer as _gz  # noqa: E402 (after path fix)
 
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
-import graph_backend as gb  # noqa: E402  (Neo4j / Memgraph differences)
+import graph_backend as gb  # noqa: E402  (Memgraph specifics)
 
 if TYPE_CHECKING:
     from engine import Engine
@@ -89,7 +89,7 @@ def _one_liner(engine: "Engine", uid: str | None, canonical: str, person=None) -
     with engine.driver.session() as s:
         for ns in nss:
             # 1. Try entity summary (the partner node, by any of their names, any case:
-            #    gb.lower_in is `toLower(n.name) IN $nms`, also where toLower() folds ASCII only).
+            #    gb.lower_in, since Memgraph's toLower() folds ASCII only).
             rec = s.run(
                 "MATCH (n:Entity {group_id:$g}) WHERE " + gb.lower_in("n.name", "nms") + " "
                 "RETURN n.summary AS summ LIMIT 1",

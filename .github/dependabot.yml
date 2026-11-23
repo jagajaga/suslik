@@ -23,6 +23,7 @@ updates:
 
   - package-ecosystem: docker
     directories:
+      - /graphiti/memgraph
       - /graph-tools
       - /graph-ui
       - /media-proxy
@@ -46,9 +47,6 @@ updates:
     commit-message: { prefix: "chore(stack)" }
     # One pull request per service image: each of these is an upgrade with its own notes
     # (a database, the login portal, the proxy), not something to merge in a bundle.
-    ignore:
-      - dependency-name: neo4j
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]   # stay on the 5.26 LTS line
 
   - package-ecosystem: pip
     directories:

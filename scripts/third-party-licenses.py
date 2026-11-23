@@ -81,8 +81,10 @@ GO = {
 # Images and downloaded programs: licence, source, how this tree uses it.
 PROGRAMS = {
     "ghcr.io/openclaw/openclaw": ("MIT", "https://github.com/openclaw/openclaw", "base of the gateway image"),
-    "neo4j": ("GPL-3.0-only", "https://github.com/neo4j/neo4j", "database service (Community Edition), over Bolt"),
-    "zepai/knowledge-graph-mcp": ("Apache-2.0", "https://github.com/getzep/graphiti", "graph service; base of the feeder image"),
+    "memgraph/memgraph": ("BUSL-1.1", "https://github.com/memgraph/memgraph",
+                          "graph database service (Community), over Bolt; see docs/LICENSING.md"),
+    "zepai/knowledge-graph-mcp": ("Apache-2.0", "https://github.com/getzep/graphiti",
+                                  "base of the graph service and feeder image (graphiti/memgraph)"),
     "caddy": ("Apache-2.0", "https://github.com/caddyserver/caddy", "web front and internal proxies"),
     "authelia/authelia": ("Apache-2.0", "https://github.com/authelia/authelia", "sign-in service"),
     "couchdb": ("Apache-2.0", "https://github.com/apache/couchdb", "database of the sync module"),
@@ -206,7 +208,7 @@ def unknown(root: str = ROOT) -> list[str]:
 
 
 # ── the document ─────────────────────────────────────────────────────────────────────────
-COPYLEFT = re.compile(r"\bA?GPL|LGPL|MPL|none declared")
+COPYLEFT = re.compile(r"\bA?GPL|LGPL|MPL|BUSL|none declared")
 
 
 def _v(versions) -> str:
@@ -239,7 +241,7 @@ def render(root: str = ROOT) -> str:
         "  decrypted as data) and `whatsapp-chat-exporter` (MIT, by `patch_vcard.py`: contact cards).",
         "- **MPL-2.0** (`certifi`, `jinxed`, `tqdm`, `ca-certificates`): used unmodified; their",
         "  source is where the version below is published.",
-        "- **GPL, AGPL** (Neo4j, `tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them",
+        "- **GPL, AGPL** (`tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them",
         "  — an image that contains them, for instance — must offer their source. This project",
         "  only downloads them from their publishers; the sources are at the URLs below. `tdl` is",
         "  run as a separate program and is not linked with this project's code. `wa-crypt-tools`",
@@ -247,6 +249,11 @@ def render(root: str = ROOT) -> str:
         "  container they run as one program, which the GPL allows under this project's AGPL.",
         "- **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not",
         "  shipped, pinned or linked; the host runs them as separate programs. Listed below.",
+        "- **Business Source License 1.1** (Memgraph Community, the graph database): source-available,",
+        "  not open source. Its grant allows production use for your own internal purposes only, not",
+        "  distributing it or offering it to third parties as a service; each version becomes",
+        "  Apache-2.0 four years after release. Pulled from its publisher, never modified; see",
+        "  docs/LICENSING.md.",
         "- **No licence** (`livesync-bridge`): see docs/modules/sync.md before enabling `sync`.",
         "",
         "## Images and programs",
@@ -283,7 +290,7 @@ def render(root: str = ROOT) -> str:
         lines.append(f"| `{name}` | {_v(go[name])} | {GO.get(name, '?')} |")
     copyleft = sorted({f"`{n}`" for n, (lic, _, _) in PROGRAMS.items() if n in prog and COPYLEFT.search(lic)}
                       | {f"`{n}`" for n in py if COPYLEFT.search(PYPI.get(n, "")) and "GPL" in PYPI.get(n, "")})
-    lines += ["", f"Copyleft or unlicensed, in summary: {', '.join(copyleft)}.", ""]
+    lines += ["", f"Copyleft, source-available or unlicensed, in summary: {', '.join(copyleft)}.", ""]
     return "\n".join(lines)
 
 

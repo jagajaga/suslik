@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Functional MCP probe: does this MCP server answer a real tool call that touches Neo4j?
+"""Functional MCP probe: does this MCP server answer a real tool call that touches the graph?
 
-Container health checks only prove the HTTP port is open; after a Neo4j restart (nightly backup)
-a server can be "healthy" while its driver is wedged. This speaks streamable-HTTP MCP to the
+Container health checks only prove the HTTP port is open; after a graph database restart a
+server can be "healthy" while its driver is wedged. This speaks streamable-HTTP MCP to the
 server on 127.0.0.1:8000/mcp and calls one cheap read-only tool. It is run INSIDE the target
 container (both images ship python3), fed on stdin:
 
@@ -17,9 +17,9 @@ import urllib.request
 
 URL = "http://127.0.0.1:8000/mcp"
 CALLS = {
-    # graph-tools: a fulltext lookup of a term that matches nothing -> one cheap Neo4j round trip
+    # graph-tools: a fulltext lookup of a term that matches nothing -> one cheap graph round trip
     "recall": {"terms": ["zz-backup-probe-zz"], "limit": 1},
-    # graphiti-mcp: its own status tool runs a Neo4j query and reports the connection state
+    # graphiti-mcp: its own status tool runs a graph query and reports the connection state
     "get_status": {},
 }
 ERROR_MARKERS = ("ServiceUnavailable", "SessionExpired", "Connection refused", "defunct",
