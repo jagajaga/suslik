@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The owner's people registry (suslik `people-registry` skill), as the meetings service sees it.
+"""The owner's people registry (the bot's `people-registry` skill), as the meetings service sees it.
 
 The registry is the single authority on who is who across Telegram, Google Contacts, the calendar,
-email, phone and meeting voices. Its code and SQLite database live in suslik and are mounted
+email, phone and meeting voices. Its code and SQLite database live in the bot's part of the repository and are mounted
 into the container (code read-only, database read-write). Nothing is vendored: the modules are
 imported from PEOPLE_REGISTRY_DIR at runtime, and everything fails open - without the registry the
 people endpoints answer 503 and voices work exactly as before.

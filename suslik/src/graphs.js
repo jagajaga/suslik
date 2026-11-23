@@ -3,7 +3,7 @@
 // The Graphs section of the apps (a tab of graphs that also helps debug the people database): his circles, one person's ties, how he knows someone, recent meetings with the
 // people and topics they share, who is fading or new, and the graph's health and data problems with their fixes.
 //
-// graph-tools (suslik) builds every view from Memgraph and the people registry on plain HTTP routes
+// graph-tools (the bot) builds every view from Memgraph and the people registry on plain HTTP routes
 // (GET /graphs/<view>, graph-tools/graphs_api.py) on the bot's compose network, which this container joins. This
 // module checks the owner's request, clamps its parameters, caches the answers (stale ones are served while a fresh
 // one is fetched: the network takes ~1 s and the pulse ~4 s cold) and hides the backend. Contract: docs/API.md

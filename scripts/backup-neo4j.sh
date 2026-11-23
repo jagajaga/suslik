@@ -32,7 +32,7 @@ docker-compose stop neo4j
 trap 'docker-compose start neo4j' EXIT    # ALWAYS bring the DB back, even if the dump fails
 
 docker run --rm \
-  -v suslik_neo4j_data:/data \
+  -v "${COMPOSE_PROJECT_NAME:-suslik}_neo4j_data":/data \
   -v "$OUT_DIR":/backups \
   neo4j:5.26.0 \
   neo4j-admin database dump neo4j --to-path=/backups --overwrite-destination=true

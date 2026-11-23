@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """People registry integration: search, person cards, "same person?" answers, and voices linked to people.
 
-Runs against a minimal fake of suslik's registry (tests/fake_registry). Point PEOPLE_REGISTRY_DIR at
+Runs against a minimal fake of the bot's registry (tests/fake_registry). Point PEOPLE_REGISTRY_DIR at
 a checkout of the real skill (openclaw/skills/people-registry) to run the same tests against it.
 """
 

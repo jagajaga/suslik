@@ -176,7 +176,7 @@ def _pretty_email(email: str) -> str:
 
 
 class Contacts:
-    """Google Contacts export (suslik data/contacts.json): names by email + nicknames."""
+    """Google Contacts export (the bot's data/contacts.json): names by email + nicknames."""
 
     def __init__(self, path: Path | None):
         self.path = path
@@ -200,7 +200,7 @@ class Contacts:
 
 
 class Calendar:
-    """Calendar export (suslik data/calendar-events.jsonl, hourly, past events only)."""
+    """Calendar export (the bot's data/calendar-events.jsonl, hourly, past events only)."""
 
     MIN_OVERLAP = 0.3   # an event must cover this share of the meeting (or 10 minutes) to count
     MAX_EVENT_HOURS = 8  # longer "events" are listings (a week-long pop-up, a conference), not meetings
@@ -322,7 +322,7 @@ class Calendar:
 
 
 class Upcoming(Calendar):
-    """What is on the owner's calendar now: suslik data/calendar-upcoming.jsonl (the hourly export's
+    """What is on the owner's calendar now: the bot's data/calendar-upcoming.jsonl (the hourly export's
     window from 24 h ago to 7 days ahead, same records as calendar-events.jsonl plus self_response and
     time_zone). For the live meeting assistant: GET /v1/calendar/current."""
 
@@ -370,7 +370,7 @@ class Upcoming(Calendar):
 
 
 class Roster:
-    """People the owner's bot already knows (suslik graphiti-feeder/roster.json: Telegram names)."""
+    """People the owner's bot already knows (the bot's graphiti-feeder/roster.json: Telegram names)."""
 
     def __init__(self, path: Path | None):
         self.path = path
