@@ -105,7 +105,8 @@ def diff_signature(old: list, new: list) -> tuple[list, list]:
 def plan(now: datetime, cfg_brief: dict, state_days: dict, early_tomorrow: bool) -> tuple[str, date] | None:
     """What to do at `now`: ("evening", tomorrow) | ("morning", today) | ("changes", today) | None.
 
-    state_days: {YYYY-MM-DD: {"mode": "evening"|"morning", ...}} of briefs already handled.
+    state_days: {YYYY-MM-DD: {"mode": "evening"|"morning", "sent": bool, ...}} of briefs already handled;
+    a morning run that found the day empty ("sent": False) is tried again while the window is open.
     early_tomorrow: tomorrow's first meeting is too early for a morning brief.
     """
     today = now.date()
@@ -115,7 +116,9 @@ def plan(now: datetime, cfg_brief: dict, state_days: dict, early_tomorrow: bool)
         return ("evening", tomorrow)
     if C.due_window(now, cfg_brief["time"], MORNING_WINDOW_H):
         done = state_days.get(today.isoformat())
-        if done is None:
+        # An empty morning is not a sent brief: the calendar may fill later in the window
+        # (a sync that lands after brief.time), and the day must still get its brief.
+        if done is None or (done.get("mode") == "morning" and done.get("sent") is False):
             return ("morning", today)
         if done.get("mode") == "evening" and not done.get("checked"):
             return ("changes", today)

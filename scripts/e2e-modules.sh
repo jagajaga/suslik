@@ -22,8 +22,10 @@ print(sum(all(n in t for n in sys.argv[2:]) for t in texts))' "$OWNER_ID" "$@"; 
 llm_asked() { calls | python3 -c '
 import json, sys
 print(sum(c["kind"] == "llm" and c["method"] == "messages" and sys.argv[1] in c["params"].get("system", "") for c in json.load(sys.stdin)))' "$1"; }
-# job_at ISO JOB: run a job with the proactive jobs" clock set (they send inside time windows).
-job_at() { sh_in "docker exec -e PROACTIVE_NOW=$1 mybot-scheduler-1 python3 stack/scheduler/scheduler.py --once $2" >/dev/null 2>&1; }
+# job_at ISO JOB: run a job with the proactive jobs' clock set (they send inside time windows).
+# The running scheduler also starts these jobs on the real clock; while one of its runs holds the
+# job, --once answers busy, so try again (as run_job does).
+job_at() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do sh_in "docker exec -e PROACTIVE_NOW=$1 mybot-scheduler-1 python3 stack/scheduler/scheduler.py --once $2" >/dev/null 2>&1 && return 0; sleep 10; done; return 1; }
 seed() { sh_in "python3 tests/e2e/seed_modules.py $* && chown -R 1000:1000 $IN $VAULT $DATA"; }
 add_module() { if sh_in "./install module add $1" >/dev/null 2>&1; then ok "module add $1"; else bad "module add $1"; fi; }
 # setting KEY VALUE: change one line of config/instance.env the way the installer does.
@@ -31,7 +33,7 @@ setting() { sh_in "python3 -c \"import sys; sys.path.insert(0, 'scripts'); impor
 doctor() { if sh_in "./install doctor $1"; then ok "doctor $1${2:+ ($2)}"; else bad "doctor $1"; fi; }
 
 modules_people_proactive() {
-  local today yesterday before; today="$(inside date -u +%F)"; yesterday="$(inside date -u -d @$(( $(date +%s) - 86400 )) +%F)"; before="$(sent)"
+  local today before; today="$(inside date -u +%F)"; before="$(sent)"
 
   say "== 11. modules: people and proactive on an installation with nothing imported =="
   add_module people
@@ -42,7 +44,9 @@ modules_people_proactive() {
   for job in people-digest people-notes proactive-brief proactive-promises proactive-nudges; do
     if run_job "$job"; then ok "job $job succeeds with no source at all"; else bad "job $job on an empty installation"; fi
   done
-  if job_at "${yesterday}T08:35:00" proactive-brief; then ok "the brief's send window on an empty day: nothing to say, no failure"; else bad "brief in its send window on an empty day"; fi
+  # Today's window, before the calendar has anything: what the scheduler's own run does when CI
+  # happens to run in the morning. The day must still get its brief once the meeting arrives (13).
+  if job_at "${today}T08:35:00" proactive-brief; then ok "the brief's send window on an empty day: nothing to say, no failure"; else bad "brief in its send window on an empty day"; fi
   check "the meeting digest finds no meetings and stops cleanly" sched "bash -c 'cd proactive && python3 digest.py'"
   [ "$(sent)" = "$before" ] && ok "nothing was sent to the owner about nothing" || bad "a message was sent from an empty installation"
 
@@ -66,12 +70,13 @@ modules_people_proactive() {
   if run_job proactive-promises; then ok "job proactive-promises"; else bad "job proactive-promises"; fi
   check "a promise was found in the chat by the model stand-in and stored" sh_in "tail -5 $JOBLOGS/proactive-promises.log | grep -q '\"new\": 1'"
   [ "$(llm_asked 'explicit commitments')" -ge 1 ] && ok "the chat excerpt went to the configured model endpoint" || bad "the model endpoint was not asked"
-  if job_at "${today}T08:35:00" proactive-brief; then ok "job proactive-brief in its send window"; else bad "job proactive-brief"; fi
+  if job_at "${today}T09:05:00" proactive-brief; then ok "job proactive-brief in its send window, after an empty run earlier that morning"; else bad "job proactive-brief"; fi
   [ "$(sent 'Route planning' 'Jordan Rivera' 'E2E-LINE' 'Dana Whitfield (not in your people yet)')" = 1 ] \
     && ok "the brief reached the owner: the meeting, the known guest with the model's line, the unknown guest" \
     || bad "the brief did not arrive as expected"
-  job_at "${today}T08:50:00" proactive-brief || true
-  [ "$(sent 'Route planning')" = 1 ] && ok "the brief is sent once a day" || bad "the brief was sent twice"
+  job_at "${today}T09:20:00" proactive-brief || true
+  local briefs; briefs="$(sent 'Route planning')"
+  [ "$briefs" = 1 ] && ok "the brief is sent once a day" || bad "the brief was sent $briefs times, not once"
   if run_job proactive-nudges; then ok "job proactive-nudges"; else bad "job proactive-nudges"; fi
   check "the meeting digest renders the recorded meeting (dry run)" \
     sched "bash -c 'cd proactive && python3 digest.py --dry-run --jobs e2e-meeting-1 --out-dir $DATA/e2e-out && grep -q \"Take the 60 m rope\" $DATA/e2e-out/digest-e2e-meeting-1.txt'"
