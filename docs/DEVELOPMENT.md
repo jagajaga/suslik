@@ -25,13 +25,20 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
+A pull request has one check to wait for: **CI verdict** (`test.yml`), which passes when every
+job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
+files it changes and lists them in the run's summary; a docs-only change runs the guards, lint
+and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your machine.
+
 | Workflow | Runs | When |
 |---|---|---|
-| `test.yml` | `make lint`, `make guard`, `make test` on Python 3.11 and 3.12 with a scratch Neo4j, `make compose`, `make go` | every push and pull request |
+| `test.yml` | `make lint`, `make guard` (owner literals, the keyed deny-list, gitleaks), gitleaks on the new commits | every push and pull request |
+| | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Neo4j | every push and pull request |
+| | `make compose`, `make go`, the `suslik.yml` suites, the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
 | | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
-| `install.yml` | `make e2e` | every pull request and push to `main` |
+| `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |
-| `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pull requests that touch an image, release tags |
+| `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |
 | `release.yml` | the GitHub release with a changelog | a tag `vX.Y.Z` |
 
 ### Tests

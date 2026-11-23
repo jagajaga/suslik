@@ -2,24 +2,35 @@
 # suite. The repository-wide guards (secrets, the keyed deny-list, owner literals, licences,
 # workflows) cover suslik/ in test.yml. GitHub-hosted runners only: nothing here deploys.
 # Every job runs a scripts/dev command, so the same command works on a laptop.
+# test.yml calls this for pull requests and pushes to main, each part only when the pull request
+# touches it (scripts/ci-changes.py); by hand both parts run.
 name: suslik
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    inputs:
+      gateway:
+        type: boolean
+        default: true
+      meetings:
+        type: boolean
+        default: true
   workflow_dispatch:
+    inputs:
+      gateway:
+        type: boolean
+        default: true
+      meetings:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: suslik-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   gateway:
     name: gateway (feature registry, node tests, image build)
+    if: inputs.gateway
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,6 +49,7 @@ jobs:
 
   meetings:
     name: meetings service (python 3.12, its own requirements)
+    if: inputs.meetings
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

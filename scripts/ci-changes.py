@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Decide which jobs of a pull request's CI run need to run (.github/workflows/test.yml).
+
+    ci-changes.py --event EVENT [--base SHA] [--head SHA] [--summary FILE]
+
+Prints `key=value` lines for $GITHUB_OUTPUT:
+
+    pythons    JSON list of the Python versions the unit tests run on
+    shards     JSON list of the PYTEST_SHARD values ("i/n") each version is split into (tests/conftest.py)
+    gateway    true/false   suslik/ gateway suite (suslik.yml)
+    meetings   true/false   suslik/meetings suite (suslik.yml)
+    compose    true/false   `make compose`
+    go         true/false   `make go`
+    install    true/false   the from-scratch install test, quick profile (install.yml)
+    images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
+
+The privacy guards (`make guard`: the owner-literal scan, the keyed deny-list, gitleaks on the
+exported tree), gitleaks on the new commits and `make lint` are not decided here: they run on
+every pull request.
+
+Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
+request whose base cannot be read runs everything but the images, which images.yml builds and
+scans on main, nightly and on tags.
+
+For a pull request, the changed files are `git diff --name-only BASE...HEAD` (the whole pull
+request, not the last push). A file counts as:
+
+    docs      *.md, or anything under docs/
+    gateway   suslik/ outside suslik/meetings/
+    meetings  suslik/meetings/
+    go        telegram-backup/tools/
+    code      everything else
+
+The unit tests run on both Pythons when any `code` file changed, otherwise on the newest only
+(the tests that read docs, suslik/ and the Go tools still run once). Stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PYTHONS = ["3.11", "3.12"]
+SHARDS = 3
+SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD values
+
+# CI's own plumbing: a change runs every cheap job, so the change is tested by the jobs it moves.
+CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
+            "scripts/dev", "Makefile"}
+# What the from-scratch install exercises directly; the rest of the tree is covered by the install
+# test on every push to main and nightly.
+INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-", "scripts/publish-export.sh",
+                    "scripts/sync-secrets.sh", "scripts/logins", "scripts/healthcheck.py", "scripts/pins.py",
+                    "config/", "stack/", "tests/e2e/", "selfadmin/vaults/", "secrets.template.env",
+                    "suslik/meetings/server/Dockerfile", "suslik/meetings/server/requirements",
+                    ".github/workflows/install.yml", "scripts/dev", "Makefile")
+COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env")
+GO_PREFIXES = ("telegram-backup/tools/",)
+# A change to any of these rebuilds and rescans every image.
+IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
+               "scripts/pins.py"}
+
+
+def area(path: str) -> str:
+    if path.startswith("suslik/meetings/"):
+        return "meetings"
+    if path.endswith(".md") or path.startswith("docs/"):
+        return "docs"
+    if path.startswith("suslik/"):
+        return "gateway"
+    if path.startswith(GO_PREFIXES):
+        return "go"
+    return "code"
+
+
+def _under(path: str, context: str) -> bool:
+    context = os.path.normpath(context).rstrip("/") + "/"
+    return path.startswith(context)
+
+
+def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
+    """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
+    if changed is None:
+        return {"pythons": PYTHONS, "shards": SHARD_SPECS, "gateway": True, "meetings": True,
+                "compose": True, "go": True, "install": True, "images": []}
+    areas = {area(p) for p in changed}
+    ci = any(p in CI_FILES for p in changed)
+    built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
+    prior = {i["name"]: i for i in (base_images or [])}
+    every_image = any(p in IMAGE_FILES for p in changed)
+    images = [i for i in head_images
+              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
+    return {
+        "pythons": PYTHONS if "code" in areas else PYTHONS[-1:],
+        "shards": SHARD_SPECS,
+        "gateway": ci or "gateway" in areas,
+        "meetings": ci or "meetings" in areas,
+        "compose": ci or any(p.startswith(COMPOSE_PREFIXES) for p in built),
+        "go": ci or "go" in areas,
+        "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
+        "images": images,
+    }
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, check=True).stdout
+
+
+def _pins():
+    spec = importlib.util.spec_from_file_location("pins_for_changes", os.path.join(ROOT, "scripts", "pins.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _base_images(pins, base: str) -> list[dict]:
+    """The build matrix of the base commit, read from a temporary worktree of it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = os.path.join(tmp, "base")
+        _git("worktree", "add", "--detach", "--quiet", tree, base)
+        try:
+            return pins.build_matrix(tree)
+        finally:
+            _git("worktree", "remove", "--force", tree)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--event", required=True)
+    ap.add_argument("--base", default="")
+    ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--summary")
+    a = ap.parse_args(argv)
+    pins = _pins()
+    head_images = pins.build_matrix(ROOT)
+    changed = base_images = None
+    if a.event == "pull_request" and a.base:
+        try:
+            changed = [p for p in _git("diff", "--name-only", f"{a.base}...{a.head}").splitlines() if p]
+            base_images = _base_images(pins, a.base)
+        except subprocess.CalledProcessError as e:
+            print(f"ci-changes: cannot read the base {a.base} ({e.stderr.strip()}); running everything", file=sys.stderr)
+            changed = None
+    p = plan(changed, head_images, base_images)
+    for key, value in p.items():
+        print(f"{key}={json.dumps(value) if isinstance(value, list) else str(value).lower()}")
+    if a.summary:
+        with open(a.summary, "a", encoding="utf-8") as f:
+            f.write("### What this run checks\n\n")
+            f.write("Every change: lint, the privacy guards (owner literals, deny-list, gitleaks), gitleaks on the new commits.\n\n")
+            if changed is None:
+                f.write(f"Not a pull request ({a.event}): everything.\n\n")
+            else:
+                f.write(f"{len(changed)} changed file(s), areas: {', '.join(sorted({area(x) for x in changed})) or 'none'}.\n\n")
+            f.write("| job | runs |\n|---|---|\n")
+            f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
+            for key in ("gateway", "meetings", "compose", "go", "install"):
+                f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
+            f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

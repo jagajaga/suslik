@@ -39,6 +39,9 @@ def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
     uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", _text(name), re.M)
     assert uses or name == "release.yml"
     for ref, rest in uses:
+        if re.fullmatch(r"\./\.github/workflows/[\w-]+\.yml", ref):     # a workflow of this repository, at this commit
+            assert os.path.basename(ref) in NAMES, ref
+            continue
         assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), f"{name}: {ref}"
         assert re.search(r"#\s*v\d+\.\d+\.\d+", rest), f"{name}: {ref} has no version comment"
 
@@ -108,7 +111,8 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
 
 def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():
     wf = _load("install.yml")
-    assert set(wf["on"]) == {"push", "pull_request", "schedule", "workflow_dispatch"}
+    # pull requests and main reach it through test.yml (test_one_verdict_...)
+    assert set(wf["on"]) == {"workflow_call", "push", "schedule", "workflow_dispatch"}
     assert wf["on"]["push"]["tags"] == ["v*"]
     full = wf["jobs"]["e2e"]["env"]["FULL"]
     assert "github.event_name == 'schedule'" in full and "startsWith(github.ref, 'refs/tags/v')" in full
@@ -135,7 +139,11 @@ def test_the_unit_job_runs_both_pythons_with_the_pinned_scratch_graph():
     pins = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pins)
     unit = _load("test.yml")["jobs"]["unit"]
-    assert unit["strategy"]["matrix"]["python"] == ["3.11", "3.12"]
+    assert unit["strategy"]["matrix"]["python"] == "${{ fromJSON(needs.changes.outputs.pythons) }}"
+    spec = importlib.util.spec_from_file_location("ci_changes_for_workflows", os.path.join(ROOT, "scripts", "ci-changes.py"))
+    changes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(changes)
+    assert changes.PYTHONS == ["3.11", "3.12"] and changes.plan(None, [])["pythons"] == ["3.11", "3.12"]
     assert unit["services"]["neo4j"]["image"] == pins.compose_image("neo4j")
 
 
@@ -165,3 +173,47 @@ def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
     assert wf["jobs"]["cla"]["if"].startswith("vars.CLA_CHECK == 'on' && ")
     assert "pull_request_target" in wf["on"]
     assert all("actions/checkout" not in step.get("uses", "") and "run" not in step for _, step in _steps(wf))
+
+
+def test_one_verdict_waits_for_every_job_of_a_pull_request():
+    wf = _load("test.yml")
+    assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main"]
+    jobs = wf["jobs"]
+    verdict = jobs["verdict"]
+    assert verdict["name"] == "CI verdict" and verdict["if"] == "always()"
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved"}
+    assert '("failure", "cancelled")' in verdict["steps"][0]["run"]
+    # suslik/ and the install test run inside this run, so the verdict covers them
+    assert jobs["suslik"]["uses"] == "./.github/workflows/suslik.yml"
+    assert jobs["install"]["uses"] == "./.github/workflows/install.yml"
+    # ... and not a second time on their own
+    for name in ("suslik.yml", "install.yml", "images.yml"):
+        on = _load(name)["on"]
+        assert "pull_request" not in on and "main" not in on.get("push", {}).get("branches", []) or name == "images.yml", name
+    assert "pull_request" not in _load("images.yml")["on"]
+
+
+def test_the_privacy_guards_run_on_every_pull_request():
+    jobs = _load("test.yml")["jobs"]
+    for job in ("lint", "guard", "history"):
+        assert "if" not in jobs[job] and "needs" not in jobs[job], job      # never skipped by the change plan
+    assert "make guard" in jobs["guard"]["steps"][-1]["run"]
+    assert jobs["guard"]["steps"][-1]["env"]["PUBLIC_SAFETY_KEY"] == "${{ secrets.PUBLIC_SAFETY_KEY }}"
+    assert "gitleaks" in jobs["history"]["steps"][1]["run"]
+    verdict = jobs["verdict"]["steps"][0]["run"]
+    assert '("changes", "lint", "guard", "history", "unit")' in verdict and '!= "success"' in verdict
+
+
+def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
+    pr = _load("test.yml")["jobs"]["image"]
+    assert pr["if"].startswith("github.event_name == 'pull_request'")
+    build = next(s for s in pr["steps"] if "docker/build-push-action" in s.get("uses", ""))
+    assert build["with"]["platforms"] == "linux/amd64" and build["with"]["load"] is True
+    assert "cache-to" not in build["with"] and "push" not in build["with"]
+    release = next(s for _j, s in _steps(_load("images.yml")) if s.get("name") == "Build (linux/amd64, for the scan)")
+    for key in ("context", "file", "build-args", "tags", "cache-from"):
+        assert build["with"][key] == release["with"][key], key
+    scans = [s["run"] for _j, s in _steps(_load("images.yml")) + [("image", s) for s in pr["steps"]]
+             if s.get("name") == "Scan with Trivy"]
+    assert scans == ['scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"'] * 2
+    assert _load("test.yml")["env"]["TRIVY_IMAGE"] == _load("images.yml")["env"]["TRIVY_IMAGE"]

@@ -43,3 +43,25 @@ if os.path.isdir(_FEEDER_DIR) and _FEEDER_DIR not in sys.path:
 _GRAPH_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graph-tools"))
 if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
     sys.path.insert(0, _GRAPH_TOOLS_DIR)
+
+
+# CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests
+# of the files whose path hashes to i. Whole files, so a module's fixtures and order stay as they
+# are; every file lands in exactly one shard (tests/test_ci_changes.py).
+def shard_of(path, total):
+    import zlib
+    return zlib.crc32(path.replace(os.sep, "/").encode()) % total + 1
+
+
+def pytest_collection_modifyitems(config, items):
+    spec = os.environ.get("PYTEST_SHARD", "")
+    if not spec:
+        return
+    index, total = (int(x) for x in spec.split("/"))
+    assert 1 <= index <= total, f"PYTEST_SHARD={spec}"
+    keep, drop = [], []
+    for item in items:
+        (keep if shard_of(item.nodeid.split("::")[0], total) == index else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep

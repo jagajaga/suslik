@@ -2,7 +2,9 @@
 # nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and
 # the model, `./install --answers`, then the checks listed in docs/INSTALL.md §6.
 #
-#   pull requests, pushes to main   the quick profile (core + auth)
+#   pull requests, pushes to main   the quick profile (core + auth), called by test.yml: on a
+#                                   pull request only when it touches what the install uses
+#                                   (scripts/ci-changes.py), on main always
 #   nightly, release tags           E2E_FULL=1 (media, sync, the Google service, domain mode)
 #
 # GitHub-hosted ubuntu runners allow --privileged containers, which is all the nested daemon
@@ -10,10 +12,14 @@
 name: install
 
 on:
+  workflow_call:
+    inputs:
+      full:
+        description: "Run the full profile (E2E_FULL=1)"
+        type: boolean
+        default: false
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
@@ -26,9 +32,10 @@ on:
 permissions:
   contents: read
 
+# Called from test.yml the caller's run is what gets cancelled; a push to main is never cancelled.
 concurrency:
-  group: install-${{ github.ref }}
-  cancel-in-progress: true
+  group: install-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref_type == 'tag' }}
 
 jobs:
   e2e:
@@ -42,9 +49,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # The deletion takes a minute or two and nothing needs the space before the nested daemon
+      # starts building, so it runs in the background (the runner ends it with the job).
       - name: Free disk space (the images need about 10 GB)
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
           docker image prune -af >/dev/null
           df -h / | tail -n 1
 
