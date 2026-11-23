@@ -12,7 +12,12 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 
-const SCOPES = ['operator.read', 'operator.write'];
+// operator.admin as well: without it Suslik's chats never get Full Access, so every OpenClaw
+// change asked from Suslik (adding an MCP server, say) waited on an approval OpenClaw then
+// refused, since it does not count suslik-gateway as the owner. The owner's own chats must
+// be able to change his own Gateway. Adding a scope re-pairs once: approve it with
+// `openclaw devices approve <id>` (the id is in the gateway's status).
+const SCOPES = ['operator.read', 'operator.write', 'operator.admin'];
 const CLIENT = { id: 'cli', version: '0.1.0', platform: 'linux', mode: 'cli', deviceFamily: 'server', displayName: 'suslik-gateway' };
 
 export class OpenClawError extends Error {

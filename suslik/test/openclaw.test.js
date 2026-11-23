@@ -53,7 +53,7 @@ test('signs the v3 device payload, stores the device token, reconnects on a sequ
   await once(client, 'ready');
   assert.equal(seen.headers[0]['remote-user'], 'suslik-gateway');
   assert.equal(seen.headers[0]['x-forwarded-for'], '10.99.0.1');
-  assert.deepEqual(seen.connects[0].scopes, ['operator.read', 'operator.write']);
+  assert.deepEqual(seen.connects[0].scopes, ['operator.read', 'operator.write', 'operator.admin']);
   assert.equal(seen.connects[0].role, 'operator');
   assert.equal(fs.readFileSync(path.join(dir, 'id.token'), 'utf8'), 'dev-token-1');
   assert.equal((fs.statSync(path.join(dir, 'id.json')).mode & 0o777), 0o600);
