@@ -86,7 +86,7 @@ IDENTIFYING_RULES = ("own_chat",)
 GENERIC = {
     "absolute home path": re.compile(r"/home/(?!node\b)[A-Za-z_][\w.-]*|/Users/[A-Za-z_][\w.-]*"),
     "absolute volume path": re.compile(r"/mnt/[A-Za-z0-9_.-]+"),
-    "hard-coded container name": re.compile(r"\b(?:suslik|suslik)-[a-z][a-z-]*-1\b"),
+    "hard-coded container name": re.compile(r"\b(?:suslik|suslik)-[a-z][a-z0-9-]*-1\b"),
 }
 
 
@@ -273,7 +273,7 @@ def test_tokens_come_from_identifying_keys_only():
     'NAME = "Jane Roe"', "x = 'JANE ROE'", "привет, Жанна!", "mail jr@acme.example now",
     "chat_id=424242424", "open https://roe.example/secure", "cd /srv/jane/vault/Notes",
     "--account acme", "ROOT=/home/alice/bot", "cp x /mnt/volume_1/data", "/Users/alice/x",
-    "docker exec suslik-openclaw-gateway-1 sh", "docker exec suslik-openclaw-gateway-1 sh",
+    "docker exec suslik-openclaw-gateway-1 sh", "docker exec suslik-openclaw-gateway-1 sh", "docker stop suslik-neo4j-1",
 ])
 def test_scan_flags(line):
     assert scan(line, token_regex(identifying_tokens(FIXTURE)))
