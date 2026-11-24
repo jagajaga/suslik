@@ -18,7 +18,7 @@ from graphiti_memgraph import default_driver
 from graphiti_memgraph.clients import DIMENSIONS, PassthroughReranker
 from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys, stale_vector_indexes
 from graphiti_memgraph.rewrite import UnsupportedQuery, translate
-from graphiti_memgraph.search import oversampled_k, tantivy_query
+from graphiti_memgraph.search import MemgraphSearchInterface, oversampled_k, tantivy_query
 
 P = GraphProvider.NEO4J
 FAILS: list[str] = []
@@ -102,8 +102,75 @@ def oversampling():
     assert oversampled_k(10, None, 0) == 200
     assert oversampled_k(10, 100_000, 100_000) == 200
     assert oversampled_k(100, None, 0) == 400
-    assert oversampled_k(10, 10_000, 250_000) == 10000
-    assert oversampled_k(10, 1_000, 250_000) == 20000           # capped
+    assert oversampled_k(10, 25_000, 250_000) == 4000
+    assert oversampled_k(10, 10_000, 250_000) == 10000          # capped
+    assert oversampled_k(10, 1_000, 250_000) == 10000
+
+
+class _Recorder:
+    """A graph driver that records the queries; namespaces hold `size` rows of `total`."""
+
+    def __init__(self, size=5_000, total=336_000):
+        self.queries: list[str] = []
+        self.size, self.total = size, total
+
+    async def execute_query(self, query, **params):
+        self.queries.append(query)
+        if "count(" in query:
+            if "$g" in query:
+                return [{"gid": g, "c": self.size} for g in params["g"]], None, None
+            return [{"c": self.total}], None, None
+        return [], None, None
+
+
+def _search(kind, size=5_000, **kw):
+    """(results, vector queries) of one similarity search the way Graphiti's dedup calls it."""
+    from graphiti_core.search.search_filters import SearchFilters
+
+    drv, si = _Recorder(size), MemgraphSearchInterface()
+    flt = SearchFilters(**kw)
+    if kind == "edge":
+        out = asyncio.run(si.edge_similarity_search(drv, [0.1] * 1024, None, None, flt, ["tg_1"], 20, 0.6))
+    else:
+        out = asyncio.run(si.node_similarity_search(drv, [0.1] * 1024, flt, ["tg_1"], 20, 0.6))
+    return out, [q for q in drv.queries if "count(" not in q]
+
+
+@case
+def vector_searches_keep_the_best_rows_before_projecting_them():
+    """properties() carries the 1024-float embedding: projected for every HNSW candidate of the
+    namespace first, ~190 MB a query at K=20000 took Memgraph past its limit 8 times on 2026-11-24."""
+    for kind in ("edge", "node"):
+        for size, how in ((5_000, "vector_search.search"), (100, "MATCH ")):
+            _, qs = _search(kind, size)
+            assert len(qs) == 1 and how in qs[0], (kind, size, qs)
+            q = qs[0]
+            cut = q.index("ORDER BY score DESC LIMIT $limit RETURN")
+            assert q.index("properties(") > cut, (kind, size, q)
+            assert q.count("LIMIT $limit") == 1, q
+
+
+@case
+def vector_searches_run_under_a_query_memory_limit():
+    for kind in ("edge", "node"):
+        for size in (5_000, 100):
+            _, qs = _search(kind, size)
+            assert qs[0].endswith(" QUERY MEMORY LIMIT 256 MB"), qs[0][-80:]
+
+
+@case
+def a_duplicate_check_without_facts_queries_nothing():
+    out, qs = _search("edge", edge_uuids=[])
+    assert out == [] and qs == [], qs
+
+
+@case
+def a_duplicate_check_is_exact_over_its_facts():
+    """HNSW with K=10000 to find two given facts can miss them, and costs a whole vector search."""
+    _, qs = _search("edge", 50_000, edge_uuids=["u1", "u2"])
+    assert len(qs) == 1 and "vector_search.search" not in qs[0], qs
+    assert qs[0].startswith("MATCH ()-[e:RELATES_TO]->() WHERE e.uuid IN $edge_uuids "), qs[0]
+    assert "e.group_id IN $group_ids" in qs[0], qs[0]
 
 
 @case
