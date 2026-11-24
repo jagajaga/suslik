@@ -60,3 +60,119 @@ class Mutants(unittest.TestCase):
         self.assertEqual(self.run_on(lambda s: s + job("github.repository_owner == 'example-owner'")).returncode, 1)
         self.assertEqual(self.run_on(lambda s: s + job("github.event_name != 'pull_request'")).returncode, 1)
 
+
+    # The E2E secrets hold real keys: only a schedule or a dispatch may reach them, through the environment.
+    def test_e2e_secrets_with_a_pull_request_trigger_fail(self):
+        for name in ("setup-e2e.yml", "setup-e2e-sweep.yml"):
+            r = self.run_on(lambda s: s.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1), name=name)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_secrets_with_pull_request_target_fail(self):
+        r = self.run_on(lambda s: s.replace("  workflow_dispatch:", "  pull_request_target:\n  workflow_dispatch:", 1),
+                        name="setup-e2e.yml")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_secrets_without_the_environment_fail(self):
+        for name in ("setup-e2e.yml", "setup-e2e-sweep.yml"):
+            r = self.run_on(lambda s: s.replace("    environment: setup-e2e\n", "", 1), name=name)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_secrets_in_a_push_workflow_fail(self):
+        r = self.run_on(lambda s: s.replace("on:\n", "on:\n  push:\n", 1), name="setup-e2e.yml")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_secrets_added_to_another_workflow_need_the_rule_too(self):
+        r = self.run_on(lambda s: s + "      - run: echo ${{ secrets.E2E_HCLOUD_TOKEN }}\n", name="test.yml")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_secrets_with_any_other_trigger_fail(self):
+        for event in ("workflow_run:\n    workflows: [x]", "issue_comment:", "push:"):
+            r = self.run_on(lambda s: s.replace("  workflow_dispatch:", f"  {event}\n  workflow_dispatch:", 1),
+                            name="setup-e2e.yml")
+            self.assertNotEqual(r.returncode, 0, event)
+            self.assertIn("E2E secrets", r.stdout)
+
+    def test_the_environment_alone_pins_the_triggers(self):
+        # No literal E2E_ secret: the job reaches them through the environment and toJSON(secrets).
+        wf = ("name: x\non:\n  pull_request_target:\njobs:\n  j:\n    runs-on: ubuntu-24.04\n"
+              "    environment: %s\n    steps:\n      - run: echo ${{ toJSON(secrets) }}\n")
+        for env in ("setup-e2e", "'setup-e2e'", "{name: setup-e2e}", "\n      name: setup-e2e"):
+            r = self.run_on(lambda s: wf % env, name="setup-e2e-sweep.yml")
+            self.assertNotEqual(r.returncode, 0, env)
+            self.assertIn("E2E secrets", r.stdout)
+
+    def test_the_mapping_form_of_the_environment_is_accepted_for_a_secret_job(self):
+        for env in ("{name: setup-e2e}", "\n      name: setup-e2e"):
+            r = self.run_on(lambda s: s.replace("    environment: setup-e2e\n", f"    environment: {env}\n", 1),
+                            name="setup-e2e.yml")
+            self.assertEqual(r.returncode, 0, r.stdout)
+
+    # The E2E rule reads the YAML itself, so the spelling of the file cannot hide a trigger or an environment.
+    def e2e_wf(self, on="  pull_request:\n", env="setup-e2e", step="${{ secrets.E2E_HCLOUD_TOKEN }}", key="on"):
+        return (f"name: x\n{key}:\n{on}jobs:\n  j:\n    runs-on: ubuntu-24.04\n    environment: {env}\n"
+                f"    steps:\n      - run: echo hi\n        env:\n          T: {step}\n")
+
+    def assert_e2e_fails(self, text, msg=None):
+        r = self.run_on(lambda s: text, name="setup-e2e.yml")
+        self.assertNotEqual(r.returncode, 0, msg or text)
+        self.assertIn("E2E secrets", r.stdout)
+
+    def test_e2e_trigger_spellings_all_fail(self):
+        for on in ("  pull_request:\n", "  'pull_request':\n", '  "push":\n', "    push:\n", "  - push\n",
+                   "  workflow_run:\n    workflows: [x]\n"):
+            self.assert_e2e_fails(self.e2e_wf(on=on))
+        for key in ('"on"', "'on'"):
+            self.assert_e2e_fails(self.e2e_wf(key=key))
+        self.assert_e2e_fails("name: x\non: [push]\n" + self.e2e_wf().split("on:\n  pull_request:\n")[1])
+        self.assert_e2e_fails("name: x\non: push\n" + self.e2e_wf().split("on:\n  pull_request:\n")[1])
+        self.assert_e2e_fails("name: x\non:\n  [push, workflow_dispatch]\n" + self.e2e_wf().split("on:\n  pull_request:\n")[1])
+
+    def test_e2e_environment_spellings_all_reach_the_rule(self):
+        for env in ("Setup-E2E", "${{ vars.ENV }}", "{url: https://x.example, name: setup-e2e}",
+                    "\n      url: https://x.example\n      name: setup-e2e", '"setup-e2e"'):
+            self.assert_e2e_fails(self.e2e_wf(env=env, step="x"), env)
+        self.assert_e2e_fails(self.e2e_wf(env="other"), "secret job without the environment")
+
+    def test_e2e_secret_spellings_all_reach_the_rule(self):
+        for step in ("${{ secrets['E2E_X'] }}", '${{ secrets["e2e_x"] }}', "${{ toJSON(secrets) }}",
+                     "${{ format('{0}', secrets) }}", "${{ SECRETS.E2E_X }}"):
+            self.assert_e2e_fails(self.e2e_wf(env="other", step=step), step)
+
+    def test_a_computed_secret_index_counts_as_every_secret(self):
+        for step in ("${{ secrets[matrix.name] }}", "${{ secrets[format('E2E_{0}', 'X')] }}",
+                     "${{ secrets[ env.N ] }}", "${{ secrets [inputs.n] }}"):
+            self.assert_e2e_fails(self.e2e_wf(env="other", step=step), step)
+
+    def test_a_secrets_index_that_is_not_one_literal_counts_as_every_secret(self):
+        for step in ("${{ secrets['' || matrix.name] }}", '${{ secrets["" || matrix.name] }}',
+                     "${{ secrets['A' || matrix.name] }}"):
+            self.assert_e2e_fails(self.e2e_wf(env="other", on="  pull_request:\n", step=step), step)
+
+    def test_a_literal_non_e2e_index_is_not_every_secret(self):
+        for step in ("${{ secrets['GITHUB_TOKEN'] }}", "${{ secrets.GITHUB_TOKEN }}"):
+            text = self.e2e_wf(env="other", step=step)
+            self.assertEqual(self.run_on(lambda s: text, name="setup-e2e.yml").returncode, 0, step)
+
+    def test_secrets_inherit_passes_every_secret(self):
+        wf = ("name: x\non:\n  pull_request:\njobs:\n  j:\n    uses: ./.github/workflows/setup-e2e.yml\n"
+              "    secrets: inherit\n")
+        self.assert_e2e_fails(wf)
+        # the same mutant on the real workflow: a pull request calls it with every secret
+        r = self.run_on(lambda s: s + "  call:\n    uses: ./.github/workflows/setup-e2e.yml\n    secrets: inherit\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("E2E secrets", r.stdout)
+
+    def test_a_secret_job_with_a_quoted_key_environment_is_accepted(self):
+        ok = self.e2e_wf(on="  schedule:\n    - cron: '7 4 * * *'\n  workflow_dispatch:\n",
+                         env="\n      'name': 'Setup-E2E'")
+        self.assertEqual(self.run_on(lambda s: ok, name="setup-e2e.yml").returncode, 0)
+
+    def test_an_unparseable_workflow_fails_closed(self):
+        r = self.run_on(lambda s: "name: x\non: [push\njobs: {\n", name="setup-e2e.yml")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("E2E secrets", r.stdout)

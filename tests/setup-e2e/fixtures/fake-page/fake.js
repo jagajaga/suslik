@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A stand-in for the setup page, for the harness's own tests: contract 8 test ids, the real
+// request shapes (Hetzner create, /setup/status polling, answers, sign-in, retry), nothing else.
+// Knobs, set before load as window.__FAKE_OPTS: extraHost (a stylesheet from that URL), wsHost,
+// iframeHost, popupHost, redirectHost (an image), serviceWorker, worker, sharedWorker (script URLs),
+// rtc (a peer connection with a STUN server), webTransport (URL), pollMs. The real page replaces this
+// file; the driver stays.
+(() => {
+  const opts = window.__FAKE_OPTS || {};
+  const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
+  const show = (el, on) => { el.hidden = !on; };
+  const section = (id) => document.getElementById(id);
+
+  if (opts.extraHost) {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = opts.extraHost;
+    document.head.append(l);
+  }
+
+  // Knobs that reach a third host by each channel (the harness must record them all).
+  if (opts.wsHost) new WebSocket(opts.wsHost);
+  if (opts.iframeHost) {
+    const f = document.createElement('iframe');
+    f.src = opts.iframeHost;
+    document.body.append(f);
+  }
+  if (opts.popupHost) window.open(opts.popupHost, '_blank');
+  if (opts.redirectHost) {
+    const i = new Image();
+    i.src = opts.redirectHost;
+  }
+  if (opts.serviceWorker) navigator.serviceWorker.register(opts.serviceWorker);
+  // Channels the harness cannot record into: each must fail the run (the stubs throw, so catch).
+  const attempt = (fn) => { try { fn(); } catch { /* refused */ } };
+  if (opts.worker) attempt(() => new Worker(opts.worker));
+  if (opts.sharedWorker) attempt(() => new SharedWorker(opts.sharedWorker));
+  if (opts.rtc) attempt(() => new RTCPeerConnection({iceServers: [{urls: 'stun:stun.example.org:3478'}]}).createDataChannel('x'));
+  if (opts.webTransport) attempt(() => new WebTransport(opts.webTransport));
+
+  const b32 = (bytes) => {
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const b of bytes) bits += b.toString(2).padStart(8, '0');
+    let out = '';
+    for (let i = 0; i < bits.length; i += 5) out += A[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
+    return out;
+  };
+  const setupCode = b32(crypto.getRandomValues(new Uint8Array(32)));
+  window.__setupCode = setupCode;
+  const VERSION = '0.0.0-fake';
+  const CHECKSUM = opts.checksum ?? '0123456789abcdef'.repeat(4);
+  let serverId = null;
+  let token = '';
+  let base = '';
+
+  if (opts.size) $('cloud-size').value = opts.size;
+
+  // ---- paths
+  $('path-cloud').onclick = () => { show(section('cloud'), true); show(section('you'), true); };
+  $('path-linux').onclick = () => {
+    show(section('linux'), true);
+    show(section('you'), true);
+    $('linux-command').textContent =
+      `curl -fsSL https://github.com/jagajaga/suslik/releases/download/v${VERSION}/setup.sh | sudo sh -s -- ${setupCode}`;
+    $('linux-checksum').textContent = CHECKSUM;
+  };
+  $('provider-hetzner').onclick = () => {};
+
+  const answersText = () => [
+    `OWNER_NAME=${$('owner-name').value}`, `OWNER_TZ=${$('owner-tz').value}`,
+    `AI_MONTHLY_LIMIT_USD=${$('ai-monthly-limit').value}`,
+    `ANTHROPIC_API_KEY=${$('ai-anthropic-key').value}`,
+    ...($('ai-openai-key').value ? [`OPENAI_API_KEY=${$('ai-openai-key').value}`] : []),
+  ].join('\n') + '\n';
+
+  // ---- cloud
+  $('cloud-create').onclick = async () => {
+    token = $('cloud-token').value;
+    const name = 'suslik-' + [...crypto.getRandomValues(new Uint8Array(4))].map((n) => 'abcdefghijklmnopqrstuvwxyz0123456789'[n % 36]).join('');
+    const userData = `#cloud-config\nwrite_files:\n- path: /etc/suslik/answers.env\n  permissions: '0600'\n  content: |\n${answersText().split('\n').map((l) => '    ' + l).join('\n')}\nruncmd:\n- sh setup.sh ${setupCode}\n`;
+    const res = await fetch('https://api.hetzner.cloud/v1/servers', {
+      method: 'POST',
+      headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
+      body: JSON.stringify({name, server_type: $('cloud-size').value, location: $('cloud-region').value, image: 'ubuntu-24.04', labels: {suslik: 'setup'}, user_data: userData}),
+    });
+    const {server} = await res.json();
+    serverId = server.id;
+    base = `https://${server.public_net.ipv4.ip.replaceAll('.', '-')}.sslip.io`;
+    announce(base);
+    poll();
+  };
+  $('failure-delete-server').onclick = async () => {
+    if (serverId === null) return;
+    await fetch(`https://api.hetzner.cloud/v1/servers/${serverId}`, {method: 'DELETE', headers: {authorization: `Bearer ${token}`}});
+  };
+
+  // ---- linux
+  $('linux-server').oninput = () => {
+    const v = $('linux-server').value.trim();
+    if (!/^https:\/\/[^/\s]+$/.test(v) || v === base) return;
+    base = v;
+    announce(base);
+    poll();
+  };
+
+  function announce(url) {
+    $('server-address').textContent = url;
+    show($('server-address'), true);
+  }
+
+  // ---- status
+  const post = (path, body, type) => fetch(`${base}${path}`, {method: 'POST', headers: {'x-setup-code': setupCode, 'content-type': type}, body});
+  let answered = false;
+  async function poll() {
+    const mine = base;
+    while (mine === base) {
+      let j = null;
+      try {
+        const r = await fetch(`${base}/setup/status`, {headers: {'x-setup-code': setupCode}});
+        if (r.status === 410) return;
+        if (r.ok) j = await r.json();
+      } catch { /* not answering yet */ }
+      if (j && render(j)) return;
+      await new Promise((r) => setTimeout(r, opts.pollMs ?? 300));
+    }
+  }
+
+  function render(j) {
+    const ol = document.getElementById('steps');
+    for (const s of j.steps) {
+      let li = $(`progress-step-${s.id}`);
+      if (!li) {
+        li = document.createElement('li');
+        li.setAttribute('data-testid', `progress-step-${s.id}`);
+        li.textContent = s.id;
+        ol.append(li);
+      }
+      li.dataset.state = s.state ?? 'pending';
+    }
+    show($('failure'), !!j.failed);
+    if (j.failed) {
+      $('failure-step').textContent = j.failed.step;
+      $('failure-log').textContent = j.failed.log_tail;
+    }
+    const a = j.action;
+    show(section('signin'), a?.kind === 'sign-in');
+    if (a?.kind === 'sign-in') {
+      $('signin-url').href = a.url;
+      $('signin-user-code').textContent = a.user_code ?? '';
+    }
+    if (a?.kind === 'answers' && !answered) {
+      answered = true;
+      post('/setup/answers', answersText(), 'text/plain');
+    }
+    if (j.done && j.result) {
+      renderDone(j.result);
+      return true;
+    }
+    return false;
+  }
+
+  $('signin-send').onclick = () => post('/setup/signin', JSON.stringify({code: $('signin-paste').value}), 'application/json');
+  $('failure-retry').onclick = () => post('/setup/retry', '', 'text/plain');
+
+  function renderDone(r) {
+    show($('done'), true);
+    $('done-server-url').textContent = r.server_url;
+    $('done-pair-link').href = `suslik://pair?server=${encodeURIComponent(r.server_url)}&code=${r.pair_code}`;
+    drawQr($('done-qr'), `${r.server_url}/pair?code=${r.pair_code}`);
+    show($('done-graph-off'), r.graph !== 'on');
+  }
+
+  // ---- QR: byte mode, error correction L, versions 1 to 5 (one block), mask 0.
+  function qr(text) {
+    const data = [...new TextEncoder().encode(text)];
+    const DCW = [19, 34, 55, 80, 108];
+    const ECW = [7, 10, 15, 20, 26];
+    const v = DCW.findIndex((c) => data.length + 2 <= c);
+    if (v < 0) throw new Error('text too long for the fake QR');
+    const dcw = DCW[v];
+    let bits = '0100' + data.length.toString(2).padStart(8, '0') + data.map((b) => b.toString(2).padStart(8, '0')).join('');
+    bits += '0'.repeat(Math.min(4, dcw * 8 - bits.length));
+    bits += '0'.repeat((8 - (bits.length % 8)) % 8);
+    const cw = bits.match(/.{8}/g).map((b) => parseInt(b, 2));
+    for (let pad = 0; cw.length < dcw; pad++) cw.push(pad % 2 ? 0x11 : 0xec);
+    // Reed-Solomon over GF(256), polynomial 0x11d
+    const exp = [], log = [];
+    for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 256) x ^= 0x11d; }
+    const mul = (a, b) => (a && b ? exp[(log[a] + log[b]) % 255] : 0);
+    let gen = [1];
+    for (let i = 0; i < ECW[v]; i++) {
+      const next = new Array(gen.length + 1).fill(0);
+      gen.forEach((c, j) => { next[j] ^= c; next[j + 1] ^= mul(c, exp[i]); });
+      gen = next;
+    }
+    const rem = new Array(ECW[v]).fill(0);
+    for (const b of cw) {
+      const f = b ^ rem.shift();
+      rem.push(0);
+      gen.slice(1).forEach((c, j) => { rem[j] ^= mul(c, f); });
+    }
+    const all = [...cw, ...rem].map((b) => b.toString(2).padStart(8, '0')).join('');
+
+    const n = 17 + 4 * (v + 1);
+    const m = Array.from({length: n}, () => new Array(n).fill(false));
+    const fn = Array.from({length: n}, () => new Array(n).fill(false));
+    const set = (x, y, dark) => { m[y][x] = dark; fn[y][x] = true; };
+    const finder = (cx, cy) => {
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= n || y >= n) continue;
+        const d = Math.max(Math.abs(dx), Math.abs(dy));
+        set(x, y, d !== 2 && d !== 4);
+      }
+    };
+    finder(3, 3); finder(n - 4, 3); finder(3, n - 4);
+    for (let i = 8; i < n - 8; i++) { set(i, 6, i % 2 === 0); set(6, i, i % 2 === 0); }
+    if (v >= 1) {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(n - 7 + dx, n - 7 + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+    // format information: level L (01), mask 0 (000)
+    let rm = 0b01000 << 10;
+    for (let i = 14; i >= 10; i--) if ((rm >> i) & 1) rm ^= 0x537 << (i - 10);
+    const fmt = ((0b01000 << 10) | rm) ^ 0x5412;
+    const fb = (i) => ((fmt >> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) set(8, i, fb(i));
+    set(8, 7, fb(6)); set(8, 8, fb(7)); set(7, 8, fb(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, fb(i));
+    for (let i = 0; i < 8; i++) set(n - 1 - i, 8, fb(i));
+    for (let i = 8; i < 15; i++) set(8, n - 15 + i, fb(i));
+    set(8, n - 8, true);
+    // data, zigzag, with mask 0
+    let k = 0;
+    for (let right = n - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < n; vert++) for (let j = 0; j < 2; j++) {
+        const x = right - j;
+        const y = ((right + 1) & 2) === 0 ? n - 1 - vert : vert;
+        if (fn[y][x]) continue;
+        const bit = k < all.length && all[k] === '1';
+        k++;
+        m[y][x] = bit !== ((x + y) % 2 === 0);
+      }
+    }
+    return m;
+  }
+
+  function drawQr(svg, text) {
+    const m = qr(text);
+    const quiet = 4, px = 8, size = (m.length + 2 * quiet) * px;
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', `0 0 ${m.length + 2 * quiet} ${m.length + 2 * quiet}`);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    let d = '';
+    m.forEach((row, y) => row.forEach((dark, x) => { if (dark) d += `M${x + quiet} ${y + quiet}h1v1h-1z`; }));
+    svg.innerHTML = `<rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/>`;
+  }
+})();

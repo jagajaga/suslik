@@ -15,6 +15,9 @@ NAMES = sorted(n for n in os.listdir(WF) if n.endswith(".yml")) if os.path.isdir
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
+E2E_WORKFLOWS = {"setup-e2e.yml", "setup-e2e-sweep.yml"}
+
+
 def _text(name):
     with open(os.path.join(WF, name), encoding="utf-8") as f:
         return f.read()
@@ -30,8 +33,9 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_six_workflows_exist():
-    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "suslik.yml", "test.yml"]
+def test_the_eight_workflows_exist():
+    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "setup-e2e-sweep.yml", "setup-e2e.yml",
+                     "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -50,7 +54,14 @@ def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_no_secret_but_the_workflow_s_own_token(name):
-    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"}, name
+    found = set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name)))
+    if name in E2E_WORKFLOWS:
+        # the real keys of the setup end-to-end run: only these two workflows, only the E2E_ ones, and every
+        # job runs in the `setup-e2e` environment (scripts/check_workflows.py also pins the triggers)
+        assert all(k.startswith("E2E_") or k == "GITHUB_TOKEN" for k in found), name
+        assert all(spec.get("environment") == "setup-e2e" for spec in _load(name)["jobs"].values()), name
+    else:
+        assert found <= {"GITHUB_TOKEN"}, name
     assert not re.search(r"\$\{\{[^}]*\bsecrets\s*[\[)}]|toJSON\(secrets", _text(name)), name   # nor all of them at once
 
 
@@ -62,6 +73,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                for job, spec in wf["jobs"].items() if spec.get("permissions")}
     assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"}},
                        "release.yml": {"release": {"contents"}},
+                       # contents: write only to publish and delete the run's `-e2e.` pre-release
+                       "setup-e2e.yml": {"e2e": {"contents"}},
+                       "setup-e2e-sweep.yml": {"sweep": {"contents"}},
                        "cla.yml": {"cla": {"contents", "pull-requests", "actions", "statuses"}}}.get(name, {})
 
 
@@ -222,3 +236,40 @@ def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
              if s.get("name") == "Scan with Trivy"]
     assert scans == ['scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"'] * 2
     assert _load("test.yml")["env"]["TRIVY_IMAGE"] == _load("images.yml")["env"]["TRIVY_IMAGE"]
+
+
+def _step(wf, name):
+    return next(s for _j, s in _steps(wf) if s.get("name") == name)
+
+
+def test_the_setup_e2e_browser_tests_run_in_the_lint_job_and_fail_without_chromium():
+    lint = _load("test.yml")["jobs"]["lint"]
+    runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in lint["steps"]]
+    assert ("npm ci", "tests/setup-e2e", {}) in runs
+    assert ("npx playwright install --with-deps chromium", "tests/setup-e2e", {}) in runs
+    unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
+    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1"}
+
+
+def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
+    wf = _load("setup-e2e.yml")
+    job = wf["jobs"]["e2e"]
+    run, cleanup = _step(wf, "Run the scenarios"), _step(wf, "Delete everything this run made")
+    assert run["timeout-minutes"] + cleanup["timeout-minutes"] < job["timeout-minutes"]
+    assert re.search(r'^\s*exec node bin/run\.mjs "\$\{args\[@\]\}"\s*$', run["run"], re.M)
+    assert cleanup["if"] == "always()" and cleanup["run"].startswith("exec node bin/cleanup.mjs ")
+
+
+def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
+    wf = _load("setup-e2e-sweep.yml")
+    assert wf["on"]["schedule"] == [{"cron": "17 */2 * * *"}]
+    assert wf["on"]["workflow_dispatch"]["inputs"]["older_than_hours"]["default"] == "2"
+    job = wf["jobs"]["sweep"]
+    assert job["if"] == "github.repository_owner == 'jagajaga'" and "vars.E2E_ENABLED" not in _text("setup-e2e-sweep.yml")
+    sweep = _step(wf, "Sweep the test project")
+    assert '--older-than-hours "${OLDER_THAN_HOURS:-2}"' in sweep["run"] and "exec node bin/cleanup.mjs --sweep" in sweep["run"]
+    # without the owner's setup it ends green with a notice: every later step waits for the token check
+    check = _step(wf, "Is the test project configured?")
+    assert check["env"] == {"E2E_HCLOUD_TOKEN": "${{ secrets.E2E_HCLOUD_TOKEN }}"} and "::notice" in check["run"]
+    assert all(s.get("if") == "steps.configured.outputs.yes == 'true'" for s in job["steps"][1:])
+    assert all(s.get("timeout-minutes") for s in job["steps"] if "run" in s and s is not check)

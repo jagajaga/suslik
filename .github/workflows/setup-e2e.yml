@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the
+# whole flow headless, and deletes everything, however the run ends (the last step runs `if: always()`).
+# Not per pull request: it holds real keys, so it only runs on a schedule or on demand, from main,
+# through the `setup-e2e` environment. Nothing of a real run is uploaded (no artifact, trace or video).
+name: setup-e2e
+
+on:
+  schedule:
+    - cron: "7 4 * * *"
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Scenarios to run, comma separated
+        default: cloud,linux,cloud-failure
+      source:
+        description: Which setup bytes to test (ref = this commit, published as a pre-release)
+        type: choice
+        options: [ref, release]
+        default: ref
+      release_tag:
+        description: Release tag to test when source is release
+        default: ""
+      page:
+        description: built = build the page here, live = the deployed page
+        type: choice
+        options: [built, live]
+        default: built
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    # The environment and its secrets exist only after the owner's one-time setup; scheduled runs
+    # wait for the variable E2E_ENABLED. A manual dispatch always runs.
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'schedule' || vars.E2E_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    environment: setup-e2e
+    timeout-minutes: 90
+    permissions:
+      contents: write   # only to publish and delete this run's `-e2e.` pre-release
+    defaults:
+      run:
+        working-directory: tests/setup-e2e
+    steps:
+      # First, before anything can create a server: the cleanup step lists by this time and run id.
+      - name: Record the start time
+        working-directory: .
+        run: echo "E2E_RUN_STARTED=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/setup-e2e/package-lock.json
+      - run: npm ci
+        timeout-minutes: 5
+      - run: npx playwright install --with-deps chromium
+        timeout-minutes: 5
+      # 75 min, so that the cleanup below still has its 10 inside the job's 90.
+      - name: Run the scenarios
+        timeout-minutes: 75
+        env:
+          E2E_HCLOUD_TOKEN: ${{ secrets.E2E_HCLOUD_TOKEN }}
+          E2E_ANTHROPIC_API_KEY: ${{ secrets.E2E_ANTHROPIC_API_KEY }}
+          E2E_OPENAI_API_KEY: ${{ secrets.E2E_OPENAI_API_KEY }}
+          E2E_FETCH_TOKEN: ${{ secrets.E2E_FETCH_TOKEN }}
+          E2E_COST_CAP_EUR: ${{ vars.E2E_COST_CAP_EUR }}
+          E2E_HCLOUD_LOCATION: ${{ vars.E2E_HCLOUD_LOCATION }}
+          E2E_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          E2E_TIMEOUT_MIN: "60"
+          GH_TOKEN: ${{ github.token }}
+          IN_SCENARIOS: ${{ inputs.scenarios }}
+          IN_SOURCE: ${{ inputs.source }}
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
+          IN_PAGE: ${{ inputs.page }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          # A scheduled run has no inputs: the defaults apply.
+          args=(--scenarios "${IN_SCENARIOS:-cloud,linux,cloud-failure}" --source "${IN_SOURCE:-ref}")
+          if [ -n "$IN_RELEASE_TAG" ]; then args+=(--release-tag "$IN_RELEASE_TAG"); fi
+          if [ "${IN_PAGE:-built}" = live ]; then
+            args+=(--page-url https://jagajaga.github.io/suslik/)
+          else
+            args+=(--page-dir "$RUNNER_TEMP_DIR/setup-page")
+          fi
+          # exec: the runner's SIGINT on cancel reaches node's handler (which cleans up), not bash
+          exec node bin/run.mjs "${args[@]}"
+      # Servers and the pre-release, whether the run passed, failed or was cancelled.
+      - name: Delete everything this run made
+        if: always()
+        timeout-minutes: 10
+        env:
+          E2E_HCLOUD_TOKEN: ${{ secrets.E2E_HCLOUD_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          REPO: ${{ github.repository }}
+        run: exec node bin/cleanup.mjs --run-id "$RUN_ID" --run-started "$E2E_RUN_STARTED" --repo "$REPO"

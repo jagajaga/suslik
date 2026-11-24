@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {startFakeHetzner} from '../fixtures/fakes.mjs';
+import {createClient} from '../lib/hcloud.mjs';
+import {createVm, sshArgs, scpArgs, runSetupCommand} from '../lib/linux-vm.mjs';
+
+test('createVm labels the server and the uploaded key with the run id', async () => {
+  const h = await startFakeHetzner();
+  try {
+    const vm = await createVm(createClient({token: 'fake-hcloud-token', base: h.url}), {runId: 'r-9', sshPublicKey: 'ssh-ed25519 AAAAC3 e2e', location: 'nbg1', serverType: 'cx22'});
+    assert.match(vm.ipv4, /^203\.0\.113\./);
+    const s = h.state.servers.get(vm.id);
+    assert.equal(s.labels['suslik-e2e-run'], 'r-9');
+    assert.equal(s.image.name, 'ubuntu-24.04');
+    const key = [...h.state.collections.ssh_keys.values()].find((k) => k.name !== 'suslik-e2e-project-marker');
+    assert.equal(key.labels['suslik-e2e-run'], 'r-9');
+    const post = h.state.calls.find((c) => c.method === 'POST' && c.path === '/servers');
+    assert.equal(post.body.labels['suslik-e2e-run'], 'r-9');
+  } finally {
+    await h.close();
+  }
+});
+
+test('ssh and scp accept new host keys into the run directory, never the user known_hosts', () => {
+  const a = sshArgs('203.0.113.5', '/tmp/run/key', 'true').join(' ');
+  assert.match(a, /StrictHostKeyChecking=accept-new/);
+  assert.match(a, /UserKnownHostsFile=\/tmp\/run\/known_hosts/);
+  assert.match(a, /root@203\.0\.113\.5/);
+  assert.match(scpArgs('203.0.113.5', '/tmp/run/key', ['a.txt'], '/root/').join(' '), /StrictHostKeyChecking=accept-new/);
+});
+
+test('the fetch token goes over stdin, never in argv', async () => {
+  const calls = [];
+  const ssh = async (ip, key, cmd, opts = {}) => {
+    calls.push({cmd, input: opts.input});
+    if (cmd.includes('grep')) return {code: 0, stdout: 'https://203-0-113-5.sslip.io\n'};
+    if (cmd.includes('sha256sum')) return {code: 0, stdout: `${'a'.repeat(64)}  /var/tmp/e2e-setup.sh.ran\n`};
+    if (cmd.includes('is-failed')) return {code: 1, stdout: ''};
+    return {code: 0, stdout: ''};
+  };
+  const r = await runSetupCommand({ssh, ip: '203.0.113.5', keyPath: '/k', command: 'curl -fsSL https://x/setup.sh | sudo sh -s -- ABCDEFG', fetchToken: 'ghp_secrettoken123', pollMs: 1});
+  assert.equal(r.address, 'https://203-0-113-5.sslip.io');
+  assert.equal(r.setupSha256, 'a'.repeat(64));
+  assert.ok(calls.every((c) => !c.cmd.includes('ghp_secrettoken123')), 'token in a command line');
+  assert.ok(calls.some((c) => (c.input ?? '').includes('SUSLIK_FETCH_TOKEN=ghp_secrettoken123')));
+  assert.ok(calls.some((c) => /systemd-run --unit suslik-e2e-setup/.test(c.cmd)));
+  assert.ok(calls.some((c) => (c.input ?? '').includes('curl -fsSL https://x/setup.sh | sudo sh -s -- ABCDEFG')), 'the command runs verbatim');
+});
+
+test('a failed unit fails with its output', async () => {
+  const ssh = async (ip, key, cmd) => {
+    if (cmd.includes('is-failed')) return {code: 0, stdout: 'failed'};
+    if (cmd.includes('tail')) return {code: 0, stdout: 'boom'};
+    return {code: 0, stdout: ''};
+  };
+  await assert.rejects(runSetupCommand({ssh, ip: '203.0.113.5', keyPath: '/k', command: 'x', pollMs: 1}), /boom/);
+});
+
+test('the curl wrapper keeps a copy of the first download only', async () => {
+  const calls = [];
+  const ssh = async (ip, key, cmd, opts = {}) => {
+    calls.push(opts.input ?? '');
+    if (cmd.includes('grep')) return {code: 0, stdout: 'https://203-0-113-5.sslip.io\n'};
+    if (cmd.includes('sha256sum')) return {code: 0, stdout: `${'a'.repeat(64)}  x\n`};
+    return {code: cmd.includes('is-failed') ? 1 : 0, stdout: ''};
+  };
+  await runSetupCommand({ssh, ip: '203.0.113.5', keyPath: '/k', command: 'x', pollMs: 1});
+  const wrapper = calls.find((c) => c.includes('tee '));
+  assert.match(wrapper, /if \[ -e \S+ \]; then exec \/usr\/bin\/curl/);
+});

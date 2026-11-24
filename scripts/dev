@@ -22,6 +22,10 @@
 #                               registry and node tests, the meetings service's pytest in a venv
 #                               of its own (SUSLIK_MEETINGS_VENV, default under /tmp; `none` uses
 #                               $PYTHON as it is); both when no part is given
+#   scripts/dev setup-e2e unit  the setup end-to-end harness's unit tests (tests/setup-e2e/, node --test,
+#                               no network, no npm install)
+#   scripts/dev setup-e2e dry   the same harness, all three scenarios, against its fakes (no network)
+#   scripts/dev setup-e2e run ARGS  the real run (tests/setup-e2e/bin/run.mjs ARGS)
 #   scripts/dev ci              lint + test + compose (what a pull request must pass)
 #
 # Tools that are not on PATH run from pinned images (TOOLS below); nothing is installed.
@@ -154,6 +158,15 @@ cmd_guard() {
   GITLEAKS="$gl" PUBLISH_REQUIRE_GITLEAKS=1 cmd_test "${GUARD_TESTS[@]}" "$@"
 }
 
+cmd_setup_e2e() {
+  case "${1:-}" in
+    unit) step "setup-e2e: unit tests"; node --test "tests/setup-e2e/unit/*.test.mjs" ;;
+    dry) step "setup-e2e: dry run against the fakes"; node tests/setup-e2e/bin/run.mjs --scenarios cloud,linux,cloud-failure --source ref --dry --summary "${TMPDIR:-/tmp}/setup-e2e-dry-summary.json" ;;
+    run) shift; node tests/setup-e2e/bin/run.mjs "$@" ;;
+    *) echo "dev: setup-e2e unit|dry|run [args]" >&2; exit 2 ;;
+  esac
+}
+
 cmd_suslik() {
   local part="${1:-all}"
   case "$part" in gateway|meetings|all) ;; *) echo "dev: suslik [gateway|meetings]" >&2; exit 2 ;; esac
@@ -254,6 +267,7 @@ case "${1:-}" in
   compose) cmd_compose ;;
   go) cmd_go ;;
   suslik) shift; cmd_suslik "$@" ;;
+  setup-e2e) shift; cmd_setup_e2e "$@" ;;
   e2e) shift; cmd_e2e "$@" ;;
   export) shift; scripts/publish-export.sh "$@" ;;
   gitleaks) gitleaks_bin ;;

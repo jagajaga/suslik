@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The throwaway VM of the Linux scenario: create it (labelled for cleanup), reach it over ssh, and
+// run the page's command on it. Host keys are accepted on first use into a file next to the run's
+// key (the run's temp dir), never into the user's own known_hosts.
+import {execFile, spawn} from 'node:child_process';
+import path from 'node:path';
+import {RUN_LABEL} from './cleanup.mjs';
+import {baseEnv} from './env.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function createVm(client, {runId, sshPublicKey, location, serverType}) {
+  const labels = {[RUN_LABEL]: runId};
+  const {ssh_key: key} = await client.post('/ssh_keys', {name: `suslik-e2e-${runId}`, public_key: sshPublicKey, labels});
+  const {server} = await client.post('/servers', {
+    name: `suslik-e2e-vm-${runId}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+    server_type: serverType, location, image: 'ubuntu-24.04', ssh_keys: [key.id], labels, start_after_create: true,
+  });
+  return {id: server.id, ipv4: server.public_net.ipv4.ip};
+}
+
+const common = (keyPath) => [
+  '-i', keyPath, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new',
+  '-o', `UserKnownHostsFile=${path.join(path.dirname(keyPath), 'known_hosts')}`,
+  '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'LogLevel=ERROR',
+];
+
+export const sshArgs = (ip, keyPath, cmd) => [...common(keyPath), `root@${ip}`, cmd];
+export const scpArgs = (ip, keyPath, files, dest) => [...common(keyPath), ...files, `root@${ip}:${dest}`];
+
+// `input` goes to the remote command's stdin: that is how anything secret travels.
+export function ssh(ip, keyPath, cmd, {input, timeoutMs = 120_000} = {}) {
+  return new Promise((resolve) => {
+    const child = spawn('ssh', sshArgs(ip, keyPath, cmd), {stdio: ['pipe', 'pipe', 'pipe'], env: baseEnv()});
+    let stdout = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', () => {}); // never surfaced: ssh may echo the command line
+    child.on('error', () => { clearTimeout(timer); resolve({code: 255, stdout}); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({code: code ?? 255, stdout}); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input ?? '');
+  });
+}
+
+export function scp(ip, keyPath, files, dest) {
+  return new Promise((resolve, reject) => {
+    execFile('scp', scpArgs(ip, keyPath, files, dest), {env: baseEnv()}, (e) => (e ? reject(new Error('scp failed')) : resolve()));
+  });
+}
+
+export async function waitForSsh(ip, keyPath, {sshFn = ssh, timeoutMs = 300_000, pollMs = 5000} = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if ((await sshFn(ip, keyPath, 'true', {timeoutMs: 20_000})).code === 0) return;
+    if (Date.now() + pollMs > deadline) throw new Error('the VM did not accept ssh in time');
+    await sleep(pollMs);
+  }
+}
+
+const UNIT = 'suslik-e2e-setup';
+const OUT = '/var/log/suslik-e2e-setup.out';
+const RAN = '/var/tmp/e2e-setup.sh.ran';
+// A curl in front of the real one keeps a copy of exactly the bytes the command piped into sh.
+const CURL_WRAPPER = `#!/bin/bash\nset -o pipefail\nif [ -e ${RAN} ]; then exec /usr/bin/curl "$@"; fi\n/usr/bin/curl "$@" | tee ${RAN}\n`;
+
+// Runs the page's command verbatim as a transient unit, so it outlives the ssh session. Returns the
+// address setup.sh printed and the SHA-256 of the setup.sh it ran.
+export async function runSetupCommand({ssh: sshFn = ssh, ip, keyPath, command, fetchToken, pollMs = 5000, timeoutMs = 900_000}) {
+  const put = async (file, content, mode) => {
+    const r = await sshFn(ip, keyPath, `umask 077 && cat > ${file} && chmod ${mode} ${file}`, {input: content});
+    if (r.code !== 0) throw new Error(`could not write ${file} on the VM`);
+  };
+  await sshFn(ip, keyPath, 'mkdir -p /opt/e2e-bin');
+  await put('/opt/e2e-bin/curl', CURL_WRAPPER, '755');
+  await put('/root/e2e-command.sh', `set -o pipefail\n${command}\n`, '700');
+  const props = ['-p', `Environment=PATH=/opt/e2e-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+    '-p', `StandardOutput=append:${OUT}`, '-p', `StandardError=append:${OUT}`];
+  if (fetchToken) {
+    await put('/root/e2e.env', `SUSLIK_FETCH_TOKEN=${fetchToken}\n`, '600');
+    props.push('-p', 'EnvironmentFile=/root/e2e.env');
+  }
+  const started = await sshFn(ip, keyPath, `systemd-run --unit ${UNIT} ${props.join(' ')} bash /root/e2e-command.sh`);
+  if (started.code !== 0) throw new Error('could not start the setup command on the VM');
+
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const found = await sshFn(ip, keyPath, `grep -Eo 'https://[A-Za-z0-9.-]+\\.sslip\\.io' ${OUT} | head -n 1`);
+    const address = found.stdout.trim();
+    if (address) {
+      const sha = await sshFn(ip, keyPath, `sha256sum ${RAN}`);
+      const setupSha256 = sha.stdout.trim().split(/\s+/)[0];
+      if (!/^[0-9a-f]{64}$/.test(setupSha256)) throw new Error('could not hash the setup.sh the command ran');
+      return {address, setupSha256};
+    }
+    if ((await sshFn(ip, keyPath, `systemctl is-failed ${UNIT}`)).code === 0) {
+      const tail = await sshFn(ip, keyPath, `tail -n 20 ${OUT}`);
+      throw new Error(`the setup command failed on the VM: ${tail.stdout.trim()}`);
+    }
+    if (Date.now() + pollMs > deadline) throw new Error('setup.sh printed no address in time');
+    await sleep(pollMs);
+  }
+}

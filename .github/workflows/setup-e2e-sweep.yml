@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Backstop for setup-e2e: deletes whatever is left in the dedicated test project (servers, keys) and
+# every `v*-e2e.*` pre-release older than the limit, in case a run was killed before its own cleanup.
+# It runs every 2 h whether or not E2E_ENABLED is set, so even the first manual runs have a backstop;
+# until the owner's one-time setup puts E2E_HCLOUD_TOKEN in the setup-e2e environment it finishes
+# green with a notice and does nothing. A leaked server bills at most about 4 h (2 h interval + 2 h age).
+name: setup-e2e-sweep
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      older_than_hours:
+        description: Delete what is older than this many hours (at least 2, above the 90 min a setup-e2e job may run)
+        default: "2"
+      any_age:
+        description: Delete everything in the test project whatever its age (cancel drill only; never while a setup-e2e run is active)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-e2e-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    if: github.repository_owner == 'jagajaga'
+    runs-on: ubuntu-24.04
+    environment: setup-e2e
+    timeout-minutes: 15
+    permissions:
+      contents: write   # only to delete old `-e2e.` pre-releases
+    defaults:
+      run:
+        working-directory: tests/setup-e2e
+    steps:
+      - name: Is the test project configured?
+        id: configured
+        working-directory: .
+        env:
+          E2E_HCLOUD_TOKEN: ${{ secrets.E2E_HCLOUD_TOKEN }}
+        run: |
+          if [ -n "$E2E_HCLOUD_TOKEN" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=setup-e2e-sweep::E2E_HCLOUD_TOKEN is not set in the setup-e2e environment, so there is no test project to sweep yet (see the owner's one-time setup)."
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.configured.outputs.yes == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.configured.outputs.yes == 'true'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/setup-e2e/package-lock.json
+      - run: npm ci
+        if: steps.configured.outputs.yes == 'true'
+        timeout-minutes: 5
+      - name: Sweep the test project
+        if: steps.configured.outputs.yes == 'true'
+        timeout-minutes: 10
+        env:
+          E2E_HCLOUD_TOKEN: ${{ secrets.E2E_HCLOUD_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          OLDER_THAN_HOURS: ${{ inputs.older_than_hours }}
+          ANY_AGE: ${{ inputs.any_age }}
+          REPO: ${{ github.repository }}
+        run: |
+          # A scheduled run has no inputs: 2 h.
+          if [ "$ANY_AGE" = true ]; then age=(--any-age); else age=(--older-than-hours "${OLDER_THAN_HOURS:-2}"); fi
+          exec node bin/cleanup.mjs --sweep "${age[@]}" --repo "$REPO"

@@ -1,0 +1,12 @@
+{
+  "name": "suslik-setup-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end harness for the setup page",
+  "scripts": {},
+  "dependencies": {
+    "@playwright/test": "1.65.1",
+    "jsqr": "1.4.0",
+    "pngjs": "7.0.0"
+  }
+}

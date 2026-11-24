@@ -1,0 +1,67 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Suslik setup (fake page for the harness)</title>
+<meta http-equiv="Content-Security-Policy" content="script-src 'self'; connect-src https://api.hetzner.cloud https://api.digitalocean.com https://*.sslip.io https://*.nip.io">
+</head>
+<body style="background:#fff;color:#000;font-family:sans-serif">
+<h1>Suslik setup</h1>
+<div>
+  <button data-testid="path-cloud">Cloud</button>
+  <button data-testid="path-linux">Linux</button>
+  <button data-testid="path-mac">Mac</button>
+</div>
+
+<section id="cloud" hidden>
+  <button data-testid="provider-hetzner">Hetzner</button>
+  <button data-testid="provider-digitalocean">DigitalOcean</button>
+  <button data-testid="provider-other">Other</button>
+  <input data-testid="cloud-token" type="password" placeholder="API token">
+  <input data-testid="cloud-region" value="fsn1">
+  <input data-testid="cloud-size" value="cx22">
+  <button data-testid="cloud-create">Create server</button>
+</section>
+
+<section id="linux" hidden>
+  <pre data-testid="linux-command"></pre>
+  <code data-testid="linux-checksum"></code>
+  <input data-testid="linux-server" placeholder="https://...">
+</section>
+
+<section id="you" hidden>
+  <input data-testid="ai-anthropic-key" type="password">
+  <input data-testid="ai-openai-key" type="password">
+  <input data-testid="ai-monthly-limit">
+  <input data-testid="owner-name">
+  <input data-testid="owner-tz">
+  <input data-testid="prerelease-fetch-token" type="password">
+</section>
+
+<p data-testid="server-address" hidden></p>
+<ol id="steps"></ol>
+
+<section id="signin" hidden>
+  <a data-testid="signin-url" href="#">Sign in</a>
+  <span data-testid="signin-user-code"></span>
+  <input data-testid="signin-paste">
+  <button data-testid="signin-send">Send</button>
+</section>
+
+<section data-testid="failure" hidden>
+  <b data-testid="failure-step"></b>
+  <pre data-testid="failure-log"></pre>
+  <button data-testid="failure-retry">Try again</button>
+  <button data-testid="failure-delete-server">Delete the server</button>
+</section>
+
+<section data-testid="done" hidden>
+  <span data-testid="done-server-url"></span>
+  <a data-testid="done-pair-link" href="#">Open in Suslik</a>
+  <svg data-testid="done-qr" xmlns="http://www.w3.org/2000/svg"></svg>
+  <p data-testid="done-graph-off" hidden>The knowledge graph is off.</p>
+</section>
+<script src="fake.js"></script>
+</body>
+</html>

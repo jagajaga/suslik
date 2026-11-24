@@ -2,13 +2,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Fail when a GitHub workflow could run untrusted code on the owner's own machines.
 
-Rules (no dependencies; reads the YAML by indentation, which is all these files need):
+Rules (needs PyYAML, locked in requirements-dev.txt; the self-hosted rules read the YAML by indentation,
+the E2E rule parses it with yaml.safe_load and fails closed on a file that does not parse):
   - a workflow that uses `pull_request_target` (it runs with the repository's token for a fork's
     pull request) checks out no code and has no self-hosted job: the CLA check (cla.yml) only
     comments;
   - every job whose `runs-on` names `self-hosted` has a job-level `if:` that requires both
     `github.repository_owner == '<the owner>'` (a fork has another owner) and
-    `github.event_name != 'pull_request'`.
+    `github.event_name != 'pull_request'`;
+  - a workflow that reads an `E2E_` secret (the real keys of the setup end-to-end run) or uses the
+    `setup-e2e` environment (or a `${{ }}` one, or all secrets at once: `toJSON(secrets)`, a computed
+    `secrets[...]` index, `secrets: inherit`) has no trigger but `schedule` and `workflow_dispatch`, and
+    every job that reads an E2E secret names `environment: setup-e2e`. This protects the keys fully
+    only because they are environment secrets of `setup-e2e` (not repository secrets) and that
+    environment's deployment branches are limited to main.
 
 Usage: check_workflows.py [DIR]   (default .github/workflows)
 """
@@ -16,7 +23,17 @@ import os
 import re
 import sys
 
+import yaml
+
 OWNER = re.compile(r"github\.repository_owner\s*==\s*'[A-Za-z0-9-]+'")
+# `secrets.E2E_X` / `secrets['E2E_X']` anywhere in a string; the whole `secrets` context inside a
+# `${{ }}` expression: `toJSON(secrets)`, and any index that is not a quoted literal
+# (`secrets[matrix.name]`, `secrets[format('E2E_{0}', x)]`), since it can name any secret
+E2E_SECRET = re.compile(r"\bsecrets\s*(?:\.\s*E2E_|\[\s*['\"]E2E_)", re.IGNORECASE)
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+WHOLE_SECRETS = re.compile(r"\bsecrets\b(?!\s*\.|\s*\[\s*'[^']*'\s*\]|\s*\[\s*\"[^\"]*\"\s*\])", re.IGNORECASE)
+E2E_TRIGGERS = ("schedule", "workflow_dispatch")   # the only events that may reach E2E secrets
+E2E_ENV = "setup-e2e"
 NOT_PR = re.compile(r"github\.event_name\s*!=\s*'pull_request'")
 
 
@@ -65,6 +82,66 @@ def jobs(lines):
     return found
 
 
+def strings(node):
+    """Every string in a parsed YAML document: keys and values, at any depth."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            yield from strings(k)
+            if k == "secrets" and isinstance(v, str):
+                yield "secrets"          # `secrets: inherit` passes every secret to a called workflow
+            yield from strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v)
+
+
+def reaches_e2e(node):
+    for t in strings(node):
+        if E2E_SECRET.search(t) or t == "secrets" or any(WHOLE_SECRETS.search(x) for x in EXPRESSION.findall(t)):
+            return True
+    return False
+
+
+def environment_name(job):
+    env = job.get("environment") if isinstance(job, dict) else None
+    if isinstance(env, dict):
+        env = env.get("name")
+    return env if isinstance(env, str) else ""
+
+
+def event_names(doc):
+    on = doc.get(True, doc.get("on"))     # YAML 1.1 loads the key `on` as True
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, (list, dict)):
+        return {str(e) for e in on}
+    return set()
+
+
+def check_e2e_secrets(path, text):
+    """The E2E rule reads the real YAML; a file that does not parse fails closed."""
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        return [f"{path}: cannot parse the workflow as YAML, so E2E secrets cannot be ruled out ({type(e).__name__})"]
+    if not isinstance(doc, dict):
+        return [f"{path}: the workflow is not a YAML mapping, so E2E secrets cannot be ruled out"]
+    all_jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+    named = any(environment_name(j).lower() == E2E_ENV or "${{" in environment_name(j) for j in all_jobs.values())
+    if not (reaches_e2e(doc) or named):
+        return []
+    errors = []
+    for event in sorted(event_names(doc) - set(E2E_TRIGGERS)):
+        errors.append(f"{path}: reads E2E secrets (or uses the setup-e2e environment) and has a '{event}' trigger "
+                      f"(only schedule and workflow_dispatch may reach them)")
+    for name, job in all_jobs.items():
+        if reaches_e2e(job) and environment_name(job).lower() != E2E_ENV:
+            errors.append(f"{path}: job '{name}' reads E2E secrets without 'environment: setup-e2e'")
+    return errors
+
+
 def check(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
@@ -74,6 +151,7 @@ def check(path):
     target = bool(re.search(r"\bpull_request_target\b", code))
     if target and re.search(r"\bactions/checkout@", code):
         errors.append(f"{path}: uses pull_request_target and checks out code")
+    errors += check_e2e_secrets(path, text)
     for name, keys, no in jobs(lines):
         if "self-hosted" not in keys.get("runs-on", ""):
             continue

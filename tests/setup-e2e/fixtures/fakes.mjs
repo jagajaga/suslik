@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stand-ins for the new server (contracts 3, 4, 5, 10) and for the Hetzner API (contract 7), as
+// plain node:http servers on 127.0.0.1. They implement what the setup page and the harness call,
+// and each has "misbehave" knobs so every contract check can be shown to fail. Tests read `state`.
+import http from 'node:http';
+import {randomBytes} from 'node:crypto';
+import {MARKER_KEY_NAME} from '../lib/hcloud.mjs';
+import {totp} from '../lib/totp.mjs';
+
+export const APP_PACKAGE = 'me.jagajaga.suslik';
+const PAIR_ALPHABET = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
+const DEVICE_ID = /^[A-Za-z0-9-]{16,64}$/;
+
+export const PAGE_ORIGIN = 'https://jagajaga.github.io';
+
+// Contract 3 CORS. `fallback` is what a disallowed origin is told (the server says its own page
+// origin, the Hetzner stand-in says nothing). misbehave.cors: 'wildcard' sends `*`, 'none' sends no CORS headers.
+function applyCors(req, res, {pageOrigin, methods, headers, fallback, mode}) {
+  if (mode === 'none') return false;
+  const origin = req.headers.origin;
+  const allowed = origin !== undefined && (origin === pageOrigin || origin === 'null');
+  const acao = mode === 'wildcard' ? '*' : allowed ? origin : fallback ? pageOrigin : null;
+  if (acao) res.setHeader('access-control-allow-origin', acao);
+  res.setHeader('vary', 'Origin');
+  res.setHeader('cache-control', 'no-store');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('access-control-allow-methods', methods);
+    res.setHeader('access-control-allow-headers', headers);
+    res.setHeader('access-control-max-age', '600');
+  }
+  return true;
+}
+
+async function readBody(req, limit = 1 << 20) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) break;
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function send(res, status, body, headers = {}) {
+  const isObj = body !== undefined && body !== null && typeof body === 'object';
+  const payload = body === undefined || body === null ? '' : isObj ? JSON.stringify(body) : String(body);
+  res.writeHead(status, {...(isObj ? {'content-type': 'application/json'} : {}), 'cache-control': 'no-store', ...headers});
+  res.end(payload);
+}
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`));
+  });
+}
+
+function closer(server) {
+  return () => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+}
+
+export function defaultResult(url) {
+  return {
+    server_url: url,
+    pair_code: 'K7M2QX9P',
+    pair_expires: Math.floor(Date.now() / 1000) + 900,
+    owner: {username: 'owner', password: 'owner-password-for-tests', totp_uri: 'otpauth://totp/Suslik:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Suslik'},
+    graph: 'on',
+  };
+}
+
+// misbehave knobs (all default off; tests set them on `state.misbehave` or pass them at start):
+//   cors               'wildcard' answers Access-Control-Allow-Origin: *, 'none' answers no CORS headers
+//   wrongCodeOk        GET /setup/status answers 200 to a wrong code
+//   plainHttpOk        GET /plain/setup/status (the stand-in for http://<host>/...) answers 200
+//   goneStaysOpen      status keeps answering 200 after a pairing
+//   resultOnce         the result is only given on the first read
+//   landingScript      the landing page carries a <script>
+//   landingNoIntent    the landing page has no intent link
+//   landingSpendsCode  opening the landing page spends the pair code
+//   acceptUnknownCode  any code pairs
+//   reuseDeviceOk      the same device_id may pair twice
+//   botDeliveryError   a sent message comes back with a deliveryError
+//   botSilent          the bot never answers
+//   botStreaming       the bot's answer never finishes
+//   noInboxItem        the inbox never holds the setup-graph-off item
+//   noAssetlinks       /.well-known/assetlinks.json is 404
+// Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
+// after start), `state.failed` ({step, message, log_tail}: that step fails, setup is not done),
+// `state.action` ({kind: 'answers'} or a sign-in action: setup is not done until a POST clears it).
+// POSTs record `state.answers` (text), `state.signins` (codes) and `state.retries` (count).
+export async function startFakeServer({setupCode, result, graphEnabled, pageOrigin = PAGE_ORIGIN, misbehave = {}} = {}) {
+  const state = {
+    setupCode,
+    failed: null,
+    action: null,
+    answers: null,
+    signins: [],
+    retries: 0,
+    calls: [],
+    misbehave: {...misbehave},
+    tokens: new Map(), // token -> device_id
+    pairings: [], // {device_id, platform, token}
+    codeSpent: false,
+    consumed: false,
+    chats: [],
+    messages: [], // {chatId, ...json}
+    nextMessageId: 1,
+    statusReads: 0,
+    logins: [],
+  };
+  let url = '';
+  // made once (on the first request, when the url is known): a result is the same on every read,
+  // pair_expires included, as on a real server
+  let made = null;
+  const res0 = () => ({...(made ??= defaultResult(url)), ...(result ?? {})});
+  const getResult = () => res0();
+  const graphOn = () => (graphEnabled !== undefined ? !!graphEnabled : getResult().graph === 'on');
+  const mb = () => state.misbehave;
+
+  const steps = ['boot', 'docker', 'fetch', 'certificate', 'install', 'database', 'assistant', 'suslik']
+    .map((id) => ({id, state: 'done', started: 1795000000, finished: 1795000060}));
+
+  const bearer = (req) => (req.headers.authorization ?? '').replace(/^Bearer /, '');
+  const authed = (req) => state.tokens.has(bearer(req));
+
+  function status(req, res) {
+    const code = req.headers['x-setup-code'];
+    state.statusReads += 1;
+    if (code !== state.setupCode && !mb().wrongCodeOk) return send(res, 403);
+    if (state.consumed && !mb().goneStaysOpen) return send(res, 410);
+    if (state.failed || state.action) {
+      let hit = false;
+      const shown = steps.map((s) => {
+        if (state.failed && s.id === state.failed.step) {
+          hit = true;
+          return {id: s.id, state: 'failed', started: s.started};
+        }
+        return hit ? {id: s.id, state: 'pending'} : s;
+      });
+      return send(res, 200, {steps: shown, failed: state.failed, action: state.action, done: false, result: null});
+    }
+    const withResult = !(mb().resultOnce && state.statusReads > 1);
+    return send(res, 200, {steps, failed: null, action: null, done: true, result: withResult ? getResult() : null});
+  }
+
+  // POST /setup/answers, /setup/signin, /setup/retry (contract 3): same code, 403, 410 and 8 KB limit as GET.
+  function setupPost(req, res, path, body) {
+    if (req.headers['x-setup-code'] !== state.setupCode && !mb().wrongCodeOk) return send(res, 403);
+    if (state.consumed && !mb().goneStaysOpen) return send(res, 410);
+    if (Buffer.byteLength(body) > 8192) return send(res, 413);
+    if (path === '/setup/answers') {
+      if (state.action?.kind !== 'answers' || state.answers !== null) return send(res, 409);
+      state.answers = body;
+      state.action = null;
+      return send(res, 204);
+    }
+    if (path === '/setup/signin') {
+      if (state.action?.kind !== 'sign-in' || !state.action.needs_code) return send(res, 409);
+      try {
+        state.signins.push(String(JSON.parse(body).code));
+      } catch {
+        return send(res, 400, {error: 'bad value for code'});
+      }
+      state.action = null;
+      return send(res, 204);
+    }
+    if (!state.failed) return send(res, 409);
+    state.retries += 1;
+    state.failed = null;
+    return send(res, 204);
+  }
+
+  function pair(res, body) {
+    let b;
+    try {
+      b = JSON.parse(body);
+    } catch {
+      return send(res, 401, {code: 'pair_invalid'});
+    }
+    const invalid = () => send(res, 401, {code: 'pair_invalid'});
+    if (!b || typeof b.code !== 'string' || !DEVICE_ID.test(String(b.device_id ?? '')) || !['android', 'mac'].includes(b.platform)) return invalid();
+    const code = b.code.toUpperCase().replace(/[\s-]/g, '');
+    const known = code === getResult().pair_code && PAIR_ALPHABET.test(code) && !state.codeSpent;
+    if (!known && !mb().acceptUnknownCode) return invalid();
+    if (state.pairings.some((p) => p.device_id === b.device_id) && !mb().reuseDeviceOk) return invalid();
+    if (state.pairings.length >= 5 && !mb().acceptUnknownCode) return invalid();
+    const token = randomBytes(24).toString('hex');
+    state.tokens.set(token, b.device_id);
+    state.pairings.push({device_id: b.device_id, platform: b.platform, token});
+    state.consumed = true;
+    return send(res, 200, {token, server_url: url, owner: {name: 'Ada Example'}, bot: {name: 'Suslik'}});
+  }
+
+  function landing(res, query) {
+    const code = query.get('code') ?? '';
+    if (mb().landingSpendsCode) state.codeSpent = true;
+    const server = encodeURIComponent(url);
+    const apk = encodeURIComponent(`${url}/downloads/suslik.apk`);
+    const appLink = `suslik://pair?server=${server}&amp;code=${code}`;
+    const intent = `intent://pair?server=${server}&amp;code=${code}#Intent;scheme=suslik;package=${APP_PACKAGE};S.browser_fallback_url=${apk};end`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Suslik</title><style>body{font-family:sans-serif}</style></head><body>
+${mb().landingNoIntent ? '' : `<a href="${intent}">Open in Suslik</a>`}
+<a href="${appLink}">Open in Suslik for Mac</a>
+<a href="${url}/downloads/suslik.apk">Get the Android app</a>
+<p>${code}</p>
+${mb().landingScript ? '<script>1</script>' : ''}
+</body></html>`;
+    return send(res, 200, html, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': "default-src 'none'; style-src 'sha256-fake'",
+      'referrer-policy': 'no-referrer',
+    });
+  }
+
+  function chats(req, res, path, query, body) {
+    const msgMatch = path.match(/^\/api\/v1\/chats\/(\d+)\/messages$/);
+    if (path === '/api/v1/chats' && req.method === 'GET') return send(res, 200, state.chats);
+    if (path === '/api/v1/chats' && req.method === 'POST') {
+      const chat = {id: state.chats.length + 1, title: String(JSON.parse(body || '{}').title ?? '')};
+      state.chats.push(chat);
+      return send(res, 200, chat);
+    }
+    if (!msgMatch) return send(res, 404, {error: 'not found'});
+    const chatId = Number(msgMatch[1]);
+    if (!state.chats.some((c) => c.id === chatId)) return send(res, 404, {error: 'no such chat'});
+    if (req.method === 'POST') {
+      const b = JSON.parse(body || '{}');
+      const mine = {id: state.nextMessageId++, chatId, role: 'user', text: b.text, date: Math.floor(Date.now() / 1000), streaming: false, clientId: b.clientId ?? null, attachments: []};
+      if (mb().botDeliveryError) Object.assign(mine, {delivery: 'failed', deliveryError: {status: 502, error: 'the bot is unreachable'}});
+      else mine.delivery = 'sent';
+      state.messages.push({chatId, ...mine});
+      if (!mb().botSilent && !mb().botDeliveryError) {
+        state.messages.push({id: state.nextMessageId++, chatId, role: 'assistant', text: mb().botStreaming ? 'po' : 'pong', date: mine.date, streaming: !!mb().botStreaming, clientId: null, attachments: []});
+      }
+      return send(res, 200, mine);
+    }
+    const after = Number(query.get('after') ?? 0);
+    const rows = state.messages.filter((m) => m.chatId === chatId && m.id > after).map(({chatId: c, ...m}) => ({chatId: c, ...m}));
+    return send(res, 200, {messages: rows, hasMore: false, after});
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://x');
+      const path = u.pathname;
+      state.calls.push({method: req.method, path, query: u.search, headers: {...req.headers}});
+      applyCors(req, res, {pageOrigin, methods: 'GET, POST', headers: 'X-Setup-Code, Content-Type', fallback: true, mode: mb().cors});
+      if (req.method === 'OPTIONS') return send(res, mb().cors === 'none' ? 404 : 204);
+      const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : '';
+
+      if (path === '/setup/status' && req.method === 'GET') return status(req, res);
+      if (/^\/setup\/(answers|signin|retry)$/.test(path) && req.method === 'POST') return setupPost(req, res, path, body);
+      if (path === '/plain/setup/status' && req.method === 'GET') {
+        if (mb().plainHttpOk && req.headers['x-setup-code'] === setupCode) return send(res, 200, {steps, done: true});
+        return send(res, 404);
+      }
+      if (path === '/pair' && req.method === 'GET') return landing(res, u.searchParams);
+      if (path === '/.well-known/assetlinks.json' && req.method === 'GET') {
+        if (mb().noAssetlinks) return send(res, 404);
+        return send(res, 200, [{relation: ['delegate_permission/common.handle_all_urls'], target: {namespace: 'android_app', package_name: APP_PACKAGE, sha256_cert_fingerprints: ['00:11:22:33']}}]);
+      }
+      if (path === '/api/v1/pair' && req.method === 'POST') return pair(res, body);
+      if (path === '/api/v1/auth/login' && req.method === 'POST') {
+        let b = {};
+        try {
+          b = JSON.parse(body);
+        } catch {
+          // falls through to 401
+        }
+        const owner = getResult().owner;
+        const now = Math.floor(Date.now() / 1000);
+        const codes = [-30, 0, 30].map((d) => totp(owner.totp_uri, now + d));
+        state.logins.push({username: b.username, deviceName: b.deviceName});
+        if (b.username !== owner.username || b.password !== owner.password || !codes.includes(String(b.totp))) return send(res, 401, {error: 'Wrong username, password or code'});
+        const token = randomBytes(24).toString('hex');
+        state.tokens.set(token, `login-${b.deviceName ?? ''}`);
+        return send(res, 200, {token, owner: {name: 'Ada Example'}, bot: {name: 'Suslik'}});
+      }
+      if (path.startsWith('/api/v1/')) {
+        if (!authed(req)) return send(res, 401, {error: 'not signed in'});
+        if (path.startsWith('/api/v1/chats')) return chats(req, res, path, u.searchParams, body);
+        if (path === '/api/v1/graphs') return send(res, 200, {enabled: graphOn(), views: []});
+        if (path === '/api/v1/graphs/health') return graphOn() ? send(res, 200, {ok: true}) : send(res, 503, {error: 'graphs are off'});
+        if (path === '/api/v1/inbox') {
+          const items = !graphOn() && !mb().noInboxItem
+            ? [{id: 'inbox-1', kind: 'setup', title: 'Your knowledge graph is off', dedupeKey: 'setup-graph-off', body: '', priority: 'normal', read: false}]
+            : [];
+          return send(res, 200, {items, unread: items.length});
+        }
+      }
+      return send(res, 404, {error: 'not found'});
+    } catch (e) {
+      return send(res, 500, {error: String(e?.message ?? e)});
+    }
+  });
+  url = await listen(server);
+  return {url, close: closer(server), state};
+}
+
+// Hetzner: the calls the page and the harness make. Created servers are really tracked, so a
+// delete shows up in state.deletes and the server then answers 404.
+// Calls may carry the real API's `/v1` prefix (the page's own requests do); it is stripped.
+// misbehave.putFails: every PUT (the harness labelling a server) answers 500.
+export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIGIN, misbehave = {}} = {}) {
+  const state = {
+    misbehave: {...misbehave},
+    calls: [],
+    created: [], // every server ever created (copy at creation time)
+    deletes: [], // {kind, id}
+    servers: new Map(),
+    collections: {ssh_keys: new Map(), firewalls: new Map(), primary_ips: new Map(), volumes: new Map()},
+    nextId: 1000,
+  };
+  const now = () => new Date().toISOString();
+  if (markerKey) state.collections.ssh_keys.set(1, {id: 1, name: MARKER_KEY_NAME, labels: {}, created: now(), fingerprint: 'aa:bb', public_key: 'ssh-ed25519 AAAA'});
+
+  const prices = [{location: 'fsn1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}},
+    {location: 'nbg1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}}];
+  const cheap = prices.map((p) => ({...p, price_hourly: {net: '0.0030', gross: '0.0036'}}));
+  const serverTypes = [{id: 22, name: 'cx22', description: 'CX22', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false, deprecation: null, prices},
+    {id: 23, name: 'cx32', description: 'CX32', cores: 4, memory: 8, disk: 80, architecture: 'x86', deprecated: false, deprecation: null, prices},
+    // cheaper, but never the reference type: an ARM type, and one announced as deprecated
+    {id: 45, name: 'cax11', description: 'CAX11', cores: 2, memory: 4, disk: 40, architecture: 'arm', deprecated: false, deprecation: null, prices: cheap},
+    {id: 46, name: 'cx21-old', description: 'old', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false,
+      deprecation: {announced: '2026-01-01T00:00:00Z', unavailable_after: '2026-12-31T00:00:00Z'}, prices: cheap},
+    // for the tests: too small for the product, and far over any sane cap
+    {id: 90, name: 'cx-tiny', description: 'tiny', cores: 1, memory: 1, disk: 20, architecture: 'x86', deprecated: false, deprecation: null, prices},
+    {id: 91, name: 'cx-huge', description: 'huge', cores: 64, memory: 256, disk: 800, architecture: 'x86', deprecated: false, deprecation: null,
+      prices: prices.map((p) => ({...p, price_hourly: {net: '4.0000', gross: '4.7600'}}))}];
+
+  const err = (res, status, code, message) => send(res, status, {error: {code, message}});
+  const page = (items, key, query) => {
+    const per = Number(query.get('per_page') ?? 25);
+    const p = Number(query.get('page') ?? 1);
+    const slice = items.slice((p - 1) * per, p * per);
+    const next = p * per < items.length ? p + 1 : null;
+    return {[key]: slice, meta: {pagination: {page: p, per_page: per, previous_page: p > 1 ? p - 1 : null, next_page: next, last_page: Math.max(1, Math.ceil(items.length / per)), total_entries: items.length}}};
+  };
+  const matchLabels = (labels, selector) => selector.split(',').every((term) => {
+    const [k, v] = term.split('=');
+    return v === undefined ? k in labels : labels[k] === v;
+  });
+  const publicServer = (s) => structuredClone(s);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url, 'http://x');
+      const path = u.pathname.replace(/^\/v1(?=\/)/, '');
+      applyCors(req, res, {pageOrigin, methods: 'GET, POST, PUT, DELETE', headers: 'Authorization, Content-Type', fallback: false, mode: state.misbehave.cors});
+      if (req.method === 'OPTIONS') return send(res, state.misbehave.cors === 'none' ? 404 : 204);
+      const raw = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : '';
+      let body;
+      try {
+        body = raw ? JSON.parse(raw) : undefined;
+      } catch {
+        return err(res, 400, 'invalid_input', 'bad JSON');
+      }
+      state.calls.push({method: req.method, path, query: u.search, auth: req.headers.authorization ?? null, body});
+      if (!/^Bearer \S+/.test(req.headers.authorization ?? '')) return err(res, 401, 'unauthorized', 'no token');
+
+      if (path === '/server_types' && req.method === 'GET') return send(res, 200, page(serverTypes, 'server_types', u.searchParams));
+      if (path === '/pricing' && req.method === 'GET') {
+        return send(res, 200, {pricing: {currency: 'EUR', vat_rate: '19.00', primary_ips: [{type: 'ipv4', prices: [{location: 'fsn1', price_hourly: {net: '0.0010', gross: '0.0012'}}, {location: 'nbg1', price_hourly: {net: '0.0010', gross: '0.0012'}}]}]}});
+      }
+
+      if (path === '/servers' && req.method === 'POST') {
+        if (!body?.name || !body.server_type || !body.image) return err(res, 422, 'invalid_input', 'name, server_type and image are required');
+        if ([...state.servers.values()].some((s) => s.name === body.name)) return err(res, 409, 'uniqueness_error', 'server name is already used');
+        const id = state.nextId++;
+        const ip = `203.0.113.${(id % 250) + 1}`;
+        const s = {id, name: body.name, status: 'running', created: now(), labels: body.labels ?? {}, image: {name: body.image}, server_type: {name: body.server_type},
+          datacenter: {location: {name: body.location ?? 'fsn1'}}, public_net: {ipv4: {ip}, ipv6: {ip: '2001:db8::/64'}}, user_data: body.user_data};
+        state.servers.set(id, s);
+        state.created.push(publicServer(s));
+        const {user_data, ...shown} = s;
+        return send(res, 201, {server: shown, action: {id: id + 1, status: 'running'}, root_password: null});
+      }
+      if (path === '/servers' && req.method === 'GET') {
+        let list = [...state.servers.values()].map(({user_data, ...s}) => s);
+        if (u.searchParams.has('name')) list = list.filter((s) => s.name === u.searchParams.get('name'));
+        if (u.searchParams.has('label_selector')) list = list.filter((s) => matchLabels(s.labels, u.searchParams.get('label_selector')));
+        return send(res, 200, page(list, 'servers', u.searchParams));
+      }
+      if (path === '/ssh_keys' && req.method === 'POST') {
+        if (!body?.name || !body.public_key) return err(res, 422, 'invalid_input', 'name and public_key are required');
+        const id = state.nextId++;
+        const k = {id, name: body.name, labels: body.labels ?? {}, created: now(), fingerprint: 'aa:bb', public_key: body.public_key};
+        state.collections.ssh_keys.set(id, k);
+        return send(res, 201, {ssh_key: k});
+      }
+      const one = path.match(/^\/(servers|ssh_keys|firewalls|primary_ips|volumes)\/(\d+)$/);
+      if (one) {
+        const [, kind, idText] = one;
+        const id = Number(idText);
+        const coll = kind === 'servers' ? state.servers : state.collections[kind];
+        const item = coll.get(id);
+        if (!item) return err(res, 404, 'not_found', `${kind} not found`);
+        const singular = {servers: 'server', ssh_keys: 'ssh_key', firewalls: 'firewall', primary_ips: 'primary_ip', volumes: 'volume'}[kind];
+        if (req.method === 'GET') {
+          const {user_data, ...shown} = item;
+          return send(res, 200, {[singular]: shown});
+        }
+        if (req.method === 'PUT') {
+          if (state.misbehave.putFails) return err(res, 500, 'server_error', 'labels could not be set');
+          if (body?.labels) item.labels = body.labels;
+          if (body?.name) item.name = body.name;
+          const {user_data, ...shown} = item;
+          return send(res, 200, {[singular]: shown});
+        }
+        if (req.method === 'DELETE') {
+          coll.delete(id);
+          state.deletes.push({kind, id});
+          return send(res, 200, kind === 'servers' ? {action: {id: id + 1, status: 'running', command: 'delete_server'}} : {});
+        }
+      }
+      const coll = path.match(/^\/(ssh_keys|firewalls|primary_ips|volumes)$/);
+      if (coll && req.method === 'GET') {
+        let list = [...state.collections[coll[1]].values()];
+        if (u.searchParams.has('name')) list = list.filter((x) => x.name === u.searchParams.get('name'));
+        return send(res, 200, page(list, coll[1], u.searchParams));
+      }
+      return err(res, 404, 'not_found', `no route ${req.method} ${path}`);
+    } catch (e) {
+      return err(res, 500, 'server_error', String(e?.message ?? e));
+    }
+  });
+  const url = await listen(server);
+  return {url, close: closer(server), state};
+}

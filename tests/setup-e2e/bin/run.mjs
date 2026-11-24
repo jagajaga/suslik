@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The real end-to-end run of the setup page (what .github/workflows/setup-e2e.yml calls):
+//   node bin/run.mjs --scenarios cloud,linux,cloud-failure --source ref|release [--release-tag vX]
+//        [--page-dir DIR | --page-url URL] [--dry] [--summary FILE]
+// --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build.
+// Env: E2E_HCLOUD_TOKEN, E2E_ANTHROPIC_API_KEY, E2E_OPENAI_API_KEY, E2E_FETCH_TOKEN, E2E_RUN_ID,
+// E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (nbg1), E2E_TIMEOUT_MIN (60); empty counts as unset.
+// Exit 0 only if every scenario passed and nothing is left in the test project; 2 on bad usage.
+// Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
+// timings, never a value. No trace, video or screenshot of the browser is ever made.
+import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {appendFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {createClient, assertTestProject, HcloudError} from '../lib/hcloud.mjs';
+import {worstCaseEur, enforceCap} from '../lib/cost.mjs';
+import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
+import {Secrets} from '../lib/redact.mjs';
+import * as checks from '../lib/checks.mjs';
+import {openPage, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
+import {createVm, runSetupCommand, waitForSsh} from '../lib/linux-vm.mjs';
+import {prepareRef, describeRelease, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
+import {baseEnv, ghEnv} from '../lib/env.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_ROOT = path.resolve(HERE, '../../..');
+const FAKE_PAGE_DIR = path.resolve(HERE, '../fixtures/fake-page');
+const ALL = ['cloud', 'linux', 'cloud-failure'];
+const INVALID_ANTHROPIC_KEY = 'sk-ant-e2e-invalid-key';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Usage extends Error {}
+export class ScenarioFailed extends Error {
+  constructor(check, detail) {
+    super(`${check}: ${detail}`);
+    this.name = 'ScenarioFailed';
+    this.check = check;
+  }
+}
+
+function parseArgs(argv) {
+  const o = {scenarios: ALL, source: null, releaseTag: null, pageDir: null, pageUrl: null, dry: false, summary: 'summary.json'};
+  const val = (i) => {
+    if (i + 1 >= argv.length) throw new Usage(`${argv[i]} needs a value`);
+    return argv[i + 1];
+  };
+  for (let i = 0; i < argv.length; i++) {
+    switch (argv[i]) {
+      case '--dry': o.dry = true; break;
+      case '--scenarios': o.scenarios = val(i++).split(',').map((s) => s.trim()).filter(Boolean); break;
+      case '--source': o.source = val(i++); break;
+      case '--release-tag': o.releaseTag = val(i++); break;
+      case '--page-dir': o.pageDir = val(i++); break;
+      case '--page-url': o.pageUrl = val(i++); break;
+      case '--summary': o.summary = val(i++); break;
+      default: throw new Usage(`unknown argument: ${argv[i]}`);
+    }
+  }
+  if (!o.scenarios.length || o.scenarios.some((s) => !ALL.includes(s))) throw new Usage(`--scenarios takes a subset of ${ALL.join(',')}`);
+  if (!['ref', 'release'].includes(o.source)) throw new Usage('--source ref|release is required');
+  if (o.pageDir && o.pageUrl) throw new Usage('--page-dir and --page-url are exclusive');
+  if (o.pageUrl && o.source === 'ref') throw new Usage('the deployed page cannot carry this commit: --page-url needs --source release');
+  return o;
+}
+
+// ---------------------------------------------------------------- preflight
+
+// Before anything is created: the project must be the test project, and the worst case the run
+// could cost (three servers, the whole timeout plus an hour of slack) must fit the cap.
+async function preflight({client, location, timeoutMin, capEur}) {
+  await assertTestProject(client);
+  const types = await client.listAll('/server_types', 'server_types');
+  const gross = (t) => Number(t.prices?.find((p) => p.location === location)?.price_hourly?.gross);
+  // The Linux VM runs on the cheapest x86 type that is not deprecated (setup.sh's own target).
+  const current = (t) => !t.deprecated && !t.deprecation;
+  const usable = types.filter((t) => current(t) && t.architecture === 'x86' && t.memory >= 2 && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
+  if (!usable.length) throw new Error(`no current x86 server type with 2 GB or more is offered at ${location}`);
+  const {pricing} = await client.get('/pricing');
+  const ipv4 = Number(pricing?.primary_ips?.find((p) => p.type === 'ipv4')?.prices?.find((p) => p.location === location)?.price_hourly?.gross);
+  const hours = Math.ceil(timeoutMin / 60) + 1;
+  const estimate = (serverType) => worstCaseEur({serverType, location, ipv4HourlyEur: ipv4, servers: 3, hours});
+  const refType = usable[0];
+  enforceCap(estimate(refType), capEur);
+  return {types, refType, estimate: (t) => enforceCap(estimate(t), capEur)};
+}
+
+// ---------------------------------------------------------------- scenario pieces
+
+const tid = (page, id) => page.getByTestId(id);
+const hostOf = (url) => new URL(url).hostname;
+const dashed = (ip) => ip.replaceAll('.', '-');
+
+async function addressOf(page) {
+  const text = ((await tid(page, 'server-address').textContent()) ?? '').trim();
+  const m = text.match(/https:\/\/\S+/);
+  if (!m) throw new ScenarioFailed('server-address', 'the page shows no https address for the new server');
+  return m[0].replace(/[.,;]+$/, '');
+}
+
+// The setup code travels in a header of the page's own status requests: that is where a cloud run
+// learns it, without the page having to show it.
+function captureSetupCode(context, secrets) {
+  return new Promise((resolve) => {
+    context.on('request', (req) => {
+      const c = req.headers()['x-setup-code'];
+      if (c) {
+        secrets.add('setup-code', c);
+        resolve(c);
+      }
+    });
+  });
+}
+
+function within(promise, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new ScenarioFailed(what, `not available within ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+async function certificateDoneOrFinished(page, timeoutMs, pollMs) {
+  const start = Date.now();
+  for (;;) {
+    const state = await page.locator('[data-testid="progress-step-certificate"]').evaluateAll((els) => els[0]?.getAttribute('data-state') ?? null);
+    if (state === 'done' || (await tid(page, 'done').isVisible()) || (await tid(page, 'failure').isVisible())) return;
+    if (Date.now() - start > timeoutMs) throw new ScenarioFailed('certificate-step', 'the certificate step did not finish in time');
+    await sleep(pollMs);
+  }
+}
+
+function assertDestinations(destinations, allowed, check = 'destinations') {
+  const bad = [...destinations].filter((h) => !allowed.has(h));
+  if (bad.length) throw new ScenarioFailed(check, `the browser contacted hosts outside the allowed set: ${bad.join(', ')}`);
+}
+
+// ---------------------------------------------------------------- the scenarios
+
+// `X` is the run context built in main(): browser, client, secrets, log, answers, timeouts, dry fakes.
+async function openFor(X, server) {
+  const init = X.dry ? {pollMs: 50, ...X.knobs.pageInit} : undefined;
+  const opts = X.dry
+    ? {dir: FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
+    : {dir: X.pageDir, liveUrl: X.pageUrl};
+  const opened = await openPage(X.browser, opts);
+  opened.getCode = () => within(opened.codeP, X.timeoutMs, 'setup-code');
+  return opened;
+}
+
+// Label as soon as the create answer is seen, keeping the labels the page set; then hold the
+// server to the price assumption the preflight made (2 GB or more, inside the cap).
+async function labelCreated(X, created) {
+  const {id} = await created;
+  try {
+    const {server} = await X.client.get(`/servers/${id}`);
+    await X.client.put(`/servers/${id}`, {labels: {...(server.labels ?? {}), [RUN_LABEL]: X.runId}});
+    const type = X.pre.types.find((t) => t.name === server.server_type?.name);
+    if (!type) throw new ScenarioFailed('server-size', 'the page created a server of a type the project does not list');
+    if (!(type.memory >= 2)) throw new ScenarioFailed('server-size', `the page's default size has ${type.memory} GB of RAM, expected 2 GB or more`);
+    try {
+      X.pre.estimate(type);
+    } catch (e) {
+      throw new ScenarioFailed('cost-cap', e.message);
+    }
+  } catch (e) {
+    // It bills from now on, and a failed lookup or label leaves it unlabelled: it goes at once, not
+    // when the run's cleanup would have found it.
+    await X.client.del(`/servers/${id}`).catch(() => {});
+    throw e instanceof ScenarioFailed ? e : new ScenarioFailed('label-server', `${e?.name ?? 'Error'}: ${e?.message ?? e}`);
+  }
+  return id;
+}
+
+// A failed size or cost check must stop the scenario now: the rejection of `labelled` wins the race,
+// its resolution never does (the work being raced carries on).
+function abortable(work, labelled) {
+  work.catch(() => {});
+  return Promise.race([work, labelled.then(() => new Promise(() => {}))]);
+}
+
+async function startServerFake(X, {graph, failed}) {
+  const {startFakeServer} = await import('../fixtures/fakes.mjs');
+  const s = await startFakeServer({setupCode: 'pending', result: {graph}});
+  s.state.failed = failed ?? null;
+  X.closers.push(s.close);
+  return s;
+}
+
+export function registerResult(secrets, result) {
+  secrets.add('pair-code', result?.pair_code);
+  secrets.add('owner-password', result?.owner?.password);
+  secrets.add('owner-totp-uri', result?.owner?.totp_uri);
+  let totpSecret = null;
+  try {
+    totpSecret = new URL(result?.owner?.totp_uri).searchParams.get('secret');
+  } catch { /* no URI, nothing more to register */ }
+  secrets.add('owner-totp-secret', totpSecret);
+}
+
+// The checks every finished setup must pass, in the order contract 5 needs: the landing page pairs
+// once, so the result is read twice first and the status goes 410 only after the pairings.
+async function finishedChecks(X, {page, statusResult, code, expectGraph, log, step}) {
+  // The page's own done:true answer holds what the done screen shows: registered before anything
+  // reads that screen, so even a driver error quoting the element is redacted.
+  const shown = await step('status-result', () => within(statusResult, 30_000, 'status-result'));
+  registerResult(X.secrets, shown?.result);
+  const d = await step('read-done', () => readDone(page));
+  const result = await step('result-rereadable', () => checks.resultRereadable(d.serverUrl, code, {secrets: X.secrets}));
+  registerResult(X.secrets, result);
+  const qr = `${result.server_url}/pair?code=${result.pair_code}`;
+  const appLink = `suslik://pair?server=${encodeURIComponent(result.server_url)}&code=${result.pair_code}`;
+  if (d.serverUrl !== result.server_url) throw new ScenarioFailed('done-server-url', 'the done screen shows another server address than the result');
+  if (d.qrText !== qr) throw new ScenarioFailed('done-qr', 'the QR does not encode <server_url>/pair?code=<pair_code>');
+  if (d.pairLink !== appLink) throw new ScenarioFailed('done-pair-link', 'the Mac button is not the app link');
+  if (d.graphOffShown !== (expectGraph !== 'on')) throw new ScenarioFailed('done-graph-off', `the graph-off notice is ${d.graphOffShown ? 'shown' : 'missing'}`);
+  const o = {secrets: X.secrets};
+  await step('landing-page', () => checks.landingPage(d.serverUrl, result.pair_code, o));
+  const tokens = await step('pair-devices', () => checks.pairDevices(d.serverUrl, result.pair_code, o));
+  await step('status-gone', () => checks.statusGone(d.serverUrl, code, o));
+  await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
+  await step('graph-state', () => checks.graphState(d.serverUrl, tokens.android, expectGraph, o));
+  await step('owner-login', () => checks.ownerLogin(d.serverUrl, result.owner, o));
+  log('all checks on the finished server passed');
+  return d;
+}
+
+// While setup runs: a wrong code is refused, and once the certificate exists plain HTTP serves nothing.
+async function duringChecks(X, {page, base, code, plain, step}) {
+  await step('certificate-step', () => certificateDoneOrFinished(page, X.timeoutMs, X.dry ? 20 : 2000));
+  await step('wrong-code', () => checks.statusRejectsWrongCode(base, {secrets: X.secrets}));
+  await step('not-on-http', () => checks.statusNotOnHttp(new URL(base).host, code, {secrets: X.secrets, ...(plain ? {url: plain} : {})}));
+}
+
+async function scenarioCloud(X, {step, log}) {
+  const server = X.dry ? await startServerFake(X, {graph: 'on'}) : null;
+  const opened = await step('open-page', () => openFor(X, server));
+  const {page, created, destinations, statusResult} = opened;
+  opened.codeP = captureSetupCode(page.context(), X.secrets);
+  if (server) server.state.setupCode = await page.evaluate(() => window.__setupCode);
+  const labelled = labelCreated(X, created);
+  labelled.catch(() => {});
+  await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets)), labelled);
+  const code = await abortable(opened.getCode(), labelled);
+  const address = await addressOf(page);
+  const during = duringChecks(X, {page, base: server ? server.url : address, code, plain: server ? `${server.url}/plain/setup/status` : null, step});
+  during.catch(() => {});
+  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  await during;
+  await labelled;
+  if (outcome !== 'done') throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+  const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step});
+  const host = hostOf(address);
+  assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+}
+
+async function scenarioLinux(X, {step, log}) {
+  const server = X.dry ? await startServerFake(X, {graph: 'off'}) : null;
+  const keyDir = await mkdtemp(path.join(X.tmp, 'key-'));
+  const keyPath = path.join(keyDir, 'id_ed25519');
+  let publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE2eDryRunKeyNotUsedAnywhere e2e-dry';
+  if (!X.dry) {
+    await promisify(execFile)('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'suslik-e2e'], {env: baseEnv()});
+    publicKey = (await readFile(`${keyPath}.pub`, 'utf8')).trim();
+  }
+  const vm = await step('create-vm', () => createVm(X.client, {runId: X.runId, sshPublicKey: publicKey, location: X.location, serverType: X.pre.refType.name}));
+  X.vms.push(vm.id);
+  try {
+    if (!X.dry) await step('wait-for-ssh', () => waitForSsh(vm.ipv4, keyPath));
+    const simulatedSetup = `#!/bin/sh\n# simulated setup.sh for the dry run ${X.runId}\n`;
+    const simulatedSha = createHash('sha256').update(simulatedSetup).digest('hex');
+    const opened = await step('open-page', async () => {
+      const server2 = server;
+      if (X.dry) X.knobs.pageInit = {checksum: simulatedSha, ...X.knobs.pageInit};
+      return openFor(X, server2);
+    });
+    const {page, destinations, statusResult} = opened;
+    let ranSha = null;
+    const runCommand = async (command) => {
+      if (X.dry) {
+        server.state.setupCode = command.trim().split(/\s+/).at(-1);
+        ranSha = simulatedSha;
+        return `https://${dashed(vm.ipv4)}.sslip.io`;
+      }
+      const r = await runSetupCommand({ip: vm.ipv4, keyPath, command, fetchToken: X.answers.linux.fetchToken});
+      ranSha = r.setupSha256;
+      return r.address;
+    };
+    const driven = await step('drive-linux', () => driveLinux(page, X.answers.linux, X.secrets, {runCommand}));
+    if (driven.checksum !== ranSha) throw new ScenarioFailed('linux-checksum', 'the checksum on the page is not the SHA-256 of the setup.sh that ran');
+    const address = await addressOf(page);
+    const during = duringChecks(X, {page, base: server ? server.url : address, code: driven.setupCode, plain: server ? `${server.url}/plain/setup/status` : null, step});
+    during.catch(() => {});
+    const outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})}));
+    await during;
+    if (outcome !== 'done') throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph: 'off-no-openai-key', log, step});
+    const lhost = hostOf(address);
+    assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+  } finally {
+    await X.client.del(`/servers/${vm.id}`).catch(() => {});
+    await rm(keyDir, {recursive: true, force: true});
+  }
+}
+
+async function scenarioCloudFailure(X, {step, log}) {
+  const server = X.dry
+    ? await startServerFake(X, {graph: 'on', failed: X.knobs.failureReachesDone ? null : {step: 'assistant', message: 'the Anthropic key was refused', log_tail: 'assistant: key rejected (invalid x-api-key)'}})
+    : null;
+  const opened = await step('open-page', () => openFor(X, server));
+  const {page, created, destinations} = opened;
+  opened.codeP = captureSetupCode(page.context(), X.secrets);
+  if (server) server.state.setupCode = await page.evaluate(() => window.__setupCode);
+  const {openaiKey, ...noOpenai} = X.answers.cloud;
+  const labelled = labelCreated(X, created);
+  labelled.catch(() => {});
+  await abortable(step('create-server', () => driveCloud(page, {...noOpenai, anthropicKey: INVALID_ANTHROPIC_KEY}, X.secrets)), labelled);
+  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
+  if (!outcome.failedStep || !outcome.logTail.trim()) throw new ScenarioFailed('failure-panel', 'the failure panel has no step or no log tail');
+  const id = await labelled;
+  await step('delete-server', async () => {
+    await tid(page, 'failure-delete-server').click();
+    const deadline = Date.now() + 120_000;
+    for (;;) {
+      try {
+        await X.client.get(`/servers/${id}`);
+      } catch (e) {
+        if (e instanceof HcloudError && e.status === 404) return;
+        throw e;
+      }
+      if (Date.now() > deadline) throw new ScenarioFailed('server-deleted', 'the server still exists 120 s after "delete server"');
+      await sleep(X.dry ? 50 : 3000);
+    }
+  });
+  const host = hostOf(await addressOf(page));
+  assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io')]));
+}
+
+const SCENARIOS = {cloud: scenarioCloud, linux: scenarioLinux, 'cloud-failure': scenarioCloudFailure};
+
+async function runScenario(X, name) {
+  const steps = {};
+  const log = (m) => X.out(`[${name}] ${m}`);
+  const step = async (n, fn) => {
+    const t = Date.now();
+    log(`step ${n}`);
+    try {
+      return await fn();
+    } catch (e) {
+      if (e && typeof e === 'object') e.check ??= n;
+      throw e;
+    } finally {
+      steps[n] = Date.now() - t;
+    }
+  };
+  try {
+    await SCENARIOS[name](X, {step, log});
+    log('PASS');
+    return {status: 'pass', failedCheck: null, steps};
+  } catch (e) {
+    log(`FAIL ${String(e?.stack ?? e).split('\n').slice(0, 8).join(' | ')}`);
+    return {status: 'fail', failedCheck: String(e?.check ?? 'scenario'), steps};
+  }
+}
+
+// ---------------------------------------------------------------- main
+
+export async function main(argv, {env = process.env, stdout = console.log, stderr = console.error, fetch = globalThis.fetch, repoRoot = DEFAULT_ROOT,
+  exec = defaultExec, onDry, dryKnobs = {}, handleSignals = false, secrets = new Secrets()} = {}) {
+  const out = (l) => stdout(secrets.redact(l));
+  const err = (l) => stderr(secrets.redact(l));
+  let o;
+  try {
+    o = parseArgs(argv);
+  } catch (e) {
+    if (!(e instanceof Usage)) throw e;
+    err(`usage: ${e.message}`);
+    return 2;
+  }
+  const get = (k, d) => (env[k] === undefined || env[k] === '' ? d : env[k]);
+  const dry = o.dry;
+
+  // What this run needs from Plans 1 and 2 must exist before a single server can be created.
+  if (!dry) {
+    const need = [];
+    if (!o.pageUrl) need.push('setup/build.mjs');
+    if (o.source === 'ref') need.push('scripts/release-assets.sh');
+    const missing = need.filter((f) => !existsSync(path.join(repoRoot, f)));
+    if (missing.length) {
+      err(`this run needs Plan 1/2: ${missing.join(' and ')} not found`);
+      return 1;
+    }
+    const wanted = ['HCLOUD_TOKEN', 'ANTHROPIC_API_KEY', 'RUN_ID', ...(o.scenarios.includes('cloud') ? ['OPENAI_API_KEY'] : [])].map((n) => `E2E_${n}`);
+    const absent = wanted.filter((k) => !get(k));
+    if (absent.length) {
+      err(`missing environment: ${absent.join(', ')}`);
+      return 2;
+    }
+  }
+
+  const runId = get('E2E_RUN_ID', dry ? `dry-${Date.now()}` : '');
+  const location = get('E2E_HCLOUD_LOCATION', 'nbg1');
+  const timeoutMin = Number(get('E2E_TIMEOUT_MIN', '60'));
+  const capEur = Number(get('E2E_COST_CAP_EUR', '0.50'));
+  const values = dry
+    ? {hcloud: 'e2e-dry-hcloud-token', anthropic: 'sk-ant-e2e-dry-key-000000', openai: 'sk-e2e-dry-openai-000000', fetch: ''}
+    : {hcloud: get('E2E_HCLOUD_TOKEN'), anthropic: get('E2E_ANTHROPIC_API_KEY'), openai: get('E2E_OPENAI_API_KEY', ''), fetch: get('E2E_FETCH_TOKEN', '')};
+  secrets.add('hcloud-token', values.hcloud);
+  secrets.add('anthropic-key', values.anthropic);
+  secrets.add('openai-key', values.openai);
+  secrets.add('fetch-token', values.fetch);
+  secrets.add('invalid-anthropic-key', INVALID_ANTHROPIC_KEY);
+  const persona = {ownerName: 'Ada Example', ownerTz: 'Europe/Berlin', monthlyLimit: '5'};
+  secrets.add('owner-name', persona.ownerName);
+  const prerelease = !!values.fetch;
+  const base = {...persona, anthropicKey: values.anthropic, ...(prerelease ? {fetchToken: values.fetch} : {})};
+
+  const startedAt = new Date(Date.now() - 1000);
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'setup-e2e-'));
+  const closers = [];
+  const X = {
+    dry: null, knobs: dryKnobs, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null,
+    answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai}, linux: {...base}},
+  };
+  let client;
+  if (dry) {
+    const {startFakeHetzner} = await import('../fixtures/fakes.mjs');
+    const hetzner = await startFakeHetzner();
+    closers.push(hetzner.close);
+    X.dry = {hetzner};
+    client = createClient({token: values.hcloud, base: hetzner.url});
+    onDry?.({hetzner});
+  } else {
+    client = createClient({token: values.hcloud, fetch});
+  }
+  X.client = client;
+
+  let mayHaveCreated = false;
+  let tag = null;
+  let code = 1;
+  const repo = get('GITHUB_REPOSITORY', 'jagajaga/suslik');
+  const gh = async (args) => exec('gh', args, {env: ghEnv(env)});
+  const finish = async () => {
+    let bad = false;
+    await X.browser?.close().catch(() => {});
+    if (mayHaveCreated) {
+      try {
+        const res = await cleanup(client, {runId, runStartedAt: startedAt, now: new Date(), ...(dry ? {pollIntervalMs: 50} : {})});
+        for (const group of ['failed', 'remaining']) {
+          for (const [kind, ids] of Object.entries(res[group])) {
+            if (ids.length) {
+              err(`cleanup: ${group} ${kind}: ${ids.length}`);
+              bad = true;
+            }
+          }
+        }
+      } catch (e) {
+        err(`cleanup: ${e.name}: ${e.message}`);
+        bad = true;
+      }
+    }
+    if (tag) {
+      try {
+        await dropRef({gh, repo, tag});
+      } catch (e) {
+        err(`could not delete release ${tag}: ${e.message}`);
+        bad = true;
+      }
+    }
+    for (const c of closers) await c().catch(() => {});
+    await rm(tmp, {recursive: true, force: true});
+    return bad;
+  };
+  const onSignal = (sig) => async () => {
+    err(`${sig}: cleaning up`);
+    await finish();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  const handlers = handleSignals ? [['SIGINT', onSignal('SIGINT')], ['SIGTERM', onSignal('SIGTERM')]] : [];
+  for (const [s, h] of handlers) process.once(s, h);
+
+  try {
+    try {
+      X.pre = await preflight({client, location, timeoutMin, capEur});
+    } catch (e) {
+      err(`preflight: ${e.name}: ${e.message}`);
+      return 1;
+    }
+    mayHaveCreated = true;
+    out(`preflight ok (cap ${capEur} EUR, location ${location}, timeout ${timeoutMin} min, ${dry ? 'dry run against fakes' : 'live'})`);
+
+    if (!dry && !o.pageUrl) {
+      const assets = path.join(tmp, 'assets');
+      await mkdir(assets, {recursive: true});
+      let bytes;
+      if (o.source === 'ref') {
+        const version = JSON.parse(await readFile(path.join(repoRoot, 'suslik/package.json'), 'utf8')).version;
+        tag = `v${version}-e2e.${runId}`; // set first: a crash inside prepareRef still drops the pre-release
+        bytes = await prepareRef({version, runId, repo, repoRoot, outDir: assets, exec, prerelease, env});
+      } else {
+        const rel = o.releaseTag || JSON.parse(await gh(['release', 'view', '--repo', repo, '--json', 'tagName'])).tagName;
+        bytes = await describeRelease({tag: rel, repo, outDir: assets, exec, prerelease, env});
+      }
+      X.pageDir = o.pageDir ?? path.join(tmp, 'page');
+      await mkdir(X.pageDir, {recursive: true});
+      await buildPage({exec, repoRoot, tag: bytes.tag, setupSha256: bytes.setupSha256, setupUrl: bytes.setupUrl, out: path.join(X.pageDir, 'index.html'), prerelease, env});
+    } else if (!dry) {
+      X.pageUrl = o.pageUrl;
+    }
+
+    const {chromium} = await import('@playwright/test');
+    X.browser = await chromium.launch({env: baseEnv()});
+    const results = await Promise.all(o.scenarios.map(async (n) => [n, await runScenario(X, n)]));
+    const summary = {scenarios: Object.fromEntries(results)};
+    await mkdir(path.dirname(path.resolve(o.summary)), {recursive: true});
+    await writeFile(o.summary, JSON.stringify(summary, null, 2) + '\n');
+    if (env.GITHUB_STEP_SUMMARY) {
+      const rows = results.map(([n, r]) => `| ${n} | ${r.status} | ${r.failedCheck ?? ''} | ${Math.round(Object.values(r.steps).reduce((a, b) => a + b, 0) / 1000)} s |`);
+      await appendFile(env.GITHUB_STEP_SUMMARY, `### setup-e2e\n\n| scenario | result | failing check | time |\n|---|---|---|---|\n${rows.join('\n')}\n`);
+    }
+    code = results.every(([, r]) => r.status === 'pass') ? 0 : 1;
+  } catch (e) {
+    err(`run: ${String(e?.stack ?? e).split('\n').slice(0, 6).join(' | ')}`);
+    code = 1;
+  } finally {
+    for (const [s, h] of handlers) process.removeListener(s, h);
+    if (await finish()) code = 1;
+  }
+  return code;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2), {handleSignals: true}));
