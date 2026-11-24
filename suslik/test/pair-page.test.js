@@ -9,7 +9,7 @@ import { openDb, Store } from '../src/db.js';
 import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { Pairing } from '../src/pairing.js';
-import { ANDROID_PACKAGE, APK_URL, MAC_URL, pairPage, assetLinks } from '../src/pair-page.js';
+import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, pairPage, assetLinks } from '../src/pair-page.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -72,8 +72,19 @@ test('the code is escaped', () => {
   assert.ok(!o.includes('<i>'));
 });
 
-test('assetLinks is empty without a certificate and names the app with one', () => {
-  assert.deepEqual(assetLinks(), []);
+// The release certificate the APK is signed with: jagajaga/suslik-android `.github/release-cert.sha256`, in AA:BB form.
+const RELEASE = [{
+  relation: ['delegate_permission/common.handle_all_urls'],
+  target: {
+    namespace: 'android_app',
+    package_name: 'me.jagajaga.suslik',
+    sha256_cert_fingerprints: ['91:D0:30:23:2D:27:CF:CB:7F:C0:9A:59:CF:5A:2A:6E:9C:5C:5D:77:17:52:79:C7:1E:D5:F0:4E:C2:10:BD:E6'],
+  },
+}];
+
+test('assetLinks names the app with the release certificate by default, another one on request', () => {
+  assert.deepEqual(assetLinks(), RELEASE);
+  assert.match(ANDROID_CERT_SHA256, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
   assert.deepEqual(assetLinks(''), []);
   assert.deepEqual(assetLinks(CERT), [{
     relation: ['delegate_permission/common.handle_all_urls'],
@@ -125,11 +136,12 @@ test('GET /pair without a code says the link is incomplete', async () => {
   await app.close();
 });
 
-test('assetlinks.json is [] until SUSLIK_ANDROID_CERT_SHA256 is set, then names the app', async () => {
+test('assetlinks.json names the app with the release certificate; SUSLIK_ANDROID_CERT_SHA256 overrides it', async () => {
   const off = setup({ SUSLIK_APP_CERT_SHA256: '' });
   const a = await off.app.inject({ url: '/.well-known/assetlinks.json' });
+  assert.equal(a.statusCode, 200);
   assert.match(a.headers['content-type'], /^application\/json/);
-  assert.deepEqual(a.json(), []);
+  assert.deepEqual(a.json(), RELEASE);
   await off.app.close();
   const on = setup({ SUSLIK_ANDROID_CERT_SHA256: CERT, SUSLIK_APP_CERT_SHA256: '' });
   assert.deepEqual((await on.app.inject({ url: '/.well-known/assetlinks.json' })).json(), assetLinks(CERT));

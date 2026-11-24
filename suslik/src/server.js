@@ -311,8 +311,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   app.get('/healthz', async () => ({ ok: true, openclaw: bridge.oc.status, login: authelia ? 'authelia' : (auth.isEnrolled() ? 'local' : 'not set up') }));
 
-  // Digital Asset Links: the app's release certificate (SUSLIK_ANDROID_CERT_SHA256, link handling) and, for passkeys,
-  // SUSLIK_APP_CERT_SHA256. Both empty = [].
+  // Digital Asset Links: the app's release certificate (link handling; SUSLIK_ANDROID_CERT_SHA256 overrides it) and,
+  // for passkeys, SUSLIK_APP_CERT_SHA256.
   app.get('/.well-known/assetlinks.json', async () => [
     ...assetLinks(config.androidCertSha256),
     ...(config.appCertSha256.length ? [{

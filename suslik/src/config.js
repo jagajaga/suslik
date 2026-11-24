@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseBotFileRoots } from './files.js';
+import { ANDROID_CERT_SHA256 } from './pair-page.js';
 
 /**
  * A secret from the environment, else from a file, else generated into that file (mode 600)
@@ -127,8 +128,8 @@ export function loadConfig (env = process.env) {
     timeZone: env.SUSLIK_TIME_ZONE || 'UTC',
     /** Android app signing certificate SHA-256 (AA:BB:..), for passkeys (assetlinks.json). */
     appCertSha256: (env.SUSLIK_APP_CERT_SHA256 || '').split(',').map((s) => s.trim()).filter(Boolean),
-    /** The Android release certificate's SHA-256 (AA:BB:..), for link handling (assetlinks.json); empty until published. */
-    androidCertSha256: (env.SUSLIK_ANDROID_CERT_SHA256 || '').trim(),
+    /** The Android release certificate's SHA-256 (AA:BB:..), for link handling (assetlinks.json); unset = the release key's. */
+    androidCertSha256: (env.SUSLIK_ANDROID_CERT_SHA256 || '').trim() || ANDROID_CERT_SHA256,
     appPackage: env.SUSLIK_APP_PACKAGE || 'me.jagajaga.suslik',
     openclaw: {
       url: env.OPENCLAW_URL || 'ws://openclaw-gateway:18789/',

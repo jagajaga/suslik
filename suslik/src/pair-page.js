@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import { PAIR_ALPHABET } from './pairing.js';
 
 export const ANDROID_PACKAGE = 'me.jagajaga.suslik';
+/** The release certificate's SHA-256, a public value: jagajaga/suslik-android `.github/release-cert.sha256`. */
+export const ANDROID_CERT_SHA256 = '91:D0:30:23:2D:27:CF:CB:7F:C0:9A:59:CF:5A:2A:6E:9C:5C:5D:77:17:52:79:C7:1E:D5:F0:4E:C2:10:BD:E6';
 export const APK_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
 
@@ -74,8 +76,8 @@ export function pairPage ({ origin, code }) {
 <p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>`);
 }
 
-/** Digital Asset Links for the app; empty until the release certificate fingerprint is configured. */
-export function assetLinks (certSha256 = '') {
+/** Digital Asset Links for the app's link handling, signed with the release certificate (or `certSha256`; '' = none). */
+export function assetLinks (certSha256 = ANDROID_CERT_SHA256) {
   const cert = String(certSha256 || '').trim();
   if (!cert) return [];
   return [{
