@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Build the setup assets of a release, once (contract §6), by hand:
+#
+#   gh workflow run release-draft.yml -R jagajaga/suslik -f version=0.9.0-setup.1 -f prerelease=true
+#
+# `version` has no leading v. The run builds suslik-<version>.tar.gz, setup.sh and SHA256SUMS
+# (scripts/release-assets.sh) and, when the tree has it, suslik-setup.html (setup/build.mjs), checks
+# SHA256SUMS, and creates the release v<version> at the dispatched commit with all of them:
+#   prerelease=true   a published pre-release (testers and the Mac app download the assets; the
+#                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN);
+#   prerelease=false  a DRAFT, to be audited and then published (`gh release edit vV --draft=false`).
+# Publishing uploads nothing, so the bytes audited are the bytes published. A public release must
+# carry the page: without setup/build.mjs only a pre-release proceeds, with a notice.
+#
+# The tag is created by `gh release create` with this workflow's GITHUB_TOKEN, and GitHub starts no
+# workflow for an event caused by that token: release.yml, images.yml and install.yml do NOT run on
+# the tag of a pre-release made here. A draft has no tag until someone publishes it; published by a
+# person, the tag push starts them, and release.yml then only rewrites the notes (it never uploads or
+# replaces assets and keeps the draft state and the pre-release flag of a release that exists).
+name: release-draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without a leading v, e.g. 0.9.0-setup.1"
+        required: true
+        type: string
+      prerelease:
+        description: "Publish at once as a pre-release (false: create a draft)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  assets:
+    name: build the assets, create the release
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 30
+    permissions:
+      contents: write   # create the release and its tag, and attach the assets
+    env:
+      VERSION: ${{ inputs.version }}
+      PRERELEASE: ${{ inputs.prerelease }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the changelog needs the history and the earlier tags
+          persist-credentials: false
+      - name: Check the version, refuse an existing release or tag
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || { echo "version must look like 1.2.3 (no leading v)" >&2; exit 1; }
+          # a lookup that fails for any reason but "not found" fails the run: never treat an error as "free"
+          releases="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+          if grep -qxF "v$VERSION" <<<"$releases"; then
+            echo "a release v$VERSION already exists" >&2; exit 1
+          fi
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" 2>&1)"; then
+            echo "the tag v$VERSION already exists" >&2; exit 1
+          elif ! grep -q 'HTTP 404' <<<"$out"; then
+            echo "could not look up the tag v$VERSION: $out" >&2; exit 1
+          fi
+          # a public release must carry the page: refuse before anything is built
+          if [ "$PRERELEASE" != true ] && [ ! -f setup/build.mjs ]; then
+            echo "a public release must carry the page, and setup/build.mjs is not in this commit" >&2; exit 1
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Pinned gitleaks (the export's secret scan needs it)
+        run: |
+          set -euo pipefail
+          gl="$(scripts/dev gitleaks)"
+          dirname "$gl" >> "$GITHUB_PATH"
+      - name: Build setup.sh, the tarball and SHA256SUMS
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist
+      - name: Build the page
+        run: |
+          set -euo pipefail
+          if [ ! -f setup/build.mjs ]; then
+            if [ "$PRERELEASE" = true ]; then
+              echo "::notice::setup/build.mjs is not in this commit: the pre-release has no suslik-setup.html"
+              echo "No \`suslik-setup.html\`: \`setup/build.mjs\` is not in this commit (pre-release only)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "a public release must carry the page, and setup/build.mjs is not in this commit" >&2
+            exit 1
+          fi
+          flags=()
+          [ "$PRERELEASE" != true ] || flags+=(--prerelease)
+          node setup/build.mjs --release "v$VERSION" \
+            --setup-sha256 "$(sha256sum dist/setup.sh | cut -d' ' -f1)" \
+            --setup-url "https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh" \
+            --out dist/suslik-setup.html "${flags[@]}"
+          (cd dist && sha256sum suslik-setup.html >> SHA256SUMS)
+      - name: Verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          # nothing in dist but what SHA256SUMS lists (and the list itself)
+          diff <(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | sort) <(find . -mindepth 1 ! -name SHA256SUMS -printf '%P\n' | sort)
+      - name: Notes
+        run: |
+          set -euo pipefail
+          # the tag does not exist yet: a local one at this commit gives the changelog its range (never pushed)
+          git tag "v$VERSION" "$GITHUB_SHA"
+          python3 scripts/changelog.py "v$VERSION" --repo "$GITHUB_REPOSITORY" | tee notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          flags=(--draft)
+          [ "$PRERELEASE" != true ] || flags=(--prerelease)
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md "${flags[@]}" dist/*
+          if [ "$PRERELEASE" = true ]; then
+            # the published tag must be the commit the assets were built from
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
+            [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
+          fi
+          ls -l dist >> "$GITHUB_STEP_SUMMARY"

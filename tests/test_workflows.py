@@ -37,9 +37,9 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_eight_workflows_exist():
-    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release.yml", "setup-e2e-sweep.yml", "setup-e2e.yml",
-                     "suslik.yml", "test.yml"]
+def test_the_nine_workflows_exist():
+    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+                     "setup-e2e.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -77,6 +77,8 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                for job, spec in wf["jobs"].items() if spec.get("permissions")}
     assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"}},
                        "release.yml": {"release": {"contents"}},
+                       # contents: write to create the release (and its tag) and attach the assets
+                       "release-draft.yml": {"assets": {"contents"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
                        "setup-e2e-sweep.yml": {"sweep": {"contents"}},
@@ -293,3 +295,57 @@ def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
     assert check["env"] == {"E2E_HCLOUD_TOKEN": "${{ secrets.E2E_HCLOUD_TOKEN }}"} and "::notice" in check["run"]
     assert all(s.get("if") == "steps.configured.outputs.yes == 'true'" for s in job["steps"][1:])
     assert all(s.get("timeout-minutes") for s in job["steps"] if "run" in s and s is not check)
+
+
+def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads_nothing():
+    wf, text = _load("release-draft.yml"), _text("release-draft.yml")
+    assert set(wf["on"]) == {"workflow_dispatch"}                       # no push, no pull_request
+    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == {"version", "prerelease"}
+    assert wf["on"]["workflow_dispatch"]["inputs"]["prerelease"]["default"] is False
+    assert "upload-artifact" not in text
+    job = wf["jobs"]["assets"]
+    # the inputs reach the shell only through the environment
+    assert job["env"]["VERSION"] == "${{ inputs.version }}" and job["env"]["PRERELEASE"] == "${{ inputs.prerelease }}"
+    assert not re.search(r"\$\{\{\s*inputs\.", "\n".join(s.get("run", "") for s in job["steps"]))
+    check = _step(wf, "Check the version, refuse an existing release or tag")["run"]
+    assert "^[0-9][0-9A-Za-z.+_-]*$" in check                           # the regex of release-assets.sh
+    assert 'grep -qxF "v$VERSION"' in check and "git/ref/tags/v$VERSION" in check and check.count("exit 1") == 5
+    build = _step(wf, "Build setup.sh, the tarball and SHA256SUMS")["run"]
+    assert 'SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist' in build.splitlines()
+    with open(os.path.join(ROOT, "scripts", "release-assets.sh"), encoding="utf-8") as f:
+        assert "^[0-9][0-9A-Za-z.+_-]*$" in f.read()
+    # the page: only when setup/build.mjs exists; a public release refuses without it, a pre-release says so
+    page = _step(wf, "Build the page")["run"]
+    assert "[ ! -f setup/build.mjs ]" in page and "::notice::" in page and "GITHUB_STEP_SUMMARY" in page
+    assert re.search(r'if \[ "\$PRERELEASE" = true \]; then.*?exit 0.*?fi\s+echo "a public release must carry the page.*?exit 1', page, re.S)
+    assert '--release "v$VERSION"' in page
+    assert '--setup-url "https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh"' in page
+    assert "--out dist/suslik-setup.html" in page and "--prerelease" in page
+    assert "sha256sum suslik-setup.html >> SHA256SUMS" in page
+    assert "sha256sum -c SHA256SUMS" in _step(wf, "Verify SHA256SUMS")["run"]
+    create = _step(wf, "Create the release")["run"]
+    assert "flags=(--draft)" in create and "flags=(--prerelease)" in create          # false: draft; true: published pre-release
+    assert re.search(r'\[ "\$PRERELEASE" != true \] \|\| flags=\(--prerelease\)', create)
+    assert '--target "$GITHUB_SHA"' in create and '--title "v$VERSION"' in create and "--notes-file notes.md" in create
+    assert "dist/*" in create and "--draft=false" not in create
+    assert "scripts/changelog.py" in _step(wf, "Notes")["run"]
+    names = [s.get("name", s.get("uses", "")) for s in job["steps"]]
+    assert names.index("Verify SHA256SUMS") < names.index("Create the release")
+    assert names.index("Check the version, refuse an existing release or tag") == 1 and "actions/checkout" in names[0]
+    assert text.startswith("# SPDX" "-License-Identifier: AGPL-3.0-only\n")
+    # the checks fail closed: strict shell, and only a 404 means "no such tag"
+    assert check.startswith("set -euo pipefail") and "elif ! grep -q 'HTTP 404'" in check
+    assert '[ ! -f setup/build.mjs ]' in check and '"$PRERELEASE" != true' in check
+    for name in ("Pinned gitleaks (the export's secret scan needs it)", "Build setup.sh, the tarball and SHA256SUMS",
+                 "Build the page", "Verify SHA256SUMS", "Notes", "Create the release"):
+        assert _step(wf, name)["run"].lstrip().startswith("set -euo pipefail"), name
+    assert 'gl="$(scripts/dev gitleaks)"' in _step(wf, "Pinned gitleaks (the export's secret scan needs it)")["run"]
+    assert "rm -rf dist" in build and "diff <(awk" in _step(wf, "Verify SHA256SUMS")["run"]
+    assert '[ "$tagged" = "$GITHUB_SHA" ]' in create
+
+
+def test_release_yml_never_touches_assets_or_the_state_of_an_existing_release():
+    run = _step(_load("release.yml"), "Create the release")["run"]
+    edit = next(l for l in run.splitlines() if "gh release edit" in l)
+    assert "--notes-file notes.md" in edit and not re.search(r"--(prerelease|draft|latest)|\bdist\b", edit)
+    assert "gh release upload" not in _text("release.yml") and "--clobber" not in _text("release.yml")
