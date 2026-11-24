@@ -8,6 +8,8 @@
 -HANDOFF.md
 -PLAN.md
 -openclaw/openclaw.json
+# The first host's LinkedIn MCP container (its paths, its session); patched upstream code.
+-openclaw/linkedin-mcp/
 -deploy-daykey.sh
 -ab-test-llm.sh
 -scripts/watch-catchup.sh

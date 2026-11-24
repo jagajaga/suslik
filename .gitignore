@@ -143,3 +143,7 @@ keys/
 *.p12
 *.p8
 local.properties
+
+# linkedin-mcp: the owner's logged-in LinkedIn browser profile and the MCP bearer token
+openclaw/linkedin-mcp/session/
+openclaw/linkedin-mcp/token
