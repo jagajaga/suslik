@@ -168,6 +168,8 @@ export function openDb (dbPath) {
   if (!cols('messages').includes('prompt')) db.exec("ALTER TABLE messages ADD COLUMN prompt TEXT NOT NULL DEFAULT ''");
   // Mini-apps (widgets.js): the small JSON the app sees; the document itself is in the widgets table.
   if (!cols('messages').includes('widget')) db.exec("ALTER TABLE messages ADD COLUMN widget TEXT NOT NULL DEFAULT ''");
+  // The owner's Mac's local tools a run used (mac-tools.js): [{server, tool, summary, ok, ms}] as JSON, '' = none.
+  if (!cols('messages').includes('local_tools')) db.exec("ALTER TABLE messages ADD COLUMN local_tools TEXT NOT NULL DEFAULT ''");
   // Replies (owner messages): the message replied to (same chat, 0 = none) and the part of it he selected, if any.
   // Favourites: when the owner starred the message, 0 if not; synced to every device.
   if (!cols('messages').includes('favourite_at')) db.exec('ALTER TABLE messages ADD COLUMN favourite_at INTEGER NOT NULL DEFAULT 0');
@@ -246,6 +248,7 @@ export function messageJson (row) {
     ...deliveryJson(row),
     ...(row.card ? { card: JSON.parse(row.card) } : {}),
     ...(row.widget ? { widget: JSON.parse(row.widget) } : {}),
+    ...(row.local_tools ? { localTools: JSON.parse(row.local_tools) } : {}),
     ...(row.favourite_at > 0 ? { favourite: true } : {}),
     ...(row.reply_to > 0 ? { replyTo: { messageId: row.reply_to, ...(row.reply_quote ? { quote: row.reply_quote } : {}) } } : {}),
     ...(row.mentions ? { mentions: mentionsJson(row.mentions) } : {}),

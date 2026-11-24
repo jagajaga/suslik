@@ -45,6 +45,9 @@ services:
       # never published; the shared secret is a key file OpenClaw holds a copy of.
       SUSLIK_BOT_PORT: 8002
       SUSLIK_BOT_TOKEN_FILE: /keys/bot-notify.token
+      # The owner's Mac's local tools as one MCP server for the bot (src/mac-tools.js, /internal/mcp/mac on the same
+      # listener): its own secret, generated here on first start; OpenClaw's mcp.servers entry holds a copy.
+      SUSLIK_MAC_TOOLS_TOKEN_FILE: /keys/mac-tools.token
       # Telegram mirror (src/telegram-mirror.js): every owner chat also in a topic of his DM with the bot.
       # The bot token is a key file (copied from the OpenClaw container's env), the chat id is the owner's Telegram user id.
       SUSLIK_TELEGRAM_MIRROR: ${SUSLIK_TELEGRAM_MIRROR:-1}

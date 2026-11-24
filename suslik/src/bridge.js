@@ -1101,6 +1101,7 @@ export class Bridge extends EventEmitter {
         // Cards the bot made in this run go onto its last reply now.
         this.cards?.attachPending(chat.id, p.runId);
         this.widgets?.attachPending(chat.id, p.runId);
+        this.macTools?.attachPending(chat.id, p.runId);
         // The steps belong to the run's first reply bubble ("Thought for N s" above it).
         const reply = this.store.db.prepare('SELECT id FROM messages WHERE chat_id = ? AND run_id = ? AND role = \'assistant\' AND hidden = 0 ORDER BY id LIMIT 1').get(chat.id, p.runId);
         this.activity.finish(p.runId, { messageId: reply?.id ?? null });

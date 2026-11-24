@@ -32,6 +32,7 @@ import { Tts } from './tts.js';
 import { RawTranscript } from './transcript-raw.js';
 import { Find } from './find.js';
 import { Mentions } from './mentions.js';
+import { MacTools } from './mac-tools.js';
 
 const config = loadConfig();
 const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
@@ -50,6 +51,8 @@ if (config.telegramMirror.enabled && config.telegramMirror.token && config.teleg
   const api = new TelegramApi({ token: config.telegramMirror.token, apiBase: config.telegramMirror.apiBase });
   bridge.mirror = new TelegramMirror({ store, files, api, oc, config, log });
 }
+// The owner's Mac's local tools for the bot (mac-tools.js): announced and called over his Mac's live socket.
+const macTools = new MacTools({ store, bridge, log });
 const cards = new Cards({ store, bridge, ownerTelegramId: config.telegramMirror.chatId, log });
 const widgets = new Widgets({ store, bridge, config, log });
 const namer = new Namer({ store, bridge, config, log });
@@ -103,7 +106,7 @@ const msCall = config.meetings.url && config.meetings.token ? async (method, p, 
   return j;
 } : null;
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, macTools, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -127,7 +130,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, macTools, macToolsToken: config.macToolsToken, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

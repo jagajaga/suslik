@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// suslik-cards: the bot's `suslik_card` and `suslik_widget` tools and the Telegram button handler for Suslik's cards.
+// suslik-cards: the bot's `suslik_card` and `suslik_widget` tools, the Telegram button handler for Suslik's cards, and
+// the owner-only gate for the owner's Mac's local tools (before_tool_call).
 // All only forward to suslik-gateway's bot listener (internal Docker network); the gateway does the rest
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
 import fs from 'node:fs';
@@ -8,6 +9,8 @@ import { definePluginEntry } from 'openclaw/plugin-sdk/plugin-entry';
 
 const BASE = process.env.SUSLIK_CARDS_URL || 'http://suslik-gateway:8002';
 const TOKEN_FILE = process.env.SUSLIK_NOTIFY_TOKEN_FILE || '/home/node/.openclaw/credentials/suslik-notify.token';
+/** OpenClaw's names for the relay's tools: `<mcp server>__<tool>` (mcp.servers["suslik-mac"] in openclaw.json). */
+const MAC_TOOLS_PREFIX = 'suslik-mac__';
 
 async function post (path, body) {
   const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
@@ -140,6 +143,25 @@ export default definePluginEntry({
         return { content: [{ type: 'text', text }], details: r.ok ? { ok: true, id: r.id } : { ok: false, error: r.error || String(r.status) } };
       },
     }), { name: 'suslik_widget' });
+
+    // feature: local_mcp.relay
+    // The owner's Mac's local tools (MCP server "suslik-mac", the gateway's relay): each call is claimed with the
+    // gateway first, which allows only the owner's own chats (or a session whose requester is the owner) and tells
+    // the relay which chat it is for. Anything else is blocked here; the relay also refuses calls nobody claimed.
+    api.on('before_tool_call', async (event, ctx) => {
+      const name = String(event?.toolName || '');
+      if (!name.startsWith(MAC_TOOLS_PREFIX)) return undefined;
+      try {
+        const r = await post('/internal/mac-tools/claim', {
+          sessionKey: ctx?.sessionKey || '', toolName: name, params: event?.params || {}, runId: event?.runId || ctx?.runId || null,
+          requester: ctx?.requester ? { channel: ctx.requester.channel, senderIsOwner: ctx.requester.senderIsOwner === true } : null,
+        });
+        if (r.ok === true) return undefined;
+        return { block: true, blockReason: r.reason || r.error || "The owner's Mac tools are not available here." };
+      } catch (e) {
+        return { block: true, blockReason: `Suslik is unreachable (${e.message}), so the owner's Mac tools cannot be used now.` };
+      }
+    }, { priority: 100 });
 
     // Taps on the cards' Telegram copies: callback data "sk:<card>:<op>".
     api.registerInteractiveHandler({

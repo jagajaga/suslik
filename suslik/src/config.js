@@ -65,6 +65,8 @@ export function loadConfig (env = process.env) {
     /** The assistant's learned skills (OpenClaw workshop), read-only; absent = no skill viewer. */
     skillsDir: env.SUSLIK_SKILLS_DIR || '/oc-agent/workshop-skills',
     botToken: fileSecret(env.SUSLIK_BOT_TOKEN, env.SUSLIK_BOT_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'bot-notify.token')),
+    /** The bot's MCP endpoint for the owner's Mac tools (mac-tools.js): its own secret, generated into keys/ on first start. */
+    macToolsToken: fileSecret(env.SUSLIK_MAC_TOOLS_TOKEN, env.SUSLIK_MAC_TOOLS_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'mac-tools.token')),
     /** Read-only records a person's dossier draws on (src/dossier.js); absent paths are skipped. */
     sources: {
       telegramBackup: env.SUSLIK_TELEGRAM_BACKUP_DIR || '/tg',

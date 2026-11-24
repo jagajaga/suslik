@@ -8,9 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadConfig as load } from '../src/config.js';
 
-const TOKEN_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-keys-')), 'bot-notify.token');
+const KEYS = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-keys-'));
+const TOKEN_FILE = path.join(KEYS, 'bot-notify.token');
 
 export function loadConfig (env = {}) {
   // No subscription token unless a test names a database: a run never reads the host's OpenClaw state.
-  return load({ SUSLIK_BOT_TOKEN_FILE: TOKEN_FILE, SUSLIK_CLAUDE_TOKEN_DB: '', ...env });
+  return load({ SUSLIK_BOT_TOKEN_FILE: TOKEN_FILE, SUSLIK_MAC_TOOLS_TOKEN_FILE: path.join(KEYS, 'mac-tools.token'), SUSLIK_CLAUDE_TOKEN_DB: '', ...env });
 }

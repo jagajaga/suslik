@@ -575,3 +575,28 @@ features:
     mac: missing
     notes: "gateway live.join; questions asked on the phone are answered on the phone"
     deferred: "the Mac runs the call itself; it does not show the phone's questions yet (it would send live.join)"
+  - id: local_mcp.host
+    title: "Local tools: run MCP servers on this computer (stdio or local HTTP), add/edit/remove, import from Claude Desktop, status, tools and logs"
+    android: n/a
+    mac: done
+    notes: "Settings ▸ Tools; started with the app, restarted on a crash with backoff; Node found through the login shell; the design notes"
+    deferred: "not applicable: local MCP servers are programs on a desktop computer"
+  - id: local_mcp.firefox
+    title: "Add Firefox: the bot browses in your own Firefox profile (Mozilla's firefox-mcp, connects to the running Firefox)"
+    android: n/a
+    mac: done
+    notes: "his default profile by default (another or a separate one optional); reopens Firefox with remote control once"
+    deferred: "not applicable: Firefox MCP runs on the Mac"
+  - id: local_mcp.relay
+    title: "The bot uses your computer's local tools through Suslik (one MCP server on the gateway, owner's chats only)"
+    android: n/a
+    mac: done
+    notes: "gateway /internal/mcp/mac on the bot listener, tools mac_<server>__<tool>, calls over the app's live socket; offline = clear error"
+    deferred: "not applicable: the phone runs no local tools"
+  - id: local_mcp.activity
+    title: "What the bot ran on your computer: a small card under the reply, a local log of every call, and one Local tools off switch"
+    android: n/a
+    mac: done
+    notes: "no per-tool approvals (owner: local tools run like any other bot tool); the card comes from the message's localTools"
+    android_notes: "a phone shows the reply; the 'On your Mac' card is drawn on the Mac only"
+    deferred: "not applicable: the tools run on the computer that shows the card"

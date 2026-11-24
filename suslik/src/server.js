@@ -32,6 +32,10 @@ import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
 import { registerCompression } from './compress.js';
 import { trustedProxies } from './trusted-proxies.js';
+import { registerMacMcp } from './mac-tools.js';
+
+/** The bot's MCP endpoint for the owner's Mac tools (mac-tools.js). */
+export const MAC_MCP_PATH = '/internal/mcp/mac';
 
 function bearer (req) {
   const h = req.headers.authorization || '';
@@ -141,14 +145,15 @@ export function buildInternalServer ({ auth, bridge, files = null, db = null, pu
   return app;
 }
 
-export function buildServer ({ config, auth, bridge, store, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: log, trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
   app.addHook('onClose', async () => proxies.stop());
   // JSON answers of 1 KB and more brotli/gzip encoded per Accept-Encoding (src/compress.js); first, so every route has it.
   registerCompression(app);
-  app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
+  // 8 MB: the Mac's local tools answer with screenshots on this socket (mac-tools.js); everything else is small.
+  app.register(websocket, { options: { maxPayload: 8 * 1024 * 1024 } });
 
   const rpID = new URL(config.publicOrigin).hostname;
   const origins = [config.publicOrigin, ...config.appCertSha256.map(apkKeyHashOrigin)];
@@ -824,11 +829,15 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       // feature: chats.sync.drafts
       // Every unsent draft, after the other snapshots (and the ones cleared lately): the snapshot the `draft` events then keep current.
       socket.send(JSON.stringify({ type: 'drafts', drafts: bridge.drafts(req.device.user_id).drafts }));
+      // feature: local_mcp.relay
+      // The owner's Mac also talks on this socket: the tools it runs and their answers (mac-tools.js).
+      macTools?.attach(socket, req.device);
       socket.on('close', () => {
         sockets.delete(socket);
+        macTools?.detach(socket);
         if (push?.hasToken(req.device.id)) push.log(`push: device ${req.device.id} live socket closed`);
       });
-      socket.on('message', () => { /* the app only listens */ });
+      socket.on('message', (data) => { macTools?.onSocketMessage(socket, data); /* the rest only listens */ });
     });
 
   });
@@ -874,13 +883,15 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = null, widgets = null, log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = null, widgets = null, macTools = null, macToolsToken = '', log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
     const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7).trim() : '');
-    const want = Buffer.from(token);
-    if (!token || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
+    // The Mac tools' MCP endpoint has a secret of its own (the bot's MCP config holds it, not the bot's skills).
+    const secret = req.url.startsWith(MAC_MCP_PATH) ? macToolsToken : token;
+    const want = Buffer.from(secret || '');
+    if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
   });
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof InboxError || err instanceof BridgeError) return reply.code(err.status).send({ error: err.message });
@@ -909,6 +920,13 @@ export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = 
     const c = cards.lookup(req.params.id);
     return c || reply.code(404).send({ error: 'No such card' });
   });
+  // feature: local_mcp.relay
+  // The owner's Mac's local tools: the plugin's before_tool_call hook claims each call (owner sessions only), and the
+  // bot reaches them as one MCP server (mac-tools.js).
+  if (macTools) {
+    app.post('/internal/mac-tools/claim', async (req) => macTools.claim(req.body || {}));
+    registerMacMcp(app, { macTools, path: MAC_MCP_PATH });
+  }
   app.post('/internal/cards/telegram', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');
     const b = req.body || {};
