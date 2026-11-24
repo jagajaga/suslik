@@ -108,8 +108,50 @@ def probe_creation_time(audio: Path) -> str | None:
         return None
 
 
-def when_and_where(meta: dict, settings: Settings, deps: Deps, audio: Path | None, duration: float):
-    """(meetingdate.When, context.Place | None) for a recording."""
+OWNER_ZONE_WINDOW = timedelta(hours=24)
+
+
+def owner_offset_near(store: JobStore | None, utc: datetime) -> timezone | None:
+    """The UTC offset of the owner's own clock nearest to `utc` (within a day): a phone upload's recorded_at or a
+    live transcript's start carries the offset of the device he had with him. None when no such recording is near."""
+    if store is None:
+        return None
+    best: tuple[timedelta, timezone] | None = None
+    for d in store.jobs.iterdir():
+        meta = store.read(d.name) if d.is_dir() else None
+        if not meta or meta.get("source") == "fireflies" or not meta.get("recorded_at"):
+            continue
+        try:
+            t = datetime.fromisoformat(str(meta["recorded_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t.tzinfo is None or t.utcoffset() is None:
+            continue
+        gap = abs(t - utc)
+        if gap <= OWNER_ZONE_WINDOW and (best is None or gap < best[0]):
+            best = (gap, timezone(t.utcoffset()))
+    return best[1] if best else None
+
+
+def fireflies_zone(utc: datetime, timeline_zone: str | None, store: JobStore | None, default_tz: str):
+    """Where the owner was for an imported meeting (Fireflies knows only UTC): Timeline's zone, else the offset of
+    his own recordings that day (named as MEETING_TZ when that zone had the same offset then), else MEETING_TZ.
+    Returns (tzinfo, its name for meta.tz)."""
+    if timeline_zone:
+        return ZoneInfo(timeline_zone), timeline_zone
+    offset = owner_offset_near(store, utc)
+    if offset is not None:
+        with contextlib.suppress(Exception):
+            if utc.astimezone(ZoneInfo(default_tz)).utcoffset() == offset.utcoffset(None):
+                return ZoneInfo(default_tz), default_tz
+        return offset, str(offset)
+    return ZoneInfo(default_tz), default_tz
+
+
+def when_and_where(meta: dict, settings: Settings, deps: Deps, audio: Path | None, duration: float,
+                   store: JobStore | None = None):
+    """(meetingdate.When, context.Place | None) for a recording. `store` lets an imported meeting take the owner's
+    zone from his own recordings around it."""
     embedded = meetingdate.parse_embedded(meta.get("embedded_end") or (probe_creation_time(audio) if audio and audio.exists() else None))
     timeline = deps.timeline
 
@@ -137,9 +179,9 @@ def when_and_where(meta: dict, settings: Settings, deps: Deps, audio: Path | Non
     elif ff_start is not None:
         # Fireflies knows when the meeting started (UTC); only the owner's local zone has to be worked out.
         embedded = None
-        zone = tz_at(ff_start) or settings.meeting_tz
-        when = meetingdate.When(ff_start.astimezone(ZoneInfo(zone)).replace(tzinfo=None, microsecond=0), ff_start,
-                                "fireflies", zone)
+        zone, name = fireflies_zone(ff_start, tz_at(ff_start), store, settings.meeting_tz)
+        when = meetingdate.When(ff_start.astimezone(zone).replace(tzinfo=None, microsecond=0), ff_start,
+                                "fireflies", name)
     else:
         when = meetingdate.resolve(meta["filename"], meta.get("recorded_at"), settings.meeting_tz,
                                    embedded_end=embedded, duration_s=duration, tz_at=tz_at)
@@ -204,7 +246,7 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
 
     duration = (probe_duration(source) if has_audio else None) or meta.get("duration_s") \
         or max((t.end for t in turns), default=0.0)
-    when, place, embedded = when_and_where(meta, settings, deps, source, duration)
+    when, place, embedded = when_and_where(meta, settings, deps, source, duration, store)
     start = when.local
     event = given_event(meta, settings, deps) or calendar_event(deps, when.utc, duration)
     store.update(job_id, duration_s=duration, meeting_start=start.isoformat(), date_source=when.source, tz=when.tz,
@@ -689,22 +731,32 @@ def place_dict(place) -> dict | None:
 
 
 REDATE_MARK = "redate-v2.done"
+# Imported meetings were dated in MEETING_TZ whenever Timeline had no place yet, wherever the owner was: re-dated once
+# in the zone of his own recordings around them (fireflies_zone).
+FIREFLIES_REDATE_MARK = "redate-fireflies-v1.done"
 
 
-def redate_meetings(store: JobStore, settings: Settings, deps: Deps) -> list[tuple[str, str, str]]:
-    """One-time: re-derive dates/places of finished meetings with the embedded-time logic and move
-    the ones that change. Returns (job, old start, new start) for meetings that moved."""
+def is_fireflies(meta: dict) -> bool:
+    return meta.get("source") == "fireflies"
+
+
+def redate_meetings(store: JobStore, settings: Settings, deps: Deps,
+                    only: Callable[[dict], bool] | None = None) -> list[tuple[str, str, str]]:
+    """One-time: re-derive dates/places of finished meetings (those `only` picks) with the current dating logic and
+    move the ones that change. Returns (job, old start, new start) for meetings that moved."""
     moved = []
     for d in sorted(store.jobs.iterdir()):
         meta = store.read(d.name) if d.is_dir() else None
         if not meta or meta.get("status") != "done" or not (d / "vault.json").exists():
             continue
+        if only is not None and not only(meta):
+            continue
         placed = json.loads((d / "vault.json").read_text())
         audio = vault.audio_of(placed)
         duration = float(meta.get("duration_s") or 0)
-        when, place, embedded = when_and_where({**meta, "embedded_end": None}, settings, deps, audio, duration)
+        when, place, embedded = when_and_where({**meta, "embedded_end": None}, settings, deps, audio, duration, store)
         old = meta.get("meeting_start") or ""
-        new_place = place_dict(place)
+        new_place = place_dict(place) or event_place(meta.get("calendar"))  # as process() places it
         changed = abs((datetime.fromisoformat(old) - when.local).total_seconds()) >= 60 if old else True
         store.update(d.name, meeting_start=when.local.isoformat(), date_source=when.source, tz=when.tz,
                      meeting_utc=when.utc.isoformat() if when.utc else None,
@@ -790,6 +842,12 @@ def housekeeping(store: JobStore, settings: Settings, deps: Deps, state: dict, n
             moved = redate_meetings(store, settings, deps)
         mark.write_text(json.dumps(moved))
         log.info("re-dated %d meetings: %s", len(moved), moved[:20])
+    mark = settings.data_dir / FIREFLIES_REDATE_MARK
+    if not mark.exists():
+        with speakers.VOICE_LOCK:
+            moved = redate_meetings(store, settings, deps, only=is_fireflies)
+        mark.write_text(json.dumps(moved))
+        log.info("re-dated %d imported meetings: %s", len(moved), moved[:20])
     try:
         with speakers.VOICE_LOCK:
             enrich_calendar(store, settings, deps, state)
