@@ -73,7 +73,10 @@ tree="$(mktemp)"
 "$ROOT/scripts/publish-export.sh" --tar > "$tree" || { rm -f "$tree"; say "the public tree could not be built"; exit 1; }
 inside tar -x -o -C "$IN" < "$tree"
 rm -f "$tree"
-inside sh -c "cd $IN && git init -q -b main && git add -A && git -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m 'chore: add project skeleton'"
+# No automatic maintenance: git 2.54 packs the commit's ~1000 loose objects in a detached process
+# after `commit` and deletes .git/objects/??/ while the installer's `chown -R` walks them
+# ("chown: /opt/suslik/.git/objects/0a: No such file or directory", installer exit 1).
+inside sh -c "cd $IN && git init -q -b main && git config maintenance.auto false && git config gc.auto 0 && git add -A && git -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m 'chore: add project skeleton'"
 say "  source HEAD $(git -C "$ROOT" rev-parse --short HEAD), $(inside git -C "$IN" ls-files | wc -l) files"
 check "no settings, secrets or state came along" \
   sh_in '[ ! -e config/instance.env ] && [ ! -e secrets.env ] && [ ! -e .env ] && [ ! -e state ] && [ ! -e openclaw/openclaw.json ]'

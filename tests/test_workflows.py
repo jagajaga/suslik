@@ -463,6 +463,10 @@ def test_the_setup_browsers_leave_no_root_owned_file_in_the_workspace():
         script = f.read()
     # root installs packages into the container only, then hands over to the runner's uid
     assert 'setpriv --reuid="$HOST_UID" --regid="$HOST_GID"' in script and "chown" not in script
+    # the motion screenshots run alone, before the other browsers, whose results land apart
+    visual = script.index("npx playwright test --project=chromium-visual ")
+    rest = script.index("npx playwright test --project=chromium --project=firefox --project=webkit --output test-results/browsers")
+    assert visual < rest
 
 
 def test_the_first_job_of_every_run_heals_the_workspace_before_checkout():

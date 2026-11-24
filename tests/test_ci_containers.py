@@ -151,3 +151,22 @@ def test_a_cancelled_install_test_still_removes_its_nested_daemon():
     step = next(s for s in job["steps"] if s.get("name") == "Remove the nested daemon and its volume")
     assert step.get("if") == "always()" and names.index(step["name"]) > names.index("make e2e")
     assert 'docker rm -f "$E2E_NAME"' in step["run"] and 'docker volume rm "$E2E_NAME-docker"' in step["run"]
+
+
+def test_every_python_job_installs_into_its_own_virtualenv_with_its_own_pip_cache():
+    # the CI server's runners share /opt/hostedtoolcache and one HOME: a job installing other versions into
+    # the toolcache's interpreter took pytest away from another mid-run (2026-11-24)
+    seen = 0
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            steps = spec.get("steps", [])
+            at = [i for i, s in enumerate(steps) if "actions/setup-python" in s.get("uses", "")]
+            for i in at:
+                seen += 1
+                where = f"{name}:{job}"
+                before = " ".join(s.get("run", "") for s in steps[:i])
+                assert 'PIP_CACHE_DIR=$RUNNER_TEMP/' in before, f"{where}: pip cache in the shared HOME"
+                after = steps[i + 1].get("run", "") if i + 1 < len(steps) else ""
+                assert 'python -m venv "$RUNNER_TEMP/venv"' in after and '"$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"' in after, \
+                    f"{where}: the step after setup-python must switch to the job's own virtualenv"
+    assert seen >= 4

@@ -74,8 +74,16 @@ jobs:
           mkdir -p "$MIRROR_DIR"
           MIRROR="hub-mirror-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "MIRROR=$MIRROR" >> "$GITHUB_ENV"
+          # Upstream: the CI box's own long-lived Docker Hub cache (container dockerhub-mirror on
+          # the bridge's gateway, port 5050) when it answers, else Docker Hub itself.
+          upstream=https://registry-1.docker.io
+          gw="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null || true)"
+          if [ -n "$gw" ] && curl -fsS -m 3 "http://$gw:5050/v2/" >/dev/null 2>&1; then
+            upstream="http://$gw:5050"
+          fi
+          echo "Docker Hub upstream: $upstream"
           docker run -d --name "$MIRROR" --user "$(id -u):$(id -g)" -v "$MIRROR_DIR:/var/lib/registry" \
-            -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io \
+            -e REGISTRY_PROXY_REMOTEURL="$upstream" \
             registry:3.1.2@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8
           ip="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$MIRROR")"
           echo "E2E_REGISTRY_MIRROR=http://$ip:5000" >> "$GITHUB_ENV"

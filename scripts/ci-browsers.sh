@@ -31,4 +31,13 @@ fi
 
 [ "$(id -u)" = "$HOST_UID" ] || { echo "::error::running as uid $(id -u), not the runner's $HOST_UID" >&2; exit 1; }
 cd setup/e2e
-npx playwright test "$@"
+[ "$#" -eq 0 ] || exec npx playwright test "$@"
+# The motion screenshots alone first, then the other browsers. Run together, ten workers of
+# Firefox and WebKit took the CPU that software GL needs to draw the moving background in the
+# two Chromium pages: a page drew no frame for 22 s, read the provider's answer (sent in 26 ms)
+# after the gate's 15 s timeout and showed "The provider answered 0" (CI, 2026-11-24).
+# The second run keeps its results apart: Playwright empties its output directory first.
+status=0
+npx playwright test --project=chromium-visual || status=$?
+npx playwright test --project=chromium --project=firefox --project=webkit --output test-results/browsers || status=$?
+exit "$status"

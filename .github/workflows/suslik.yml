@@ -61,11 +61,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
+      # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
+      # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"   # the server image's python (suslik/meetings/server/Dockerfile)
           cache: pip
           cache-dependency-path: suslik/meetings/server/requirements*.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: scripts/dev suslik meetings
         run: scripts/dev suslik meetings
         env:

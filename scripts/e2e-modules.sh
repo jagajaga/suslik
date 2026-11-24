@@ -19,6 +19,14 @@ calls = json.load(sys.stdin)
 texts = [str(c["params"].get("text", "")) for c in calls
          if c["kind"] == "telegram" and c["method"] == "sendMessage" and str(c["params"].get("chat_id")) == sys.argv[1]]
 print(sum(all(n in t for n in sys.argv[2:]) for t in texts))' "$OWNER_ID" "$@"; }
+# owner_texts N: the owner's messages after the first N, to say what was sent when nothing should be.
+owner_texts() { calls | python3 -c '
+import json, sys
+calls = json.load(sys.stdin)
+texts = [str(c["params"].get("text", "")) for c in calls
+         if c["kind"] == "telegram" and c["method"] == "sendMessage" and str(c["params"].get("chat_id")) == sys.argv[1]]
+for t in texts[int(sys.argv[2]):]:
+    print("        sent: " + t[:300].replace("\n", " / "))' "$OWNER_ID" "$1"; }
 llm_asked() { calls | python3 -c '
 import json, sys
 print(sum(c["kind"] == "llm" and c["method"] == "messages" and sys.argv[1] in c["params"].get("system", "") for c in json.load(sys.stdin)))' "$1"; }
@@ -48,7 +56,8 @@ modules_people_proactive() {
   # happens to run in the morning. The day must still get its brief once the meeting arrives (13).
   if job_at "${today}T08:35:00" proactive-brief; then ok "the brief's send window on an empty day: nothing to say, no failure"; else bad "brief in its send window on an empty day"; fi
   check "the meeting digest finds no meetings and stops cleanly" sched "bash -c 'cd proactive && python3 digest.py'"
-  [ "$(sent)" = "$before" ] && ok "nothing was sent to the owner about nothing" || bad "a message was sent from an empty installation"
+  if [ "$(sent)" = "$before" ]; then ok "nothing was sent to the owner about nothing"; else
+    bad "a message was sent from an empty installation"; owner_texts "$before"; fi
 
   say "== 12. modules: people from a synthetic roster and contacts =="
   seed "people --root $IN --vault $VAULT --today $today"
