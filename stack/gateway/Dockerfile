@@ -10,7 +10,7 @@
 #   GATEWAY_BROWSER=0 in config/instance.env skips the browser (about 700 MB smaller);
 #   then also set BROWSER_ENABLED=off.
 ARG OPENCLAW_BASE=ghcr.io/openclaw/openclaw:2026.10.2@sha256:32490a7091ca02acde649af3a214704d5c0fa9d774890f6ab231a8c2c958c36f
-FROM tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c609131460dd1be1874c250cc41d AS tailscale-cli
+FROM tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS tailscale-cli
 
 FROM ${OPENCLAW_BASE}
 ARG WITH_BROWSER=1

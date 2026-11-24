@@ -45,8 +45,8 @@ copyright notices are part of each component (the package's metadata, the module
 | `caddy` | 2.11.7 | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
 | `coaurora` | 0.2.0 (00ef89a76960) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
 | `couchdb` | 3.5.2.1 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
-| `denoland/deno` | 2.8.1 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |
-| `docker` | 29.9.0-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
+| `denoland/deno` | 2.9.8 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |
+| `docker` | 29.10.0-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
 | `ghcr.io/openclaw/openclaw` | 2026.10.2 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.26.3-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
 | `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
@@ -54,10 +54,10 @@ copyright notices are part of each component (the package's metadata, the module
 | `public.ecr.aws/docker/library/python` | 3.12.15-slim-trixie | PSF-2.0 | base of the Suslik meetings image (Docker's python image, via AWS ECR Public) | https://github.com/docker-library/python |
 | `python` | 3.12.15-slim-bookworm, 3.12.15-slim-trixie | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
 | `rclone` | 1.75.2 | MIT | binary in the telegram-backup image | https://github.com/rclone/rclone |
-| `rclone/rclone` | 1.75.2 | MIT | binary copied into images | https://github.com/rclone/rclone |
+| `rclone/rclone` | 1.75.2, 1.76.0 | MIT | binary copied into images | https://github.com/rclone/rclone |
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
 | `stickerdaniel/linkedin-mcp-server` | 4.31.0 | Apache-2.0 | base of the LinkedIn MCP image; one file replaced (openclaw/linkedin-mcp/) | https://github.com/stickerdaniel/linkedin-mcp-server |
-| `tailscale/tailscale` | v1.104.1 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
+| `tailscale/tailscale` | v1.104.1, v1.104.7 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
 | `tdl` | 0.20.3 | AGPL-3.0-only | separate program run by the telegram backup; not linked into this project's code | https://github.com/iyear/tdl |
 | `voyage` | 587d8d6dcaec | Apache-2.0 | model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image | https://huggingface.co/MongoDB/voyage-4-nano |
 | `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | base of the graph service and feeder image (graphiti/memgraph) | https://github.com/getzep/graphiti |
