@@ -226,42 +226,46 @@ use the same modules. Not every module of the list is linked into a binary; all 
 
 | Module | Version | Licence |
 |---|---|---|
+| `github.com/andybalholm/brotli` | v1.2.1 | MIT |
 | `github.com/cenkalti/backoff/v4` | v4.3.0 | MIT |
 | `github.com/cespare/xxhash/v2` | v2.3.0 | MIT |
-| `github.com/coder/websocket` | v1.8.14 | ISC |
-| `github.com/dlclark/regexp2` | v1.11.5 | MIT |
+| `github.com/coder/websocket` | v1.8.15 | ISC |
+| `github.com/dlclark/regexp2` | v1.12.0 | MIT |
 | `github.com/fatih/color` | v1.19.0 | MIT |
 | `github.com/ghodss/yaml` | v1.0.0 | MIT AND BSD-3-Clause |
-| `github.com/go-faster/errors` | v0.7.1 | BSD-3-Clause |
+| `github.com/go-faster/errors` | v0.8.0 | BSD-3-Clause |
 | `github.com/go-faster/jx` | v1.2.0 | MIT |
 | `github.com/go-faster/xor` | v1.0.0 | BSD-3-Clause |
 | `github.com/go-faster/yaml` | v0.4.6 | Apache-2.0 AND MIT |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause |
-| `github.com/gotd/ige` | v0.2.2 | MIT |
+| `github.com/gotd/ige` | v0.3.0 | MIT |
+| `github.com/gotd/log` | v0.1.0 | Apache-2.0 |
 | `github.com/gotd/neo` | v0.1.5 | BSD-3-Clause |
-| `github.com/gotd/td` | v0.140.0 | MIT |
-| `github.com/klauspost/compress` | v1.18.6 | Apache-2.0 AND BSD-3-Clause AND MIT |
+| `github.com/gotd/td` | v0.166.1 | MIT |
+| `github.com/klauspost/compress` | v1.19.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
 | `github.com/kr/pretty` | v0.3.1 | MIT |
-| `github.com/mattn/go-colorable` | v0.1.14 | MIT |
-| `github.com/mattn/go-isatty` | v0.0.20 | MIT |
-| `github.com/ogen-go/ogen` | v1.19.0 | Apache-2.0 |
+| `github.com/mattn/go-colorable` | v0.1.15 | MIT |
+| `github.com/mattn/go-isatty` | v0.0.22 | MIT |
+| `github.com/ogen-go/ogen` | v1.23.0 | Apache-2.0 |
+| `github.com/refraction-networking/utls` | v1.8.2 | BSD-3-Clause |
 | `github.com/segmentio/asm` | v1.2.1 | MIT |
 | `github.com/shopspring/decimal` | v1.4.0 | MIT |
-| `go.etcd.io/bbolt` | v1.3.10 | MIT |
-| `go.opentelemetry.io/otel` | v1.41.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/metric` | v1.41.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/trace` | v1.41.0 | Apache-2.0 |
+| `github.com/yuin/goldmark` | v1.8.5 | MIT |
+| `go.etcd.io/bbolt` | v1.5.0 | MIT |
+| `go.opentelemetry.io/otel` | v1.45.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/metric` | v1.45.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/trace` | v1.45.0 | Apache-2.0 |
 | `go.uber.org/atomic` | v1.11.0 | MIT |
 | `go.uber.org/multierr` | v1.11.0 | MIT |
 | `go.uber.org/zap` | v1.28.0 | MIT |
-| `golang.org/x/crypto` | v0.51.0 | BSD-3-Clause |
+| `golang.org/x/crypto` | v0.54.0 | BSD-3-Clause |
 | `golang.org/x/exp` | v0.0.0-20240719175910-8a7402abbf56 | BSD-3-Clause |
-| `golang.org/x/mod` | v0.35.0 | BSD-3-Clause |
-| `golang.org/x/net` | v0.55.0 | BSD-3-Clause |
-| `golang.org/x/sync` | v0.20.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.45.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.37.0 | BSD-3-Clause |
-| `golang.org/x/tools` | v0.44.0 | BSD-3-Clause |
+| `golang.org/x/mod` | v0.38.0 | BSD-3-Clause |
+| `golang.org/x/net` | v0.57.0 | BSD-3-Clause |
+| `golang.org/x/sync` | v0.22.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.47.0 | BSD-3-Clause |
+| `golang.org/x/text` | v0.40.0 | BSD-3-Clause |
+| `golang.org/x/tools` | v0.48.0 | BSD-3-Clause |
 | `gopkg.in/check.v1` | v1.0.0-20201130134442-10cb98267c6c | BSD-2-Clause |
 | `gopkg.in/yaml.v2` | v2.4.0 | Apache-2.0 AND MIT |
 | `rsc.io/qr` | v0.2.0 | BSD-3-Clause |
