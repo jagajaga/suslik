@@ -272,7 +272,10 @@ export function renderCloud(deps) {
 
   function resumeStep() {
     return [
-      message('A server named ' + known.serverName + ' was created for this setup and may still be billed to you.', 'info'),
+      // No id: the create was never confirmed, so the server may not exist.
+      message(known.serverId === null || known.serverId === undefined
+        ? 'A server named ' + known.serverName + ' may have been created for this setup and be billed to you.'
+        : 'A server named ' + known.serverName + ' was created for this setup and may still be billed to you.', 'info'),
       ageLine(known.createdAt),
       para('Enter the token again to carry on with it, or to delete it.'),
       tokenField(),
@@ -290,8 +293,11 @@ export function renderCloud(deps) {
   // The create may have made a server: the gate looks for it by name on every tick, and the
   // card ticks until the provider describes it or the user says none exists.
   function lostStep() {
+    const why = lostWhy === ''
+      ? 'A server named ' + server.serverName + ' may still exist and be billed to you. The page keeps looking for it by name…'
+      : 'The provider did not confirm creating ' + server.serverName + ' (' + lostWhy + '), so it may exist and be billed to you. The page is looking for it by name…';
     return [
-      message('The provider did not confirm creating ' + server.serverName + ' (' + lostWhy + '), so it may exist and be billed to you. The page is looking for it by name…', 'info'),
+      message(why, 'info'),
       para('If ' + providerName(provider) + '\'s console shows no server named ' + server.serverName + ', nothing was created.'),
       startOverChoice(),
     ];
@@ -312,8 +318,9 @@ export function renderCloud(deps) {
     stopLookup = null;
   }
 
+  // `status` is the create's answer (0: none); null when a lookup by name found nothing yet.
   function lost(status) {
-    lostWhy = status === 0 ? 'no answer' : 'it answered ' + status;
+    lostWhy = status === null ? '' : status === 0 ? 'no answer' : 'it answered ' + status;
     phase = cloudNext(phase, 'createLost');
     lookup();
   }
@@ -374,6 +381,9 @@ export function renderCloud(deps) {
     freshCloud();
     api.setSecret('cloudToken', checkedToken);
     phase = cloudNext(phase, 'create');
+    // Only the create's own refusal means nothing was sent: an answer the gate refuses does not
+    // always block the create, so the answers go first, outside the attempt.
+    if (api.sendAnswers) api.sendAnswers();
     const refused = attempt(() => api.create({ region, size, name: record.serverName }));
     if (refused === 'create already sent') {
       lost(0);
@@ -404,6 +414,7 @@ export function renderCloud(deps) {
         resetGate();
         api.chooseLinux();
         api.setSecret('setupCode', makeCode());
+        if (api.sendAnswers) api.sendAnswers();
         const refused = attempt(() => api.renderCloudInit());
         if (refused !== null) fail(refusalCopy(refused));
       }, { testid: 'cloud-init-show', disabled: !answersReady() }));
@@ -512,9 +523,18 @@ export function renderCloud(deps) {
       }
       return;
     }
+    if (note.op === 'findServer' && note.status === 401 && phase === 'lost') {
+      // The token stopped working (revoked, say): stop looking, and ask for one to resume with.
+      stopLooking();
+      known = server;
+      token = '';
+      phase = 'token';
+      fail(errorCopy(note.op, note.status, note.body) + ' Paste a new one to keep looking for ' + server.serverName + '.');
+      return;
+    }
     if (note.op === 'findServer' && note.status !== 401 && (phase === 'lost' || phase === 'checking')) {
       // Nothing by that name yet, or the lookup failed: keep looking.
-      if (phase === 'checking') lost(0);
+      if (phase === 'checking') lost(null);
       else lookup();
       fail(note.status === 200
         ? 'No server named ' + server.serverName + ' was found at ' + providerName(provider) + ' yet.'

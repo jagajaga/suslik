@@ -100,8 +100,8 @@ test('wasm module exports exactly memory and the four gate functions', () => {
     'function:gate_step', 'memory:memory']);
 });
 
-test('there are 33 vectors and every one has an output per event', () => {
-  assert.equal(vectors.length, 33);
+test('there are 34 vectors and every one has an output per event', () => {
+  assert.equal(vectors.length, 34);
   for (const v of vectors) assert.equal(v.outputs.length, v.events.length);
 });
 

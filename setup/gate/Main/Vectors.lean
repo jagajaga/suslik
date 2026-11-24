@@ -91,6 +91,9 @@ def scenarios : List (List Bytes) :=
       ++ [create, .secretSet .fetchToken, create])
     -- the OpenAI key, as AI_PROVIDER and as the optional extra
   , evs (ready .digitalocean b!"openai-key" ++ [doCreate, .secretSet .openaiKey, doCreate])
+    -- a subscription takes no monthly limit: refused, then sent once the limit is emptied
+  , evs (ready .hetzner b!"claude-subscription" ++ [.setAnswer .monthlyLimit b!"20", create,
+      .setAnswer .monthlyLimit [], create])
     -- secrets the wire refuses (R13): not stored, so the create still lacks them
   , evs [.chooseCloud .hetzner] ++
       [ secret .cloudToken [], secret .cloudToken b!"tok en", secret .cloudToken b!"tok\"",

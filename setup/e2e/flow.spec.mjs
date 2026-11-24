@@ -243,6 +243,30 @@ for (const [why, createFails] of [['a lost answer', ['abort']], ['a 503', [503]]
   });
 }
 
+// The token stops working while a lost create is looked up: the page stops looking and asks for
+// a token, then resumes by name with the same record; a lookup that finds nothing yet says so.
+test('a 401 while looking for a lost create asks for a token and resumes by name', async ({ page, mocks }) => {
+  const m = await mocks({ createFails: ['abort'], findRefused: 1, findEmpty: 1, statuses: [status(['running'])] });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await fillAi(page);
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByText('Paste a new one to keep looking for')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('looking for it by name')).toHaveCount(0);
+  await expect(page.getByText('may have been created for this setup')).toBeVisible();
+  const record = JSON.parse(await page.evaluate(() => localStorage.getItem('suslik-setup')));
+  const finds = () => m.requests('GET', '/v1/servers').filter((r) => new URL(r.url).searchParams.get('name') === record.serverName).length;
+  const stopped = finds();
+  await page.waitForTimeout(6_000); // longer than a lookup tick
+  expect(finds()).toBe(stopped);
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-resume').click();
+  await expect(page.getByText('may still exist and be billed to you. The page keeps looking for it by name')).toBeVisible();
+  await expect(page.getByText('did not confirm')).toHaveCount(0);
+  await expect(page.getByTestId('server-address')).toHaveText(m.ip, { timeout: 30_000 });
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  expect(JSON.parse(await page.evaluate(() => localStorage.getItem('suslik-setup'))).setupCode).toBe(record.setupCode);
+});
+
 test('back from one provider to another sends the token only to the one picked last', async ({ page, mocks }) => {
   const m = await mocks();
   await m.open();

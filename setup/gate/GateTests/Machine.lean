@@ -125,6 +125,14 @@ def readyWithout (k : SecretKind) (ai : Bytes) : List Event :=
 #guard (posts (readyWithout .anthropicKey b!"openai-key" ++ [.secretSet .openaiKey, create])).length = 1
 #guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [create])).length = 1
 #guard (posts (readyWithout .anthropicKey b!"chatgpt-subscription" ++ [create])).length = 1
+-- AI_MONTHLY_LIMIT_USD: key providers only (contract §1); empty means none
+#guard (posts (ready .hetzner b!"anthropic-key" ++ [.setAnswer .monthlyLimit b!"20", create])).length = 1
+#guard (posts (ready .hetzner b!"openai-key" ++ [.secretSet .openaiKey, .setAnswer .monthlyLimit b!"20", create])).length = 1
+#guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .monthlyLimit b!"20", create])).isEmpty
+#guard (posts (readyWithout .anthropicKey b!"chatgpt-subscription" ++ [.setAnswer .monthlyLimit b!"20", create])).isEmpty
+#guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .monthlyLimit [], create])).length = 1
+-- the order the answers come in does not matter
+#guard (posts ([.setAnswer .monthlyLimit b!"20"] ++ readyWithout .anthropicKey b!"claude-subscription" ++ [create])).isEmpty
 #guard (posts (readyWithout .cloudToken b!"anthropic-key" ++ [create])).isEmpty
 #guard (posts (readyWithout .setupCode b!"anthropic-key" ++ [create])).isEmpty
 -- the optional OpenAI key rides along when given

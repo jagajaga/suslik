@@ -214,17 +214,9 @@ function runPage(gate) {
     const trouble = block('address-trouble', []);
     addressTrouble(s, trouble);
     let cardEl = null;
-    const cloudApi = {
-      ...s.api,
-      create: (args) => {
-        sendAnswers(ai, true);
-        s.api.create(args);
-      },
-      renderCloudInit: () => {
-        sendAnswers(ai, true);
-        s.api.renderCloudInit();
-      },
-    };
+    // The card sends the answers right before a create or a cloud-init, outside its check of
+    // the gate's refusals, which judges the create (or cloud-init) alone.
+    const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, true) };
     cardEl = renderCloud({
       api: cloudApi,
       resetGate: freshGate,

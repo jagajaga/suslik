@@ -46,7 +46,7 @@ host must start a new instance.
 
 The byte format is in `Gate/Wire.lean`; `setup/src/wire.js` is the page's side of it.
 `lake exe gate-vectors` writes `setup/test/wire-vectors.json`, the native gate's output for
-33 event lists, and `node --test setup/test/wasm.test.mjs` requires the module and `wire.js`
+34 event lists, and `node --test setup/test/wasm.test.mjs` requires the module and `wire.js`
 to agree with it byte for byte.
 
 ## Where secrets leave the gate

@@ -70,6 +70,7 @@ const json = (route, status, body, headers) => route.fulfill({ status, headers: 
  *  createFails: how the n-th create is answered although the server is made: 'abort' (no answer),
  *    'garbage' (a 201 that is not JSON) or a status (an error body); null or absent: normally;
  *  findEmpty: this many lookups by name find nothing, as if the provider listed the server late;
+ *  findRefused: this many lookups by name answer 401 first, as if the token had been revoked;
  *  answersFail: how the n-th POST /setup/answers is answered: 'abort' or a status (with an error
  *    body); absent: 204. */
 export async function mockAll(page, opts = {}) {
@@ -83,6 +84,7 @@ export async function mockAll(page, opts = {}) {
   let dropletPolls = 0;
   let creates = 0;
   let finds = 0;
+  let refusedFinds = 0;
   let answerPosts = 0;
   const listed = () => created && finds++ >= (opts.findEmpty ?? 0);
   // A create the provider made but answered badly (opts.createFails); undefined: answer normally.
@@ -141,6 +143,9 @@ export async function mockAll(page, opts = {}) {
       const bad = createAnswer(route);
       if (bad) return bad;
       return json(route, 201, { server: hetznerServer(true), action: { id: 1, command: 'create_server', status: 'running' }, root_password: null }, PROVIDER_CORS);
+    }
+    if (u.pathname === '/v1/servers' && req.method() === 'GET' && refusedFinds++ < (opts.findRefused ?? 0)) {
+      return json(route, 401, { error: { code: 'unauthorized', message: 'unable to authenticate' } }, PROVIDER_CORS);
     }
     if (u.pathname === '/v1/servers' && req.method() === 'GET') return json(route, 200, { servers: listed() ? [hetznerServer(true)] : [] }, PROVIDER_CORS);
     if (u.pathname === `/v1/servers/${serverId}` && req.method() === 'GET') return json(route, 200, { server: hetznerServer(true) }, PROVIDER_CORS);

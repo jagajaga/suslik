@@ -241,11 +241,21 @@ def aiSecretsOk (s : State) : Bool :=
   | some prov => hasAll (aiKeys (some prov) false) s.haveSecret
   | none => false
 
+/-- `AI_MONTHLY_LIMIT_USD` is the limit set at a key provider (contract §1: key providers
+only), so with a subscription it is absent or empty. -/
+def limitFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
+  match lookupAnswer .monthlyLimit pub with
+  | some (_ :: _) =>
+    match lookupAnswer .aiProvider pub with
+    | some prov => Bytes.beq prov b!"anthropic-key" || Bytes.beq prov b!"openai-key"
+    | none => false
+  | _ => true
+
 /-- Every answer given passes contract §1, the required ones are there, and so are the AI
 secrets they name. -/
 def answersReady (s : State) : Bool :=
   allAnswersOk s.answers && present .ownerName s.answers && present .ownerTz s.answers
-    && present .aiProvider s.answers && aiSecretsOk s
+    && present .aiProvider s.answers && aiSecretsOk s && limitFitsProvider s.answers
 
 /-! ## Sending -/
 

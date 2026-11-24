@@ -40,7 +40,7 @@ function setup(known, extra = {}, refuse = {}) {
     api, buildInfo: { release: 'v1.0.0' }, onLinux() {}, onCreated: (s) => created.push(s),
     loadResume: () => record, saveResume: (r) => { record = r; }, clearResume: () => { record = null; },
     newName: () => 'suslik-ab12', newCode: () => 'C'.repeat(52), answersReady: () => true,
-    resetGate: () => calls.push(['reset']), later: (f, ms) => { timers.push({ f, ms }); return () => {}; },
+    resetGate: () => calls.push(['reset']), later: (f, ms) => { const x = { f, ms }; timers.push(x); return () => { const i = timers.indexOf(x); if (i >= 0) timers.splice(i, 1); }; },
     onServerMaybe: (v) => maybe.push(v), ...extra,
   });
   return { root, calls, handlers, created, timers, maybe, record: () => record };
@@ -160,7 +160,56 @@ test('Create rebuilds the gate: provider, the checked token, the setup code, the
   const at = t.calls.length;
   t.root.find('cloud-create').fire('click');
   assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
-    ['setSecret', 'cloudToken', 'hz-token'], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
+    ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers'], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
+});
+
+test('an answer the gate refuses does not count as a refused create: the record is kept', async () => {
+  // e.g. a stray OpenAI key under a subscription: refused, yet the create still goes out
+  const t = setup(null, {}, { sendAnswers: { kind: 'invalid', what: 'openai key' } });
+  await toReady(t);
+  t.root.find('cloud-create').fire('click');
+  assert.ok(names(t.calls).indexOf('sendAnswers') < names(t.calls).indexOf('create'));
+  assert.match(t.root.text(), new RegExp('Creating suslik-ab12'));
+  assert.equal(t.record().serverName, 'suslik-ab12');
+  assert.deepEqual(t.maybe, [true]);
+  assert.equal(t.root.find('cloud-create'), null);
+});
+
+test('a 401 while looking for a lost server stops the lookup and asks for a new token', async () => {
+  const t = setup(null);
+  await toReady(t);
+  t.root.find('cloud-create').fire('click');
+  const first = t.record();
+  t.timers.length = 0;
+  t.handlers.providerError({ op: 'create', status: 0, body: new Uint8Array() });
+  assert.equal(t.timers.length, 1);
+  t.timers.shift().f();
+  assert.equal(t.calls.at(-1)[0], 'tick');
+  t.handlers.providerError({ op: 'findServer', status: 401, body: new Uint8Array() });
+  assert.match(t.root.text(), new RegExp('did not accept this token\\. Paste a new one to keep looking for suslik-ab12'));
+  assert.doesNotMatch(t.root.text(), new RegExp('looking for it by name'));
+  assert.match(t.root.text(), new RegExp('suslik-ab12 may have been created for this setup'));
+  assert.equal(t.timers.length, 0);
+  assert.deepEqual(t.record(), first);
+  // the new token resumes by name, with the same setup code
+  typeToken(t, 'hz-new');
+  const at = t.calls.length;
+  t.root.find('cloud-resume').fire('click');
+  assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
+    ['setSecret', 'cloudToken', 'hz-new'], ['resume', '', 'suslik-ab12']]);
+  t.handlers.serverKnown({ id: 9, name: 'suslik-ab12', host: '203.0.113.5' });
+  assert.equal(t.created.length, 1);
+});
+
+test('a resume by name that finds nothing says so, not that a create went unanswered', () => {
+  const t = setup({ ...saved, serverId: null });
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-resume').fire('click');
+  t.handlers.providerError({ op: 'findServer', status: 200, body: new Uint8Array() });
+  assert.match(t.root.text(), new RegExp('No server named suslik-zz99 was found at Hetzner yet'));
+  assert.match(t.root.text(), new RegExp('may still exist and be billed to you\\. The page keeps looking for it by name'));
+  assert.doesNotMatch(t.root.text(), new RegExp('did not confirm|no answer'));
+  assert.equal(t.timers.length, 1);
 });
 
 test('the token is trimmed, and one the gate cannot take is refused on the spot', () => {
