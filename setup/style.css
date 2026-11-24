@@ -27,6 +27,12 @@
   --radius-chip: 6px;
   --blur-card: 18px;
   --card-pad: clamp(1.15rem, 0.6rem + 2.5vw, 1.75rem);
+  --page-top: clamp(1rem, 7vh, 5rem);
+  --mascot-top: clamp(0.5rem, 3vh, 2rem);
+  /* How far the standing figure reaches behind the card's left edge (less than the card's padding),
+     and the hero card's height at that width, which the figure's feet line up with. */
+  --mascot-tuck: 1.25rem;
+  --hero-height: 20.8rem;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   /* 64x64 grey triangular noise at alpha 5/255: dithers the card's blurred glass, which would
@@ -37,8 +43,38 @@
 html { background: var(--backdrop); color: var(--ink); font-family: var(--font); -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: transparent; min-height: 100vh; }
 .page {
-  box-sizing: border-box; max-width: 40rem; margin: 0 auto; padding: clamp(1rem, 7vh, 5rem) 1rem 1.5rem;
+  box-sizing: border-box; max-width: 40rem; margin: 0 auto; padding: var(--page-top) 1rem 1.5rem;
   display: flex; flex-direction: column; gap: 1rem;
+  position: relative; /* painted above the mascot, which stands behind the card's glass */
+}
+
+/* The mascot. Narrow: head and shoulders above the card, centred. Wide: the whole figure stands
+   left of the card, its feet on the hero card's bottom line, its elbow just behind the glass.
+   The picture's cut-off bottom fades out into the background: eased, so neither end of the fade
+   shows as a line, and fully clear before the picture's last rows. */
+.stage { position: relative; }
+.mascot {
+  --fade-from: 50%;
+  --fade: linear-gradient(to bottom, #000 var(--fade-from),
+    rgb(0 0 0 / 0.8) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.25),
+    rgb(0 0 0 / 0.45) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.5),
+    rgb(0 0 0 / 0.15) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.75), transparent 93%);
+  -webkit-mask-image: var(--fade); mask-image: var(--fade);
+  display: block; margin: var(--mascot-top) auto 0;
+  width: clamp(10rem, 5rem + 14vw, 12.5rem); height: auto; aspect-ratio: 437 / 260;
+  object-fit: cover; object-position: 50% 0;
+  pointer-events: none; user-select: none;
+}
+.mascot + .page { padding-top: 0.25rem; }
+@media (min-width: 64rem) {
+  .mascot {
+    --fade-from: 76%;
+    position: absolute; margin: 0; aspect-ratio: auto; object-fit: fill;
+    /* The card is 38rem wide and centred; the figure fills the gap on its left, up to 18rem. */
+    width: min(18rem, 50% - 19rem - 0.5rem + var(--mascot-tuck)); right: calc(50% + 19rem - var(--mascot-tuck));
+    top: calc(var(--page-top) + var(--hero-height)); transform: translateY(-100%);
+  }
+  .mascot + .page { padding-top: var(--page-top); }
 }
 a { color: var(--accent); text-underline-offset: 0.18em; }
 a:hover { color: var(--accent-hover); }

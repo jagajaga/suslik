@@ -148,6 +148,10 @@ async function shoot(page, name) {
     await page.setViewportSize({ width: size.width, height: tall });
     await page.waitForTimeout(500);
   }
+  // From the top: a field filled at the short viewport scrolled the page, and the page can still
+  // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
+  // and cut the top of the picture (the mascot's head at y = 2 on the cloud form at 360).
+  await page.evaluate(() => window.scrollTo(0, 0));
   const png = await page.screenshot({ animations: 'allow' });
   await page.setViewportSize(size);
   writeFileSync(join(OUT, `${name}.png`), png);
@@ -241,6 +245,36 @@ function handmadeCards() {
   return out;
 }
 
+// The mascot as the user sees it: drawn (decoded, inside the viewport) and clear of everything
+// they read or press. Wide (>= 1024 px) it stands left of the card and tucks behind the card's
+// edge by less than the card's padding; narrow it sits above the card. Boxes measured in the page.
+function mascotProblems() {
+  const problems = [];
+  const img = document.querySelector('img.mascot');
+  if (!img) return ['no mascot'];
+  if (!img.complete || img.naturalWidth === 0) problems.push('the mascot image did not decode');
+  const m = img.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  if (m.width < 100 || m.height < 50) problems.push(`the mascot is too small to see (${Math.round(m.width)}x${Math.round(m.height)})`);
+  if (m.left < -0.5 || m.right > vw + 0.5) problems.push(`the mascot leaves the viewport (${Math.round(m.left)}..${Math.round(m.right)} of ${vw})`);
+  if (getComputedStyle(img).pointerEvents !== 'none') problems.push('the mascot takes pointer events');
+  const card = document.querySelector('main.page > .card');
+  const c = card.getBoundingClientRect();
+  const pad = parseFloat(getComputedStyle(card).paddingLeft);
+  if (vw >= 1024) {
+    if (m.right > c.left + pad - 4) problems.push(`the mascot reaches into the card's content (${Math.round(m.right)} > ${Math.round(c.left + pad - 4)})`);
+    if (m.bottom < c.top + 40 || m.top > c.top) problems.push(`the mascot does not stand beside the card (${Math.round(m.top)}..${Math.round(m.bottom)}, card from ${Math.round(c.top)})`);
+  } else if (m.bottom > c.top + 1) problems.push(`the mascot runs into the card (${Math.round(m.bottom)} > ${Math.round(c.top)})`);
+  const name = (el) => el.tagName.toLowerCase() + (el.dataset.testid ? `[${el.dataset.testid}]` : '') + ` "${(el.textContent || el.value || '').trim().slice(0, 30)}"`;
+  const things = document.querySelectorAll('main button, main input, main select, main textarea, main a, main summary, main label, main h1, main h2, main h3, main p, main li, main pre, main svg, footer p, footer a');
+  for (const el of things) {
+    if (el.closest('[hidden]') || el.getClientRects().length === 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top) problems.push(`the mascot overlaps ${name(el)}`);
+  }
+  return problems;
+}
+
 for (const [state, reach] of Object.entries(STATES)) {
   for (const width of WIDTHS) {
     test(`${state} at ${width}: screenshots, no clipped text, one card component`, async ({ page, browserName }) => {
@@ -251,6 +285,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
       expect.soft(await page.evaluate(textProblems), 'no clipped text').toEqual([]);
       expect.soft(await page.evaluate(handmadeCards), 'every card-like box is a .card').toEqual([]);
+      expect.soft(await page.evaluate(mascotProblems), 'the mascot is shown and clear of the card').toEqual([]);
     });
   }
 }

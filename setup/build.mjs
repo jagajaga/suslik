@@ -157,6 +157,16 @@ export function bundle(entry, { prerelease = false } = {}) {
 
 // --- page -----------------------------------------------------------------------------------
 
+// The figure beside the card: a WebP inlined as a data: URI (img-src allows data: only), so the
+// page stays one file and showing it makes no request.
+export const MASCOT = 'assets/mascot.webp';
+function mascotDataUri(path) {
+  if (!existsSync(path)) fail(`missing ${relative(here, path)}`);
+  const bytes = readFileSync(path);
+  if (bytes.length < 12 || bytes.toString('latin1', 0, 4) !== 'RIFF' || bytes.toString('latin1', 8, 12) !== 'WEBP') fail(`${relative(here, path)} is not a WebP image`);
+  return `data:image/webp;base64,${bytes.toString('base64')}`;
+}
+
 function gitStamp(args) {
   if (args.commit) {
     if (!/^[0-9a-f]{40}$/.test(args.commit)) fail(`--commit must be 40 hex digits, got ${args.commit}`);
@@ -189,6 +199,7 @@ export function build(argv) {
   if (/<\/script/i.test(script)) fail('the bundled script contains </script');
   const style = readFileSync(join(here, 'style.css'), 'utf8');
   if (/<\/style/i.test(style)) fail('style.css contains </style');
+  const mascot = mascotDataUri(join(here, MASCOT));
 
   const csp = [
     "default-src 'none'",
@@ -218,7 +229,7 @@ export function build(argv) {
   const parts = {
     CSP: csp, STYLE: style, SCRIPT: script, STAMP: stamp, BANNER: banner,
     BUILD_INFO: JSON.stringify(info).replaceAll('<', '\\u003c'),
-    WASM: wasm.toString('base64'),
+    WASM: wasm.toString('base64'), MASCOT: mascot,
   };
   // One pass, so a replaced value is never scanned for further placeholders.
   const html = readFileSync(join(here, 'index.html'), 'utf8')

@@ -322,6 +322,22 @@ function checkCss(text, report) {
 }
 
 const HTML_TAGS = /<(img|iframe|link|object|embed|audio|video|source|frame|track|form|input)\b/i;
+// The one <img> form allowed: its only URL is src, either a data: URI or the build's {{MASCOT}}
+// placeholder (build.mjs fills it with a data:image/webp URI). Nothing in it can make a request.
+const IMG_ATTR = /\s+([a-z][\w:-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/giy;
+function inlineImg(tag) {
+  const start = /^<img\b/i.exec(tag);
+  let pos = start[0].length, src = null, m;
+  for (IMG_ATTR.lastIndex = pos; (m = IMG_ATTR.exec(tag)); pos = IMG_ATTR.lastIndex) {
+    const name = m[1].toLowerCase(), value = (m[2] ?? '').replace(/^["']|["']$/g, '');
+    if (name === 'src') { if (src !== null) return false; src = value; }
+    else if (BAD_ATTRS.has(name) || name === 'ping' || name === 'longdesc' || name === 'lowsrc') return false;
+  }
+  const rest = tag.slice(pos);
+  if (!/^\s*\/?>/.test(rest)) return false;
+  return src !== null && (/^data:/i.test(src) || src === '{{MASCOT}}');
+}
+
 function checkHtml(text, report) {
   const lineOf = (pos) => text.slice(0, pos).split('\n').length;
   for (const m of text.matchAll(/<[a-z][^>]*\bping\s*=/gi)) report(lineOf(m.index), 'ping attribute');
@@ -330,7 +346,10 @@ function checkHtml(text, report) {
     if (m[1].replace(/["']/g, '').toLowerCase() !== 'content-security-policy') report(lineOf(m.index), '<meta http-equiv>');
   }
   for (const m of text.matchAll(/<script\b[^>]*\bsrc\s*=/gi)) report(lineOf(m.index), '<script src>');
-  for (const m of text.matchAll(new RegExp(HTML_TAGS, 'gi'))) report(lineOf(m.index), `<${m[1].toLowerCase()}> element`);
+  for (const m of text.matchAll(new RegExp(HTML_TAGS, 'gi'))) {
+    if (m[1].toLowerCase() === 'img' && inlineImg(text.slice(m.index))) continue;
+    report(lineOf(m.index), `<${m[1].toLowerCase()}> element`);
+  }
   for (const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
     const base = lineOf(m.index) - 1;
     checkCss(m[1], (at, rule) => report(base + at, rule));

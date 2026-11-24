@@ -70,7 +70,9 @@ test('no external URL loads anything', () => {
   assert.ok(!/<link\b/i.test(html));
   assert.ok(!/<script\b[^>]*\bsrc=/i.test(html));
   for (const m of html.matchAll(/<(\w+)\b[^>]*\b(?:src|href|action|poster|data)\s*=\s*"([^"]*)"/gi)) {
-    assert.equal(m[1].toLowerCase(), 'a', `${m[1]} points at ${m[2]}`);
+    // The one image is inline: a data: URI, which img-src data: allows and which makes no request.
+    if (m[1].toLowerCase() === 'img' && m[2].startsWith('data:image/webp;base64,')) continue;
+    assert.equal(m[1].toLowerCase(), 'a', `${m[1]} points at ${m[2].slice(0, 80)}`);
   }
   assert.ok(!/url\(\s*['"]?(?!data:)/.test(html) && !/@import/.test(html));
 });
@@ -148,11 +150,33 @@ test('a missing gate artefact fails clearly, naming the file', () => {
   assert.ok(r.stderr.includes(join(empty, 'gate.wasm')), r.stderr);
 });
 
+test('the mascot is the WebP in assets/, inlined whole, decorative', () => {
+  const html = buildTo('a.html');
+  const img = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
+  assert.equal(img.length, 1);
+  const src = /\ssrc="data:image\/webp;base64,([A-Za-z0-9+/=]+)"/.exec(img[0]);
+  assert.ok(src, 'the image is a data:image/webp URI');
+  assert.ok(Buffer.from(src[1], 'base64').equals(readFileSync(join(setupDir, 'assets/mascot.webp'))));
+  assert.match(img[0], /\salt=""/);
+  assert.match(img[0], /\saria-hidden="true"/);
+  // Small enough to inline: the page is one file every visitor downloads whole.
+  assert.ok(readFileSync(join(setupDir, 'assets/mascot.webp')).length < 60 * 1024);
+  assert.match(metaCsp(html), /; img-src data:;/);
+});
+
+test('a mascot that is not a WebP fails the build', () => {
+  const root = sourceCopy('notwebp');
+  writeFileSync(join(root, 'assets/mascot.webp'), Buffer.from('\x89PNG\r\n\x1a\n0000', 'latin1'));
+  const r = run(join(root, 'build.mjs'), ['--out', join(work, 'notwebp.html')]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /assets\/mascot\.webp is not a WebP image/);
+});
+
 // A private copy of the sources, for mutating.
 function sourceCopy(name) {
   const root = join(work, name);
   mkdirSync(root);
-  for (const f of ['build.mjs', 'check-network.mjs', 'index.html', 'style.css', 'src', 'vendor']) cpSync(join(setupDir, f), join(root, f), { recursive: true });
+  for (const f of ['build.mjs', 'check-network.mjs', 'index.html', 'style.css', 'assets', 'src', 'vendor']) cpSync(join(setupDir, f), join(root, f), { recursive: true });
   return root;
 }
 

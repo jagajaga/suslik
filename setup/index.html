@@ -9,12 +9,15 @@
 <style>{{STYLE}}</style>
 </head>
 <body>
-{{BANNER}}<main class="page">
+{{BANNER}}<div class="stage">
+<img class="mascot" src="{{MASCOT}}" alt="" aria-hidden="true" width="437" height="559" decoding="async" data-testid="mascot">
+<main class="page">
 <section class="card hero" id="hero">
 <h1>Set up Suslik</h1>
 <p>A private assistant on a server of your own. This page prepares it in a few minutes.</p>
 </section>
 </main>
+</div>
 <footer class="stamp">{{STAMP}}</footer>
 <script type="application/json" id="build-info">{{BUILD_INFO}}</script>
 <script type="application/octet-stream" id="gate-wasm">{{WASM}}</script>

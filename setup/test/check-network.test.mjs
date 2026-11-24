@@ -341,6 +341,19 @@ test('rejects loading elements in HTML', () => {
   violates('index.html', '<script type="module">fetch(u);</script>', 'fetch');
   clean('index.html', '<a href="https://example.com/help">help</a>');
 });
+test('an <img> only with a data: src or the build placeholder, and no other URL', () => {
+  clean('index.html', '<img class="mascot" src="{{MASCOT}}" alt="" aria-hidden="true" width="437" height="559" data-testid="mascot">');
+  clean('index.html', '<img src="data:image/webp;base64,AAAA" alt="">');
+  violates('index.html', '<img src="https://example.com/x.webp" alt="">', '<img> element');
+  violates('index.html', '<img src="//example.com/x.webp">', '<img> element');
+  violates('index.html', '<img src="{{OTHER}}">', '<img> element');
+  violates('index.html', '<img alt="">', '<img> element');
+  violates('index.html', '<img src="{{MASCOT}}" srcset="x.png 2x">', '<img> element');
+  violates('index.html', '<img src="{{MASCOT}}" src="x.png">', '<img> element');
+  violates('index.html', '<img src="data:," lowsrc="x.png">', '<img> element');
+  violates('index.html', '<img src=data:,x onerror=y src=x.png>', '<img> element');
+  violates('index.html', '<img src="{{MASCOT}}" "x.png">', '<img> element');
+});
 
 test('the real page passes', () => {
   const r = spawnSync('node', [script], { encoding: 'utf8' });
