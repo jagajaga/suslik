@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The local embedder: voyage-4-nano (MongoDB/voyage-4-nano, Apache-2.0) on the CPU, behind
-OpenAI's embeddings API, for the graph when there is no OpenAI key (EMBEDDING_PROVIDER=local).
+"""The graph's embedder: voyage-4-nano (MongoDB/voyage-4-nano, Apache-2.0) on the CPU, behind
+OpenAI's embeddings API. Every vector in the graph, and every query vector, comes from here.
 
     POST /v1/embeddings   {"model", "input": str | [str], "dimensions"?, "input_type"?, "encoding_format"?}
                           -> {"object": "list", "data": [{"object": "embedding", "index", "embedding"}], ...}

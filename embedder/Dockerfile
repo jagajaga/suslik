@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# The local embedder: voyage-4-nano (MongoDB/voyage-4-nano, Apache-2.0) on the CPU behind OpenAI's
+# The graph's embedder: voyage-4-nano (MongoDB/voyage-4-nano, Apache-2.0) on the CPU behind OpenAI's
 # /v1/embeddings (server.py). The weights are fetched here, at build time, at one pinned revision
 # and checked against their checksums; at run time it needs no internet.
 FROM python:3.12.15-slim-trixie@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704

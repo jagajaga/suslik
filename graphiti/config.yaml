@@ -1,4 +1,5 @@
-# Graphiti MCP config for suslik (Phase 4) — Memgraph + OpenAI or Anthropic.
+# Graphiti MCP config for suslik (Phase 4) — Memgraph, the local embedder, and OpenAI or Anthropic
+# for extraction.
 # Mounted into the graphiti-mcp container at $CONFIG_PATH (/app/mcp/config/config.yaml).
 # All credentials come from the container env (.env + secrets.env) via ${VAR} expansion.
 
@@ -21,21 +22,19 @@ llm:
     anthropic:
       api_key: ${ANTHROPIC_API_KEY}
 
-# The graph's embedder: config/instance.env EMBEDDING_* (compose passes them in). "openai" is the
-# server's client for any endpoint speaking OpenAI's /v1/embeddings. With another embedder its key
-# arrives as EMBEDDER__PROVIDERS__OPENAI__API_KEY (scripts/stack-init.py), which wins over this file.
-# EMBEDDING_PROVIDER=local is the stack's own embedder service (voyage-4-nano, embedder/): scripts/stack
-# fills in its model, size and address. graphiti-core's embedder has no query/document distinction,
-# so this server's searches embed the question with the document prompt too (the embedder's
-# default); graph-tools asks for the query prompt.
+# The graph's embedder: the stack's own embedder service (embedder/, voyage-4-nano on the CPU, 1024
+# dimensions), the only one. "openai" is the server's client for anything speaking OpenAI's
+# /v1/embeddings; the service takes no key, so the client gets a placeholder (never OpenAI's key).
+# graphiti-core's embedder has no query/document distinction, so this server's searches embed the
+# question with the document prompt too (the embedder's default); graph-tools asks for the query prompt.
 embedder:
   provider: "openai"
-  model: ${EMBEDDING_MODEL:text-embedding-3-small}
-  dimensions: ${EMBEDDING_DIMENSIONS:1536}
+  model: "voyage-4-nano"
+  dimensions: 1024
   providers:
     openai:
-      api_key: ${OPENAI_API_KEY}
-      api_url: ${EMBEDDING_BASE_URL:https://api.openai.com/v1}
+      api_key: "local"
+      api_url: "http://embedder:8000/v1"
 
 # The graph is Memgraph. "neo4j" is the name of the MCP server's Bolt provider; the image's patched
 # graphiti-core (graphiti/memgraph) builds the Memgraph driver from these settings.

@@ -18,8 +18,8 @@
 #   tailnet              ts-openclaw (browser egress through a Tailscale exit node)
 #   google               google-actions (calendar events and mail drafts for the assistant);
 #                        scripts/stack adds it when `gmail` or `calendar` is in MODULES
-#   local-embedder       embedder (voyage-4-nano on the CPU); scripts/stack adds it when
-#                        EMBEDDING_PROVIDER=local
+#   embedder             embedder (voyage-4-nano on the CPU, the graph's only embedder); scripts/stack
+#                        adds it unless the graph is off for want of memory (GRAPH_STATE=off-small-machine)
 #   feeder, jobs         run-on-demand containers the scheduler starts; never part of `up`
 #
 # Defaults follow docs/PACKAGING.md §7: nothing is published except the auth proxy (on
@@ -48,14 +48,6 @@ x-graph-env: &graph-env
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
   GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
-
-# The graph's embedder (config/instance.env EMBEDDING_*), for every service that embeds; empty
-# dimensions and address mean the defaults (1536, OpenAI's). The key comes with the graph's secrets.
-x-embedding-env: &embedding-env
-  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-openai}
-  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
-  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-}
-  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
 
 x-feeder: &feeder
   <<: *hardening
@@ -189,10 +181,7 @@ services:
       - path: ${STATE_DIR:-./state}/secrets/graph.env
         required: false
     environment:
-      <<: [*graph-env, *embedding-env]
-      # graphiti/config.yaml reads an empty value as missing: the defaults spelt out
-      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      <<: *graph-env
       # the extraction LLM (graphiti/config.yaml): OpenAI's gpt-4o-mini until config/instance.env says otherwise
       GRAPH_MCP_LLM_PROVIDER: ${GRAPH_MCP_LLM_PROVIDER:-openai}
       GRAPH_MCP_LLM_MODEL: ${GRAPH_MCP_LLM_MODEL:-gpt-4o-mini}
@@ -203,6 +192,10 @@ services:
     depends_on:
       memgraph:
         condition: service_healthy
+      # its searches and writes embed; not required, as a machine too small for the graph has none
+      embedder:
+        condition: service_healthy
+        required: false
     command: ["uv", "run", "main.py"]
     networks:
       - graph
@@ -238,7 +231,7 @@ services:
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
-      <<: [*graph-env, *embedding-env]
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GRAPH_TOOLS_ROSTER: /roster/roster.json
       GRAPHITI_FEEDER_DIR: /roster
@@ -260,20 +253,18 @@ services:
       - graph
       - suslik          # the Suslik server's graph viewer routes (profile suslik)
 
-  # The local embedder (EMBEDDING_PROVIDER=local): voyage-4-nano on the CPU behind OpenAI's
-  # /v1/embeddings, for a graph without an OpenAI key. The weights are in the image, so it needs no
-  # internet: it sits only on the internal graph network, with every service that embeds.
-  # scripts/stack adds its profile when EMBEDDING_PROVIDER=local. About 1.9 GB resident.
+  # The graph's embedder, the only one: voyage-4-nano on the CPU behind OpenAI's /v1/embeddings,
+  # 1024 dimensions (its default size). The weights are in the image, so it needs no internet: it
+  # sits only on the internal graph network, with every service that embeds. scripts/stack adds its
+  # profile unless the machine is too small for it (GRAPH_STATE=off-small-machine: the graph is
+  # off there). About 1.9 GB resident.
   embedder:
     <<: *hardening
     build:
       context: ./embedder
     image: ${IMAGE_PREFIX:-mybot}/embedder:${IMAGE_TAG:-latest}
-    profiles: ["local-embedder"]
+    profiles: ["embedder"]
     restart: unless-stopped
-    environment:
-      # the size it answers with when a client does not ask (graphiti-core's embedder never asks)
-      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
@@ -943,7 +934,7 @@ services:
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: [*graph-env, *embedding-env]
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       TELEGRAM_DIR: /telegram
       STATE_FILE: /state/feeder-state.json
@@ -963,7 +954,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: [*graph-env, *embedding-env]
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       VAULT_DIR: /vault
       NOTES_STATE_FILE: /state/notes-feeder-state.json
@@ -980,7 +971,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: [*graph-env, *embedding-env]
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       MEETINGS_STATE_FILE: /state/meetings-feeder-state.json
       SEMAPHORE_LIMIT: "4"
@@ -996,7 +987,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: [*graph-env, *embedding-env]
+      <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GMAIL_VAULT: /vault/Gmail
       GMAIL_STATE_FILE: /state/gmail-feeder-state.json

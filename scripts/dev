@@ -191,18 +191,29 @@ cmd_suslik() {
 }
 
 cmd_compose() {
-  local profiles n total=0 failed=0 mask args i out
+  local profiles n total failed=0 mask args i jobs
   mapfile -t profiles < <(grep -oE 'profiles: \["[a-z-]+"\]' stack/compose.yml | grep -oE '[a-z-]+' | grep -v '^profiles$' | sort -u)
   n="${#profiles[@]}"
-  step "compose config: all $((1 << n)) combinations of ${profiles[*]}"
-  export NEO4J_PASSWORD=ci-not-a-secret DOCKER_GID=999
+  total=$((1 << n))
+  # One `compose config` per combination, several at once: one after another, 2^13 of them took 13-15
+  # minutes on the CI box, against its 15-minute limit.
+  jobs="${COMPOSE_JOBS:-$(nproc)}"
+  [ "$jobs" -le 8 ] || jobs=8
+  step "compose config: all $total combinations of ${profiles[*]} ($jobs at a time)"
+  export NEO4J_PASSWORD=ci-not-a-secret DOCKER_GID=999 ROOT
   check() { "${COMPOSE[@]}" --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env "$@" config -q; }
-  for ((mask = 0; mask < (1 << n); mask++)); do
-    args=()
-    for ((i = 0; i < n; i++)); do if (( mask >> i & 1 )); then args+=(--profile "${profiles[i]}"); fi; done
-    total=$((total + 1))
-    if ! out="$(check "${args[@]}" 2>&1)"; then failed=$((failed + 1)); echo "FAIL ${args[*]:-(core)}: $(tail -n 1 <<<"$out")"; fi
-  done
+  # each line: the --profile arguments of one combination ("-" for none); a failing one prints FAIL
+  failed=$(
+    for ((mask = 0; mask < total; mask++)); do
+      args=""
+      for ((i = 0; i < n; i++)); do if (( mask >> i & 1 )); then args+=" --profile ${profiles[i]}"; fi; done
+      echo "${args:--}"
+    done | xargs -d '\n' -P "$jobs" -n 1 bash -c '
+      a=$1; [ "$a" = - ] && a=""
+      if ! out="$('"${COMPOSE[*]}"' --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env $a config -q 2>&1)"; then
+        echo "FAIL ${a:-(core)}: $(tail -n 1 <<<"$out")" >&2; echo x
+      fi' _ | wc -l
+  )
   IMAGE_PREFIX=ghcr.io/example/bot IMAGE_TAG=v0.0.0 check --profile '*' || failed=$((failed + 1))
   if "${COMPOSE[@]}" --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env --profile '*' config --images \
        | grep -Ev '@sha256:[0-9a-f]{64}$|^mybot/[a-z-]+:latest$'; then

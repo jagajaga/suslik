@@ -84,7 +84,7 @@ then tune them.
 | Module | Needs | Settings it reads |
 |---|---|---|
 | **core: Telegram bot** (gateway, skills) | bot token, LLM key | `TELEGRAM_OWNER_ID`, `DOMAIN`, `COMPOSE_PROJECT_NAME` |
-| **core: graph** (Memgraph, graphiti, graph-tools, people panel) | LLM + embedding keys | `OWNER_*`, `GRAPH_LLM_*`, `EMBEDDING_*` |
+| **core: graph** (Memgraph, graphiti, graph-tools, the embedder, people panel) | an extraction key (Anthropic or OpenAI); 4 GB of memory for the embedder | `OWNER_*`, `GRAPH_LLM_*`, `GRAPH_MCP_LLM_*` |
 | **core: vault** (capture, vault-fs, snapshots) | — | `VAULT_HOST_DIR` |
 | Telegram history (`telegram-backup/`) | Telegram session | `TELEGRAM_BACKUP_DIR`, `TELEGRAM_EXPORT_SELF_ID`, `MEDIA_*` |
 | Gmail | Google OAuth per account | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*`, rules `gmail_senders` |
@@ -287,9 +287,10 @@ setting up, extending and checking an installation. Commands and questions:
   case the checkout and the data directories are handed to uid 1000.
 - **Network range and port** are chosen on the first run to avoid existing Docker networks
   and a busy 8080.
-- **Which keys are enough.** One model key starts the assistant. A new install without an OpenAI key
-  embeds on the machine (the `embedder` service) and extracts with the AI provider's own key; only a
-  subscription provider with no API key leaves the graph off, and the installer says so instead of failing.
+- **Which keys are enough.** One model key starts the assistant. The graph embeds on the machine (the
+  `embedder` service, voyage-4-nano) and extracts with the AI provider's own key; a subscription provider
+  with no API key, or a machine under 4 GB of memory, leaves the graph off, and the installer says so
+  instead of failing.
 - **Modules** are a table in the installer (`MODULES`): what each adds, which secrets it
   needs, which other modules it needs (`telegram` → `media` → `auth`), and what to do next.
   A test keeps it in step with the manifest, the compose profiles and `docs/modules/`.

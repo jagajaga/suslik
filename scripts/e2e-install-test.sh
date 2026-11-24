@@ -92,7 +92,6 @@ OWNER_EXTRA_NICKNAMES="lex"
 OWNER_TZ=Europe/London
 TELEGRAM_OWNER_ID=$OWNER_ID
 TELEGRAM_BOT_TOKEN=4242:E2E-FAKE-TOKEN
-OPENAI_API_KEY=sk-e2e-fake
 ANTHROPIC_API_KEY=sk-ant-e2e-fake
 ANTHROPIC_BASE_URL=http://$NET.1:8099
 BOT_LLM_API_KEY=e2e-fake
@@ -110,6 +109,15 @@ WAIT_SECONDS=900
 EOF
 if sh_in './install --answers /root/answers.env'; then ok "installer finished with every service healthy"; else bad "installer exit status"; fi
 sh_in 'scripts/stack ps --format "table {{.Service}}\t{{.State}}\t{{.Health}}"' || true
+# Only an Anthropic key: Claude extracts and the stack's own embedder embeds, so the graph is on.
+check "the graph is on with only an Anthropic key (GRAPH_STATE=on)" sh_in 'grep -qx GRAPH_STATE=on config/instance.env'
+check "no OpenAI key was needed (none in secrets.env)" sh_in '! grep -Eq "^OPENAI_API_KEY=." secrets.env'
+for svc in graphiti-mcp embedder; do
+  check "$svc is running and healthy" \
+    sh_in "scripts/stack ps --format '{{.Service}} {{.State}} {{.Health}}' | grep -qx '$svc running healthy'"
+done
+check "graphiti-mcp has not restarted" \
+  inside sh -c '[ "$(docker inspect --format "{{.RestartCount}}" mybot-graphiti-mcp-1)" = 0 ]'
 
 say "== 5. what is exposed =="
 published="$(inside docker ps --format '{{.Names}} {{.Ports}}' | grep -E '(0\.0\.0\.0|\[::\]|:::)' || true)"

@@ -277,7 +277,8 @@ def test_failure_log_tail_never_carries_a_secret(tmp_path):
     assert ANTHROPIC not in (w.private / "logs" / "install.log").read_text()
 
 
-def test_result_has_the_contract_fields(tmp_path):
+def test_result_has_the_contract_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr(sb.installer, "machine_facts", lambda: {"ram_mb": 8000})
     w = World(tmp_path, cloud=ANSWERS)
     w.boot.run_from("certificate")
     r = w.setup.status(0)["result"]
@@ -286,6 +287,14 @@ def test_result_has_the_contract_fields(tmp_path):
     assert r["graph"] in ("on", "off-no-openai-key")
     assert r["server_url"] == "https://203-0-113-7.sslip.io"
     assert w.setup.status(0)["done"] is True
+
+
+def test_result_graph_is_off_on_a_small_machine(tmp_path, monkeypatch):
+    """Below the embedder's 4 GB the graph is off whatever keys there are; the page says why."""
+    monkeypatch.setattr(sb.installer, "machine_facts", lambda: {"ram_mb": 3000})
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["result"]["graph"] == "off-small-machine"
 
 
 def test_the_command_lines_carry_no_secret(tmp_path):

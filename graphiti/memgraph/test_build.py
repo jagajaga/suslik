@@ -15,7 +15,8 @@ from graphiti_core.models.edges import edge_db_queries as eq
 from graphiti_core.models.nodes import node_db_queries as nq
 
 from graphiti_memgraph import default_driver
-from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys, vector_dimension
+from graphiti_memgraph.clients import DIMENSIONS, PassthroughReranker
+from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys, stale_vector_indexes
 from graphiti_memgraph.rewrite import UnsupportedQuery, translate
 from graphiti_memgraph.search import oversampled_k, tantivy_query
 
@@ -127,13 +128,11 @@ def ddl_is_complete():
 
 
 @case
-def vector_indexes_follow_the_embedder_size():
-    assert vector_dimension({}) == 1536 and vector_dimension({"EMBEDDING_DIMENSIONS": ""}) == 1536
-    assert vector_dimension({"EMBEDDING_DIMENSIONS": "768"}) == 768
-    assert '"dimension": 1536,' in dict(ddl())["vector:edge_fact_embedding"]
-    stmts = dict(ddl(vector_dimension({"EMBEDDING_DIMENSIONS": "768"})))
-    assert '"dimension": 768,' in stmts["vector:edge_fact_embedding"]
-    assert '"dimension": 768,' in stmts["vector:entity_name_embedding"]
+def vector_indexes_have_the_embedders_size():
+    assert DIMENSIONS == 1024
+    stmts = dict(ddl())
+    assert '"dimension": 1024,' in stmts["vector:edge_fact_embedding"]
+    assert '"dimension": 1024,' in stmts["vector:entity_name_embedding"]
     seen = []
 
     class _Fake(MemgraphDriver):
@@ -148,13 +147,51 @@ def vector_indexes_follow_the_embedder_size():
             return True
 
     old = os.environ.get("EMBEDDING_DIMENSIONS")
-    os.environ["EMBEDDING_DIMENSIONS"] = "512"
+    os.environ["EMBEDDING_DIMENSIONS"] = "1536"          # a leftover setting changes nothing
     try:
         asyncio.run(_Fake().build_indices_and_constraints())
     finally:
         os.environ.pop("EMBEDDING_DIMENSIONS") if old is None else os.environ.__setitem__("EMBEDDING_DIMENSIONS", old)
     vec = [s for s in seen if s.startswith("CREATE VECTOR")]
-    assert len(vec) == 2 and all('"dimension": 512,' in s for s in vec), vec
+    assert len(vec) == 2 and all('"dimension": 1024,' in s for s in vec), vec
+
+
+@case
+def an_index_of_another_size_asks_for_a_re_embed():
+    rows = [{"index_name": "edge_fact_embedding", "dimension": 1536},
+            {"index_name": "entity_name_embedding", "dimension": 1024}]
+    out = stale_vector_indexes(rows)
+    assert len(out) == 1 and "edge_fact_embedding" in out[0] and "graph_reembed.py" in out[0], out
+
+
+@case
+def the_graph_starts_with_only_an_anthropic_key():
+    """No OPENAI_API_KEY: graphiti-core's own defaults (an OpenAI embedder and reranker) used to
+    raise here, so graphiti-mcp and every feeder restarted forever on an Anthropic-only install."""
+    from graphiti_core import Graphiti
+    from graphiti_core.llm_client.anthropic_client import AnthropicClient
+    from graphiti_core.llm_client.config import LLMConfig
+
+    saved = {k: os.environ.pop(k) for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL") if k in os.environ}
+    try:
+        async def build():
+            g = Graphiti("bolt://localhost:1", "u", "p",
+                         llm_client=AnthropicClient(config=LLMConfig(api_key="sk-ant-build-test")))
+            await asyncio.sleep(0)
+            return g
+        g = asyncio.run(build())
+    finally:
+        os.environ.update(saved)
+    assert isinstance(g.cross_encoder, PassthroughReranker), type(g.cross_encoder)
+    assert g.embedder.config.embedding_model == "voyage-4-nano" and g.embedder.config.embedding_dim == 1024
+    assert str(g.embedder.client.base_url).rstrip("/") == "http://embedder:8000/v1", g.embedder.client.base_url
+
+
+@case
+def the_passthrough_reranker_keeps_the_order():
+    ranked = asyncio.run(PassthroughReranker().rank("q", ["a", "b", "c"]))
+    assert [p for p, _ in ranked] == ["a", "b", "c"] and ranked[0][1] > ranked[1][1] > ranked[2][1], ranked
+    assert asyncio.run(PassthroughReranker().rank("q", [])) == []
 
 
 @case

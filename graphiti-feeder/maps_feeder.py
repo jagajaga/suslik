@@ -46,7 +46,7 @@ COUNTRIES_FILE = os.environ.get(
     "MAPS_COUNTRIES_FILE", os.path.join(os.path.dirname(TIMELINE_FILE), "countries.json"))
 JUMP_KM = 75.0          # coords > this apart => a different place/city => new trip
 GAP_DAYS = 5            # a data gap larger than this in the same area => new trip
-# Extraction model (FEEDER_LLM_MODEL, DeepSeek-V4-Flash like the other feeders) + OpenAI embeddings:
+# Extraction model (FEEDER_LLM_MODEL, DeepSeek-V4-Flash like the other feeders) + the graph's own embedder:
 # ~$0.02/episode measured on Telegram; a location episode is one sentence, so this is an upper bound.
 COST_PER_EPISODE_USD = float(os.environ.get("FEEDER_COST_PER_EPISODE") or 0.02)
 MAX_FAILED_IN_A_ROW = 5

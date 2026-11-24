@@ -21,7 +21,7 @@ LOG=incremental.log
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 
 # Extraction model for NEW content — matches the backfill: DeepSeek-V4-Flash via its OpenAI-compatible
-# API (LLM=DeepSeek, embeddings=OpenAI; key from DEEPSEEK_API_KEY). Cheap (~$0.02/ep), good quality,
+# API (LLM=DeepSeek, key from DEEPSEEK_API_KEY; embeddings: the stack's embedder). Cheap (~$0.02/ep), good quality,
 # no Anthropic cap. (V4-Pro was too slow for bulk: ~0.3 ep/min.) Override INC_LLM_MODEL to switch.
 INC_SERVICE="${INC_SERVICE:-graphiti-feeder}"
 INC_PROFILE="${INC_PROFILE:-feeder}"

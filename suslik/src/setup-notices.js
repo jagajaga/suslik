@@ -2,7 +2,8 @@
 
 // What a first run leaves off, said once in the Inbox at start-up so nothing is half-working in silence.
 
-export const GRAPH_SENTENCE = 'Claude does the thinking; OpenAI turns your notes into searchable form. Claude has no service for that part.';
+export const GRAPH_SMALL_MACHINE = 'This server has too little memory for the graph: its embedder needs 4 GB of memory or more.';
+export const GRAPH_NO_KEY = 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one on the server: ./install secret ANTHROPIC_API_KEY (or OPENAI_API_KEY).';
 
 /** Inbox items for what is off: { title, body, kind: 'setup', priority, dedupe }. Empty when everything is on. */
 export function setupNotices ({ graphState = 'on', meetingsOn = true } = {}) {
@@ -10,7 +11,7 @@ export function setupNotices ({ graphState = 'on', meetingsOn = true } = {}) {
   if (graphState !== 'on') {
     out.push({
       title: 'Your knowledge graph is off',
-      body: `${GRAPH_SENTENCE} To turn the graph on, add an OpenAI key on the server: ./install secret OPENAI_API_KEY`,
+      body: graphState === 'off-small-machine' ? GRAPH_SMALL_MACHINE : GRAPH_NO_KEY,
       kind: 'setup',
       priority: 'normal',
       dedupe: 'setup-graph-off',

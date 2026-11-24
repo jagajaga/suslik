@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pairLink, landingLink, doneModel, doneCountdown, DONE_GRAPH_OFF_TEXT } from '../src/done.js';
+import { pairLink, landingLink, doneModel, doneCountdown, DONE_GRAPH_OFF_TEXT, DONE_GRAPH_SMALL_TEXT } from '../src/done.js';
 
 const result = (over = {}) => ({
   server_url: 'https://203-0-113-7.sslip.io',
@@ -37,6 +37,15 @@ test('graph off is stated', () => {
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
   assert.equal(doneModel(result(), 0).graphOff, false);
   assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+  assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOffText, DONE_GRAPH_OFF_TEXT);
+});
+
+test('graph off on a small machine says why, and any state but on is off', () => {
+  const m = doneModel(result({ graph: 'off-small-machine' }), 0);
+  assert.equal(m.graphOff, true);
+  assert.equal(m.graphOffText, DONE_GRAPH_SMALL_TEXT);
+  assert.equal(DONE_GRAPH_SMALL_TEXT, 'Memory graph stays off: it needs a server with 4 GB of memory or more.');
+  assert.equal(doneModel(result({ graph: 'off-something-new' }), 0).graphOff, true);
 });
 
 test('cloud token console link only for cloud providers', () => {

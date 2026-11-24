@@ -30,7 +30,7 @@ WINDOW="${GMAIL_SYNC_WINDOW:-newer_than:4d}"
 # Changing N reassigns correspondents and desyncs every watermark -> keep at 8.
 N="${GMAIL_FEED_SHARDS:-8}"
 # Extraction model for NEW content — matches the backfill/shards: DeepSeek via its
-# OpenAI-compatible API (embeddings still OpenAI). Cheap, no Anthropic cap.
+# OpenAI-compatible API (embeddings: the stack's embedder). Cheap, no Anthropic cap.
 LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
          -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}")
 

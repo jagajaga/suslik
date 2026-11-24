@@ -49,7 +49,7 @@ SECRETS_TEMPLATE = os.path.join(ROOT, "secrets.template.env")
 
 MIN_DOCKER, MIN_COMPOSE = (24, 0), (2, 20)
 CONTAINER_UID = 1000                      # the gateway image's own user; files must be its
-LOCAL_EMBEDDER_MIN_RAM_MB = 3800            # the core and the local embedder's ~2 GB (sizing)
+LOCAL_EMBEDDER_MIN_RAM_MB = 3800            # the core and the graph's embedder (~2 GB); below it the graph is off
 FORBIDDEN = set('"$\\`')                 # config/instance.env has no quoting rules for these
 SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSPHRASE)(_[A-Z0-9]+)?$")
 
@@ -146,25 +146,23 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(g) for g in m.groups(default="0")) if m else ()
 
 
-def sizing(ram_mb: int, disk_free_gb: float, embedding_provider: str = "") -> dict:
+def sizing(ram_mb: int, disk_free_gb: float) -> dict:
     """The graph database's memory for this machine, and whether it is big enough at all.
 
     The core needs roughly: gateway 0.6-1 GB, Memgraph (the whole graph in memory, up to
     MEMGRAPH_MEMORY_LIMIT_MB; its container may use MEMGRAPH_MEM_LIMIT), the graph server 0.4 GB,
-    everything else 0.3 GB. Below 2 GB it does not fit. The local embedder
-    (EMBEDDING_PROVIDER=local) adds about 2 GB: below 3.8 GB it does not fit either."""
+    everything else 0.3 GB. Below 2 GB it does not fit. The graph's embedder (voyage-4-nano) adds
+    about 2 GB: below 3.8 GB the graph is off (graph_state) and the rest runs."""
     out = {"errors": [], "warnings": [], "settings": {}}
     if ram_mb < 1900:
         out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
         return out
-    if embedding_provider == "local" and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
-        out["errors"].append(f"{ram_mb} MB of memory: the local embedder (EMBEDDING_PROVIDER=local) needs about "
-                             "2 GB on top of the core, 4 GB in all. Use a machine with 4 GB or more, or let OpenAI "
-                             "embed instead: ./install secret OPENAI_API_KEY and EMBEDDING_PROVIDER=openai")
-    if ram_mb < 3800:
+    if ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
         graph, ceiling, browser = "512", "1g", "0"
-        out["warnings"].append(f"{ram_mb} MB of memory is tight: the graph is set small and the assistant's "
-                               "browser is left out (GATEWAY_BROWSER=0). Add swap, and expect slow imports")
+        out["warnings"].append(f"{ram_mb} MB of memory: the knowledge graph is off on this machine, because its "
+                               "embedder needs 4 GB or more of memory. The assistant, the vault and notes work; "
+                               "the assistant's browser is left out (GATEWAY_BROWSER=0). Add swap, and expect "
+                               "slow imports")
     elif ram_mb < 7600:
         graph, ceiling, browser = "1024", "2g", "1"
     elif ram_mb < 15500:
@@ -268,8 +266,8 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
         "RCLONE_BIN": "rclone", "PUID": str(uid), "PGID": str(gid), "DOCKER_GID": docker_gid,
         "COMPOSE_PROJECT_NAME": "mybot", "STACK_LAYOUT": "hardened", "MODULES": "auth",
         "AUTH_MODE": "local", "EDGE_BIND": "127.0.0.1",
-        # the extraction LLM (GRAPH_LLM_*, GRAPH_MCP_LLM_*) and the embedder (EMBEDDING_*) are decided by
-        # graph_defaults, from the keys the new install has
+        # the extraction LLM (GRAPH_LLM_*, GRAPH_MCP_LLM_*) is decided by graph_defaults, from the keys
+        # the new install has
         # a new vault is small; the sync module's safety floor is for an established one
         "RECONCILE_MIN_FS_FILES": "1",
     }
@@ -360,48 +358,36 @@ def offered_providers() -> tuple[str, ...]:
 OPENAI_BOT_MODEL = "openai/gpt-5.6"
 CHATGPT_BOT_MODEL = "openai-codex/gpt-5.6"
 CLAUDE_BOT_MODEL = "anthropic/claude-sonnet-5"
-GRAPH_COPY = ("Claude does the thinking; OpenAI turns your notes into searchable form. "
-              "Claude has no service for that part.")
-NO_OPENAI_NOTE = ("no OPENAI_API_KEY: the assistant, the vault and notes work; the knowledge graph "
-                  "cannot store or search memories until you add one (it needs embeddings): "
-                  "./install secret OPENAI_API_KEY")
-# The graph's embedder (EMBEDDING_PROVIDER) -> the secret it needs. Every provider here speaks
-# OpenAI's /v1/embeddings; one that does not also needs a client in each consumer.
-# local: the stack's own embedder service (embedder/, voyage-4-nano on the CPU), which needs no key.
-EMBEDDING_PROVIDERS = {"openai": "OPENAI_API_KEY", "openai-compatible": "EMBEDDING_API_KEY", "local": ""}
-EMBEDDING_URL = re.compile(r"^https?://[^\s\"$\\`]+$")
-# What an empty EMBEDDING_* means with EMBEDDING_PROVIDER=local (scripts/stack fills them in the same).
-LOCAL_EMBEDDER = {"EMBEDDING_MODEL": "voyage-4-nano", "EMBEDDING_DIMENSIONS": "1024",
-                  "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
-LOCAL_EMBEDDER_NAMES = ("voyage-4-nano", "MongoDB/voyage-4-nano", "voyageai/voyage-4-nano")
-LOCAL_EMBEDDER_DIMENSIONS = ("2048", "1024", "512", "256")     # its Matryoshka sizes
+GRAPH_COPY = ("The graph's search runs on this machine; reading facts out of your notes needs an API key, "
+              "which a Claude or ChatGPT subscription does not give.")
 
 
-def embedding_key(settings: dict[str, str]) -> str:
-    """The secret the configured embedder needs (openai unless EMBEDDING_PROVIDER says otherwise)."""
-    return EMBEDDING_PROVIDERS.get(settings.get("EMBEDDING_PROVIDER") or "openai", "")
+def no_key_note(key: str) -> str:
+    return (f"no {key}: the assistant, the vault and notes work; the knowledge graph needs it to read facts "
+            f"out of your notes, and stays off until you add it: ./install secret {key}")
+
+
+NO_OPENAI_NOTE = no_key_note("OPENAI_API_KEY")
+# The graph embeds only with the stack's own embedder (embedder/: voyage-4-nano, 1024 dimensions, on the
+# CPU). These settings chose another embedder once; a value left in config/instance.env is refused.
+EMBEDDING_SETTINGS = ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_BASE_URL")
+
+
+# What an install of the local-embedder days may still carry: values that name the embedder there is
+# anyway are harmless (its vectors are already voyage-4-nano's); anything else would mean another model.
+SAME_EMBEDDER = {"EMBEDDING_PROVIDER": ("local",), "EMBEDDING_MODEL": ("voyage-4-nano", "MongoDB/voyage-4-nano",
+                 "voyageai/voyage-4-nano"), "EMBEDDING_DIMENSIONS": ("1024",),
+                 "EMBEDDING_BASE_URL": ("http://embedder:8000/v1",)}
 
 
 def embedding_errors(s: dict[str, str]) -> list[str]:
-    errors = []
-    provider = s.get("EMBEDDING_PROVIDER", "")
-    if provider not in ("",) + tuple(EMBEDDING_PROVIDERS):
-        errors.append(f"EMBEDDING_PROVIDER must be one of: {', '.join(EMBEDDING_PROVIDERS)}")
-    dims = s.get("EMBEDDING_DIMENSIONS", "")
-    if dims and not (re.fullmatch(r"\d{1,4}", dims) and 64 <= int(dims) <= 8192):
-        errors.append(f"EMBEDDING_DIMENSIONS must be a whole number from 64 to 8192 (got {dims!r})")
-    url = s.get("EMBEDDING_BASE_URL", "")
-    if url and not EMBEDDING_URL.match(url):
-        errors.append("EMBEDDING_BASE_URL must be an http(s):// address such as https://host/v1")
-    elif provider == "openai-compatible" and not url:
-        errors.append("EMBEDDING_PROVIDER=openai-compatible needs EMBEDDING_BASE_URL (its /v1 address)")
-    if provider == "local":
-        if s.get("EMBEDDING_MODEL", "") not in ("",) + LOCAL_EMBEDDER_NAMES:
-            errors.append("EMBEDDING_PROVIDER=local runs voyage-4-nano: set EMBEDDING_MODEL=voyage-4-nano or leave it empty")
-        if dims and dims not in LOCAL_EMBEDDER_DIMENSIONS:
-            errors.append(f"EMBEDDING_PROVIDER=local makes vectors of {', '.join(LOCAL_EMBEDDER_DIMENSIONS)} "
-                          f"dimensions: set EMBEDDING_DIMENSIONS to one of them or leave it empty (1024)")
-    return errors
+    left = [k for k in EMBEDDING_SETTINGS if s.get(k, "") and s[k] not in SAME_EMBEDDER.get(k, ())]
+    if not left:
+        return []
+    return [f"{', '.join(left)}: the graph embeds only with voyage-4-nano on this machine. Delete "
+            f"{'this setting' if len(left) == 1 else 'these settings'} from config/instance.env. A graph whose "
+            "vectors were made by another model must be re-embedded first with scripts/graph_reembed.py "
+            "(export-old, embed, swap, fill: see its docstring)"]
 
 
 # The graph's extraction LLM: graphiti-mcp (GRAPH_MCP_LLM_PROVIDER, graphiti/config.yaml) and the importers
@@ -409,7 +395,7 @@ def embedding_errors(s: dict[str, str]) -> list[str]:
 # the Claude Code system block a subscription token needs, so a Claude subscription alone cannot extract.
 GRAPH_ANTHROPIC_MODEL = "claude-haiku-5-5"          # the cheap Claude model, in the pinned OpenClaw catalogue
 GRAPH_OPENAI_MODEL = "gpt-4o-mini"
-GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY")
+GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EXTRACTION_KEY = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 EXTRACTION_SETTINGS = {
     "openai": {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": GRAPH_OPENAI_MODEL,
@@ -419,9 +405,6 @@ EXTRACTION_SETTINGS = {
                   "GRAPH_LLM_BASE_URL": "https://api.anthropic.com",
                   "GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": GRAPH_ANTHROPIC_MODEL},
 }
-OPENAI_EMBEDDER = {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "text-embedding-3-large",
-                   "EMBEDDING_DIMENSIONS": "1536", "EMBEDDING_BASE_URL": ""}
-LOCAL_EMBEDDER_SETTINGS = {"EMBEDDING_PROVIDER": "local", **LOCAL_EMBEDDER}
 
 
 def extraction_provider(settings: dict[str, str]) -> str:
@@ -430,70 +413,39 @@ def extraction_provider(settings: dict[str, str]) -> str:
 
 
 def graph_keys(settings: dict[str, str]) -> list[str]:
-    """The secrets the graph needs: its embedder's (none for the local one) and its extraction LLM's
-    (OpenAI's unless GRAPH_MCP_LLM_PROVIDER=anthropic). An unknown embedder gives [""], which no set of
-    secrets satisfies (validate_settings names the problem)."""
-    if (settings.get("EMBEDDING_PROVIDER") or "openai") not in EMBEDDING_PROVIDERS:
-        return [""]
-    return [k for k in dict.fromkeys([embedding_key(settings), EXTRACTION_KEY[extraction_provider(settings)]]) if k]
+    """The secret the graph needs: its extraction LLM's (OpenAI's unless GRAPH_MCP_LLM_PROVIDER=anthropic).
+    The embedder runs on this machine and needs none."""
+    return [EXTRACTION_KEY[extraction_provider(settings)]]
 
 
 def graph_notes(secrets_set: set[str], settings: dict[str, str], copy: bool) -> list[str]:
-    """Why the graph is off, if it is: the OpenAI note as it always was, or the missing keys named."""
-    if (settings.get("EMBEDDING_PROVIDER") or "openai") not in EMBEDDING_PROVIDERS:
-        return []                              # an unknown provider is validate_settings' to report
-    key, extractor = embedding_key(settings), EXTRACTION_KEY[extraction_provider(settings)]
+    """Why the graph is off for want of its extraction key, if it is."""
     missing = [k for k in graph_keys(settings) if k not in secrets_set]
-    if not missing:
-        return []
-    if missing == ["OPENAI_API_KEY"] and key == extractor == "OPENAI_API_KEY":
-        return [f"{NO_OPENAI_NOTE}. {GRAPH_COPY}" if copy else NO_OPENAI_NOTE]
-    why = {extractor: "fact extraction's"}
-    if key:
-        why[key] = f"its embedder's ({settings.get('EMBEDDING_PROVIDER')})" if key != extractor else \
-            "its embedder's and fact extraction's"
-    note = (f"no {' or '.join(missing)}: the assistant, the vault and notes work; the knowledge graph cannot "
-            f"store or search memories until you add {' and '.join(why[k] for k in missing)} key: "
-            + "; ".join(f"./install secret {k}" for k in missing))
-    return [f"{note}. {GRAPH_COPY}" if copy and "OPENAI_API_KEY" in missing else note]
+    return [f"{no_key_note(k)}. {GRAPH_COPY}" if copy else no_key_note(k) for k in missing]
 
 
-def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str], ram_mb: int | None = None
-                   ) -> tuple[dict[str, str], list[str]]:
-    """What a NEW install's embedder and extraction LLM are, from the AI provider and the keys it has.
+def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str]) -> dict[str, str]:
+    """What a NEW install's extraction LLM is, from the AI provider and the keys it has.
     Settings the answers already carry are left alone (they win); the result is only the rest.
-    OpenAI key: OpenAI embeds (text-embedding-3-large at 1536). No OpenAI key: the stack's own CPU embedder.
     Extraction follows the AI provider: Anthropic key -> Claude, OpenAI key -> OpenAI; a subscription
     provider uses an API key of the same family if one was given, and a ChatGPT subscription only OpenAI's."""
     has_openai, has_claude = "OPENAI_API_KEY" in secrets_set, "ANTHROPIC_API_KEY" in secrets_set
-    out: dict[str, str] = {}
-    notes: list[str] = []
-    if not any(k in given for k in OPENAI_EMBEDDER):
-        if has_openai:
-            out.update(OPENAI_EMBEDDER)
-        elif ram_mb is not None and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
-            out.update(OPENAI_EMBEDDER)
-            notes.append(f"{ram_mb} MB of memory: the graph's own embedder needs a machine with 4 GB or more, so "
-                         "the graph stays off here until you give OpenAI the embedding: ./install secret OPENAI_API_KEY")
-        else:
-            out.update(LOCAL_EMBEDDER_SETTINGS)
     if provider == "openai-key" or provider == "chatgpt-subscription":
         who = "openai" if has_openai else ""
     elif provider == "anthropic-key" or provider == "claude-subscription":
         who = "anthropic" if has_claude else ("openai" if has_openai else "")
     else:
         who = "openai" if has_openai else ("anthropic" if has_claude else "")
-    for key, value in EXTRACTION_SETTINGS[who or "openai"].items():
-        if key not in given:
-            out[key] = value
-    return out, notes
+    return {k: v for k, v in EXTRACTION_SETTINGS[who or "openai"].items() if k not in given}
 
 
-def graph_state(secrets_set: set[str], settings: dict[str, str] | None = None) -> str:
-    """'on' when the graph has the keys it needs (graph_keys: the configured embedder's and its extraction
-    LLM's), else why it is off. The off value is contract §1's, whichever key is missing."""
-    keys = graph_keys(settings or {})
-    return "on" if all(k and k in secrets_set for k in keys) else "off-no-openai-key"
+def graph_state(secrets_set: set[str], settings: dict[str, str] | None = None, ram_mb: int | None = None) -> str:
+    """Contract §1's GRAPH_STATE. 'off-small-machine' when ram_mb is given and below what the graph's
+    embedder needs (this wins); else 'on' when the extraction LLM's key is set (graph_keys), else
+    'off-no-openai-key' (the published name, whichever extraction key is missing)."""
+    if ram_mb is not None and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
+        return "off-small-machine"
+    return "on" if all(k in secrets_set for k in graph_keys(settings or {})) else "off-no-openai-key"
 
 
 def llm_plan(secrets_set: set[str], settings: dict[str, str]) -> dict:
@@ -857,7 +809,7 @@ def machine_facts() -> dict:
     return facts
 
 
-def check_machine(facts: dict, embedding_provider: str = "") -> tuple[list[str], list[str], dict]:
+def check_machine(facts: dict) -> tuple[list[str], list[str], dict]:
     """(errors, warnings, sizing settings)"""
     errors, warnings = [], []
     if sys.version_info < (3, 9):
@@ -878,7 +830,7 @@ def check_machine(facts: dict, embedding_provider: str = "") -> tuple[list[str],
     for tool in ("bash", "git"):
         if not shutil.which(tool):
             errors.append(f"{tool} is not installed")
-    size = sizing(facts["ram_mb"], facts["disk_gb"], embedding_provider)
+    size = sizing(facts["ram_mb"], facts["disk_gb"])
     return errors + size["errors"], warnings + size["warnings"], size["settings"]
 
 
@@ -996,9 +948,9 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     for key, question, text in (
             ("ANTHROPIC_API_KEY", "Anthropic API key (the assistant; empty to skip)",
              "  The assistant needs ONE of: an Anthropic key, an OpenAI key, or your own OpenAI-compatible endpoint.\n"
-             "  The knowledge graph runs on an Anthropic key alone (it embeds on this machine, about 2 GB of memory);\n"
-             "  an OpenAI key makes OpenAI do the embedding instead."),
-            ("OPENAI_API_KEY", "OpenAI API key (embeddings for graph memory, voice notes; empty to skip)", "")):
+             "  The knowledge graph needs an Anthropic or OpenAI key to read facts out of your notes;\n"
+             "  its search runs on this machine (about 2 GB of memory)."),
+            ("OPENAI_API_KEY", "OpenAI API key (voice notes, graph memory without Claude; empty to skip)", "")):
         value = asker.ask(key, question, "kept" if key in have else "", secret=True, help_text=text)
         if value and value != "kept":
             secrets[key] = value
@@ -1023,12 +975,8 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     given_settings.pop("MODULES", None)
     settings.update(given_settings)                       # explicit answers win over what was derived
     settings["MODULES"] = ",".join(with_requirements(wanted))
-    if first_run:                                         # an install that has settings keeps them: changing would need a re-embed
-        found, why = graph_defaults(provider, have | set(secrets), given_settings, facts.get("ram_mb"))
-        settings.update(found)
-        graph_notes_now = why
-    else:
-        graph_notes_now = []
+    if first_run:                                         # an install that has settings keeps its extraction LLM
+        settings.update(graph_defaults(provider, have | set(secrets), given_settings))
     for line in licence_notices([m for m in csv(settings["MODULES"]) if m not in csv(current.get("MODULES", ""))]):
         say(line)
 
@@ -1037,13 +985,13 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     settings.update(public)
     merged.update(public)
     plan = ai_plan(merged.get("AI_PROVIDER", ""), have | set(secrets), merged)
-    plan["settings"]["GRAPH_STATE"] = graph_state(have | set(secrets), merged)
+    plan["settings"]["GRAPH_STATE"] = graph_state(have | set(secrets), merged, facts.get("ram_mb"))
     settings.update(plan["settings"])
     merged.update(plan["settings"])
     problems = validate_settings(merged) + plan["errors"]
     if problems:
         raise Stop("cannot continue:\n  - " + "\n  - ".join(problems))
-    return settings, secrets, graph_notes_now + plan["notes"]
+    return settings, secrets, plan["notes"]
 
 
 # Data directories of root containers with every capability dropped (public-edge's certificate
@@ -1184,8 +1132,7 @@ def cmd_install(args: list[str]) -> int:
     asker = Asker(answers)
     say("Checking this machine...")
     facts = machine_facts()
-    errors, warnings, size_settings = check_machine(facts, (answers or {}).get("EMBEDDING_PROVIDER")
-                                                    or settings_now().get("EMBEDDING_PROVIDER", ""))
+    errors, warnings, size_settings = check_machine(facts)
     for w in warnings:
         say(f"  warning: {w}")
     if errors and (answers or {}).get("SKIP_CHECKS") != "yes":
@@ -1219,7 +1166,7 @@ def cmd_install(args: list[str]) -> int:
 
 def cmd_check(_args: list[str]) -> int:
     facts = machine_facts()
-    errors, warnings, size = check_machine(facts, settings_now().get("EMBEDDING_PROVIDER", ""))
+    errors, warnings, size = check_machine(facts)
     say(f"Docker {'.'.join(map(str, facts['docker'])) or 'missing'}, Compose "
         f"{'.'.join(map(str, facts['compose'])) or 'missing'}, {facts['ram_mb']} MB memory, "
         f"{facts['disk_gb']:.0f} GB free, user id {facts['uid']}")
@@ -1799,7 +1746,7 @@ def update_graph_state() -> bool:
     current = settings_now()
     if "GRAPH_STATE" not in current:
         return False
-    state = graph_state(secret_names(), {**parse_env(read_file(EXAMPLE_ENV)), **current})
+    state = graph_state(secret_names(), {**parse_env(read_file(EXAMPLE_ENV)), **current}, machine_facts()["ram_mb"])
     if state == current["GRAPH_STATE"]:
         return False
     set_settings({"GRAPH_STATE": state})

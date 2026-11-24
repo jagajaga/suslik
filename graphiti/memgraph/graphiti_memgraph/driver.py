@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
 from typing import Any
 
@@ -23,6 +22,7 @@ from graphiti_core.driver.driver import GraphDriver
 from graphiti_core.driver.neo4j_driver import Neo4jDriver
 from neo4j import AsyncGraphDatabase
 
+from .clients import DIMENSIONS
 from .rewrite import translate
 from .search import EDGE_VECTOR_INDEX, NODE_VECTOR_INDEX, MemgraphSearchInterface
 
@@ -57,14 +57,7 @@ VECTOR_INDEXES = [
 ]
 
 
-def vector_dimension(env=None) -> int:
-    """The vector indexes' size: the graph's embedder's (EMBEDDING_DIMENSIONS), default 1536. An index
-    that exists keeps the size it was made with; a new size needs a re-embed."""
-    value = ((env if env is not None else os.environ).get("EMBEDDING_DIMENSIONS") or "").strip()
-    return int(value or 1536)
-
-
-def ddl(dimension: int = 1536, include_vector: bool = True, include_text: bool = True) -> list[tuple[str, str]]:
+def ddl(dimension: int = DIMENSIONS, include_vector: bool = True, include_text: bool = True) -> list[tuple[str, str]]:
     """(key, statement) for every index Graphiti relies on; key identifies it in SHOW INDEX INFO."""
     out = [(f"label+property:{lbl}:{p}", f"CREATE INDEX ON :{lbl}({p})") for lbl, p in RANGE_INDEXES]
     out += [(f"edge-type+property:{t}:{p}", f"CREATE EDGE INDEX ON :{t}({p})") for t, p in EDGE_INDEXES]
@@ -97,6 +90,15 @@ def existing_index_keys(rows: list[dict], vector_names: list[str] = ()) -> set[s
         elif kind in ("label+property", "edge-type+property") and isinstance(prop, str):
             keys.add(f"{kind}:{r.get('label')}:{prop}")
     return keys
+
+
+def stale_vector_indexes(rows: list[dict]) -> list[str]:
+    """What is wrong with vector indexes made at another size than the embedder's: their vectors
+    came from another model (OpenAI's text-embedding-3, before voyage-4-nano), so new vectors cannot
+    be stored next to them and searches cannot match them. Only a re-embed fixes that."""
+    return [f"vector index {r['index_name']} holds {r['dimension']}-dimension vectors, the embedder makes "
+            f"{DIMENSIONS}: re-embed the graph (scripts/graph_reembed.py: export-old, embed, swap, fill)"
+            for r in rows if r.get("dimension") not in (None, DIMENSIONS)]
 
 
 class _Tx:
@@ -245,12 +247,15 @@ class MemgraphDriver(Neo4jDriver):
         if delete_existing:
             await self._drop_all_indexes()
         try:
-            vec = await self._auto("CALL vector_search.show_index_info() YIELD index_name RETURN index_name")
+            vec = await self._auto("CALL vector_search.show_index_info() YIELD index_name, dimension "
+                                   "RETURN index_name, dimension")
             have = existing_index_keys(await self._auto("SHOW INDEX INFO"), [r["index_name"] for r in vec])
         except Exception as e:
             logger.warning(f"could not list Memgraph indexes ({e}); creating all")
-            have = set()
-        for key, statement in ddl(vector_dimension()):
+            vec, have = [], set()
+        for message in stale_vector_indexes(vec):
+            logger.error(message)
+        for key, statement in ddl(DIMENSIONS):
             if key not in have:
                 await self._ddl(statement)
 

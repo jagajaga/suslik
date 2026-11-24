@@ -11,7 +11,7 @@ reasons: [PACKAGING.md](PACKAGING.md). Risks: [SECURITY.md](SECURITY.md).
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
 | Telegram | a bot token: message @BotFather, `/newbot`, copy the token |
-| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph runs on an Anthropic key alone (local embedder) or an OpenAI key; a subscription with neither key leaves it off (the README says which key does what) |
+| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph needs an Anthropic or OpenAI key to read facts out of notes, and 4 GB of memory for its embedder, which runs on this machine; a subscription with neither key leaves it off (the README says which key does what) |
 
 ```
 git clone <repository> suslik && cd suslik
@@ -215,6 +215,7 @@ else from the host, stand-ins for the Telegram Bot API and the model.
 | Nothing is exposed | no port on a public address; exactly one container publishes ports, the auth proxy, on `127.0.0.1` |
 | The web panel is behind the generated login | 401 without it, 200 with it, for the control UI, the secrets form and the people panel |
 | The assistant holds only its own secrets | the gateway's secret file has no Google, graph database, CouchDB or DeepSeek key name; secret files are mode 600 |
+| The graph turns on with an Anthropic key alone | no OpenAI key in the answers; `GRAPH_STATE=on` in `config/instance.env`, the graph server and the embedder running and healthy, the graph server never restarted |
 | The assistant reaches its tools and nothing behind them | from inside the gateway container both tool servers answer an MCP `initialize`; a connection to the graph database (Memgraph) or to the socket proxy cannot be opened |
 | A message from the owner is answered | the Telegram stand-in delivers "ping" from the owner's id; the gateway calls the model stand-in and sends the stand-in's text back to the owner's chat |
 | A stranger is ignored | a message from another id gets no model answer |
@@ -253,8 +254,8 @@ And, each from synthetic data, run by the scheduler through the socket proxy:
 - A real Telegram bot, a real model, a real Google account. The stand-ins accept anything;
   a wrong token or key is not exercised. The model stand-in returns plain text, so **tool
   calls** (vault search, graph memory, browser) are not exercised end to end.
-- Graph memory with a real embedding key: the graph server starts healthy with a fake key,
-  and nothing is stored.
+- Graph memory with a real extraction key: the graph server and the embedder start healthy with the
+  model stand-in's fake key, and nothing is stored.
 - The browser opening a page (only that Chromium is present and starts).
 - Let's Encrypt, a browser login with password and code, a real Obsidian client.
 - What each module's page lists under "Not checked": above all the sign-in and the export

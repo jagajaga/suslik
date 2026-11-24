@@ -206,7 +206,7 @@ export async function botAnswers(serverUrl, token, opts = {}) {
 
 export async function graphState(serverUrl, token, expected, opts) {
   const {call, fail, auth, readJson, secrets} = context('graphState', opts);
-  if (expected !== 'on' && expected !== 'off-no-openai-key') fail(`unknown expected graph state: ${expected}`);
+  if (!['on', 'off-no-openai-key', 'off-small-machine'].includes(expected)) fail(`unknown expected graph state: ${expected}`);
   secrets.add('device-token', token);
   const headers = auth(token);
   const res = await call(`${serverUrl}/api/v1/graphs`, {headers});

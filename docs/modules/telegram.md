@@ -80,8 +80,8 @@ lines `TG_API_ID=...` and `TG_API_HASH=...` into `config/telegram-app.env` in th
 
 ## Needs
 
-`TG_API_ID` and `TG_API_HASH` (above). `OPENAI_API_KEY` (embeddings) and, with the default settings, `DEEPSEEK_API_KEY` for
-extraction into the graph. `TELEGRAM_EXPORT_SELF_ID` if the account's id differs from the one
+`TG_API_ID` and `TG_API_HASH` (above). With the default settings, `DEEPSEEK_API_KEY` for
+extraction into the graph (the embedding runs on this machine). `TELEGRAM_EXPORT_SELF_ID` if the account's id differs from the one
 the bot answers.
 
 ## Checked by the install test (`E2E_FULL=1`)

@@ -195,9 +195,10 @@ test('botAnswers fails on timeout when the bot is silent or never finishes', asy
   }
 });
 
-test('graphState passes for on and for off-no-openai-key', async () => {
+test('graphState passes for on, off-no-openai-key and off-small-machine', async () => {
   await withFake({result: {graph: 'on'}}, async (f) => graphState(f.url, (await paired(f)).tokens.mac, 'on'));
   await withFake({result: {graph: 'off-no-openai-key'}}, async (f) => graphState(f.url, (await paired(f)).tokens.mac, 'off-no-openai-key'));
+  await withFake({result: {graph: 'off-small-machine'}}, async (f) => graphState(f.url, (await paired(f)).tokens.mac, 'off-small-machine'));
 });
 
 test('graphState fails when enabled disagrees with result.graph', async () => {
@@ -206,6 +207,10 @@ test('graphState fails when enabled disagrees with result.graph', async () => {
     await assert.rejects(graphState(f.url, tokens.mac, result.graph), failsWith('graphState'));
   });
   await withFake({result: {graph: 'off-no-openai-key'}, graphEnabled: true}, async (f) => {
+    const {result, tokens} = await paired(f);
+    await assert.rejects(graphState(f.url, tokens.mac, result.graph), failsWith('graphState'));
+  });
+  await withFake({result: {graph: 'off-small-machine'}, graphEnabled: true}, async (f) => {
     const {result, tokens} = await paired(f);
     await assert.rejects(graphState(f.url, tokens.mac, result.graph), failsWith('graphState'));
   });

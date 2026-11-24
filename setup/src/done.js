@@ -12,6 +12,7 @@ export const DONE_TOKEN_CONSOLES = {
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
 export const DONE_GRAPH_OFF_TEXT = AI_GRAPH_OFF_LINE;
+export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
 export const DONE_EXPIRED_TEXT =
   'This pairing code has expired. Sign in on your phone with the username and password below and the code from your authenticator app.';
 
@@ -53,7 +54,8 @@ export function doneModel(result, nowMs, provider = null) {
       totpUri,
       totpSecret: secretMatch ? decodeURIComponent(secretMatch[1]) : null,
     },
-    graphOff: result.graph === 'off-no-openai-key',
+    graphOff: result.graph !== 'on',
+    graphOffText: result.graph === 'off-small-machine' ? DONE_GRAPH_SMALL_TEXT : DONE_GRAPH_OFF_TEXT,
     androidUrl: DONE_ANDROID_URL,
     macUrl: DONE_MAC_URL,
     tokenConsole: DONE_TOKEN_CONSOLES[provider] || null,
@@ -192,7 +194,7 @@ export function renderDone(model, deps) {
   body.appendChild(signinSection);
 
   const finish = doneEl('div', null, null, 'done-section');
-  if (model.graphOff) finish.appendChild(doneEl('p', DONE_GRAPH_OFF_TEXT, 'done-graph-off', 'message info'));
+  if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));
 
   if (model.tokenConsole) {
     const revoke = doneEl('p', 'Revoke the cloud token now; Suslik does not need it any more. ');

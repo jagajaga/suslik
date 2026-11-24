@@ -127,36 +127,13 @@ def test_google_scope_and_changed_files(tmp_path):
     assert init.write_secret_scopes(state, False, root=str(tmp_path))[1] == ["gateway", "meetings", "selfadmin"]
 
 
-def test_the_graph_gets_the_embedders_key_where_its_server_reads_it():
+def test_the_graph_gets_no_embedder_key():
+    """The embedder is the stack's own service and takes no key: graphiti/config.yaml carries its
+    placeholder, so no scope gets an embedder setting and none gets an embedding key."""
     lines = {**LINES, "EMBEDDING_API_KEY": "EMBEDDING_API_KEY=e k"}
-    assert _keys(init.scoped(lines, "graph")) == ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
-                                                  "EMBEDDING_API_KEY"]
-    # another embedder: graphiti-mcp's config takes its key from this name (nested setting, over config.yaml)
-    got = init.scoped(lines, "graph", embedding_provider="openai-compatible")
-    assert got[-1] == "EMBEDDER__PROVIDERS__OPENAI__API_KEY=e k" and "EMBEDDING_API_KEY=e k" in got
-    assert init.scoped(LINES, "graph", embedding_provider="openai-compatible") == init.scoped(LINES, "graph")
-    assert not any("EMBEDDER__" in l for scope in init.SCOPES if scope != "graph"
-                   for l in init.scoped(lines, scope, embedding_provider="openai-compatible"))
-
-
-def test_secret_scopes_follow_the_embedding_provider(tmp_path):
-    (tmp_path / "secrets.env").write_text("OPENAI_API_KEY=o\nEMBEDDING_API_KEY=e\n")
-    state = str(tmp_path / "state")
-    init.write_secret_scopes(state, False, root=str(tmp_path))
-    graph = os.path.join(state, "secrets", "graph.env")
-    assert open(graph).read() == "OPENAI_API_KEY=o\nEMBEDDING_API_KEY=e\n"
-    assert init.write_secret_scopes(state, False, root=str(tmp_path), embedding_provider="openai-compatible")[1] == ["graph"]
-    assert "EMBEDDER__PROVIDERS__OPENAI__API_KEY=e\n" in open(graph).read()
-
-
-def test_the_local_embedder_gets_a_placeholder_key_never_openais():
-    """graphiti-mcp refuses an embedder without a key; the local embedder takes none, so it gets a
-    placeholder, and OpenAI's key (config.yaml's default) is not sent to it."""
-    got = init.scoped(LINES, "graph", embedding_provider="local")
-    assert got[-1] == "EMBEDDER__PROVIDERS__OPENAI__API_KEY=local"
-    assert got[:-1] == init.scoped(LINES, "graph")
-    assert not any("EMBEDDER__" in l for scope in init.SCOPES if scope != "graph"
-                   for l in init.scoped(LINES, scope, embedding_provider="local"))
+    assert _keys(init.scoped(lines, "graph")) == ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"]
+    assert not any("EMBEDDER__" in l or l.startswith("EMBEDDING_") for scope in init.SCOPES
+                   for l in init.scoped(lines, scope))
 
 
 def test_scoped_lines_pass_values_through_untouched():
@@ -525,28 +502,43 @@ def test_shared_services_do_not_drift_from_the_legacy_file():
 EMBEDDERS = ("graphiti-mcp", "graph-tools", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder")
 
 
-def test_the_services_that_embed_get_the_embedder_settings_with_todays_defaults():
-    for name in EMBEDDERS:
-        env = SERVICES[name]["environment"]
-        assert env["EMBEDDING_PROVIDER"] == "${EMBEDDING_PROVIDER:-openai}", name
-        assert env["EMBEDDING_MODEL"] == "${EMBEDDING_MODEL:-text-embedding-3-small}", name
-        assert env["EMBEDDING_DIMENSIONS"] in ("${EMBEDDING_DIMENSIONS:-}", "${EMBEDDING_DIMENSIONS:-1536}"), name
-        assert env["EMBEDDING_BASE_URL"] in ("${EMBEDDING_BASE_URL:-}",
-                                             "${EMBEDDING_BASE_URL:-https://api.openai.com/v1}"), name
-    # graphiti-mcp's config.yaml reads an empty value as missing, so it gets the defaults spelt out
-    mcp = SERVICES["graphiti-mcp"]["environment"]
-    assert mcp["EMBEDDING_DIMENSIONS"] == "${EMBEDDING_DIMENSIONS:-1536}"
-    assert mcp["EMBEDDING_BASE_URL"] == "${EMBEDDING_BASE_URL:-https://api.openai.com/v1}"
+def test_no_service_has_an_embedder_setting():
+    """The embedder is fixed (voyage-4-nano, 1024, the embedder service): a setting could only make
+    one service embed differently from the vectors already stored."""
+    for name, svc in SERVICES.items():
+        env = svc.get("environment") or {}
+        assert not [k for k in env if k.startswith("EMBEDDING_")], name
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        assert "EMBEDDING_" not in f.read()
 
 
-def test_graphiti_mcp_embeds_with_the_settings_and_todays_defaults():
+def test_graphiti_mcp_embeds_with_the_local_embedder_and_no_openai_key():
     with open(os.path.join(ROOT, "graphiti", "config.yaml"), encoding="utf-8") as f:
-        emb = yaml.safe_load(f)["embedder"]
+        text = f.read()
+    emb = yaml.safe_load(text)["embedder"]
     assert emb["provider"] == "openai"                 # the server's client for any OpenAI-style endpoint
-    assert emb["model"] == "${EMBEDDING_MODEL:text-embedding-3-small}"
-    assert emb["dimensions"] == "${EMBEDDING_DIMENSIONS:1536}"
-    assert emb["providers"]["openai"] == {"api_key": "${OPENAI_API_KEY}",
-                                          "api_url": "${EMBEDDING_BASE_URL:https://api.openai.com/v1}"}
+    assert emb["model"] == "voyage-4-nano" and emb["dimensions"] == 1024
+    # a placeholder key, never OpenAI's: the server must start with no OPENAI_API_KEY at all
+    assert emb["providers"]["openai"] == {"api_key": "local", "api_url": "http://embedder:8000/v1"}
+    assert "EMBEDDING_" not in text and "text-embedding" not in text
+
+
+def test_every_copy_of_the_embedder_agrees():
+    """Five places carry the embedder (they ship in different images); a mismatch would put vectors of
+    two models, or two sizes, in one index."""
+    import re
+    want = ("voyage-4-nano", 1024, "http://embedder:8000/v1")
+    feeder = _load("feeder_embedding", "graphiti-feeder/embedding.py")
+    assert (feeder.MODEL, feeder.DIMENSIONS, feeder.BASE_URL) == want
+    src = open(os.path.join(ROOT, "graphiti", "memgraph", "graphiti_memgraph", "clients.py"), encoding="utf-8").read()
+    assert re.search(r'EMBEDDER_MODEL = "voyage-4-nano"', src) and "DIMENSIONS = 1024" in src
+    assert 'EMBEDDER_URL = "http://embedder:8000/v1"' in src
+    tools = open(os.path.join(ROOT, "graph-tools", "engine.py"), encoding="utf-8").read()
+    assert '_EMBEDDER = {"model": "voyage-4-nano", "dimensions": 1024, "base_url": "http://embedder:8000/v1"}' in tools
+    reembed = _load("graph_reembed", "scripts/graph_reembed.py")
+    assert (reembed.MODEL, reembed.DIMENSIONS) == want[:2]
+    server = open(os.path.join(ROOT, "embedder", "server.py"), encoding="utf-8").read()
+    assert 'SERVED = "voyage-4-nano"' in server and "DEFAULT_DIMENSIONS = 1024" in server
 
 
 # ----------------------------------------------------------------------------- build or pull
@@ -572,7 +564,7 @@ def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
     # a tag left over in the settings does not rename locally built images
     assert _stack(tmp_path, {"IMAGE_TAG": "v9"}, "image-name", "scheduler") == (0, "mybot/scheduler:latest")
     rc, out = _stack(tmp_path, {}, "up", "-d")
-    assert rc == 0 and "PREFIX=mybot TAG=latest" in out and "--no-build" not in out and "--profile auth up -d" in out
+    assert rc == 0 and "PREFIX=mybot TAG=latest" in out and "--no-build" not in out and "--profile auth --profile embedder up -d" in out
     pull = {"IMAGE_SOURCE": "pull", "IMAGE_NAMESPACE": "someone/bot", "IMAGE_TAG": "v1.2.3"}
     assert _stack(tmp_path, pull, "image-name", "graph-ui") == (0, "ghcr.io/someone/bot/graph-ui:v1.2.3")
     assert _stack(tmp_path, {**pull, "IMAGE_REGISTRY": "registry.example"}, "image-name", "x")[1] == "registry.example/someone/bot/x:v1.2.3"
@@ -662,65 +654,32 @@ def test_the_graph_is_memgraph_and_nothing_else():
         assert SERVICES[n]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", n
 
 
-# ----------------------------------------------------------------------------- the local embedder
+# ----------------------------------------------------------------------------- the embedder
 
-def test_the_local_embedder_service():
+def test_the_embedder_service():
     svc = SERVICES["embedder"]
     assert svc["build"] == {"context": "./embedder"} or svc["build"]["context"] == "./embedder"
     assert svc["image"] == "${IMAGE_PREFIX:-mybot}/embedder:${IMAGE_TAG:-latest}"
-    assert svc["profiles"] == ["local-embedder"] and "ports" not in svc
+    assert svc["profiles"] == ["embedder"] and "ports" not in svc
     assert svc["security_opt"] == ["no-new-privileges:true"] and svc["cap_drop"] == ["ALL"]
     assert svc["read_only"] is True and svc["mem_limit"] == "3g"
     # only on the internal graph network, where every service that embeds sits; never on egress
     assert svc["networks"] == ["graph"] and STACK["networks"]["graph"]["internal"] is True
     for name in EMBEDDERS:
         assert "graph" in SERVICES[name]["networks"], name
-    assert svc["environment"]["EMBEDDING_DIMENSIONS"] == "${EMBEDDING_DIMENSIONS:-1024}"
     assert "healthcheck" in svc or "HEALTHCHECK" in open(os.path.join(ROOT, "embedder", "Dockerfile")).read()
+    # graphiti-mcp waits for it where there is one
+    assert SERVICES["graphiti-mcp"]["depends_on"]["embedder"] == {"condition": "service_healthy", "required": False}
 
 
-def test_the_local_embedder_starts_only_when_it_is_the_embedder(tmp_path):
-    rc, out = _stack(tmp_path, {"EMBEDDING_PROVIDER": "local"}, "profiles")
-    assert rc == 0 and "local-embedder" in out.split()
-    for other in ({}, {"EMBEDDING_PROVIDER": "openai"}, {"EMBEDDING_PROVIDER": "openai-compatible"}):
-        rc, out = _stack(tmp_path, other, "profiles")
-        assert rc == 0 and "local-embedder" not in out.split(), other
-    rc, out = _stack(tmp_path, {"EMBEDDING_PROVIDER": "local"}, "up", "-d")
-    assert rc == 0 and "--profile local-embedder" in out
-
-
-def _stack_env(tmp_path, settings):
-    """What scripts/stack exports to compose for the EMBEDDING_* settings (a fake docker prints them)."""
-    import subprocess
-    fake = tmp_path / "bin"
-    fake.mkdir(exist_ok=True)
-    (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\n'
-                                 'env | grep "^EMBEDDING_" | sort\n', encoding="utf-8")
-    (fake / "docker").chmod(0o755)
-    env_file = tmp_path / "instance.env"
-    env_file.write_text("".join(f"{k}={v}\n" for k, v in {"STACK_LAYOUT": "hardened", "MODULES": "auth", **settings}.items()),
-                        encoding="utf-8")
-    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path)}
-    r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "config"], capture_output=True, text=True, env=env)
-    assert r.returncode == 0, r.stderr
-    return dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
-
-
-def test_the_local_embedders_defaults_reach_every_service(tmp_path):
-    """compose's defaults are OpenAI's; with EMBEDDING_PROVIDER=local, scripts/stack fills the empty
-    settings with the local embedder's, so graphiti-mcp, the feeders and the vector index agree."""
-    blank = {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "", "EMBEDDING_DIMENSIONS": "", "EMBEDDING_BASE_URL": ""}
-    assert _stack_env(tmp_path, blank) == {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "voyage-4-nano",
-                                           "EMBEDDING_DIMENSIONS": "1024",
-                                           "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
-    assert _stack_env(tmp_path, {"EMBEDDING_PROVIDER": "local"})["EMBEDDING_DIMENSIONS"] == "1024"
-    assert _stack_env(tmp_path, {**blank, "EMBEDDING_DIMENSIONS": "512"})["EMBEDDING_DIMENSIONS"] == "512"
-    # the same values the installer validates against
-    ins = _load("installer_for_stack", "scripts/installer.py")
-    assert {k: v for k, v in _stack_env(tmp_path, blank).items() if k != "EMBEDDING_PROVIDER"} == ins.LOCAL_EMBEDDER
-    # other providers: untouched
-    assert _stack_env(tmp_path, {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_DIMENSIONS": ""}) == {
-        "EMBEDDING_PROVIDER": "openai", "EMBEDDING_DIMENSIONS": ""}
+def test_the_embedder_starts_unless_the_machine_is_too_small(tmp_path):
+    for settings in ({}, {"GRAPH_STATE": "on"}, {"GRAPH_STATE": "off-no-openai-key"}):
+        rc, out = _stack(tmp_path, settings, "profiles")
+        assert rc == 0 and "embedder" in out.split(), settings
+    rc, out = _stack(tmp_path, {"GRAPH_STATE": "off-small-machine"}, "profiles")
+    assert rc == 0 and "embedder" not in out.split()
+    rc, out = _stack(tmp_path, {}, "up", "-d")
+    assert rc == 0 and "--profile embedder" in out
 
 
 # -- the Suslik server inside the stack (docs/modules/suslik.md) ------------------------------------

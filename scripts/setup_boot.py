@@ -463,7 +463,7 @@ class Boot:
         self.setup.finish({
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
-            "owner": self.owner, "graph": installer.graph_state(have, settings),
+            "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
         })
 
     # -- the run ----------------------------------------------------------------------------

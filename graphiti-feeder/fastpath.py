@@ -11,7 +11,7 @@ should_extract(text, recent_embs, *, dup_threshold, min_tokens) -> (bool, str)
     (False, reason) to skip.  No I/O — safe to call in tests with fake embs.
 
 embed(texts) -> list[list[float]]
-    Thin client of the graph's embedder (EMBEDDING_* settings, embedding.py).
+    Thin client of the graph's embedder (the stack's embedder service, embedding.py).
 """
 
 from __future__ import annotations
@@ -23,7 +23,10 @@ from typing import Sequence
 # Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_DUP_THRESHOLD = 0.93
+# voyage-4-nano's cosines run higher than OpenAI's text-embedding-3 (median of unrelated facts 0.48
+# against 0.25). 0.94 here makes the same calls 0.93 made with OpenAI's vectors (F1 0.89 on 12.5 M
+# pairs of the owner's facts, embedded by both, 2026-11-24).
+DEFAULT_DUP_THRESHOLD = 0.94
 DEFAULT_MIN_TOKENS = 8
 
 # Minimal English + Russian stopwords.  Intentionally small — we only want
@@ -96,7 +99,7 @@ def should_extract(
         Embeddings of earlier episodes in the SAME namespace (per-chat window).
         Can be empty (first episode in a namespace always extracts).
     dup_threshold:
-        Cosine similarity cutoff for near-dup detection (default 0.93).
+        Cosine similarity cutoff for near-dup detection (default 0.94).
     min_tokens:
         Minimum substantive-token count below which the episode is low-content
         (default 8).
@@ -132,7 +135,7 @@ def should_extract(
 # ---------------------------------------------------------------------------
 
 def embed(texts: list[str]) -> list[list[float]]:
-    """Embed *texts* with the graph's embedder (EMBEDDING_* from env; embedding.py)."""
+    """Embed *texts* with the graph's embedder (embedding.py)."""
     from openai import OpenAI  # lazy import — keeps tests fast
     import embedding
 

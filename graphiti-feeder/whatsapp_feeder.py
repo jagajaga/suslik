@@ -43,7 +43,7 @@ DEFAULT_WHATSAPP_DIR = "/whatsapp"
 DEFAULT_STATE_FILE = "/state/whatsapp-feeder-state.json"
 DEFAULT_META = "/wa-meta/meta.json"
 DEFAULT_MAX_GROUP_MEMBERS = 25
-DEFAULT_COST_PER_EPISODE = 0.02   # DeepSeek-V4-Flash extraction + OpenAI embeddings, measured on Telegram
+DEFAULT_COST_PER_EPISODE = 0.02   # DeepSeek-V4-Flash extraction, measured on Telegram (embeddings then were OpenAI's, a small share)
 
 _FM_CHAT_ID_RE = re.compile(r"^chat_id:\s*(\S+)", re.M)
 _KIND_RE = re.compile(r"^> WhatsApp · (\w+)", re.M)

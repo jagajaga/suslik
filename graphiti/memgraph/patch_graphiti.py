@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Build-time patch of graphiti-core 0.28.2: `Graphiti(uri, user, password)` builds the Memgraph
-driver (graphiti_memgraph.default_driver) instead of graphiti-core's stock Neo4jDriver.
+"""Build-time patch of graphiti-core 0.28.2's Graphiti.__init__ defaults:
+  * `Graphiti(uri, user, password)` builds the Memgraph driver (graphiti_memgraph.default_driver)
+    instead of graphiti-core's stock Neo4jDriver;
+  * a Graphiti given no embedder gets the stack's own (voyage-4-nano), and the cross-encoder slot
+    a passthrough, instead of OpenAI's two clients, which refuse to start without OPENAI_API_KEY
+    (graphiti_memgraph/clients.py). The graph has no OpenAI dependency left but extraction's.
 
-Both the MCP server and every feeder construct Graphiti that way, so this one line moves all of
-them to Memgraph without touching their code. Every assert below fails the image build when an
+Both the MCP server and every feeder construct Graphiti that way, so these lines move all of
+them without touching their code. Every assert below fails the image build when an
 upstream change makes the patch or the Memgraph adapter's assumptions stale:
   * the version is the one the adapter was written and tested against;
   * the patched line exists exactly once;
@@ -18,9 +22,18 @@ import sys
 import graphiti_core
 
 VERSION = "0.28.2"
-OLD = "            self.driver = Neo4jDriver(uri, user, password)\n"
-NEW = ("            from graphiti_memgraph import default_driver\n"
-       "            self.driver = default_driver(uri, user, password)\n")
+# (old line, new lines): each old line must occur exactly once.
+PATCHES = [
+    ("            self.driver = Neo4jDriver(uri, user, password)\n",
+     "            from graphiti_memgraph import default_driver\n"
+     "            self.driver = default_driver(uri, user, password)\n"),
+    ("            self.embedder = OpenAIEmbedder()\n",
+     "            from graphiti_memgraph.clients import local_embedder\n"
+     "            self.embedder = local_embedder()\n"),
+    ("            self.cross_encoder = OpenAIRerankerClient()\n",
+     "            from graphiti_memgraph.clients import PassthroughReranker\n"
+     "            self.cross_encoder = PassthroughReranker()\n"),
+]
 # Files (relative to graphiti_core/) holding Neo4j-only constructs, and how many lines each.
 # Kuzu/FalkorDB/Neptune code paths are never taken (provider stays NEO4J).
 KNOWN = {
@@ -47,8 +60,10 @@ def inventory(root: pathlib.Path) -> dict[str, int]:
 
 
 def patch_source(src: str) -> str:
-    assert src.count(OLD) == 1, "graphiti.py changed: re-check the Memgraph driver patch"
-    return src.replace(OLD, NEW)
+    for old, new in PATCHES:
+        assert src.count(old) == 1, f"graphiti.py changed: re-check the patch of {old.strip()!r}"
+        src = src.replace(old, new)
+    return src
 
 
 def main() -> int:

@@ -47,7 +47,7 @@ RCLONE_IMAGE = pins.dockerfile_stage("media-proxy/Dockerfile", "rclone")
 SCOPES: dict[str, list[str]] = {
     "gateway": ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
                 "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD"],
-    "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY"],
+    "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
     "graph-ui": ["ANTHROPIC_API_KEY"],
     "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN"],
     "google": [],               # every key matching GOOGLE_KEYS: the google-actions sidecar
@@ -144,23 +144,9 @@ def read_env_lines(path: str) -> dict[str, str]:
     return out
 
 
-# graphiti-mcp's config.yaml names OPENAI_API_KEY for its embedder; with another embedder
-# (EMBEDDING_PROVIDER=openai-compatible) its key reaches the server under this nested setting,
-# which the server reads over config.yaml. The local embedder (EMBEDDING_PROVIDER=local) takes no
-# key, but the server refuses an empty one: it gets a placeholder, so OpenAI's is not sent there.
-MCP_EMBEDDER_KEY = "EMBEDDER__PROVIDERS__OPENAI__API_KEY"
-LOCAL_EMBEDDER_KEY = "local"
-
-
-def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False,
-           embedding_provider: str = "openai") -> list[str]:
+def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False) -> list[str]:
     """The lines one service gets. Empty values are dropped."""
     keep = [lines[k] for k in SCOPES[scope] if k in lines and lines[k].split("=", 1)[1]]
-    key = lines.get("EMBEDDING_API_KEY", "=").split("=", 1)[1]
-    if scope == "graph" and embedding_provider == "openai-compatible" and key:
-        keep.append(f"{MCP_EMBEDDER_KEY}={key}")
-    elif scope == "graph" and embedding_provider == "local":
-        keep.append(f"{MCP_EMBEDDER_KEY}={LOCAL_EMBEDDER_KEY}")
     if scope == "google" or (scope == "gateway" and google_in_gateway):
         keep += [line for k, line in sorted(lines.items()) if GOOGLE_KEYS.match(k) and line.split("=", 1)[1]]
     if scope == "whatsapp":
@@ -222,15 +208,14 @@ def write_private(path: str, text: str, mode: int = 0o600) -> None:
         os.chown(path, owner.st_uid, owner.st_gid)
 
 
-def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT,
-                        embedding_provider: str = "openai") -> tuple[list[str], list[str]]:
+def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -> tuple[list[str], list[str]]:
     """Rewrite the per-service files. Returns (report lines, scopes whose content changed);
     an unchanged file is left alone, so its service is not recreated."""
     lines = {**read_env_lines(os.path.join(root, ".env")),
              **read_env_lines(os.path.join(root, "secrets.env"))}
     report, changed = [], []
     for scope in SCOPES:
-        kept = scoped(lines, scope, google_in_gateway, embedding_provider)
+        kept = scoped(lines, scope, google_in_gateway)
         text = "".join(l + "\n" for l in kept)
         path = os.path.join(state, "secrets", f"{scope}.env")
         try:
@@ -464,7 +449,7 @@ def main(argv: list[str]) -> int:
         write_private(env_path, old + "".join(f"{k}={v}\n" for k, v in add.items()))
         print(f".env: added {', '.join(add)}")
 
-    report, changed = write_secret_scopes(state, google, embedding_provider=get("EMBEDDING_PROVIDER") or "openai")
+    report, changed = write_secret_scopes(state, google)
     for line in report:
         print(f"secrets/{line}")
     if "suslik" in modules:
