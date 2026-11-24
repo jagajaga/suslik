@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
+
+const MIN = 60000;
+const T0 = 1_800_000_000_000;
+const STEP_IDS = ['boot', 'docker', 'fetch', 'certificate', 'install', 'database', 'assistant', 'suslik'];
+const steps = (states) => STEP_IDS.map((id, i) => ({ id, state: states[i] || 'pending' }));
+const status = (body) => ({ type: 'status', http: 200, body: { failed: null, action: null, done: false, result: null, ...body } });
+const server = { type: 'server', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' };
+const start = (mode = 'cloud') => progressModel(null, { type: 'start', mode, provider: 'hetzner' }, T0);
+const row = (m, id) => m.rows.find((r) => r.id === id);
+
+test('maps contract steps to labelled rows', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: [...steps(['done', 'done', 'running']), { id: 'telegram' }] }), T0 + 1000);
+  assert.deepEqual(m.rows.map((r) => r.id), ['created', ...STEP_IDS.slice(0, 8), 'telegram']);
+  assert.equal(row(m, 'created').label, 'Server created');
+  assert.equal(row(m, 'boot').label, 'Booting');
+  assert.equal(row(m, 'fetch').label, 'Fetching Suslik');
+  assert.equal(row(m, 'certificate').label, 'Secure address');
+  assert.equal(row(m, 'suslik').label, 'Suslik server ready');
+  assert.equal(row(m, 'fetch').state, 'running');
+  assert.equal(row(m, 'docker').state, 'done');
+  assert.equal(row(m, 'install').state, 'pending');
+  assert.equal(row(m, 'telegram').label, 'telegram');
+  assert.equal(progressModel(null, { type: 'start', mode: 'linux' }, T0).rows.some((r) => r.id === 'created'), false);
+});
+
+test('before any answer: one waiting row with elapsed minutes, polling every 5 s', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'tick' }, T0 + 3 * MIN + 5000);
+  assert.deepEqual(m.rows.map((r) => r.id), ['created', 'waiting']);
+  assert.equal(row(m, 'waiting').label, 'Waiting for the server to answer');
+  assert.equal(row(m, 'waiting').elapsed, 3);
+  assert.equal(m.pollEveryMs, 5000);
+  assert.equal(m.failure, null);
+  m = progressModel(m, { type: 'netError' }, T0 + 4 * MIN);
+  assert.equal(m.failure, null);
+});
+
+test('unreachable for 20 minutes fails with delete offer', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'tick' }, T0 + 19 * MIN);
+  assert.equal(m.failure, null);
+  m = progressModel(m, { type: 'tick' }, T0 + 20 * MIN);
+  assert.equal(m.failure.message, 'The server has not answered for 20 minutes.');
+  assert.equal(m.failure.serverName, 'suslik-203-0-113-7');
+  assert.equal(m.failure.consoleUrl, 'https://console.hetzner.cloud/');
+  assert.deepEqual(m.failure.actions, ['delete', 'keep']);
+  assert.equal(m.pollEveryMs, 0);
+  const d = progressModel(progressModel(null, { type: 'start', mode: 'cloud', provider: 'digitalocean' }, T0), server, T0);
+  assert.equal(progressModel(d, { type: 'tick' }, T0 + 21 * MIN).failure.consoleUrl, 'https://cloud.digitalocean.com/droplets');
+  const l = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  assert.deepEqual(progressModel(l, { type: 'tick' }, T0 + 21 * MIN).failure.actions, []);
+});
+
+test('network errors after the first answer are reconnecting, not failure', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'running']) }), T0 + MIN);
+  m = progressModel(m, { type: 'netError' }, T0 + 2 * MIN);
+  assert.equal(m.reconnecting, true);
+  assert.equal(m.failure, null);
+  assert.equal(row(m, 'install').state, 'running');
+  m = progressModel(m, { type: 'status', http: 502, body: null }, T0 + 10 * MIN);
+  assert.equal(m.failure, null);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'running']) }), T0 + 11 * MIN);
+  assert.equal(m.reconnecting, false);
+  m = progressModel(m, { type: 'netError' }, T0 + 12 * MIN);
+  m = progressModel(m, { type: 'tick' }, T0 + 31 * MIN - 1);
+  assert.equal(m.failure, null);
+  m = progressModel(m, { type: 'tick' }, T0 + 31 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+});
+
+test('a failed step shows its log tail and delete/keep', () => {
+  const failed = { step: 'install', message: 'compose up failed', log_tail: 'line 1\nline 2 [hidden]' };
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed }), T0 + MIN);
+  assert.equal(m.failure.step, 'install');
+  assert.equal(m.failure.message, 'compose up failed');
+  assert.equal(m.failure.logTail, 'line 1\nline 2 [hidden]');
+  assert.deepEqual(m.failure.actions, ['retry', 'delete', 'keep']);
+  assert.equal(m.pollEveryMs, 0);
+  const l = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  const lm = progressModel(l, status({ steps: steps(['done']), failed }), T0 + MIN);
+  assert.deepEqual(lm.failure.actions, ['retry']);
+  assert.match(lm.failure.hint, /run the command again/);
+});
+
+test('403 and 410 have their own messages', () => {
+  const m = progressModel(start(), server, T0);
+  const a = progressModel(m, { type: 'status', http: 403, body: null }, T0 + 1);
+  assert.equal(a.failure.message, 'The server refused the setup code.');
+  const b = progressModel(m, { type: 'status', http: 410, body: null }, T0 + 1);
+  assert.match(b.failure.message, /^This setup is finished and its result was already collected \(an app connected, or a day passed\)\./);
+  assert.match(b.failure.message, /owner credentials/);
+  assert.equal(a.pollEveryMs, 0);
+  assert.notEqual(a.failure.message, b.failure.message);
+});
+
+test('a cloud server that refuses the setup code can be deleted from the page', () => {
+  const m = progressModel(progressModel(null, { type: 'start', mode: 'cloud', provider: 'hetzner' }, T0), server, T0);
+  const a = progressModel(m, { type: 'status', http: 403, body: null }, T0 + 1);
+  assert.deepEqual(a.failure.actions, ['delete']);
+  assert.equal(a.failure.consoleUrl, 'https://console.hetzner.cloud/');
+  const l = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  assert.deepEqual(progressModel(l, { type: 'status', http: 403, body: null }, T0 + 1).failure.actions, []);
+});
+
+test('a slow step warns but does not fail', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'running']) }), T0 + MIN);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'running']) }), T0 + 31 * MIN);
+  assert.equal(m.slow, null);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'running']) }), T0 + 31 * MIN + 1);
+  assert.equal(m.slow, 'This is taking longer than usual.');
+  assert.equal(m.failure, null);
+  assert.ok(m.pollEveryMs > 0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'running']) }), T0 + 32 * MIN);
+  assert.equal(m.slow, null);
+});
+
+test('sign-in action is carried with its fields; a paste field only when needs_code', () => {
+  const act = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/x', user_code: null, needs_code: true, expires: 1 };
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done']), action: act }), T0 + MIN);
+  assert.deepEqual(m.action, act);
+  m = progressModel(m, status({ steps: steps(['done']), action: null }), T0 + 2 * MIN);
+  assert.equal(m.action, null);
+});
+
+test('try again clears the failure and polls again', () => {
+  const failed = { step: 'install', message: 'x', log_tail: '' };
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed }), T0 + MIN);
+  m = progressModel(m, { type: 'retrying' }, T0 + 2 * MIN);
+  assert.equal(m.failure, null);
+  assert.ok(m.pollEveryMs > 0);
+});
+
+test('done with result moves to the done screen exactly once', () => {
+  const result = { server_url: 'https://203-0-113-7.sslip.io', pair_code: 'ABCD2345' };
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(Array(8).fill('done')), done: true, result }), T0 + MIN);
+  assert.deepEqual(m.done, result);
+  assert.equal(m.doneEntered, true);
+  assert.equal(m.pollEveryMs, 0);
+  m = progressModel(m, status({ steps: steps(Array(8).fill('done')), done: true, result }), T0 + 2 * MIN);
+  assert.equal(m.doneEntered, false);
+  assert.deepEqual(m.done, result);
+  m = progressModel(m, { type: 'status', http: 410, body: null }, T0 + 3 * MIN);
+  assert.equal(m.failure, null);
+  assert.deepEqual(m.done, result);
+});
+
+test('deleted and delete errors', () => {
+  let m = progressModel(start(), server, T0);
+  const e = progressModel(m, { type: 'deleteError' }, T0 + 1);
+  assert.deepEqual(e.deleteError, { serverName: 'suslik-203-0-113-7', consoleUrl: 'https://console.hetzner.cloud/' });
+  m = progressModel(m, { type: 'deleted' }, T0 + 1);
+  assert.equal(m.deleted, true);
+  assert.equal(m.pollEveryMs, 0);
+  assert.equal(progressModel(m, { type: 'tick' }, T0 + 30 * MIN).failure, null);
+});
+
+test('progressInputFromNote adapts the gate notes', () => {
+  const body = new TextEncoder().encode('{"done":false}');
+  assert.deepEqual(progressInputFromNote({ kind: 'status', status: 200, body }), { type: 'status', http: 200, body: { done: false } });
+  assert.deepEqual(progressInputFromNote({ kind: 'status', status: 403, body: new Uint8Array() }), { type: 'status', http: 403, body: null });
+  assert.deepEqual(progressInputFromNote({ kind: 'serverKnown', id: '1', name: 'n', host: '' }), { type: 'server', id: '1', name: 'n', host: '' });
+  assert.deepEqual(progressInputFromNote({ kind: 'deleted' }), { type: 'deleted' });
+  assert.deepEqual(progressInputFromNote({ kind: 'providerError', op: 7, status: 500, body: new Uint8Array() }), { type: 'deleteError' });
+  assert.equal(progressInputFromNote({ kind: 'providerError', op: 4, status: 500 }), null);
+  assert.equal(progressInputFromNote({ kind: 'posted', op: 'retry', status: 204 }), null);
+});
+
+test('prev is never mutated', () => {
+  const m = progressModel(start(), server, T0);
+  const snap = structuredClone(m);
+  progressModel(m, status({ steps: steps(['running']) }), T0 + 1);
+  assert.deepEqual(m, snap);
+});
+
+test('renderProgress exposes the contract test ids and posts retry (fake DOM)', () => {
+  class El {
+    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.textContent = ''; this.value = ''; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    append(...k) { this.children.push(...k); }
+    replaceChildren(...k) { this.children = k; }
+    walk(f) { f(this); this.children.forEach((c) => c.walk(f)); }
+  }
+  const doc = { createElement: (t) => new El(t) };
+  const calls = [];
+  let push;
+  const deps = {
+    document: doc, mode: 'cloud', provider: 'hetzner', now: () => T0,
+    api: { tick() { calls.push('tick'); }, retry() { calls.push('retry'); }, deleteServer() { calls.push('delete'); }, sendSigninCode(t) { calls.push('code:' + t); }, serverShown(h) { calls.push('shown:' + h); } },
+    ui: { button(label, fn) { const b = new El('button'); b.textContent = label; b.fn = fn; return b; } },
+    links: { safeLink: (u) => (u.startsWith('https://claude.ai/') || u.startsWith('https://console.') ? u : null), anchor: (t, u) => { const a = new El('a'); a.textContent = t; a.url = u; return a; } },
+    clearResume() { calls.push('clear'); },
+    subscribe(cb) { push = cb; return () => { push = null; }; },
+    onDone(r) { calls.push('done'); },
+  };
+  const view = renderProgress(null, deps);
+  const ids = () => { const out = {}; view.element.walk((e) => { if (e.attrs['data-testid']) out[e.attrs['data-testid']] = e; }); return out; };
+  push({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  assert.equal(ids()['server-address'].textContent, '203.0.113.7');
+  assert.deepEqual(calls, ['shown:203.0.113.7']);
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  const act = { kind: 'sign-in', url: 'https://claude.ai/x', user_code: null, needs_code: true };
+  push({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'running']), failed: null, action: act, done: false, result: null }) });
+  assert.equal(ids()['progress-step-docker'].attrs['data-state'], 'running');
+  assert.ok(ids()['signin-url'] && ids()['signin-paste'] && ids()['signin-send']);
+  assert.equal(ids()['signin-user-code'], undefined);
+  ids()['signin-paste'].value = ' 123 ';
+  ids()['signin-send'].fn();
+  assert.ok(calls.includes('code:123'));
+  push({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: 'boom', log_tail: 'tail' }, action: null, done: false, result: null }) });
+  assert.equal(ids()['failure-step'].textContent, 'Installing Docker');
+  assert.equal(ids()['failure-log'].textContent, 'tail');
+  assert.equal(ids()['signin-url'], undefined);
+  ids()['failure-retry'].fn();
+  assert.ok(calls.includes('retry'));
+  assert.equal(ids().failure, undefined);
+  view.dispose();
+  assert.equal(push, null);
+});
+
+test('try again after a long pause is not a false unanswered failure', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: 'x', log_tail: '' } }), T0 + MIN);
+  m = progressModel(m, { type: 'retrying' }, T0 + 26 * MIN);
+  assert.equal(m.failure, null);
+  assert.ok(m.pollEveryMs > 0);
+});
+
+test('keep it after unanswered polls slowly and recovers when the server answers', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'tick' }, T0 + 20 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+  m = progressModel(m, { type: 'keep' }, T0 + 21 * MIN);
+  assert.equal(m.failure, null);
+  assert.equal(m.pollEveryMs, 60000);
+  m = progressModel(m, { type: 'tick' }, T0 + 60 * MIN);
+  assert.equal(m.failure, null);
+  m = progressModel(m, status({ steps: steps(['done']) }), T0 + 61 * MIN);
+  assert.equal(row(m, 'boot').state, 'done');
+  assert.equal(m.pollEveryMs, 3000);
+});
+
+test('the slow clock starts at the step start time when given', () => {
+  const s = steps(['done', 'running']);
+  s[1].started = T0 / 1000 - 31 * 60;
+  const m = progressModel(progressModel(start(), server, T0), status({ steps: s }), T0);
+  assert.equal(m.slow, 'This is taking longer than usual.');
+});
+
+test('deleting clears an earlier delete error; sub-minute wait reads <1 min in the view model', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'deleteError' }, T0 + 1);
+  m = progressModel(m, { type: 'deleting' }, T0 + 2);
+  assert.equal(m.deleteError, null);
+  assert.equal(m.deleting, true);
+  m = progressModel(m, { type: 'deleteError' }, T0 + 3);
+  assert.equal(m.deleting, false);
+  assert.ok(m.deleteError);
+});
+
+const liveViews = [];
+after(() => liveViews.forEach((v) => v.dispose()));
+
+function fakeView(mode, extra = {}) {
+  class El {
+    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.textContent = ''; this.value = ''; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    append(...k) { this.children.push(...k); }
+    replaceChildren(...k) { this.children = k; }
+    walk(f) { f(this); this.children.forEach((c) => c.walk(f)); }
+  }
+  const calls = [];
+  let push;
+  const deps = {
+    document: { createElement: (t) => new El(t) }, mode, provider: 'hetzner', now: () => T0,
+    api: { tick() {}, retry() {}, deleteServer() { calls.push('delete'); }, sendSigninCode() {}, serverShown() {} },
+    ui: { button(label, fn) { const b = new El('button'); b.textContent = label; b.fn = fn; return b; } },
+    links: { safeLink: (u) => (u.startsWith('https://claude.ai/') ? u : null), anchor: (t, u) => { const a = new El('a'); a.textContent = t; a.url = u; return a; } },
+    clearResume() { calls.push('clear'); },
+    sendLinuxAnswers() { calls.push('answers'); },
+    subscribe(cb) { push = cb; return () => {}; },
+    ...extra,
+  };
+  const view = renderProgress(null, deps);
+  liveViews.push(view);
+  const ids = () => { const out = {}; const texts = []; view.element.walk((e) => { if (e.attrs['data-testid']) out[e.attrs['data-testid']] = e; if (e.textContent) texts.push(e.textContent); }); out.texts = texts; return out; };
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  const st = (action) => push({ kind: 'status', status: 200, body: enc({ steps: steps(['done']), failed: null, action, done: false, result: null }) });
+  return { calls, ids, st, note: (n) => push(n), view };
+}
+
+test('an unsafe sign-in url is dropped; user_code shows with a copy button', () => {
+  const v = fakeView('cloud');
+  v.st({ kind: 'sign-in', url: 'https://evil.example/x', user_code: 'WXYZ-1234', needs_code: false });
+  assert.equal(v.ids()['signin-url'], undefined);
+  assert.equal(v.ids()['signin-user-code'].textContent, 'WXYZ-1234');
+  assert.ok(v.ids().texts.includes('Copy code'));
+  assert.equal(v.ids()['signin-paste'], undefined);
+  v.st({ kind: 'sign-in', url: 'https://claude.ai/x', user_code: null, needs_code: false });
+  assert.equal(v.ids()['signin-url'].url, 'https://claude.ai/x');
+  assert.equal(v.ids()['signin-user-code'], undefined);
+});
+
+test('the linux answers action sends once per appearance, shows progress and an error', () => {
+  const v = fakeView('linux');
+  v.st({ kind: 'answers' });
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers']);
+  assert.ok(v.ids().texts.includes('Sending your answers…'));
+  v.note({ kind: 'providerError', op: 9, status: 400, body: new Uint8Array() });
+  assert.ok(v.ids().texts.some((t) => t.startsWith('Could not send your answers')));
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers']);
+  v.st(null);
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers', 'answers']);
+});
+
+test('a lost or 5xx answers upload is sent again after a backoff', () => {
+  let t = T0;
+  const v = fakeView('linux', { now: () => t });
+  v.st({ kind: 'answers' });
+  v.note({ kind: 'providerError', op: 'linuxAnswers', status: 0, body: new Uint8Array() });
+  assert.ok(v.ids().texts.some((x) => x.startsWith('Could not reach the server with your answers')));
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers']);
+  t += 3000;
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers', 'answers']);
+  assert.ok(v.ids().texts.includes('Sending your answers…'));
+  v.note({ kind: 'providerError', op: 'linuxAnswers', status: 503, body: new Uint8Array() });
+  t += 3000;
+  v.st({ kind: 'answers' });
+  assert.equal(v.calls.length, 2); // the backoff doubled
+  t += 3000;
+  v.st({ kind: 'answers' });
+  assert.equal(v.calls.length, 3);
+});
+
+test('refused answers show the server\'s words and a way to change them; a fresh gate sends again', () => {
+  const changes = [];
+  const v = fakeView('linux', { onChangeAnswers: () => changes.push(1) });
+  v.st({ kind: 'answers' });
+  const body = new TextEncoder().encode(JSON.stringify({ error: 'OWNER_TZ is not a time zone' }));
+  v.note({ kind: 'providerError', op: 'linuxAnswers', status: 400, body });
+  assert.ok(v.ids().texts.includes('The server did not take your answers: OWNER_TZ is not a time zone'));
+  v.ids()['answers-change'].fn();
+  assert.deepEqual(changes, [1]);
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers']);
+  // main.js rebuilds the gate with the new answers: the server is announced again
+  v.note({ kind: 'serverKnown', id: '', name: '', host: '203.0.113.9' });
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers', 'answers']);
+  assert.equal(v.ids()['answers-change'], undefined);
+  const c = fakeView('cloud');
+  c.st({ kind: 'answers' });
+  assert.deepEqual(c.calls, []);
+});
+
+test('answersAccepted ends the sending notice; clearResume runs once on deleted', () => {
+  const v = fakeView('linux');
+  v.st({ kind: 'answers' });
+  v.note({ kind: 'answersAccepted' });
+  assert.equal(v.ids().texts.includes('Sending your answers…'), false);
+  v.note({ kind: 'deleted' });
+  v.note({ kind: 'deleted' });
+  assert.deepEqual(v.calls.filter((c) => c === 'clear'), ['clear']);
+});

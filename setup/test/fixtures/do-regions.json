@@ -1,0 +1,5 @@
+{"regions":[
+ {"slug":"ex1","name":"Example One","available":true,"sizes":["s-1vcpu-512mb","s-2vcpu-2gb","s-2vcpu-4gb"]},
+ {"slug":"ex2","name":"Example Two","available":true,"sizes":["s-2vcpu-4gb"]},
+ {"slug":"ex3","name":"Example Three","available":false,"sizes":["s-2vcpu-4gb"]}
+]}

@@ -49,6 +49,14 @@ paths = ['''(^|/)tests/test_vault_providers\.py$''']
 regexes = ['''^GEZDGNBVGY3TQOJQ$''', '''^KRSXG5CTMVRXEZLU$''', '''^Test\-Passw0rd\-for\-rec$''']
 
 [[allowlists]]
+description = "invented test credentials in setup/e2e/flow.spec.mjs"
+# Rule-targeted, as for test_fireflies.py: without targetRules gitleaks 8.30 skips the whole file.
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)setup/e2e/flow\.spec\.mjs$''']
+regexes = ['''^ANTHROPIC_API_KEY=$''']
+
+[[allowlists]]
 description = "invented test credentials in suslik/meetings/server/tests/test_fireflies.py"
 # Rule-targeted: without targetRules, gitleaks 8.30 skips the whole file for `paths` whatever the
 # `condition`, so another key in this file would go unreported.

@@ -1,0 +1,18 @@
+{"server_types":[
+ {"id":1,"name":"xs1","cores":1,"memory":1,"deprecated":false,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"3.0000","gross":"3.5700"}},
+  {"location":"hel9","price_monthly":{"net":"3.0000","gross":"3.5700"}}]},
+ {"id":2,"name":"s2","cores":1,"memory":2,"deprecated":false,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"3.1900","gross":"3.7900"}},
+  {"location":"hel9","price_monthly":{"net":"3.1900","gross":"3.7900"}}]},
+ {"id":3,"name":"m4","cores":2,"memory":4,"deprecated":false,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"6.2900","gross":"7.4900"}},
+  {"location":"hel9","price_monthly":{"net":"6.9000","gross":"8.2100"}}]},
+ {"id":4,"name":"l8","cores":4,"memory":8,"deprecated":false,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"11.0000","gross":"13.0900"}},
+  {"location":"hel9","price_monthly":{"net":"11.0000","gross":"13.0900"}}]},
+ {"id":5,"name":"old4","cores":2,"memory":4,"deprecated":true,"prices":[
+  {"location":"nbg9","price_monthly":{"net":"1.0000","gross":"1.1900"}}]},
+ {"id":6,"name":"hel-only-4","cores":2,"memory":4,"deprecated":false,"prices":[
+  {"location":"hel9","price_monthly":{"net":"5.0000","gross":"5.9500"}}]}
+]}

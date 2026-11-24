@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The only place colours, radii and blur are written down: custom properties on :root. */
+:root {
+  color-scheme: dark;
+  --backdrop: #030503;
+  --ink: #e8f0e8;
+  --ink-soft: #a9b8a9;
+  --ink-faint: rgb(169 184 169 / 0.6);
+  --card-fill: rgb(8 14 10 / 0.62);
+  --card-edge: rgb(180 255 200 / 0.14);
+  --field-fill: rgb(1 3 2 / 0.5);
+  --field-edge: rgb(180 255 200 / 0.22);
+  --log-fill: rgb(0 0 0 / 0.42);
+  --accent: #7be3a5;
+  --accent-hover: #98ecbb;
+  --accent-ink: #030503;
+  --accent-quiet: rgb(123 227 165 / 0.18);
+  --info-fill: rgb(123 227 165 / 0.08);
+  --info-edge: rgb(123 227 165 / 0.3);
+  --focus-ring: #c4f7d8;
+  --warn-fill: #3a2d08;
+  --warn-ink: #ffe08a;
+  --warn-edge: rgb(255 224 138 / 0.4);
+  --warn-soft-fill: rgb(255 200 80 / 0.07);
+  --radius-card: 18px;
+  --radius-small: 10px;
+  --radius-chip: 6px;
+  --blur-card: 18px;
+  --card-pad: clamp(1.15rem, 0.6rem + 2.5vw, 1.75rem);
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  /* 64x64 grey triangular noise at alpha 5/255: dithers the card's blurred glass, which would
+     otherwise show the background's gradient as rings. Every translucent dark fill over the
+     glass (fields, code) lays it again: the fill halves the grain under it. */
+  --grain: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAQAAAAAYLlVAAAUXUlEQVR42i3ZeXTW9b0n8GfmnNfcuTNzb3tvO9XaVqsWRCiKArLJJmtA9n0LW4CsQBISlqyEJCQsCYQkBAJJCEuAkLAju1AWRQELoiBgq9ZrdXprr532zL3/zJkn3+lfef7JOb/vZ3lvn0iNfv7kkValpuvgDQUq9ZNmk/9Q465Gvew20Cgf+Yv9cr2sTovJCu2zwk4F7si0wUE1EiW4600L7DBBP/Gy9ZIqS5nd9nnWanNdMt4xq9wQWeGCLQYbLttV6WKMUSXPMkdV2aiLIaaqtN0aOfIVa7VAsa12O6xSi1iJOisyR6VZ1pvugj9Zaq7jfqu7IufkGWeAMvU2qPSGrhbYZ41VIk855Of+bK9m6+2RKd4xSdrbbK8PxOlmi+ec0Wy/S5p1dNAET0uyxVjLXLBPkhESxNjgtEEKDVfhuFe9aZHJdpnpAwnmWanK+7IM8dhp47WKzPKRV1yUbINEpwzSzif+3XrVYlTb6rfWiPG/nZFrh52qkS3OEC96y15HvG64JdJMEOOsdW4667wlNrrjQz2V6i/VVwZYb7n3jNAuNLNGhsgnzttrlGr/SXcH7ZJrp3jJ8nWxTLU7jllruhfE6OOxJmu94pIBki3wrn2qdLNcOxckqXJQrioVGo2VZYbpJltqlh1y7TdSvFYL3TLQMotFHsi0Ua0CS5yxwCNF9ivQzSZvG2K9VTaa4XkLTVblpC1S7ZbllmL1Cuw1V4sm49130igb7PKW120xymwnbLbfERekWGaYZZI1qzHNQNOtFinQYrYFKgxWqYMH+ipw3EZlJuuvUKxye4y3XLp62braZZgqFz3U5KLNRmi1Vgd79A69v2qTCp3li7dAoRiz7TPTO1IcssL7PvTPzrrkflsFeqlXKs4GJf5VqWF2StPkgLW+b5eL6pxXqMFPPO2eNAe0s8UJb6qW7IBaqd6xVoNz7qnV0TrzLDRAibvSHNIiU4uvpbis3kH5pocBPiPSy05jFRiq1jJXvSw7rNk8L9ijwCgNdmmyz++k6GCUh/INMliFfMON96GZWoxwVqW3rbDaFXttcFZXeb5QrrcUI9V7RoOfO2uOcm/KVyJLJEmFLKWW+tg3ajTIk2W4eLmh12n2SJZmngaJ1humyCa3XPGR0bYpUaBYrJ7mK/WKZTLVqlFmtncdcl6x+XaYL95E33hsm7nmydHTHLtE5kvygh/o43P1inQ2SZZVkj02yxeuaVTqSau8rtJu3/rcqigMPe+IhVZaZodUz5qiwDTlZtumzEIxfulju51SptjTTvt7pf7gqNmSZEtXorsakWkajZAp1zeOu22qXIussU+BYdHd/lCKIv9Lrd97zVbz7bTGaq874nvGW2yRGxabFt2LUd43SKLeHpkt0fCwsFMk6OWuJs8p9z0j1KtSY42Gti3IMdJCpQqct12G2zZbKs8vnfZ7a82SbpRZRtsu0QAx1ploqDuWGWmbo6Yqd9pVZQodkG++bHmh/M0y5Pk8VKTJUD2c84QcizWb6N8cNrNtBlZbr8jbNuthnp56OybTSAdUGireHJsct8lWF601R5zBcoySb60bEq2x1n3tA4i/F2o4TZ8oxuXLFOeyq+Fx0+yx0gOrHVBjrWu2y9IoUilNs9cVmatIP41ecVqeN03woptKjLTYENPdVuQXRvtKV1libdDXHqecdMGnphtsklGWKPMX78l3WaG9brov3UzpxupjuNFSNUjWU2ctCkWe9Ci6GJ+5ZqOxttjtee/6Uo748N4BbrrktNHqJNlpjp46GK+DHUboZorv2eS0kSoVOeyumWbIlqDVVHclqrLOYwMNddWPJdpgkSx1LhgXBatIhlmeVuOtgFBbbQkgedEOYx0yQH8jrZashwmyZKoMVJ0n12093TRMH0kylMjVxdnAdplaNRvtmEdO626vRQbbKF2S0eo12OOYU9rrJ7JGoQrHTLNSs3EKLVXhJbPsNkaeuzZ5Wp7Dcn3tvN+aablJPrQ9in/DPK/QYw9VqDfZCUcstdFXYkxyUScbZSuWJFOjHTo5KlGipU5YZJNuIsXWmW6nrT4ySobexoi1yB1NZgR46eUXkr1jvHILHPW+BHUmSdLbWu0lBxWxUYk5KnzrsvNSTQ6q6ZavZTin0BpFyhVqDDyRZ6cDZokXSbVQuq3WybDVOa3WK5Xr8zCQNYrs8NAxAzSrNkem9rbqIV2OR56zzU98p5fva7bZKmm2+NIjB9RLV+6cjUbKMsAE61SZo7/5YiWba7DPRX5jhLHm+776sFBdtQtk2c0fveUpO9WEjWgw1MuuGGSuDHEuOiDH9/0f9Q7o4FVxHplkiZl+5k3H7QnzflE77b0tzQwNFjnnD+bo5h2pPmnTA8k+dt0Rq7V3Qb0VzvuRjuq8ZpgM2w22zHjLNCtxwBF5qk220WDn1eptnULvBHhOU+2C3UaL19MCXymxQ5nz7ivTx1Clbii0zTq/9qb0tjVsivb9rBaX7dNonHYabVFsshLTzVDpkCZLTDXPS3q5ENisbaZHK7FdnCoNxnrSXK9Fp/2qnio06K3S146IUa/aOgMV6e07PxUX1d9tjFptiLsiY9Qo9JaBbsiy1WnPiPe2BDUuOuexGo1KVMuPrthIsRrFKrNZXXjLFh/pp1SKfS7a4IaZpkqUqsxyE00PGijPY3+0xGh7THBQg3FeUCtTZLBN3pLijrd9ZaKpxvrMAnESZVoe4Dgr+rpTf5Mk/ay2zFtaTZJphxmu+sK/yFSkwAxjlEVVwl03/MwkT6m12xUdTXFbuhHe8qJLnlVrkO1uiQww30m51kg2KmDfCLVeUKbEHi9HR+xF8zR7V5lKMWosFmuOX5tmjf+pwBMmqHDdzMDyncU4Y6F2fqXFQUejtLPUEguUWayrSim+p9kwS8WYJ/JRWJye3jFIVwfssd9R56Qotkya2EAqWap1Ueg7XSz2ml1GKlXkSf0kuSTWGiuigmugUnl6WWeyFG/LUyDNXdmmuGqtg064rCSqpoc76GMlIm3Sa6/lrnmol/eVhlX5lUQzndA/OKTNxvutm84oNNd5MV42w7+aHSBosl42OCrdK8bYbIWpMnTQTqpX/ESWA16V7qUAV/vdccNyDw0wo20Llkg0Xax4q3Q1wWqLDdLBDxw0S0+5mt01R5JbPlYsXUdxcvzObIcskCzFCF9aZ6WOzjoXffOf7VBsqcOS9dbLS9a6Y5JTVkhzQR916kyTo5fIKpsNUqfZE4HxY+0WJ0+6Bu3d9chB23ytwURVtlqou2S/1N15g03RZKlCae7oJNFeD5RqNU6cBmcMt9T74nyr2UYDlEvVw3TDjJRuvXyRMlv9yCSzjJGrwOdOqlDh7xTaLNsq9+UEbq9Vabk6xU6EevVXocQIk2S456h1nrTNVzp4Tn4QtydcN9RsddYbq0V3O31gpUaXPWu8zgaJtHFUmvVOajXbj3TTaKjpXg6iulZPcUYY572A7ZXmWaFFT69YGqi6PHjeInkS1frGftstluCYbANs1clBrebb73ULAyJu8J2yqDW7HBRTJM5Zccp1tz9ov1V+Y6VNnjNMrhzZLigSb1GgjzVaddccujvHE+Y6aoFJ8s2wSooW543QxxGNbloTnMZ1ubqGj2nbiAKbFVukt5e9Y6LIbgv8UKWD3tPdBn9War2Xg1eM855RhptoihQZ/mCzWdJ0NM5iG2wOGnmwdUHOPuWgAa4Ybb4jxujqtDfkW2GXTlKcUmG4PJuNkaRcnL5tQ5gYrMU/62OALzztc01WyjBErX16Wm6coy4baqJZ+gacfNd4b/rIeHsNDQC13cgg5Q96Xbk011UEKltspTU26OiRbH9VoE6p/Z4Tq9ZsU9oU0X+YLt8yp4KRLHLWONt8bIr39TBCla6yfeRJmVbroV6W7NCOhKgwGy1Dgq+8K8U8w6XoK0ZCgOshXlBth/6K3BLrlnVOKQpOusYux6J7EHnbADVGqpVlvwwHpXjV0w7aINchL6nyiQv+h1/7XJpUk/QOHLHUSa/K8pJG992wR3Z0YePVhRxkiVonpEeFXLytHsix0E3rbZPpHTGG+tbiqLiPTIv+uaVJiVaD7DZDku2q5bjhtni/EatrkOfnQsLRJN0H2v6r2htOmO+Q/u45Y5QdtuvheYvMVepDk8XIcMMWo82Qoo/VUSv8aydDxevsUCuSr0y6j0111W7rLPKS9Y5YY78EJd5x2jwJOsl1UYoDVqr02KXwu6u1VnspNOC4F4xVLM0i6frZ4IALgc4XG+i814yw1qWQmtXoGnUaox0SKXFLuUrnLVNgZfAvl4zzhbHivBaGqMwcMVoDaF8zy1DrFVik3KfGKzTWq+aoVWGCp8x31zM+1GSqXjpYFKXpRzZaoaeetvjcy5Ya7Z7DbRXYa6Ly4ItGyrTKl8pDEjjVP1niY806m6rUAdctMtYRcbaZLV2szRJ1McVK8/RTqD6KqtWGaTXKWNtMs9dJnXSToJ1zMiRrDInkJ8okOmOdyAHLTLbG5JCLxEs3LfQ7xh6zFXo5iNRBbivWwUad3ZPtlmWeMVJLmPJq8bJUyfGJKv2Ds77mp9ZE3XC5EjEapNtuj2dNNFamT60IudRakTq3HAx7PNBuNTpKV2WGHeKcNkG6SXr5MsBLg6UmaHXUd940Ux+pgcrafs8OmVq6FK1W26vadbMkqTTXOK8FhTk6YGqiKR7oqUxsdBwjy61S4JZ07dQ55FdW2CRDdz80VHv/NyiEf5Hq7RDI9LXWWA+Nd81gQ6V5qKMFlivSaIIEX3rXaj9XESCsXqVB0qzSaLtmOcYHdp3jaMhVI+f0dsrwoGWTvWW1OnfVOCNF95CYXQpB4wfiHTXcRlOl+aMHcvU2z2NvGmmma1FPcTxU8K4rngxAvsNNLY46L8+waCXuiFUl1TPGuayTxrYPOCHRP9irQpnBtjrgC2UeqbVBtU1me0qak/oHBfiZPa5aapeu5pqgSr56rYq9HpRSjv2WuqBYjEarHXFMsmPmWOm01SF3etcWV0xVYYCVIoucsdU9c43ROfi+Xrbpa5s37LLAdnlyDFDoisO6h7jtty4EJ33TH/UxOYpvP7bIl8Z63nkfmWCKIdGR22WsKUb5B2cst9QGk6RIczpoxBtOtwUURfaY6LL+xrlgr14+DRnoub8ZsY32WmCMLH/0j+pctsolRaaJl2CVfI3+4oFbCi0zJUD0VwHSzsnW7AOngnXPMF+BXT4U66j7ljrmaXUi/12SOhs0SYkq18GqlGoOa1Tjn8RFlUznYLzXmyDJJ2L9yXW/UWm/B2brY4FSRx213zUFphqnWZIL+oc8YJZU39pqdgjCxvtYio8ci8L0DbFtonSXyyFCGihLvr76+Tp0KNV0uy0PSuaqPEO0d06iLba64LgtntLFnZCBJZthWlSMvB5mfaZj+pov1Yrggh8q9J4GEyyTGhUjv/eGeWqMNcTfibR5oA5uu26a7ab6pVVO+r11FgQ+z9BqjVK73THGJmcUuSBHp+hHXzbYNkvCcu11JxR6lunmqDdbrcuS/dB8PRwJUXUPJ5TJUBFylIny9RDZbowDIR+oUSDL7JDlnXPVcTkOKjBSrvetMs0Wq8XJVKxSb4O9J9cgZ7xjoNGGRmHqQ1l+ocp7Udw/7Tt3FOslTa5lfueH5lmuwhKvetsmr5olUitNZ59J0KSL5KDr18kOwqzNWA/TyUtanZZpk1+pkmauYYo16q2vPGkyrLPRNBPtsM0jP9NgsY062SRPQgh0T1uuMCp27vh3O03ya1UaLWmzZtsVawjlWu6qLn7lU8ujluJsyDMTxZrijHp3VSp3JdyOdhoZ5bz6sNn3LPVAvhumRfXzHflaoox53V0tLvqxbtZKsNkha8z30Hq3wyForx3eFanSyUr3dHdcgUKXA8xcdsQ68Xa55ZG31OvikjM2KdIiyc1w7ehpodOmWqK7nyrTLE2jg8GSjTJDqite9bXqEE2V6e2WQ16zXI43bTTBGpFD3tag2CBF/qTKZuWOuuZFae4brdwIuy00WqOPDJUtWZY33FBgY0C5M66YqYNqNer0cchiQx12wl3FQfIOcSEk5uelhTRxpeGu+UfDXBSZ8bdb1v+3J6P0sVyC2mAcN2sJe/1QsqPKbXfKc0EnzXFavWe96HOndFfnunX6BUruEnKUvVFP0HZTOOV3ikIc0zY3bdfCu3LUSLBDvOEiN8wL6dV681VL1GifbZpcddg8e/1Ck3NmRCHmgaO2S/KKw0Ht35ZqqL5yrFRhbIhp20TNh54wRqkm/8Uqlf5qobnKlNoqyThrnRRjbDjsrGjDgbbTTIsMp+01w1vme8ZcmfY4rESy22b62nNOabLFSS973S6TfG6qT6010HeyTAu6eohjmoNZW+0d3SS5otCDEPX8xqaQMhT4nTzjVYQwINJivNH+ojIEEE1K1XleDzVOmB2lpjOSPKfZC953PfBGlftSjZXvmPeUhE25oMkwi432ONiNWyEV2GKfo75yWL0WzRa74Igt9njgmCv6RB1JZJi+ZhvpeZ+pViDbq1ply5HrY91946jDXvGU47K9F05yz6uR5YR/CweNu/arkmiqN9zS2UrJ7lvvCeOCSMnRYlGIPE856Cu93NA/BNbXlLXdju+5F86U1Xpqb60qCe546Af262e+ewqjhb6styNeUxY17FOsl2qrVcqdCC36RgdHjPZf/Vl/S5VYaLX5cpQ5ZZs+OvuBmxZEge4/G2aK18IJL6ntYtLRZ0b5RHsN6pSpkCtBR/Gm6WKJTHvdl6jVLww13HmtdoXYYkjIPNtuzs/optRKM63UoipqO54OsedtJzxrULhKz3bTXzX4b1ptlS7VWTtFJkuQaJxsByzRX0mY78lOy/KFG/roqVUH85z1iRd1dMUb0e6PUCTJYxtc8a1Yq20x3R3jpYWz1WExzvlRyJFmyjNdk9yQsB+2yIdeUhqW//8BpptdLuOY2UQAAAAASUVORK5CYII=);
+}
+html { background: var(--backdrop); color: var(--ink); font-family: var(--font); -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: transparent; min-height: 100vh; }
+.page {
+  box-sizing: border-box; max-width: 40rem; margin: 0 auto; padding: clamp(1rem, 7vh, 5rem) 1rem 1.5rem;
+  display: flex; flex-direction: column; gap: 1rem;
+}
+a { color: var(--accent); text-underline-offset: 0.18em; }
+a:hover { color: var(--accent-hover); }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* THE card: every card on the page is ui.js's card(). */
+.card {
+  background: var(--grain), var(--card-fill);
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-card);
+  -webkit-backdrop-filter: blur(var(--blur-card));
+  backdrop-filter: blur(var(--blur-card));
+  padding: var(--card-pad);
+  display: flex; flex-direction: column; gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.card h1 { margin: 0; font-size: clamp(1.6rem, 1.35rem + 1vw, 2rem); line-height: 1.3; letter-spacing: -0.01em; }
+.card h2 { margin: 0; font-size: 1.35rem; line-height: 1.2; }
+.card h3 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+:where(.card) p { margin: 0; color: var(--ink-soft); line-height: 1.5; }
+.card > h1 + p { font-size: 1.05rem; margin-top: -0.35rem; }
+.page > .button-link { margin-inline-start: calc(var(--card-pad) + 1px); }
+/* The footer lines up with the card's content edge, left-aligned: body copy reads best ragged-right. */
+.stamp {
+  box-sizing: border-box; max-width: 40rem; margin: 0 auto; text-align: left;
+  padding: 1rem calc(1rem + var(--card-pad) + 1px) 1.5rem; font-size: 0.8rem; color: var(--ink-soft);
+}
+.stamp a { color: inherit; }
+.stamp .claim { margin: 0 0 0.9rem; font-size: 0.9rem; line-height: 1.6; text-wrap: pretty; }
+.stamp .claim a { display: block; margin-top: 0.5rem; color: var(--accent); }
+.banner { background: var(--warn-fill); color: var(--warn-ink); text-align: center; padding: 0.5rem 1rem; font-size: 0.9rem; border-radius: 0 0 var(--radius-small) var(--radius-small); }
+
+/* Buttons and choices */
+.button {
+  font: inherit; font-weight: 600; line-height: 1.25; color: var(--accent-ink); background: var(--accent);
+  border: 1px solid transparent; border-radius: var(--radius-small); padding: 0.7rem 1.15rem; min-height: 2.75rem;
+  cursor: pointer; align-self: flex-start; text-align: center;
+}
+.button:hover { background: var(--accent-hover); }
+.button.quiet { color: var(--ink); background: transparent; border-color: var(--field-edge); font-weight: 500; }
+.button.quiet:hover { background: var(--accent-quiet); }
+.button.danger { color: var(--warn-ink); background: var(--warn-fill); border-color: var(--warn-edge); }
+/* A chosen option among several: tinted and edged, never the primary fill. */
+.button.quiet[aria-pressed="true"], .button.quiet[aria-pressed="true"]:hover {
+  color: var(--ink); background: var(--accent-quiet); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent);
+}
+.button:disabled, .button:disabled:hover { color: var(--ink-faint); background: var(--accent-quiet); border-color: transparent; cursor: not-allowed; }
+a.button { display: inline-block; box-sizing: border-box; text-decoration: none; }
+a.button:hover { color: var(--accent-ink); }
+.button-link {
+  font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-align: left;
+  text-decoration: underline; text-underline-offset: 0.18em; cursor: pointer; align-self: flex-start;
+}
+.button-link:hover { color: var(--accent-hover); }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 0.75rem; }
+.choices > .button { align-self: stretch; }
+.choices > p { grid-column: 1 / -1; }
+.choices.paths { grid-template-columns: 1fr; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.card .button { min-width: 8rem; }
+.choices > .button { min-width: 0; }
+/* On a phone every button takes the full width: one thumb target, no ragged right edge. */
+@media (max-width: 30rem) {
+  .card .button { align-self: stretch; }
+  .actions > .button { flex: 1 1 auto; }
+}
+
+/* Fields */
+.field { display: flex; flex-direction: column; gap: 0.4rem; color: var(--ink-soft); }
+.field input[type="text"], .field input[type="password"], .field select, .field textarea {
+  box-sizing: border-box; width: 100%; min-height: 2.75rem; padding: 0.6rem 0.75rem; font: inherit; color: var(--ink);
+  background: var(--grain), var(--field-fill); border: 1px solid var(--field-edge); border-radius: var(--radius-small);
+}
+.field textarea { min-height: 5rem; resize: vertical; font-family: var(--font-mono); font-size: 0.9rem; }
+.field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { border-color: var(--accent); outline-offset: 1px; }
+.field ::placeholder { color: var(--ink-faint); }
+
+/* Messages: info (accent), warn (a caveat to read), error */
+.card .message { margin: 0; padding: 0.65rem 0.85rem; border-radius: var(--radius-small); border: 1px solid var(--info-edge); background: var(--info-fill); color: var(--ink); line-height: 1.45; }
+.card .message.warn { border-color: var(--warn-edge); background: var(--warn-soft-fill); }
+.card .message.info { border-color: transparent; }
+.card .message.error { border-color: var(--warn-edge); background: var(--warn-fill); color: var(--warn-ink); }
+
+/* Code */
+.code-block { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+.code-block pre, .log {
+  box-sizing: border-box; width: 100%; margin: 0; padding: 0.75rem 0.85rem; overflow: auto;
+  font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.5; color: var(--ink);
+  background: var(--grain), var(--log-fill); border: 1px solid var(--card-edge); border-radius: var(--radius-small);
+  /* Wrapped, not cut off: the whole command, checksum or log line stays on screen; copying takes the text as it is. */
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+code { font-family: var(--font-mono); }
+
+/* The path views */
+.cloud-body, .ai-part, .ai-step, .ai-keys, .ai-owner, .ai-subscriptions, .other-address { display: flex; flex-direction: column; gap: 1rem; }
+.field-error:empty, .ai-graph-line:empty, .address-trouble:empty, .ai-keys:empty { display: none; }
+.ai-part { border-top: 1px solid var(--card-edge); padding-top: 1.25rem; margin-top: 0.25rem; }
+
+/* Progress */
+.progress, .progress-slot:not(:empty) { display: flex; flex-direction: column; gap: 1rem; }
+.progress-slot:empty { display: none; }
+.progress-address { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
+.progress-address strong { color: var(--ink); font-family: var(--font-mono); font-weight: 500; }
+.progress-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.progress-steps li { display: flex; align-items: center; gap: 0.7rem; padding: 0.3rem 0; color: var(--ink-soft); }
+.progress-steps li::before {
+  content: ""; box-sizing: border-box; flex: none; width: 1.05rem; height: 1.05rem; border-radius: 50%;
+  border: 2px solid var(--field-edge); font-size: 0.7rem; font-weight: 700; line-height: 0.85rem; text-align: center;
+}
+.progress-steps li[data-state="done"]::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.progress-steps li[data-state="running"] { color: var(--ink); font-weight: 600; }
+.progress-steps li[data-state="running"]::before { border-color: var(--accent); border-right-color: transparent; animation: spin 1s linear infinite; }
+.progress-steps li[data-state="failed"] { color: var(--warn-ink); font-weight: 600; }
+.progress-steps li[data-state="failed"]::before { content: "!"; background: var(--warn-ink); border-color: var(--warn-ink); color: var(--accent-ink); }
+.progress-steps small { margin-left: auto; font-size: 0.85rem; font-weight: 400; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.failure { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border: 1px solid var(--warn-edge); border-radius: var(--radius-small); background: var(--warn-soft-fill); }
+.failure > p:first-of-type { color: var(--ink); }
+.chip { align-self: flex-start; font-size: 0.85rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: var(--radius-chip); color: var(--warn-ink); background: var(--warn-fill); }
+.log { max-height: 14rem; }
+/* A log scrolled away from its top fades out at the top edge: the cut line reads as "more above". */
+.log[data-scrolled] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 2rem); mask-image: linear-gradient(to bottom, transparent 0, #000 2rem); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .progress-steps li[data-state="running"]::before { animation: none; } }
+
+/* Done */
+.done-url { color: var(--ink); font-family: var(--font-mono); font-size: clamp(0.85rem, 0.7rem + 1vw, 1.05rem); }
+.done-section { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--card-edge); padding-top: 1.25rem; }
+.done-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; }
+.done-pair > div { flex: 1 1 12rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.done-countdown { font-variant-numeric: tabular-nums; }
+.done-subhead { margin-top: 0.5rem; color: var(--ink); font-weight: 600; }
+.done-signin { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.5rem 1rem; align-items: baseline; }
+.done-signin code, .done-pair code { color: var(--ink); font-size: 0.95rem; }
+.qr { display: block; flex: none; width: min(100%, 13rem); max-width: 100%; height: auto; border-radius: var(--radius-small); }
+.qr.small { width: min(100%, 10.5rem); }
+.done-body { display: flex; flex-direction: column; gap: 1.25rem; }

@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The page's pixels at 360, 768, 1280 and 1920 px wide. Every state is screenshotted (normal and
+// contrast-stretched 8x around the floor colour) into test-results/visual/ for a person to look
+// at, and checked for what a person would otherwise have to catch: banding in the background,
+// clipped glyphs, a card built by hand, and long strings that run off a phone screen.
+// The background runs with motion and WebGL (software GL in headless Chromium), as users see it.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from '@playwright/test';
+import { doneStatus, mockAll, status } from './mock/providers.mjs';
+import { decodePng, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
+
+const PAGE = 'suslik-setup.html';
+const WIDTHS = [360, 768, 1280, 1920];
+const viewport = (width) => ({ width, height: width === 360 ? 780 : 900 });
+const OUT = join(import.meta.dirname, 'test-results', 'visual');
+
+// The longest strings the page shows: a server address and a log line far wider than a phone.
+const IP = '198.51.100.255';
+const SERVER_URL = 'https://198-51-100-255.sslip.io';
+const LONG_LOG_LINE = 'E: ' + 'dpkg: error processing package example-very-long-package-name-0001 (--configure): '.repeat(4).slice(0, 297);
+const FAILED = status(['done', 'done', 'done', 'done', 'failed'], {
+  failed: { step: 'install', message: 'The installer stopped.', log_tail: 'Setting up example (1.0) ...\n' + LONG_LOG_LINE + '\nexample: exit status 1' },
+});
+
+test.use({
+  // Motion on where the pixels are checked (Chromium); Firefox only checks layout here, and its
+  // software GL makes every step seconds slow with the background moving (see playwright.config).
+  contextOptions: async ({ browserName }, use) => {
+    await use({ reducedMotion: browserName === 'chromium' ? 'no-preference' : 'reduce' });
+  },
+  // WebGL on a machine without a GPU: SwiftShader, as on CI.
+  launchOptions: [async ({ browserName }, use) => {
+    await use(browserName === 'chromium' ? { args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } : {});
+  }, { scope: 'worker' }],
+});
+
+// With mocks, the page is served from the origin the mocked server accepts (contract §3), as a
+// release is; without, from the test server.
+async function ready(page, mocks) {
+  await (mocks ? mocks.open() : page.goto(PAGE));
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+}
+
+async function fillAi(page) {
+  await page.getByTestId('ai-anthropic-key').fill('sk-ant-api03-' + 'A1b2C3d4'.repeat(5));
+  await page.getByTestId('owner-name').fill('Ada Example');
+}
+
+async function cloudCard(page) {
+  await ready(page, await mockAll(page, { ip: IP }));
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+}
+
+async function created(page, statuses) {
+  await ready(page, await mockAll(page, { ip: IP, statuses }));
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+  await page.getByTestId('cloud-check').click();
+  await fillAi(page);
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('server-address')).toHaveText(IP);
+}
+
+// Each state, reached the way a user reaches it.
+const STATES = {
+  hero: ready,
+  cloud: async (page) => {
+    await cloudCard(page);
+    await fillAi(page);
+  },
+  ai: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await page.getByTestId('ai-subscriptions').click();
+    await expect(page.getByText('Subscription sign-in is not an officially supported way')).toBeVisible();
+  },
+  progress: async (page) => {
+    await created(page, [FAILED]);
+    await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });
+  },
+  done: async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL)]);
+    await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  },
+  // Every other screen, so the whole page is looked at, not five pictures of it.
+  token: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('provider-hetzner').click();
+    await expect(page.getByTestId('cloud-token')).toBeVisible();
+  },
+  other: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('provider-other').click();
+    await fillAi(page);
+    await page.getByTestId('cloud-init-show').click();
+    await expect(page.getByTestId('cloud-init')).toBeVisible();
+  },
+  linux: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    await page.getByTestId('linux-continue').click();
+    await expect(page.getByTestId('linux-command')).toBeVisible();
+  },
+  // The keyboard focus ring on a quiet button.
+  focus: async (page) => {
+    await ready(page);
+    await page.mouse.click(2, 2);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('path-linux')).toBeFocused();
+  },
+  mac: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-mac').click();
+    await expect(page.getByText('Run it on your Mac')).toBeVisible();
+  },
+  signin: async (page) => {
+    const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+    await ready(page, await mockAll(page, { ip: IP, statuses: [status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })] }));
+    await page.getByTestId('path-linux').click();
+    await page.getByTestId('ai-subscriptions').click();
+    await page.getByTestId('ai-choice-claude-subscription').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('linux-continue').click();
+    await page.getByTestId('linux-server').fill(IP);
+    await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });
+  },
+};
+
+async function shoot(page, name) {
+  mkdirSync(OUT, { recursive: true });
+  await page.mouse.move(0, 0); // no hover state in the pictures
+  // The whole page in one picture: a viewport as tall as the page, so the fixed background is
+  // laid out for it (a full-page capture would stretch the page past the background's edge).
+  const size = page.viewportSize();
+  for (let i = 0; i < 3; i++) {
+    const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+    if (tall <= page.viewportSize().height) break;
+    await page.setViewportSize({ width: size.width, height: tall });
+    await page.waitForTimeout(500);
+  }
+  const png = await page.screenshot({ animations: 'allow' });
+  await page.setViewportSize(size);
+  writeFileSync(join(OUT, `${name}.png`), png);
+  const img = decodePng(png);
+  writeFileSync(join(OUT, `${name}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+}
+
+// Problems with text in the page as it is now: clipped by its own box, by an overflow: hidden
+// ancestor (glyph boxes grown by any text-shadow), or by the viewport's sides.
+function textProblems() {
+  const problems = [];
+  const vw = document.documentElement.clientWidth;
+  const shadowReach = (style) => {
+    if (style.textShadow === 'none') return { l: 0, r: 0, t: 0, b: 0 };
+    let l = 0, r = 0, t = 0, b = 0;
+    for (const part of style.textShadow.split(new RegExp(',(?![^(]*\\))'))) {
+      const n = (part.replace(new RegExp('(rgba?|hsla?|oklch|color)\\([^)]*\\)'), '').match(new RegExp('-?[\\d.]+px', 'g')) || []).map(parseFloat);
+      const [x = 0, y = 0, blur = 0] = n;
+      l = Math.max(l, blur - x); r = Math.max(r, blur + x); t = Math.max(t, blur - y); b = Math.max(b, blur + y);
+    }
+    return { l, r, t, b };
+  };
+  const clipper = (el) => {
+    for (let a = el.parentElement; a; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (['hidden', 'clip'].includes(s.overflowX) || ['hidden', 'clip'].includes(s.overflowY)) return a;
+    }
+    return null;
+  };
+  const name = (el) => el.tagName.toLowerCase() + (el.dataset.testid ? `[${el.dataset.testid}]` : '') + ` "${(el.textContent || el.value || '').trim().slice(0, 40)}"`;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!node.textContent.trim() || !el || el.closest('script, style, [hidden]')) continue;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    // Text inside a scroll box (the log tail, code blocks) is meant to scroll: measure the box.
+    let scroller = null;
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (['auto', 'scroll'].includes(s.overflowX) || ['auto', 'scroll'].includes(s.overflowY)) { scroller = a; break; }
+    }
+    const reach = shadowReach(style);
+    const r = range.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    const box = scroller ? scroller.getBoundingClientRect() : { left: r.left - reach.l, right: r.right + reach.r, top: r.top - reach.t, bottom: r.bottom + reach.b };
+    if (!seen.has(el) && !scroller) {
+      seen.add(el);
+      if (style.display !== 'inline' && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)) {
+        problems.push(`${name(el)} overflows its own box (${el.scrollWidth}x${el.scrollHeight} in ${el.clientWidth}x${el.clientHeight})`);
+      }
+    }
+    if (box.left < -0.5 || box.right > vw + 0.5) problems.push(`${name(el)} leaves the viewport (${Math.round(box.left)}..${Math.round(box.right)} of ${vw})`);
+    const c = clipper(scroller || el);
+    if (c) {
+      const cr = c.getBoundingClientRect();
+      if (box.left < cr.left - 0.5 || box.right > cr.right + 0.5 || box.top < cr.top - 0.5 || box.bottom > cr.bottom + 0.5) {
+        problems.push(`${name(el)} is clipped by ${name(c)}`);
+      }
+    }
+  }
+  // Controls draw their text themselves: an input or button narrower than its text clips it.
+  for (const el of document.querySelectorAll('button, input, select')) {
+    if (el.closest('[hidden]') || el.getClientRects().length === 0) continue;
+    if (el.scrollWidth > el.clientWidth + 1 && el.tagName !== 'INPUT') problems.push(`${name(el)} clips its label`);
+    const r = el.getBoundingClientRect();
+    if (r.left < -0.5 || r.right > vw + 0.5) problems.push(`${name(el)} leaves the viewport`);
+  }
+  if (document.documentElement.scrollWidth > vw) problems.push(`the page scrolls sideways (${document.documentElement.scrollWidth} > ${vw})`);
+  return problems;
+}
+
+// Elements that look like a card (frosted glass, or the card's fill) but are not the card component.
+function handmadeCards() {
+  const probe = document.createElement('div');
+  probe.style.background = 'var(--card-fill)';
+  document.body.append(probe);
+  const cardFill = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  const out = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    const s = getComputedStyle(el);
+    const glass = s.backdropFilter && s.backdropFilter !== 'none';
+    if ((glass || s.backgroundColor === cardFill) && !el.classList.contains('card')) {
+      out.push(`${el.tagName.toLowerCase()}.${el.className || '(no class)'}`);
+    }
+  }
+  return out;
+}
+
+for (const [state, reach] of Object.entries(STATES)) {
+  for (const width of WIDTHS) {
+    test(`${state} at ${width}: screenshots, no clipped text, one card component`, async ({ page, browserName }) => {
+      await page.setViewportSize(viewport(width));
+      await reach(page);
+      await page.evaluate(() => document.fonts.ready);
+      if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
+      // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
+      expect.soft(await page.evaluate(textProblems), 'no clipped text').toEqual([]);
+      expect.soft(await page.evaluate(handmadeCards), 'every card-like box is a .card').toEqual([]);
+    });
+  }
+}
+
+// One frame of the background, the same every run: a fake clock paused at a fixed time and reduced
+// motion, so coaurora draws a single frame (dithered as every frame is) at a known instant.
+async function frozenBackground(browser, width, extraHeight = 0) {
+  const vp = viewport(width);
+  const context = await browser.newContext({ viewport: { ...vp, height: vp.height + extraHeight }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:00:10Z'));
+  await page.goto(PAGE);
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  // Jump, so the one animation frame fires once at t = 5 s (coaurora skips a frame stamped before
+  // its first 1/30 s, and with reduced motion it would not ask for another).
+  await page.clock.fastForward(5000);
+  await page.waitForTimeout(300);
+  return { context, page };
+}
+
+// The strip measured: the bottom 160 px of the viewport, full width, the same place whatever the
+// cards above hold. The test checks nothing is drawn there.
+const STRIP_HEIGHT = 160;
+// Limits on the runs down columns of that frame (deterministic: same scene each run; only the
+// dither's phase moves a few pixels by one or two levels). Measured, mean run, dither on / off:
+//   360: 1.82 / 2.99   768: 2.11 / 4.34   1280: 2.45 / 6.47   1920: 2.80 / 8.81
+// median run: 1 everywhere with dither, 2 / 2 / 3 / 4 without. Each mean limit is the geometric
+// midpoint (margin x1.28 at 360, x1.43 at 768, x1.62 at 1280, x1.77 at 1920 on either side).
+const MEDIAN_LIMIT = 2;
+const MEAN_LIMIT = { 360: 2.33, 768: 3.03, 1280: 3.98, 1920: 4.97 };
+
+test('background has no banding', async ({ browser, browserName }) => {
+  test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
+  for (const width of WIDTHS) {
+    // The claim is long: at 360 the footer runs into the bottom 160 px of a phone-height viewport, so the
+    // viewport is made tall enough for the strip to be bare background.
+    const { context, page } = await frozenBackground(browser, width, width === 360 ? 240 : 0);
+    // The background is drawn by WebGL, not the canvas-2D fallback.
+    expect(await page.locator('canvas').evaluate((c) => c.getContext('2d') === null)).toBe(true);
+    const height = viewport(width).height + (width === 360 ? 240 : 0);
+    const strip = { x: 0, y: height - STRIP_HEIGHT, width, height: STRIP_HEIGHT };
+    const below = await page.locator('footer').evaluate((f) => f.getBoundingClientRect().bottom);
+    expect(below, 'nothing drawn over the strip').toBeLessThan(strip.y);
+    const img = decodePng(await page.screenshot());
+    // A frame was drawn: the strip is not the bare floor.
+    expect(meanFlatRun(img.rgba, img.width, img.height, strip, 'columns'), `a drawn frame at ${width}`).toBeLessThan(STRIP_HEIGHT / 4);
+    const median = medianFlatRun(img.rgba, img.width, img.height, strip, 'columns');
+    const mean = meanFlatRun(img.rgba, img.width, img.height, strip, 'columns');
+    if (process.env.SETUP_E2E_PRINT_RUNS) console.log(`flat runs at ${width}: rows median ${medianFlatRun(img.rgba, img.width, img.height, strip)}, columns median ${median}, mean ${mean.toFixed(2)}`);
+    expect.soft(medianFlatRun(img.rgba, img.width, img.height, strip), `median flat run along rows at ${width}`).toBeLessThan(6);
+    // The curtains run near-vertically (tilted 22 degrees), so a row crosses a band every few
+    // pixels whether it is dithered or not; down a column a banded gradient sits on one level.
+    expect.soft(median, `median flat run down columns at ${width}`).toBeLessThan(MEDIAN_LIMIT);
+    expect.soft(mean, `mean flat run down columns at ${width}`).toBeLessThan(MEAN_LIMIT[width]);
+    await context.close();
+  }
+});
+
+// Every control reached with the keyboard shows where the focus is.
+test('keyboard focus is visible on every control', async ({ page }) => {
+  await page.setViewportSize(viewport(1280));
+  await STATES.cloud(page);
+  await page.mouse.click(2, 2); // start the keyboard walk at the top of the page
+  const seen = [];
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press('Tab');
+    const f = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const s = getComputedStyle(el);
+      return { what: el.dataset.testid || el.textContent.trim().slice(0, 30) || el.tagName, style: s.outlineStyle, width: parseFloat(s.outlineWidth) };
+    });
+    if (f === null || seen.some((x) => x.what === f.what)) break;
+    seen.push(f);
+  }
+  expect(seen.length, JSON.stringify(seen)).toBeGreaterThan(8);
+  for (const f of seen) expect(f.style !== 'none' && f.width >= 2, `${f.what}: outline ${f.style} ${f.width}px`).toBe(true);
+});
+
+// The card's frosted glass blurs the dithered background smooth again and lays a translucent fill
+// over it: without its own grain it shows rings at 8x. Measured beside the title, inside the card.
+test('card glass has no banding', async ({ browser, browserName }) => {
+  test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
+  for (const width of WIDTHS) {
+    const { context, page } = await frozenBackground(browser, width);
+    const region = await page.locator('.card h1').evaluate((h) => {
+      const range = document.createRange();
+      range.selectNodeContents(h);
+      const text = range.getBoundingClientRect();
+      const card = h.closest('.card').getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(h.closest('.card')).paddingRight);
+      const x = Math.ceil(text.right + 16);
+      return { x, y: Math.ceil(text.top), width: Math.floor(card.right - pad - x), height: Math.floor(text.height) };
+    });
+    expect(region.width, 'room beside the title').toBeGreaterThan(40);
+    const img = decodePng(await page.screenshot({ animations: 'allow' }));
+    expect.soft(medianFlatRun(img.rgba, img.width, img.height, region), `median flat run in the card at ${width}`).toBeLessThan(6);
+    await context.close();
+  }
+});
+
+test('the claim about the keys is stated verbatim and links the proof', async ({ page }) => {
+  const CLAIM = 'Your browser lets this page connect only to the Hetzner and DigitalOcean APIs and to addresses of the form <ip>.sslip.io or <ip>.nip.io, which is how your new server is reached. Which key may go to which of those is decided by a gate whose rules are proven in Lean; the rest of the page is built and checked so that it cannot send anything itself.';
+  for (const width of WIDTHS) {
+    await page.setViewportSize(viewport(width));
+    await ready(page);
+    const commit = JSON.parse(await page.locator('#build-info').textContent()).commit;
+    const claim = page.getByTestId('claim');
+    await expect(claim).toBeVisible();
+    await expect(claim).toContainText(CLAIM);
+    const link = claim.getByRole('link');
+    await expect(link).toHaveAttribute('href', `https://github.com/jagajaga/suslik/tree/${commit}/setup/gate`);
+    const box = await claim.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  }
+});
+
+test('long server names and log lines wrap or scroll at 360', async ({ page }) => {
+  await page.setViewportSize(viewport(360));
+  await created(page, [FAILED]);
+  const log = page.getByTestId('failure-log');
+  await expect(log).toContainText(LONG_LOG_LINE, { timeout: 30_000 });
+  // The long line wraps inside the log (or, if it does not, the log scrolls); nothing else moves sideways.
+  const box = await log.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).overflowX, right: el.getBoundingClientRect().right }));
+  expect(box.scroll <= box.client || ['auto', 'scroll'].includes(box.overflow), JSON.stringify(box)).toBe(true);
+  expect(box.right).toBeLessThanOrEqual(360);
+  // A tail is read from its end: the last line is in view.
+  expect(await log.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+  expect(await page.evaluate(textProblems)).toEqual([]);
+  // The address fits.
+  const address = await page.getByTestId('server-address').evaluate((el) => el.getBoundingClientRect().right);
+  expect(address).toBeLessThanOrEqual(360);
+});
+
+test('long server url on the done screen wraps at 360', async ({ page }) => {
+  await page.setViewportSize(viewport(360));
+  await created(page, [status(['running']), doneStatus(SERVER_URL)]);
+  await expect(page.getByTestId('done-server-url')).toHaveText(SERVER_URL, { timeout: 60_000 });
+  const r = await page.getByTestId('done-server-url').evaluate((el) => el.getBoundingClientRect().right);
+  expect(r).toBeLessThanOrEqual(360);
+  const qr = await page.getByTestId('done-qr').evaluate((el) => el.getBoundingClientRect().right);
+  expect(qr).toBeLessThanOrEqual(360);
+  expect(await page.evaluate(textProblems)).toEqual([]);
+});

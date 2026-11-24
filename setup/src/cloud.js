@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The Cloud card: pick Hetzner, DigitalOcean or another provider, check a token, pick a region and
+// a size, create the server. Everything that touches the network goes through the injected gate api.
+import { newSetupCode } from './base32.js';
+import { defaultSize, doCatalog, hetznerCatalog, parseBody, sizesIn } from './catalog.js';
+import { clearResume, loadResume, saveResume } from './resume.js';
+import { block, button, card, codeBlock, field, message, para, selectField, setOptions } from './ui.js';
+
+const NAME_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+// `suslik-` and 4 random [a-z0-9] (contract §7). Bytes >= 252 are skipped so every letter is equally likely.
+export function newServerName(fill) {
+  const rng = fill ?? ((a) => crypto.getRandomValues(a));
+  let tail = '';
+  while (tail.length < 4) {
+    for (const b of rng(new Uint8Array(8))) {
+      if (b < 252 && tail.length < 4) tail += NAME_ALPHABET.charAt(b % 36);
+    }
+  }
+  return 'suslik-' + tail;
+}
+
+function providerMessage(body) {
+  try {
+    const j = parseBody(body);
+    const m = j?.error?.message ?? j?.message;
+    return typeof m === 'string' ? m : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+// What to tell the user for a providerError note.
+export function errorCopy(op, status, body) {
+  if (status === 401) return 'The provider did not accept this token.';
+  if (status === 403 && op === 'create') return 'This token can only read. Create a Read & Write token.';
+  if ((status === 412 || status === 422) && op === 'create') {
+    return 'This size is not available in this region right now. Pick another region or size.';
+  }
+  if (status === 429) return 'The provider is rate limiting; wait a minute and try again.';
+  const m = providerMessage(body);
+  return m === '' ? 'The provider answered ' + status + '.' : 'The provider answered ' + status + ': ' + m;
+}
+
+// The bytes the gate accepts in a provider token (tokenByte, setup/gate/Gate/Wire.lean).
+const TOKEN_RE = new RegExp('^[A-Za-z0-9_.:-]+$');
+export function tokenProblem(token) {
+  if (token === '') return 'Paste the token first.';
+  if (!TOKEN_RE.test(token)) return 'A provider token has only letters, digits and _ . : - in it. Copy it again from the console.';
+  return null;
+}
+
+// What to say when the gate refused to send something (an `invalid` or `ignored` note).
+export function refusalCopy(what) {
+  if (what === 'cloud token') return 'The page could not use this token. Copy it again from the console.';
+  if (what === 'answers') return 'Some of the answers above are missing or cannot be used. Check them and try again.';
+  if (what === 'region' || what === 'size') return 'Pick a region and a size again.';
+  if (what === 'release') return 'This build has no release to install, so it cannot set up a server.';
+  return 'The page could not send this (' + what + '). Reload the page and try again.';
+}
+
+export const TOKEN_ADVICE = 'Create the token in a fresh project, and revoke it after setup.';
+
+export function cloudHowTo(provider) {
+  if (provider === 'hetzner') {
+    return 'In the Hetzner Cloud console open a new project, then Security, API tokens, Generate API token with Read & Write access, and paste it here.';
+  }
+  return 'In the DigitalOcean control panel open a new project, then API, Generate New Token with Read & Write scope, and paste it here.';
+}
+
+// True when the provider definitively refused a create, so no server exists (a lost response,
+// a 5xx, status 0 or a 2xx the gate could not read may still have created one).
+export function createRejected(status) {
+  return status >= 400 && status < 500;
+}
+
+// What the gate must be told again after a reload so Resume and Delete reach the right provider.
+export function resumeContext(known) {
+  return { provider: known.provider, setupCode: known.setupCode };
+}
+
+// The card's phases and what moves between them. Unknown events leave the phase alone.
+//   provider -> token -> checking -> catalog -> ready -> creating -> known;  provider -> other
+//   creating -> lost (the create may have made a server: it is looked up by name) -> known
+export function cloudNext(phase, event) {
+  switch (event) {
+    case 'pickProvider': return phase === 'provider' ? 'token' : phase;
+    case 'pickOther': return phase === 'provider' ? 'other' : phase;
+    case 'check': return phase === 'token' ? 'checking' : phase;
+    case 'tokenOk': return phase === 'checking' ? 'catalog' : phase;
+    case 'tokenRejected': return phase === 'checking' ? 'token' : phase;
+    case 'catalogReady': return phase === 'catalog' ? 'ready' : phase;
+    case 'create': return phase === 'ready' ? 'creating' : phase;
+    case 'createFailed': return phase === 'creating' ? 'ready' : phase;
+    case 'createLost': return phase === 'creating' || phase === 'checking' ? 'lost' : phase;
+    case 'serverKnown': return 'known';
+    case 'deleted': return 'provider';
+    case 'back': return phase === 'token' || phase === 'other' ? 'provider' : phase;
+    default: return phase;
+  }
+}
+
+const LOOKUP_EVERY_MS = 5000;
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+// How old a saved record is, said only when it is older than two days (it may be forgotten).
+export function recordAge(createdAt, now) {
+  const age = now - Date.parse(createdAt ?? '');
+  if (Number.isNaN(age) || age < 48 * HOUR_MS) return null;
+  const days = Math.floor(age / DAY_MS);
+  return 'It was created ' + days + ' days ago.';
+}
+
+function providerName(provider) {
+  return provider === 'hetzner' ? 'Hetzner' : 'DigitalOcean';
+}
+
+export function renderCloud(deps) {
+  const api = deps.api;
+  const saved = deps.loadResume ?? loadResume;
+  const store = deps.saveResume ?? saveResume;
+  const forget = deps.clearResume ?? clearResume;
+  const makeName = deps.newName ?? newServerName;
+  const makeCode = deps.newCode ?? newSetupCode;
+  // A fresh gate (main.js: reset plus the release). Every send below starts from one, so the
+  // gate's provider is the one on screen and nothing typed earlier rides along.
+  const resetGate = deps.resetGate ?? (() => {});
+  const later = deps.later ?? ((f, ms) => { const id = setTimeout(f, ms); return () => clearTimeout(id); });
+  const holds = deps.onServerMaybe ?? (() => {});
+  const released = deps.buildInfo?.release !== null && deps.buildInfo?.release !== undefined;
+
+  const found = saved();
+  // A saved record of a billed server: offer Resume and Delete, never a fresh Create.
+  let known = found !== null && (found.provider === 'hetzner' || found.provider === 'digitalocean') ? found : null;
+  let provider = known === null ? null : known.provider;
+  let phase = known === null ? 'provider' : 'token';
+  let token = '';
+  let checkedToken = '';
+  let error = '';
+  let notice = '';
+  let lostWhy = '';
+  let catalog = null;
+  let parts = [null, null];
+  let region = '';
+  let size = '';
+  let cloudInit = '';
+  let server = known;
+  let wantDelete = false;
+  let confirmingStartOver = false;
+  let stopLookup = null;
+  const answersReady = () => (deps.answersReady ? deps.answersReady() === true : false);
+
+  const body = document.createElement('div');
+  body.className = 'cloud-body';
+  const root = card('Create a server for me', body);
+
+  function go(event) {
+    if (event !== 'deleted') notice = '';
+    phase = cloudNext(phase, event);
+    draw();
+  }
+
+  function fail(text) {
+    error = text;
+    draw();
+  }
+
+  // The gate answers a send it refuses with an `invalid` or `ignored` note, at once: `attempt`
+  // runs the sends and returns the first refusal, or null.
+  let refusal = null;
+  let listening = false;
+  function attempt(send) {
+    refusal = null;
+    listening = true;
+    try { send(); } finally { listening = false; }
+    return refusal;
+  }
+  api.on('invalid', (note) => { if (listening && refusal === null) refusal = note.what; });
+  api.on('ignored', (note) => { if (listening && refusal === null) refusal = note.why; });
+
+  function freshCloud() {
+    resetGate();
+    api.chooseCloud(provider);
+    if (server !== null && server.setupCode) api.setSecret('setupCode', server.setupCode);
+  }
+
+  function sendToken(next) {
+    const t = token.trim();
+    const bad = tokenProblem(t);
+    if (bad !== null) {
+      fail(bad);
+      return;
+    }
+    error = '';
+    freshCloud();
+    const refused = attempt(() => {
+      api.setSecret('cloudToken', t);
+      next();
+    });
+    if (refused !== null) {
+      fail(refusalCopy(refused));
+      return;
+    }
+    checkedToken = t;
+    phase = cloudNext(phase, 'check');
+    draw();
+  }
+
+  function providerChoice() {
+    const pick = (p) => () => {
+      provider = p;
+      resetGate();
+      api.chooseCloud(p);
+      go('pickProvider');
+    };
+    return [
+      para('Pick where the server should live. The page talks to the provider directly; nothing goes through us.'),
+      block('choices', [
+        button('Hetzner', pick('hetzner'), { testid: 'provider-hetzner' }),
+        button('DigitalOcean', pick('digitalocean'), { testid: 'provider-digitalocean' }),
+        button('Another provider', () => {
+          provider = null;
+          resetGate();
+          api.chooseLinux();
+          go('pickOther');
+        }, { testid: 'provider-other' }),
+      ]),
+    ];
+  }
+
+  function tokenField() {
+    return field({
+      label: providerName(provider) + ' API token',
+      testid: 'cloud-token',
+      secret: true,
+      value: token,
+      onInput: (v) => { token = v; },
+    });
+  }
+
+  function terminalLink() {
+    return button('Prefer a terminal? Use the Linux path instead.', () => deps.onLinux(), { kind: 'link' });
+  }
+
+  function tokenStep() {
+    return [
+      para(cloudHowTo(provider)),
+      para(TOKEN_ADVICE),
+      tokenField(),
+      block('actions', [
+        button('Check token', () => sendToken(() => api.checkToken()), { testid: 'cloud-check' }),
+        button('Back', () => go('back'), { kind: 'quiet' }),
+      ]),
+      terminalLink(),
+    ];
+  }
+
+  function startOverChoice() {
+    return confirmingStartOver
+      ? block('choices', [
+        para('Only do this if the provider\'s console shows no server of that name; otherwise it keeps billing you.'),
+        button('Yes, no server exists: start over', startOver, { testid: 'cloud-start-over-confirm', kind: 'quiet' }),
+      ])
+      : button('No server was created: start over', () => { confirmingStartOver = true; draw(); }, { testid: 'cloud-start-over', kind: 'link' });
+  }
+
+  function ageLine(createdAt) {
+    const age = recordAge(createdAt, (deps.now ?? Date.now)());
+    return age === null ? null : para(age);
+  }
+
+  function resumeStep() {
+    return [
+      message('A server named ' + known.serverName + ' was created for this setup and may still be billed to you.', 'info'),
+      ageLine(known.createdAt),
+      para('Enter the token again to carry on with it, or to delete it.'),
+      tokenField(),
+      block('choices', [
+        button('Resume', () => sendToken(() => api.resume(known.serverId ?? '', known.serverName)), { testid: 'cloud-resume' }),
+        button('Delete', () => {
+          wantDelete = true;
+          sendToken(() => api.resume(known.serverId ?? '', known.serverName));
+        }, { testid: 'cloud-delete', kind: 'quiet' }),
+      ]),
+      startOverChoice(),
+    ];
+  }
+
+  // The create may have made a server: the gate looks for it by name on every tick, and the
+  // card ticks until the provider describes it or the user says none exists.
+  function lostStep() {
+    return [
+      message('The provider did not confirm creating ' + server.serverName + ' (' + lostWhy + '), so it may exist and be billed to you. The page is looking for it by name…', 'info'),
+      para('If ' + providerName(provider) + '\'s console shows no server named ' + server.serverName + ', nothing was created.'),
+      startOverChoice(),
+    ];
+  }
+
+  function lookup() {
+    if (stopLookup !== null) return;
+    stopLookup = later(() => {
+      stopLookup = null;
+      if (phase !== 'lost') return;
+      api.tick();
+      lookup();
+    }, LOOKUP_EVERY_MS);
+  }
+
+  function stopLooking() {
+    if (stopLookup !== null) stopLookup();
+    stopLookup = null;
+  }
+
+  function lost(status) {
+    lostWhy = status === 0 ? 'no answer' : 'it answered ' + status;
+    phase = cloudNext(phase, 'createLost');
+    lookup();
+  }
+
+  function startOver() {
+    stopLooking();
+    forget();
+    holds(false);
+    server = null;
+    known = null;
+    confirmingStartOver = false;
+    wantDelete = false;
+    error = '';
+    go('deleted');
+  }
+
+  function readyStep() {
+    const here = sizesIn(catalog.sizes, region);
+    const regionSelect = selectField({
+      label: 'Region',
+      testid: 'cloud-region',
+      options: catalog.regions,
+      value: region,
+      onChange: (v) => {
+        region = v;
+        size = defaultSize(catalog.sizes, region) ?? '';
+        const select = body.querySelector('select[data-testid="cloud-size"]');
+        setOptions(select, sizesIn(catalog.sizes, region), size);
+      },
+    });
+    const sizeSelect = selectField({
+      label: 'Size',
+      testid: 'cloud-size',
+      options: here,
+      value: size,
+      onChange: (v) => { size = v; },
+    });
+    return [
+      message('Token accepted.', 'info'),
+      regionSelect,
+      sizeSelect,
+      para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.'),
+      deps.aiStep ? deps.aiStep() : null,
+      gated.create = button('Create', create, { testid: 'cloud-create', disabled: !released || !answersReady() }),
+      released ? null : para('This development build cannot create servers.'),
+      gated.hint = answersHint(),
+    ];
+  }
+
+  function create() {
+    if (size === '' || region === '' || !answersReady() || phase !== 'ready') return;
+    // One name and one setup code per server that may exist: a record still held is reused.
+    const record = server ?? { provider, serverId: null, serverName: makeName(), setupCode: makeCode(), createdAt: new Date().toISOString() };
+    store(record);
+    server = record;
+    holds(true);
+    error = '';
+    freshCloud();
+    api.setSecret('cloudToken', checkedToken);
+    phase = cloudNext(phase, 'create');
+    const refused = attempt(() => api.create({ region, size, name: record.serverName }));
+    if (refused === 'create already sent') {
+      lost(0);
+      draw();
+      return;
+    }
+    if (refused !== null) {
+      // Nothing was sent: no server exists.
+      forget();
+      server = null;
+      holds(false);
+      phase = cloudNext(phase, 'createFailed');
+      fail(refusalCopy(refused));
+      return;
+    }
+    draw();
+  }
+
+  function otherStep() {
+    const parts2 = [
+      para('Create an Ubuntu 24.04 server with at least 2 GB of memory (4 GB recommended: the memory graph runs a local model that needs about 2 GB) at any provider. In its create-server form, paste this as cloud-init (also called user data):'),
+    ];
+    if (cloudInit === '') {
+      if (deps.aiStep) parts2.push(deps.aiStep());
+      parts2.push(gated.show = button('Show the cloud-init', () => {
+        if (!answersReady()) return;
+        error = '';
+        resetGate();
+        api.chooseLinux();
+        api.setSecret('setupCode', makeCode());
+        const refused = attempt(() => api.renderCloudInit());
+        if (refused !== null) fail(refusalCopy(refused));
+      }, { testid: 'cloud-init-show', disabled: !answersReady() }));
+      parts2.push(gated.hint = answersHint());
+    } else {
+      parts2.push(codeBlock(cloudInit, 'cloud-init'));
+      parts2.push(para('It holds your keys, so keep it to the provider\'s form. Then paste the new server\'s address below.'));
+      if (deps.linuxStep) parts2.push(deps.linuxStep());
+    }
+    parts2.push(button('Back', () => go('back'), { kind: 'quiet' }));
+    return parts2;
+  }
+
+  // The controls that wait for the answers. Answer changes update them in place: redrawing the
+  // card would move the answers' own inputs and take the focus from the one being typed in.
+  let gated = {};
+  function answersHint() {
+    const hint = para('Fill in the questions first; this unlocks when they are answered.');
+    hint.hidden = answersReady();
+    return hint;
+  }
+  function answersChanged() {
+    const ok = answersReady();
+    if (gated.create) gated.create.disabled = !released || !ok;
+    if (gated.show) gated.show.disabled = !ok;
+    if (gated.hint) gated.hint.hidden = ok;
+  }
+
+  function draw() {
+    gated = {};
+    let items = [];
+    if (phase === 'provider') items = providerChoice();
+    else if (phase === 'token') items = known === null ? tokenStep() : resumeStep();
+    else if (phase === 'checking') items = [message('Checking the token…', 'info')];
+    else if (phase === 'catalog') items = [message('Loading regions and sizes…', 'info')];
+    else if (phase === 'ready') items = readyStep();
+    else if (phase === 'creating') items = [message('Creating ' + server.serverName + '…', 'info')];
+    else if (phase === 'lost') items = lostStep();
+    else if (phase === 'known') items = [message('Server ' + server.serverName + ' is ready to set up.', 'info')];
+    else if (phase === 'other') items = otherStep();
+    if (error !== '') items.unshift(message(error, 'error'));
+    if (notice !== '') items.unshift(message(notice, 'info'));
+    body.replaceChildren(...items.filter((i) => i !== null));
+  }
+
+  api.on('tokenOk', () => {
+    go('tokenOk');
+    if (phase === 'catalog') api.loadCatalog();
+  });
+  api.on('tokenRejected', () => {
+    phase = cloudNext(phase, 'tokenRejected');
+    fail(errorCopy('check', 401, ''));
+  });
+  api.on('catalog', (note) => {
+    parts = note.part === 1 ? [note.body, parts[1]] : [parts[0], note.body];
+    if (parts[0] === null || parts[1] === null) return;
+    try {
+      catalog = provider === 'hetzner' ? hetznerCatalog(parts[0], parts[1]) : doCatalog(parts[0], parts[1]);
+    } catch (e) {
+      phase = 'token';
+      fail('The provider sent a catalog this page could not read.');
+      return;
+    }
+    region = catalog.regions.length > 0 ? catalog.regions[0].id : '';
+    size = defaultSize(catalog.sizes, region) ?? '';
+    parts = [null, null];
+    go('catalogReady');
+  });
+  api.on('serverKnown', (note) => {
+    if (phase === 'other') return; // another provider's server, typed in: main.js shows its progress
+    stopLooking();
+    error = '';
+    if (server !== null) {
+      server = { ...server, serverId: String(note.id), serverName: note.name ?? server.serverName };
+      store(server);
+    }
+    go('serverKnown');
+    if (wantDelete) {
+      wantDelete = false;
+      api.deleteServer();
+      return;
+    }
+    deps.onCreated({ provider, id: String(note.id), name: note.name, host: note.host });
+  });
+  api.on('deleted', () => {
+    stopLooking();
+    notice = 'Deleted. Nothing more is billed for it.';
+    forget();
+    holds(false);
+    server = null;
+    known = null;
+    wantDelete = false;
+    go('deleted');
+  });
+  api.on('providerError', (note) => {
+    if (note.op === 'create') {
+      if (createRejected(note.status)) {
+        forget();
+        server = null;
+        holds(false);
+        phase = cloudNext(phase, 'createFailed');
+        fail(errorCopy(note.op, note.status, note.body));
+      } else {
+        lost(note.status);
+        draw();
+      }
+      return;
+    }
+    if (note.op === 'findServer' && note.status !== 401 && (phase === 'lost' || phase === 'checking')) {
+      // Nothing by that name yet, or the lookup failed: keep looking.
+      if (phase === 'checking') lost(0);
+      else lookup();
+      fail(note.status === 200
+        ? 'No server named ' + server.serverName + ' was found at ' + providerName(provider) + ' yet.'
+        : errorCopy(note.op, note.status, note.body));
+      return;
+    }
+    if (note.op === 'linuxAnswers') return; // the progress view's
+    wantDelete = false;
+    if (phase === 'checking' || phase === 'catalog') phase = 'token';
+    fail(errorCopy(note.op, note.status, note.body));
+  });
+  api.on('cloudInit', (note) => {
+    cloudInit = note.text;
+    draw();
+  });
+
+  const onUnload = (e) => {
+    const holdsServer = server !== null && !(deps.isDone?.() ?? false);
+    if (holdsServer) e.preventDefault();
+  };
+  window.addEventListener('beforeunload', onUnload);
+  if (deps.onDispose) {
+    deps.onDispose(() => {
+      stopLooking();
+      window.removeEventListener('beforeunload', onUnload);
+    });
+  }
+
+  if (known !== null) {
+    const ctx = resumeContext(known);
+    api.chooseCloud(ctx.provider);
+    if (ctx.setupCode) api.setSecret('setupCode', ctx.setupCode);
+    holds(true);
+  }
+  if (deps.onAnswersChange) deps.onAnswersChange(answersChanged);
+  draw();
+  return root;
+}

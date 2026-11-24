@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The only place that makes an <a>. A link is made only for a URL on this list.
+const LINK_PREFIXES = [
+  'suslik://pair?',
+  'https://github.com/jagajaga/',
+  'https://console.hetzner.cloud/',
+  'https://cloud.digitalocean.com/',
+  'https://console.anthropic.com/',
+  'https://platform.openai.com/',
+  'https://claude.ai/',
+  'https://auth.openai.com/',
+];
+
+const LINKS_BAD_RE = new RegExp('[\\s\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');
+
+// Returns url when it is safe to link, else null. Whitespace, control characters and backslashes
+// are refused so the browser cannot read the URL differently from this check.
+export function safeLink(url) {
+  if (typeof url !== 'string') return null;
+  if (LINKS_BAD_RE.test(url)) return null;
+  return LINK_PREFIXES.some((p) => url.startsWith(p)) ? url : null;
+}
+
+// An <a> with the text as text; null when the URL is not safe. https links open in a new tab so
+// the page (and a running setup) stays; the app link does not.
+export function anchor(text, url, doc = document) {
+  const href = safeLink(url);
+  if (href === null) return null;
+  const a = doc.createElement('a');
+  a.textContent = text;
+  a.href = href;
+  a.setAttribute('rel', 'noopener noreferrer');
+  if (href.startsWith('https://')) a.setAttribute('target', '_blank');
+  return a;
+}

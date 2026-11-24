@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The C toolchain the gate's WebAssembly module is built with (wasm/build.sh reads this file).
+# The sha256 is GitHub's published digest of the release asset, checked against the download:
+# https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34
+WASI_SDK_VERSION=34
+WASI_SDK_TARBALL=wasi-sdk-34.0-x86_64-linux.tar.gz
+WASI_SDK_URL=https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz
+WASI_SDK_SHA256=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4

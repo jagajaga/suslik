@@ -97,6 +97,9 @@ PROGRAMS = {
                                   "base of the graph service and feeder image (graphiti/memgraph)"),
     "caddy": ("Apache-2.0", "https://github.com/caddyserver/caddy", "web front and internal proxies"),
     "authelia/authelia": ("Apache-2.0", "https://github.com/authelia/authelia", "sign-in service"),
+    "coaurora": ("MIT", "https://github.com/jagajaga/coaurora",
+                 "the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` "
+                 "and inlined into the page"),
     "couchdb": ("Apache-2.0", "https://github.com/apache/couchdb", "database of the sync module"),
     "tailscale/tailscale": ("BSD-3-Clause", "https://github.com/tailscale/tailscale", "service; its CLI is copied into the gateway image"),
     "rclone/rclone": ("MIT", "https://github.com/rclone/rclone", "binary copied into images"),
@@ -198,6 +201,12 @@ def programs(root: str) -> dict[str, dict]:
     for d in pins.downloads(root):
         e = out.setdefault(d["name"], {"versions": set(), "kind": "download"})
         e["versions"].add(d["version"][:12] if "commit" in d["sums"] else d["version"])
+    # Code vendored into the tree: setup/vendor/<name>/VERSION is "<version> <commit>" then file sums.
+    vendor = os.path.join(root, "setup", "vendor")
+    for name in sorted(os.listdir(vendor)) if os.path.isdir(vendor) else []:
+        head = _read(root, f"setup/vendor/{name}/VERSION").split("\n", 1)[0].split()
+        e = out.setdefault(name, {"versions": set(), "kind": "vendored"})
+        e["versions"].add(f"{head[0]} ({head[1][:12]})")
     return out
 
 

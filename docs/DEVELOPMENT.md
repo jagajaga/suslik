@@ -17,6 +17,7 @@ make ci            # the three above: what a pull request must pass
 make guard         # only the guard tests: public-tree export with gitleaks, pins, licences
 make test-clean    # the unit tests on the committed tree in clean python 3.11 and 3.12 containers
 make go            # the Go tools: modules verify, offline build is reproducible
+make setup-page    # the setup page: re-check the gate's proofs, build gate.wasm, test and build the page (needs lake, node)
 make e2e           # the from-scratch install test, quick profile (about 15 minutes)
 make e2e-full      # ... with the media, sync and Google modules and domain mode
 ```
@@ -34,7 +35,7 @@ and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your mac
 |---|---|---|
 | `test.yml` | `make lint`, `make guard` (the public-tree export and its gitleaks scan, pins, licences), gitleaks on the new commits | every push and pull request |
 | | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Memgraph | every push and pull request |
-| | `make compose`, `make go`, the `suslik.yml` suites, the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
+| | `make compose`, `make go`, the `suslik.yml` suites, `make setup-page` (`setup.yml`), the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
 | | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |

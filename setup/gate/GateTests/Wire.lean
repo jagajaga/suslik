@@ -1,0 +1,174 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+import Gate.Wire
+import GateTests.Fixtures
+
+open Fixtures
+
+/-! # The wire format and `stepBytes` -/
+
+/-- Decoding the encoding gives back an input with the same encoding (`encodeInput` is
+injective by construction: a tag, then fixed or length-prefixed fields). -/
+def roundtrips (i : Input) : Bool :=
+  match decodeInput (encodeInput i) with
+  | some j => encodeInput j == encodeInput i
+  | none => false
+
+def ip : IPv4 := ⟨203, 0, 113, 7⟩
+
+/-- One input per event tag, plus each code of the coded fields. -/
+def everyInput : List Input :=
+  [ .event (.chooseCloud .hetzner), .event (.chooseCloud .digitalocean), .event .chooseLinux
+  , .setSecret .cloudToken b!"tok", .setSecret .anthropicKey b!"sk-ant", .setSecret .openaiKey b!"sk"
+  , .setSecret .setupCode b!"CODE", .setSecret .fetchToken b!"ghp", .setSecret .signinCode []
+  , .event (.setAnswer .ownerName zoe), .event (.setAnswer .ownerTz b!"Europe/Berlin")
+  , .event (.setAnswer .aiProvider b!"openai-key"), .event (.setAnswer .monthlyLimit [])
+  , .event (.setAnswer .setupPageOrigin b!"https://example.github.io")
+  , .event (.setRelease release false), .event (.setRelease release true)
+  , .event .checkToken, .event .loadCatalog, .event (.create b!"fsn1" b!"cx22" b!"suslik-ab12")
+  , .event .tick, .event .delete, .event (.setLinuxServer b!" 203.0.113.7 ")
+  , .event (.resume b!"4711" b!"suslik-ab12"), .event (.resume [] []), .event .sendLinuxAnswers
+  , .event .renderCloudInit, .event (.serverShown ip), .event .sendSigninCode, .event .retry
+  , .event (.response 0xfedcba98 404 hetznerCreated), .event (.response 1 0 [])
+  , .event (.netError 0x01020304) ]
+
+#guard everyInput.all roundtrips
+-- the tags, in order
+#guard everyInput.map (fun i => (encodeInput i).head?) =
+  [1, 1, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17,
+    200, 200, 201].map some
+-- exact layouts
+#guard encodeInput (.event (.chooseCloud .digitalocean)) = [1, 2]
+#guard encodeInput (.setSecret .setupCode b!"AB") = [3, 4, 2, 0, 0, 0, 65, 66]
+#guard encodeInput (.event (.serverShown ip)) = [15, 203, 0, 113, 7]
+#guard encodeInput (.event (.response 0x01020304 0x0506 b!"x")) = [200, 4, 3, 2, 1, 6, 5, 1, 0, 0, 0, 120]
+#guard encodeInput (.event (.netError 258)) = [201, 2, 1, 0, 0]
+#guard encodeInput (.event .renderCloudInit) = [14]
+#guard (encodeInput (.event (.setRelease release true))).getLast? = some 1
+-- a secretSet event is written as an empty setSecret, which is not the event step sees
+#guard encodeEvent (.secretSet .openaiKey) = [3, 3, 0, 0, 0, 0]
+
+-- malformed: unknown tags and codes, short fields, bytes left over
+#guard decodeInput [] |>.isNone
+#guard decodeInput [14, 0] |>.isNone
+#guard decodeInput [18] |>.isNone
+#guard decodeInput [0] |>.isNone
+#guard decodeInput [1, 3] |>.isNone
+#guard decodeInput [1, 1, 0] |>.isNone
+#guard decodeInput [3, 7, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [4, 6, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [3, 1, 2, 0, 0, 0, 97] |>.isNone
+#guard decodeInput [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2] |>.isNone
+#guard decodeInput [15, 1, 2, 3] |>.isNone
+#guard decodeInput [200, 1, 0, 0, 0, 200] |>.isNone
+#guard decodeInput [9, 0] |>.isNone
+
+/-! ## Output -/
+
+def rendered : Rendered :=
+  ⟨7, .post, b!"https://api.hetzner.cloud/v1/servers", [(b!"Authorization", b!"Bearer t"), (b!"A", [])], b!"{}"⟩
+
+def everyItem : List Item :=
+  [ .request rendered, .request ⟨0, .get, [], [], []⟩, .request ⟨1, .delete, b!"u", [], []⟩
+  , .tokenOk, .tokenRejected 401, .catalog 1 b!"{}", .catalog 2 []
+  , .serverKnown b!"4711" b!"suslik-ab12" b!"203.0.113.7", .serverKnown [] [] []
+  , .providerError 4 0 [], .providerError 11 502 b!"bad", .status 200 statusRunning, .deleted
+  , .invalid b!"event", .ignored b!"no server", .answersAccepted, .posted 10 200
+  , .cloudInit b!"#cloud-config\n", .cloudInit [] ]
+
+#guard (decodeOutput (encodeOutput everyItem)).map encodeOutput = some (encodeOutput everyItem)
+#guard (decodeOutput (encodeOutput [])).map List.length = some 0
+#guard encodeOutput [.tokenOk, .deleted] = [2, 0, 0, 0, 2, 8]
+#guard encodeOutput [.posted 10 0x0102] = [1, 0, 0, 0, 13, 10, 2, 1]
+-- trailing bytes, a short item, an unknown kind
+#guard decodeOutput (encodeOutput [.tokenOk] ++ [0]) |>.isNone
+#guard decodeOutput [1, 0, 0, 0, 3, 1] |>.isNone
+#guard decodeOutput [1, 0, 0, 0, 12] |>.isNone
+#guard decodeOutput [1, 0, 0, 0, 14] |>.isNone
+#guard encodeOutput [.cloudInit b!"ab"] = [1, 0, 0, 0, 12, 2, 0, 0, 0, 97, 98]
+
+/-! ## `stepBytes` -/
+
+def runBytes (g : Gate) : List Input → Gate × List (List Item)
+  | [] => (g, [])
+  | i :: is =>
+    let (g1, xs) := stepList g (encodeInput i)
+    let (g2, rest) := runBytes g1 is
+    (g2, xs :: rest)
+
+def outs (is : List Input) : List (List Item) := (runBytes initGate is).2
+def gateAfter (is : List Input) : Gate := (runBytes initGate is).1
+
+def Item.isInvalid : Item → Bool | .invalid _ => true | _ => false
+def Item.isRequest : Item → Bool | .request _ => true | _ => false
+def Item.what : Item → Bytes | .invalid w => w | .ignored w => w | _ => []
+
+def code52 : Bytes := List.replicate 26 65 ++ List.replicate 26 55   -- A…A7…7
+
+-- R13: each secret kind's value is checked before it is stored
+#guard secretOk .cloudToken b!"hcloud_A-1.b:2"
+#guard !secretOk .cloudToken []
+#guard !secretOk .cloudToken b!"a b"
+#guard !secretOk .cloudToken b!"a\"b"
+#guard !secretOk .anthropicKey b!"sk-ant\n"
+#guard !secretOk .openaiKey "k\u00e9y".toUTF8.toList
+#guard !secretOk .fetchToken b!"ghp/x"
+#guard secretOk .setupCode code52
+#guard !secretOk .setupCode (code52.drop 1)
+#guard !secretOk .setupCode (49 :: code52.drop 1)       -- '1' is not base32
+#guard !secretOk .setupCode (97 :: code52.drop 1)       -- nor is 'a'
+#guard secretOk .signinCode b!"pasted#code_1.x-y"
+#guard secretOk .signinCode (List.replicate 512 97)
+#guard !secretOk .signinCode (List.replicate 513 97)
+#guard !secretOk .signinCode []
+#guard !secretOk .signinCode b!"a$b"
+
+-- a refused secret gives one `invalid` and is not stored; step never sees it
+#guard (outs [.setSecret .cloudToken b!"a b"]).map (·.map Item.what) = [[b!"cloud token"]]
+#guard ((gateAfter [.setSecret .cloudToken b!"a b"]).σ.get .cloudToken).isNone
+#guard (gateAfter [.setSecret .cloudToken b!"a b"]).s.haveSecret.isEmpty
+#guard (gateAfter [.setSecret .cloudToken b!"tok"]).σ.get .cloudToken = some b!"tok"
+#guard (gateAfter [.setSecret .cloudToken b!"tok"]).s.haveSecret.length = 1
+-- a later value replaces the earlier one
+#guard (gateAfter [.setSecret .cloudToken b!"t1", .setSecret .cloudToken b!"t2"]).σ.get .cloudToken
+  = some b!"t2"
+-- an undecodable event changes nothing and says so
+#guard (stepList initGate [18]).2.map Item.what = [b!"event"]
+
+-- the token goes out in the request, filled in by render
+def tokenCheck : List Input :=
+  [.event (.chooseCloud .hetzner), .setSecret .cloudToken b!"tok", .event .checkToken]
+#guard match (outs tokenCheck).getLast? with
+  | some [.request r] => r.url == b!"https://api.hetzner.cloud/v1/locations"
+      && r.headers == [(b!"Authorization", b!"Bearer tok")]
+  | _ => false
+-- and the answer reaches step
+#guard (outs (tokenCheck ++ [.event (.response 1 200 b!"{}")])).getLast?.map encodeItems
+  = some (encodeItems [.tokenOk])
+
+/-! ## The cloud-init, filled in for the page -/
+
+def otherProvider : List Input :=
+  [ .event .chooseLinux, .setSecret .setupCode code52, .setSecret .anthropicKey b!"sk-ant-x"
+  , .event (.setAnswer .ownerName zoe), .event (.setAnswer .ownerTz b!"Europe/Berlin")
+  , .event (.setAnswer .aiProvider b!"anthropic-key")
+  , .event (.setAnswer .setupPageOrigin b!"https://example.github.io")
+  , .event (.setRelease release false) ]
+
+def Item.cloudInitText : Item → Option Bytes | .cloudInit t => some t | _ => none
+
+-- one cloud-init item, no request; the secrets are filled in
+#guard match (outs (otherProvider ++ [.event .renderCloudInit])).getLast? with
+  | some [.cloudInit t] => b!"#cloud-config\nwrite_files:".isPrefixOf t
+  | _ => false
+-- exactly the bytes `render` gives the parts step returned
+#guard ((outs (otherProvider ++ [.event .renderCloudInit])).getLast?.bind (·.head?)).bind Item.cloudInitText
+  = (match step (gateAfter otherProvider).s .renderCloudInit with
+     | (_, _, [.cloudInit ps]) => Part.renderList (gateAfter otherProvider).σ ps
+     | _ => none)
+-- the AI key's value is in it (base64 inside the answers file): not the parts' placeholder
+#guard ((outs (otherProvider ++ [.event .renderCloudInit])).getLast?.bind (·.head?)).bind Item.cloudInitText
+  ≠ ((outs ((otherProvider.filter (fun | .setSecret .anthropicKey _ => false | _ => true))
+      ++ [.setSecret .anthropicKey b!"sk-ant-y", .event .renderCloudInit])).getLast?.bind (·.head?)).bind
+      Item.cloudInitText
+-- the gate is left as it was
+#guard (gateAfter (otherProvider ++ [.event .renderCloudInit])).s.nextId = (gateAfter otherProvider).s.nextId

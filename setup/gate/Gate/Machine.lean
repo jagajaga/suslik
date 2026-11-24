@@ -1,0 +1,642 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+import Gate.Provider
+
+/-!
+# The gate's state machine
+
+`step s e` is everything the page can make the gate do: it takes the state and one event (a
+click, a typed value, a timer tick, the answer to an earlier request) and returns the new state,
+the requests to send and notes for the page. The state never holds a secret value: it records
+which secrets the user has given (`haveSecret`), and requests name them as `Part.secret`, filled
+in from `Secrets` only when a request leaves the gate (`render`).
+
+Each event has its own small function (`onCreate`, `onTick`, …) and `step` only dispatches,
+so that proofs about `step` go by cases on the event.
+
+Rules, each with tests in `GateTests/Machine.lean`:
+* the mode (cloud at one provider, or Linux) is chosen once;
+* a create is sent at most once (`createIssued`), and only with every answer passing contract
+  §1, a valid release, the secrets it needs (cloud token, setup code, the AI key `AI_PROVIDER`
+  names, the fetch token for a pre-release) and valid slugs and name; a provider's 4xx means no
+  server was made, and allows another;
+* the server's address comes only from the provider's response to a pending create, get or
+  find (`Provider.parseFor`), or from the user's typed address in Linux mode; every change of
+  it hides it again (`serverShown := false`) and is announced (`serverKnown`);
+* nothing is sent to the server until the page reports it has shown the address
+  (`serverShown ip`, accepted only for the current server's address); status polls alternate between the sslip.io and nip.io names until one
+  answers 200, 403 or 410, then keep that one;
+* a lost create response (`netError`) is followed by a lookup by name, never a second create;
+* in Linux mode (Other provider), `renderCloudInit` returns the cloud-init a create would send,
+  under the same conditions less the cloud token, as a note to the page; it sends nothing.
+-/
+
+/-! ## State, events and notes -/
+
+inductive Mode
+  | none
+  | cloud (p : Provider)
+  | linux
+  deriving DecidableEq
+
+structure State where
+  mode : Mode
+  /-- The id of the next request. -/
+  nextId : UInt32
+  /-- Requests sent and not yet answered. -/
+  pending : List (UInt32 × Op)
+  /-- The public answers as given; checked whenever they are used (`answersReady`). -/
+  answers : List (AnswerKey × Bytes)
+  /-- The secrets the user has given. Their values are not here. -/
+  haveSecret : List SecretKind
+  release : Option Release
+  createIssued : Bool
+  server : Option ServerRef
+  /-- The page has drawn `server`'s address (`data-testid="server-address"`). -/
+  serverShown : Bool
+  /-- The name the next status request goes to. -/
+  serverDomain : ServerDomain
+  linuxAnswersSent : Bool
+  /-- A pre-release build: the fetch token is needed (contract §6). -/
+  prerelease : Bool
+  /-- A status request was answered (200, 403 or 410), so `serverDomain` stays. -/
+  domainKnown : Bool
+  /-- Where each pending status request went. -/
+  statusDomains : List (UInt32 × ServerDomain)
+  /-- The name sent with the create, for finding the server after a lost response. -/
+  createdName : Bytes
+  /-- The server id a reloaded page asked to resume (`getServer`), until the provider describes it. -/
+  resumeId : Option Bytes
+
+def State.init : State where
+  mode := .none
+  nextId := 1
+  pending := []
+  answers := []
+  haveSecret := []
+  release := none
+  createIssued := false
+  server := none
+  serverShown := false
+  serverDomain := .sslip
+  linuxAnswersSent := false
+  prerelease := false
+  domainKnown := false
+  statusDomains := []
+  createdName := []
+  resumeId := none
+
+inductive Event
+  | chooseCloud (p : Provider)
+  | chooseLinux
+  /-- The user gave the secret `k`; the value goes to `Secrets`, not to `step`. -/
+  | secretSet (k : SecretKind)
+  | setAnswer (k : AnswerKey) (v : Bytes)
+  | setRelease (r : Release) (prerelease : Bool)
+  | checkToken
+  | loadCatalog
+  | create (region size name : Bytes)
+  | tick
+  | delete
+  | setLinuxServer (text : Bytes)
+  /-- A reloaded page resumes its server: the provider's id, or empty and the create's name. -/
+  | resume (serverId name : Bytes)
+  | sendLinuxAnswers
+  /-- Other provider (Linux mode): the cloud-init to paste into the provider's create-server
+  form, as `Note.cloudInit`. -/
+  | renderCloudInit
+  /-- The page has drawn the server's address `ip` (`data-testid="server-address"`); on the
+  wire, the four octets in order. Ignored unless `ip` is the current server's address, so a
+  late report for an earlier server cannot mark a new one as shown. -/
+  | serverShown (ip : IPv4)
+  | sendSigninCode
+  | retry
+  | response (id : UInt32) (status : UInt16) (body : Bytes)
+  | netError (id : UInt32)
+
+inductive Note
+  | tokenOk
+  | tokenRejected (status : UInt16)
+  | catalog (part : Op) (body : Bytes)
+  | serverKnown (s : ServerRef)
+  /-- A provider (or, for `linuxAnswers`, the server) refused; status 0: no answer. -/
+  | providerError (op : Op) (status : UInt16) (body : Bytes)
+  /-- The answer to a status request; status 0: no answer. -/
+  | status (http : UInt16) (body : Bytes)
+  | deleted
+  | invalid (what : Bytes)
+  | ignored (why : Bytes)
+  | answersAccepted
+  /-- The answer to a `signinCode` or `retry` request; status 0: no answer. -/
+  | posted (op : Op) (http : UInt16)
+  /-- The cloud-init for a server made at another provider (`renderCloudInit`), as parts:
+  `step` never sees a secret, so the wire fills them in for the page (`Gate.Wire`). It is
+  returned to the page only, never sent (`cloud_init_note_local`). -/
+  | cloudInit (ps : List Part)
+
+abbrev Out := State × List Request × List Note
+
+def ignore (s : State) (why : Bytes) : Out := (s, [], [.ignored why])
+def refuse (s : State) (what : Bytes) : Out := (s, [], [.invalid what])
+
+/-! ## Small helpers -/
+
+def hasKind (k : SecretKind) : List SecretKind → Bool
+  | [] => false
+  | k' :: rest => if k = k' then true else hasKind k rest
+
+def hasAll (ks owned : List SecretKind) : Bool :=
+  match ks with
+  | [] => true
+  | k :: rest => hasKind k owned && hasAll rest owned
+
+def State.has (s : State) (k : SecretKind) : Bool := hasKind k s.haveSecret
+
+def lookupOp (id : UInt32) : List (UInt32 × Op) → Option Op
+  | [] => none
+  | (i, op) :: rest => if i = id then some op else lookupOp id rest
+
+def lookupDomain (id : UInt32) : List (UInt32 × ServerDomain) → Option ServerDomain
+  | [] => none
+  | (i, d) :: rest => if i = id then some d else lookupDomain id rest
+
+def dropId {α : Type} (id : UInt32) : List (UInt32 × α) → List (UInt32 × α)
+  | [] => []
+  | (i, x) :: rest => if i = id then dropId id rest else (i, x) :: dropId id rest
+
+def opPending (op : Op) : List (UInt32 × Op) → Bool
+  | [] => false
+  | (_, o) :: rest => if o = op then true else opPending op rest
+
+def dropAnswer (k : AnswerKey) : List (AnswerKey × Bytes) → List (AnswerKey × Bytes)
+  | [] => []
+  | (k', v) :: rest => if k = k' then dropAnswer k rest else (k', v) :: dropAnswer k rest
+
+def isOk (st : UInt16) : Bool := 200 ≤ st && st < 300
+
+def ServerDomain.twin : ServerDomain → ServerDomain
+  | .sslip => .nip
+  | .nip => .sslip
+
+/-! ## The answers (contract §1) -/
+
+/-- An IANA time zone name: `[-A-Za-z0-9_+/]{1,64}`. -/
+def tzOk (v : Bytes) : Bool :=
+  match v with
+  | [] => false
+  | _ :: _ =>
+    lenLe 64 v && allBytes (fun c => isUpper c || isLower c || isDigit c
+      || c = 95 || c = 43 || c = 47 || c = 45) v
+
+def aiProviderOk (v : Bytes) : Bool :=
+  Bytes.beq v b!"anthropic-key" || Bytes.beq v b!"openai-key"
+    || Bytes.beq v b!"claude-subscription" || Bytes.beq v b!"chatgpt-subscription"
+
+/-- Empty, or `[1-9][0-9]{0,6}`. -/
+def limitOk : Bytes → Bool
+  | [] => true
+  | c :: rest => 49 ≤ c && c ≤ 57 && lenLe 6 rest && allBytes isDigit rest
+
+def isOriginHostByte (c : UInt8) : Bool := isLower c || isDigit c || c = 46 || c = 45
+
+/-- The rest of `[a-z0-9.-]+(:[0-9]+)?` after its first byte. -/
+def hostPortRest : Bytes → Bool
+  | [] => true
+  | c :: rest =>
+    if c = 58 then
+      match rest with
+      | [] => false
+      | _ :: _ => allBytes isDigit rest
+    else isOriginHostByte c && hostPortRest rest
+
+/-- `^https://[a-z0-9.-]+(:[0-9]+)?$`. -/
+def originOk (v : Bytes) : Bool :=
+  match Bytes.stripPrefix b!"https://" v with
+  | some (c :: rest) => isOriginHostByte c && hostPortRest rest
+  | _ => false
+
+/-- Whether `v` may be sent as the answer `k`: the installer's characters (`answerValueOk`) and
+contract §1's pattern for the key. `OWNER_NAME` may not be empty. -/
+def answerOk (k : AnswerKey) (v : Bytes) : Bool :=
+  answerValueOk k v &&
+    match k with
+    | .ownerName => !(Bytes.beq v [])
+    | .ownerTz => tzOk v
+    | .aiProvider => aiProviderOk v
+    | .monthlyLimit => limitOk v
+    | .setupPageOrigin => originOk v
+
+def allAnswersOk : List (AnswerKey × Bytes) → Bool
+  | [] => true
+  | (k, v) :: rest => answerOk k v && allAnswersOk rest
+
+def present (k : AnswerKey) (pub : List (AnswerKey × Bytes)) : Bool :=
+  match lookupAnswer k pub with
+  | some _ => true
+  | none => false
+
+/-- The AI secrets `AI_PROVIDER` needs (R4): `anthropicKey` for `anthropic-key`, `openaiKey`
+for `openai-key`, none for the subscriptions. -/
+def aiSecretsOk (s : State) : Bool :=
+  match lookupAnswer .aiProvider s.answers with
+  | some prov => hasAll (aiKeys (some prov) false) s.haveSecret
+  | none => false
+
+/-- Every answer given passes contract §1, the required ones are there, and so are the AI
+secrets they name. -/
+def answersReady (s : State) : Bool :=
+  allAnswersOk s.answers && present .ownerName s.answers && present .ownerTz s.answers
+    && present .aiProvider s.answers && aiSecretsOk s
+
+/-! ## Sending -/
+
+/-- Sends a provider call: a new id, recorded as pending. -/
+def sendProvider (s : State) (p : Provider) (c : Call) : Out :=
+  if c.ok then
+    let id := s.nextId
+    ({ s with nextId := id + 1, pending := (id, c.op) :: s.pending }, [p.request id c], [])
+  else refuse s b!"request"
+
+/-- The server's address, when the page has shown it and the setup code is there. -/
+def shownIp (s : State) : Option IPv4 :=
+  if s.serverShown && s.has .setupCode then
+    match s.server with
+    | some srv => srv.ip
+    | none => none
+  else none
+
+/-- Sends a call to the shown server at `serverDomain`. -/
+def sendServer (s : State) (ip : IPv4) (c : ServerCall) : State × List Request :=
+  let id := s.nextId
+  ({ s with nextId := id + 1, pending := (id, c.op) :: s.pending },
+    [serverRequest ip s.serverDomain id c])
+
+/-- Replaces the server. A change hides the address again, starts the status polls over at
+`domain` and is announced. -/
+def setServer (s : State) (srv : ServerRef) (domain : ServerDomain) : State × List Note :=
+  if optServerBeq s.server (some srv) then (s, [])
+  else
+    let sameIp := match s.server with
+      | some old => optIpBeq old.ip srv.ip
+      | none => false
+    ({ s with
+        server := some srv
+        serverShown := false
+        linuxAnswersSent := if sameIp then s.linuxAnswersSent else false
+        serverDomain := if sameIp then s.serverDomain else domain
+        domainKnown := if sameIp then s.domainKnown else false },
+      [.serverKnown srv])
+
+/-! ## Events -/
+
+def onChooseCloud (s : State) (p : Provider) : Out :=
+  match s.mode with
+  | .none => ({ s with mode := .cloud p }, [], [])
+  | _ => ignore s b!"mode already chosen"
+
+def onChooseLinux (s : State) : Out :=
+  match s.mode with
+  | .none => ({ s with mode := .linux }, [], [])
+  | _ => ignore s b!"mode already chosen"
+
+def onSecretSet (s : State) (k : SecretKind) : Out :=
+  if s.has k then (s, [], []) else ({ s with haveSecret := k :: s.haveSecret }, [], [])
+
+/-- Stores the answer; a value contract §1 refuses is stored too (so that a create cannot use an
+older, valid one the user has since replaced) and reported `invalid`; `answersReady` keeps it
+from being sent. -/
+def onSetAnswer (s : State) (k : AnswerKey) (v : Bytes) : Out :=
+  let s' := { s with answers := (k, v) :: dropAnswer k s.answers }
+  if answerOk k v then (s', [], []) else (s', [], [.invalid k.name])
+
+/-- Stores the release; one `releaseOk` refuses is stored and reported, and blocks a create. -/
+def onSetRelease (s : State) (r : Release) (pre : Bool) : Out :=
+  let s' := { s with release := some r, prerelease := pre }
+  if releaseOk r then (s', [], []) else (s', [], [.invalid b!"release"])
+
+def onCheckToken (s : State) : Out :=
+  match s.mode with
+  | .cloud p => if s.has .cloudToken then sendProvider s p .checkToken else refuse s b!"cloud token"
+  | _ => ignore s b!"not in cloud mode"
+
+def onLoadCatalog (s : State) : Out :=
+  match s.mode with
+  | .cloud p =>
+    if s.has .cloudToken then
+      let (s1, r1, n1) := sendProvider s p .catalogA
+      let (s2, r2, n2) := sendProvider s1 p .catalogB
+      (s2, Lst.append r1 r2, Lst.append n1 n2)
+    else refuse s b!"cloud token"
+  | _ => ignore s b!"not in cloud mode"
+
+/-- What keeps a create from being sent, if anything. -/
+def createProblem (s : State) (region size name : Bytes) : Option Bytes :=
+  if !s.has .cloudToken then some b!"cloud token"
+  else if !s.has .setupCode then some b!"setup code"
+  else if s.prerelease && !s.has .fetchToken then some b!"fetch token"
+  else if !answersReady s then some b!"answers"
+  else if !slugOk region then some b!"region"
+  else if !slugOk size then some b!"size"
+  else if !serverNameOk name then some b!"name"
+  else
+    match s.release with
+    | some r => if releaseOk r then none else some b!"release"
+    | none => some b!"release"
+
+/-- The cloud-init for a create: the answers file (AI keys as `AI_PROVIDER` says, the OpenAI
+key when given, the fetch token in a pre-release) and the release's `setup.sh`. The pre-release
+flag decides both the fetch token in the answers and the token on `curl`. -/
+def userData (s : State) (r : Release) : List Part :=
+  cloudConfig (answersFile s.answers (s.has .openaiKey) s.prerelease) r s.prerelease
+
+def onCreate (s : State) (region size name : Bytes) : Out :=
+  match s.mode with
+  | .cloud p =>
+    if s.createIssued then ignore s b!"create already sent"
+    else
+      match createProblem s region size name, s.release with
+      | none, some r =>
+        let c := Call.create ⟨name, region, size, userData s r⟩
+        if c.ok then
+          sendProvider { s with createIssued := true, createdName := name, resumeId := none } p c
+        else refuse s b!"request"
+      | some what, _ => refuse s what
+      | none, none => refuse s b!"release"
+  | _ => ignore s b!"not in cloud mode"
+
+/-- What keeps the cloud-init for a server made elsewhere from being shown, if anything: what a
+create needs but the cloud token, region, size and name. -/
+def cloudInitProblem (s : State) : Option Bytes :=
+  if !s.has .setupCode then some b!"setup code"
+  else if s.prerelease && !s.has .fetchToken then some b!"fetch token"
+  else if !answersReady s then some b!"answers"
+  else
+    match s.release with
+    | some r => if releaseOk r then none else some b!"release"
+    | none => some b!"release"
+
+/-- Other provider: the cloud-init a create would send (`userData`), returned to the page so the
+user can paste it into the provider's form. Nothing is sent and the state does not change. -/
+def onRenderCloudInit (s : State) : Out :=
+  match s.mode with
+  | .linux =>
+    match cloudInitProblem s, s.release with
+    | none, some r => (s, [], [.cloudInit (userData s r)])
+    | some what, _ => refuse s what
+    | none, none => refuse s b!"release"
+  | _ => ignore s b!"not in linux mode"
+
+/-- The provider polls of a tick: the server's details while it has no address, or (no server
+yet) the server a reloaded page resumes, or the one a lost create made. One at a time. -/
+def pollProvider (s : State) (p : Provider) : Out :=
+  match s.server with
+  | some srv =>
+    match srv.ip with
+    | none => if opPending .getServer s.pending then (s, [], []) else sendProvider s p (.getServer srv.id)
+    | some _ => (s, [], [])
+  | none =>
+    match s.resumeId with
+    | some id => if opPending .getServer s.pending then (s, [], []) else sendProvider s p (.getServer id)
+    | none =>
+      if s.createIssued && !(Bytes.beq s.createdName []) && !opPending .create s.pending
+          && !opPending .findServer s.pending then
+        sendProvider s p (.findServer s.createdName)
+      else (s, [], [])
+
+/-- A status request to the shown server; until a status answer settles the name, the next one
+goes to the twin. -/
+def pollStatus (s : State) (ip : IPv4) : Out :=
+  let (s1, rs) := sendServer s ip .status
+  ({ s1 with
+      statusDomains := (s.nextId, s.serverDomain) :: s.statusDomains
+      serverDomain := if s.domainKnown then s.serverDomain else s.serverDomain.twin }, rs, [])
+
+def onTick (s : State) : Out :=
+  match shownIp s with
+  | some ip => pollStatus s ip
+  | none =>
+    match s.mode with
+    | .cloud p => pollProvider s p
+    | _ => (s, [], [])
+
+def onDelete (s : State) : Out :=
+  match s.mode with
+  | .cloud p =>
+    match s.server with
+    | some srv => sendProvider s p (.delete srv.id)
+    | none => ignore s b!"no server"
+  | _ => ignore s b!"not in cloud mode"
+
+/-- `a-b-c-d` → `a.b.c.d`, refusing dots. -/
+def undash : Bytes → Option Bytes
+  | [] => some []
+  | c :: rest =>
+    if c = 46 then none
+    else
+      match undash rest with
+      | some r => some ((if c = 45 then 46 else c) :: r)
+      | none => none
+
+/-- The address the user typed: `a.b.c.d`, or `https://a-b-c-d.sslip.io` / `.nip.io` with an
+optional trailing `/`, surrounding whitespace allowed. -/
+def parseLinuxServer (text : Bytes) : Option (IPv4 × ServerDomain) :=
+  let t := strip text
+  match Bytes.stripPrefix b!"https://" t with
+  | none =>
+    match IPv4.parse t with
+    | some ip => some (ip, .sslip)
+    | none => none
+  | some rest =>
+    let host := match Bytes.stripSuffix b!"/" rest with
+      | some h => h
+      | none => rest
+    let label (d : ServerDomain) : Option IPv4 :=
+      match Bytes.stripSuffix (Lst.append b!"." (serverSuffix d)) host with
+      | some l =>
+        match undash l with
+        | some dotted => IPv4.parse dotted
+        | none => none
+      | none => none
+    match label .sslip with
+    | some ip => some (ip, .sslip)
+    | none =>
+      match label .nip with
+      | some ip => some (ip, .nip)
+      | none => none
+
+def onSetLinuxServer (s : State) (text : Bytes) : Out :=
+  match s.mode with
+  | .linux =>
+    match parseLinuxServer text with
+    | some (ip, d) =>
+      if ip.isPublic then
+        let (s1, ns) := setServer s ⟨[], [], some ip⟩ d
+        (s1, [], ns)
+      else refuse s b!"address"
+    | none => refuse s b!"address"
+  | _ => ignore s b!"not in linux mode"
+
+/-- A reloaded page resumes the server it created, by the provider's id when it had one, else
+by the name it sent with the create (the create's response may have been lost). The provider is
+asked for it (`getServer` by id, else `findServer` by name; later ticks ask again until it is
+found), the server is set only from that answer, and no create is sent from here on. -/
+def onResume (s : State) (id name : Bytes) : Out :=
+  match s.mode with
+  | .cloud p =>
+    if s.createIssued then ignore s b!"create already sent"
+    else if !s.has .cloudToken then refuse s b!"cloud token"
+    else if Bytes.beq id [] && Bytes.beq name [] then refuse s b!"server"
+    else if !(Bytes.beq id []) && !serverIdOk id then refuse s b!"server id"
+    else if !(Bytes.beq name []) && !serverNameOk name then refuse s b!"name"
+    else if Bytes.beq id [] then
+      sendProvider { s with createIssued := true, createdName := name, resumeId := none } p
+        (.findServer name)
+    else
+      sendProvider { s with createIssued := true, createdName := name, resumeId := some id } p
+        (.getServer id)
+  | _ => ignore s b!"not in cloud mode"
+
+def onSendLinuxAnswers (s : State) : Out :=
+  match s.mode with
+  | .linux =>
+    if s.linuxAnswersSent then ignore s b!"answers already sent"
+    else if !answersReady s then refuse s b!"answers"
+    else
+      match shownIp s with
+      | some ip =>
+        let (s1, rs) := sendServer s ip (.answers (linuxAnswersFile s.answers (s.has .openaiKey)))
+        ({ s1 with linuxAnswersSent := true }, rs, [])
+      | none => ignore s b!"server not shown"
+  | _ => ignore s b!"not in linux mode"
+
+def onServerShown (s : State) (ip : IPv4) : Out :=
+  match s.server with
+  | some srv =>
+    match srv.ip with
+    | some cur =>
+      if optIpBeq (some cur) (some ip) then ({ s with serverShown := true }, [], [])
+      else ignore s b!"not the server's address"
+    | none => ignore s b!"no address"
+  | none => ignore s b!"no server"
+
+def onSendSigninCode (s : State) : Out :=
+  if !s.has .signinCode then refuse s b!"sign-in code"
+  else
+    match shownIp s with
+    | some ip => let (s1, rs) := sendServer s ip .signin; (s1, rs, [])
+    | none => ignore s b!"server not shown"
+
+def onRetry (s : State) : Out :=
+  match shownIp s with
+  | some ip => let (s1, rs) := sendServer s ip .retry; (s1, rs, [])
+  | none => ignore s b!"server not shown"
+
+/-! ## Responses -/
+
+/-- A response to a create, get or find: the server it describes replaces ours. -/
+def onServerResponse (s : State) (p : Provider) (op : Op) (st : UInt16) (body : Bytes) : Out :=
+  if isOk st then
+    match p.parseFor op s.createdName body with
+    | some srv => let (s1, ns) := setServer s srv .sslip; (s1, [], ns)
+    | none => (s, [], [.providerError op st body])
+  else
+    -- A 4xx to a create: the provider made no server, so another create may be sent.
+    let s1 := match op with
+      | .create => if 400 ≤ st && st < 500 then { s with createIssued := false, createdName := [] } else s
+      | _ => s
+    (s1, [], [.providerError op st body])
+
+def onDeleteResponse (s : State) (st : UInt16) (body : Bytes) : Out :=
+  if isOk st || st = 404 then
+    ({ s with server := none, serverShown := false, domainKnown := false, linuxAnswersSent := false
+              createdName := [], resumeId := none }, [], [.deleted])
+  else (s, [], [.providerError .delete st body])
+
+/-- A status answer; 200, 403 and 410 come only from the server itself, so its name stays. -/
+def onStatusResponse (s : State) (d : Option ServerDomain) (st : UInt16) (body : Bytes) : Out :=
+  let settled := st = 200 || st = 403 || st = 410
+  let s1 := match d with
+    | some dom => if settled && !s.domainKnown then { s with serverDomain := dom, domainKnown := true } else s
+    | none => s
+  (s1, [], [.status st body])
+
+/-- The answer to request `op`, already removed from `pending`. -/
+def onResponse (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (body : Bytes) : Out :=
+  match op with
+  | .status => onStatusResponse s d st body
+  | .linuxAnswers =>
+    if isOk st then (s, [], [.answersAccepted])
+    else ({ s with linuxAnswersSent := false }, [], [.providerError .linuxAnswers st body])
+  | .signinCode => (s, [], [.posted .signinCode st])
+  | .retry => (s, [], [.posted .retry st])
+  | _ =>
+    match s.mode with
+    | .cloud p =>
+      match op with
+      | .checkToken =>
+        if isOk st then (s, [], [.tokenOk])
+        else if st = 401 || st = 403 then (s, [], [.tokenRejected st])
+        else (s, [], [.providerError .checkToken st body])
+      | .catalogA | .catalogB =>
+        if isOk st then (s, [], [.catalog op body]) else (s, [], [.providerError op st body])
+      | .delete => onDeleteResponse s st body
+      | _ => onServerResponse s p op st body
+    | _ => ignore s b!"not in cloud mode"
+
+/-- No answer to request `op` (already removed from `pending`). A lost create may still have
+made the server: look it up by name, never create again. -/
+def onNetError (s : State) (op : Op) : Out :=
+  match op with
+  | .status => (s, [], [.status 0 []])
+  | .linuxAnswers => ({ s with linuxAnswersSent := false }, [], [.providerError .linuxAnswers 0 []])
+  | .signinCode => (s, [], [.posted .signinCode 0])
+  | .retry => (s, [], [.posted .retry 0])
+  | .create =>
+    match s.mode with
+    | .cloud p =>
+      let (s1, rs, ns) := sendProvider s p (.findServer s.createdName)
+      (s1, rs, Lst.append ns [.providerError .create 0 []])
+    | _ => (s, [], [.providerError .create 0 []])
+  | _ => (s, [], [.providerError op 0 []])
+
+/-- Takes request `id` off the pending lists; `none` if it is not pending (a forged or repeated
+answer). -/
+def takePending (s : State) (id : UInt32) : Option (State × Op × Option ServerDomain) :=
+  match lookupOp id s.pending with
+  | some op =>
+    some ({ s with pending := dropId id s.pending, statusDomains := dropId id s.statusDomains },
+      op, lookupDomain id s.statusDomains)
+  | none => none
+
+def onResponseEvent (s : State) (id : UInt32) (st : UInt16) (body : Bytes) : Out :=
+  match takePending s id with
+  | some (s1, op, d) => onResponse s1 op d st body
+  | none => ignore s b!"unknown request"
+
+def onNetErrorEvent (s : State) (id : UInt32) : Out :=
+  match takePending s id with
+  | some (s1, op, _) => onNetError s1 op
+  | none => ignore s b!"unknown request"
+
+/-! ## The step -/
+
+def step (s : State) (e : Event) : State × List Request × List Note :=
+  match e with
+  | .chooseCloud p => onChooseCloud s p
+  | .chooseLinux => onChooseLinux s
+  | .secretSet k => onSecretSet s k
+  | .setAnswer k v => onSetAnswer s k v
+  | .setRelease r pre => onSetRelease s r pre
+  | .checkToken => onCheckToken s
+  | .loadCatalog => onLoadCatalog s
+  | .create region size name => onCreate s region size name
+  | .tick => onTick s
+  | .delete => onDelete s
+  | .setLinuxServer text => onSetLinuxServer s text
+  | .resume id name => onResume s id name
+  | .sendLinuxAnswers => onSendLinuxAnswers s
+  | .renderCloudInit => onRenderCloudInit s
+  | .serverShown ip => onServerShown s ip
+  | .sendSigninCode => onSendSigninCode s
+  | .retry => onRetry s
+  | .response id st body => onResponseEvent s id st body
+  | .netError id => onNetErrorEvent s id

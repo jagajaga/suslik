@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Drives renderCloud with a tiny DOM stub and a stub gate api.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+class Node0 {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.attrs = {}; this.handlers = {}; this.className = ''; this.textContent = ''; this.value = '';
+  }
+  append(...xs) { this.children.push(...xs); }
+  replaceChildren(...xs) { this.children = xs; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(k, f) { this.handlers[k] = f; }
+  fire(k) { return this.handlers[k]?.(); }
+  walk(f) { f(this); for (const c of this.children) if (c instanceof Node0) c.walk(f); }
+  find(id) { let hit = null; this.walk((n) => { if (n.attrs['data-testid'] === id) hit = n; }); return hit; }
+  text() { let t = this.textContent; for (const c of this.children) t += c instanceof Node0 ? c.text() : c.data; return t; }
+}
+globalThis.document = { createElement: (t) => new Node0(t), createTextNode: (data) => ({ data }) };
+const unloads = [];
+globalThis.window = { addEventListener: (k, f) => unloads.push(f), removeEventListener: (k, f) => { const i = unloads.indexOf(f); if (i >= 0) unloads.splice(i, 1); } };
+const { renderCloud } = await import('../src/cloud.js');
+
+// refuse: { [api call name]: note } — the gate's refusal, delivered during that call as the real gate does.
+function setup(known, extra = {}, refuse = {}) {
+  const calls = [];
+  const handlers = {};
+  const timers = [];
+  const api = new Proxy({}, {
+    get: (_, name) => (name === 'on' ? (k, f) => { handlers[k] = f; } : (...a) => {
+      calls.push([name, ...a]);
+      const note = refuse[name];
+      if (note) handlers[note.kind](note);
+    }),
+  });
+  let record = known;
+  const created = [];
+  const maybe = [];
+  const root = renderCloud({
+    api, buildInfo: { release: 'v1.0.0' }, onLinux() {}, onCreated: (s) => created.push(s),
+    loadResume: () => record, saveResume: (r) => { record = r; }, clearResume: () => { record = null; },
+    newName: () => 'suslik-ab12', newCode: () => 'C'.repeat(52), answersReady: () => true,
+    resetGate: () => calls.push(['reset']), later: (f, ms) => { timers.push({ f, ms }); return () => {}; },
+    onServerMaybe: (v) => maybe.push(v), ...extra,
+  });
+  return { root, calls, handlers, created, timers, maybe, record: () => record };
+}
+const saved = { provider: 'hetzner', serverId: '77', serverName: 'suslik-zz99', setupCode: 'S'.repeat(52), createdAt: 'x' };
+const names = (calls) => calls.map((c) => c[0]);
+function typeToken(t, v) {
+  const input = t.root.find('cloud-token');
+  input.value = v;
+  input.fire('input');
+}
+
+test('reload with a record offers Resume and Delete, never Create, and restores the gate', () => {
+  const t = setup(saved);
+  assert.ok(t.root.find('cloud-resume') && t.root.find('cloud-delete'));
+  assert.equal(t.root.find('cloud-create'), null);
+  assert.deepEqual(t.calls, [['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', saved.setupCode]]);
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-resume').fire('click');
+  // a fresh gate each time: a wrong token can be corrected and Resume pressed again
+  assert.deepEqual(t.calls.slice(2), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', saved.setupCode],
+    ['setSecret', 'cloudToken', 'hz-token'], ['resume', '77', 'suslik-zz99']]);
+});
+
+test('Delete resumes, then deletes once the server is known, and deleted clears the record', () => {
+  const t = setup(saved);
+  t.root.find('cloud-delete').fire('click');
+  t.handlers.serverKnown({ id: 77, name: 'suslik-zz99', host: '203.0.113.5' });
+  assert.ok(names(t.calls).includes('deleteServer'));
+  assert.equal(t.created.length, 0);
+  t.handlers.deleted({});
+  assert.equal(t.record(), null);
+  assert.ok(t.root.find('provider-hetzner'));
+  assert.match(t.root.text(), new RegExp('Deleted\\. Nothing more is billed for it\\.'));
+  t.root.find('provider-hetzner').fire('click');
+  assert.doesNotMatch(t.root.text(), new RegExp('Nothing more is billed'));
+});
+
+async function toReady(t, provider = 'hetzner') {
+  t.root.find('provider-' + provider).fire('click');
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-check').fire('click');
+  t.handlers.tokenOk({});
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  t.handlers.catalog({ part: 1, body: enc({ locations: [{ name: 'nbg9', city: 'Exampleburg', country: 'DE' }] }) });
+  t.handlers.catalog({ part: 2, body: enc({ server_types: [{ name: 'm4', cores: 2, memory: 4, prices: [{ location: 'nbg9', price_monthly: { gross: '7.49' } }] }] }) });
+}
+
+test('Create saves the record first, then creates', async () => {
+  const t = setup(null);
+  await toReady(t);
+  t.root.find('cloud-create').fire('click');
+  assert.equal(t.record().serverName, 'suslik-ab12');
+  assert.equal(t.record().serverId, null);
+  const i = t.calls.findIndex((c) => c[0] === 'create');
+  assert.deepEqual(t.calls[i], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]);
+  assert.ok(names(t.calls).indexOf('setSecret') < i);
+});
+
+test('a 4xx create rejection clears the record and offers Create again', async () => {
+  const t = setup(null);
+  await toReady(t);
+  t.root.find('cloud-create').fire('click');
+  t.handlers.providerError({ op: 'create', status: 422, body: new Uint8Array() });
+  assert.equal(t.record(), null);
+  assert.match(t.root.text(), new RegExp('not available in this region'));
+  assert.ok(t.root.find('cloud-create'));
+  assert.deepEqual(t.maybe, [true, false]);
+});
+
+for (const [why, status] of [['a 5xx', 503], ['a lost answer', 0], ['a 2xx the gate could not read', 201]]) {
+  test(`${why} to the create keeps the record, offers no second Create and looks the server up by name`, async () => {
+    const t = setup(null);
+    await toReady(t);
+    t.root.find('cloud-create').fire('click');
+    const first = t.record();
+    t.handlers.providerError({ op: 'create', status, body: new Uint8Array() });
+    assert.deepEqual(t.record(), first);
+    assert.equal(t.root.find('cloud-create'), null);
+    assert.match(t.root.text(), new RegExp('looking for it by name'));
+    assert.ok(t.root.find('cloud-start-over'));
+    // the card ticks the gate, which sends findServer, until the server is known
+    assert.equal(t.timers.length, 1);
+    t.timers.shift().f();
+    assert.equal(t.calls.at(-1)[0], 'tick');
+    t.handlers.providerError({ op: 'findServer', status: 200, body: new Uint8Array() });
+    assert.match(t.root.text(), new RegExp('No server named suslik-ab12 was found at Hetzner yet'));
+    assert.equal(t.timers.length, 1);
+    t.timers.shift().f();
+    t.handlers.serverKnown({ id: 9, name: 'suslik-ab12', host: '203.0.113.5' });
+    assert.deepEqual(t.record(), { ...first, serverId: '9' });
+    assert.equal(t.created.length, 1);
+    t.timers.forEach((x) => x.f());
+    assert.equal(names(t.calls).filter((n) => n === 'create').length, 1);
+    assert.equal(names(t.calls).filter((n) => n === 'tick').length, 2);
+  });
+}
+
+test('every pick starts a fresh gate, so the token goes to the provider on screen', () => {
+  const t = setup(null);
+  t.root.find('provider-hetzner').fire('click');
+  t.root.walk((n) => { if (n.textContent === 'Back') n.fire('click'); });
+  t.root.find('provider-digitalocean').fire('click');
+  typeToken(t, 'dop_v1_x');
+  t.root.find('cloud-check').fire('click');
+  const lastReset = t.calls.map((c) => c[0]).lastIndexOf('reset');
+  assert.deepEqual(t.calls.slice(lastReset), [['reset'], ['chooseCloud', 'digitalocean'], ['setSecret', 'cloudToken', 'dop_v1_x'], ['checkToken']]);
+  t.handlers.tokenRejected({});
+  t.root.walk((n) => { if (n.textContent === 'Back') n.fire('click'); });
+  t.root.find('provider-other').fire('click');
+  assert.deepEqual(t.calls.slice(-2), [['reset'], ['chooseLinux']]);
+});
+
+test('Create rebuilds the gate: provider, the checked token, the setup code, then the create', async () => {
+  const t = setup(null);
+  await toReady(t);
+  const at = t.calls.length;
+  t.root.find('cloud-create').fire('click');
+  assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
+    ['setSecret', 'cloudToken', 'hz-token'], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
+});
+
+test('the token is trimmed, and one the gate cannot take is refused on the spot', () => {
+  const t = setup(null);
+  t.root.find('provider-hetzner').fire('click');
+  typeToken(t, '  hz-token \n');
+  t.root.find('cloud-check').fire('click');
+  assert.deepEqual(t.calls.at(-2), ['setSecret', 'cloudToken', 'hz-token']);
+  t.handlers.tokenRejected({});
+  typeToken(t, 'hz token!');
+  const at = t.calls.length;
+  t.root.find('cloud-check').fire('click');
+  assert.equal(t.calls.length, at);
+  assert.match(t.root.text(), new RegExp('only letters, digits'));
+  assert.ok(t.root.find('cloud-check'));
+});
+
+test('a refusal from the gate leaves no spinner: the token step or Create comes back with the reason', async () => {
+  const t = setup(null, {}, { checkToken: { kind: 'invalid', what: 'cloud token' } });
+  t.root.find('provider-hetzner').fire('click');
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-check').fire('click');
+  assert.doesNotMatch(t.root.text(), new RegExp('Checking the token'));
+  assert.match(t.root.text(), new RegExp('could not use this token'));
+  assert.ok(t.root.find('cloud-check'));
+
+  const c = setup(null, {}, { create: { kind: 'invalid', what: 'answers' } });
+  await toReady(c);
+  c.root.find('cloud-create').fire('click');
+  assert.doesNotMatch(c.root.text(), new RegExp('Creating'));
+  assert.match(c.root.text(), new RegExp('answers above are missing'));
+  assert.equal(c.record(), null);
+  assert.ok(c.root.find('cloud-create'));
+});
+
+test('a resume record older than two days says how old it is', () => {
+  const old = { ...saved, createdAt: '2026-11-01T00:00:00Z' };
+  const t = setup(old, { now: () => Date.parse('2026-11-04T01:00:00Z') });
+  assert.match(t.root.text(), new RegExp('It was created 3 days ago\\.'));
+  const fresh = setup({ ...saved, createdAt: '2026-11-03T00:00:00Z' }, { now: () => Date.parse('2026-11-04T01:00:00Z') });
+  assert.doesNotMatch(fresh.root.text(), new RegExp('days ago'));
+});
+
+test('Create stays disabled until the answers are ready', async () => {
+  let ready = false;
+  let poke = () => {};
+  const t = setup(null, { answersReady: () => ready, onAnswersChange: (f) => { poke = f; } });
+  await toReady(t);
+  assert.equal(t.root.find('cloud-create').disabled, true);
+  t.root.find('cloud-create').fire('click');
+  assert.ok(!names(t.calls).includes('create'));
+  ready = true;
+  poke();
+  assert.notEqual(t.root.find('cloud-create').disabled, true);
+});
+
+test('start over needs a confirmation and then forgets the record', () => {
+  const t = setup(saved);
+  t.root.find('cloud-start-over').fire('click');
+  assert.ok(t.record());
+  t.root.find('cloud-start-over-confirm').fire('click');
+  assert.equal(t.record(), null);
+});
+
+test('a card dropped by the page takes its unload warning with it', () => {
+  const before = unloads.length;
+  const offs = [];
+  setup(null, { onDispose: (f) => offs.push(f) });
+  assert.equal(unloads.length, before + 1);
+  for (const off of offs) off();
+  assert.equal(unloads.length, before);
+});

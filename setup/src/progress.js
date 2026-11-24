@@ -1,0 +1,545 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Live progress of a setup (contract §3): a pure model fed by status answers, and its view.
+
+const PROGRESS_MIN = 60000;
+const PROGRESS_UNANSWERED_MS = 20 * PROGRESS_MIN;
+const PROGRESS_SLOW_MS = 30 * PROGRESS_MIN;
+const PROGRESS_POLL_WAITING_MS = 5000;
+const PROGRESS_POLL_LIVE_MS = 3000;
+const PROGRESS_DELETE_OP = 7;
+const PROGRESS_ANSWERS_OP = 9;
+const PROGRESS_POLL_KEEP_MS = 60000;
+// A lost or 5xx answers upload is sent again on a later status that still asks, after this
+// long, doubling up to a minute.
+const PROGRESS_ANSWERS_RETRY_MS = 3000;
+const PROGRESS_ANSWERS_RETRY_MAX_MS = 60000;
+
+export const PROGRESS_LABELS = {
+  boot: 'Booting',
+  docker: 'Installing Docker',
+  'fetch': 'Fetching Suslik',
+  certificate: 'Secure address',
+  install: 'Installing',
+  database: 'Database',
+  assistant: 'Assistant ready',
+  suslik: 'Suslik server ready',
+};
+
+export const PROGRESS_CONSOLES = {
+  hetzner: 'https://console.hetzner.cloud/',
+  digitalocean: 'https://cloud.digitalocean.com/droplets',
+};
+
+export const PROGRESS_TEXT = {
+  refused: 'The server refused the setup code.',
+  finished: 'This setup is finished and its result was already collected (an app connected, or a day passed). Sign in with the owner credentials instead.',
+  unanswered: 'The server has not answered for 20 minutes.',
+  slow: 'This is taking longer than usual.',
+  deleted: 'Deleted. Nothing more is billed for it.',
+  waiting: 'Waiting for the server to answer',
+  reconnecting: 'Reconnecting…',
+  deleting: 'Deleting…',
+  sendingAnswers: 'Sending your answers…',
+  answersError: 'Could not send your answers. Check them and try again.',
+  answersRetrying: 'Could not reach the server with your answers; trying again…',
+  answersRefused: 'The server did not take your answers',
+  changeAnswers: 'Change answers',
+};
+
+// The one place that knows the gate's output items. Returns a model input or null.
+export function progressInputFromNote(note) {
+  if (!note || typeof note !== 'object') return null;
+  if (note.kind === 'status') {
+    let body = null;
+    if (note.body && note.body.length) {
+      try { body = JSON.parse(new TextDecoder().decode(note.body)); } catch (e) { body = null; }
+    }
+    return { type: 'status', http: note.status, body };
+  }
+  if (note.kind === 'serverKnown') return { type: 'server', id: note.id, name: note.name, host: note.host };
+  if (note.kind === 'deleted') return { type: 'deleted' };
+  if (note.kind === 'answersAccepted') return { type: 'answersAccepted' };
+  if (note.kind === 'providerError' && (note.op === PROGRESS_ANSWERS_OP || note.op === 'linuxAnswers')) {
+    return { type: 'answersError', http: typeof note.status === 'number' ? note.status : 0, message: progressServerError(note.body) };
+  }
+  if (note.kind === 'providerError' && (note.op === PROGRESS_DELETE_OP || note.op === 'delete')) return { type: 'deleteError' };
+  return null;
+}
+
+// The server's own words for a refused upload (contract §3: a JSON body with `error`), if any.
+function progressServerError(body) {
+  if (!body || !body.length) return '';
+  try {
+    const e = JSON.parse(new TextDecoder().decode(body)).error;
+    return typeof e === 'string' ? e.slice(0, 300) : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+// A 4xx: the server read the answers and refused them; sending them again will not help.
+function progressAnswersRefused(err) {
+  return Boolean(err) && err.http >= 400 && err.http < 500;
+}
+
+function progressFresh(input, now) {
+  return {
+    mode: input.mode === 'linux' ? 'linux' : 'cloud',
+    provider: input.provider || null,
+    server: null,
+    startedAt: now,
+    serverKnownAt: null,
+    answered: false,
+    lastAnswerAt: null,
+    reconnecting: false,
+    steps: [],
+    runningSince: {},
+    action: null,
+    failure: null,
+    done: null,
+    doneEntered: false,
+    deleted: false,
+    deleteError: null,
+    deleting: false,
+    keeping: false,
+    answersAccepted: false,
+    answersError: false,
+    rows: [],
+    slow: null,
+    pollEveryMs: PROGRESS_POLL_WAITING_MS,
+  };
+}
+
+function progressConsole(m) {
+  const provider = m.provider;
+  return PROGRESS_CONSOLES[provider] || null;
+}
+
+function progressStepFailure(m, failed) {
+  const cloud = m.mode === 'cloud';
+  return {
+    kind: 'step',
+    step: String(failed.step),
+    message: String(failed.message || ''),
+    logTail: String(failed.log_tail || ''),
+    actions: cloud ? ['retry', 'delete', 'keep'] : ['retry'],
+    hint: cloud ? null : 'Or fix the machine and run the command again.',
+  };
+}
+
+function progressStop(m, kind, message) {
+  const cloud = m.mode === 'cloud';
+  // A cloud server that stopped answering or refuses the setup code is still billed: offer to delete it.
+  const billed = cloud && (kind === 'unanswered' || kind === 'refused');
+  m.failure = {
+    kind,
+    step: null,
+    message,
+    logTail: '',
+    actions: !billed ? [] : kind === 'unanswered' ? ['delete', 'keep'] : ['delete'],
+    hint: null,
+    serverName: m.server ? m.server.name : null,
+    consoleUrl: billed ? progressConsole(m) : null,
+  };
+}
+
+function progressApplyStatus(m, body, now) {
+  m.answered = true;
+  m.lastAnswerAt = now;
+  m.reconnecting = false;
+  m.steps = Array.isArray(body.steps) ? body.steps : [];
+  m.action = body.action && typeof body.action === 'object' ? body.action : null;
+  m.keeping = false;
+  if (!m.action) { m.answersAccepted = false; m.answersError = false; }
+  for (const s of m.steps) {
+    const id = s.id;
+    if (s.state === 'running') {
+      if (m.runningSince[id] === undefined) m.runningSince[id] = typeof s.started === 'number' ? s.started * 1000 : now;
+    }
+    else delete m.runningSince[id];
+  }
+  m.failure = body.failed ? progressStepFailure(m, body.failed) : null;
+  if (body.done === true && body.result) {
+    if (!m.done) m.doneEntered = true;
+    m.done = body.result;
+  }
+}
+
+function progressRows(m, now) {
+  const rows = [];
+  if (m.mode === 'cloud' && m.server) {
+    rows.push({ id: 'created', label: 'Server created', state: 'done', elapsed: null });
+  }
+  if (!m.answered) {
+    const since = m.serverKnownAt === null ? m.startedAt : m.serverKnownAt;
+    const waited = now - since;
+    rows.push({ id: 'waiting', label: PROGRESS_TEXT.waiting, state: 'running', elapsed: Math.floor(waited / PROGRESS_MIN) });
+    return rows;
+  }
+  for (const s of m.steps) {
+    const state = s.state || 'pending';
+    const id = s.id;
+    let elapsed = null;
+    if (state === 'running' && m.runningSince[id] !== undefined) {
+      const runMs = now - m.runningSince[id];
+      elapsed = Math.floor(runMs / 1000);
+    }
+    else if (typeof s.started === 'number' && typeof s.finished === 'number') elapsed = Math.max(0, s.finished - s.started);
+    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed });
+  }
+  return rows;
+}
+
+// prev: null or the previous model. input: {type:'start', mode, provider} | {type:'server', id, name, host}
+// | {type:'status', http, body} | {type:'netError'} | {type:'tick'} | {type:'retrying'} | {type:'deleted'}
+// | {type:'deleteError'}. now: ms. Never mutates prev.
+export function progressModel(prev, input, now) {
+  if (!prev || input.type === 'start') return progressModelFinish(progressFresh(input, now), now);
+  const m = structuredClone(prev);
+  m.doneEntered = false;
+  const frozen = m.deleted || m.done || (m.failure && ['refused', 'finished', 'unanswered'].includes(m.failure.kind));
+  if (input.type === 'keep') {
+    if (m.failure && m.failure.kind === 'unanswered') {
+      m.failure = null;
+      m.keeping = true;
+      if (m.answered) m.lastAnswerAt = now; else m.serverKnownAt = now;
+    }
+  } else if (input.type === 'deleting') {
+    m.deleting = true;
+    m.deleteError = null;
+  } else if (input.type === 'answersAccepted') {
+    m.answersAccepted = true;
+    m.answersError = false;
+  } else if (input.type === 'answersSending') {
+    m.answersError = false;
+  } else if (input.type === 'answersError') {
+    m.answersError = { http: input.http ?? 0, message: input.message ?? '' };
+  } else if (input.type === 'deleted') {
+    m.deleting = false;
+    m.deleted = true;
+    m.failure = null;
+    m.deleteError = null;
+    m.server = m.server ? { ...m.server } : null;
+  } else if (input.type === 'deleteError') {
+    m.deleting = false;
+    m.deleteError = { serverName: m.server ? m.server.name : null, consoleUrl: progressConsole(m) };
+  } else if (input.type === 'server') {
+    m.server = { id: input.id, name: input.name, host: input.host || '' };
+    if (m.serverKnownAt === null) m.serverKnownAt = now;
+  } else if (frozen) {
+    // terminal: later answers change nothing
+  } else if (input.type === 'retrying') {
+    m.failure = null;
+    m.keeping = false;
+    if (m.answered) m.lastAnswerAt = now;
+  } else if (input.type === 'status') {
+    if (input.http === 403) progressStop(m, 'refused', PROGRESS_TEXT.refused);
+    else if (input.http === 410) progressStop(m, 'finished', PROGRESS_TEXT.finished);
+    else if (input.http === 200 && input.body && typeof input.body === 'object') progressApplyStatus(m, input.body, now);
+    else if (m.answered) m.reconnecting = true;
+  } else if (input.type === 'netError') {
+    if (m.answered) m.reconnecting = true;
+  }
+  return progressModelFinish(m, now);
+}
+
+function progressModelFinish(m, now) {
+  const silentSince = m.answered ? m.lastAnswerAt : m.serverKnownAt;
+  const unfrozen = !m.deleted && !m.done && !m.failure;
+  if (unfrozen && !m.keeping && silentSince !== null && now - silentSince >= PROGRESS_UNANSWERED_MS) {
+    progressStop(m, 'unanswered', PROGRESS_TEXT.unanswered);
+  }
+  m.rows = progressRows(m, now);
+  m.slow = null;
+  for (const id of Object.keys(m.runningSince)) {
+    if (now - m.runningSince[id] > PROGRESS_SLOW_MS) m.slow = PROGRESS_TEXT.slow;
+  }
+  const stopped = m.deleted || m.done || m.failure;
+  if (stopped) m.pollEveryMs = 0;
+  else if (m.keeping) m.pollEveryMs = PROGRESS_POLL_KEEP_MS;
+  else m.pollEveryMs = m.answered && !m.reconnecting ? PROGRESS_POLL_LIVE_MS : PROGRESS_POLL_WAITING_MS;
+  return m;
+}
+
+// ---- view ----------------------------------------------------------------------------------
+
+// Literal tags only: the network lint refuses createElement with a variable.
+function progressTag(doc, tag) {
+  switch (tag) {
+    case 'p': return doc.createElement('p');
+    case 'span': return doc.createElement('span');
+    case 'small': return doc.createElement('small');
+    case 'strong': return doc.createElement('strong');
+    case 'pre': return doc.createElement('pre');
+    case 'ul': return doc.createElement('ul');
+    case 'li': return doc.createElement('li');
+    case 'label': return doc.createElement('label');
+    case 'textarea': return doc.createElement('textarea');
+    default: return doc.createElement('div');
+  }
+}
+
+function progressEl(doc, tag, text, testid, className) {
+  const e = progressTag(doc, tag);
+  if (text !== undefined && text !== null) e.textContent = text;
+  if (testid) e.setAttribute('data-testid', testid);
+  if (className) e.setAttribute('class', className);
+  return e;
+}
+
+// Buttons side by side, wrapping on a narrow screen.
+function progressActions(doc, buttons) {
+  const row = progressEl(doc, 'div', null, null, 'actions');
+  row.append(...buttons);
+  return row;
+}
+
+function progressSwap(slot, signature, build) {
+  if (slot.sig === signature) return;
+  slot.sig = signature;
+  slot.el.replaceChildren(...build());
+}
+
+// deps: { api: {tick, retry, deleteServer, sendSigninCode, serverShown}, ui: {card, button},
+//   links: {safeLink, anchor}, clearResume, sendLinuxAnswers, subscribe(cb) -> unsubscribe, onDone(result),
+//   mode, provider, now?, document? }
+export function renderProgress(model, deps) {
+  const doc = deps.document || globalThis.document;
+  const now = deps.now || (() => Date.now());
+  let m = model || progressModel(null, { type: 'start', mode: deps.mode, provider: deps.provider }, now());
+  const root = progressEl(doc, 'div', null, null, 'progress');
+  const slots = {};
+  for (const name of ['address', 'rows', 'notice', 'action', 'failure', 'confirm']) {
+    slots[name] = { el: progressEl(doc, 'div', null, null, 'progress-slot'), sig: null };
+    root.append(slots[name].el);
+  }
+  let timer = null;
+  let disposed = false;
+  let shownFor = null;
+  let confirming = false;
+  let doneSent = false;
+  let clearedResume = false;
+  let answersCalled = false;
+  let answersRetryAt = 0;
+  let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
+
+  function feed(input) {
+    if (disposed || !input) return;
+    m = progressModel(m, input, now());
+    // A failed upload is sent again: a refused one only once the answers change (main.js then
+    // starts a fresh gate, which announces the server again), any other after a backoff.
+    if (input.type === 'answersError') {
+      answersCalled = false;
+      answersRetryAt = progressAnswersRefused(m.answersError) ? Infinity : now() + answersBackoff;
+      answersBackoff = Math.min(answersBackoff * 2, PROGRESS_ANSWERS_RETRY_MAX_MS);
+    }
+    if (input.type === 'server') {
+      shownFor = null; // a fresh gate: the address is announced again
+      answersRetryAt = 0;
+    }
+    draw();
+    if (m.done && !doneSent) { doneSent = true; if (deps.onDone) deps.onDone(m.done); }
+    if (m.deleted && !clearedResume) { clearedResume = true; deps.clearResume(); }
+    if (m.action && m.action.kind === 'answers') {
+      // Only on a status answer: the server asks, and the gate has its address shown.
+      if (input.type === 'status' && !answersCalled && m.mode === 'linux' && now() >= answersRetryAt) {
+        answersCalled = true;
+        if (m.answersError) { m = progressModel(m, { type: 'answersSending' }, now()); draw(); }
+        deps.sendLinuxAnswers();
+      }
+    } else {
+      answersCalled = false;
+      answersRetryAt = 0;
+      answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
+    }
+    schedule();
+  }
+
+  function schedule() {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (disposed || !m.pollEveryMs) return;
+    timer = setTimeout(() => { timer = null; feed({ type: 'tick' }); deps.api.tick(); }, m.pollEveryMs);
+  }
+
+  function consoleLink(url) {
+    const safe = url ? deps.links.safeLink(url) : null;
+    return safe ? deps.links.anchor('your provider console', safe) : null;
+  }
+
+  function drawAddress() {
+    const host = m.server && m.server.host;
+    progressSwap(slots.address, host || '', () => {
+      if (!host) return [];
+      const line = progressEl(doc, 'p', null, null, 'progress-address');
+      line.append(progressEl(doc, 'span', 'Server address'), progressEl(doc, 'strong', host, 'server-address'));
+      return [line];
+    });
+    if (host && shownFor !== host) { shownFor = host; deps.api.serverShown(host); }
+  }
+
+  function drawRows() {
+    progressSwap(slots.rows, JSON.stringify(m.rows), () => {
+      const ul = progressEl(doc, 'ul', null, null, 'progress-steps');
+      for (const r of m.rows) {
+        const li = progressEl(doc, 'li', null, 'progress-step-' + r.id);
+        li.setAttribute('data-state', r.state);
+        li.append(progressEl(doc, 'span', r.label));
+        if (r.elapsed !== null) li.append(progressEl(doc, 'small', r.id === 'waiting' ? (r.elapsed < 1 ? '<1 min' : r.elapsed + ' min') : r.elapsed + ' s'));
+        ul.append(li);
+      }
+      return [ul];
+    });
+  }
+
+  function answersNotice() {
+    const err = m.answersError;
+    if (!err) return PROGRESS_TEXT.sendingAnswers;
+    if (!progressAnswersRefused(err)) return PROGRESS_TEXT.answersRetrying;
+    return err.message ? PROGRESS_TEXT.answersRefused + ': ' + err.message : PROGRESS_TEXT.answersError;
+  }
+
+  function drawNotice() {
+    let text = null;
+    let change = false;
+    if (m.deleted) text = PROGRESS_TEXT.deleted;
+    else if (m.deleting) text = PROGRESS_TEXT.deleting;
+    else if (m.action && m.action.kind === 'answers' && m.mode === 'linux' && !m.answersAccepted) {
+      text = answersNotice();
+      change = progressAnswersRefused(m.answersError) && typeof deps.onChangeAnswers === 'function';
+    }
+    else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;
+    else if (m.slow) text = m.slow;
+    progressSwap(slots.notice, (text || '') + (change ? '+change' : ''), () => {
+      if (!text) return [];
+      const kids = [progressEl(doc, 'p', text, null, change ? 'message error' : 'message info')];
+      if (change) {
+        const b = deps.ui.button(PROGRESS_TEXT.changeAnswers, () => deps.onChangeAnswers());
+        b.setAttribute('data-testid', 'answers-change');
+        kids.push(b);
+      }
+      return kids;
+    });
+  }
+
+  function drawAction() {
+    const a = m.done || m.failure || m.deleted ? null : m.action;
+    const sig = a ? JSON.stringify(a) : '';
+    if (slots.action.sig === sig) return;
+    slots.action.sig = sig;
+    const kids = [];
+    if (a && a.kind === 'sign-in') {
+      const safe = deps.links.safeLink(a.url);
+      if (safe) {
+        const link = deps.links.anchor('Open the sign-in page', safe);
+        link.setAttribute('data-testid', 'signin-url');
+        kids.push(link);
+      }
+      if (a.user_code) {
+        kids.push(progressEl(doc, 'strong', a.user_code, 'signin-user-code'));
+        kids.push(deps.ui.button('Copy code', () => { if (globalThis.navigator && navigator.clipboard) navigator.clipboard.writeText(a.user_code); }));
+      }
+      if (a.needs_code) {
+        const label = progressEl(doc, 'label', 'Paste the code Claude shows', null, 'field');
+        const box = progressEl(doc, 'textarea', null, 'signin-paste');
+        label.append(box);
+        const send = deps.ui.button('Send', () => { const v = box.value.trim(); if (v) deps.api.sendSigninCode(v); });
+        send.setAttribute('data-testid', 'signin-send');
+        kids.push(label, send);
+      }
+    }
+    slots.action.el.replaceChildren(...kids);
+  }
+
+  function drawFailure() {
+    const f = m.failure;
+    const e = m.deleteError;
+    const sig = JSON.stringify([f, e, confirming]);
+    if (slots.failure.sig === sig) return;
+    slots.failure.sig = sig;
+    const kids = [];
+    let log = null;
+    if (f) {
+      const box = progressEl(doc, 'div', null, 'failure', 'failure');
+      if (f.step) {
+        const stepId = f.step;
+        const chip = progressEl(doc, 'strong', PROGRESS_LABELS[stepId] || String(stepId), 'failure-step', 'chip');
+        chip.setAttribute('data-step', f.step);
+        box.append(chip);
+      }
+      box.append(progressEl(doc, 'p', f.message));
+      if (f.logTail) box.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
+      if (f.serverName) box.append(progressEl(doc, 'p', 'Server: ' + f.serverName));
+      const link = consoleLink(f.consoleUrl);
+      if (link) {
+        const line = progressEl(doc, 'p', 'See it in ');
+        line.append(link, progressEl(doc, 'span', '.'));
+        box.append(line);
+      }
+      if (f.hint) box.append(progressEl(doc, 'p', f.hint));
+      const buttons = [];
+      if (f.actions.includes('retry')) {
+        const b = deps.ui.button('Try again', () => { feed({ type: 'retrying' }); deps.api.retry(); });
+        b.setAttribute('data-testid', 'failure-retry');
+        buttons.push(b);
+      }
+      if (f.actions.includes('delete') && !confirming) {
+        const b = deps.ui.button('Delete server', () => { confirming = true; draw(); }, { kind: 'quiet' });
+        b.setAttribute('data-testid', 'failure-delete-server');
+        buttons.push(b);
+      }
+      if (f.actions.includes('keep')) {
+        buttons.push(deps.ui.button('Keep it', () => { confirming = false; feed({ type: 'keep' }); }, { kind: 'quiet' }));
+      }
+      if (buttons.length) box.append(progressActions(doc, buttons));
+      kids.push(box);
+    }
+    if (e) {
+      const box = progressEl(doc, 'div', null, null, 'failure');
+      const line = progressEl(doc, 'p', 'Could not delete ' + (e.serverName || 'the server') + '. Delete it in ');
+      const link = consoleLink(e.consoleUrl);
+      if (link) line.append(link, progressEl(doc, 'span', '.'));
+      box.append(line);
+      kids.push(box);
+    }
+    slots.failure.el.replaceChildren(...kids);
+    // A tail is read from its end: the last lines say what failed.
+    if (log && log.isConnected) {
+      log.scrollTop = log.scrollHeight;
+      const mark = () => { if (log.scrollTop > 1) log.setAttribute('data-scrolled', ''); else log.removeAttribute('data-scrolled'); };
+      mark();
+      if (typeof log.addEventListener === 'function') log.addEventListener('scroll', mark, { passive: true });
+    }
+  }
+
+  function drawConfirm() {
+    const name = m.server ? m.server.name : 'this server';
+    const sig = confirming && !m.deleted ? name : '';
+    progressSwap(slots.confirm, sig, () => {
+      if (!sig) return [];
+      const box = progressEl(doc, 'div', null, null, 'failure');
+      box.append(progressEl(doc, 'p', 'Delete ' + name + '? It is removed from your provider and nothing more is billed for it.'));
+      box.append(progressActions(doc, [
+        deps.ui.button('Delete ' + name, () => { confirming = false; feed({ type: 'deleting' }); deps.api.deleteServer(); }, { kind: 'danger' }),
+        deps.ui.button('Cancel', () => { confirming = false; draw(); }, { kind: 'quiet' }),
+      ]));
+      return [box];
+    });
+  }
+
+  function draw() {
+    drawAddress(); drawRows(); drawNotice(); drawAction(); drawFailure(); drawConfirm();
+  }
+
+  const unsubscribe = deps.subscribe((note) => feed(progressInputFromNote(note)));
+  draw();
+  schedule();
+
+  return {
+    element: root,
+    dispose() {
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    },
+  };
+}

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { pairLink, landingLink, doneModel, doneCountdown, DONE_GRAPH_OFF_TEXT } from '../src/done.js';
+
+const result = (over = {}) => ({
+  server_url: 'https://203-0-113-7.sslip.io',
+  pair_code: 'ABCD2345',
+  pair_expires: 1795000900,
+  owner: { username: 'owner', password: 'pw-example', totp_uri: 'otpauth://totp/Suslik:owner?secret=JBSWY3DPEHPK3PXP&issuer=Suslik' },
+  graph: 'on',
+  ...over,
+});
+
+test('pair link and landing link are exactly contract §5', () => {
+  assert.equal(pairLink('https://203-0-113-7.sslip.io', 'ABCD2345'), 'suslik://pair?server=https%3A%2F%2F203-0-113-7.sslip.io&code=ABCD2345');
+  assert.equal(landingLink('https://203-0-113-7.sslip.io', 'ABCD2345'), 'https://203-0-113-7.sslip.io/pair?code=ABCD2345');
+});
+
+test('model counts down to pair_expires as mm:ss', () => {
+  const m = doneModel(result(), (1795000900 - 754) * 1000);
+  assert.equal(m.countdown, '12:34');
+  assert.equal(m.expired, false);
+  assert.equal(m.landingLink, 'https://203-0-113-7.sslip.io/pair?code=ABCD2345');
+  assert.equal(m.owner.totpSecret, 'JBSWY3DPEHPK3PXP');
+  assert.equal(doneCountdown(5), '00:05');
+});
+
+test('expired pair code replaces the QR with sign-in advice', () => {
+  const m = doneModel(result(), 1795000900 * 1000);
+  assert.equal(m.expired, true);
+  assert.equal(m.countdown, '00:00');
+  assert.equal(doneModel(result(), (1795000900 + 60) * 1000).secondsLeft, 0);
+});
+
+test('graph off is stated', () => {
+  assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
+  assert.equal(doneModel(result(), 0).graphOff, false);
+  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+});
+
+test('cloud token console link only for cloud providers', () => {
+  assert.match(doneModel(result(), 0, 'hetzner').tokenConsole, /^https:\/\/console\.hetzner\.cloud/);
+  assert.equal(doneModel(result(), 0).tokenConsole, null);
+});
+
+import { renderDone, doneForgetSaved } from '../src/done.js';
+
+function fakeEl(tag) {
+  const el = {
+    tag, attrs: {}, children: [], textContent: '',
+    setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren() { this.children = []; },
+    querySelector() { return null; },
+    onClick: null,
+  };
+  return el;
+}
+
+function harness() {
+  globalThis.document = {
+    createElement: fakeEl,
+    createElementNS: (_ns, tag) => fakeEl(tag),
+    createTextNode: (t) => ({ text: t }),
+  };
+  const listeners = new Set();
+  const intervals = new Set();
+  let nextId = 1;
+  let cleared = 0;
+  const deps = {
+    window: {
+      addEventListener: (_t, f) => listeners.add(f),
+      removeEventListener: (_t, f) => listeners.delete(f),
+    },
+    setInterval: () => { const id = nextId++; intervals.add(id); return id; },
+    clearInterval: (id) => intervals.delete(id),
+    now: () => 0,
+    anchor: (text) => Object.assign(fakeEl('a'), { textContent: text }),
+    card: (_t, body) => Object.assign(fakeEl('section'), { children: [body] }),
+    button: (label, onClick) => Object.assign(fakeEl('button'), { textContent: label, onClick }),
+    clearResume: () => { cleared++; },
+  };
+  return { deps, listeners, intervals, cleared: () => cleared };
+}
+
+function findButton(node) {
+  if (node.tag === 'button') return node;
+  for (const c of node.children || []) { const f = findButton(c); if (f) return f; }
+  return null;
+}
+
+test('render twice then save leaves no listener and no interval', () => {
+  doneForgetSaved();
+  const h = harness();
+  const model = doneModel(result(), 1795000000 * 1000);
+  const first = renderDone(model, h.deps);
+  const second = renderDone(model, h.deps);
+  assert.equal(h.listeners.size, 2);
+  assert.equal(h.intervals.size, 2);
+  first.dispose();
+  assert.equal(h.listeners.size, 1);
+  findButton(second.element).onClick();
+  assert.equal(h.listeners.size, 0);
+  assert.equal(h.intervals.size, 0);
+  assert.equal(h.cleared(), 1);
+  // a re-render after saving does not warn again
+  const third = renderDone(model, h.deps);
+  assert.equal(h.listeners.size, 0);
+  third.dispose();
+  assert.equal(h.intervals.size, 0);
+  doneForgetSaved();
+});
+
+test('an overlong totp uri skips its qr but keeps the text', () => {
+  doneForgetSaved();
+  const h = harness();
+  const long = 'otpauth://totp/Suslik:owner?secret=JBSWY3DPEHPK3PXP&issuer=' + 'x'.repeat(300);
+  const { element, dispose } = renderDone(doneModel(result({ owner: { username: 'o', password: 'p', totp_uri: long } }), 0), h.deps);
+  const flat = JSON.stringify(element);
+  assert.ok(!flat.includes('done-totp-qr'));
+  assert.ok(flat.includes('JBSWY3DPEHPK3PXP'));
+  dispose();
+});

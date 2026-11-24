@@ -1,0 +1,198 @@
+# The setup page (setup/) and its gate (setup/gate/): the gate's Lean proofs are re-checked, its
+# WebAssembly module is built, and the page is built and tested on every change under setup/.
+# test.yml calls this for pull requests and pushes to main; by hand it runs too.
+# Every step is a command that also runs on a laptop: `make setup-page` (scripts/dev setup-page).
+# Runs on the owner's CI box (label suslik-linux, runners without sudo) like every job here, under the
+# owner guard (scripts/check_workflows.py). Tools
+# are installed into $HOME or the runner's tool cache: elan, wasi-sdk (wasm/build.sh), Node
+# (setup-node); zbarimg comes from the box or, without root, from unpacked packages
+# (scripts/ci-zbar.sh). The one job that uses Docker (the box's daemon is shared) is browsers: it runs the suite in the
+# pinned Playwright image, which has the browsers' system libraries.
+name: setup
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The Playwright version of setup/e2e/package.json, on Ubuntu noble (tests/test_workflows.py checks both).
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+  # elan's install script, pinned by tag and checked by sha256 before it runs.
+  ELAN_VERSION: v4.4.0
+  ELAN_INIT_SHA256: a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53
+  SUSLIK_WASI_SDK_CACHE: ${{ github.workspace }}/.cache/suslik-wasi-sdk
+
+jobs:
+  gate:
+    name: gate (proofs, WebAssembly module, wire vectors)
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: setup/gate
+    steps:
+      # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
+      # workspace, which actions/checkout cannot delete; every job of this repository on the box
+      # shares it. Each job gives them back first, so the box heals whichever job lands there.
+      - name: Give root-owned leftovers of earlier runs back to the runner's user
+        working-directory: .
+        run: |
+          if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
+            docker run --rm --name "setup-chown-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only the toolchains are cached, never .lake: every run re-checks every proof.
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
+      - name: Install elan (pinned, checked by sha256)
+        if: steps.elan-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
+          echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
+          sh elan-init.sh -y --no-modify-path --default-toolchain none
+      - name: Put elan on the path
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
+          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
+      - name: lake build (every theorem is checked here)
+        run: lake build
+      - name: lake build GateTests
+        run: lake build GateTests
+      - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
+        run: scripts/check-axioms.sh
+      - name: The run-time Lean stays in its subset
+        run: scripts/check-subset.sh
+      - name: wasm/build.sh (gate.wasm and connect-src.txt)
+        run: wasm/build.sh
+      - name: The native gate still writes the committed wire vectors
+        run: |
+          lake exe gate-vectors
+          git diff --exit-code -- ../test/wire-vectors.json
+      - name: The page's connect-src is the one Lean writes
+        run: |
+          lake exe gate-csp | diff - .lake/build/connect-src.txt
+      - name: Upload gate.wasm and connect-src.txt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate
+          path: |
+            setup/gate/.lake/build/gate.wasm
+            setup/gate/.lake/build/connect-src.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  page:
+    name: page (network lint, tests, build)
+    needs: gate
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 15
+    steps:
+      # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
+      # workspace, which actions/checkout cannot delete; every job of this repository on the box
+      # shares it. Each job gives them back first, so the box heals whichever job lands there.
+      - name: Give root-owned leftovers of earlier runs back to the runner's user
+        working-directory: .
+        run: |
+          if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
+            docker run --rm --name "setup-chown-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Download the gate's artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate
+          path: setup/gate/.lake/build
+      - name: Cache the zbar-tools packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/suslik-zbar/debs
+          key: zbar-${{ runner.os }}-${{ hashFiles('scripts/ci-zbar.sh') }}
+      - name: zbar (the tests scan the done screen's QR code)
+        working-directory: .
+        run: scripts/ci-zbar.sh
+      - name: The page can send nothing the gate does not
+        run: node setup/check-network.mjs
+      - name: node --test setup/test/*.test.mjs
+        run: node --test setup/test/*.test.mjs
+      - name: Build suslik-setup.html
+        run: node setup/build.mjs --commit "$GITHUB_SHA"
+      - name: Upload suslik-setup.html
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suslik-setup
+          path: setup/dist/suslik-setup.html
+          if-no-files-found: error
+          retention-days: 14
+
+  # Playwright against the built page (setup/e2e, with its own package.json), in the three engines.
+  browsers:
+    name: browsers (chromium, firefox, webkit; screenshots)
+    needs: page
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: setup/e2e
+    steps:
+      # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
+      # workspace, which actions/checkout cannot delete; every job of this repository on the box
+      # shares it. Each job gives them back first, so the box heals whichever job lands there.
+      - name: Give root-owned leftovers of earlier runs back to the runner's user
+        working-directory: .
+        run: |
+          if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
+            docker run --rm --name "setup-chown-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Download the gate's artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate
+          path: setup/gate/.lake/build
+      # Firefox and WebKit need system libraries the runner (no sudo) lacks: the suite runs in the
+      # official image of the same Playwright version, pinned by digest. The box's Docker daemon is
+      # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
+      - run: npm ci
+      - name: npx playwright test (in the Playwright image)
+        working-directory: .
+        run: |
+          docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
+            "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
+      - name: Upload the screenshots (and their contrast-stretched copies)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-screens
+          path: setup/e2e/test-results
+          if-no-files-found: warn
+          retention-days: 14

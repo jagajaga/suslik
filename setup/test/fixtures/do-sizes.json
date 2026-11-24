@@ -1,0 +1,7 @@
+{"sizes":[
+ {"slug":"s-1vcpu-512mb","memory":512,"vcpus":1,"price_monthly":4.0,"available":true,"regions":["ex1"]},
+ {"slug":"s-2vcpu-2gb","memory":2048,"vcpus":2,"price_monthly":18.0,"available":true,"regions":["ex1"]},
+ {"slug":"s-2vcpu-4gb","memory":4096,"vcpus":2,"price_monthly":24.0,"available":true,"regions":["ex1","ex2","ex3"]},
+ {"slug":"s-4vcpu-8gb","memory":8192,"vcpus":4,"price_monthly":48.0,"available":false,"regions":["ex1"]},
+ {"slug":"s-4vcpu-8gb-b","memory":8192,"vcpus":4,"price_monthly":47.0,"available":true,"regions":["ex2"]}
+]}

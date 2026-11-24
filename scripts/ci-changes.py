@@ -12,6 +12,7 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     meetings   true/false   suslik/meetings suite (suslik.yml)
     compose    true/false   `make compose`
     go         true/false   `make go`
+    setup      true/false   the setup page and its gate (setup.yml)
     install    true/false   the from-scratch install test, quick profile (install.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
@@ -31,6 +32,7 @@ request, not the last push). A file counts as:
     go        telegram-backup/tools/
     code      everything else
 
+The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check).
 The unit tests run on both Pythons when any `code` file changed, otherwise on the newest only
 (the tests that read docs, suslik/ and the Go tools still run once). Stdlib only.
 """
@@ -51,7 +53,9 @@ SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD v
 
 # CI's own plumbing: a change runs every cheap job, so the change is tested by the jobs it moves.
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
-            "scripts/dev", "Makefile"}
+            "scripts/dev", "Makefile",
+            ".github/workflows/setup.yml"}
+SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh")
 # What the from-scratch install exercises directly; the rest of the tree is covered by the install
 # test on every push to main and nightly.
 INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-", "scripts/publish-export.sh",
@@ -87,7 +91,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "gateway": True, "meetings": True,
-                "compose": True, "go": True, "install": True, "images": []}
+                "compose": True, "go": True, "setup": True, "install": True, "images": []}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -102,6 +106,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "meetings": ci or "meetings" in areas,
         "compose": ci or any(p.startswith(COMPOSE_PREFIXES) for p in built),
         "go": ci or "go" in areas,
+        "setup": ci or any(p.startswith(SETUP_PREFIXES) for p in changed),
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
         "images": images,
     }
@@ -159,7 +164,7 @@ def main(argv: list[str]) -> int:
                 f.write(f"{len(changed)} changed file(s), areas: {', '.join(sorted({area(x) for x in changed})) or 'none'}.\n\n")
             f.write("| job | runs |\n|---|---|\n")
             f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "install"):
+            for key in ("gateway", "meetings", "compose", "go", "setup", "install"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
     return 0

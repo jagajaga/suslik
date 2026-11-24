@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The whole page flow against mocked providers and a mocked new server (mock/providers.mjs).
+// Every test also checks that each request the page made went to an allowed host.
+import { execFileSync } from 'node:child_process';
+import { expect, test as base } from '@playwright/test';
+import { DEFAULT_PAGE_ORIGIN, PROVIDER_HOSTS, doneStatus, mockAll, readCloudConfig, setupCodeOf, status } from './mock/providers.mjs';
+
+const HZ_TOKEN = 'hz-example-token-0001';
+const DO_TOKEN = 'dop_v1_example0001';
+const KEY_A = 'sk-ant-api03-' + 'A1b2C3d4'.repeat(5);
+const NAME = 'Ada Example';
+const TZ = 'Europe/Berlin';
+const PAIR = 'K7M2QX9P';
+const CODE_RE = /^[A-Z2-7]{52}$/;
+
+const allowed = (host, dashed) => PROVIDER_HOSTS.includes(host) || host === `${dashed}.sslip.io` || host === `${dashed}.nip.io`;
+// Each provider's token goes to that provider's API and nowhere else.
+const TOKEN_HOSTS = [[HZ_TOKEN, 'api.hetzner.cloud'], [DO_TOKEN, 'api.digitalocean.com']];
+
+const test = base.extend({
+  mocks: async ({ page }, use) => {
+    const made = [];
+    await use(async (opts) => {
+      const m = await mockAll(page, opts);
+      made.push(m);
+      return m;
+    });
+    for (const m of made) {
+      for (const r of m.log) {
+        expect(allowed(r.host, m.dashed), r.url).toBe(true);
+        const all = r.url + JSON.stringify(r.headers) + r.body;
+        for (const [token, host] of TOKEN_HOSTS) if (all.includes(token)) expect(r.host, `${r.url} carries a token of ${host}`).toBe(host);
+      }
+    }
+  },
+});
+
+async function fillAi(page, { limit } = {}) {
+  await page.getByTestId('ai-anthropic-key').fill(KEY_A);
+  if (limit) await page.getByTestId('ai-monthly-limit').fill(limit);
+  await page.getByTestId('owner-name').fill(NAME);
+  await expect(page.getByTestId('owner-tz')).toHaveValue(TZ);
+}
+
+async function cloudReady(page, m, provider, token) {
+  await m.open();
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-' + provider).click();
+  await page.getByTestId('cloud-token').fill(token);
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+}
+
+async function hetznerCreated(page, mocks, opts = {}) {
+  const m = await mocks(opts);
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await fillAi(page, { limit: '50' });
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('server-address')).toHaveText(m.ip);
+  return m;
+}
+
+const lines = (text) => text.split('\n').filter((l) => l !== '').sort();
+const codeOf = (runcmd) => setupCodeOf(runcmd);
+
+function decodeQr(png) {
+  return execFileSync('zbarimg', ['--raw', '-q', png], { encoding: 'utf8' }).trim();
+}
+
+test('hetzner happy path', async ({ page, mocks }, info) => {
+  const m = await hetznerCreated(page, mocks, {
+    statuses: [status(['running']), status(['done', 'done', 'running']), doneStatus('https://203-0-113-7.sslip.io')],
+  });
+  await expect(page.getByTestId('progress-step-boot')).toHaveAttribute('data-state', /running|done/);
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+
+  const create = m.requests('POST', '/v1/servers');
+  expect(create).toHaveLength(1);
+  const body = JSON.parse(create[0].body);
+  expect(body.name).toMatch(/^suslik-[a-z0-9]{4}$/);
+  expect(body.image).toBe('ubuntu-24.04');
+  expect(body.labels).toEqual({ suslik: 'setup' });
+  const cc = readCloudConfig(body.user_data);
+  expect(lines(cc.answers)).toEqual(lines([
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"',
+    `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
+  ].join('\n')));
+  expect(cc.runcmd).toContain("curl -fsSL 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
+  expect(cc.runcmd).toContain(`echo '${'0'.repeat(64)}  /root/suslik-setup.sh' | sha256sum -c -`);
+  const code = codeOf(cc.runcmd);
+  expect(code).toMatch(CODE_RE);
+  expect(cc.answers).not.toContain(code);
+  expect(cc.answers).not.toContain('SETUP_CODE');
+  // The setup code goes to the new server as X-Setup-Code and is shown nowhere on the page.
+  const polls = m.requests('GET', '/setup/status');
+  expect(polls.length).toBeGreaterThanOrEqual(3);
+  for (const p of polls) expect(p.headers['x-setup-code']).toBe(code);
+  expect(await page.locator('body').innerText()).not.toContain(code);
+
+  await expect(page.getByTestId('done-server-url')).toHaveText('https://203-0-113-7.sslip.io');
+  const png = info.outputPath('done-qr.png');
+  await page.getByTestId('done-qr').screenshot({ path: png });
+  expect(decodeQr(png)).toBe(`https://203-0-113-7.sslip.io/pair?code=${PAIR}`);
+  await expect(page.getByTestId('done-pair-link')).toHaveAttribute('href', `suslik://pair?server=${encodeURIComponent('https://203-0-113-7.sslip.io')}&code=${PAIR}`);
+});
+
+test('digitalocean droplet gets its ip on a later poll', async ({ page, mocks }) => {
+  const m = await mocks({ ip: '198.51.100.23', dropletIpAfter: 1, statuses: [doneStatus('https://198-51-100-23.sslip.io')] });
+  await cloudReady(page, m, 'digitalocean', DO_TOKEN);
+  await fillAi(page);
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('progress-step-waiting')).toBeVisible();
+  await expect(page.getByTestId('server-address')).toHaveCount(0);
+  await expect(page.getByTestId('server-address')).toHaveText('198.51.100.23', { timeout: 40_000 });
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
+  const body = JSON.parse(m.requests('POST', '/v2/droplets')[0].body);
+  expect(body.image).toBe('ubuntu-24-04-x64');
+  expect(body.tags).toEqual(['suslik']);
+  expect(m.requests('GET', '/v2/droplets/' + m.serverId).length).toBeGreaterThanOrEqual(2);
+  const polls = m.requests('GET', '/setup/status');
+  expect(polls.length).toBeGreaterThan(0);
+  for (const p of polls) expect(p.addressShown).toBe(true);
+});
+
+test('failure shows log tail, delete sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+  const failed = status(['done', 'done', 'done', 'done', 'failed'], {
+    failed: { step: 'install', message: 'The installer stopped.', log_tail: 'line 1\nE: example failure [hidden]' },
+  });
+  const m = await hetznerCreated(page, mocks, { statuses: [failed] });
+  await expect(page.getByTestId('failure')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('failure-step')).toHaveText('Installing');
+  await expect(page.getByTestId('failure-log')).toContainText('E: example failure [hidden]');
+  await page.getByTestId('failure-delete-server').click();
+  const name = m.created().name;
+  await page.getByRole('button', { name: 'Delete ' + name }).click();
+  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
+  expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
+});
+
+test('reload after create offers resume and delete', async ({ page, mocks }) => {
+  const m = await hetznerCreated(page, mocks, { statuses: (log, n) => (n < 2 ? status(['running']) : status(['done', 'done', 'running'])) });
+  const code = setupCodeOf(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data);
+  const dialogs = [];
+  page.on('dialog', (d) => { dialogs.push(d.type()); d.accept(); });
+  await page.reload();
+  expect(dialogs).toContain('beforeunload');
+  await expect(page.getByTestId('cloud-resume')).toBeVisible();
+  await expect(page.getByTestId('cloud-delete')).toBeVisible();
+  await expect(page.getByTestId('cloud-create')).toHaveCount(0);
+  const before = m.log.length;
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-resume').click();
+  await expect(page.getByTestId('server-address')).toHaveText(m.ip);
+  const after = m.log.slice(before);
+  expect(after.some((r) => r.method === 'GET' && new URL(r.url).pathname === '/v1/servers/' + m.serverId)).toBe(true);
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  // The resumed polls carry the original setup code (the mock answers 403 to any other) and the
+  // progress moves on.
+  await expect(page.getByTestId('progress-step-fetch')).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
+  const resumedPolls = m.log.slice(before).filter((r) => r.method === 'GET' && r.url.endsWith('/setup/status'));
+  expect(resumedPolls.length).toBeGreaterThan(0);
+  for (const p of resumedPolls) expect(p.headers['x-setup-code']).toBe(code);
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+});
+
+test('closing the tab after create and opening the page again offers resume and delete', async ({ page, mocks }) => {
+  const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
+  const name = m.created().name;
+  const again = await page.context().newPage();
+  page.on('dialog', (d) => d.accept());
+  await page.close({ runBeforeUnload: false });
+  const m2 = await mockAll(again, { statuses: [status(['running'])] });
+  await m2.open();
+  await expect(again.getByTestId('cloud-resume')).toBeVisible();
+  await expect(again.getByText('A server named ' + name + ' was created for this setup')).toBeVisible();
+  const record = JSON.parse(await again.evaluate(() => localStorage.getItem('suslik-setup')));
+  expect(Object.keys(record).sort()).toEqual(['createdAt', 'provider', 'serverId', 'serverName', 'setupCode']);
+  expect(JSON.stringify(record)).not.toContain(HZ_TOKEN);
+  expect(JSON.stringify(record)).not.toContain(KEY_A);
+});
+
+test('reload after create, then delete, sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+  const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-delete').click();
+  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
+  await expect(page.getByTestId('provider-hetzner')).toBeVisible();
+});
+
+test('a page served from its own https origin names it in the answers and the server accepts it', async ({ page, mocks }) => {
+  const origin = 'https://setup.example.test';
+  const m = await hetznerCreated(page, mocks, { pageOrigin: origin, statuses: [status(['running']), doneStatus('https://203-0-113-7.sslip.io')] });
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  const answers = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
+  expect(answers).toContain(`SETUP_PAGE_ORIGIN="${origin}"\n`);
+  const polls = m.requests('GET', '/setup/status');
+  expect(polls.length).toBeGreaterThan(0);
+  for (const p of polls) expect(p.origin).toBe(origin);
+});
+
+test('double click create sends one POST', async ({ page, mocks }) => {
+  const m = await mocks({ statuses: [status(['running'])] });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await fillAi(page);
+  await page.getByTestId('cloud-create').dblclick();
+  await expect(page.getByTestId('server-address')).toHaveText(m.ip);
+  await page.waitForTimeout(500);
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+});
+
+// The create is made but its answer is lost, or the provider answers badly: one POST, the saved
+// record keeps its name and setup code, and the page finds the server by that name and polls it
+// with that code.
+for (const [why, createFails] of [['a lost answer', ['abort']], ['a 503', [503]], ['an unreadable 201', ['garbage']]]) {
+  test(`${why} to the create finds the server by name, never creates twice`, async ({ page, mocks }) => {
+    const m = await mocks({ createFails, findEmpty: 1, statuses: [status(['running'])] });
+    await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+    await fillAi(page);
+    await page.getByTestId('cloud-create').click();
+    // While the server may exist the page names it and offers no second Create.
+    await expect(page.getByText('looking for it by name')).toBeVisible();
+    await expect(page.getByTestId('cloud-create')).toHaveCount(0);
+    await expect(page.getByTestId('server-address')).toHaveText(m.ip, { timeout: 30_000 });
+    const posts = m.requests('POST', '/v1/servers');
+    expect(posts).toHaveLength(1);
+    const sent = JSON.parse(posts[0].body);
+    const code = setupCodeOf(sent.user_data);
+    const record = JSON.parse(await page.evaluate(() => localStorage.getItem('suslik-setup')));
+    expect(record.serverName).toBe(sent.name);
+    expect(record.setupCode).toBe(code);
+    const finds = m.requests('GET', '/v1/servers').filter((r) => new URL(r.url).searchParams.get('name') === sent.name);
+    expect(finds.length).toBeGreaterThan(0);
+    await expect.poll(() => m.requests('GET', '/setup/status').length, { timeout: 30_000 }).toBeGreaterThan(0);
+    for (const p of m.requests('GET', '/setup/status')) expect(p.headers['x-setup-code']).toBe(code);
+    expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  });
+}
+
+test('back from one provider to another sends the token only to the one picked last', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByTestId('provider-digitalocean').click();
+  await page.getByTestId('cloud-token').fill(DO_TOKEN);
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+  expect(m.log.some((r) => r.host === 'api.digitalocean.com' && r.headers.authorization === 'Bearer ' + DO_TOKEN)).toBe(true);
+  expect(m.log.filter((r) => r.host === 'api.hetzner.cloud')).toHaveLength(0);
+});
+
+test('the AI step says where the key goes on each path', async ({ page, mocks }) => {
+  const m = await mocks();
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await expect(page.getByText('Your key goes only to your provider (inside the new server\'s setup) and to your new server.')).toBeVisible();
+  await page.goto(m.pageOrigin + '/suslik/');
+  await page.getByTestId('path-linux').click();
+  await expect(page.getByText('Your key goes only to your new server.')).toBeVisible();
+});
+
+test('another provider after a pick still shows the cloud-init', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByTestId('provider-other').click();
+  await fillAi(page);
+  await page.getByTestId('cloud-init-show').click();
+  await expect(page.getByTestId('cloud-init')).toContainText('#cloud-config');
+  expect(m.log).toHaveLength(0);
+});
+
+test('a token with a stray space works; one with a character no token has says so', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill('hz example!');
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByText('A provider token has only letters, digits')).toBeVisible();
+  await expect(page.getByTestId('cloud-check')).toBeVisible();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN + ' ');
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+});
+
+test('delete after a reload, then a new server can be created', async ({ page, mocks }) => {
+  const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-delete').click();
+  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-check').click();
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+  await fillAi(page);
+  await page.getByTestId('cloud-create').click();
+  await expect.poll(() => m.requests('POST', '/v1/servers').length).toBe(2);
+});
+
+test('a key or limit cleared after a refused create is not in the next one', async ({ page, mocks }) => {
+  const KEY_O = 'sk-proj-' + 'Z9y8X7w6'.repeat(4);
+  const m = await mocks({ createFails: [422], statuses: [status(['running'])] });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await page.getByTestId('ai-choice-openai-key').click();
+  await page.getByTestId('ai-openai-key').fill(KEY_O);
+  await page.getByTestId('ai-monthly-limit').fill('50');
+  await page.getByTestId('owner-name').fill(NAME);
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByText('This size is not available in this region right now.')).toBeVisible();
+  const first = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
+  expect(first).toContain(`OPENAI_API_KEY="${KEY_O}"`);
+  expect(first).toContain('AI_MONTHLY_LIMIT_USD="50"');
+  // Claude's subscription: no limit asked; the optional OpenAI key cleared.
+  await page.getByTestId('ai-subscriptions').click();
+  await page.getByTestId('ai-choice-claude-subscription').click();
+  await page.getByTestId('ai-openai-key').fill('');
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('server-address')).toHaveText(m.ip);
+  const posts = m.requests('POST', '/v1/servers');
+  expect(posts).toHaveLength(2);
+  const second = readCloudConfig(JSON.parse(posts[1].body).user_data).answers;
+  expect(lines(second)).toEqual(lines([
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="claude-subscription"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
+  ].join('\n')));
+});
+
+async function linuxCommandShown(page, m) {
+  await m.open();
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  await page.getByTestId('path-linux').click();
+}
+
+test('linux path polls the pasted address and posts answers', async ({ page, mocks }) => {
+  const answered = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/answers'));
+  const m = await mocks({
+    ip: '203.0.113.9',
+    statuses: (log, n) => (!answered(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } })
+      : n < 4 ? status(['done', 'done', 'done', 'done', 'running']) : doneStatus('https://203-0-113-9.sslip.io')),
+  });
+  await linuxCommandShown(page, m);
+  await fillAi(page);
+  await page.getByTestId('linux-continue').click();
+  const command = await page.getByTestId('linux-command').innerText();
+  expect(command).toMatch(/^curl -fsSL https:\/\/github\.com\/jagajaga\/suslik\/releases\/download\/v0\.0\.0-test\/setup\.sh \| sudo sh -s -- [A-Z2-7]{52}$/);
+  const code = command.split(' ').at(-1);
+  await expect(page.getByTestId('linux-checksum')).toHaveText('0'.repeat(64));
+  await page.getByTestId('linux-server').fill('https://203-0-113-9.sslip.io');
+  await expect(page.getByTestId('server-address')).toHaveText('203.0.113.9');
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  const polls = m.requests('GET', '/setup/status');
+  expect(polls.length).toBeGreaterThan(0);
+  for (const p of polls) {
+    expect(p.addressShown).toBe(true);
+    expect(p.headers['x-setup-code']).toBe(code);
+  }
+  const posted = m.requests('POST', '/setup/answers');
+  expect(posted).toHaveLength(1);
+  expect(posted[0].headers['content-type']).toBe('text/plain');
+  expect(lines(posted[0].body)).toEqual(lines([
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
+  ].join('\n')));
+  expect(posted[0].body).not.toContain(code);
+});
+
+// The answers upload fails: a lost one is sent again by itself; a refused one shows the server's
+// words and the AI step again, and the changed answers go to the same server with the same code.
+for (const [why, answersFail] of [['lost', ['abort']], ['refused', [400]]]) {
+  test(`linux answers upload ${why}: sent again, then the setup goes on`, async ({ page, mocks }) => {
+    const accepted = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/answers')).length > answersFail.length;
+    const m = await mocks({
+      ip: '203.0.113.9',
+      answersFail,
+      statuses: (log) => (!accepted(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } })
+        : doneStatus('https://203-0-113-9.sslip.io')),
+    });
+    await linuxCommandShown(page, m);
+    await fillAi(page);
+    await page.getByTestId('linux-continue').click();
+    const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
+    await page.getByTestId('linux-server').fill('203.0.113.9');
+    if (why === 'refused') {
+      await expect(page.getByText('The server did not take your answers: OWNER_NAME is not allowed here')).toBeVisible({ timeout: 30_000 });
+      await page.getByTestId('answers-change').click();
+      await page.getByTestId('owner-name').fill('Ada Changed');
+      await page.getByTestId('answers-resend').click();
+    }
+    await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+    const posted = m.requests('POST', '/setup/answers');
+    expect(posted).toHaveLength(2);
+    for (const p of [...posted, ...m.requests('GET', '/setup/status')]) expect(p.headers['x-setup-code']).toBe(code);
+    expect(posted[1].body).toContain(why === 'refused' ? 'OWNER_NAME="Ada Changed"' : `OWNER_NAME="${NAME}"`);
+  });
+}
+
+// A background tab runs no animation frames: the address still counts as shown once it is on the
+// page, and the polls start.
+test('the address is reported shown without an animation frame', async ({ page, mocks }) => {
+  await page.addInitScript(() => { window.requestAnimationFrame = () => 0; });
+  const m = await mocks({ ip: '203.0.113.9', statuses: [doneStatus('https://203-0-113-9.sslip.io')] });
+  await linuxCommandShown(page, m);
+  await fillAi(page);
+  await page.getByTestId('linux-continue').click();
+  await page.getByTestId('linux-server').fill('203.0.113.9');
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
+});
+
+test('claude sign-in pastes the code back', async ({ page, mocks }) => {
+  const signed = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+  const m = await mocks({
+    ip: '203.0.113.10',
+    statuses: (log) => (signed(log) ? doneStatus('https://203-0-113-10.sslip.io', { result: { ...doneStatus('x').result, server_url: 'https://203-0-113-10.sslip.io', graph: 'off-no-openai-key' } })
+      : status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })),
+  });
+  await linuxCommandShown(page, m);
+  await page.getByTestId('ai-subscriptions').click();
+  await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.")).toBeVisible();
+  await page.getByTestId('ai-choice-claude-subscription').click();
+  await expect(page.getByText('Memory graph stays off without an Anthropic or OpenAI API key.')).toBeVisible();
+  await page.getByTestId('owner-name').fill(NAME);
+  await page.getByTestId('linux-continue').click();
+  await page.getByTestId('linux-server').fill('203.0.113.10');
+  await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
+  await page.getByTestId('signin-paste').fill('example#Code_123');
+  await page.getByTestId('signin-send').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('done-graph-off')).toBeVisible();
+  const signin = m.requests('POST', '/setup/signin');
+  expect(signin).toHaveLength(1);
+  expect(signin[0].host).toMatch(/^203-0-113-10\.(sslip|nip)\.io$/);
+  expect(JSON.parse(signin[0].body)).toEqual({ code: 'example#Code_123' });
+  for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('example#Code_123');
+});
+
+test('other provider shows a cloud-init text with the answers', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await page.getByTestId('provider-other').click();
+  await fillAi(page);
+  await page.getByTestId('cloud-init-show').click();
+  const text = await page.getByTestId('cloud-init').innerText();
+  expect(text.startsWith('#cloud-config\n')).toBe(true);
+  const cc = readCloudConfig(text);
+  expect(lines(cc.answers)).toEqual(lines([
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
+    `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
+  ].join('\n')));
+  const code = codeOf(cc.runcmd);
+  expect(code).toMatch(CODE_RE);
+  expect(cc.answers).not.toContain(code);
+  expect(m.log).toHaveLength(0);
+});
+
+test('every request goes to an allowed host', async ({ page, mocks }) => {
+  const m = await hetznerCreated(page, mocks, { statuses: [status(['running']), doneStatus('https://203-0-113-7.sslip.io')] });
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  expect(m.log.length).toBeGreaterThan(5);
+  const code = codeOf(readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).runcmd);
+  for (const r of m.log) {
+    expect(allowed(r.host, m.dashed), r.url).toBe(true);
+    const all = r.url + JSON.stringify(r.headers) + r.body;
+    if (all.includes(HZ_TOKEN)) expect(PROVIDER_HOSTS, r.url).toContain(r.host);
+    if (all.includes(KEY_A)) expect(r.host, r.url).toBe('api.hetzner.cloud');
+    if (PROVIDER_HOSTS.includes(r.host)) expect(r.headers.authorization).toBe('Bearer ' + HZ_TOKEN);
+    else {
+      expect(all).not.toContain(HZ_TOKEN);
+      expect(r.headers['x-setup-code']).toBe(code);
+    }
+  }
+});

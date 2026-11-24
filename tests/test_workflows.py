@@ -37,9 +37,9 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_nine_workflows_exist():
+def test_the_ten_workflows_exist():
     assert NAMES == ["cla.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
-                     "setup-e2e.yml", "suslik.yml", "test.yml"]
+                     "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -349,3 +349,47 @@ def test_release_yml_never_touches_assets_or_the_state_of_an_existing_release():
     edit = next(l for l in run.splitlines() if "gh release edit" in l)
     assert "--notes-file notes.md" in edit and not re.search(r"--(prerelease|draft|latest)|\bdist\b", edit)
     assert "gh release upload" not in _text("release.yml") and "--clobber" not in _text("release.yml")
+
+
+def test_the_setup_browsers_run_in_the_playwright_image_of_the_pinned_version():
+    import json
+    image = _load("setup.yml")["env"]["PLAYWRIGHT_IMAGE"]
+    m = re.fullmatch(r"mcr\.microsoft\.com/playwright:v([\d.]+)-noble@sha256:[0-9a-f]{64}", image)
+    assert m, "pin the Playwright image by version and digest: " + image
+    with open(os.path.join(ROOT, "setup", "e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["devDependencies"]["@playwright/test"] == m.group(1)
+    run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")["run"]
+    assert '--name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in run and "--rm" in run
+    assert "prune" not in run
+
+
+def test_the_setup_browsers_leave_no_root_owned_file_in_the_workspace():
+    # The checkout is the runner's: in the container git must not run as root (dubious ownership),
+    # and nothing may be written there as root, or the next job's checkout cannot delete it.
+    # Every job heals the shared workspace before its checkout, whichever job lands on the box.
+    for name, job in _load("setup.yml")["jobs"].items():
+        first, second = job["steps"][0], job["steps"][1]
+        assert first["name"].startswith("Give root-owned leftovers") and first.get("working-directory") == ".", name
+        assert second.get("uses", "").startswith("actions/checkout@"), name
+        assert 'chown -R "$(id -u):$(id -g)" /w' in first["run"] and '! -user "$(id -u)"' in first["run"], name
+        assert '-v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE"' in first["run"] and "--rm" in first["run"], name
+        assert f'--name "setup-chown-{name}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in first["run"] and "prune" not in first["run"], name
+    run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")["run"]
+    assert '-e SETUP_COMMIT="$GITHUB_SHA"' in run
+    with open(os.path.join(ROOT, "setup", "e2e", "playwright.config.mjs"), encoding="utf-8") as f:
+        assert "process.env.SETUP_COMMIT" in f.read()
+    with open(os.path.join(ROOT, "scripts", "ci-browsers.sh"), encoding="utf-8") as f:
+        script = f.read()
+    # root installs packages into the container only, then hands over to the runner's uid
+    assert 'setpriv --reuid="$HOST_UID" --regid="$HOST_GID"' in script and "chown" not in script
+
+
+def test_the_first_job_of_every_run_heals_the_workspace_before_checkout():
+    wf = _load("test.yml")
+    assert wf["env"]["PLAYWRIGHT_IMAGE"] == _load("setup.yml")["env"]["PLAYWRIGHT_IMAGE"]
+    first, second = wf["jobs"]["changes"]["steps"][:2]
+    assert first["name"].startswith("Give root-owned leftovers") and first.get("working-directory") == "."
+    assert second.get("uses", "").startswith("actions/checkout@")
+    assert 'chown -R "$(id -u):$(id -g)" /w' in first["run"] and '! -user "$(id -u)"' in first["run"]
+    assert '-v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE"' in first["run"] and "--rm" in first["run"]
+    assert '--name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in first["run"] and "prune" not in first["run"]

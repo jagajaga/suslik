@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The setup page's gate: a Lean 4 state machine compiled to WebAssembly.
+name = "gate"
+version = "0.1.0"
+defaultTargets = ["Gate", "gate-csp"]
+
+# Compile-time only: the b!"…" literal elaborator. Its C is never linked into the wasm.
+[[lean_lib]]
+name = "GateSyntax"
+
+# Run-time code, restricted subset (see README). Every module under Gate/.
+[[lean_lib]]
+name = "Gate"
+globs = ["Gate.+"]
+
+# #guard tests: a failing guard fails the build.
+[[lean_lib]]
+name = "GateTests"
+globs = ["GateTests.+"]
+
+[[lean_exe]]
+name = "gate-csp"
+root = "Main.Csp"
+
+# Writes setup/test/wire-vectors.json: the gate's native output for scripted event lists.
+[[lean_exe]]
+name = "gate-vectors"
+root = "Main.Vectors"

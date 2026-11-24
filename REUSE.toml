@@ -32,3 +32,11 @@ path = "whatsapp-importer/patch_vcard.py"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2021-2026 Knugi (WhatsApp-Chat-Exporter)"
 SPDX-License-Identifier = "MIT"
+
+# The setup page's background, vendored unmodified from the owner's own coaurora at a pinned
+# commit (setup/vendor/coaurora/VERSION).
+[[annotations]]
+path = "setup/vendor/coaurora/**"
+precedence = "override"
+SPDX-FileCopyrightText = "jagajaga"
+SPDX-License-Identifier = "MIT"

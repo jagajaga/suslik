@@ -32,13 +32,13 @@ SHELL_SHEBANG = re.compile(r"^#!.*[/ ](?:ba|da)?sh(?:\s|$)")
 PY_SHEBANG = re.compile(r"^#!.*python")
 # Not this project's text, or not a source file: these take their licence from REUSE.toml's
 # own entries (upstream code, a patch over upstream code, generated files).
-NOT_OURS = ("stack/sync/bridge/bridge.patch",)
+NOT_OURS = ("stack/sync/bridge/bridge.patch", "setup/vendor/coaurora/")  # a trailing / is a directory
 
 
 def comment_for(path: str, first_line: str) -> str | None:
     """The comment prefix a file takes, or None when it is not a source file we mark."""
     name = os.path.basename(path)
-    if path in NOT_OURS:
+    if any(path == n or (n.endswith("/") and path.startswith(n)) for n in NOT_OURS):
         return None
     if name.endswith((".py", ".sh")) or name in ("Makefile", "Dockerfile") or name.startswith("Dockerfile."):
         return "#"

@@ -22,6 +22,8 @@
 #                               registry and node tests, the meetings service's pytest in a venv
 #                               of its own (SUSLIK_MEETINGS_VENV, default under /tmp; `none` uses
 #                               $PYTHON as it is); both when no part is given
+#   scripts/dev setup-page      the setup page's gate (lake build, axioms, subset, gate.wasm, wire
+#                               vectors) and the page (network lint, node tests, build); needs lake, node
 #   scripts/dev setup-e2e unit  the setup end-to-end harness's unit tests (tests/setup-e2e/, node --test,
 #                               no network, no npm install)
 #   scripts/dev setup-e2e dry   the same harness, all three scenarios, against its fakes (no network)
@@ -242,6 +244,21 @@ cmd_reuse() {
     reuse lint' < "$tree"
 }
 
+# The setup page and its gate (setup.yml): the proofs, the WebAssembly module, the page's tests and build.
+cmd_setup_page() {
+  command -v lake >/dev/null || { echo "dev: setup-page needs lake (elan, with the toolchain in setup/gate/lean-toolchain)" >&2; exit 2; }
+  command -v node >/dev/null || { echo "dev: setup-page needs node 24" >&2; exit 2; }
+  step "setup gate: lake build, GateTests, axioms, subset"
+  ( cd setup/gate && lake build && lake build GateTests && scripts/check-axioms.sh && scripts/check-subset.sh )
+  step "setup gate: gate.wasm, connect-src.txt, wire vectors"
+  ( cd setup/gate && wasm/build.sh && lake exe gate-vectors && git diff --exit-code -- ../test/wire-vectors.json \
+    && lake exe gate-csp | diff - .lake/build/connect-src.txt )
+  step "setup page: network lint, tests, build"
+  node setup/check-network.mjs
+  node --test setup/test/*.test.mjs
+  node setup/build.mjs
+}
+
 cmd_e2e() {
   if [ "${1:-}" = full ]; then export E2E_FULL=1; fi
   scripts/e2e-install-test.sh
@@ -271,6 +288,7 @@ case "${1:-}" in
   compose) cmd_compose ;;
   go) cmd_go ;;
   suslik) shift; cmd_suslik "$@" ;;
+  setup-page) cmd_setup_page ;;
   setup-e2e) shift; cmd_setup_e2e "$@" ;;
   e2e) shift; cmd_e2e "$@" ;;
   export) shift; scripts/publish-export.sh "$@" ;;
@@ -278,5 +296,5 @@ case "${1:-}" in
   lock) cmd_lock ;;
   reuse) cmd_reuse ;;
   ci) cmd_lint; cmd_test; cmd_compose ;;
-  *) sed -n '3,24p' "$0"; exit 2 ;;
+  *) sed -n '3,26p' "$0"; exit 2 ;;
 esac

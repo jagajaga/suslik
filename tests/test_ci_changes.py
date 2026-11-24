@@ -24,12 +24,12 @@ def plan(*changed, base=None):
 
 
 def ran(p):
-    return {k for k in ("gateway", "meetings", "compose", "go", "install") if p[k]} | {i["name"] for i in p["images"]}
+    return {k for k in ("gateway", "meetings", "compose", "go", "setup", "install") if p[k]} | {i["name"] for i in p["images"]}
 
 
 def test_not_a_pull_request_runs_everything():
     p = cc.plan(None, IMAGES)
-    assert p["pythons"] == ["3.11", "3.12"] and ran(p) == {"gateway", "meetings", "compose", "go", "install"}
+    assert p["pythons"] == ["3.11", "3.12"] and ran(p) == {"gateway", "meetings", "compose", "go", "setup", "install"}
 
 
 def test_a_docs_only_change_runs_the_suite_once_and_nothing_heavy():
@@ -74,8 +74,30 @@ def test_the_install_surface_runs_the_install():
 
 
 def test_ci_plumbing_runs_every_cheap_job():
-    for f in (".github/workflows/test.yml", "scripts/ci-changes.py", "scripts/dev"):
-        assert {"gateway", "meetings", "compose", "go"} <= ran(plan(f)), f
+    for f in (".github/workflows/test.yml", ".github/workflows/setup.yml", "scripts/ci-changes.py", "scripts/dev"):
+        assert {"gateway", "meetings", "compose", "go", "setup"} <= ran(plan(f)), f
+
+
+def test_setup_change_runs_setup_only():
+    p = plan("setup/src/cloud.js")
+    assert p["setup"] is True and p["gateway"] is False and ran(p) == {"setup"}
+
+
+def test_the_setup_ci_scripts_run_setup():
+    for f in ("scripts/ci-browsers.sh", "scripts/ci-zbar.sh"):
+        assert ran(plan(f)) == {"setup"}, f
+
+
+def test_the_gate_readme_runs_setup_because_the_proof_check_reads_it():
+    assert ran(plan("setup/gate/README.md")) == {"setup"}
+
+
+def test_docs_change_does_not_run_setup():
+    assert "setup" not in ran(plan("docs/INSTALL.md", "README.md"))
+
+
+def test_push_runs_setup():
+    assert cc.plan(None, IMAGES)["setup"] is True
 
 
 def test_go_tools():
@@ -91,7 +113,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
     out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push"],
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
-    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "install", "images"}
+    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "install", "images"}
 
 
 def test_every_test_file_lands_in_exactly_one_shard():
