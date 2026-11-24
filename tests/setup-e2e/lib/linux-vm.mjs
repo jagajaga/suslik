@@ -61,8 +61,11 @@ export async function waitForSsh(ip, keyPath, {sshFn = ssh, timeoutMs = 300_000,
 const UNIT = 'suslik-e2e-setup';
 const OUT = '/var/log/suslik-e2e-setup.out';
 const RAN = '/var/tmp/e2e-setup.sh.ran';
-// A curl in front of the real one keeps a copy of exactly the bytes the command piped into sh.
-const CURL_WRAPPER = `#!/bin/bash\nset -o pipefail\nif [ -e ${RAN} ]; then exec /usr/bin/curl "$@"; fi\n/usr/bin/curl "$@" | tee ${RAN}\n`;
+// A curl in front of the real one keeps a copy of exactly the bytes the command piped into sh: the
+// first download only (setup.sh), every later one passes straight through. Paths are parameters
+// for the unit test, which runs the script itself.
+export const curlWrapper = ({curl = '/usr/bin/curl', ran = RAN} = {}) =>
+  `#!/bin/bash\nset -o pipefail\nif [ -e ${ran} ]; then exec ${curl} "$@"; fi\n${curl} "$@" | tee ${ran}\n`;
 
 // Runs the page's command verbatim as a transient unit, so it outlives the ssh session. Returns the
 // address setup.sh printed and the SHA-256 of the setup.sh it ran.
@@ -72,7 +75,7 @@ export async function runSetupCommand({ssh: sshFn = ssh, ip, keyPath, command, f
     if (r.code !== 0) throw new Error(`could not write ${file} on the VM`);
   };
   await sshFn(ip, keyPath, 'mkdir -p /opt/e2e-bin');
-  await put('/opt/e2e-bin/curl', CURL_WRAPPER, '755');
+  await put('/opt/e2e-bin/curl', curlWrapper(), '755');
   await put('/root/e2e-command.sh', `set -o pipefail\n${command}\n`, '700');
   const props = ['-p', `Environment=PATH=/opt/e2e-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
     '-p', `StandardOutput=append:${OUT}`, '-p', `StandardError=append:${OUT}`];

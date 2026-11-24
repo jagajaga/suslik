@@ -3,7 +3,8 @@
 // request shapes (Hetzner create, /setup/status polling, answers, sign-in, retry), nothing else.
 // Knobs, set before load as window.__FAKE_OPTS: extraHost (a stylesheet from that URL), wsHost,
 // iframeHost, popupHost, redirectHost (an image), serviceWorker, worker, sharedWorker (script URLs),
-// rtc (a peer connection with a STUN server), webTransport (URL), pollMs. The real page replaces this
+// rtc (a peer connection with a STUN server), frameRtc (the same, taken from a fresh same-origin
+// document: blank, srcdoc, nested or popup), webTransport (URL), pollMs. The real page replaces this
 // file; the driver stays.
 (() => {
   const opts = window.__FAKE_OPTS || {};
@@ -37,6 +38,21 @@
   if (opts.sharedWorker) attempt(() => new SharedWorker(opts.sharedWorker));
   if (opts.rtc) attempt(() => new RTCPeerConnection({iceServers: [{urls: 'stun:stun.example.org:3478'}]}).createDataChannel('x'));
   if (opts.webTransport) attempt(() => new WebTransport(opts.webTransport));
+  if (opts.frameRtc) {
+    attempt(() => {
+      const frame = (doc, srcdoc) => {
+        const f = doc.createElement('iframe');
+        if (srcdoc) f.srcdoc = srcdoc;
+        doc.body.append(f);
+        return f.contentWindow;
+      };
+      const w = {blank: () => frame(document), srcdoc: () => frame(document, '<p>x</p>'),
+        nested: () => frame(frame(document).document), popup: () => window.open('')}[opts.frameRtc]();
+      new w.RTCPeerConnection({iceServers: [{urls: 'stun:stun.example.org:3478'}]}).createDataChannel('x');
+      window.__frameRtc = 'made';
+    });
+    window.__frameRtc ??= 'refused';
+  }
 
   const b32 = (bytes) => {
     const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';

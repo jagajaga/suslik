@@ -3,11 +3,16 @@
 // Skipped when Chromium is not installed (the lint job), unless E2E_REQUIRE_BROWSER=1.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {EventEmitter} from 'node:events';
+import {fileURLToPath} from 'node:url';
 import {existsSync} from 'node:fs';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {main} from '../bin/run.mjs';
+import {main, summaryTable} from '../bin/run.mjs';
+import {startFakeHetzner} from '../fixtures/fakes.mjs';
+import {cleanup} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 
 const required = process.env.E2E_REQUIRE_BROWSER === '1';
@@ -20,20 +25,24 @@ const haveBrowser = !!exe && existsSync(exe);
 const skip = haveBrowser ? false : 'Chromium is not installed (npm ci and npx playwright install chromium in tests/setup-e2e); set E2E_REQUIRE_BROWSER=1 to fail instead';
 if (!haveBrowser && required) test('Chromium is installed (E2E_REQUIRE_BROWSER=1)', () => assert.fail('Chromium is not installed'));
 
-async function dry(extraArgs, {env = {}, ...deps} = {}) {
+async function dry(extraArgs, {env = {}, onDry, ...deps} = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'run-test-'));
   const lines = [];
   const fakes = {};
+  const stepSummary = path.join(dir, 'step-summary.md');
+  const started = Date.now();
   const code = await main(['--scenarios', 'cloud,linux,cloud-failure', '--source', 'ref', '--dry', '--summary', path.join(dir, 'summary.json'), ...extraArgs], {
-    env: {E2E_RUN_ID: 'test-1', E2E_TIMEOUT_MIN: '1', ...env},
+    env: {E2E_RUN_ID: 'test-1', E2E_TIMEOUT_MIN: '1', GITHUB_STEP_SUMMARY: stepSummary, ...env},
     stdout: (l) => lines.push(l),
     stderr: (l) => lines.push(l),
-    onDry: (f) => Object.assign(fakes, f),
+    onDry: (f) => { Object.assign(fakes, f); onDry?.(f); },
     ...deps,
   });
+  const wallMs = Date.now() - started;
   const summary = JSON.parse(await readFile(path.join(dir, 'summary.json'), 'utf8').catch(() => 'null'));
+  const table = await readFile(stepSummary, 'utf8').catch(() => null);
   await rm(dir, {recursive: true, force: true});
-  return {code, log: lines.join('\n'), summary, fakes};
+  return {code, log: lines.join('\n'), summary, table, fakes, wallMs};
 }
 
 test('dry run of all three scenarios passes against the fakes', {skip, timeout: 120_000}, async () => {
@@ -52,11 +61,15 @@ test('dry run of all three scenarios passes against the fakes', {skip, timeout: 
   assert.equal(fakes.hetzner.state.servers.size, 0);
 });
 
-test('preflight aborts before any POST when the cap is exceeded', {skip}, async () => {
-  const {code, fakes, log} = await dry([], {env: {E2E_COST_CAP_EUR: '0.001'}});
+test('preflight aborts before any POST when the cap is exceeded, and says so in the summary', {skip}, async () => {
+  const {code, fakes, log, summary, table} = await dry([], {env: {E2E_COST_CAP_EUR: '0.001'}});
   assert.notEqual(code, 0);
   assert.match(log, /cap/i);
   assert.equal(fakes.hetzner.state.calls.filter((c) => c.method === 'POST').length, 0);
+  assert.equal(summary.aborted, 'preflight');
+  for (const n of ['cloud', 'linux', 'cloud-failure']) assert.deepEqual(summary.scenarios[n], {status: 'not-run', failedCheck: null, steps: {}, ms: 0});
+  assert.match(table, /Stopped early: preflight\./);
+  assert.match(table, /\| cloud \| not-run \| {2}\| 0 s \|/);
 });
 
 test('empty environment variables mean the defaults', {skip}, async () => {
@@ -111,8 +124,9 @@ test('summary.json and the log hold no registered secret or persona value', {ski
     const at = events.findIndex((e) => e.name === n);
     assert.ok(at >= 0 && at < firstRead, `${n} registered only after the done screen was read`);
   }
-  assert.deepEqual(Object.keys(summary).sort(), ['scenarios']);
-  for (const s of Object.values(summary.scenarios)) assert.deepEqual(Object.keys(s).sort(), ['failedCheck', 'status', 'steps']);
+  assert.deepEqual(Object.keys(summary).sort(), ['aborted', 'scenarios']);
+  assert.equal(summary.aborted, null);
+  for (const s of Object.values(summary.scenarios)) assert.deepEqual(Object.keys(s).sort(), ['failedCheck', 'ms', 'status', 'steps']);
 });
 
 test('a forbidden channel on the page fails the destinations check', {skip, timeout: 120_000}, async () => {
@@ -145,7 +159,8 @@ test('a real run without Plan 1/2 files exits non-zero before any request', asyn
   const empty = await mkdtemp(path.join(os.tmpdir(), 'run-empty-'));
   const lines = [];
   let fetched = 0;
-  const code = await main(['--scenarios', 'cloud', '--source', 'ref', '--page-dir', path.join(empty, 'page')], {
+  const summaryFile = path.join(empty, 'out', 'summary.json');
+  const code = await main(['--scenarios', 'cloud', '--source', 'ref', '--page-dir', path.join(empty, 'page'), '--summary', summaryFile], {
     env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-1'},
     repoRoot: empty,
     fetch: async () => {
@@ -155,10 +170,128 @@ test('a real run without Plan 1/2 files exits non-zero before any request', asyn
     stdout: (l) => lines.push(l),
     stderr: (l) => lines.push(l),
   });
+  const summary = JSON.parse(await readFile(summaryFile, 'utf8'));
   await rm(empty, {recursive: true, force: true});
   assert.notEqual(code, 0);
   assert.match(lines.join('\n'), /needs Plan 1\/2/);
   assert.equal(fetched, 0);
+  assert.deepEqual(summary, {scenarios: {cloud: {status: 'not-run', failedCheck: null, steps: {}, ms: 0}}, aborted: 'plan-files'});
+});
+
+test('a real run with missing environment writes the summary too', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'run-noenv-'));
+  for (const f of ['setup/build.mjs', 'scripts/release-assets.sh']) {
+    await mkdir(path.dirname(path.join(dir, f)), {recursive: true});
+    await writeFile(path.join(dir, f), '');
+  }
+  const summaryFile = path.join(dir, 'summary.json');
+  const code = await main(['--scenarios', 'linux', '--source', 'ref', '--summary', summaryFile], {env: {}, repoRoot: dir, stdout: () => {}, stderr: () => {}});
+  const summary = JSON.parse(await readFile(summaryFile, 'utf8'));
+  await rm(dir, {recursive: true, force: true});
+  assert.equal(code, 2);
+  assert.equal(summary.aborted, 'environment');
+  assert.equal(summary.scenarios.linux.status, 'not-run');
+});
+
+// A real run (no --dry) against the fake Hetzner API whose asset build fails: before the release
+// exists. The run stops in its `assets` phase with a summary, and the release it never made is
+// nothing to delete (gh: "release not found"), not a second failure.
+test('a run that fails building its assets writes the summary and does not fail on the release it never made', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'run-assets-'));
+  for (const [f, body] of [['setup/build.mjs', ''], ['scripts/release-assets.sh', ''], ['suslik/package.json', '{"version": "0.9.0"}']]) {
+    await mkdir(path.dirname(path.join(dir, f)), {recursive: true});
+    await writeFile(path.join(dir, f), body);
+  }
+  const hetzner = await startFakeHetzner();
+  const lines = [];
+  const ghCalls = [];
+  const exec = async (cmd, args) => {
+    if (cmd === 'git') return 'abc123\n';
+    if (cmd.endsWith('release-assets.sh')) throw Object.assign(new Error('Command failed: release-assets.sh'), {stderr: 'release-assets: gitleaks is not installed\n'});
+    if (cmd === 'gh') {
+      ghCalls.push(args.slice(0, 2).join(' '));
+      if (args[0] === 'release' && args[1] === 'delete') throw Object.assign(new Error(`Command failed: gh ${args.join(' ')}`), {stderr: 'release not found\n'});
+    }
+    return '';
+  };
+  const summaryFile = path.join(dir, 'summary.json');
+  const fetch = (url, init) => globalThis.fetch(String(url).replace('https://api.hetzner.cloud/v1', hetzner.url), init);
+  try {
+    const code = await main(['--scenarios', 'cloud', '--source', 'ref', '--summary', summaryFile], {
+      env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-2'},
+      repoRoot: dir, exec, fetch, stdout: (l) => lines.push(l), stderr: (l) => lines.push(l),
+    });
+    const log = lines.join('\n');
+    assert.equal(code, 1, log);
+    assert.deepEqual(ghCalls, ['release delete'], 'the release it never made is still asked for');
+    assert.doesNotMatch(log, /could not delete release/);
+    const summary = JSON.parse(await readFile(summaryFile, 'utf8'));
+    assert.equal(summary.aborted, 'assets');
+    assert.equal(summary.scenarios.cloud.status, 'not-run');
+  } finally {
+    await hetzner.close();
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+// A scenario's time is its wall-clock time; its steps overlap, so their sum is not.
+test('the summary table shows each scenario\'s wall-clock time, not the sum of its steps', () => {
+  const table = summaryTable({cloud: {status: 'pass', failedCheck: null, steps: {'await-outcome': 40_000, 'certificate-step': 38_000, 'not-on-http': 30_000}, ms: 41_400}});
+  assert.match(table, /\| cloud \| pass \| {2}\| 41 s \|/);
+});
+
+test('a dry run times each scenario by the clock', {skip, timeout: 120_000}, async () => {
+  const {code, log, summary, table, wallMs} = await dry([]);
+  assert.equal(code, 0, log);
+  for (const [n, s] of Object.entries(summary.scenarios)) {
+    assert.ok(s.ms > 0 && s.ms <= wallMs, `${n}: ${s.ms} ms in a ${wallMs} ms run`);
+    assert.ok(s.ms >= Math.max(...Object.values(s.steps)), `${n}: shorter than its longest step`);
+    assert.ok(table.includes(`| ${n} | pass |  | ${Math.round(s.ms / 1000)} s |`), table);
+  }
+});
+
+// The fake page's options a scenario sets for itself (the linux checksum) never leak into the
+// caller's knobs, so the same knobs serve a second run with another run id.
+test('the dry-run knobs are never changed by a run', {skip, timeout: 120_000}, async () => {
+  const dryKnobs = {};
+  for (const id of ['knobs-1', 'knobs-2']) {
+    const {code, log} = await dry(['--scenarios', 'linux'], {dryKnobs, env: {E2E_RUN_ID: id}});
+    assert.equal(code, 0, `${id}: ${log}`);
+  }
+  assert.deepEqual(dryKnobs, {});
+});
+
+// SIGINT on cancel, then SIGTERM (and a repeated SIGINT): one cleanup, one summary, one exit code.
+test('signals during a run clean up once and write the summary', {skip, timeout: 120_000}, async () => {
+  const signals = new EventEmitter();
+  const exits = [];
+  let hetzner;
+  let exited;
+  const exitedP = new Promise((r) => { exited = r; });
+  const cleanups = [];
+  const runP = dry([], {
+    handleSignals: true, signals, exit: (c) => { exits.push(c); exited(); },
+    cleanupImpl: (...a) => { cleanups.push(Date.now()); return cleanup(...a); },
+    onDry: (f) => { hetzner = f.hetzner; },
+  });
+  const deadline = Date.now() + 30_000;
+  while (!(hetzner?.state.created.length) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(hetzner.state.created.length, 'no server was created');
+  signals.emit('SIGINT');
+  signals.emit('SIGTERM');
+  signals.emit('SIGINT');
+  await exitedP;
+  const {code, summary, log} = await runP;
+  assert.deepEqual(exits, [130]);
+  assert.equal(code, 130);
+  const markerChecks = hetzner.state.calls.filter((c) => c.method === 'GET' && c.path === '/ssh_keys' && c.query.includes('name='));
+  assert.equal(markerChecks.length, 2, 'preflight and one cleanup, nothing more');
+  assert.equal((log.match(/^SIG\w+: cleaning up$/gm) ?? []).length, 1, log);
+  assert.equal(cleanups.length, 1, 'the run cleaned up more than once');
+  assert.doesNotMatch(log, /^cleanup: /m);
+  assert.equal(hetzner.state.servers.size, 0);
+  assert.equal(summary.aborted, 'signal SIGINT');
+  assert.equal(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM'), 0);
 });
 
 for (const [name, size] of [['under 2 GB', 'cx-tiny'], ['over the cost cap', 'cx-huge']]) {
@@ -180,4 +313,58 @@ test('bad usage exits 2', async () => {
   assert.equal(await main(['--scenarios', 'nope', '--source', 'ref', '--dry'], {env: {}, stdout: () => {}, stderr: (l) => lines.push(l)}), 2);
   assert.equal(await main(['--source', 'ref', '--bogus'], {env: {}, stdout: () => {}, stderr: () => {}}), 2);
   assert.equal(await main(['--source', 'ref', '--page-url', 'https://x.test/'], {env: {}, stdout: () => {}, stderr: () => {}}), 2);
+});
+
+// The runner's SIGTERM can come while the run's own cleanup is under way: it must neither start a
+// second cleanup nor find no handler (which would kill the process half way through).
+test('a signal during the normal cleanup waits for that cleanup', {skip, timeout: 120_000}, async () => {
+  const signals = new EventEmitter();
+  const exits = [];
+  const cleanups = [];
+  const {code, summary} = await dry(['--scenarios', 'cloud-failure'], {
+    handleSignals: true, signals, exit: (c) => exits.push(c),
+    cleanupImpl: async (...a) => {
+      cleanups.push(1);
+      assert.ok(signals.listenerCount('SIGTERM') > 0, 'no handler while cleaning up');
+      signals.emit('SIGTERM');
+      return cleanup(...a);
+    },
+  });
+  assert.equal(cleanups.length, 1);
+  assert.deepEqual(exits, [143]);
+  assert.equal(code, 143);
+  assert.equal(summary.scenarios['cloud-failure'].status, 'pass');
+});
+
+// The real process, as the runner signals it on cancel: SIGINT, SIGTERM, SIGINT again. Nothing
+// else (Playwright installs its own handlers by default) may exit before the cleanup and summary.
+test('a cancelled dry-run process cleans up once, writes its summary and exits 130', {skip, timeout: 120_000}, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'run-signal-'));
+  const summaryFile = path.join(dir, 'summary.json');
+  const cli = fileURLToPath(new URL('../bin/run.mjs', import.meta.url));
+  const child = spawn(process.execPath, [cli, '--scenarios', 'cloud,linux,cloud-failure', '--source', 'ref', '--dry', '--summary', summaryFile], {env: {...process.env, E2E_RUN_ID: 'sig-1'}});
+  let out = '';
+  let sent = false;
+  const onData = (d) => {
+    out += d;
+    if (!sent && out.includes('step create-server')) {
+      sent = true;
+      child.kill('SIGINT');
+      setTimeout(() => child.kill('SIGTERM'), 5);
+      setTimeout(() => child.kill('SIGINT'), 10);
+    }
+  };
+  child.stdout.on('data', onData);
+  child.stderr.on('data', onData);
+  const code = await new Promise((r) => child.on('exit', (c) => r(c)));
+  try {
+    assert.ok(sent, out);
+    assert.equal(code, 130, out);
+    assert.equal((out.match(/^SIG\w+: cleaning up$/gm) ?? []).length, 1, out);
+    assert.doesNotMatch(out, /^cleanup: /m, out);
+    const summary = JSON.parse(await readFile(summaryFile, 'utf8'));
+    assert.equal(summary.aborted, 'signal SIGINT');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
 });

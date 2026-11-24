@@ -9,6 +9,13 @@ const GRACE_MS = 60_000;
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The whole of a cleanup (retries, polls and passes) fits this budget, so that it ends inside the
+// 10 min the workflows give their cleanup and sweep steps: past it nothing new is tried, what is
+// left is reported failed and the next sweep takes it. One request still in flight and the final
+// listing (one request per kind, each at most REQUEST_TIMEOUT_MS) come on top; the budget test in
+// tests/test_workflows.py adds them up against the step timeouts.
+export const CLEANUP_BUDGET_MS = 360_000;
+
 export function selectDoomed(resources, {runId, runStartedAt, now, sweepAgeHours}) {
   const out = {};
   for (const kind of KINDS) {
@@ -39,21 +46,25 @@ const empty = (byKind) => KINDS.every((k) => byKind[k].length === 0);
 // Every delete of a pass goes out before any polling, servers first (all at once), then keys,
 // firewalls, IPs and volumes once no server of the pass is left. The list and delete pass repeats
 // while anything is left (a server created while the first list ran), up to `passes` times. The
-// polls for servers to disappear share one budget (`pollTimeoutMs`) across all passes.
+// polls for servers to disappear share one budget (`pollTimeoutMs`) across all passes, and all of
+// it shares `budgetMs` (CLEANUP_BUDGET_MS): no retry, poll or pass starts that would end past it.
 export async function cleanup(client, opts) {
-  const {sleep = defaultSleep, retries = 10, retryDelayMs = 6000, pollIntervalMs = 5000, pollTimeoutMs = 300_000, passes = 3} = opts;
+  const {sleep = defaultSleep, clock = Date.now, budgetMs = CLEANUP_BUDGET_MS, retries = 10, retryDelayMs = 6000, pollIntervalMs = 5000, pollTimeoutMs = 300_000, passes = 3} = opts;
+  const deadline = clock() + budgetMs;
+  const fits = (ms) => clock() + ms <= deadline;
   await assertTestProject(client);
   const outcome = Object.fromEntries(KINDS.map((k) => [k, new Map()])); // id -> deleted (true) or failed (false)
   let pollRounds = Math.ceil(pollTimeoutMs / pollIntervalMs);
 
   async function remove(kind, id) {
     for (let attempt = 0; ; attempt++) {
+      if (!fits(0)) return false;
       try {
         await client.del(`/${kind}/${id}`);
         return true;
       } catch (e) {
         if (e instanceof HcloudError && e.status === 404) return true;
-        if (!retryable(e) || attempt >= retries) return false;
+        if (!retryable(e) || attempt >= retries || !fits(retryDelayMs)) return false;
         await sleep(retryDelayMs);
       }
     }
@@ -82,7 +93,7 @@ export async function cleanup(client, opts) {
           pending.delete(id);
         }
       }
-      if (!pending.size || pollRounds <= 0) break;
+      if (!pending.size || pollRounds <= 0 || !fits(pollIntervalMs)) break;
       pollRounds--;
       await sleep(pollIntervalMs);
     }
@@ -99,7 +110,7 @@ export async function cleanup(client, opts) {
       for (const id of doomed[kind]) outcome[kind].set(id, serverLeft ? false : await remove(kind, id));
     }
     remaining = selectDoomed(await listResources(client), opts);
-    if (empty(remaining) || pass >= passes) break;
+    if (empty(remaining) || pass >= passes || !fits(0)) break;
     doomed = remaining;
   }
   const deleted = {};
@@ -113,9 +124,15 @@ export async function cleanup(client, opts) {
   return {deleted, failed, remaining};
 }
 
-// Deletes one release and its tag. `gh(args) -> stdout`.
+// Deletes one release and its tag. `gh(args) -> stdout`. A release that does not exist (a run that
+// stopped before `gh release create`, or one already swept) is nothing to delete, not a failure.
 export async function dropRef({gh, repo, tag}) {
-  await gh(['release', 'delete', tag, '--repo', repo, '--cleanup-tag', '--yes']);
+  try {
+    await gh(['release', 'delete', tag, '--repo', repo, '--cleanup-tag', '--yes']);
+  } catch (e) {
+    if (/\brelease not found\b/i.test(`${e?.stderr ?? ''}\n${e?.message ?? ''}`)) return;
+    throw e;
+  }
 }
 
 // Deletes the e2e pre-releases (`v*-e2e.<runId>`): this run's, or in sweep mode every one older than

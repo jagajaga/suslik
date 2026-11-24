@@ -8,6 +8,19 @@ import path from 'node:path';
 export const PAGE_ORIGIN = 'https://jagajaga.github.io';
 export const PAGE_URL = 'https://jagajaga.github.io/suslik/';
 
+// The page's own requests, exempt from the destinations check: https, the page's host, and only its
+// own path (/suslik/) or the browser's own /favicon.ico. Anything else on jagajaga.github.io (another
+// project's pages) is a destination like any other.
+export function isOwnRequest(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.origin === PAGE_ORIGIN && (u.pathname.startsWith('/suslik/') || u.pathname === '/favicon.ico');
+}
+
 const TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json'};
 
 // `reroute` keys are hosts (`api.hetzner.cloud`) or `*.suffix`; values are fake base URLs.
@@ -30,7 +43,11 @@ const STUB_TYPES = {document: 'text/html', stylesheet: 'text/css', script: 'text
 // Channels this recording cannot see into fail closed instead, as a `forbidden:<channel>` entry no
 // allowed set contains: a dedicated or service worker (its sockets are not the page's), and,
 // through stubs installed before any page script, SharedWorker, RTCPeerConnection (STUN/TURN are
-// not governed by connect-src) and WebTransport. The real page needs none of them (contract 6).
+// not governed by connect-src) and WebTransport. The stubs reach every same-origin child document
+// too (about:blank and srcdoc frames, nested ones, popups opened without a URL), so a script cannot
+// fetch an unstubbed RTCPeerConnection from a fresh frame; and any child frame at all is forbidden,
+// since the page has none (setup/check-network.mjs refuses frame tags). The real page needs none of
+// these channels (contract 6).
 export const FORBIDDEN = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport', 'SharedWorker'];
 
 export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp = false} = {}) {
@@ -48,7 +65,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
     } catch {
       return;
     }
-    if (!/^(https?|wss?):$/.test(u.protocol) || u.origin === PAGE_ORIGIN) return;
+    if (!/^(https?|wss?):$/.test(u.protocol) || isOwnRequest(url)) return;
     destinations.add(/^(https|wss):$/.test(u.protocol) ? u.hostname : `${u.protocol}//${u.hostname}`);
   };
   const forbid = (channel) => destinations.add(`forbidden:${channel}`);
@@ -56,6 +73,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
   context.on('page', (p) => {
     p.on('websocket', (ws) => record(ws.url()));
     p.on('worker', () => forbid('worker'));
+    p.on('frameattached', () => forbid('frame'));
   });
   context.on('serviceworker', (w) => {
     record(w.url());
@@ -98,7 +116,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
 
   if (reroute) {
     const target = hostMatcher(reroute);
-    await context.route((u) => u.origin !== PAGE_ORIGIN && /^https?:$/.test(u.protocol), (route) => settle(async () => {
+    await context.route((u) => !isOwnRequest(u.href) && /^https?:$/.test(u.protocol), (route) => settle(async () => {
       const req = route.request();
       const u = new URL(req.url());
       const base = target(u.hostname);
@@ -113,6 +131,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
   }
 
   if (dir) {
+    await context.route(`${PAGE_ORIGIN}/favicon.ico`, (route) => settle(() => route.fulfill({status: 404}))); // no network for it
     await context.route(PAGE_URL + '**', (route) => settle(async () => {
       const rel = decodeURIComponent(new URL(route.request().url()).pathname.slice('/suslik/'.length)) || 'index.html';
       const file = path.resolve(dir, rel);

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createClient, MARKER_KEY_NAME, NotTestProject} from '../lib/hcloud.mjs';
-import {RUN_LABEL, selectDoomed, cleanup, dropReleases} from '../lib/cleanup.mjs';
+import {RUN_LABEL, CLEANUP_BUDGET_MS, selectDoomed, cleanup, dropRef, dropReleases} from '../lib/cleanup.mjs';
 import {main} from '../bin/cleanup.mjs';
 
 const NOW = new Date('2026-11-24T12:00:00Z');
@@ -200,7 +200,46 @@ test('an already-gone resource (404 on delete) counts as deleted', async () => {
   assert.deepEqual(res.deleted.volumes, [1]);
 });
 
+// A pathological project: servers go at once, but every key, firewall, IP and volume stays locked.
+// Unbounded, that is 10 retries x 6 s per resource, one after another, in each of 3 passes (an hour
+// for these 60); the whole cleanup has to fit its budget instead, and report what is left.
+test('a cleanup that cannot finish stops inside its budget and reports what is left', async () => {
+  const resources = none();
+  let id = 1;
+  for (const kind of KINDS) {
+    const n = kind === 'servers' ? 3 : 15;
+    for (let i = 0; i < n; i++) resources[kind].push({id: id++, name: `r${id}`, created: iso(30), labels: {[RUN_LABEL]: 'r'}});
+  }
+  const locked = Object.fromEntries(KINDS.filter((k) => k !== 'servers').flatMap((k) => resources[k].map((r) => [r.id, 1e9])));
+  const fake = fakeHetzner({resources, locked});
+  let t = 0;
+  const sleeps = [];
+  const res = await cleanup(client(fake), {runId: 'r', runStartedAt: STARTED, now: NOW, clock: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; }});
+  assert.ok(t <= CLEANUP_BUDGET_MS, `slept ${t} ms, over the ${CLEANUP_BUDGET_MS} ms budget`);
+  assert.ok(t >= CLEANUP_BUDGET_MS - 6000, `gave up early, after ${t} ms`);
+  assert.deepEqual(res.deleted.servers.sort((a, b) => a - b), [1, 2, 3]);
+  assert.equal(res.failed.firewalls.length, 15);
+  assert.equal(res.failed.volumes.length, 15);
+  assert.equal(res.remaining.firewalls.length, 15);
+  assert.ok(fake.log.at(-1).startsWith('GET /volumes'), 'the last word is a fresh list of what is left');
+});
+
+test('the budget also bounds the polls for a server that never goes away', async () => {
+  const fake = fakeHetzner({resources: withRun(1), stuck: [1]});
+  let t = 0;
+  const res = await cleanup(client(fake), {runId: 'r', runStartedAt: STARTED, now: NOW, budgetMs: 60_000, clock: () => t, sleep: async (ms) => { t += ms; }});
+  assert.ok(t <= 60_000, `${t}`);
+  assert.deepEqual(res.failed.servers, [1]);
+});
+
 // ---- releases
+
+test('dropRef: a release that does not exist is nothing to delete', async () => {
+  const notFound = Object.assign(new Error('Command failed: gh release delete v1-e2e.r'), {stderr: 'release not found\n'});
+  await dropRef({gh: async () => { throw notFound; }, repo: 'o/r', tag: 'v1-e2e.r'});
+  const denied = Object.assign(new Error('Command failed: gh release delete v1-e2e.r'), {stderr: 'HTTP 403: Resource not accessible by integration\n'});
+  await assert.rejects(dropRef({gh: async () => { throw denied; }, repo: 'o/r', tag: 'v1-e2e.r'}), /Command failed/);
+});
 
 function fakeGh(releases) {
   const calls = [];

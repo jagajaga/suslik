@@ -282,6 +282,38 @@ def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
     assert cleanup["if"] == "always()" and cleanup["run"].startswith("exec node bin/cleanup.mjs ")
 
 
+def _js_ms(rel, name):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        m = re.search(rf"^export const {name} = ([0-9_]+);", f.read(), re.M)
+    assert m, f"{name} not found in {rel}"
+    return int(m.group(1).replace("_", ""))
+
+
+# The cleanup's work is bounded (tests/setup-e2e/lib/cleanup.mjs): retries, polls and passes stop at
+# CLEANUP_BUDGET_MS; on top come one request still in flight and the final listing (a request per
+# kind), each at most REQUEST_TIMEOUT_MS, plus a minute for node to start and gh to drop releases.
+# That must fit both steps that run it, or a pathological project times the step out half done.
+def test_the_cleanup_budget_fits_the_steps_that_run_it():
+    budget = _js_ms("tests/setup-e2e/lib/cleanup.mjs", "CLEANUP_BUDGET_MS")
+    request = _js_ms("tests/setup-e2e/lib/hcloud.mjs", "REQUEST_TIMEOUT_MS")
+    kinds = 5
+    worst = budget + (1 + kinds) * request + 60_000
+    for wf, name in (("setup-e2e.yml", "Delete everything this run made"), ("setup-e2e-sweep.yml", "Sweep the test project")):
+        step = _step(_load(wf), name)
+        assert worst <= step["timeout-minutes"] * 60_000, (wf, worst, step["timeout-minutes"])
+
+
+def test_the_setup_e2e_run_has_the_pinned_gitleaks_on_path_before_it_builds_the_assets():
+    wf = _load("setup-e2e.yml")
+    steps = wf["jobs"]["e2e"]["steps"]
+    names = [s.get("name") for s in steps]
+    gl = names.index("Pinned gitleaks (the export's secret scan needs it)")
+    assert gl < names.index("Run the scenarios")
+    assert steps[gl]["working-directory"] == "."
+    assert 'gl="$(scripts/dev gitleaks)"' in steps[gl]["run"] and 'dirname "$gl" >> "$GITHUB_PATH"' in steps[gl]["run"]
+    assert "env" not in steps[gl]
+
+
 def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
     wf = _load("setup-e2e-sweep.yml")
     assert wf["on"]["schedule"] == [{"cron": "17 */2 * * *"}]

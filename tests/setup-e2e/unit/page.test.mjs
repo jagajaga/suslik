@@ -8,7 +8,7 @@ import http from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {startFakeServer, startFakeHetzner} from '../fixtures/fakes.mjs';
 import {Secrets} from '../lib/redact.mjs';
-import {PAGE_ORIGIN, PAGE_URL, openPage, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
+import {PAGE_ORIGIN, PAGE_URL, isOwnRequest, openPage, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
 
 const DIR = fileURLToPath(new URL('../fixtures/fake-page/', import.meta.url));
 const required = process.env.E2E_REQUIRE_BROWSER === '1';
@@ -225,4 +225,36 @@ test('every hop of a redirect chain ending on a third host is recorded', {skip},
     redirector.closeAllConnections();
     await new Promise((r) => redirector.close(r));
   }
+});
+
+// Fresh same-origin documents get the stubs too: a script cannot take an unstubbed
+// RTCPeerConnection from a new about:blank or srcdoc frame, a frame inside one, or an empty popup.
+for (const kind of ['blank', 'srcdoc', 'nested', 'popup']) {
+  test(`an RTCPeerConnection taken from a ${kind} child document is forbidden and never made`, {skip}, () => withRun({init: {frameRtc: kind}}, async ({page, destinations}) => {
+    const deadline = Date.now() + 10000;
+    while (!destinations.has('forbidden:RTCPeerConnection') && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(destinations.has('forbidden:RTCPeerConnection'), [...destinations].join(','));
+    assert.equal(await page.evaluate(() => window.__frameRtc), 'refused');
+  }));
+}
+
+test('any child frame is forbidden, even an empty one', {skip}, () =>
+  channel({init: {frameRtc: 'blank'}}, 'forbidden:frame', (d) => d.has('forbidden:frame')));
+
+test('only the page\'s own path on its host is exempt', () => {
+  assert.ok(isOwnRequest('https://jagajaga.github.io/suslik/'));
+  assert.ok(isOwnRequest('https://jagajaga.github.io/suslik/gate.wasm'));
+  assert.ok(isOwnRequest('https://jagajaga.github.io/favicon.ico'));
+  for (const u of ['https://jagajaga.github.io/', 'https://jagajaga.github.io/other/x.css', 'https://jagajaga.github.io/suslikother/x',
+    'http://jagajaga.github.io/suslik/', 'wss://jagajaga.github.io/suslik/', 'https://jagajaga.github.io.evil.test/suslik/', 'not a url']) {
+    assert.ok(!isOwnRequest(u), u);
+  }
+});
+
+test('another path on the page\'s host is recorded; its favicon is not', {skip}, async () => {
+  await channel({init: {extraHost: 'https://jagajaga.github.io/other/x.css'}}, 'jagajaga.github.io', (d) => d.has('jagajaga.github.io'));
+  await withRun({init: {extraHost: 'https://jagajaga.github.io/favicon.ico'}}, async ({page, destinations}) => {
+    await page.waitForLoadState('networkidle');
+    assert.ok(!destinations.has('jagajaga.github.io'), [...destinations].join(','));
+  });
 });

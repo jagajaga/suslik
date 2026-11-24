@@ -83,7 +83,8 @@ def problems(text):
     if front.get("verdict") == "clean":
         for section in FINDINGS_SECTION_RE.findall(body):
             if section.strip():
-                out.append("findings: a clean report has nothing under ## Findings")
+                out.append("findings: a clean report has nothing under ## Findings (leave it empty, not"
+                           " 'None.'; remarks go in a later section such as ## Notes)")
     return out, front
 
 

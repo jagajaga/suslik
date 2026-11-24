@@ -7,7 +7,9 @@
 // E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (nbg1), E2E_TIMEOUT_MIN (60); empty counts as unset.
 // Exit 0 only if every scenario passed and nothing is left in the test project; 2 on bad usage.
 // Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
-// timings, never a value. No trace, video or screenshot of the browser is ever made.
+// timings, never a value. It is written on every exit after the arguments parse: a run that stops
+// early (missing files or environment, preflight, building the assets, a signal) names the phase
+// in `aborted`, and the scenarios it never finished are `not-run` or `interrupted`. No trace, video or screenshot of the browser is ever made.
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {appendFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
@@ -139,8 +141,9 @@ function assertDestinations(destinations, allowed, check = 'destinations') {
 // ---------------------------------------------------------------- the scenarios
 
 // `X` is the run context built in main(): browser, client, secrets, log, answers, timeouts, dry fakes.
-async function openFor(X, server) {
-  const init = X.dry ? {pollMs: 50, ...X.knobs.pageInit} : undefined;
+// `defaults` are a scenario's own fake-page options; the test's knobs override them.
+async function openFor(X, server, defaults = {}) {
+  const init = X.dry ? {pollMs: 50, ...defaults, ...X.knobs.pageInit} : undefined;
   const opts = X.dry
     ? {dir: FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
     : {dir: X.pageDir, liveUrl: X.pageUrl};
@@ -270,11 +273,7 @@ async function scenarioLinux(X, {step, log}) {
     if (!X.dry) await step('wait-for-ssh', () => waitForSsh(vm.ipv4, keyPath));
     const simulatedSetup = `#!/bin/sh\n# simulated setup.sh for the dry run ${X.runId}\n`;
     const simulatedSha = createHash('sha256').update(simulatedSetup).digest('hex');
-    const opened = await step('open-page', async () => {
-      const server2 = server;
-      if (X.dry) X.knobs.pageInit = {checksum: simulatedSha, ...X.knobs.pageInit};
-      return openFor(X, server2);
-    });
+    const opened = await step('open-page', () => openFor(X, server, {checksum: simulatedSha}));
     const {page, destinations, statusResult} = opened;
     let ranSha = null;
     const runCommand = async (command) => {
@@ -341,6 +340,7 @@ async function scenarioCloudFailure(X, {step, log}) {
 const SCENARIOS = {cloud: scenarioCloud, linux: scenarioLinux, 'cloud-failure': scenarioCloudFailure};
 
 async function runScenario(X, name) {
+  const started = Date.now();
   const steps = {};
   const log = (m) => X.out(`[${name}] ${m}`);
   const step = async (n, fn) => {
@@ -358,17 +358,25 @@ async function runScenario(X, name) {
   try {
     await SCENARIOS[name](X, {step, log});
     log('PASS');
-    return {status: 'pass', failedCheck: null, steps};
+    return {status: 'pass', failedCheck: null, steps, ms: Date.now() - started};
   } catch (e) {
     log(`FAIL ${String(e?.stack ?? e).split('\n').slice(0, 8).join(' | ')}`);
-    return {status: 'fail', failedCheck: String(e?.check ?? 'scenario'), steps};
+    return {status: 'fail', failedCheck: String(e?.check ?? 'scenario'), steps, ms: Date.now() - started};
   }
+}
+
+// The step summary table. A scenario's time is its wall-clock time (`ms`): its steps overlap (the
+// checks during setup run alongside the wait for the outcome), so their sum overstates it.
+export function summaryTable(scenarios, aborted = null) {
+  const rows = Object.entries(scenarios).map(([n, r]) => `| ${n} | ${r.status} | ${r.failedCheck ?? ''} | ${Math.round(r.ms / 1000)} s |`);
+  const head = aborted ? `Stopped early: ${aborted}.\n\n` : '';
+  return `### setup-e2e\n\n${head}| scenario | result | failing check | time |\n|---|---|---|---|\n${rows.join('\n')}\n`;
 }
 
 // ---------------------------------------------------------------- main
 
 export async function main(argv, {env = process.env, stdout = console.log, stderr = console.error, fetch = globalThis.fetch, repoRoot = DEFAULT_ROOT,
-  exec = defaultExec, onDry, dryKnobs = {}, handleSignals = false, secrets = new Secrets()} = {}) {
+  exec = defaultExec, onDry, dryKnobs = {}, handleSignals = false, signals = process, exit = process.exit, secrets = new Secrets(), cleanupImpl = cleanup} = {}) {
   const out = (l) => stdout(secrets.redact(l));
   const err = (l) => stderr(secrets.redact(l));
   let o;
@@ -377,10 +385,28 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   } catch (e) {
     if (!(e instanceof Usage)) throw e;
     err(`usage: ${e.message}`);
+    if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, '### setup-e2e\n\nStopped early: usage (exit 2).\n').catch(() => {});
     return 2;
   }
   const get = (k, d) => (env[k] === undefined || env[k] === '' ? d : env[k]);
   const dry = o.dry;
+
+  // The summary, once, whichever way the run ends.
+  const results = {};
+  let aborted = null;
+  let summaryWritten = null;
+  const writeSummary = () => (summaryWritten ??= writeSummaryNow());
+  const writeSummaryNow = async () => {
+    const unfinished = aborted?.startsWith('signal') ? 'interrupted' : 'not-run';
+    const scenarios = Object.fromEntries(o.scenarios.map((n) => [n, results[n] ?? {status: unfinished, failedCheck: null, steps: {}, ms: 0}]));
+    try {
+      await mkdir(path.dirname(path.resolve(o.summary)), {recursive: true});
+      await writeFile(o.summary, JSON.stringify({scenarios, aborted}, null, 2) + '\n');
+      if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summaryTable(scenarios, aborted));
+    } catch (e) {
+      err(`summary: ${e.message}`);
+    }
+  };
 
   // What this run needs from Plans 1 and 2 must exist before a single server can be created.
   if (!dry) {
@@ -390,12 +416,16 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     const missing = need.filter((f) => !existsSync(path.join(repoRoot, f)));
     if (missing.length) {
       err(`this run needs Plan 1/2: ${missing.join(' and ')} not found`);
+      aborted = 'plan-files';
+      await writeSummary();
       return 1;
     }
     const wanted = ['HCLOUD_TOKEN', 'ANTHROPIC_API_KEY', 'RUN_ID', ...(o.scenarios.includes('cloud') ? ['OPENAI_API_KEY'] : [])].map((n) => `E2E_${n}`);
     const absent = wanted.filter((k) => !get(k));
     if (absent.length) {
       err(`missing environment: ${absent.join(', ')}`);
+      aborted = 'environment';
+      await writeSummary();
       return 2;
     }
   }
@@ -421,7 +451,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'setup-e2e-'));
   const closers = [];
   const X = {
-    dry: null, knobs: dryKnobs, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null,
+    dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null,
     answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai}, linux: {...base}},
   };
   let client;
@@ -442,12 +472,12 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   let code = 1;
   const repo = get('GITHUB_REPOSITORY', 'jagajaga/suslik');
   const gh = async (args) => exec('gh', args, {env: ghEnv(env)});
-  const finish = async () => {
+  const cleanUp = async () => {
     let bad = false;
     await X.browser?.close().catch(() => {});
     if (mayHaveCreated) {
       try {
-        const res = await cleanup(client, {runId, runStartedAt: startedAt, now: new Date(), ...(dry ? {pollIntervalMs: 50} : {})});
+        const res = await cleanupImpl(client, {runId, runStartedAt: startedAt, now: new Date(), ...(dry ? {pollIntervalMs: 50} : {})});
         for (const group of ['failed', 'remaining']) {
           for (const [kind, ids] of Object.entries(res[group])) {
             if (ids.length) {
@@ -473,24 +503,44 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     await rm(tmp, {recursive: true, force: true});
     return bad;
   };
-  const onSignal = (sig) => async () => {
+  // One cleanup, whatever asks for it: the normal end, a signal, or a second signal (the runner
+  // sends SIGINT, then SIGTERM on cancel). The handlers stay until that cleanup is over, so no
+  // signal during it can kill the process half way through.
+  let finishing = null;
+  const finish = () => (finishing ??= cleanUp());
+  let signalled = null;
+  const signalCode = (sig) => (sig === 'SIGINT' ? 130 : 143);
+  const onSignal = (sig) => () => {
+    if (signalled) {
+      err(`${sig}: already cleaning up after ${signalled}`);
+      return;
+    }
+    signalled = sig;
     err(`${sig}: cleaning up`);
-    await finish();
-    process.exit(sig === 'SIGINT' ? 130 : 143);
+    aborted ??= `signal ${sig}`;
+    (async () => {
+      await finish();
+      await writeSummary();
+      exit(signalCode(sig));
+    })();
   };
   const handlers = handleSignals ? [['SIGINT', onSignal('SIGINT')], ['SIGTERM', onSignal('SIGTERM')]] : [];
-  for (const [s, h] of handlers) process.once(s, h);
+  for (const [sig, h] of handlers) signals.on(sig, h);
+
+  let phase = 'preflight';
 
   try {
     try {
       X.pre = await preflight({client, location, timeoutMin, capEur});
     } catch (e) {
       err(`preflight: ${e.name}: ${e.message}`);
+      aborted ??= phase;
       return 1;
     }
     mayHaveCreated = true;
     out(`preflight ok (cap ${capEur} EUR, location ${location}, timeout ${timeoutMin} min, ${dry ? 'dry run against fakes' : 'live'})`);
 
+    phase = 'assets';
     if (!dry && !o.pageUrl) {
       const assets = path.join(tmp, 'assets');
       await mkdir(assets, {recursive: true});
@@ -510,25 +560,24 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
       X.pageUrl = o.pageUrl;
     }
 
+    phase = 'browser';
     const {chromium} = await import('@playwright/test');
-    X.browser = await chromium.launch({env: baseEnv()});
-    const results = await Promise.all(o.scenarios.map(async (n) => [n, await runScenario(X, n)]));
-    const summary = {scenarios: Object.fromEntries(results)};
-    await mkdir(path.dirname(path.resolve(o.summary)), {recursive: true});
-    await writeFile(o.summary, JSON.stringify(summary, null, 2) + '\n');
-    if (env.GITHUB_STEP_SUMMARY) {
-      const rows = results.map(([n, r]) => `| ${n} | ${r.status} | ${r.failedCheck ?? ''} | ${Math.round(Object.values(r.steps).reduce((a, b) => a + b, 0) / 1000)} s |`);
-      await appendFile(env.GITHUB_STEP_SUMMARY, `### setup-e2e\n\n| scenario | result | failing check | time |\n|---|---|---|---|\n${rows.join('\n')}\n`);
-    }
-    code = results.every(([, r]) => r.status === 'pass') ? 0 : 1;
+    // Playwright's own signal handlers would close the browser and exit(130) at once, killing the
+    // cleanup below half way through: the run's handlers (above) close the browser themselves.
+    X.browser = await chromium.launch({env: baseEnv(), handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false});
+    phase = 'scenarios';
+    await Promise.all(o.scenarios.map(async (n) => { results[n] = await runScenario(X, n); }));
+    code = o.scenarios.every((n) => results[n].status === 'pass') ? 0 : 1;
   } catch (e) {
     err(`run: ${String(e?.stack ?? e).split('\n').slice(0, 6).join(' | ')}`);
+    aborted ??= phase; // where it stopped: building the assets or the page, or starting the browser
     code = 1;
   } finally {
-    for (const [s, h] of handlers) process.removeListener(s, h);
     if (await finish()) code = 1;
+    await writeSummary();
+    for (const [sig, h] of handlers) signals.removeListener(sig, h);
   }
-  return code;
+  return signalled ? signalCode(signalled) : code;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(await main(process.argv.slice(2), {handleSignals: true}));

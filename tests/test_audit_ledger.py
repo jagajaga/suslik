@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/audit/ledger.py: the report check and the clean-run count."""
 import os
+import re
 import subprocess
 import sys
 
@@ -243,3 +244,42 @@ def test_one_auditor_spelled_two_ways_counts_once(tmp_path):
     for n, who in enumerate(["Ada  Example", "b", "c", "d", "ada example"], 1):
         (tmp_path / "runs" / f"{n:02d}" / "report.md").write_text(report(run=n, auditor=who))
     assert "clean-run count 4/5" in status(tmp_path).stdout
+
+
+CHECKLIST = os.path.join(ROOT, "docs", "PUBLISH_CHECKLIST.md")
+
+
+def _templates():
+    with open(CHECKLIST, encoding="utf-8") as f:
+        section = f.read().split("## 3. Report format", 1)[1].split("\n## 4.", 1)[0]
+    return re.findall(r"```markdown\n(.*?)```", section, re.S)
+
+
+def _filled(template, findings_body=""):
+    """The template as an auditor fills it: real values for the placeholders, every item."""
+    text = template.replace("sha256:<hex>", DIGEST).replace("<fresh session id or person, never reused across runs>", "session-x")
+    items = "\n".join(f"- [x] {i} counted 3 refs" for i in IDS)
+    text = re.sub(r"- \[x\] C1 .*?\(C3–C13, one line each with counts\)", items, text, flags=re.S)
+    return text + findings_body
+
+
+def test_the_clean_report_template_passes_check(tmp_path):
+    clean = _templates()[0]
+    assert "verdict: clean" in clean and clean.rstrip().endswith("## Findings")
+    assert check(tmp_path, _filled(clean)).returncode == 0
+
+
+def test_the_findings_template_passes_check_in_a_findings_report(tmp_path):
+    clean, findings = _templates()[:2]
+    body = findings.split("## Findings\n", 1)[1].replace("### F2\n…\n", "### F2\n- checklist: C3\n")
+    text = _filled(clean, body).replace("verdict: clean", "verdict: findings").replace("findings: 0", "findings: 2")
+    r = check(tmp_path, text)
+    assert r.returncode == 0, r.stderr
+
+
+def test_none_under_findings_in_a_clean_report_fails_and_says_to_leave_it_empty(tmp_path):
+    r = check(tmp_path, report().replace("## Findings", "## Findings\nNone."))
+    assert r.returncode != 0
+    assert "leave it empty" in r.stderr and "## Notes" in r.stderr
+    # the place the message sends remarks to is accepted
+    assert check(tmp_path, report() + "## Notes\nNone.\n").returncode == 0

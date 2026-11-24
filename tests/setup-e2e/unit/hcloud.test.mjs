@@ -56,3 +56,11 @@ test('a 401 becomes HcloudError with status 401', async () => {
   const c = createClient({token: 't', fetch: f});
   await assert.rejects(c.get('/servers'), (e) => e instanceof HcloudError && e.status === 401 && e.code === 'unauthorized' && e.message === 'nope');
 });
+
+test('a request that hangs fails after the timeout instead of holding the cleanup', async () => {
+  const hang = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  const c = createClient({token: 't', fetch: hang, timeoutMs: 50});
+  const t = Date.now();
+  await assert.rejects(c.get('/servers/1'), (e) => e.name === 'TimeoutError');
+  assert.ok(Date.now() - t < 5000);
+});

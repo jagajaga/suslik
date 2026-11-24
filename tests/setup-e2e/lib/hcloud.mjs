@@ -4,6 +4,8 @@
 
 export const MARKER_KEY_NAME = 'suslik-e2e-project-marker';
 const DEFAULT_BASE = 'https://api.hetzner.cloud/v1';
+// No request may hang: a cleanup has to end inside its step (lib/cleanup.mjs CLEANUP_BUDGET_MS).
+export const REQUEST_TIMEOUT_MS = 20_000;
 
 export class HcloudError extends Error {
   constructor(status, code, message) {
@@ -21,10 +23,10 @@ export class NotTestProject extends Error {
   }
 }
 
-export function createClient({token, fetch: fetchImpl = globalThis.fetch, base = DEFAULT_BASE}) {
+export function createClient({token, fetch: fetchImpl = globalThis.fetch, base = DEFAULT_BASE, timeoutMs = REQUEST_TIMEOUT_MS}) {
   async function request(method, path, body) {
     const headers = {Authorization: `Bearer ${token}`};
-    const init = {method, headers};
+    const init = {method, headers, signal: AbortSignal.timeout(timeoutMs)};
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);

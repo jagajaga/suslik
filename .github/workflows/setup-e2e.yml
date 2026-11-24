@@ -64,6 +64,16 @@ jobs:
         timeout-minutes: 5
       - run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
         timeout-minutes: 5
+      # source=ref builds the assets with scripts/release-assets.sh, whose export scan refuses to run
+      # without gitleaks (PUBLISH_REQUIRE_GITLEAKS=1); the run hands its children only PATH of the
+      # environment (lib/env.mjs), so the pinned one goes on PATH, as in release-draft.yml.
+      - name: Pinned gitleaks (the export's secret scan needs it)
+        working-directory: .
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          gl="$(scripts/dev gitleaks)"
+          dirname "$gl" >> "$GITHUB_PATH"
       # 75 min, so that the cleanup below still has its 10 inside the job's 90.
       - name: Run the scenarios
         timeout-minutes: 75

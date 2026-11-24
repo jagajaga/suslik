@@ -3,7 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {startFakeHetzner} from '../fixtures/fakes.mjs';
 import {createClient} from '../lib/hcloud.mjs';
-import {createVm, sshArgs, scpArgs, runSetupCommand} from '../lib/linux-vm.mjs';
+import {execFile} from 'node:child_process';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {createVm, sshArgs, scpArgs, runSetupCommand, curlWrapper} from '../lib/linux-vm.mjs';
 
 test('createVm labels the server and the uploaded key with the run id', async () => {
   const h = await startFakeHetzner();
@@ -57,15 +61,56 @@ test('a failed unit fails with its output', async () => {
   await assert.rejects(runSetupCommand({ssh, ip: '203.0.113.5', keyPath: '/k', command: 'x', pollMs: 1}), /boom/);
 });
 
-test('the curl wrapper keeps a copy of the first download only', async () => {
+test('the uploaded curl wrapper is the one tested below, with the real paths', async () => {
   const calls = [];
   const ssh = async (ip, key, cmd, opts = {}) => {
-    calls.push(opts.input ?? '');
+    calls.push({cmd, input: opts.input ?? ''});
     if (cmd.includes('grep')) return {code: 0, stdout: 'https://203-0-113-5.sslip.io\n'};
     if (cmd.includes('sha256sum')) return {code: 0, stdout: `${'a'.repeat(64)}  x\n`};
     return {code: cmd.includes('is-failed') ? 1 : 0, stdout: ''};
   };
   await runSetupCommand({ssh, ip: '203.0.113.5', keyPath: '/k', command: 'x', pollMs: 1});
-  const wrapper = calls.find((c) => c.includes('tee '));
-  assert.match(wrapper, /if \[ -e \S+ \]; then exec \/usr\/bin\/curl/);
+  assert.equal(calls.find((c) => c.cmd.includes('/opt/e2e-bin/curl')).input, curlWrapper());
+  assert.match(curlWrapper(), /\/usr\/bin\/curl/);
+  assert.ok(calls.some((c) => c.cmd === `sha256sum ${'/var/tmp/e2e-setup.sh.ran'}`));
+});
+
+// The wrapper itself, run by bash in front of a stand-in curl: the copy holds exactly the first
+// download, every call's bytes and exit status still reach the caller.
+test('the curl wrapper keeps a copy of the first download only', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'curl-wrapper-'));
+  try {
+    const fake = path.join(dir, 'real-curl');
+    // prints its arguments (the URL stands for the body); exits 22 for a URL ending in /fail
+    await writeFile(fake, '#!/bin/bash\nprintf "body of %s\\n" "$*"\ncase "$*" in */fail) exit 22;; esac\n', {mode: 0o755});
+    const ran = path.join(dir, 'ran');
+    const wrapper = path.join(dir, 'curl');
+    await writeFile(wrapper, curlWrapper({curl: fake, ran}), {mode: 0o755});
+    const curl = (url) => new Promise((resolve) => execFile('bash', [wrapper, '-fsSL', url], (e, stdout) => resolve({code: e ? e.code : 0, stdout})));
+
+    const first = await curl('https://x/setup.sh');
+    assert.deepEqual(first, {code: 0, stdout: 'body of -fsSL https://x/setup.sh\n'});
+    assert.equal(await readFile(ran, 'utf8'), first.stdout);
+    const second = await curl('https://x/suslik.tar.gz');
+    assert.deepEqual(second, {code: 0, stdout: 'body of -fsSL https://x/suslik.tar.gz\n'});
+    assert.equal(await readFile(ran, 'utf8'), first.stdout, 'a later download overwrote the copy');
+    const failed = await curl('https://x/fail');
+    assert.equal(failed.code, 22, 'the exit status of a later download is lost');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('a failing first download fails the pipe despite the copy', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'curl-wrapper-'));
+  try {
+    const fake = path.join(dir, 'real-curl');
+    await writeFile(fake, '#!/bin/bash\nprintf partial\nexit 56\n', {mode: 0o755});
+    const wrapper = path.join(dir, 'curl');
+    await writeFile(wrapper, curlWrapper({curl: fake, ran: path.join(dir, 'ran')}), {mode: 0o755});
+    const code = await new Promise((resolve) => execFile('bash', [wrapper, 'https://x/setup.sh'], (e) => resolve(e ? e.code : 0)));
+    assert.equal(code, 56, 'tee hid the failed download');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
 });
