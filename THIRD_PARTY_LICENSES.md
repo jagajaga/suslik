@@ -147,7 +147,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `license-expression` | 30.4.4 | Apache-2.0 | development |
 | `markdown-it-py` | 4.2.0, 4.3.0 | MIT | embedder, whatsapp-importer |
 | `markupsafe` | 3.0.4 | BSD-3-Clause | development, embedder, whatsapp-importer |
-| `mcp` | 1.28.0 | MIT | graph-tools |
+| `mcp` | 1.30.0 | MIT | graph-tools |
 | `mdurl` | 0.1.2 | MIT | embedder, whatsapp-importer |
 | `mpmath` | 1.3.0 | BSD-3-Clause | embedder |
 | `narwhals` | 2.29.0 | MIT | embedder |
