@@ -782,6 +782,62 @@ def test_the_paired_marker_directory_is_made_for_the_gateway(tmp_path):
     assert 'make_paired_dir(setup_dir, int(get("PUID")' in src       # main makes it when suslik is on
 
 
+def test_every_openclaw_bind_source_exists_and_belongs_to_the_gateway_before_up(tmp_path, monkeypatch):
+    """A fresh install: nothing of the assistant's tree exists. Docker would create each missing bind source
+    as root and openclaw-gateway (uid 1000) crash-loops on `EPERM chmod .../state`; stack-init makes them all,
+    as 1000, from stack/compose.yml itself."""
+    root = str(tmp_path / "root")
+    os.makedirs(root)
+    env = {"DATA_DIR": str(tmp_path / "data"), "VAULT_HOST_DIR": str(tmp_path / "vault")}
+    lookup = env.get
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        text = f.read()
+    oc_dir = os.path.join(root, "openclaw")
+    made = init.make_openclaw_bind_dirs(text, lookup, root, "openclaw", 1000, 1000)
+
+    # Independently of stack-init's own reading of the file: every bind source compose has under the tree.
+    sources = set()
+    for svc in SERVICES.values():
+        for vol in svc.get("volumes") or []:
+            vol = vol if isinstance(vol, str) else vol.get("source", "")
+            src = init.compose_expand(vol, lookup).split(":")[0]
+            src = os.path.normpath(os.path.join(root, src))
+            if src == oc_dir or src.startswith(oc_dir + os.sep):
+                sources.add(src)
+    for rel in ("state", "agents/main/agent", "proactive", ".auth-secrets", "media/inbound/suslik", "workspace"):
+        assert os.path.join(oc_dir, rel) in sources                      # the ones the gateways need
+    for src in sources:
+        assert os.path.isdir(src), src
+        assert owners.get(src) == (1000, 1000), src
+        assert src in made
+    assert oct(os.stat(os.path.join(oc_dir, ".auth-secrets")).st_mode & 0o777) == "0o700"
+    assert oct(os.stat(os.path.join(oc_dir, "state")).st_mode & 0o777) == "0o700"
+    assert oct(os.stat(os.path.join(oc_dir, "proactive")).st_mode & 0o777) == "0o755"
+    for d in made:                                                     # parents it made too
+        assert owners.get(d) == (1000, 1000), d
+    assert not any(d.startswith(str(tmp_path / "data")) for d in made)  # only the assistant's tree
+
+    # Again on an install Docker already broke: root-owned directories are handed over, nothing new made.
+    owners.clear()
+    monkeypatch.setattr(init.os, "stat", lambda p: os.stat_result((0o40755, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+    assert init.make_openclaw_bind_dirs(text, lookup, root, "openclaw", 1000, 1000) == []
+    assert all(owners.get(src) == (1000, 1000) for src in sources)
+
+
+def test_stack_init_makes_the_openclaw_bind_sources_on_every_run():
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    main = src[src.index("def main("):]
+    assert "make_openclaw_bind_dirs(" in main
+    # after the --secrets early return (which must not create anything) but before anything else returns
+    assert main.index("make_openclaw_bind_dirs(") > main.index('if "--secrets" in argv:')
+    assert init.compose_expand("${A:-${B:-./x}}/y", {"B": "/b"}.get) == "/b/y"
+    assert init.compose_expand("${A:-./x}", {"A": ""}.get) == "./x"
+    assert init.compose_expand("${A:?set A}/z", {"A": "/a"}.get) == "/a/z"
+
+
 def test_setup_status_is_read_only_and_unpublished():
     svc = SERVICES["setup-status"]
     assert svc["read_only"] is True

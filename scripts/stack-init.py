@@ -284,6 +284,91 @@ def write_suslik_keys(keys_dir: str, secrets: dict[str, str], notify_token_copy:
     return changed
 
 
+# A bind mount's line in a `volumes:` list: `- SOURCE:TARGET[:MODE]`, SOURCE a path or a ${...} expression.
+BIND_LINE = re.compile(r"^\s*-\s+((?:\$\{|\./|/)[^\s#]*)")
+VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])((?:[^{}]|\{[^{}]*\})*))?\}")
+# Container targets whose host directory holds secrets or private state: mode 700 (the gateway also
+# refuses a group- or world-readable state directory and tries to chmod it, which fails when it is not its own).
+PRIVATE_BIND_TARGETS = {"/home/node/.config/openclaw": 0o700, "/oc-state": 0o700}
+
+
+def compose_expand(text: str, lookup) -> str:
+    """Compose's interpolation of ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?error} (nested defaults too)."""
+    def one(m: re.Match) -> str:
+        value, op, default = lookup(m.group(1)), m.group(2) or "", m.group(3) or ""
+        if op.endswith("-") and (value is None or (op == ":-" and value == "")):
+            return compose_expand(default, lookup)
+        return value or ""
+    prev = None
+    while prev != text:
+        prev, text = text, VARIABLE.sub(one, text)
+    return text
+
+
+def compose_lookup(get):
+    """A variable as compose sees it: the environment, then config/instance.env and .env (scripts/stack's
+    --env-file order); None when unset."""
+    dotenv = read_env_lines(os.path.join(ROOT, ".env"))
+
+    def lookup(key: str):
+        if key in os.environ:
+            return os.environ[key]
+        if key in dotenv:
+            return dotenv[key].split("=", 1)[1]
+        if key == "PROJECT_ROOT":
+            return ROOT
+        return get(key) or None
+    return lookup
+
+
+def compose_binds(compose_text: str, lookup, root: str) -> list[tuple[str, str, str]]:
+    """(expression, host path, container path) of every bind mount in a compose file; relative paths
+    are taken from `root` (scripts/stack runs compose with --project-directory ROOT)."""
+    out = []
+    for line in compose_text.splitlines():
+        m = BIND_LINE.match(line)
+        if not m:
+            continue
+        parts = compose_expand(m.group(1), lookup).split(":")
+        if len(parts) < 2 or not parts[0] or not parts[1].startswith("/"):
+            continue                                        # a tmpfs (`/tmp:size=...`) or not a mount at all
+        out.append((m.group(1), os.path.normpath(os.path.join(root, parts[0])), os.path.normpath(parts[1])))
+    return out
+
+
+def make_openclaw_bind_dirs(compose_text: str, lookup, root: str, oc_dir: str, uid: int, gid: int) -> list[str]:
+    """Create every directory stack/compose.yml bind-mounts from the assistant's tree (OPENCLAW_CONFIG_DIR,
+    or any OPENCLAW_* directory setting) that does not exist yet. Docker would create a missing bind
+    source as root, and the gateway (uid:gid) then cannot chmod or write its own state: it crash-loops on
+    `EPERM chmod .../state`. As root, these directories (also existing root-owned ones) go to uid:gid.
+    Taken from the compose file, not a list, so a new mount is covered when it is added. Returns what it made."""
+    oc_dir = os.path.normpath(os.path.join(root, oc_dir))
+    made = []
+    for expr, src, target in compose_binds(compose_text, lookup, root):
+        if not (src == oc_dir or src.startswith(oc_dir + os.sep) or "${OPENCLAW_" in expr):
+            continue
+        missing, p = [], src
+        while not os.path.lexists(p):
+            missing.append(p)
+            p = os.path.dirname(p)
+        if not missing and not os.path.isdir(src):
+            continue                                        # a file mount: rendered by someone else
+        for d in reversed(missing):
+            os.mkdir(d)
+            os.chmod(d, 0o755)                              # whatever the umask
+            made.append(d)
+        if os.getuid() == 0:
+            for d in missing or [src]:
+                if missing or os.stat(d).st_uid == 0:       # also one Docker made as root before this fix
+                    os.chown(d, uid, gid)
+        if target in PRIVATE_BIND_TARGETS:
+            try:
+                os.chmod(src, PRIVATE_BIND_TARGETS[target])
+            except PermissionError:
+                pass                                        # not ours and we are not root: left as it is
+    return made
+
+
 def make_paired_dir(setup_dir: str, uid: int, gid: int) -> str:
     """`<setup_dir>/paired.d`, where the Suslik server leaves the first-pairing marker the setup status
     endpoint watches. Docker would create a missing bind source as root, and the server (uid:gid) could then
@@ -415,6 +500,12 @@ def main(argv: list[str]) -> int:
               os.path.join(ROOT, "openclaw", "workspace")):
         os.makedirs(d, exist_ok=True)
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        made = make_openclaw_bind_dirs(f.read(), compose_lookup(get), ROOT,
+                                       get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"),
+                                       int(get("PUID") or 1000), int(get("PGID") or 1000))
+    if made:
+        print(f"openclaw: made {len(made)} mounted director{'y' if len(made) == 1 else 'ies'}")
 
     values = site_values(get, modules)
     tdir = os.path.join(ROOT, "stack")
