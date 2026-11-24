@@ -7,7 +7,7 @@
 # The Go version here must equal GO_VERSION in tools/build.sh (build.sh enforces it via GOTOOLCHAIN).
 # The tools stage runs on the build machine and cross-compiles for the target, so an arm64
 # image does not compile Go under emulation.
-FROM --platform=$BUILDPLATFORM golang:1.26.3-bookworm@sha256:386d475a660466863d9f8c766fec64d7fdad3edac2c6a05020c09534d71edb4b AS tools
+FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS tools
 ARG TARGETARCH
 COPY tools/ /src/tools/
 RUN TARGETARCH="$TARGETARCH" /src/tools/build.sh /out

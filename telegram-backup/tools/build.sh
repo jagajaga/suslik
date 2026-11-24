@@ -12,7 +12,7 @@
 # builds for the other one; the Go programs cross-compile, nothing is run.
 set -euo pipefail
 
-GO_VERSION=1.26.3
+GO_VERSION=1.27.4
 TDL_VERSION=0.20.3
 TDL_SHA256_AMD64=f69fe06c17f74c30a3b894b5be05c57a1b082f56b346c994025a2301b269a718
 TDL_SHA256_ARM64=8398784d5b9390d26450e3e3528e2ffd0e9fe75d374f63273d0247e7ab0378b7
