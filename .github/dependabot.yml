@@ -25,6 +25,7 @@ updates:
     directories:
       - /graphiti/memgraph
       - /graph-tools
+      - /embedder
       - /graph-ui
       - /media-proxy
       - /secrets-panel
@@ -34,6 +35,7 @@ updates:
       - /stack/gateway
       - /stack/scheduler
       - /stack/sync/bridge
+      - /suslik
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(images)" }
     groups:
@@ -52,6 +54,7 @@ updates:
     directories:
       - /
       - /graph-tools
+      - /embedder
       - /graph-ui
       - /whatsapp-importer
       - /telegram-backup

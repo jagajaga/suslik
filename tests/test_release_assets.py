@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/release-assets.sh VERSION OUTDIR: the server tarball, setup.sh and SHA256SUMS (contract §6)."""
+import hashlib
+import os
+import re
+import subprocess
+import tarfile
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "scripts", "release-assets.sh")
+V = "1.2.3"
+ORIGIN = "https://setup.example.test"
+
+
+def _gitleaks_dir():
+    r = subprocess.run([os.path.join(ROOT, "scripts", "dev"), "gitleaks"], capture_output=True, text=True, cwd=ROOT)
+    lines = r.stdout.strip().splitlines()
+    return os.path.dirname(lines[-1]) if r.returncode == 0 and lines else ""
+
+
+@pytest.fixture(scope="module")
+def gl_dir():
+    return _gitleaks_dir()
+
+
+@pytest.fixture
+def fixture_tree(tmp_path):
+    t = tmp_path / "export"
+    (t / "scripts").mkdir(parents=True)
+    (t / "docs").mkdir()
+    (t / "README.md").write_text("hello\n")
+    (t / "docs" / "a.md").write_text("a\n")
+    (t / "zeta.txt").write_text("z\n")
+    (t / "scripts" / "setup.sh.in").write_text(
+        open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read())
+    return t
+
+
+def run(tree, out, gl_dir, version=V, origin=ORIGIN, extra=None):
+    env = {**os.environ, "RELEASE_ASSETS_TEST": "1", "RELEASE_ASSETS_EXPORT_DIR": str(tree),
+           "SOURCE_DATE_EPOCH": "1700000000", "REPO": "someone/suslik",
+           "PATH": (gl_dir + ":" if gl_dir else "") + os.environ["PATH"]}
+    env.pop("GITHUB_REPOSITORY", None)
+    if origin is None:
+        env.pop("SETUP_PAGE_ORIGIN", None)
+    else:
+        env["SETUP_PAGE_ORIGIN"] = origin
+    env.update(extra or {})
+    return subprocess.run([SCRIPT, version, str(out)], env=env, capture_output=True, text=True)
+
+
+def sha(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
+def test_assets_are_the_three_files(fixture_tree, tmp_path, gl_dir):
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir)
+    assert r.returncode == 0, r.stderr
+    assert sorted(os.listdir(out)) == sorted(["SHA256SUMS", f"suslik-{V}.tar.gz", "setup.sh"])
+    assert os.stat(out / "setup.sh").st_mode & 0o777 == 0o755
+
+
+def test_sums_match_and_setup_pins_the_tarball(fixture_tree, tmp_path, gl_dir):
+    out = tmp_path / "out"
+    assert run(fixture_tree, out, gl_dir).returncode == 0
+    lines = (out / "SHA256SUMS").read_text().splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        m = re.fullmatch(r"([0-9a-f]{64})  (\S+)", line)
+        assert m and sha(out / m.group(2)) == m.group(1)
+    setup = (out / "setup.sh").read_text()
+    assert f"TARBALL_SHA256='{sha(out / f'suslik-{V}.tar.gz')}'" in setup
+    assert f"VERSION='{V}'" in setup
+    assert f"SETUP_PAGE_ORIGIN='{ORIGIN}'" in setup
+    assert "REPO='someone/suslik'" in setup
+    assert not re.search(r"@(VERSION|TARBALL_SHA256|REPO|SETUP_PAGE_ORIGIN)@", setup)
+
+
+def test_tarball_layout_and_reproducibility(fixture_tree, tmp_path, gl_dir):
+    out1, out2 = tmp_path / "o1", tmp_path / "o2"
+    assert run(fixture_tree, out1, gl_dir).returncode == 0
+    assert run(fixture_tree, out2, gl_dir).returncode == 0
+    tb = out1 / f"suslik-{V}.tar.gz"
+    with tarfile.open(tb) as tar:
+        members = tar.getmembers()
+        names = [m.name for m in members]
+        assert names == sorted(names)
+        for m in members:
+            assert m.name == f"suslik-{V}" or m.name.startswith(f"suslik-{V}/"), m.name
+            assert (m.uid, m.gid) == (0, 0)
+            assert m.mtime == 1700000000
+        assert tar.extractfile(f"suslik-{V}/VERSION").read().decode().strip() == V
+    assert open(tb, "rb").read()[:4] == b"\x1f\x8b\x08\x00" and open(tb, "rb").read()[4:8] == b"\0\0\0\0"
+    assert sha(tb) == sha(out2 / f"suslik-{V}.tar.gz")
+
+
+@pytest.mark.parametrize("origin", [None, "", "http://setup.example.test", "setup.example.test", "https://Setup.Example.test"])
+def test_refuses_without_an_https_origin(fixture_tree, tmp_path, gl_dir, origin):
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, origin=origin)
+    assert r.returncode != 0
+    assert not out.exists() or os.listdir(out) == []
+
+
+def test_refuses_a_firebase_key_in_the_export(fixture_tree, tmp_path, gl_dir):
+    (fixture_tree / "docs" / "my-app-firebase-adminsdk-abc.json").write_text("{}")
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir)
+    assert r.returncode != 0 and "firebase" in r.stderr.lower()
+    assert not out.exists() or os.listdir(out) == []
+
+
+def test_refuses_a_leftover_placeholder(fixture_tree, tmp_path, gl_dir):
+    p = fixture_tree / "scripts" / "setup.sh.in"
+    p.write_text(p.read_text() + "\nEXTRA='@NOT_FILLED@'\n")
+    r = run(fixture_tree, tmp_path / "out", gl_dir)
+    assert r.returncode != 0 and "@NOT_FILLED@" in r.stderr
+
+
+def test_refuses_when_gitleaks_finds_a_secret(fixture_tree, tmp_path, gl_dir):
+    if not gl_dir:
+        pytest.skip("no pinned gitleaks")
+    key = "AKIA" + "QYLPMN5HFIQR7XYZ"
+    (fixture_tree / "leak.txt").write_text(f"aws_access_key_id = {key}\n")
+    r = run(fixture_tree, tmp_path / "out", gl_dir)
+    assert r.returncode != 0
+    assert key not in r.stdout + r.stderr
+

@@ -1,0 +1,289 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Suslik setup (release asset, filled in by the release job): boot, Docker, fetch, hand-over.
+#
+#   sudo sh setup.sh <setup code from the setup page>
+#   printf '%s' "$CODE" | sudo sh setup.sh -
+#
+# It makes sure Docker is there, downloads suslik-@VERSION@.tar.gz from the project's GitHub release
+# (checked against a checksum baked into this file), unpacks it into /opt/suslik and hands over to
+# scripts/setup_boot.py, which carries on in the background. It downloads from github.com and
+# Docker's apt repository only. The setup code is kept out of every process argument after the
+# hand-over, out of the output and out of logs; only its SHA-256 is stored.
+#
+# For tests and pre-release use: SUSLIK_FETCH_TOKEN (else read from /etc/suslik/answers.env: a
+# GitHub token for a private repository), SUSLIK_SETUP_STATE (default /var/lib/suslik-setup),
+# SUSLIK_DRY_RUN=1 (no package installs, no unpacking, no hand-over: prints the commands instead).
+set -eu
+
+VERSION='@VERSION@'
+TARBALL_SHA256='@TARBALL_SHA256@'
+REPO='@REPO@'
+SETUP_PAGE_ORIGIN='@SETUP_PAGE_ORIGIN@'
+DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+STATE=${SUSLIK_SETUP_STATE:-/var/lib/suslik-setup}
+CHECKOUT=${SUSLIK_CHECKOUT:-/opt/suslik}
+ANSWERS=${SUSLIK_ANSWERS_FILE:-/etc/suslik/answers.env}
+OS_RELEASE=${SUSLIK_OS_RELEASE:-/etc/os-release}
+APT_DIR=${SUSLIK_APT_DIR:-/etc/apt}
+DRY=${SUSLIK_DRY_RUN:-}
+USAGE='usage: setup.sh <setup code from the setup page>'
+
+umask 077
+export PATH="$PATH:/usr/sbin:/sbin"
+
+# -- the code ---------------------------------------------------------------------------------
+
+if [ "$#" -ne 1 ]; then
+  echo "$USAGE" >&2
+  exit 2
+fi
+if [ "$1" = "-" ]; then
+  CODE=
+  read -r CODE || true
+else
+  CODE=$1
+fi
+case $CODE in
+  *[!A-Z2-7]* | '') echo "$USAGE" >&2; exit 2 ;;
+esac
+if [ "${#CODE}" -ne 52 ]; then
+  echo "$USAGE" >&2
+  exit 2
+fi
+if [ "$(id -u)" != 0 ]; then
+  echo "run it with sudo" >&2
+  exit 2
+fi
+
+# -- state and progress -----------------------------------------------------------------------
+
+now() { date +%s; }
+
+own() {
+  chown 1000:1000 "$@" 2>/dev/null || true
+}
+
+mark() {
+  printf '%s %s %s\n' "$(now)" "$1" "$2" >>"$STATE/progress"
+  own "$STATE/progress"
+}
+
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+own "$STATE"
+printf '%s\n' "$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)" >"$STATE/code.sha256"
+chmod 600 "$STATE/code.sha256"
+own "$STATE/code.sha256"
+
+SCRATCH=$(mktemp -d)
+trap 'rm -rf "$SCRATCH"' EXIT
+STEP_LOG="$SCRATCH/step.log"
+STEP_MSG="$SCRATCH/step.msg"
+
+# Run one step in a subshell; on failure record it (message, last 40 lines of output) and stop.
+run_step() {
+  name=$1
+  shift
+  mark "$name" running
+  : >"$STEP_LOG"
+  : >"$STEP_MSG"
+  set +e
+  ( set -e; "$@" ) >"$STEP_LOG" 2>&1
+  rc=$?
+  set -e
+  cat "$STEP_LOG"
+  if [ "$rc" -ne 0 ]; then
+    msg=$(head -n 1 "$STEP_MSG")
+    [ -n "$msg" ] || msg="the $name step failed (see the log)"
+    printf '%s\n' "$msg" >"$STATE/fail.message"
+    tail -n 40 "$STEP_LOG" >"$STATE/fail.log"
+    chmod 600 "$STATE/fail.message" "$STATE/fail.log"
+    own "$STATE/fail.message" "$STATE/fail.log"
+    mark "$name" failed
+    printf 'setup.sh: %s\n' "$msg" >&2
+    exit 1
+  fi
+  mark "$name" "done"
+}
+
+# A step's own reason for failing (first line is shown on the page; never put a secret in it).
+fail_with() {
+  printf '%s\n' "$1" >"$STEP_MSG"
+  exit 1
+}
+
+# Run a command, or only print it when SUSLIK_DRY_RUN is set.
+act() {
+  if [ -n "$DRY" ]; then
+    printf 'would run: %s\n' "$*"
+  else
+    "$@"
+  fi
+}
+
+# -- boot -------------------------------------------------------------------------------------
+
+step_boot() {
+  echo "Suslik setup $VERSION"
+}
+
+# -- docker -----------------------------------------------------------------------------------
+
+version_ge() {
+  # version_ge FOUND MAJOR MINOR: FOUND like v2.29.1 or 27.0.3
+  v=${1#v}
+  maj=${v%%.*}
+  rest=${v#*.}
+  min=${rest%%.*}
+  case $maj$min in *[!0-9]* | '') return 1 ;; esac
+  [ "$maj" -gt "$2" ] || { [ "$maj" -eq "$2" ] && [ "$min" -ge "$3" ]; }
+}
+
+docker_ok() {
+  command -v docker >/dev/null 2>&1 || return 1
+  compose=$(docker compose version --short 2>/dev/null) || return 1
+  engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || return 1
+  version_ge "$compose" 2 20 && version_ge "$engine" 24 0
+}
+
+step_docker() {
+  if docker_ok; then
+    echo "Docker is already installed"
+    return 0
+  fi
+  ID=
+  VERSION_ID=
+  VERSION_CODENAME=
+  if [ -r "$OS_RELEASE" ]; then
+    ID=$(sed -n 's/^ID=//p' "$OS_RELEASE" | head -n 1 | tr -d '"')
+    VERSION_ID=$(sed -n 's/^VERSION_ID=//p' "$OS_RELEASE" | head -n 1 | tr -d '"')
+    VERSION_CODENAME=$(sed -n 's/^VERSION_CODENAME=//p' "$OS_RELEASE" | head -n 1 | tr -d '"')
+  fi
+  case "$ID:$VERSION_ID" in
+    ubuntu:22.04 | ubuntu:24.04 | debian:12) ;;
+    *) fail_with "this script supports Ubuntu 22.04/24.04 and Debian 12; install Docker yourself and run it again" ;;
+  esac
+  case $VERSION_CODENAME in
+    '' | *[!a-z]*) fail_with "this script supports Ubuntu 22.04/24.04 and Debian 12; install Docker yourself and run it again" ;;
+  esac
+  keyfile=$SCRATCH/docker.asc
+  keyring=$APT_DIR/keyrings/docker.gpg
+  act apt-get update
+  act apt-get install -y ca-certificates curl gnupg
+  if [ -n "$DRY" ]; then
+    echo "would fetch https://download.docker.com/linux/$ID/gpg and check it against $DOCKER_KEY_FPR"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$keyfile" "https://download.docker.com/linux/$ID/gpg"
+    # exactly one key in the file, and it is the pinned one (the keyring would trust every key in it)
+    found=$(gpg --show-keys --with-colons "$keyfile" | awk -F: '$1 == "pub" { want = 1; next } $1 == "fpr" && want { print $10; want = 0 }')
+    if [ "$found" != "$DOCKER_KEY_FPR" ]; then
+      fail_with "Docker's apt key does not match its published fingerprint; not installing it"
+    fi
+    install -m 0755 -d "$APT_DIR/keyrings" "$APT_DIR/sources.list.d"
+    gpg --dearmor --yes -o "$keyring" "$keyfile"
+    chmod 644 "$keyring"
+    arch=$(dpkg --print-architecture)
+    printf 'deb [arch=%s signed-by=%s] https://download.docker.com/linux/%s %s stable\n' \
+      "$arch" "$keyring" "$ID" "$VERSION_CODENAME" >"$APT_DIR/sources.list.d/docker.list"
+  fi
+  act apt-get update
+  act apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+}
+
+# -- fetch ------------------------------------------------------------------------------------
+
+fetch_token() {
+  if [ -n "${SUSLIK_FETCH_TOKEN:-}" ]; then
+    printf '%s' "$SUSLIK_FETCH_TOKEN"
+  elif [ -r "$ANSWERS" ]; then
+    sed -n 's/^SUSLIK_FETCH_TOKEN=//p' "$ANSWERS" | tail -n 1 | sed 's/^"\(.*\)"$/\1/' | tr -d '\r\n'
+  fi
+}
+
+step_fetch() {
+  if [ "$(cat "$CHECKOUT/VERSION" 2>/dev/null || true)" = "$VERSION" ]; then
+    echo "$CHECKOUT is already at $VERSION"
+    return 0
+  fi
+  tarball="suslik-$VERSION.tar.gz"
+  file="$SCRATCH/$tarball"
+  url="https://github.com/$REPO/releases/download/v$VERSION/$tarball"
+  token=$(fetch_token)
+  if [ -n "$token" ]; then
+    # Private repository: the token goes in a header file (never argv) and the download goes
+    # through the GitHub API asset URL.
+    headers="$SCRATCH/headers"
+    ( umask 077; printf 'Authorization: Bearer %s\n' "$token" >"$headers" )
+    asset=0
+    if [ -z "$DRY" ]; then
+      release="$SCRATCH/release.json"
+      curl -fsSL --proto '=https' --tlsv1.2 -H @"$headers" -H 'Accept: application/vnd.github+json' \
+        -o "$release" "https://api.github.com/repos/$REPO/releases/tags/v$VERSION"
+      asset=$(python3 -I -c '
+import json, sys
+name = sys.argv[2]
+for a in json.load(open(sys.argv[1])).get("assets", []):
+    if a.get("name") == name:
+        print(int(a["id"]))
+        break
+' "$release" "$tarball")
+      [ -n "$asset" ] || fail_with "the release has no $tarball"
+    fi
+    curl -fsSL --proto '=https' --tlsv1.2 -H @"$headers" -H 'Accept: application/octet-stream' \
+      -o "$file" "https://api.github.com/repos/$REPO/releases/assets/$asset"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$file" "$url"
+  fi
+  got=$(sha256sum "$file" | cut -d' ' -f1)
+  if [ "$got" != "$TARBALL_SHA256" ]; then
+    rm -f "$file"
+    fail_with "the download does not match its checksum; not unpacking it"
+  fi
+  act mkdir -p "$CHECKOUT"
+  act tar -xzf "$file" -C "$CHECKOUT" --strip-components=1
+  if [ -z "$DRY" ] && [ ! -f "$CHECKOUT/scripts/setup_boot.py" ]; then
+    fail_with "the release did not unpack as expected (scripts/setup_boot.py is missing)"
+  fi
+}
+
+# -- hand-over --------------------------------------------------------------------------------
+
+public_address() {
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*[[:space:]]src[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)
+  [ -n "$ip" ] || return 1
+  printf '%s' "$ip" | tr . -
+}
+
+handover() {
+  boot="$CHECKOUT/scripts/setup_boot.py"
+  if [ -z "$DRY" ] && [ ! -f "$boot" ]; then
+    echo "setup.sh: $boot is missing; the release did not unpack as expected" >&2
+    exit 1
+  fi
+  codefile=$(mktemp "$STATE/code.XXXXXX")
+  chmod 600 "$codefile"
+  printf '%s\n' "$CODE" >"$codefile"
+  if [ -n "$DRY" ]; then
+    printf 'would run: python3 %s --state %s --code-file %s\n' "$boot" "$STATE" "$codefile"
+    rm -f "$codefile"
+  elif command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemd-run --unit=suslik-setup --collect --setenv=SETUP_PAGE_ORIGIN="$SETUP_PAGE_ORIGIN" \
+      python3 "$boot" --state "$STATE" --code-file "$codefile"
+  else
+    SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN nohup python3 "$boot" --state "$STATE" --code-file "$codefile" \
+      >>"$STATE/setup_boot.log" 2>&1 &
+  fi
+  if dashed=$(public_address); then
+    echo "Paste this address into the setup page: https://$dashed.sslip.io"
+  else
+    echo "Paste this machine's public address into the setup page as https://<its IPv4 address with dashes>.sslip.io"
+  fi
+  echo "Setup continues in the background; follow it on the setup page (log: journalctl -u suslik-setup -f)"
+}
+
+run_step boot step_boot
+run_step docker step_docker
+run_step fetch step_fetch
+handover

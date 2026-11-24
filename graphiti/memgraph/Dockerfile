@@ -10,6 +10,9 @@
 FROM zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
 
 USER root
+# The Anthropic SDK, for graphiti's AnthropicClient (the graph server and the importers extract with Claude
+# when GRAPH_MCP_LLM_PROVIDER / GRAPH_LLM_PROVIDER is anthropic). The upstream image does not carry it.
+RUN uv pip install --python /app/mcp/.venv/bin/python "anthropic==0.84.0"
 ARG SITE=/app/mcp/.venv/lib/python3.11/site-packages
 COPY graphiti_memgraph ${SITE}/graphiti_memgraph
 COPY patch_graphiti.py test_build.py /tmp/graphiti-memgraph/

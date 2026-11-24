@@ -11,12 +11,11 @@ should_extract(text, recent_embs, *, dup_threshold, min_tokens) -> (bool, str)
     (False, reason) to skip.  No I/O — safe to call in tests with fake embs.
 
 embed(texts) -> list[list[float]]
-    Thin OpenAI helper.  Used by the feeder integration; NOT unit-tested.
+    Thin client of the graph's embedder (EMBEDDING_* settings, embedding.py).
 """
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Sequence
 
@@ -26,7 +25,6 @@ from typing import Sequence
 
 DEFAULT_DUP_THRESHOLD = 0.93
 DEFAULT_MIN_TOKENS = 8
-EMBED_MODEL = "text-embedding-3-small"
 
 # Minimal English + Russian stopwords.  Intentionally small — we only want
 # to filter pure-noise episodes, not anything with real content.
@@ -130,15 +128,16 @@ def should_extract(
 
 
 # ---------------------------------------------------------------------------
-# Embedding helper (thin OpenAI wrapper — not unit-tested)
+# Embedding helper (thin client of the graph's embedder)
 # ---------------------------------------------------------------------------
 
 def embed(texts: list[str]) -> list[list[float]]:
-    """Embed *texts* with text-embedding-3-small.  Uses OPENAI_API_KEY from env."""
+    """Embed *texts* with the graph's embedder (EMBEDDING_* from env; embedding.py)."""
     from openai import OpenAI  # lazy import — keeps tests fast
+    import embedding
 
-    api_key = os.environ.get("OPENAI_API_KEY", "")
-    client = OpenAI(api_key=api_key)
-    resp = client.embeddings.create(model=EMBED_MODEL, input=texts)
+    cfg = embedding.embedding_config()
+    client = OpenAI(**embedding.client_args(cfg))
+    resp = client.embeddings.create(**embedding.request_args(cfg), input=texts)
     ordered = sorted(resp.data, key=lambda x: x.index)
     return [item.embedding for item in ordered]

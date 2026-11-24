@@ -1,0 +1,383 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The setup status endpoint (contract §3). Stdlib only: it is mounted alone into its container.
+
+It answers only requests that carry the setup code (X-Setup-Code, compared by SHA-256 in constant
+time), serves the progress files that setup_boot.py and setup.sh write, hands out the result (the
+owner's password and TOTP URI) on every authorised read until setup is consumed, and then answers
+410 forever. Setup is consumed by the first pairing (the gateway writes paired.d/paired) or 24 h
+after `done`. It never logs headers or bodies.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+STEP_IDS = ("boot", "docker", "fetch", "certificate", "install", "database", "assistant", "suslik")
+STATES = ("running", "done", "failed")
+RESULT_TTL = 86400
+LOG_LINES = 40
+LOG_BYTES = 65536
+MAX_BODY = 8192
+ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_MONTHLY_LIMIT_USD")
+# Copies of scripts/installer.py's FORBIDDEN and parse_env (this file is mounted alone); a test keeps them equal.
+FORBIDDEN = set('"$\\`')
+SIGNIN_CODE_MAX = 2048
+# Copy of scripts/subscription_signin.py's CHATGPT_STORE_SUPPORTED (a test keeps them equal): while the
+# assistant cannot store a ChatGPT sign-in, the answer is refused here instead of after the install.
+CHATGPT_SUBSCRIPTION_SUPPORTED = False
+CHATGPT_REFUSED = ("bad value for AI_PROVIDER: ChatGPT sign-in is not available in this version; "
+                   "choose an API key or a Claude subscription")
+
+
+class BadAnswers(ValueError):
+    """The message is the `error` the page gets: it names a key, never a value."""
+
+
+def parse_env(text: str) -> dict[str, str]:
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line)
+        if m:
+            value = m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            out[m.group(1)] = value
+    return out
+
+
+class SetupDir:
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+
+    def _p(self, *parts: str) -> str:
+        return os.path.join(self.path, *parts)
+
+    def _read(self, name: str, default=None):
+        # O_NOFOLLOW: the setup driver (root) shares this directory with the internet-facing server
+        try:
+            fd = os.open(self._p(name), os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return default
+        except OSError:
+            return default      # a symlink planted where a file belongs
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            return f.read()
+
+    def _write_atomic(self, name: str, text: str, mode: int = 0o600) -> None:
+        fd, tmp = tempfile.mkstemp(dir=self.path, prefix="." + name + ".")
+        try:
+            os.fchmod(fd, mode)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, self._p(name))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+
+    # -- the code ---------------------------------------------------------------------------
+
+    def code_ok(self, code: str) -> bool:
+        stored = self._read("code.sha256")
+        if stored is None or not code:
+            return False
+        got = hashlib.sha256(code.encode("utf-8", "replace")).hexdigest()
+        return hmac.compare_digest(got, stored.strip().lower())
+
+    # -- writers ----------------------------------------------------------------------------
+
+    def mark(self, step: str, state: str, at: int | None = None) -> None:
+        if step not in STEP_IDS or state not in STATES:
+            raise ValueError(f"bad progress line: {step} {state}")
+        line = f"{int(time.time() if at is None else at)} {step} {state}\n"
+        fd = os.open(self._p("progress"), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+
+    def fail(self, step: str, message: str, log_text: str) -> None:
+        self._write_atomic("fail.message", message.splitlines()[0] if message else "")
+        self._write_atomic("fail.log", log_text)
+        self.mark(step, "failed")
+
+    def set_action(self, action: dict | None) -> None:
+        if action is None:
+            try:
+                os.unlink(self._p("action.json"))
+            except FileNotFoundError:
+                pass
+        else:
+            self._write_atomic("action.json", json.dumps(action))
+
+    def finish(self, result: dict) -> None:
+        self._write_atomic("result.json", json.dumps(result))
+
+    # -- what the page sends ----------------------------------------------------------------
+
+    def save_answers(self, text: str) -> None:
+        values = parse_env(text)
+        for key, value in values.items():
+            if key not in ANSWER_KEYS:
+                raise BadAnswers(f"unknown key {key}")
+            if FORBIDDEN & set(value) or "\n" in value or "\r" in value or (key == "OWNER_NAME" and ("," in value or "=" in value)):
+                raise BadAnswers(f"bad value for {key}")
+        if values.get("AI_PROVIDER") == "chatgpt-subscription" and not CHATGPT_SUBSCRIPTION_SUPPORTED:
+            raise BadAnswers(CHATGPT_REFUSED)
+        with self._lock:
+            if os.path.exists(self._p("answers.env")) or os.path.exists(self._p("answers.taken")):
+                raise FileExistsError("answers already given")
+            self._write_atomic("answers.env", "".join(f"{k}={v}\n" for k, v in values.items()))
+
+    def take_answers(self) -> dict[str, str] | None:
+        with self._lock:
+            try:
+                os.rename(self._p("answers.env"), self._p("answers.taken"))
+            except FileNotFoundError:
+                return None
+        values = parse_env(self._read("answers.taken", "") or "")
+        os.unlink(self._p("answers.taken"))
+        return values
+
+    def save_signin_code(self, code: str) -> None:
+        self._write_atomic("signin.code", code)
+
+    def take_signin_code(self) -> str | None:
+        with self._lock:
+            text = self._read("signin.code")
+            if text is not None:
+                os.unlink(self._p("signin.code"))
+        return text
+
+    def request_retry(self) -> None:
+        self._write_atomic("retry", "")
+
+    def take_retry(self) -> bool:
+        with self._lock:
+            try:
+                os.unlink(self._p("retry"))
+            except FileNotFoundError:
+                return False
+        return True
+
+    def action(self):
+        return self._json("action.json")
+
+    def has_failed_step(self) -> bool:
+        return any(s["state"] == "failed" for s in self._steps())
+
+    # -- consumption ------------------------------------------------------------------------
+
+    def consumed(self) -> bool:
+        return os.path.exists(self._p("consumed"))
+
+    def _done_at(self) -> int | None:
+        try:
+            return int(os.stat(self._p("result.json")).st_mtime)
+        except FileNotFoundError:
+            return None
+
+    def consume_if_due(self, now: int) -> bool:
+        with self._lock:
+            if self.consumed():
+                return True
+            done = self._done_at()
+            due = os.path.exists(self._p("paired.d", "paired")) or (done is not None and now >= done + RESULT_TTL)
+            if not due:
+                return False
+            # The marker first: a reader that finds the files gone then finds it, and answers 410.
+            fd = os.open(self._p("consumed"), os.O_WRONLY | os.O_CREAT, 0o600)
+            os.close(fd)
+            for name in ("result.json", "code.sha256"):
+                try:
+                    os.unlink(self._p(name))
+                except FileNotFoundError:
+                    pass
+            return True
+
+    # -- the body ---------------------------------------------------------------------------
+
+    def _steps(self) -> list[dict]:
+        seen: dict[str, dict] = {}
+        for line in (self._read("progress", "") or "").splitlines():
+            parts = line.split()
+            if len(parts) != 3 or parts[1] not in STEP_IDS or parts[2] not in STATES:
+                continue
+            try:
+                at = int(parts[0])
+            except ValueError:
+                continue
+            s = seen.setdefault(parts[1], {"state": "pending", "started": None, "finished": None})
+            s["state"] = parts[2]
+            if parts[2] == "running":
+                if s["started"] is None:
+                    s["started"] = at
+                s["finished"] = None
+            else:
+                if s["started"] is None:
+                    s["started"] = at
+                s["finished"] = at
+        return [{"id": i, **seen.get(i, {"state": "pending", "started": None, "finished": None})} for i in STEP_IDS]
+
+    def _failed(self, steps: list[dict]) -> dict | None:
+        bad = next((s["id"] for s in steps if s["state"] == "failed"), None)
+        if bad is None:
+            return None
+        log = (self._read("fail.log", "") or "")[-LOG_BYTES:]
+        message = (self._read("fail.message", "") or "").strip()
+        return {"step": bad, "message": message, "log_tail": "\n".join(log.rstrip("\n").split("\n")[-LOG_LINES:]) if log else ""}
+
+    def _json(self, name: str):
+        text = self._read(name)
+        if text is None:
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            return None
+
+    def status(self, now: int) -> dict:
+        steps = self._steps()
+        result = self._json("result.json") if not self.consumed() else None
+        return {
+            "steps": steps,
+            "failed": self._failed(steps),
+            "action": self._json("action.json"),
+            "done": result is not None,
+            "result": result,
+        }
+
+
+def make_server(setup: SetupDir, origin: str, host: str = "0.0.0.0", port: int = 8790) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "setup-status"
+        sys_version = ""
+        protocol_version = "HTTP/1.1"
+
+        def _send(self, status: int, body: bytes = b"", extra: dict | None = None) -> None:
+            self.send_response(status)
+            req_origin = self.headers.get("Origin")
+            self.send_header("Access-Control-Allow-Origin", req_origin if req_origin in (origin, "null") else origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def _path(self) -> str:
+            return self.path.split("?", 1)[0]
+
+        def do_GET(self):
+            setup.consume_if_due(int(time.time()))
+            if self._path() != "/setup/status":
+                return self._send(404)
+            if setup.consumed():
+                return self._send(410)
+            if not setup.code_ok(self.headers.get("X-Setup-Code", "")):
+                # consumption may have deleted the code hash since the check above
+                return self._send(410 if setup.consumed() else 403)
+            body = setup.status(int(time.time()))
+            if setup.consumed():
+                return self._send(410)
+            self._send(200, json.dumps(body).encode(), {"Content-Type": "application/json"})
+
+        def do_OPTIONS(self):
+            setup.consume_if_due(int(time.time()))
+            if not self._path().startswith("/setup/"):
+                return self._send(404)
+            self._send(204, b"", {
+                "Access-Control-Allow-Methods": "GET, POST",
+                "Access-Control-Allow-Headers": "X-Setup-Code, Content-Type",
+                "Access-Control-Max-Age": "600",
+            })
+
+        def _other(self):
+            setup.consume_if_due(int(time.time()))
+            self._send(404)
+
+        def do_POST(self):
+            setup.consume_if_due(int(time.time()))
+            path = self._path()
+            if path not in ("/setup/answers", "/setup/signin", "/setup/retry"):
+                return self._send(404)
+            if setup.consumed() or not setup.code_ok(self.headers.get("X-Setup-Code", "")):
+                self.close_connection = True
+                return self._send(410 if setup.consumed() else 403, extra={"Connection": "close"})
+            if "Transfer-Encoding" in self.headers:
+                self.close_connection = True
+                return self._send(411, extra={"Connection": "close"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self.close_connection = True
+                return self._send(413 if length > MAX_BODY else 400, extra={"Connection": "close"})
+            raw = self.rfile.read(length) if length else b""
+            action = setup.action()
+
+            def error(status: int, message: str):
+                self._send(status, json.dumps({"error": message}).encode(), {"Content-Type": "application/json"})
+
+            if path == "/setup/answers":
+                if action != {"kind": "answers"} or os.path.exists(setup._p("answers.env")) \
+                        or os.path.exists(setup._p("answers.taken")):
+                    return self._send(409)
+                try:
+                    setup.save_answers(raw.decode("utf-8"))
+                except UnicodeDecodeError:
+                    return error(400, "bad body")
+                except BadAnswers as e:
+                    return error(400, str(e))
+                except FileExistsError:
+                    return self._send(409)
+            elif path == "/setup/signin":
+                if not (isinstance(action, dict) and action.get("kind") == "sign-in" and action.get("needs_code") is True):
+                    return self._send(409)
+                try:
+                    code = json.loads(raw.decode("utf-8")).get("code")
+                except (ValueError, AttributeError):
+                    code = None
+                if not isinstance(code, str) or not code.strip() or len(code) > SIGNIN_CODE_MAX \
+                        or any(ord(c) < 32 or ord(c) == 127 for c in code):
+                    return error(400, "bad value for code")
+                setup.save_signin_code(code.strip())
+            else:
+                if not setup.has_failed_step():
+                    return self._send(409)
+                setup.request_retry()
+            self._send(204)
+
+        do_HEAD = do_PUT = do_DELETE = do_PATCH = _other
+
+        def log_request(self, code="-", size="-"):
+            sys.stderr.write(f"{self.command} {self._path()} {code}\n")
+
+        def log_message(self, format, *args):
+            pass
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def main() -> None:
+    setup = SetupDir(os.environ.get("SETUP_STATE_DIR", "/var/lib/suslik-setup"))
+    origin = os.environ.get("SETUP_PAGE_ORIGIN", "")
+    if not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", origin):
+        sys.exit("setup-status: SETUP_PAGE_ORIGIN must look like https://host[:port]")
+    make_server(setup, origin).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

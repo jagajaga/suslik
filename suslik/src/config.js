@@ -48,6 +48,8 @@ export function loadConfig (env = process.env) {
     appDir: env.SUSLIK_APP_DIR || path.join(dataDir, 'app'),
     /** Directory holding the Firebase service-account key (*-firebase-adminsdk-*.json); empty = no Google push. */
     fcmDir: env.SUSLIK_FCM_DIR || '',
+    // Created by the first successful pairing; the setup status server reads it as "setup consumed".
+    setupPairedFile: env.SUSLIK_SETUP_PAIRED_FILE || '',
     /** The bot's notify listener (internal network only) and its secret (generated into keys/ on first start). */
     botPort: Number(env.SUSLIK_BOT_PORT || 8002),
     /**
@@ -98,6 +100,15 @@ export function loadConfig (env = process.env) {
     secretKey: fileSecret(env.SUSLIK_SECRET_KEY, env.SUSLIK_SECRET_KEY_FILE),
     /** The owner's first name as the bot and the apps use it. */
     ownerName: env.SUSLIK_OWNER_NAME || 'Owner',
+    /** What the installer left off (graph state from SUSLIK_GRAPH_STATE; meetings need a service URL): start-up notices say so. */
+    /** Monthly AI spend watch (src/spend.js): off when the limit is 0 or the provider is a subscription. */
+    spend: {
+      limitUsd: Number(env.SUSLIK_AI_MONTHLY_LIMIT_USD) || 0,
+      provider: env.SUSLIK_AI_PROVIDER || '',
+      ledgerFiles: (env.SUSLIK_SPEND_LEDGERS || '').split(',').filter(Boolean),
+      everyMs: 15 * 60_000,
+    },
+    setup: { graphState: env.SUSLIK_GRAPH_STATE || 'on', meetingsOn: !!meetingsEnv(env, 'URL') },
     /**
      * Live meeting assistant (src/live.js): questions during a call and its meeting record go to the bot (OpenClaw, on
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.
@@ -116,6 +127,8 @@ export function loadConfig (env = process.env) {
     timeZone: env.SUSLIK_TIME_ZONE || 'UTC',
     /** Android app signing certificate SHA-256 (AA:BB:..), for passkeys (assetlinks.json). */
     appCertSha256: (env.SUSLIK_APP_CERT_SHA256 || '').split(',').map((s) => s.trim()).filter(Boolean),
+    /** The Android release certificate's SHA-256 (AA:BB:..), for link handling (assetlinks.json); empty until published. */
+    androidCertSha256: (env.SUSLIK_ANDROID_CERT_SHA256 || '').trim(),
     appPackage: env.SUSLIK_APP_PACKAGE || 'me.jagajaga.suslik',
     openclaw: {
       url: env.OPENCLAW_URL || 'ws://openclaw-gateway:18789/',

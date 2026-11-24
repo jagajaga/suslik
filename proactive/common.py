@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -247,14 +248,56 @@ def chunks(text: str, limit: int = 3900) -> list[str]:
     return out
 
 
+def telegram_configured() -> bool:
+    return bool(secret("TELEGRAM_BOT_TOKEN") and OWNER_TG_ID)
+
+
+def html_to_markdown(text: str) -> str:
+    """Telegram HTML -> the Markdown the app's Inbox shows."""
+    text = re.sub(r"</?(b|strong)>", "**", text)
+    text = re.sub(r"</?(i|em)>", "_", text)
+    text = re.sub(r"</?code>", "`", text)
+    text = re.sub(r'<a\s+href="([^"]*)"\s*>(.*?)</a>',
+                  lambda m: "[" + m.group(2) + "](" + html.unescape(m.group(1)) + ")", text, flags=re.S)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+INBOX_TITLES = {"brief": "Morning brief", "brief-changes": "Changes to today", "nudges": "Nudges"}
+_NOTIFY = "/home/node/.openclaw/skills/suslik-notify/notify.py"
+
+
+def deliver_inbox(text: str, label: str, run=subprocess.run) -> None:
+    """Put `text` into the Suslik app's Inbox through the gateway container's suslik-notify."""
+    title = "Meeting digest" if label.startswith("digest ") else INBOX_TITLES.get(label, label.capitalize())
+    day = now_local(resolve_tz()).strftime("%Y-%m-%d")
+    project = settings.get("COMPOSE_PROJECT_NAME", "suslik")
+    ps = run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.project=" + project,
+              "--filter", "label=com.docker.compose.service=openclaw-gateway"],
+             capture_output=True, text=True, timeout=30)
+    ids = (ps.stdout or "").split()
+    if ps.returncode != 0 or not ids:
+        raise RuntimeError("suslik-notify: the gateway container is not running")
+    r = run(["docker", "exec", "-i", ids[0], "python3", _NOTIFY, "--title", title, "--body-file", "/dev/stdin",
+             "--kind", "proactive", "--dedupe", label + "-" + day],
+            input=html_to_markdown(text), capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError("suslik-notify: exit " + str(r.returncode) + ": " + (r.stderr or "")[:200])
+    log(label + ": sent to the app's Inbox")
+
+
 def deliver(text: str, *, dry_run: bool, out: str | None, label: str) -> None:
-    """Send `text` (Telegram HTML) to the owner, or in dry-run write it verbatim to `out`."""
+    """Send `text` (Telegram HTML) to the owner, or in dry-run write it verbatim to `out`.
+    Without Telegram it goes to the Suslik app's Inbox."""
     if dry_run:
         path = Path(out or (Path.home() / "proactive-samples" / (label + ".txt")))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="utf-8")
         log(label + ": dry-run -> " + str(path))
         return
+    if not telegram_configured():
+        if "suslik" in settings.get_list("MODULES"):
+            return deliver_inbox(text, label)
+        raise RuntimeError("no Telegram and no Suslik app: nowhere to send")
     token = secret("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN missing")

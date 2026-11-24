@@ -155,3 +155,17 @@ test('short passwords are refused', () => {
   const { auth } = setup();
   assert.throws(() => auth.setPassword('short'));
 });
+
+test('bootstrapOwner sets a password and authenticator once', () => {
+  const { auth } = setup();
+  const r = auth.bootstrapOwner();
+  assert.equal(r.username, 'owner');
+  assert.ok(r.password.length >= 24);
+  assert.ok(r.totpUri.startsWith('otpauth://totp/Suslik:'));
+  const secret = base32Decode(new URL(r.totpUri).searchParams.get('secret'));
+  const step = Math.floor(Date.now() / 30_000);
+  const ok = auth.loginWithPassword({ username: 'owner', password: r.password, totp: totpAt(secret, step), deviceName: 'Test', ip: '203.0.113.9' });
+  assert.ok(ok.token);
+  assert.throws(() => auth.bootstrapOwner(), (e) => e instanceof AuthError && e.status === 409 && e.message === 'The owner is already set up');
+  assert.ok(auth.loginWithPassword({ username: 'owner', password: r.password, totp: totpAt(secret, step + 1), deviceName: 'Test', ip: '203.0.113.9' }).token);
+});

@@ -47,7 +47,7 @@ RCLONE_IMAGE = pins.dockerfile_stage("media-proxy/Dockerfile", "rclone")
 SCOPES: dict[str, list[str]] = {
     "gateway": ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
                 "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD"],
-    "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
+    "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY"],
     "graph-ui": ["ANTHROPIC_API_KEY"],
     "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN"],
     "google": [],               # every key matching GOOGLE_KEYS: the google-actions sidecar
@@ -70,6 +70,10 @@ WHATSAPP_KEYS = re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$")
 BOOTSTRAP = {"NEO4J_USER": "neo4j", "NEO4J_PASSWORD": None, "GRAPHITI_GROUP_ID": "main",
              "OPENCLAW_GATEWAY_PASSWORD": None, "COUCHDB_USER": "admin", "COUCHDB_PASSWORD": None,
              "LIVESYNC_DB": "obsidian", "LIVESYNC_PASSPHRASE": None}
+# The Suslik server's own keys: one file each in DATA_DIR/suslik/keys (it reads them as files, so they never
+# sit in its environment). secrets.env name -> file name.
+GATEWAY_KEYS = {"ANTHROPIC_API_KEY": "anthropic.key", "OPENAI_API_KEY": "openai.key",
+                "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token"}
 KEY_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 
 
@@ -109,6 +113,23 @@ def render_template(text: str, values: dict[str, str], modules: set[str]) -> str
     return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", sub, text)
 
 
+def public_caddyfile(values: dict[str, str]) -> str:
+    """The public name's proxy config. PUBLIC_EDGE_MODE: full (the Suslik server and /setup/*) or
+    setup (only /setup/*; the rest answers 503). SUSLIK_TLS=external: plain HTTP behind a TLS
+    terminator, no certificate requests, and no second name."""
+    name, fallback = values["SUSLIK_PUBLIC_NAME"], values.get("SUSLIK_FALLBACK_NAME", "")
+    mode = values.get("PUBLIC_EDGE_MODE") or "full"
+    if mode not in ("full", "setup"):
+        raise ValueError(f"PUBLIC_EDGE_MODE must be full or setup (got {mode!r})")
+    if values.get("SUSLIK_TLS") == "external":
+        sites = f"http://{name}"
+    else:
+        sites = f"{name}, {fallback}" if fallback else name
+    with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:
+        return render_template(f.read(), {"SITE_ADDRESSES": sites, "PUBLIC_EDGE_MODE": mode,
+                                          "SUSLIK_TLS": values.get("SUSLIK_TLS", "")}, set())
+
+
 def read_env_lines(path: str) -> dict[str, str]:
     """KEY -> the whole original line (values are passed through untouched, never parsed)."""
     out: dict[str, str] = {}
@@ -123,9 +144,23 @@ def read_env_lines(path: str) -> dict[str, str]:
     return out
 
 
-def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False) -> list[str]:
+# graphiti-mcp's config.yaml names OPENAI_API_KEY for its embedder; with another embedder
+# (EMBEDDING_PROVIDER=openai-compatible) its key reaches the server under this nested setting,
+# which the server reads over config.yaml. The local embedder (EMBEDDING_PROVIDER=local) takes no
+# key, but the server refuses an empty one: it gets a placeholder, so OpenAI's is not sent there.
+MCP_EMBEDDER_KEY = "EMBEDDER__PROVIDERS__OPENAI__API_KEY"
+LOCAL_EMBEDDER_KEY = "local"
+
+
+def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False,
+           embedding_provider: str = "openai") -> list[str]:
     """The lines one service gets. Empty values are dropped."""
     keep = [lines[k] for k in SCOPES[scope] if k in lines and lines[k].split("=", 1)[1]]
+    key = lines.get("EMBEDDING_API_KEY", "=").split("=", 1)[1]
+    if scope == "graph" and embedding_provider == "openai-compatible" and key:
+        keep.append(f"{MCP_EMBEDDER_KEY}={key}")
+    elif scope == "graph" and embedding_provider == "local":
+        keep.append(f"{MCP_EMBEDDER_KEY}={LOCAL_EMBEDDER_KEY}")
     if scope == "google" or (scope == "gateway" and google_in_gateway):
         keep += [line for k, line in sorted(lines.items()) if GOOGLE_KEYS.match(k) and line.split("=", 1)[1]]
     if scope == "whatsapp":
@@ -187,14 +222,15 @@ def write_private(path: str, text: str, mode: int = 0o600) -> None:
         os.chown(path, owner.st_uid, owner.st_gid)
 
 
-def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -> tuple[list[str], list[str]]:
+def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT,
+                        embedding_provider: str = "openai") -> tuple[list[str], list[str]]:
     """Rewrite the per-service files. Returns (report lines, scopes whose content changed);
     an unchanged file is left alone, so its service is not recreated."""
     lines = {**read_env_lines(os.path.join(root, ".env")),
              **read_env_lines(os.path.join(root, "secrets.env"))}
     report, changed = [], []
     for scope in SCOPES:
-        kept = scoped(lines, scope, google_in_gateway)
+        kept = scoped(lines, scope, google_in_gateway, embedding_provider)
         text = "".join(l + "\n" for l in kept)
         path = os.path.join(state, "secrets", f"{scope}.env")
         try:
@@ -207,6 +243,64 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -
             changed.append(scope)
         report.append(f"{scope}: {len(kept)} key(s)")
     return report, changed
+
+
+def write_suslik_keys(keys_dir: str, secrets: dict[str, str], notify_token_copy: str) -> list[str]:
+    """The Suslik server's key files (mode 600) from the installation's secrets, plus the shared secret
+    between it and the assistant's notify skill: generated once, kept in `bot-notify.token`, copied to
+    `notify_token_copy`. Returns the file names whose content changed. Never prints a value."""
+    changed = []
+
+    def put(path: str, text: str) -> None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                if f.read() == text:
+                    return
+        except FileNotFoundError:
+            pass
+        write_private(path, text)
+        changed.append(os.path.basename(path))
+
+    os.makedirs(keys_dir, mode=0o700, exist_ok=True)
+    for name, fname in GATEWAY_KEYS.items():
+        if secrets.get(name):
+            put(os.path.join(keys_dir, fname), secrets[name])
+    token_path = os.path.join(keys_dir, "bot-notify.token")
+    try:
+        with open(token_path, encoding="utf-8") as f:
+            token = f.read().strip()
+    except FileNotFoundError:
+        token = ""
+    if not token:
+        token = pysecrets.token_hex(32)
+        put(token_path, token)
+    try:
+        with open(notify_token_copy, encoding="utf-8") as f:
+            copied = f.read()
+    except FileNotFoundError:
+        copied = None
+    if copied != token:
+        write_private(notify_token_copy, token)
+    return changed
+
+
+def make_paired_dir(setup_dir: str, uid: int, gid: int) -> str:
+    """`<setup_dir>/paired.d`, where the Suslik server leaves the first-pairing marker the setup status
+    endpoint watches. Docker would create a missing bind source as root, and the server (uid:gid) could then
+    not write the marker. As root the directory (and a missing setup_dir, mode 700) is handed to uid:gid;
+    otherwise it is made if possible. Returns "" when it could not be made (the caller says so)."""
+    path = os.path.join(setup_dir, "paired.d")
+    try:
+        if not os.path.isdir(setup_dir):
+            os.makedirs(setup_dir, mode=0o700)
+            if os.getuid() == 0:
+                os.chown(setup_dir, uid, gid)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.getuid() == 0:
+            os.chown(path, uid, gid)
+    except OSError:
+        return ""
+    return path
 
 
 def caddy_hash(password: str) -> str:
@@ -285,11 +379,31 @@ def main(argv: list[str]) -> int:
         write_private(env_path, old + "".join(f"{k}={v}\n" for k, v in add.items()))
         print(f".env: added {', '.join(add)}")
 
-    report, changed = write_secret_scopes(state, google)
+    report, changed = write_secret_scopes(state, google, embedding_provider=get("EMBEDDING_PROVIDER") or "openai")
     for line in report:
         print(f"secrets/{line}")
+    if "suslik" in modules:
+        data = get("DATA_DIR")
+        oc_dir = get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw")
+        for sub in ("data", "keys"):
+            os.makedirs(os.path.join(data, "suslik", sub), exist_ok=True)
+        os.makedirs(os.path.join(oc_dir, "media", "inbound", "suslik"), exist_ok=True)
+        keys = write_suslik_keys(os.path.join(data, "suslik", "keys"),
+                                 {**read_env_lines(os.path.join(ROOT, ".env")),
+                                  **read_env_lines(os.path.join(ROOT, "secrets.env"))},
+                                 os.path.join(oc_dir, "credentials", "suslik-notify.token"))
+        print(f"suslik: {len(keys)} key file(s) written")
+        setup_dir = get("SETUP_STATE_DIR") or "/var/lib/suslik-setup"
+        if not make_paired_dir(setup_dir, int(get("PUID") or 1000), int(get("PGID") or 1000)):
+            print(f"suslik: could not create {setup_dir}/paired.d (run ./install as root once): "
+                  "the setup page cannot switch itself off after the first pairing")
+    else:
+        keys = []
     if "--secrets" in argv:
-        print("restart:" + "".join(f" {svc}" for scope in changed for svc in SCOPE_SERVICES[scope]))
+        # the Suslik server's key files are not a scope (they are files, not an env file) but a change
+        # to one needs the same restart
+        print("restart:" + "".join(f" {svc}" for scope in changed for svc in SCOPE_SERVICES[scope])
+              + (" suslik-gateway" if keys else ""))
         return 0
 
     for d in (get("VAULT_HOST_DIR"), os.path.join(get("VAULT_HOST_DIR"), "Telegram"),
@@ -345,6 +459,12 @@ def main(argv: list[str]) -> int:
         with open(os.path.join(tdir, "auth", f"Caddyfile.{mode}.tmpl"), encoding="utf-8") as f:
             write_private(os.path.join(state, "auth", "Caddyfile"), render_template(f.read(), values, modules), 0o644)
         print(f"auth: rendered the {mode} proxy config")
+
+    if "suslik" in modules and get("SUSLIK_PUBLIC_NAME"):
+        write_private(os.path.join(state, "public", "Caddyfile"), public_caddyfile({
+            "SUSLIK_PUBLIC_NAME": get("SUSLIK_PUBLIC_NAME"), "SUSLIK_FALLBACK_NAME": get("SUSLIK_FALLBACK_NAME"),
+            "SUSLIK_TLS": get("SUSLIK_TLS", "acme"), "PUBLIC_EDGE_MODE": get("PUBLIC_EDGE_MODE", "full")}), 0o644)
+        print("suslik: rendered the public name's proxy config")
 
     if "sync" in modules:
         ini = os.path.join(state, "sync", "livesync.ini")

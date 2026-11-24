@@ -11,7 +11,9 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions,
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import { AuthError } from './auth.js';
+import { AuthError, OWNER_ID } from './auth.js';
+import { PairError } from './pairing.js';
+import { pairPage, assetLinks } from './pair-page.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
@@ -63,7 +65,7 @@ export function deviceDiagnostics (db, userId, push = null) {
 }
 
 /** Loopback-only admin API used by suslik-admin inside the container (test accounts). */
-export function buildInternalServer ({ auth, bridge, files = null, db = null, push = null, notifyTest = null, tts = null, inbox = null, notify = null, folders = null }) {
+export function buildInternalServer ({ auth, bridge, pairing = null, files = null, db = null, push = null, notifyTest = null, tts = null, inbox = null, notify = null, folders = null }) {
   const app = Fastify({ logger: false });
   // Folders of an account (suslik-admin folders <user>), and a re-sort started by hand (it runs in the background for
   // minutes; poll the GET until building is false). Same queue as the app's own rebuild, so never two at once.
@@ -88,6 +90,22 @@ export function buildInternalServer ({ auth, bridge, files = null, db = null, pu
     users: db ? auth.users().map((u) => ({ id: u.id, name: u.name, devices: deviceDiagnostics(db, u.id, push) })) : [],
   }));
   app.get('/internal/users', async () => ({ users: auth.users() }));
+  // A pairing code for the owner's next device (suslik-admin pair-code).
+  app.post('/internal/pair/codes', async (req, reply) => {
+    if (!pairing) return reply.code(501).send({ error: 'Pairing is not enabled on this server' });
+    const { code, expires } = pairing.mint();
+    return { pair_code: code, pair_expires: expires };
+  });
+  // First-run owner credentials (suslik-admin setup-owner): printed once; 409 when the owner is already set up.
+  app.post('/internal/setup/owner', async (req, reply) => {
+    try {
+      const { username, password, totpUri } = auth.bootstrapOwner();
+      return { username, password, totp_uri: totpUri };
+    } catch (e) {
+      if (e instanceof AuthError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+  });
   app.post('/internal/test-users', async (req) => auth.createTestUser((req.body || {}).name || 'test'));
   app.delete('/internal/test-users/:id', async (req, reply) => {
     const id = Number(req.params.id);
@@ -145,10 +163,29 @@ export function buildInternalServer ({ auth, bridge, files = null, db = null, pu
   return app;
 }
 
-export function buildServer ({ config, auth, bridge, store, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+// A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
+// both in the request line and in any message that quotes the URL (a 404 names the route it did not find).
+const PAIR_QUERY = /(\/pair[^\s?]*)\?\S*/g;
+const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
+function loggerOptions (log) {
+  if (!log) return false;
+  return {
+    ...(log === true ? {} : log),
+    serializers: {
+      req: (req) => ({ method: req.method, url: redactPairQuery(req.url), host: req.host, remoteAddress: req.ip }),
+    },
+    hooks: {
+      logMethod (args, method) {
+        method.apply(this, args.map(redactPairQuery));
+      },
+    },
+  };
+}
+
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
-  const app = Fastify({ logger: log, trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
+  const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
   app.addHook('onClose', async () => proxies.stop());
   // JSON answers of 1 KB and more brotli/gzip encoded per Accept-Encoding (src/compress.js); first, so every route has it.
   registerCompression(app);
@@ -236,6 +273,14 @@ export function buildServer ({ config, auth, bridge, store, macTools = null, fil
   });
 
   app.setErrorHandler((err, req, reply) => {
+    if (err instanceof PairError) {
+      if (err.retryAfter) reply.header('Retry-After', err.retryAfter);
+      return reply.code(err.status).send({ code: err.code });
+    }
+    // A body that is not JSON on the pairing route is just a wrong code: nothing tells a guesser more.
+    if (req.url.split('?')[0] === '/api/v1/pair' && (err.validation || (err.statusCode >= 400 && err.statusCode < 500))) {
+      return reply.code(401).send({ code: 'pair_invalid' });
+    }
     if (err instanceof AuthError || err instanceof BridgeError || err instanceof FileError || err instanceof InboxError || err instanceof NotesError || err instanceof FolderError || err instanceof DossierError || err instanceof SecureError || err instanceof SkillError) {
       if (err.retryAfterMs) reply.header('Retry-After', Math.ceil(err.retryAfterMs / 1000));
       const body = { error: err.message };
@@ -266,10 +311,27 @@ export function buildServer ({ config, auth, bridge, store, macTools = null, fil
 
   app.get('/healthz', async () => ({ ok: true, openclaw: bridge.oc.status, login: authelia ? 'authelia' : (auth.isEnrolled() ? 'local' : 'not set up') }));
 
-  app.get('/.well-known/assetlinks.json', async () => config.appCertSha256.length ? [{
-    relation: ['delegate_permission/common.get_login_creds'],
-    target: { namespace: 'android_app', package_name: config.appPackage, sha256_cert_fingerprints: config.appCertSha256 },
-  }] : []);
+  // Digital Asset Links: the app's release certificate (SUSLIK_ANDROID_CERT_SHA256, link handling) and, for passkeys,
+  // SUSLIK_APP_CERT_SHA256. Both empty = [].
+  app.get('/.well-known/assetlinks.json', async () => [
+    ...assetLinks(config.androidCertSha256),
+    ...(config.appCertSha256.length ? [{
+      relation: ['delegate_permission/common.get_login_creds'],
+      target: { namespace: 'android_app', package_name: config.appPackage, sha256_cert_fingerprints: config.appCertSha256 },
+    }] : []),
+  ]);
+
+  // The QR code's landing page: static, never reads or spends the code (a link preview must not).
+  app.get('/pair', async (req, reply) => {
+    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code });
+    return reply
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
 
   app.post('/api/v1/auth/login', async (req) => {
     const b = req.body || {};
@@ -280,6 +342,15 @@ export function buildServer ({ config, auth, bridge, store, macTools = null, fil
       ? await auth.loginWithAuthelia({ username, password: b.password, totp: b.totp, deviceName: b.deviceName, ip: req.ip }, authelia)
       : auth.loginWithPassword({ username, password: b.password, totp: b.totp, deviceName: b.deviceName, ip: req.ip });
     return { token, owner: { name: config.ownerName }, bot: { name: config.botName } };
+  });
+
+  // Pairing: the code is the credential. The body is never logged (the logger records no bodies), and anything
+  // malformed is a 401 pair_invalid like a wrong code.
+  app.post('/api/v1/pair', async (req) => {
+    if (!pairing) throw new PairError(401, 'pair_invalid');
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const { token } = pairing.redeem({ code: b.code, deviceName: b.device_name, platform: b.platform, deviceId: b.device_id, ip: req.ip });
+    return { token, server_url: config.publicOrigin, owner: { name: config.ownerName }, bot: { name: config.botName } };
   });
 
   app.post('/api/v1/auth/passkey/options', async (req) => {
@@ -458,6 +529,14 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       if (!requestLog) return;
       const path = (req.url || '').split('?')[0];
       requestLog(`req ${req.method} ${path} device=${req.device?.id ?? '-'} status=${reply.statusCode} ms=${Math.round(reply.elapsedTime)}`);
+    });
+
+    // The owner mints a code for another device. Other accounts (test) may not.
+    api.post('/api/v1/pair/codes', async (req, reply) => {
+      if (!pairing) return reply.code(501).send({ error: 'Pairing is not enabled on this server' });
+      if (req.device.user_id !== OWNER_ID) throw new AuthError(403, 'Only the owner can pair devices');
+      const { code, expires } = pairing.mint();
+      return { pair_code: code, pair_expires: expires };
     });
 
     api.get('/api/v1/me', async (req) => ({
@@ -688,7 +767,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       return bridge.setPinned(req.params.chatId, b.pinned, req.device.user_id, { at: b.at });
     });
     // Graphs (src/graphs.js): the owner's network, people, meetings, pulse and the graph's health and problems.
-    registerGraphs(api, graphs);
+    registerGraphs(api, graphs, { graphState: config.setup.graphState });
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

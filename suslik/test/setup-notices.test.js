@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { setupNotices } from '../src/setup-notices.js';
+import { openDb } from '../src/db.js';
+import { Auth } from '../src/auth.js';
+import { buildInternalServer } from '../src/server.js';
+import { loadConfig } from './test-config.js';
+
+test('graph off gives one notice with the graph sentence', () => {
+  const n = setupNotices({ graphState: 'off-no-openai-key', meetingsOn: true });
+  assert.equal(n.length, 1);
+  assert.equal(n[0].dedupe, 'setup-graph-off');
+  assert.equal(n[0].kind, 'setup');
+  assert.equal(n[0].priority, 'normal');
+  assert.equal(n[0].title, 'Your knowledge graph is off');
+  assert.ok(n[0].body.includes('Claude does the thinking; OpenAI turns your notes into searchable form. Claude has no service for that part.'));
+  assert.ok(n[0].body.includes('./install secret OPENAI_API_KEY'));
+});
+
+test('meetings off gives its notice', () => {
+  const n = setupNotices({ graphState: 'on', meetingsOn: false });
+  assert.equal(n.length, 1);
+  assert.equal(n[0].dedupe, 'setup-meetings-off');
+  assert.equal(n[0].title, 'Meetings are off');
+  assert.ok(n[0].body.includes('ELEVENLABS_API_KEY'));
+  assert.ok(n[0].body.includes('./install module add meetings'));
+});
+
+test('all on gives none', () => {
+  assert.deepEqual(setupNotices({ graphState: 'on', meetingsOn: true }), []);
+});
+
+test('POST /internal/setup/owner returns the credentials once, then 409', async () => {
+  const config = loadConfig({ SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_OWNER_NAME: 'Sam' });
+  const auth = new Auth({ db: openDb(':memory:'), config });
+  const internal = buildInternalServer({ auth, bridge: null });
+  const a = await internal.inject({ method: 'POST', url: '/internal/setup/owner', payload: {} });
+  assert.equal(a.statusCode, 200, a.body);
+  const j = a.json();
+  assert.equal(j.username, 'owner');
+  assert.ok(j.password.length >= 24);
+  assert.ok(j.totp_uri.startsWith('otpauth://totp/Suslik:Sam?'));
+  assert.equal((await internal.inject({ method: 'POST', url: '/internal/setup/owner', payload: {} })).statusCode, 409);
+});
+
+import { Inbox } from '../src/inbox.js';
+import { sendSetupNotices } from '../src/setup-notices.js';
+
+function noticeSetup () {
+  const state = { now: 1_800_000_000_000 };
+  const inbox = new Inbox({ db: openDb(':memory:'), clock: () => state.now });
+  const sent = [];
+  const notify = async (userId, body) => { sent.push(body.dedupeKey); return inbox.create(userId, body); };
+  const run = () => sendSetupNotices({ inbox, notify, setup: { graphState: 'off-no-openai-key', meetingsOn: false } });
+  return { state, inbox, sent, run };
+}
+
+test('start-up notices are created once, with their dedupe keys', async () => {
+  const { inbox, sent, run } = noticeSetup();
+  await run();
+  assert.deepEqual(sent, ['setup-graph-off', 'setup-meetings-off']);
+  const items = inbox.list(1);
+  assert.equal((items.items || items).length, 2);
+});
+
+test('a restart more than a day later does not send them again', async () => {
+  const { state, sent, run } = noticeSetup();
+  await run();
+  state.now += 3 * 86_400_000;
+  await run();
+  assert.equal(sent.length, 2);
+});
+
+test('a dismissed notice does not come back on restart', async () => {
+  const { inbox, sent, run } = noticeSetup();
+  await run();
+  inbox.db.prepare('UPDATE inbox SET dismissed_at = created_at + 5').run();
+  await run();
+  assert.equal(sent.length, 2);
+});
+
+test('one failing notice is logged and the other still goes out', async () => {
+  const { inbox } = noticeSetup();
+  const logs = [];
+  const sent = [];
+  const notify = async (u, b) => { if (b.dedupeKey === 'setup-graph-off') throw new Error('boom'); sent.push(b.dedupeKey); return inbox.create(u, b); };
+  await sendSetupNotices({ inbox, notify, setup: { graphState: 'off', meetingsOn: false }, log: (m) => logs.push(m) });
+  assert.deepEqual(sent, ['setup-meetings-off']);
+  assert.equal(logs.length, 1);
+});

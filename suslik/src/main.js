@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import { loadConfig } from './config.js';
 import { openDb, Store } from './db.js';
 import { Auth, OWNER_ID } from './auth.js';
+import { Pairing } from './pairing.js';
+import { sendSetupNotices } from './setup-notices.js';
+import { SpendWatch } from './spend.js';
 import { OpenClawClient } from './openclaw.js';
 import { LiveSessions } from './live.js';
 import { Bridge } from './bridge.js';
@@ -105,11 +108,17 @@ const msCall = config.meetings.url && config.meetings.token ? async (method, p, 
   if (!r.ok) throw Object.assign(new Error(`meetings ${r.status}: ${JSON.stringify(j.detail ?? '').slice(0, 200)}`), { status: r.status });
   return j;
 } : null;
+// The first pairing consumes setup: leave a marker file the setup status server looks for (it must exist once, never fail a request).
+const markPaired = () => {
+  if (!config.setupPairedFile) return;
+  try { fs.writeFileSync(config.setupPairedFile, '', { flag: 'a' }); } catch (e) { log(`pairing: cannot write ${config.setupPairedFile}: ${e.code || e.message}`); }
+};
+const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, macTools, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
-const internal = buildInternalServer({ auth, bridge, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
+const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
 
 bridge.normalizeStored();
 find.start();
@@ -135,6 +144,12 @@ const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbo
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });
 log(`suslik-gateway listening on ${config.port}; owner sign-in: ${authelia ? `Authelia (${config.authelia.allowedUsers.join(', ')})` : 'local'}; google push: ${fcmKey ? `on (${fcmKey.project_id})` : 'off'}; telegram mirror: ${bridge.mirror ? 'on' : 'off'}; read aloud: ${tts.enabled ? `ElevenLabs ${config.tts.model}` : 'off'}`);
+
+// Say once what the first run left off (never again after a restart or a dismissal).
+await sendSetupNotices({ inbox, notify, setup: config.setup, log });
+
+// Warn in the Inbox at 80 % and 100 % of the owner's monthly AI limit (off without a limit).
+new SpendWatch({ db, config, notify, log }).start();
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {

@@ -177,6 +177,19 @@ export class Auth {
     return unseal(parseKey(this.config.secretKey), u.totp_secret_enc);
   }
 
+  /**
+   * First-run setup without a terminal: gives the owner a random password and authenticator, returned once.
+   * Only while nobody is enrolled; a second call is a 409 and changes nothing.
+   */
+  bootstrapOwner () {
+    if (this.isEnrolled()) throw new AuthError(409, 'The owner is already set up');
+    const password = crypto.randomBytes(24).toString('base64url');
+    const secret = newTotpSecret();
+    this.setPassword(password);
+    this.setTotpSecret(secret);
+    return { username: 'owner', password, totpUri: otpauthUri(secret, this.config.ownerName) };
+  }
+
   /** Creates an enrolled test account with random credentials; returns them once. */
   createTestUser (name = 'test') {
     const r = this.db.prepare("INSERT INTO users (name, role, created_at) VALUES (?, 'test', ?)").run(String(name).slice(0, 40), nowSec());

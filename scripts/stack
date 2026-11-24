@@ -56,7 +56,18 @@ while IFS= read -r module; do
   # One Google service for both Google modules (calendar events and mail drafts).
   if [ "$module" = gmail ] || [ "$module" = calendar ]; then google=1; fi
 done < <(instance_list MODULES)
+# The public name's proxy: only for the Suslik server, and only when it has a name.
+if [ -n "${SUSLIK_PUBLIC_NAME:-}" ] && instance_list MODULES | grep -qx suslik; then profiles+=(--profile public); fi
 [ -z "${google:-}" ] || profiles+=(--profile google)
+# The graph's own embedder (EMBEDDING_PROVIDER=local): its service, and its model, size and address
+# where the settings leave them empty (compose's defaults are OpenAI's; scripts/installer.py
+# LOCAL_EMBEDDER holds the same values).
+if [ "${EMBEDDING_PROVIDER:-}" = local ]; then
+  profiles+=(--profile local-embedder)
+  [ -n "${EMBEDDING_MODEL:-}" ] || export EMBEDDING_MODEL=voyage-4-nano
+  [ -n "${EMBEDDING_DIMENSIONS:-}" ] || export EMBEDDING_DIMENSIONS=1024
+  [ -n "${EMBEDDING_BASE_URL:-}" ] || export EMBEDDING_BASE_URL=http://embedder:8000/v1
+fi
 
 if [ "${1:-}" = profiles ]; then printf '%s\n' "${profiles[@]}" | grep -v '^--profile$' || true; exit 0; fi
 

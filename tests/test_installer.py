@@ -79,6 +79,20 @@ def test_versions_and_requirements():
     assert ins.check_machine({**base, "uid": 0})[0] == []
 
 
+def test_the_local_embedder_needs_its_two_gigabytes():
+    """EMBEDDING_PROVIDER=local runs voyage-4-nano on this machine's CPU (~2 GB): below ~3.8 GB the
+    install stops and says what to do instead; above, nothing else changes."""
+    for ram in (2000, 3000, 3799):
+        errors = ins.sizing(ram, 50, "local")["errors"]
+        assert any("local embedder" in e and "OPENAI_API_KEY" in e for e in errors), (ram, errors)
+        assert not ins.sizing(ram, 50)["errors"] and not ins.sizing(ram, 50, "openai")["errors"]
+    for ram in (3800, 4000, 8000, 32000):
+        assert ins.sizing(ram, 50, "local") == ins.sizing(ram, 50), ram
+    base = {"uid": 1000, "gid": 1000, "ram_mb": 3000, "disk_gb": 50.0, "docker": (27, 0, 0), "compose": (2, 29, 0)}
+    assert ins.check_machine(base)[0] == []
+    assert any("local embedder" in e for e in ins.check_machine(base, "local")[0])
+
+
 def test_stack_net_avoids_existing_networks():
     assert ins.pick_stack_net([]) == "10.213.7"
     assert ins.pick_stack_net(["172.17.0.0/16", "bogus"]) == "10.213.7"
@@ -128,7 +142,7 @@ GOOD = {"TELEGRAM_OWNER_ID": "100000001", "OWNER_NAME": "Alex Example", "OWNER_T
 
 
 @pytest.mark.parametrize("change,needle", [
-    ({"TELEGRAM_OWNER_ID": ""}, "TELEGRAM_OWNER_ID"), ({"TELEGRAM_OWNER_ID": "@alex"}, "TELEGRAM_OWNER_ID"),
+    ({"TELEGRAM_OWNER_ID": "@alex"}, "TELEGRAM_OWNER_ID"),
     ({"OWNER_NAME": ""}, "OWNER_NAME"), ({"OWNER_TZ": "London time"}, "OWNER_TZ"),
     ({"EDGE_BIND": "0.0.0.0"}, "needs AUTH_MODE=domain"), ({"AUTH_MODE": "open"}, "AUTH_MODE"),
     ({"AUTH_MODE": "domain"}, "needs DOMAIN"), ({"MODULES": "auth,teleport"}, "unknown module"),
@@ -175,7 +189,7 @@ def test_every_manifest_module_is_known_to_the_installer_and_documented():
     manifest = open(os.path.join(ROOT, "config/jobs.toml"), encoding="utf-8").read()
     in_manifest = set(re.findall(r'^module = "([a-z]+)"', manifest, re.M)) - {"core"}
     compose = open(os.path.join(ROOT, "stack/compose.yml"), encoding="utf-8").read()
-    profiles = set(re.findall(r'profiles: \["([a-z]+)"\]', compose)) - {"feeder", "jobs", "authelia", "google"}
+    profiles = set(re.findall(r'profiles: \["([a-z]+)"\]', compose)) - {"feeder", "jobs", "authelia", "google", "public"}
     assert in_manifest | profiles <= set(ins.MODULES)
     for name, spec in ins.MODULES.items():
         assert set(spec["requires"]) <= set(ins.MODULES) and spec["what"] and spec["next"]
@@ -395,3 +409,566 @@ def test_the_logins_module_asks_for_a_password_manager_and_shows_its_steps(tmp_p
         with pytest.raises(ins.Stop):
             ins.logins_questions(ins.Asker(bad), {})
     assert ins.MODULES["logins"]["requires"] == ["selfadmin"] and ins.STATES["logins"][0] == "experimental"
+
+
+# -- setup page answers: optional Telegram, AI provider, spend limit, setup code -------------------
+
+def test_setup_code_is_an_option_never_a_setting_or_secret():
+    options, settings, secrets = ins.split_answers({"SETUP_CODE": "A" * 52, "OWNER_NAME": "A B"})
+    assert options == {"SETUP_CODE": "A" * 52} and "SETUP_CODE" not in settings and "SETUP_CODE" not in secrets
+
+
+def test_setup_modules_are_real_module_names():
+    assert ins.validate_settings({**GOOD, "MODULES": "suslik,proactive"}) == []
+    assert any("core" in e for e in ins.validate_settings({**GOOD, "MODULES": "core,suslik"}))
+
+
+@pytest.mark.parametrize("provider,keys,model", [
+    ("anthropic-key", {"ANTHROPIC_API_KEY"}, ins.CLAUDE_BOT_MODEL),
+    ("openai-key", {"OPENAI_API_KEY"}, ins.OPENAI_BOT_MODEL),
+    ("claude-subscription", set(), ins.CLAUDE_BOT_MODEL),
+    ("chatgpt-subscription", set(), ins.CHATGPT_BOT_MODEL),
+])
+def test_each_ai_provider_picks_its_model_and_needs_only_its_own_key(provider, keys, model):
+    plan = ins.ai_plan(provider, keys, {})
+    assert plan["errors"] == [] and plan["settings"]["BOT_MODEL"] == model
+    assert model.startswith({"anthropic-key": "anthropic/", "claude-subscription": "anthropic/",
+                             "openai-key": "openai/", "chatgpt-subscription": "openai-codex/"}[provider])
+
+
+def test_a_key_provider_without_its_key_stops():
+    assert ins.ai_plan("anthropic-key", {"OPENAI_API_KEY"}, {})["errors"]
+    assert ins.ai_plan("openai-key", set(), {})["errors"]
+    assert ins.ai_plan("bedrock", set(), {})["errors"]
+
+
+def test_no_provider_is_exactly_the_old_plan():
+    for keys in (set(), {"ANTHROPIC_API_KEY"}, {"OPENAI_API_KEY"}, {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}):
+        assert ins.ai_plan("", keys, {}) == ins.llm_plan(keys, {})
+
+
+def test_graph_state_follows_the_openai_key():
+    assert ins.graph_state({"ANTHROPIC_API_KEY"}) == "off-no-openai-key"
+    assert ins.graph_state({"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}) == "on"
+    assert ins.graph_state({"OPENAI_API_KEY"}, {}) == "on"
+
+
+def test_the_embedder_key_follows_the_configured_provider():
+    assert ins.EMBEDDING_PROVIDERS == {"openai": "OPENAI_API_KEY", "openai-compatible": "EMBEDDING_API_KEY",
+                                       "local": ""}
+    assert ins.embedding_key({}) == "OPENAI_API_KEY"
+    assert ins.embedding_key({"EMBEDDING_PROVIDER": ""}) == "OPENAI_API_KEY"
+    assert ins.embedding_key({"EMBEDDING_PROVIDER": "openai-compatible"}) == "EMBEDDING_API_KEY"
+    other = {"EMBEDDING_PROVIDER": "openai-compatible"}
+    assert ins.graph_state({"OPENAI_API_KEY"}, other) == "off-no-openai-key"
+    # graphiti-mcp's extraction LLM is OpenAI's: the graph needs that key too
+    assert ins.graph_state({"EMBEDDING_API_KEY"}, other) == "off-no-openai-key"
+    assert ins.graph_state({"EMBEDDING_API_KEY", "OPENAI_API_KEY"}, other) == "on"
+    assert ins.graph_state({"OPENAI_API_KEY"}, {"EMBEDDING_PROVIDER": "openai"}) == "on"
+    assert ins.graph_state({"EMBEDDING_API_KEY"}, {"EMBEDDING_PROVIDER": "openai"}) == "off-no-openai-key"
+    assert ins.graph_state({"EMBEDDING_API_KEY"}) == "off-no-openai-key"          # no settings: as before
+
+
+def test_the_local_embedder_needs_no_key():
+    local = {"EMBEDDING_PROVIDER": "local"}
+    assert ins.embedding_key(local) == ""
+    assert ins.graph_keys(local) == ["OPENAI_API_KEY"]                 # extraction's: the graph server defaults to OpenAI
+    assert ins.graph_state({"OPENAI_API_KEY"}, local) == "on"
+    assert ins.graph_state(set(), local) == "off-no-openai-key"
+    # an unknown provider is never "on", whatever keys are there
+    assert ins.graph_state({"OPENAI_API_KEY", "EMBEDDING_API_KEY"}, {"EMBEDDING_PROVIDER": "voyage"}) != "on"
+    assert ins.graph_notes({"OPENAI_API_KEY"}, local, copy=True) == []
+    notes = ins.graph_notes(set(), local, copy=True)
+    assert len(notes) == 1 and "./install secret OPENAI_API_KEY" in notes[0] and "fact extraction" in notes[0]
+    assert "EMBEDDING_API_KEY" not in notes[0] and "embedder's" not in notes[0]
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "text-embedding-3-small"}, "EMBEDDING_MODEL"),
+    ({"EMBEDDING_PROVIDER": "local", "EMBEDDING_DIMENSIONS": "1536"}, "EMBEDDING_DIMENSIONS"),
+    ({"EMBEDDING_PROVIDER": "local", "EMBEDDING_DIMENSIONS": "768"}, "EMBEDDING_DIMENSIONS"),
+    ({"EMBEDDING_PROVIDER": "local", "EMBEDDING_BASE_URL": "embedder:8000"}, "EMBEDDING_BASE_URL"),
+])
+def test_local_embedder_settings_are_validated(change, needle):
+    assert any(needle in e for e in ins.validate_settings({**GOOD, **change}))
+
+
+def test_valid_local_embedder_settings_pass():
+    for ok in ({"EMBEDDING_PROVIDER": "local"},
+               {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "", "EMBEDDING_DIMENSIONS": "", "EMBEDDING_BASE_URL": ""},
+               {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "voyage-4-nano", "EMBEDDING_DIMENSIONS": "1024",
+                "EMBEDDING_BASE_URL": "http://embedder:8000/v1"},
+               {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "MongoDB/voyage-4-nano", "EMBEDDING_DIMENSIONS": "256"},
+               {"EMBEDDING_PROVIDER": "local", "EMBEDDING_DIMENSIONS": "2048"}):
+        assert ins.validate_settings({**GOOD, **ok}) == [], ok
+    assert ins.LOCAL_EMBEDDER == {"EMBEDDING_MODEL": "voyage-4-nano", "EMBEDDING_DIMENSIONS": "1024",
+                                  "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"EMBEDDING_PROVIDER": "voyage"}, "EMBEDDING_PROVIDER"),
+    ({"EMBEDDING_DIMENSIONS": "12"}, "EMBEDDING_DIMENSIONS"),
+    ({"EMBEDDING_DIMENSIONS": "abc"}, "EMBEDDING_DIMENSIONS"),
+    ({"EMBEDDING_DIMENSIONS": "8193"}, "EMBEDDING_DIMENSIONS"),
+    ({"EMBEDDING_PROVIDER": "openai-compatible"}, "EMBEDDING_BASE_URL"),
+    ({"EMBEDDING_PROVIDER": "openai-compatible", "EMBEDDING_BASE_URL": "ftp://emb.example"}, "EMBEDDING_BASE_URL"),
+    ({"EMBEDDING_PROVIDER": "openai-compatible", "EMBEDDING_BASE_URL": "https://emb.example/$x"}, "EMBEDDING_BASE_URL"),
+])
+def test_embedder_settings_are_validated(change, needle):
+    assert any(needle in e for e in ins.validate_settings({**GOOD, **change}))
+
+
+def test_valid_embedder_settings_pass():
+    for ok in ({"EMBEDDING_PROVIDER": "", "EMBEDDING_DIMENSIONS": ""},
+               {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "text-embedding-3-large", "EMBEDDING_DIMENSIONS": "3072"},
+               {"EMBEDDING_PROVIDER": "openai-compatible", "EMBEDDING_BASE_URL": "http://embedder:8080/v1",
+                "EMBEDDING_MODEL": "some-embedder", "EMBEDDING_DIMENSIONS": "64"},
+               {"EMBEDDING_PROVIDER": "openai-compatible", "EMBEDDING_BASE_URL": "https://emb.example/v1",
+                "EMBEDDING_DIMENSIONS": "8192"}):
+        assert ins.validate_settings({**GOOD, **ok}) == [], ok
+
+
+@pytest.mark.parametrize("change,needle", [
+    ({"TELEGRAM_OWNER_ID": "@alex"}, "TELEGRAM_OWNER_ID"),
+    ({"AI_PROVIDER": "bedrock"}, "AI_PROVIDER"),
+    ({"AI_MONTHLY_LIMIT_USD": "ten"}, "AI_MONTHLY_LIMIT_USD"), ({"AI_MONTHLY_LIMIT_USD": "0"}, "AI_MONTHLY_LIMIT_USD"),
+    ({"SUSLIK_PUBLIC_NAME": "not a host"}, "SUSLIK_PUBLIC_NAME"),
+    ({"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "MODULES": "auth"}, "needs the suslik module"),
+    ({"SETUP_PAGE_ORIGIN": "https://x.example/path"}, "SETUP_PAGE_ORIGIN"),
+    ({"SUSLIK_TLS": "self"}, "SUSLIK_TLS"), ({"SUSLIK_TLS": "external", "SUSLIK_HTTP_PORT": ""}, "SUSLIK_HTTP_PORT"),
+])
+def test_new_settings_are_validated(change, needle):
+    assert any(needle in e for e in ins.validate_settings({**GOOD, **change}))
+
+
+def test_valid_new_settings_pass():
+    ok = {**GOOD, "MODULES": "auth,suslik", "SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "AI_PROVIDER": "openai-key",
+          "AI_MONTHLY_LIMIT_USD": "50", "SETUP_PAGE_ORIGIN": "https://setup.example:8443", "SUSLIK_TLS": "external",
+          "SUSLIK_HTTP_PORT": "8081"}
+    assert ins.validate_settings(ok) == []
+
+
+def test_no_telegram_is_a_valid_install():
+    assert ins.validate_settings({**GOOD, "TELEGRAM_OWNER_ID": ""}) == []
+
+
+GRAPH_COPY = "Claude does the thinking; OpenAI turns your notes into searchable form. Claude has no service for that part."
+
+
+def _gather_in(tmp_path, monkeypatch, answers):
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(tmp_path / "instance.env"))
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "secrets.env"))
+    monkeypatch.setattr(ins, "EXAMPLE_ENV", os.path.join(ROOT, "config", "instance.example.env"))
+    monkeypatch.setattr(ins, "port_free", lambda port: True)
+    base = {"DATA_ROOT": str(tmp_path / "data"), "OWNER_NAME": "Alex Example", "OWNER_TZ": "Europe/London",
+            "ANTHROPIC_API_KEY": "sk-ant-x"}
+    facts = {"uid": 1000, "gid": 1000, "docker_gid": "999", "subnets": [], "ram_mb": 16000}
+    return ins.gather(ins.Asker({**base, **answers}), facts, {})
+
+
+def test_gather_without_telegram_is_fine(tmp_path, monkeypatch):
+    settings, secrets, _ = _gather_in(tmp_path, monkeypatch, {"TELEGRAM_BOT_TOKEN": "", "TELEGRAM_OWNER_ID": ""})
+    assert settings["TELEGRAM_OWNER_ID"] == "" and "TELEGRAM_BOT_TOKEN" not in secrets
+    assert not settings.get("TELEGRAM_EXPORT_SELF_ID")
+
+
+def test_gather_telegram_halves_must_come_together(tmp_path, monkeypatch):
+    with pytest.raises(ins.Stop) as e:
+        _gather_in(tmp_path, monkeypatch, {"TELEGRAM_BOT_TOKEN": "123:abc"})
+    assert "TELEGRAM_OWNER_ID is needed when TELEGRAM_BOT_TOKEN is set" in str(e.value)
+    with pytest.raises(ins.Stop) as e:
+        _gather_in(tmp_path, monkeypatch, {"TELEGRAM_OWNER_ID": "100000001"})
+    assert "TELEGRAM_BOT_TOKEN" in str(e.value)
+
+
+def test_gather_with_telegram_sets_the_export_id(tmp_path, monkeypatch):
+    settings, secrets, _ = _gather_in(tmp_path, monkeypatch,
+                                      {"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_OWNER_ID": "100000001"})
+    assert settings["TELEGRAM_EXPORT_SELF_ID"] == "100000001" and secrets["TELEGRAM_BOT_TOKEN"] == "123:abc"
+
+
+def test_gather_graph_off_without_openai_key_says_why(tmp_path, monkeypatch):
+    monkeypatch.setattr(ins.subscription_signin, "CHATGPT_STORE_SUPPORTED", True)   # the graph rules, for when it is
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "chatgpt-subscription"})
+    assert settings["GRAPH_STATE"] == "off-no-openai-key"
+    assert any(GRAPH_COPY in n for n in notes)
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "chatgpt-subscription", "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "on" and not any(GRAPH_COPY in n for n in notes)
+
+
+def test_gather_graph_follows_another_embedder_and_names_its_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(ins.subscription_signin, "CHATGPT_STORE_SUPPORTED", True)   # the graph rules, for when it is
+    other = {"AI_PROVIDER": "anthropic-key", "EMBEDDING_PROVIDER": "openai-compatible",
+             "EMBEDDING_BASE_URL": "http://embedder:8080/v1"}
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {**other, "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "off-no-openai-key"
+    assert any("./install secret EMBEDDING_API_KEY" in n for n in notes)
+    assert not any(GRAPH_COPY in n or "OPENAI_API_KEY" in n for n in notes)
+    settings, secrets, notes = _gather_in(tmp_path, monkeypatch, {**other, "EMBEDDING_API_KEY": "ek"})
+    assert settings["GRAPH_STATE"] == "on" and secrets["EMBEDDING_API_KEY"] == "ek"      # Claude extracts
+    assert not any("EMBEDDING_API_KEY" in n for n in notes)
+    settings, secrets, notes = _gather_in(tmp_path, monkeypatch, {**other, "EMBEDDING_API_KEY": "ek",
+                                                                  "AI_PROVIDER": "chatgpt-subscription"})
+    assert settings["GRAPH_STATE"] == "off-no-openai-key"
+    assert any("./install secret OPENAI_API_KEY" in n for n in notes)       # the extraction LLM's key
+    assert not any("EMBEDDING_API_KEY" in n for n in notes)
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {**other, "EMBEDDING_API_KEY": "ek", "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "on"
+    assert not any("EMBEDDING_API_KEY" in n or "OPENAI_API_KEY" in n or GRAPH_COPY in n for n in notes)
+    notes = ins.llm_plan({"ANTHROPIC_API_KEY"}, other)["notes"]              # both missing: both named
+    assert any("EMBEDDING_API_KEY" in n and "OPENAI_API_KEY" in n for n in notes)
+
+
+def test_without_an_embedder_setting_the_notes_are_unchanged():
+    for keys in (set(), {"ANTHROPIC_API_KEY"}):
+        assert ins.llm_plan(keys, {})["notes"] == [ins.NO_OPENAI_NOTE]
+        assert ins.ai_plan("anthropic-key", keys, {})["notes"] == [f"{ins.NO_OPENAI_NOTE}. {GRAPH_COPY}"]
+    assert ins.llm_plan({"ANTHROPIC_API_KEY"}, {"EMBEDDING_PROVIDER": "openai"})["notes"] == [ins.NO_OPENAI_NOTE]
+
+
+def test_gather_takes_the_suslik_module_and_never_writes_the_setup_code(tmp_path, monkeypatch):
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"MODULES": "suslik", "SETUP_CODE": "A" * 52,
+                                                        "AI_MONTHLY_LIMIT_USD": "20"})
+    assert settings["MODULES"] == "suslik" and settings["AI_MONTHLY_LIMIT_USD"] == "20"
+    assert "SETUP_CODE" not in settings
+    ins.set_settings(settings)
+    assert "SETUP_CODE" not in (tmp_path / "instance.env").read_text()
+
+
+def test_the_suslik_module_is_listed_and_documented():
+    m = ins.MODULES["suslik"]
+    assert m["secrets"] == [] and m["requires"] == [] and "pairing" in m["what"]
+    assert ins.STATES["suslik"][0] == "experimental" and len(ins.STATES["suslik"][1]) > 20
+    assert os.path.exists(os.path.join(ROOT, "docs", "modules", "suslik.md"))
+
+
+def test_wait_seconds_zero_returns_right_after_start(tmp_path, monkeypatch, capsys):
+    ans = tmp_path / "a.env"
+    ans.write_text("WAIT_SECONDS=0\n")
+    monkeypatch.setattr(ins, "refuse_legacy", lambda: None)
+    monkeypatch.setattr(ins, "machine_facts", lambda: {"docker": (27,), "compose": (2,), "ram_mb": 1, "disk_gb": 1})
+    monkeypatch.setattr(ins, "check_machine", lambda f, *a: ([], [], {}))
+    monkeypatch.setattr(ins, "gather", lambda *a: ({}, {}, []))
+    monkeypatch.setattr(ins, "set_settings", lambda s: None)
+    monkeypatch.setattr(ins, "set_secrets", lambda s: None)
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "s.env"))
+    monkeypatch.setattr(ins, "apply", lambda s: None)
+    monkeypatch.setattr(ins, "wait_healthy", lambda *a, **k: pytest.fail("must not wait"))
+    assert ins.cmd_install(["--answers", str(ans)]) == 0
+    assert "Started; not waiting (WAIT_SECONDS=0)." in capsys.readouterr().out
+
+
+def test_next_steps_without_telegram_points_at_pairing(capsys):
+    ins.next_steps({"MODULES": "", "TELEGRAM_OWNER_ID": ""}, [])
+    out = capsys.readouterr().out
+    assert "./install module login suslik" in out and "Send your bot a message" not in out
+    ins.next_steps({"MODULES": "", "TELEGRAM_OWNER_ID": "100000001"}, [])
+    assert "Send your bot a message" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------------- the graph without an OpenAI key
+
+NO_ANTHROPIC = {"ANTHROPIC_API_KEY": ""}
+LOCAL_SET = {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "voyage-4-nano", "EMBEDDING_DIMENSIONS": "1024",
+             "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
+OPENAI_SET = {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "text-embedding-3-large",
+              "EMBEDDING_DIMENSIONS": "1536", "EMBEDDING_BASE_URL": ""}
+CLAUDE_EXTRACTS = {"GRAPH_LLM_PROVIDER": "anthropic", "GRAPH_LLM_MODEL": "claude-haiku-5-5",
+                   "GRAPH_LLM_BASE_URL": "https://api.anthropic.com",
+                   "GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5"}
+OPENAI_EXTRACTS = {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "gpt-4o-mini",
+                   "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
+                   "GRAPH_MCP_LLM_PROVIDER": "openai", "GRAPH_MCP_LLM_MODEL": "gpt-4o-mini"}
+
+
+def _has(settings, want):
+    return {k: settings.get(k) for k in want} == want
+
+
+def test_gather_anthropic_key_without_openai_embeds_locally_and_claude_extracts(tmp_path, monkeypatch):
+    settings, secrets, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key"})
+    assert _has(settings, LOCAL_SET) and _has(settings, CLAUDE_EXTRACTS)
+    assert settings["GRAPH_STATE"] == "on" and not any("OPENAI" in n for n in notes)
+    assert "OPENAI_API_KEY" not in secrets
+
+
+def test_gather_anthropic_key_with_openai_embeds_with_openai(tmp_path, monkeypatch):
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", "OPENAI_API_KEY": "sk-x"})
+    assert _has(settings, OPENAI_SET) and _has(settings, CLAUDE_EXTRACTS)      # the assistant's provider extracts
+    assert settings["GRAPH_STATE"] == "on" and not notes
+
+
+def test_gather_openai_key_uses_openai_for_both_jobs(tmp_path, monkeypatch):
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "openai-key", "OPENAI_API_KEY": "sk-x",
+                                                        **NO_ANTHROPIC, "BOT_MODEL": "openai/gpt-5.6"})
+    assert _has(settings, OPENAI_SET) and _has(settings, OPENAI_EXTRACTS) and settings["GRAPH_STATE"] == "on"
+
+
+def test_gather_no_provider_follows_the_keys(tmp_path, monkeypatch):
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {})
+    assert _has(settings, CLAUDE_EXTRACTS) and _has(settings, LOCAL_SET)
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"OPENAI_API_KEY": "sk-x"})
+    assert _has(settings, OPENAI_EXTRACTS) and _has(settings, OPENAI_SET) and settings["GRAPH_STATE"] == "on"
+
+
+def test_gather_chatgpt_subscription_without_an_openai_key_turns_the_graph_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(ins.subscription_signin, "CHATGPT_STORE_SUPPORTED", True)   # the graph rules, for when it is
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "chatgpt-subscription"})
+    assert settings["GRAPH_STATE"] == "off-no-openai-key" and _has(settings, LOCAL_SET)
+    assert any(GRAPH_COPY in n and "./install secret OPENAI_API_KEY" in n for n in notes)
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "chatgpt-subscription",
+                                                            "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, OPENAI_EXTRACTS) and _has(settings, OPENAI_SET)
+
+
+def test_gather_claude_subscription_alone_cannot_extract(tmp_path, monkeypatch):
+    # graphiti's Anthropic client sends no OAuth beta header or Claude Code system block: no subscription-token path
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC})
+    assert settings["GRAPH_STATE"] == "off-no-openai-key"
+    assert any(GRAPH_COPY in n and "OPENAI_API_KEY" in n for n in notes)
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription"})
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, CLAUDE_EXTRACTS)       # with an API key it extracts
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC,
+                                                        "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, OPENAI_EXTRACTS)
+
+
+def test_gather_keeps_the_embedder_of_an_existing_install(tmp_path, monkeypatch):
+    (tmp_path / "instance.env").write_text("EMBEDDING_MODEL=text-embedding-3-small\nOWNER_NAME=Alex Example\n")
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", "OPENAI_API_KEY": "sk-x"})
+    assert not any(k.startswith(("EMBEDDING_", "GRAPH_LLM", "GRAPH_MCP")) for k in settings)
+    # the server's extraction is OpenAI's here (nothing says otherwise), and OpenAI's key is there
+    assert settings["GRAPH_STATE"] == "on"
+    # no OpenAI key: the stored embedder is still OpenAI's, so the graph is off rather than silently re-embedded
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key"})
+    assert not any(k.startswith("EMBEDDING_") for k in settings)
+    assert settings["GRAPH_STATE"] == "off-no-openai-key" and any("OPENAI_API_KEY" in n for n in notes)
+
+
+def test_gather_explicit_settings_win(tmp_path, monkeypatch):
+    mine = {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "deepseek-v4-flash",
+            "GRAPH_LLM_BASE_URL": "https://api.deepseek.com"}
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", **mine})
+    assert _has(settings, mine)
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", "EMBEDDING_PROVIDER": "openai",
+                                                        "EMBEDDING_MODEL": "text-embedding-3-small",
+                                                        "EMBEDDING_DIMENSIONS": "1536", "OPENAI_API_KEY": "sk-x"})
+    assert settings["EMBEDDING_MODEL"] == "text-embedding-3-small" and settings["EMBEDDING_DIMENSIONS"] == "1536"
+
+
+def test_gather_on_a_small_machine_does_not_default_to_the_local_embedder(tmp_path, monkeypatch):
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(tmp_path / "instance.env"))
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "secrets.env"))
+    monkeypatch.setattr(ins, "EXAMPLE_ENV", os.path.join(ROOT, "config", "instance.example.env"))
+    monkeypatch.setattr(ins, "port_free", lambda port: True)
+    facts = {"uid": 1000, "gid": 1000, "docker_gid": "999", "subnets": [], "ram_mb": 2000}
+    answers = {"DATA_ROOT": str(tmp_path / "d"), "OWNER_NAME": "Alex Example", "OWNER_TZ": "Europe/London",
+               "ANTHROPIC_API_KEY": "sk-ant-x", "AI_PROVIDER": "anthropic-key"}
+    settings, _, notes = ins.gather(ins.Asker(answers), facts, {})
+    assert settings["EMBEDDING_PROVIDER"] == "openai" and settings["GRAPH_STATE"] == "off-no-openai-key"
+    assert any("4 GB" in n and "OPENAI_API_KEY" in n for n in notes)
+
+
+def test_graph_needs_the_credential_of_the_extraction_it_uses():
+    claude = {"EMBEDDING_PROVIDER": "local", "GRAPH_MCP_LLM_PROVIDER": "anthropic"}
+    assert ins.graph_keys(claude) == ["ANTHROPIC_API_KEY"]
+    assert ins.graph_state({"ANTHROPIC_API_KEY"}, claude) == "on"
+    assert ins.graph_state({"OPENAI_API_KEY"}, claude) == "off-no-openai-key"      # the extraction key is Claude's
+    mixed = {"EMBEDDING_PROVIDER": "openai", "GRAPH_MCP_LLM_PROVIDER": "anthropic"}
+    assert ins.graph_keys(mixed) == ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+    assert ins.graph_state({"ANTHROPIC_API_KEY"}, mixed) == "off-no-openai-key"
+    assert ins.graph_state({"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}, mixed) == "on"
+    notes = ins.graph_notes({"OPENAI_API_KEY"}, mixed, copy=True)
+    assert len(notes) == 1 and "ANTHROPIC_API_KEY" in notes[0] and "OPENAI_API_KEY" not in notes[0]
+    assert ins.graph_state(set(), {"EMBEDDING_PROVIDER": "local"}) == "off-no-openai-key"     # server default: OpenAI
+
+
+def test_graph_mcp_llm_provider_is_validated():
+    assert any("GRAPH_MCP_LLM_PROVIDER" in e for e in ins.validate_settings({**GOOD, "GRAPH_MCP_LLM_PROVIDER": "gemini"}))
+    for ok in ("", "openai", "anthropic"):
+        assert not any("GRAPH_MCP_LLM" in e for e in ins.validate_settings({**GOOD, "GRAPH_MCP_LLM_PROVIDER": ok}))
+
+
+def test_the_example_does_not_force_an_embedder_on_new_installs():
+    example = ins.parse_env(open(os.path.join(ROOT, "config/instance.example.env"), encoding="utf-8").read())
+    for key in ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_BASE_URL"):
+        assert example[key] == "", key
+    local = {**GOOD, **{k: example[k] for k in example if k.startswith("EMBEDDING_")}, "EMBEDDING_PROVIDER": "local"}
+    assert not any("EMBEDDING" in e for e in ins.validate_settings(local))
+    # explicit mismatches stay errors
+    assert any("EMBEDDING_DIMENSIONS" in e for e in ins.validate_settings({**local, "EMBEDDING_DIMENSIONS": "1536"}))
+
+
+def _expand(value, env):
+    """graphiti-mcp's config loader (src/config/schema.py): ${VAR} and ${VAR:default}; an empty result is None."""
+    import re
+    if isinstance(value, dict):
+        return {k: _expand(v, env) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    pat = r"\$\{([^:}]+)(:([^}]*))?\}"
+
+    def sub(m):
+        return env.get(m.group(1), m.group(3) if m.group(3) is not None else "")
+    m = re.fullmatch(pat, value)
+    if m:
+        return sub(m) or None
+    return re.sub(pat, sub, value)
+
+
+def test_graphiti_config_llm_block_follows_the_environment():
+    import yaml
+    with open(os.path.join(ROOT, "graphiti", "config.yaml"), encoding="utf-8") as f:
+        raw = yaml.safe_load(f)
+    llm = _expand(raw["llm"], {})
+    assert (llm["provider"], llm["model"]) == ("openai", "gpt-4o-mini")         # an install without the new settings
+    llm = _expand(raw["llm"], {"GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5",
+                               "ANTHROPIC_API_KEY": "sk-ant-x"})
+    assert (llm["provider"], llm["model"]) == ("anthropic", "claude-haiku-5-5")
+    assert llm["providers"]["anthropic"]["api_key"] == "sk-ant-x"
+    assert llm["providers"]["openai"]["api_key"] is None                           # unset: not an error until used
+
+
+def test_compose_hands_the_extraction_settings_to_graphiti_mcp():
+    import yaml
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        env = yaml.safe_load(f)["services"]["graphiti-mcp"]["environment"]
+    assert env["GRAPH_MCP_LLM_PROVIDER"] == "${GRAPH_MCP_LLM_PROVIDER:-openai}"
+    assert env["GRAPH_MCP_LLM_MODEL"] == "${GRAPH_MCP_LLM_MODEL:-gpt-4o-mini}"
+
+
+def test_the_graph_image_has_the_anthropic_sdk_pinned():
+    import re
+    text = open(os.path.join(ROOT, "graphiti", "memgraph", "Dockerfile"), encoding="utf-8").read()
+    assert re.search(r'uv pip install .*"anthropic==\d+\.\d+\.\d+"', text)
+
+
+def test_suslik_module_login_prints_the_app_link(monkeypatch, capsys):
+    calls = []
+
+    def fake_stack(*args, **kw):
+        calls.append(args)
+        return type("R", (), {"returncode": 0, "stdout": '{"pair_code":"ABCDEFGH","pair_expires":1795000900}\n'})()
+
+    monkeypatch.setattr(ins, "stack", fake_stack)
+    assert ins.module_login("suslik", {"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io"}) == 0
+    assert calls == [("exec", "-T", "suslik-gateway", "suslik-admin", "pair-code")]
+    out = capsys.readouterr().out
+    assert "https://203-0-113-7.sslip.io/pair?code=ABCDEFGH" in out
+    assert "suslik://pair?server=https%3A%2F%2F203-0-113-7.sslip.io&code=ABCDEFGH" in out
+    assert "2026" in out or "minutes" in out                                   # the expiry is shown
+
+
+def test_suslik_login_without_a_public_name_says_so(monkeypatch):
+    monkeypatch.setattr(ins, "stack", lambda *a, **k: pytest.fail("must not ask the gateway"))
+    with pytest.raises(ins.Stop, match="SUSLIK_PUBLIC_NAME"):
+        ins.module_login("suslik", {})
+
+
+def test_the_meetings_module_tells_the_gateway_where_it_is(tmp_path, monkeypatch):
+    env = tmp_path / "instance.env"
+    env.write_text("STACK_LAYOUT=hardened\n")
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(env))
+    ins.set_settings({"MODULES": "suslik,meetings"})
+    assert ins.settings_now()["SUSLIK_MEETINGS_URL"] == "http://meeting-sync:8000"
+    ins.set_settings({"MODULES": "suslik"})
+    assert ins.settings_now()["SUSLIK_MEETINGS_URL"] == ""
+
+
+def test_fallback_name():
+    assert ins.fallback_name("203-0-113-7.sslip.io") == "203-0-113-7.nip.io"
+    assert ins.fallback_name("bot.example.org") == ""
+    # the twin goes both ways: when only nip.io got a certificate it is the public name (R18)
+    assert ins.fallback_name("203-0-113-7.nip.io") == "203-0-113-7.sslip.io"
+    assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "203-0-113-7.nip.io"})["SUSLIK_FALLBACK_NAME"] == \
+        "203-0-113-7.sslip.io"
+    assert ins.fallback_name("") == ""
+
+
+def test_public_settings_follow_the_name_and_tls_mode():
+    assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io"}) == {"SUSLIK_FALLBACK_NAME": "203-0-113-7.nip.io"}
+    assert ins.public_settings({}) == {"SUSLIK_FALLBACK_NAME": ""}
+    assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "m.tail1.ts.net", "SUSLIK_TLS": "external", "SUSLIK_HTTP_PORT": "8081"}) == {
+        "SUSLIK_FALLBACK_NAME": "", "PUBLIC_HTTP_BIND": "127.0.0.1:8081", "PUBLIC_HTTPS_BIND": "127.0.0.1:8443"}
+
+
+def test_root_hand_over_keeps_the_public_edge_certificates_root_owned(tmp_path, monkeypatch):
+    """public-edge runs as root with every capability dropped: without CAP_DAC_OVERRIDE it
+    cannot read a uid-1000 0700 certificate tree, so the hand-over must leave it to root."""
+    data, vault, root = tmp_path / "data", tmp_path / "vault", tmp_path / "repo"
+    files = [data / "public-edge" / "caddy" / "certificates" / "x.key", data / "neo4j" / "db",
+             vault / "note.md", root / "README"]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    owner = {str(p): 0 for p in [data, vault, root, *files] + [d for f in files for d in f.parents
+                                                             if str(d).startswith(str(tmp_path) + os.sep)]}
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "chown":
+            recursive = "-R" in cmd
+            uid = int(cmd[-2].split(":")[0])
+            target = cmd[-1]
+            for path in owner:
+                if path == target or (recursive and path.startswith(target + os.sep)):
+                    owner[path] = uid
+        return ins.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ins.os, "getuid", lambda: 0)
+    monkeypatch.setattr(ins.subprocess, "run", fake_run)
+    monkeypatch.setattr(ins, "ROOT", str(root))
+    ins.take_ownership({"VAULT_HOST_DIR": str(vault), "DATA_DIR": str(data)})
+    edge = [p for p in owner if p.startswith(str(data / "public-edge"))]
+    assert edge and all(owner[p] == 0 for p in edge)
+    assert owner[str(data / "neo4j" / "db")] == 1000 and owner[str(data)] == 1000
+    assert owner[str(vault / "note.md")] == 1000 and owner[str(root / "README")] == 1000
+    # DATA_DIR inside the checkout (chowned as part of it) is put right too
+    monkeypatch.setattr(ins, "ROOT", str(tmp_path))
+    ins.take_ownership({"VAULT_HOST_DIR": str(vault), "DATA_DIR": str(data)})
+    assert all(owner[p] == 0 for p in edge) and owner[str(data / "neo4j" / "db")] == 1000
+
+
+def test_chatgpt_subscription_is_refused_while_the_assistant_cannot_store_it():
+    base = {"OWNER_NAME": "Sam", "OWNER_TZ": "Europe/Berlin", "COMPOSE_PROJECT_NAME": "bot",
+            "PROJECT_ROOT": "/a", "VAULT_HOST_DIR": "/b", "DATA_DIR": "/c"}
+    errs = ins.validate_settings({**base, "AI_PROVIDER": "chatgpt-subscription"})
+    assert any(e.startswith("bad value for AI_PROVIDER: ") and "ChatGPT" in e for e in errs), errs
+    assert not ins.validate_settings({**base, "AI_PROVIDER": "claude-subscription"})
+    assert "chatgpt-subscription" not in ins.offered_providers()
+
+
+def _secret_in(tmp_path, monkeypatch, instance, key, value, *flags):
+    import io
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(tmp_path / "instance.env"))
+    monkeypatch.setattr(ins, "SECRETS_ENV", str(tmp_path / "secrets.env"))
+    monkeypatch.setattr(ins, "SECRETS_TEMPLATE", str(tmp_path / "missing"))
+    monkeypatch.setattr(ins, "EXAMPLE_ENV", os.path.join(ROOT, "config", "instance.example.env"))
+    (tmp_path / "instance.env").write_text("STACK_LAYOUT=hardened\nMODULES=suslik\nAI_PROVIDER=anthropic-key\n" + instance)
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=sk-ant-x\n")
+    ran = []
+    monkeypatch.setattr(ins, "run", lambda cmd, **kw: ran.append(cmd) or ins.subprocess.CompletedProcess(cmd, 0, ""))
+    monkeypatch.setattr(ins.sys, "stdin", io.StringIO(value + "\n"))
+    assert ins.cmd_secret([key, *flags]) == 0
+    return ins.settings_now(), ran
+
+
+def _gateway_restarted(ran):
+    return any(c[0].endswith("scripts/stack") and "suslik-gateway" in c and "up" in c for c in ran)
+
+
+def test_a_graph_key_added_later_turns_the_graph_on_in_the_app(tmp_path, monkeypatch):
+    """The notice says `./install secret OPENAI_API_KEY`: following it must flip GRAPH_STATE and restart the
+    gateway, or the app keeps hiding the graph (graphs answers enabled:false while it is off)."""
+    settings, ran = _secret_in(tmp_path, monkeypatch, "GRAPH_STATE=off-no-openai-key\n", "OPENAI_API_KEY", "sk-x")
+    assert settings["GRAPH_STATE"] == "on" and _gateway_restarted(ran)
+    settings, ran = _secret_in(tmp_path, monkeypatch, "GRAPH_STATE=off-no-openai-key\n", "OPENAI_API_KEY", "sk-x",
+                               "--no-start")
+    assert settings["GRAPH_STATE"] == "on" and not _gateway_restarted(ran)
+
+
+def test_a_key_that_does_not_change_the_graph_leaves_the_gateway_alone(tmp_path, monkeypatch):
+    settings, ran = _secret_in(tmp_path, monkeypatch, "GRAPH_STATE=off-no-openai-key\n", "ELEVENLABS_API_KEY", "el")
+    assert settings["GRAPH_STATE"] == "off-no-openai-key" and not _gateway_restarted(ran)
+    # an install from before GRAPH_STATE existed keeps compose's default (on): nothing is written
+    settings, ran = _secret_in(tmp_path, monkeypatch, "", "ELEVENLABS_API_KEY", "el")
+    assert "GRAPH_STATE" not in settings and not _gateway_restarted(ran)

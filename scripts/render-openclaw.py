@@ -27,6 +27,7 @@ TEMPLATE = os.path.join(ROOT, "openclaw", "openclaw.template.json")
 RUNTIME_SECTIONS = ("meta", "wizard")          # written by the gateway, not by us
 EXEC_MODES = ("deny", "allowlist", "ask", "auto", "full")
 DEFAULT_STACK_NET = "10.213.7"                # stack/compose.yml; the auth proxy is always .2
+SUSLIK_GATEWAY_ADDR_SUFFIX = ".106"           # the Suslik gateway's fixed address on network `suslik`
 
 
 def _on(value: str) -> bool:
@@ -51,11 +52,11 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
     cfg = copy.deepcopy(template)
     modules = set(get_list("MODULES"))
 
+    # Telegram is optional: without an owner the channel stays off and nobody is allowed in.
     owner = get("TELEGRAM_OWNER_ID")
-    if not owner:
-        raise SystemExit("render-openclaw: set TELEGRAM_OWNER_ID in config/instance.env")
     tg = cfg["channels"]["telegram"]
-    tg["allowFrom"] = tg["groupAllowFrom"] = [str(owner)]
+    tg["enabled"] = bool(owner)
+    tg["allowFrom"] = tg["groupAllowFrom"] = [str(owner)] if owner else []
     # A self-hosted Bot API server (or the mock the install test uses). Unset = api.telegram.org.
     api_root = get("TELEGRAM_API_ROOT")
     if api_root:
@@ -87,9 +88,15 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
         cfg["plugins"]["entries"][provider] = {"enabled": True}
 
     gw = cfg["gateway"]
-    # Only this address may vouch for a signed-in user. A whole subnet here lets any container
-    # on it claim to be the owner.
-    gw["trustedProxies"] = get_list("GATEWAY_TRUSTED_PROXIES") or [get("STACK_NET", DEFAULT_STACK_NET) + ".2"]
+    # Only these addresses may vouch for a signed-in user. A whole subnet here lets any container
+    # on it claim to be the owner. The auth proxy is always .2; the Suslik gateway is .106 and
+    # is trusted only while its module is on.
+    explicit = get_list("GATEWAY_TRUSTED_PROXIES")
+    if explicit:
+        gw["trustedProxies"] = explicit
+    else:
+        net = get("STACK_NET", DEFAULT_STACK_NET)
+        gw["trustedProxies"] = [net + ".2"] + ([net + SUSLIK_GATEWAY_ADDR_SUFFIX] if "suslik" in modules else [])
     gw["controlUi"]["basePath"] = get("CONTROL_UI_PATH", "/secure/bot/admin")
     gw["controlUi"]["allowedOrigins"] = control_ui_origins(get, get_list)
 
@@ -141,7 +148,8 @@ def compare(rendered: dict, path: str) -> list[str]:
 # Key paths that follow from the settings. --update copies exactly these into an existing
 # file and leaves everything else (what the gateway or the owner wrote) alone.
 OWNED_PATHS = (
-    "channels.telegram.allowFrom", "channels.telegram.groupAllowFrom", "channels.telegram.apiRoot",
+    "channels.telegram.enabled", "channels.telegram.allowFrom", "channels.telegram.groupAllowFrom",
+    "channels.telegram.apiRoot",
     "channels.telegram.network", "agents.defaults.model.primary", "agents.defaults.thinkingDefault",
     "agents.entries.main.identity.name", "models.providers", "plugins.allow",
     "gateway.trustedProxies", "gateway.controlUi.basePath", "gateway.controlUi.allowedOrigins",

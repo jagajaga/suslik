@@ -58,6 +58,16 @@ PYPI = {
     "weasyprint": "BSD-3-Clause",
     "webencodings": "BSD-3-Clause", "websockets": "BSD-3-Clause", "whatsapp-chat-exporter": "MIT",
     "xmod": "MIT",
+    # the local embedder (embedder/requirements.txt)
+    "cloudpickle": "BSD-3-Clause", "filelock": "MIT", "fsspec": "BSD-3-Clause", "hf-xet": "Apache-2.0",
+    "httpcore2": "BSD-3-Clause", "httpx2": "BSD-3-Clause", "huggingface-hub": "Apache-2.0",
+    "joblib": "BSD-3-Clause", "mpmath": "BSD-3-Clause", "narwhals": "MIT", "networkx": "BSD-3-Clause",
+    "regex": "Apache-2.0 AND CNRI-Python", "safetensors": "Apache-2.0", "scikit-learn": "BSD-3-Clause",
+    "scipy": "BSD-3-Clause", "sentence-transformers": "Apache-2.0", "setuptools": "MIT",
+    "shellingham": "ISC", "sympy": "BSD-3-Clause", "threadpoolctl": "BSD-3-Clause",
+    "tokenizers": "Apache-2.0",
+    "torch": "BSD-3-Clause AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSL-1.0 AND ISC AND Zlib",
+    "transformers": "Apache-2.0", "truststore": "MIT", "typer": "MIT",
 }
 GO = {
     "github.com/cenkalti/backoff/v4": "MIT", "github.com/cespare/xxhash/v2": "MIT",
@@ -101,6 +111,8 @@ PROGRAMS = {
     "rclone": ("MIT", "https://github.com/rclone/rclone", "binary in the telegram-backup image"),
     "tdl": ("AGPL-3.0-only", "https://github.com/iyear/tdl", "separate program run by the telegram backup; "
             "not linked into this project's code"),
+    "voyage": ("Apache-2.0", "https://huggingface.co/MongoDB/voyage-4-nano",
+               "model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image"),
     "bridge": ("none declared", "https://github.com/vrtmrz/livesync-bridge",
                "cloned and patched when the sync module's image is built; see docs/modules/sync.md"),
 }
@@ -182,7 +194,7 @@ def programs(root: str) -> dict[str, dict]:
         e["versions"].add(p["tag"])
     for d in pins.downloads(root):
         e = out.setdefault(d["name"], {"versions": set(), "kind": "download"})
-        e["versions"].add(d["version"][:12] if d["name"] == "bridge" else d["version"])
+        e["versions"].add(d["version"][:12] if "commit" in d["sums"] else d["version"])
     return out
 
 

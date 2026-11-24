@@ -211,3 +211,92 @@ def test_dup_threshold_boundary():
     recent_below = [v1, v_below]
     extract_below, _ = should_extract(body, recent_below, dup_threshold=0.93, min_tokens=8)
     assert extract_below
+
+
+# ---------------------------------------------------------------------------
+# The embedder follows the EMBEDDING_* settings (no network: a fake OpenAI module)
+# ---------------------------------------------------------------------------
+
+import types
+
+import embedding
+
+
+def test_embedding_config_defaults_are_todays_embedder():
+    c = embedding.embedding_config({"OPENAI_API_KEY": "ok"})
+    assert c == {"provider": "openai", "model": "text-embedding-3-small", "dimensions": 1536, "base_url": "",
+                 "api_key": "ok", "send_dimensions": True}
+    assert embedding.request_args(c) == {"model": "text-embedding-3-small", "dimensions": 1536}
+
+
+def test_embedding_config_follows_the_settings():
+    env = {"OPENAI_API_KEY": "ok", "EMBEDDING_API_KEY": "ek", "EMBEDDING_PROVIDER": "openai-compatible",
+           "EMBEDDING_MODEL": "some-embedder", "EMBEDDING_DIMENSIONS": "768",
+           "EMBEDDING_BASE_URL": "http://embedder:8080/v1"}
+    c = embedding.embedding_config(env)
+    assert (c["provider"], c["model"], c["dimensions"], c["base_url"], c["api_key"]) == (
+        "openai-compatible", "some-embedder", 768, "http://embedder:8080/v1", "ek")
+    assert embedding.request_args(c) == {"model": "some-embedder", "dimensions": 768}
+    # openai-compatible: dimensions go to the endpoint only when set explicitly
+    implicit = embedding.embedding_config({**env, "EMBEDDING_DIMENSIONS": ""})
+    assert implicit["dimensions"] == 1536 and embedding.request_args(implicit) == {"model": "some-embedder"}
+    # openai: only text-embedding-3-* take dimensions
+    ada = embedding.embedding_config({"EMBEDDING_MODEL": "text-embedding-ada-002"})
+    assert embedding.request_args(ada) == {"model": "text-embedding-ada-002"}
+    large = embedding.embedding_config({"EMBEDDING_MODEL": "text-embedding-3-large", "EMBEDDING_DIMENSIONS": "3072"})
+    assert embedding.request_args(large) == {"model": "text-embedding-3-large", "dimensions": 3072}
+    with pytest.raises(ValueError):
+        embedding.embedding_config({"EMBEDDING_PROVIDER": "voyage"})
+
+
+def test_old_feeder_embed_overrides_still_win():
+    c = embedding.embedding_config({"EMBEDDING_MODEL": "text-embedding-3-small", "EMBEDDING_DIMENSIONS": "1536",
+                                    "FEEDER_EMBED_MODEL": "text-embedding-3-large", "FEEDER_EMBED_DIM": "3072"})
+    assert (c["model"], c["dimensions"]) == ("text-embedding-3-large", 3072)
+
+
+def _fake_openai(monkeypatch, calls):
+    class _Embeddings:
+        def create(self, **kw):
+            calls.append(("create", kw))
+            return types.SimpleNamespace(data=[types.SimpleNamespace(index=i, embedding=[float(i)])
+                                               for i in range(len(kw["input"]))])
+
+    class OpenAI:
+        def __init__(self, **kw):
+            calls.append(("client", kw))
+            self.embeddings = _Embeddings()
+
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=OpenAI))
+
+
+def test_fastpath_embed_uses_the_configured_embedder(monkeypatch):
+    import fastpath
+    calls = []
+    _fake_openai(monkeypatch, calls)
+    for k in ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_BASE_URL",
+              "FEEDER_EMBED_MODEL", "FEEDER_EMBED_DIM"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "ok")
+    assert fastpath.embed(["a", "b"]) == [[0.0], [1.0]]
+    assert calls == [("client", {"api_key": "ok"}),
+                     ("create", {"model": "text-embedding-3-small", "input": ["a", "b"], "dimensions": 1536})]
+    calls.clear()
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "ek")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://embedder:8080/v1")
+    monkeypatch.setenv("EMBEDDING_MODEL", "some-embedder")
+    fastpath.embed(["a"])
+    assert calls == [("client", {"api_key": "ek", "base_url": "http://embedder:8080/v1"}),
+                     ("create", {"model": "some-embedder", "input": ["a"]})]
+
+
+def test_embedding_config_for_the_local_embedder():
+    c = embedding.embedding_config({"EMBEDDING_PROVIDER": "local", "OPENAI_API_KEY": "sk-real"})
+    assert c == {"provider": "local", "model": "voyage-4-nano", "dimensions": 1024,
+                 "base_url": "http://embedder:8000/v1", "api_key": "local", "send_dimensions": True}
+    assert embedding.client_args(c) == {"api_key": "local", "base_url": "http://embedder:8000/v1"}
+    # ingestion embeds documents: no input_type (the server's default is the document prompt)
+    assert embedding.request_args(c) == {"model": "voyage-4-nano", "dimensions": 1024}
+    c = embedding.embedding_config({"EMBEDDING_PROVIDER": "local", "EMBEDDING_DIMENSIONS": "256"})
+    assert c["dimensions"] == 256 and embedding.request_args(c)["dimensions"] == 256

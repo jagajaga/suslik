@@ -56,3 +56,16 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)suslik/meetings/server/tests/test_fireflies\.py$''']
 regexes = ['''^ff\-secret\-key\-1234567890$''']
+
+[[allowlists]]
+description = "spend notice dedupe keys in suslik/test/spend.test.js (not credentials)"
+condition = "AND"
+paths = ['''(^|/)suslik/test/spend\.test\.js$''']
+regexes = ['''^spend\-(warn|reached)\-[0-9]{4}\-[0-9]{2}$''']
+
+[[allowlists]]
+description = "invented test credential in tests/test_setup_boot.py (an older commit of this file)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)tests/test_setup_boot\.py$''']
+regexes = ['''^sk\-xabcdef123456$''']

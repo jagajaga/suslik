@@ -142,7 +142,7 @@ export class Graphs {
 }
 
 /** GET /api/v1/graphs[/<view>] for the owner's devices (inside the signed-in scope). */
-export function registerGraphs (api, graphs) {
+export function registerGraphs (api, graphs, { graphState = 'on' } = {}) {
   const run = (view, pick) => async (req, reply) => {
     try {
       if (!graphs?.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
@@ -156,7 +156,7 @@ export function registerGraphs (api, graphs) {
   const q = (req) => req.query || {};
   api.get('/api/v1/graphs', async (req, reply) => {
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Graphs are only available to the owner' });
-    return { enabled: !!graphs?.enabled, maxNodes: MAX_NODES, maxNetworkNodes: MAX_NETWORK_NODES, circleRename: !!graphs?.circles,
+    return { enabled: !!graphs?.enabled && graphState === 'on', maxNodes: MAX_NODES, maxNetworkNodes: MAX_NETWORK_NODES, circleRename: !!graphs?.circles,
       views: Object.keys(VIEWS), issueKinds: ISSUE_KINDS };
   });
   // His own name for a circle (body { name }; null or '' gives the circle back its generated name).

@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The unattended boot driver: certificate -> install -> database -> assistant -> suslik.
+
+    setup_boot.py --state DIR --code-file F
+
+Run by setup.sh (and by the Mac app) after the machine has Docker and the checkout. It serves the
+setup status endpoint (contract §3) from two boot containers until the stack takes over, installs the
+stack from the answers, waits for the services, signs in to a subscription when one was chosen, makes
+the owner and a pairing code, and writes the result the page shows.
+
+Stdlib only. Every external effect is injected (run, connect, sleep, clock, signin), so the tests start
+nothing. Secrets: the setup code is read from a file that is deleted at once and never goes in argv, a
+config file or a log; answers files are deleted afterwards; every log line and failure tail goes
+through redact().
+"""
+import importlib.util
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+CHECKOUT = "/opt/suslik"
+DATA_ROOT = "/opt/suslik-data"
+CLOUD_ANSWERS = "/etc/suslik/answers.env"
+BOOT_EDGE = "suslik-setup-edge"
+BOOT_STATUS = "suslik-setup-status"
+BOOT_NET = "suslik-setup"
+DEFAULT_PAGE_ORIGIN = "https://jagajaga.github.io"
+STATUS_PORT = 8790
+CERTIFICATE_WAIT = 10 * 60
+ANSWERS_WAIT = 60 * 60
+HEALTH_WAIT = 20 * 60
+RETRY_WAIT = 24 * 60 * 60
+POLL = 5
+STEPS = ("certificate", "install", "database", "assistant", "suslik")
+TAIL_LINES = 40
+NOT_PUBLIC = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def default_origin() -> str:
+    """The page origin setup.sh was built for (its environment), else the public page."""
+    return os.environ.get("SETUP_PAGE_ORIGIN") or DEFAULT_PAGE_ORIGIN
+
+
+def _load(name: str, rel: str):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+installer = _load("suslik_installer", "scripts/installer.py")
+stack_init = _load("suslik_stack_init", "scripts/stack-init.py")
+signin_mod = _load("suslik_subscription_signin", "scripts/subscription_signin.py")
+status_mod = _load("suslik_setup_status", "stack/setup/status.py")
+SetupDir = status_mod.SetupDir
+run_signin = signin_mod.run_signin
+SigninRefused = signin_mod.SigninRefused
+
+
+class BootError(Exception):
+    """The first line is shown to the person setting up, so it never carries a secret."""
+
+
+# -- pure helpers ------------------------------------------------------------------------------
+
+def sslip_name(ip: str) -> str:
+    return ip.replace(".", "-") + ".sslip.io"
+
+
+def public_ipv4(run) -> str:
+    rc, out = run(["ip", "-4", "route", "get", "1.1.1.1"])
+    m = re.search(r"\bsrc\s+(\d+\.\d+\.\d+\.\d+)", out or "")
+    if rc != 0 or not m:
+        raise BootError("could not find this machine's IPv4 address (no public IPv4 address, so no HTTPS certificate)")
+    ip = ipaddress.ip_address(m.group(1))
+    if any(ip in net for net in NOT_PUBLIC):
+        raise BootError("this machine has no public IPv4 address, so it cannot get an HTTPS certificate; "
+                        "use a server with a public address, or the Mac or own-name path")
+    return str(ip)
+
+
+def merge_answers(given: dict[str, str], public_name: str, page_origin: str) -> dict[str, str]:
+    out = {k: v for k, v in given.items() if k not in ("SETUP_CODE", "SUSLIK_FETCH_TOKEN")}
+    out["DATA_ROOT"] = DATA_ROOT
+    out["START"] = "yes"
+    out["WAIT_SECONDS"] = "0"
+    out.setdefault("SUSLIK_PUBLIC_NAME", public_name)
+    out.setdefault("SETUP_PAGE_ORIGIN", page_origin)
+    out["MODULES"] = "suslik,proactive" if out.get("AI_PROVIDER") == "anthropic-key" else "suslik"
+    return out
+
+
+def redact(text: str, secrets: list[str]) -> str:
+    for value in sorted({s for s in secrets if s and len(s) >= 8}, key=len, reverse=True):
+        text = text.replace(value, "[hidden]")
+    def line(m: re.Match) -> str:
+        return f"{m.group(1)}=[hidden]" if installer.SECRET_NAME.search(m.group(2)) else m.group(0)
+    return re.sub(r"^(\s*(?:export\s+)?([A-Z][A-Z0-9_]*))=.*$", line, text, flags=re.M)
+
+
+def certificate_ready(name: str, connect) -> bool:
+    try:
+        connect("127.0.0.1", 443, server_hostname=name)
+        return True
+    except (OSError, ssl.SSLError, ValueError):
+        return False
+
+
+def real_connect(host: str, port: int, server_hostname: str) -> None:
+    ctx = ssl.create_default_context()
+    with socket.create_connection((host, port), timeout=10) as s:
+        with ctx.wrap_socket(s, server_hostname=server_hostname):
+            pass
+
+
+def real_run(argv, input=None):
+    p = subprocess.run(list(argv), input=input, capture_output=True, text=True, cwd=ROOT, errors="replace")
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def _read_env(path: str) -> dict[str, str]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return installer.parse_env(f.read())
+    except FileNotFoundError:
+        return {}
+
+
+def _remove(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def _write_private(path: str, text: str) -> None:
+    """Root-only file in a root-only directory; never through a symlink."""
+    _remove(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _default_chown(path: str, uid: int, gid: int) -> None:
+    if os.getuid() == 0:
+        os.lchown(path, uid, gid)
+
+
+class Owned:
+    """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
+    root; the status container runs as an unprivileged user and must read and replace these files."""
+    WRITERS = ("mark", "fail", "set_action", "finish", "save_answers", "take_answers", "take_retry",
+               "take_signin_code", "consume_if_due")
+
+    def __init__(self, setup, own):
+        self._setup, self._own = setup, own
+
+    def __getattr__(self, name):
+        attr = getattr(self._setup, name)
+        if name not in self.WRITERS:
+            return attr
+        def call(*a, **k):
+            self._own()
+            try:
+                return attr(*a, **k)
+            finally:
+                self._own()
+        return call
+
+
+# -- the driver --------------------------------------------------------------------------------
+
+class Boot:
+    def __init__(self, setup, code: str, run, connect, sleep, clock, signin=run_signin, *,
+                 root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
+                 post=None, chown=None, uid: int | None = None, gid: int | None = None):
+        self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
+        self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
+        self.chown = chown or _default_chown
+        self.boot_up = False       # are the boot containers believed to be running
+        self._origin, self._port = "", ""
+        self._raw_setup = setup
+        # What only root may touch (logs, the merged answers, the boot proxy's config) lives beside the
+        # state directory, not in it: the status container can write there.
+        self.private = setup.path.rstrip("/") + ".private"
+        if os.path.islink(self.private):
+            raise BootError("the private directory is a symlink")
+        os.makedirs(self.private, mode=0o700, exist_ok=True)
+        os.chmod(self.private, 0o700)
+        self.setup = Owned(setup, self.own_state)
+        self.code, self.run, self.connect = code, run, connect
+        self.sleep, self.clock, self.signin = sleep, clock, signin
+        self.root, self.data_root, self.cloud_answers = root, data_root, cloud_answers
+        self.post = post or signin_mod.real_post
+        self.public_name = ""
+        self.server_name = ""
+        self.external = False
+        self.secrets: list[str] = [code]
+        self.given: dict[str, str] | None = None     # kept so a retried install does not ask again
+        self.answers_rejected = False                 # ... unless the answers themselves were the problem
+        self.kept: dict[str, str] = {}                # then what the page cannot resend is kept (memory only)
+        self.owner: dict | None = None
+        self.step = ""
+        self.stack = os.path.join(root, "scripts", "stack")
+        self.own_state()
+
+    # -- plumbing ---------------------------------------------------------------------------
+
+    def own_state(self) -> None:
+        """Hand the state directory and the files in it to the status container's user (mode 700 on the
+        directory)."""
+        top = self.setup.path
+        os.chmod(top, 0o700)
+        self.chown(top, self.uid, self.gid)
+        # Top level only, never through a symlink: the status container (uid 1000) can write here.
+        # (paired.d belongs to the gateway; the driver's own files live in self.private.)
+        for name in os.listdir(top):
+            path = os.path.join(top, name)
+            if os.path.islink(path):
+                os.unlink(path)      # nothing of ours is a link; the link itself goes, not what it points at
+            else:
+                self.chown(path, self.uid, self.gid)
+
+    def _log_path(self, step: str) -> str:
+        d = os.path.join(self.private, "logs")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return os.path.join(d, step + ".log")
+
+    def _log(self, text: str) -> None:
+        fd = os.open(self._log_path(self.step), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(redact(text, self.secrets).rstrip("\n") + "\n")
+
+    def command(self, argv: list[str], what: str, check: bool = True, input: str | None = None) -> tuple[int, str]:
+        rc, out = self.run(argv, input=input) if input is not None else self.run(argv)
+        self._log("$ " + " ".join(argv))
+        self._log(out or "")
+        if check and rc != 0:
+            raise BootError(f"{what} failed (exit {rc})")
+        return rc, out or ""
+
+    def pin(self, prefix: str) -> str:
+        with open(os.path.join(self.root, "stack", "compose.yml"), encoding="utf-8") as f:
+            m = re.search(r"^\s*image:\s*(" + re.escape(prefix) + r"\S*@sha256:[0-9a-f]{64})\s*$", f.read(), re.M)
+        if not m:
+            raise BootError(f"no pinned {prefix} image in stack/compose.yml")
+        return m.group(1)
+
+    def services(self) -> dict[str, tuple[str, str]]:
+        rc, text = self.run([self.stack, "ps", "-a", "--format", "json"])
+        text = (text or "").strip()
+        try:
+            rows = json.loads(text) if text.startswith("[") else [json.loads(l) for l in text.splitlines() if l.startswith("{")]
+        except ValueError:
+            rows = []
+        return {r.get("Service", "?"): (r.get("State", ""), r.get("Health", "")) for r in rows}
+
+    def wait_for(self, what: str, ok, timeout: int) -> None:
+        deadline = self.clock() + timeout
+        while True:
+            if ok():
+                return
+            if self.clock() >= deadline:
+                raise BootError(f"{what} did not come up within {timeout // 60} minutes")
+            self.sleep(POLL)
+
+    def wait_service(self, name: str, healthy: bool) -> None:
+        def ok() -> bool:
+            state, health = self.services().get(name, ("", ""))
+            return state == "running" and (health == "healthy" if healthy else health in ("", "healthy"))
+        self.wait_for(name, ok, HEALTH_WAIT)
+
+    def cloud(self) -> dict[str, str]:
+        return _read_env(self.cloud_answers)
+
+    # -- steps ------------------------------------------------------------------------------
+
+    def certificate(self) -> None:
+        cloud = self.cloud()
+        origin = cloud.get("SETUP_PAGE_ORIGIN") or default_origin()
+        self.external = cloud.get("SUSLIK_TLS") == "external"
+        self._origin = origin
+        if self.external:
+            self.public_name = cloud.get("SUSLIK_PUBLIC_NAME", "")
+            self._port = cloud.get("SUSLIK_HTTP_PORT", "")
+            if not self.public_name or not self._port.isdigit():
+                raise BootError("SUSLIK_TLS=external needs SUSLIK_PUBLIC_NAME and SUSLIK_HTTP_PORT")
+            self._start_boot()
+            self.server_name = self.public_name
+            return
+        self.public_name = cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(public_ipv4(self.run))
+        self._start_boot()
+        names = [n for n in (self.public_name, installer.fallback_name(self.public_name)) if n]
+        found: list[str] = []
+        def ok() -> bool:
+            found[:] = [n for n in names if certificate_ready(n, self.connect)][:1]
+            return bool(found)
+        self.wait_for("the HTTPS certificate", ok, CERTIFICATE_WAIT)
+        self.server_name = found[0]
+
+    def _start_boot(self) -> None:
+        """The boot status container (and, with our own certificate, the boot proxy)."""
+        self._stop_boot(check=False)
+        status_run = ["docker", "run", "-d", "--name", BOOT_STATUS, "--read-only", "--user", f"{self.uid}:{self.gid}",
+                      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                      "-e", "SETUP_STATE_DIR=/setup", "-e", f"SETUP_PAGE_ORIGIN={self._origin}", "-e", "PYTHONUNBUFFERED=1",
+                      "-v", f"{os.path.join(self.root, 'stack', 'setup', 'status.py')}:/status.py:ro",
+                      "-v", f"{self.setup.path}:/setup"]
+        image = self.pin("python:")
+        if self.external:
+            self.command(status_run + ["-p", f"127.0.0.1:{self._port}:{STATUS_PORT}", image, "python3", "/status.py"],
+                         "starting the setup status server")
+            self.boot_up = True
+            return
+        values = {"SUSLIK_PUBLIC_NAME": self.public_name, "PUBLIC_EDGE_MODE": "setup",
+                  "SUSLIK_FALLBACK_NAME": installer.fallback_name(self.public_name)}
+        edge_dir = os.path.join(self.private, "edge")
+        os.makedirs(edge_dir, mode=0o700, exist_ok=True)
+        _write_private(os.path.join(edge_dir, "Caddyfile"), stack_init.public_caddyfile(values))
+        os.chmod(os.path.join(edge_dir, "Caddyfile"), 0o644)      # caddy in its container reads it
+        os.makedirs(os.path.join(self.data_root, "data", "public-edge"), exist_ok=True)
+        self.command(["docker", "network", "create", BOOT_NET], "creating the boot network")
+        self.command(status_run + ["--network", BOOT_NET, "--network-alias", "setup-status", image,
+                                   "python3", "/status.py"], "starting the setup status server")
+        self.command(["docker", "run", "-d", "--name", BOOT_EDGE, "--network", BOOT_NET,
+                      "-p", "80:80", "-p", "443:443", "--read-only", "--tmpfs", "/config", "-e", "XDG_CONFIG_HOME=/config",
+                      "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--security-opt", "no-new-privileges",
+                      "-v", f"{os.path.join(edge_dir, 'Caddyfile')}:/etc/caddy/Caddyfile:ro",
+                      "-v", f"{os.path.join(self.data_root, 'data', 'public-edge')}:/data",
+                      self.pin("caddy:")], "starting the HTTPS proxy")
+        self.boot_up = True
+
+    def _stop_boot(self, check: bool = True) -> None:
+        for name in (BOOT_STATUS,) if self.external else (BOOT_EDGE, BOOT_STATUS):
+            self.command(["docker", "rm", "-f", name], "removing a boot container", check=check)
+        if not self.external:
+            self.command(["docker", "network", "rm", BOOT_NET], "removing the boot network", check=False)
+        self.boot_up = False
+
+    def _hand_back(self) -> None:
+        """Retrying a step after the install while the boot containers stand in for the stack: remove them
+        and bring the stack up again, so its own setup-status and proxy serve the page."""
+        self._stop_boot()
+        self.command([self.stack, "up", "-d"], "starting the stack")
+
+    def _keep_serving(self) -> None:
+        """After the hand-over, a failure must still reach the page: when the stack's own status server is
+        not running, bring the boot containers back (they are removed again before the next install)."""
+        if self.boot_up or not self._origin:
+            return
+        if self.services().get("setup-status", ("", ""))[0] == "running":
+            return
+        self.step = "boot"
+        self._start_boot()
+
+    def _answers(self) -> dict[str, str]:
+        if self.given is not None:
+            return self.given
+        cloud = self.cloud()
+        if cloud.get("AI_PROVIDER") or cloud.get("OWNER_NAME"):
+            self.given = cloud
+        else:
+            self.setup.set_action({"kind": "answers"})
+            box: list = []
+            def got() -> bool:
+                box[:] = [self.setup.take_answers()]
+                return box[0] is not None
+            try:
+                self.wait_for("the answers", got, ANSWERS_WAIT)
+            finally:
+                self.setup.set_action(None)
+            self.given = {**self.kept, **box[0]}
+        self.secrets += [v for k, v in self.given.items() if len(v) >= 8 and installer.SECRET_NAME.search(k)]
+        return self.given
+
+    def install(self) -> None:
+        answers_path = os.path.join(self.private, "answers.env")
+        try:
+            given = self._answers()
+            if not self.public_name:
+                self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
+            merged = merge_answers(given, self.public_name,
+                                   given.get("SETUP_PAGE_ORIGIN") or default_origin())
+            if self.server_name and merged.get("SUSLIK_TLS") != "external":
+                # The certificate step decided the served name (R18): the gateway's origin, its /pair
+                # links and server_url must all be the name that has a certificate, and the installer
+                # serves its twin as SUSLIK_FALLBACK_NAME.
+                self.public_name = merged["SUSLIK_PUBLIC_NAME"] = self.server_name
+            self.external = merged.get("SUSLIK_TLS") == "external"
+            install = os.path.join(self.root, "install")
+            def write(start: str) -> None:
+                _write_private(answers_path, "".join(f"{k}={v}\n" for k, v in {**merged, "START": start}.items()))
+            write("no")
+            try:
+                self.command([install, "--answers", answers_path], "writing the configuration")
+            except BootError:
+                self.answers_rejected = True      # the installer validates the answers here (R17)
+                raise
+            # The START=no install stops before apply(): render .env (the bootstrap passwords compose
+            # interpolates for build and pull too) and the rest of the generated config now.
+            self.command([sys.executable, os.path.join(self.root, "scripts", "stack-init.py")],
+                         "preparing the stack")
+            settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+            self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
+                         "getting the images")
+            self._stop_boot()
+            write("yes")
+            self.command([install, "--answers", answers_path], "starting the stack")
+        finally:
+            _remove(answers_path)
+            _remove(self.cloud_answers)
+
+    def database(self) -> None:
+        self.wait_service("memgraph", True)
+
+    def assistant(self) -> None:
+        self.wait_service("openclaw-gateway", True)
+        provider = {"claude-subscription": "claude", "chatgpt-subscription": "chatgpt"}.get(
+            (self.given or {}).get("AI_PROVIDER", ""))
+        if provider:
+            def in_assistant(argv, *, input=None):
+                return self.run([self.stack, "exec", "-T", "openclaw-gateway"] + list(argv), input=input)
+            self.signin(provider, self.setup, in_assistant, self.post, self.sleep, self.clock)
+
+    def _admin(self, sub: str) -> tuple[int, dict]:
+        rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "suslik-admin", sub])
+        try:
+            return rc, json.loads((out or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return rc, {}
+
+    def suslik(self) -> None:
+        self.wait_service("suslik-gateway", True)
+        self.wait_service("public-edge", False)
+        self.wait_service("setup-status", False)
+        if not self.external:
+            self.wait_for("the HTTPS certificate", lambda: certificate_ready(self.server_name, self.connect),
+                          HEALTH_WAIT)
+        if self.owner is None:
+            rc, owner = self._admin("setup-owner")
+            if rc == 3:
+                raise BootError("the owner already exists, but this setup run never saw the password")
+            if rc != 0 or not all(owner.get(k) for k in ("username", "password", "totp_uri")):
+                raise BootError("the Suslik server could not make the owner account")
+            self.owner = {k: owner[k] for k in ("username", "password", "totp_uri")}
+            self.secrets += [self.owner["password"], self.owner["totp_uri"]]
+        rc, pair = self._admin("pair-code")
+        if rc != 0 or not pair.get("pair_code") or not isinstance(pair.get("pair_expires"), int):
+            raise BootError("the Suslik server could not make a pairing code")
+        have = {k for k, v in _read_env(os.path.join(self.root, "secrets.env")).items() if v}
+        settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+        self.setup.finish({
+            "server_url": "https://" + self.server_name,
+            "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
+            "owner": self.owner, "graph": installer.graph_state(have, settings),
+        })
+
+    # -- the run ----------------------------------------------------------------------------
+
+    def _fail(self, step: str, error: Exception) -> None:
+        message = redact(str(error).splitlines()[0] if str(error) else type(error).__name__, self.secrets)
+        try:
+            with open(self._log_path(step), encoding="utf-8", errors="replace") as f:
+                tail = f.read().splitlines()[-TAIL_LINES:]
+        except FileNotFoundError:
+            tail = []
+        self.setup.fail(step, message, redact("\n".join(tail), self.secrets))
+        try:
+            self._keep_serving()
+        except Exception as e:
+            self._log(f"could not bring the setup status server back: {e}")
+
+    def run_from(self, step: str) -> None:
+        i = STEPS.index(step)
+        while i < len(STEPS):
+            name = STEPS[i]
+            self.step = name
+            self.setup.mark(name, "running")
+            try:
+                if self.boot_up and name in ("database", "assistant", "suslik"):
+                    self._hand_back()
+                getattr(self, name)()
+            except Exception as e:      # any step failure becomes a message on the page
+                self._fail(name, e)
+                # Answers the installer rejected, or a provider the sign-in refuses outright, fail the same
+                # way on every retry: the retry discards them and asks the page again, from the install (R17).
+                ask_again = self.answers_rejected or isinstance(e, SigninRefused)
+                if not self._wait_for_retry():
+                    return
+                if ask_again:
+                    # the page resends only its own keys (status.ANSWER_KEYS); keep the rest (R20)
+                    self.kept = {k: v for k, v in (self.given or {}).items() if k not in status_mod.ANSWER_KEYS}
+                    self.given, self.answers_rejected = None, False
+                    i = STEPS.index("install")
+                continue
+            self.setup.mark(name, "done")
+            i += 1
+
+    def _wait_for_retry(self) -> bool:
+        deadline = self.clock() + RETRY_WAIT
+        while self.clock() < deadline:
+            if self.setup.take_retry():
+                return True
+            self.sleep(POLL)
+        return False
+
+
+def main(argv: list[str], run=real_run, connect=real_connect, sleep=time.sleep, clock=time.time, **kw) -> int:
+    args = {}
+    it = iter(argv)
+    for a in it:
+        if a in ("--state", "--code-file"):
+            args[a] = next(it, "")
+        else:
+            print(f"setup_boot: unknown argument {a}", file=sys.stderr)
+            return 2
+    if "--state" not in args or "--code-file" not in args:
+        print("usage: setup_boot.py --state DIR --code-file F", file=sys.stderr)
+        return 2
+    try:
+        with open(args["--code-file"], encoding="utf-8") as f:
+            code = f.read().strip()
+    finally:
+        _remove(args["--code-file"])
+    state = args["--state"]
+    os.makedirs(state, exist_ok=True)
+    setup = SetupDir(state)
+    if setup.consumed() or os.path.exists(os.path.join(state, "result.json")):
+        print("setup already finished")
+        return 0
+    if not re.fullmatch(r"[A-Z2-7]{52}", code):
+        print("setup_boot: the setup code is not 52 characters of A-Z and 2-7", file=sys.stderr)
+        return 2
+    if not os.path.exists(os.path.join(state, "code.sha256")):
+        import hashlib
+        setup._write_atomic("code.sha256", hashlib.sha256(code.encode()).hexdigest() + "\n")
+    boot = Boot(setup, code, run, connect, sleep, clock, **kw)
+    boot.run_from("certificate")
+    return 1 if setup.has_failed_step() else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

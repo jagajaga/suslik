@@ -127,6 +127,38 @@ def test_google_scope_and_changed_files(tmp_path):
     assert init.write_secret_scopes(state, False, root=str(tmp_path))[1] == ["gateway", "meetings", "selfadmin"]
 
 
+def test_the_graph_gets_the_embedders_key_where_its_server_reads_it():
+    lines = {**LINES, "EMBEDDING_API_KEY": "EMBEDDING_API_KEY=e k"}
+    assert _keys(init.scoped(lines, "graph")) == ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
+                                                  "EMBEDDING_API_KEY"]
+    # another embedder: graphiti-mcp's config takes its key from this name (nested setting, over config.yaml)
+    got = init.scoped(lines, "graph", embedding_provider="openai-compatible")
+    assert got[-1] == "EMBEDDER__PROVIDERS__OPENAI__API_KEY=e k" and "EMBEDDING_API_KEY=e k" in got
+    assert init.scoped(LINES, "graph", embedding_provider="openai-compatible") == init.scoped(LINES, "graph")
+    assert not any("EMBEDDER__" in l for scope in init.SCOPES if scope != "graph"
+                   for l in init.scoped(lines, scope, embedding_provider="openai-compatible"))
+
+
+def test_secret_scopes_follow_the_embedding_provider(tmp_path):
+    (tmp_path / "secrets.env").write_text("OPENAI_API_KEY=o\nEMBEDDING_API_KEY=e\n")
+    state = str(tmp_path / "state")
+    init.write_secret_scopes(state, False, root=str(tmp_path))
+    graph = os.path.join(state, "secrets", "graph.env")
+    assert open(graph).read() == "OPENAI_API_KEY=o\nEMBEDDING_API_KEY=e\n"
+    assert init.write_secret_scopes(state, False, root=str(tmp_path), embedding_provider="openai-compatible")[1] == ["graph"]
+    assert "EMBEDDER__PROVIDERS__OPENAI__API_KEY=e\n" in open(graph).read()
+
+
+def test_the_local_embedder_gets_a_placeholder_key_never_openais():
+    """graphiti-mcp refuses an embedder without a key; the local embedder takes none, so it gets a
+    placeholder, and OpenAI's key (config.yaml's default) is not sent to it."""
+    got = init.scoped(LINES, "graph", embedding_provider="local")
+    assert got[-1] == "EMBEDDER__PROVIDERS__OPENAI__API_KEY=local"
+    assert got[:-1] == init.scoped(LINES, "graph")
+    assert not any("EMBEDDER__" in l for scope in init.SCOPES if scope != "graph"
+                   for l in init.scoped(LINES, scope, embedding_provider="local"))
+
+
 def test_scoped_lines_pass_values_through_untouched():
     odd = {"ANTHROPIC_API_KEY": 'ANTHROPIC_API_KEY=a="b" $c #d '}
     assert init.scoped(odd, "graph-ui") == ['ANTHROPIC_API_KEY=a="b" $c #d ']
@@ -213,9 +245,20 @@ def test_openclaw_settings_and_opt_outs():
     assert oc.render(*_settings(TELEGRAM_OWNER_ID="7", STACK_NET="10.9.9"))["gateway"]["trustedProxies"] == ["10.9.9.2"]
 
 
-def test_openclaw_rejects_missing_owner_and_bad_exec_mode():
-    with pytest.raises(SystemExit):
-        oc.render(*_settings())
+def test_openclaw_without_telegram_has_the_channel_off():
+    cfg = oc.render(*_settings())                        # no TELEGRAM_OWNER_ID
+    assert cfg["channels"]["telegram"]["enabled"] is False
+    assert cfg["channels"]["telegram"]["allowFrom"] == []
+    assert cfg["channels"]["telegram"]["groupAllowFrom"] == []
+
+
+def test_the_suslik_gateway_is_trusted_only_when_its_module_is_on():
+    assert oc.render(*_settings(TELEGRAM_OWNER_ID="7"))["gateway"]["trustedProxies"] == ["10.213.7.2"]
+    on = oc.render(*_settings(TELEGRAM_OWNER_ID="7", MODULES="suslik"))["gateway"]["trustedProxies"]
+    assert on == ["10.213.7.2", "10.213.7.106"]
+
+
+def test_openclaw_rejects_bad_exec_mode():
     with pytest.raises(SystemExit):
         oc.render(*_settings(TELEGRAM_OWNER_ID="7", EXEC_MODE="yolo"))
 
@@ -297,10 +340,69 @@ def test_every_service_has_no_new_privileges():
         assert "no-new-privileges:true" in svc.get("security_opt", []), name
 
 
-def test_only_the_auth_proxy_publishes_ports_and_on_loopback_by_default():
-    assert [n for n, s in SERVICES.items() if s.get("ports")] == ["edge"]
+def test_only_the_two_proxies_publish_ports():
+    assert {n for n, s in SERVICES.items() if s.get("ports")} == {"edge", "public-edge"}
     for port in SERVICES["edge"]["ports"]:
         assert port.startswith("${EDGE_BIND:-127.0.0.1}:"), port
+    pub = SERVICES["public-edge"]
+    assert pub["ports"] == ["${PUBLIC_HTTP_BIND:-80}:80", "${PUBLIC_HTTPS_BIND:-443}:443"]
+    assert pub["profiles"] == ["public"] and pub["networks"] == ["public"]
+    assert pub["image"] == SERVICES["edge"]["image"] and pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
+    assert pub["restart"] == "unless-stopped"
+    assert STACK["networks"]["public"].get("internal") is not True
+
+
+def _public(**kw):
+    values = {"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "SUSLIK_FALLBACK_NAME": "203-0-113-7.nip.io",
+              "PUBLIC_EDGE_MODE": "full", "SUSLIK_TLS": "acme", **kw}
+    return init.public_caddyfile(values)
+
+
+def test_public_caddyfile_serves_both_names():
+    text = _public()
+    sites = [l for l in text.splitlines() if l.endswith(" {") and not l.startswith(("\t", " ", "#"))]
+    assert sites[0] == "203-0-113-7.sslip.io, 203-0-113-7.nip.io {"
+    assert "reverse_proxy setup-status:8790" in text and "reverse_proxy suslik-gateway:8000" in text
+    assert "flush_interval -1" in text and "max_size 4GB" in text and "admin off" in text
+    for private in ("secrets-panel", "graph-ui", "openclaw-gateway", "couchdb", "media-proxy"):
+        assert private not in text, private
+    assert "{{" not in text
+    setup = _public(PUBLIC_EDGE_MODE="setup")
+    assert "suslik-gateway" not in setup and "respond 503" in setup and "setup-status:8790" in setup
+    assert "{{" not in setup
+    ext = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="")
+    assert "http://suslik.tail1.ts.net {" in ext.splitlines() and "{{" not in ext
+    assert "nip.io" not in _public(SUSLIK_FALLBACK_NAME="")
+
+
+def test_behind_a_tls_terminator_the_public_edge_passes_on_the_real_client_address():
+    """SUSLIK_TLS=external: every request reaches Caddy from the same local hop (the terminator, the
+    docker port-forward), so the gateway's per-address pairing limit would lock everyone out together.
+    Caddy trusts X-Forwarded-For from loopback/private hops only (R19), takes the rightmost address that
+    is not one of them, and hands the gateway exactly that."""
+    ext = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="")
+    lines = [l.strip() for l in ext.splitlines()]
+    for want in ("trusted_proxies static private_ranges", "client_ip_headers X-Forwarded-For",
+                 "trusted_proxies_strict", "header_up X-Forwarded-For {client_ip}"):
+        assert want in lines, want
+    # global options, not a site's
+    assert ext.index("trusted_proxies static") < ext.index("http://suslik.tail1.ts.net {")
+    setup = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="",
+                    PUBLIC_EDGE_MODE="setup")
+    assert "trusted_proxies static private_ranges" in setup
+    # straight from the internet (our own certificate) nobody's forwarded header is believed
+    for mode in ("full", "setup"):
+        acme = _public(PUBLIC_EDGE_MODE=mode)
+        assert "trusted_proxies" not in acme and "client_ip_headers" not in acme and "header_up" not in acme
+
+
+def test_public_profile_needs_the_module_and_a_name(tmp_path):
+    name = "203-0-113-7.sslip.io"
+    rc, out = _stack(tmp_path, {"MODULES": "suslik", "SUSLIK_PUBLIC_NAME": name}, "profiles")
+    assert rc == 0 and "public" in out.split()
+    for other in ({"MODULES": "suslik"}, {"MODULES": "auth", "SUSLIK_PUBLIC_NAME": name}):
+        rc, out = _stack(tmp_path, other, "profiles")
+        assert rc == 0 and "public" not in out.split(), other
 
 
 def test_only_the_socket_proxy_holds_the_docker_socket_and_only_the_operators_reach_it():
@@ -358,7 +460,7 @@ def test_no_service_reads_the_whole_secrets_file():
 
 def test_networks_are_split():
     nets = STACK["networks"]
-    assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control"}
+    assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -418,6 +520,33 @@ def test_shared_services_do_not_drift_from_the_legacy_file():
         # Memgraph's flags size it (memory limit, parallel recovery of the first host's 12 GB graph)
         if name not in same_image_var and name != "memgraph":
             assert SERVICES[name].get("command") == legacy[name].get("command"), f"{name}.command"
+
+
+EMBEDDERS = ("graphiti-mcp", "graph-tools", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder")
+
+
+def test_the_services_that_embed_get_the_embedder_settings_with_todays_defaults():
+    for name in EMBEDDERS:
+        env = SERVICES[name]["environment"]
+        assert env["EMBEDDING_PROVIDER"] == "${EMBEDDING_PROVIDER:-openai}", name
+        assert env["EMBEDDING_MODEL"] == "${EMBEDDING_MODEL:-text-embedding-3-small}", name
+        assert env["EMBEDDING_DIMENSIONS"] in ("${EMBEDDING_DIMENSIONS:-}", "${EMBEDDING_DIMENSIONS:-1536}"), name
+        assert env["EMBEDDING_BASE_URL"] in ("${EMBEDDING_BASE_URL:-}",
+                                             "${EMBEDDING_BASE_URL:-https://api.openai.com/v1}"), name
+    # graphiti-mcp's config.yaml reads an empty value as missing, so it gets the defaults spelt out
+    mcp = SERVICES["graphiti-mcp"]["environment"]
+    assert mcp["EMBEDDING_DIMENSIONS"] == "${EMBEDDING_DIMENSIONS:-1536}"
+    assert mcp["EMBEDDING_BASE_URL"] == "${EMBEDDING_BASE_URL:-https://api.openai.com/v1}"
+
+
+def test_graphiti_mcp_embeds_with_the_settings_and_todays_defaults():
+    with open(os.path.join(ROOT, "graphiti", "config.yaml"), encoding="utf-8") as f:
+        emb = yaml.safe_load(f)["embedder"]
+    assert emb["provider"] == "openai"                 # the server's client for any OpenAI-style endpoint
+    assert emb["model"] == "${EMBEDDING_MODEL:text-embedding-3-small}"
+    assert emb["dimensions"] == "${EMBEDDING_DIMENSIONS:1536}"
+    assert emb["providers"]["openai"] == {"api_key": "${OPENAI_API_KEY}",
+                                          "api_url": "${EMBEDDING_BASE_URL:https://api.openai.com/v1}"}
 
 
 # ----------------------------------------------------------------------------- build or pull
@@ -531,3 +660,152 @@ def test_the_graph_is_memgraph_and_nothing_else():
     assert SERVICES["graphiti-mcp"]["build"]["context"] == "./graphiti/memgraph"
     for n in ("graphiti-mcp", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder"):
         assert SERVICES[n]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", n
+
+
+# ----------------------------------------------------------------------------- the local embedder
+
+def test_the_local_embedder_service():
+    svc = SERVICES["embedder"]
+    assert svc["build"] == {"context": "./embedder"} or svc["build"]["context"] == "./embedder"
+    assert svc["image"] == "${IMAGE_PREFIX:-mybot}/embedder:${IMAGE_TAG:-latest}"
+    assert svc["profiles"] == ["local-embedder"] and "ports" not in svc
+    assert svc["security_opt"] == ["no-new-privileges:true"] and svc["cap_drop"] == ["ALL"]
+    assert svc["read_only"] is True and svc["mem_limit"] == "3g"
+    # only on the internal graph network, where every service that embeds sits; never on egress
+    assert svc["networks"] == ["graph"] and STACK["networks"]["graph"]["internal"] is True
+    for name in EMBEDDERS:
+        assert "graph" in SERVICES[name]["networks"], name
+    assert svc["environment"]["EMBEDDING_DIMENSIONS"] == "${EMBEDDING_DIMENSIONS:-1024}"
+    assert "healthcheck" in svc or "HEALTHCHECK" in open(os.path.join(ROOT, "embedder", "Dockerfile")).read()
+
+
+def test_the_local_embedder_starts_only_when_it_is_the_embedder(tmp_path):
+    rc, out = _stack(tmp_path, {"EMBEDDING_PROVIDER": "local"}, "profiles")
+    assert rc == 0 and "local-embedder" in out.split()
+    for other in ({}, {"EMBEDDING_PROVIDER": "openai"}, {"EMBEDDING_PROVIDER": "openai-compatible"}):
+        rc, out = _stack(tmp_path, other, "profiles")
+        assert rc == 0 and "local-embedder" not in out.split(), other
+    rc, out = _stack(tmp_path, {"EMBEDDING_PROVIDER": "local"}, "up", "-d")
+    assert rc == 0 and "--profile local-embedder" in out
+
+
+def _stack_env(tmp_path, settings):
+    """What scripts/stack exports to compose for the EMBEDDING_* settings (a fake docker prints them)."""
+    import subprocess
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\n'
+                                 'env | grep "^EMBEDDING_" | sort\n', encoding="utf-8")
+    (fake / "docker").chmod(0o755)
+    env_file = tmp_path / "instance.env"
+    env_file.write_text("".join(f"{k}={v}\n" for k, v in {"STACK_LAYOUT": "hardened", "MODULES": "auth", **settings}.items()),
+                        encoding="utf-8")
+    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(env_file), "HOME": str(tmp_path)}
+    r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "config"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+
+
+def test_the_local_embedders_defaults_reach_every_service(tmp_path):
+    """compose's defaults are OpenAI's; with EMBEDDING_PROVIDER=local, scripts/stack fills the empty
+    settings with the local embedder's, so graphiti-mcp, the feeders and the vector index agree."""
+    blank = {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "", "EMBEDDING_DIMENSIONS": "", "EMBEDDING_BASE_URL": ""}
+    assert _stack_env(tmp_path, blank) == {"EMBEDDING_PROVIDER": "local", "EMBEDDING_MODEL": "voyage-4-nano",
+                                           "EMBEDDING_DIMENSIONS": "1024",
+                                           "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
+    assert _stack_env(tmp_path, {"EMBEDDING_PROVIDER": "local"})["EMBEDDING_DIMENSIONS"] == "1024"
+    assert _stack_env(tmp_path, {**blank, "EMBEDDING_DIMENSIONS": "512"})["EMBEDDING_DIMENSIONS"] == "512"
+    # the same values the installer validates against
+    ins = _load("installer_for_stack", "scripts/installer.py")
+    assert {k: v for k, v in _stack_env(tmp_path, blank).items() if k != "EMBEDDING_PROVIDER"} == ins.LOCAL_EMBEDDER
+    # other providers: untouched
+    assert _stack_env(tmp_path, {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_DIMENSIONS": ""}) == {
+        "EMBEDDING_PROVIDER": "openai", "EMBEDDING_DIMENSIONS": ""}
+
+
+# -- the Suslik server inside the stack (docs/modules/suslik.md) ------------------------------------
+
+def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
+    svc = SERVICES["suslik-gateway"]
+    assert svc["profiles"] == ["suslik"] and "ports" not in svc
+    assert set(svc["networks"]) == {"suslik", "public"}
+    assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.106"
+    assert STACK["networks"]["suslik"]["internal"] is True
+    assert not STACK["networks"]["public"].get("internal")
+    members = {n for n, s in SERVICES.items() if "suslik" in s.get("networks", [])}
+    assert members == {"suslik-gateway", "openclaw-gateway", "graph-tools", "meeting-sync"}
+    for vol in svc["volumes"]:
+        assert "secrets.env" not in vol and "docker.sock" not in vol
+    assert "env_file" not in svc                                      # keys arrive as files in /keys
+    assert svc["user"] == "${PUID:-1000}:${PGID:-1000}" and svc["mem_limit"] == "512m"
+    assert svc["security_opt"] == ["no-new-privileges:true"]
+    env = svc["environment"]
+    assert env["SUSLIK_SETUP_PAIRED_FILE"] == "/setup-paired/paired" and env["SUSLIK_BASE_PATH"] == ""
+    assert env["SUSLIK_AI_PROVIDER"] == "${AI_PROVIDER:-}" and env["SUSLIK_GRAPH_STATE"] == "${GRAPH_STATE:-on}"
+
+
+def test_the_gateway_is_configured_with_names_the_server_reads():
+    src = open(os.path.join(ROOT, "suslik", "src", "config.js"), encoding="utf-8").read()
+    for name in SERVICES["suslik-gateway"]["environment"]:
+        # the meetings names are built from a prefix (meetingsEnv in config.js)
+        stem = name[len("SUSLIK_MEETINGS_"):] if name.startswith("SUSLIK_MEETINGS_") else None
+        assert re.search(rf"\b{name}\b", src) or (stem and re.search(rf"meetingsEnv\(env, '{stem}'\)", src)), name
+
+
+def test_gateway_keys_are_private_and_the_notify_token_is_shared(tmp_path):
+    keys, copy = tmp_path / "keys", tmp_path / "oc" / "credentials" / "suslik-notify.token"
+    changed = init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-x", "OTHER": "no"}, str(copy))
+    assert sorted(changed) == ["anthropic.key", "bot-notify.token"]
+    assert (keys / "anthropic.key").read_text() == "sk-ant-x"
+    assert oct((keys / "anthropic.key").stat().st_mode & 0o777) == "0o600"
+    assert not (keys / "openai.key").exists() and not (keys / "other.key").exists()
+    token = (keys / "bot-notify.token").read_text()
+    assert len(token) == 64 and copy.read_text() == token
+    assert oct(copy.stat().st_mode & 0o777) == "0o600"
+    assert init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-x"}, str(copy)) == []
+    assert (keys / "bot-notify.token").read_text() == token
+    assert init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-y", "UPLOAD_TOKEN": "u"}, str(copy)) == [
+        "anthropic.key", "meetings.token"]
+    assert init.GATEWAY_KEYS == {"ANTHROPIC_API_KEY": "anthropic.key", "OPENAI_API_KEY": "openai.key",
+                                 "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token"}
+
+
+def test_the_paired_marker_directory_is_made_for_the_gateway(tmp_path):
+    setup = tmp_path / "setup"
+    assert init.make_paired_dir(str(setup), os.getuid(), os.getgid()) == str(setup / "paired.d")
+    assert (setup / "paired.d").is_dir() and oct(setup.stat().st_mode & 0o777) == "0o700"
+    assert init.make_paired_dir(str(setup), os.getuid(), os.getgid()) == str(setup / "paired.d")   # again: fine
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    assert init.make_paired_dir(str(blocker / "sub"), os.getuid(), os.getgid()) == ""
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert 'make_paired_dir(setup_dir, int(get("PUID")' in src       # main makes it when suslik is on
+
+
+def test_setup_status_is_read_only_and_unpublished():
+    svc = SERVICES["setup-status"]
+    assert svc["read_only"] is True
+    assert "ports" not in svc
+    assert svc["networks"] == ["public"]
+    assert svc["profiles"] == ["public"]
+    assert svc["cap_drop"] == ["ALL"]
+    assert svc["image"] == SERVICES["docker-proxy"]["image"]
+
+
+def test_setup_status_requires_no_variable_at_compose_time():
+    text = json.dumps(SERVICES["setup-status"])
+    assert "?" not in re.findall(r"\$\{[^}]*\}", text) and not re.search(r"\$\{[A-Z_]+:\?", text)
+
+
+def test_root_services_without_capabilities_keep_their_data_out_of_the_hand_over():
+    """A root container with every capability dropped is an ordinary "other" to a uid-1000 0700
+    tree; the installer hands DATA_DIR to uid 1000, so such a service's writable data dir must be
+    one it leaves to root (installer.ROOT_OWNED_DATA)."""
+    ins = _load("installer_for_stack", "scripts/installer.py")
+    for name, svc in SERVICES.items():
+        if "ALL" not in (svc.get("cap_drop") or []) or svc.get("user"):
+            continue
+        for vol in svc.get("volumes") or []:
+            if isinstance(vol, str) and vol.startswith("${DATA_DIR") and not vol.endswith(":ro"):
+                sub = vol.split(":", 1)[0].split("}", 1)[1].strip("/").split("/")[0]
+                assert sub in ins.ROOT_OWNED_DATA, (name, vol)

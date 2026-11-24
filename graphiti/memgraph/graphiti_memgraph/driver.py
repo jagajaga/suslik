@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from typing import Any
 
@@ -54,6 +55,13 @@ VECTOR_INDEXES = [
     (NODE_VECTOR_INDEX, "", "Entity", "name_embedding", VECTOR_CAPACITY["entity"]),
     (EDGE_VECTOR_INDEX, "EDGE ", "RELATES_TO", "fact_embedding", VECTOR_CAPACITY["edge"]),
 ]
+
+
+def vector_dimension(env=None) -> int:
+    """The vector indexes' size: the graph's embedder's (EMBEDDING_DIMENSIONS), default 1536. An index
+    that exists keeps the size it was made with; a new size needs a re-embed."""
+    value = ((env if env is not None else os.environ).get("EMBEDDING_DIMENSIONS") or "").strip()
+    return int(value or 1536)
 
 
 def ddl(dimension: int = 1536, include_vector: bool = True, include_text: bool = True) -> list[tuple[str, str]]:
@@ -242,7 +250,7 @@ class MemgraphDriver(Neo4jDriver):
         except Exception as e:
             logger.warning(f"could not list Memgraph indexes ({e}); creating all")
             have = set()
-        for key, statement in ddl():
+        for key, statement in ddl(vector_dimension()):
             if key not in have:
                 await self._ddl(statement)
 

@@ -12,9 +12,14 @@
 #   sync                 couchdb, bridge (Obsidian LiveSync <-> the vault directory)
 #   media                media-proxy
 #   meetings             meeting-sync
+#   suslik               suslik-gateway (the Suslik apps' server; on its own internal network, joined by
+#                        openclaw-gateway, graph-tools and meeting-sync); the public name's proxy is
+#                        a separate profile
 #   tailnet              ts-openclaw (browser egress through a Tailscale exit node)
 #   google               google-actions (calendar events and mail drafts for the assistant);
 #                        scripts/stack adds it when `gmail` or `calendar` is in MODULES
+#   local-embedder       embedder (voyage-4-nano on the CPU); scripts/stack adds it when
+#                        EMBEDDING_PROVIDER=local
 #   feeder, jobs         run-on-demand containers the scheduler starts; never part of `up`
 #
 # Defaults follow docs/PACKAGING.md §7: nothing is published except the auth proxy (on
@@ -43,6 +48,14 @@ x-graph-env: &graph-env
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
   GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
+
+# The graph's embedder (config/instance.env EMBEDDING_*), for every service that embeds; empty
+# dimensions and address mean the defaults (1536, OpenAI's). The key comes with the graph's secrets.
+x-embedding-env: &embedding-env
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-openai}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
 
 x-feeder: &feeder
   <<: *hardening
@@ -107,6 +120,7 @@ services:
       - gateway
       - mcp
       - browser
+      - suslik          # the Suslik server reaches the assistant here (profile suslik)
     depends_on:
       ts-openclaw:
         condition: service_started
@@ -175,7 +189,13 @@ services:
       - path: ${STATE_DIR:-./state}/secrets/graph.env
         required: false
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
+      # graphiti/config.yaml reads an empty value as missing: the defaults spelt out
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      # the extraction LLM (graphiti/config.yaml): OpenAI's gpt-4o-mini until config/instance.env says otherwise
+      GRAPH_MCP_LLM_PROVIDER: ${GRAPH_MCP_LLM_PROVIDER:-openai}
+      GRAPH_MCP_LLM_MODEL: ${GRAPH_MCP_LLM_MODEL:-gpt-4o-mini}
       CONFIG_PATH: /app/mcp/config/config.yaml
       SEMAPHORE_LIMIT: "10"
     volumes:
@@ -218,7 +238,7 @@ services:
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GRAPH_TOOLS_ROSTER: /roster/roster.json
       GRAPHITI_FEEDER_DIR: /roster
@@ -234,6 +254,30 @@ services:
     depends_on:
       memgraph:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    networks:
+      - graph
+      - suslik          # the Suslik server's graph viewer routes (profile suslik)
+
+  # The local embedder (EMBEDDING_PROVIDER=local): voyage-4-nano on the CPU behind OpenAI's
+  # /v1/embeddings, for a graph without an OpenAI key. The weights are in the image, so it needs no
+  # internet: it sits only on the internal graph network, with every service that embeds.
+  # scripts/stack adds its profile when EMBEDDING_PROVIDER=local. About 1.9 GB resident.
+  embedder:
+    <<: *hardening
+    build:
+      context: ./embedder
+    image: ${IMAGE_PREFIX:-mybot}/embedder:${IMAGE_TAG:-latest}
+    profiles: ["local-embedder"]
+    restart: unless-stopped
+    environment:
+      # the size it answers with when a client does not ask (graphiti-core's embedder never asks)
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 3g
     cap_drop:
       - ALL
     networks:
@@ -359,6 +403,51 @@ services:
       gateway:
         ipv4_address: ${STACK_NET:-10.213.7}.2
       edge:
+
+  # ── public: the one service open to the internet ───────────────────────────────────
+  # <ip>.sslip.io (and the nip.io twin) over HTTPS, for the Suslik server and /setup/* only.
+  # SUSLIK_TLS=external: the ports are PUBLIC_HTTP_BIND / PUBLIC_HTTPS_BIND on loopback, behind a
+  # TLS terminator that already holds the name.
+  public-edge:
+    <<: *hardening
+    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    profiles: ["public"]
+    restart: unless-stopped
+    volumes:
+      - ${STATE_DIR:-./state}/public/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DATA_DIR}/public-edge:/data
+    ports:
+      - "${PUBLIC_HTTP_BIND:-80}:80"
+      - "${PUBLIC_HTTPS_BIND:-443}:443"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    networks:
+      - public
+
+  # The setup status endpoint (contract §3): the page polls it through public-edge (/setup/*) to
+  # show progress and collect the result. It reads the setup directory, holds no secrets of its own
+  # and publishes nothing.
+  setup-status:
+    <<: *hardening
+    image: python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
+    profiles: ["public"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      SETUP_STATE_DIR: /setup
+      SETUP_PAGE_ORIGIN: ${SETUP_PAGE_ORIGIN:-}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./stack/setup/status.py:/status.py:ro
+      - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}:/setup
+    cap_drop:
+      - ALL
+    networks:
+      - public
+    command: ["python3", "/status.py"]
 
   authelia:
     <<: *hardening
@@ -550,6 +639,64 @@ services:
     networks:
       - edge
       - egress
+      - suslik          # the Suslik server's meetings client (profile suslik)
+
+  # ── suslik: the apps' server ───────────────────────────────────────────────────────
+  # The gateway of suslik/ (docs/modules/suslik.md). Its own keys are files in DATA_DIR/suslik/keys
+  # (stack-init.py write_suslik_keys), not secrets.env. It publishes nothing: the public name's proxy
+  # reaches it on `public`; the assistant, the graph and meetings reach it on `suslik`.
+  suslik-gateway:
+    <<: *hardening
+    build:
+      context: ./suslik
+    image: ${IMAGE_PREFIX:-mybot}/suslik-gateway:${IMAGE_TAG:-latest}
+    profiles: ["suslik"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    mem_limit: 512m
+    cap_drop:
+      - ALL
+    environment:
+      OPENCLAW_URL: ws://openclaw-gateway:18789/
+      SUSLIK_PUBLIC_ORIGIN: https://${SUSLIK_PUBLIC_NAME:-localhost}
+      SUSLIK_BASE_PATH: ""
+      SUSLIK_TRUSTED_PROXIES: public-edge
+      SUSLIK_OWNER_NAME: ${OWNER_NAME}
+      SUSLIK_TIME_ZONE: ${OWNER_TZ:-UTC}
+      SUSLIK_TELEGRAM_CHAT_ID: ${TELEGRAM_OWNER_ID:-}
+      SUSLIK_TELEGRAM_TOKEN_FILE: /keys/telegram-bot.token
+      SUSLIK_MEETINGS_URL: ${SUSLIK_MEETINGS_URL:-}
+      SUSLIK_MEETINGS_TOKEN_FILE: /keys/meetings.token
+      SUSLIK_BOT_TOKEN_FILE: /keys/bot-notify.token
+      GRAPH_TOOLS_URL: http://graph-tools:8000
+      SUSLIK_VAULT_DIR: /vault
+      SECRETS_PANEL_URL: ""
+      SUSLIK_GRAPH_STATE: ${GRAPH_STATE:-on}
+      SUSLIK_AI_PROVIDER: ${AI_PROVIDER:-}
+      SUSLIK_AI_MONTHLY_LIMIT_USD: ${AI_MONTHLY_LIMIT_USD:-}
+      SUSLIK_SPEND_LEDGERS: /proactive/llm-usage.jsonl
+      SUSLIK_SETUP_PAIRED_FILE: /setup-paired/paired
+      # Uploads land in the assistant's inbound media (it reads them at the agent path); its media and
+      # workspace are read-only here.
+      SUSLIK_UPLOADS_DIR: /uploads
+      SUSLIK_AGENT_UPLOADS_DIR: /home/node/.openclaw/media/inbound/suslik
+      SUSLIK_MEDIA_DIR: /oc-media
+      SUSLIK_BOT_FILE_ROOTS: /home/node/.openclaw/workspace=/oc-workspace,/home/node/.openclaw/media=/oc-media
+    volumes:
+      - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:/setup-paired
+      - ${DATA_DIR}/suslik/data:/data
+      - ${DATA_DIR}/suslik/keys:/keys
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media/inbound/suslik:/uploads
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media:/oc-media:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/workspace:/oc-workspace:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/agents/main/agent:/oc-agent
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/proactive:/proactive:ro
+    networks:
+      suslik:
+        ipv4_address: ${STACK_NET:-10.213.7}.106
+      public:
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:
@@ -796,7 +943,7 @@ services:
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       TELEGRAM_DIR: /telegram
       STATE_FILE: /state/feeder-state.json
@@ -816,7 +963,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       VAULT_DIR: /vault
       NOTES_STATE_FILE: /state/notes-feeder-state.json
@@ -833,7 +980,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       MEETINGS_STATE_FILE: /state/meetings-feeder-state.json
       SEMAPHORE_LIMIT: "4"
@@ -849,7 +996,7 @@ services:
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *embedding-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GMAIL_VAULT: /vault/Gmail
       GMAIL_STATE_FILE: /state/gmail-feeder-state.json
@@ -907,6 +1054,20 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.96/29
+  # The Suslik server, the assistant, the graph tools and meetings. No route out.
+  suslik:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.104/29
+          gateway: ${STACK_NET:-10.213.7}.105
+          # Automatic addresses come from .108-.111, so .106 stays free for the Suslik server.
+          ip_range: ${STACK_NET:-10.213.7}.108/30
+  # The public name's proxy <-> the Suslik server; it has a route out (certificates, model APIs).
+  public:
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.112/29
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:

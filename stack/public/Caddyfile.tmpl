@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The public name's proxy (service public-edge). It reaches the Suslik server and the setup status
+# page and nothing else. Rendered by scripts/stack-init.py public_caddyfile().
+{
+	admin off
+#if SUSLIK_TLS=external
+	# Behind a TLS terminator every request comes from one local hop: believe X-Forwarded-For from
+	# loopback/private hops only, and take the rightmost address that is not one of them.
+	servers {
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+#endif
+}
+
+{{SITE_ADDRESSES}} {
+	request_body {
+		max_size 4GB
+	}
+
+	handle /setup/* {
+		reverse_proxy setup-status:8790
+	}
+#if PUBLIC_EDGE_MODE=setup
+
+	# Bootstrap: only the setup page is up; the server comes later.
+	handle {
+		respond 503
+	}
+#endif
+#if PUBLIC_EDGE_MODE=full
+
+	handle {
+		reverse_proxy suslik-gateway:8000 {
+			flush_interval -1
+#if SUSLIK_TLS=external
+			# the gateway counts pairing failures per address: give it the client, not the hops
+			header_up X-Forwarded-For {client_ip}
+#endif
+		}
+	}
+#endif
+}

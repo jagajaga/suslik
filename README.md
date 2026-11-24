@@ -105,13 +105,15 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 | Key | Needed for |
 |---|---|
 | `ANTHROPIC_API_KEY` | the assistant (default model), proactive jobs, the people panel |
-| `OPENAI_API_KEY` | the knowledge graph (embeddings and extraction); voice-note transcription. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
+| `OPENAI_API_KEY` | optional for the graph (OpenAI embeds instead of this machine, or extracts when OpenAI is the AI provider); voice-note transcription. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
 | `BOT_LLM_BASE_URL` + `BOT_LLM_API_KEY` | the assistant on any OpenAI-compatible endpoint (a local model) instead |
 | `DEEPSEEK_API_KEY` | optional cheaper extraction for the bulk importers (`GRAPH_LLM_*`) |
 | `ELEVENLABS_API_KEY` | optional: voice notes with speaker separation |
 
-With only an Anthropic key the assistant, the vault and notes work; graph memory starts
-working when an OpenAI key is added.
+With only an Anthropic key everything works, graph memory included: Claude extracts the facts
+and a small embedder runs on this machine (about 2 GB of memory). An OpenAI key makes OpenAI
+do the embedding instead. A Claude or ChatGPT subscription alone has no key the graph can use:
+graph memory waits for an Anthropic or OpenAI key.
 
 ## Quick start
 
@@ -137,7 +139,7 @@ receives nothing: there is no telemetry and no call home.
 |---|---|---|---|---|
 | core: chat | **Telegram** | everything you and the assistant say to each other, files and voice notes you send it. Bot chats are not end-to-end encrypted | always | — (it is the channel) |
 | core: assistant | **the model provider** — Anthropic by default | your message plus whatever the assistant pulls in to answer: excerpts of notes, chats and mail, graph facts, web pages, tool output | every turn | `BOT_MODEL=openai/<model>`, or a local model: `BOT_LLM_BASE_URL` (any OpenAI-compatible endpoint with tool calls) |
-| core: graph memory | **OpenAI** | the text of every memory stored or searched (embeddings) and text sent for fact extraction | when the assistant stores or recalls; when importers run | extraction: point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. Embeddings need OpenAI today; with no OpenAI key there is no graph memory and the rest works |
+| core: graph memory | **OpenAI** (embeddings, when it has an OpenAI key; with none they are made on this machine) and **the extraction provider** — Anthropic or OpenAI, as your AI provider | the text of every memory stored or searched (embeddings) and text sent for fact extraction | when the assistant stores or recalls; when importers run | extraction: point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. embeddings: `EMBEDDING_PROVIDER=openai-compatible` with `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` points them at another endpoint the same way, and `EMBEDDING_PROVIDER=local` embeds on this machine's CPU instead (voyage-4-nano, no key, about 2 GB of memory). The graph needs its embedder (the local one needs no key, otherwise the provider's key) and an extraction key: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, as `GRAPH_MCP_LLM_PROVIDER` says (the installer sets it from the AI provider); without them there is no graph memory and the rest works |
 | core: voice notes | **OpenAI**, or **ElevenLabs** if its key is set | the audio | when you send one | send text |
 | core: web tools | **the search provider and the sites the browser opens** | queries and page requests, which can contain details of what you asked | when the assistant searches or browses | `BROWSER_ENABLED=off`, search off |
 | core: update check | **GitHub, Docker Hub, osv.dev** | which software versions you run | daily | remove the `update-check` job |

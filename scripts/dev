@@ -48,7 +48,8 @@ GUARD_TESTS=(tests/test_publish_export.py
 # Requirement files: "input:python image" — the image is the python the lock is resolved for.
 LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IMAGE"
        "graph-ui/requirements.in:$PY312_IMAGE" "whatsapp-importer/requirements.in:$PY312_IMAGE"
-       "telegram-backup/requirements.in:$PY312_IMAGE" "requirements-reuse.in:$PY312_IMAGE")
+       "telegram-backup/requirements.in:$PY312_IMAGE" "requirements-reuse.in:$PY312_IMAGE"
+       "embedder/requirements.in:$PY312_IMAGE")
 
 PYTHON="${PYTHON:-python3}"
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
@@ -247,14 +248,17 @@ cmd_e2e() {
 }
 
 cmd_lock() {
-  local entry in image out
+  local entry in image out idx
   for entry in "${LOCKS[@]}"; do
     in="${entry%%:*}"; image="${entry#*:}"; out="${in%.in}.txt"
     step "lock $out"
+    # An index the .in file names (embedder: PyTorch's CPU wheels) is used for resolving but not for
+    # the hashes unless it is on the command line too (pip-tools 7.5).
+    idx="$(sed -n 's/^--extra-index-url[ =]*\(.*\)$/--extra-index-url \1/p' "$in" | tr '\n' ' ')"
     docker run --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
       -e CUSTOM_COMPILE_COMMAND="make lock" "$image" sh -ec "
         pip install -q $PIP_TOOLS
-        pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'
+        pip-compile -q $idx--generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'
         chown $(id -u):$(id -g) '$out'"
   done
 }

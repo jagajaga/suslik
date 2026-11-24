@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/setup.sh.in rendered with test values and run under sh with stubbed tools."""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CODE = "ABCDEFGHJKMNPQRSTUVWXYZ234567ABCDEFGHJKMNPQRSTUVWXYZ"
+assert len(CODE) == 52
+GOOD = hashlib.sha256(b"tarball").hexdigest()
+ORIGIN = "https://page.example"
+
+STUBS = {
+    # every stub logs "name argv..." (and, for curl, the header file's content) to $STUB_LOG
+    "docker": '''
+case "$*" in
+  "compose version --short") [ -n "${NO_DOCKER:-}" ] && exit 1; echo v2.29.1 ;;
+  "version --format {{.Server.Version}}") [ -n "${NO_DOCKER:-}" ] && exit 1; echo 27.0.3 ;;
+esac
+''',
+    "sha256sum": 'cat >/dev/null 2>&1 </dev/null; if [ "$#" -gt 0 ]; then echo "${TARBALL_HASH:-%s}  $1"; else cat | /usr/bin/sha256sum; fi' % GOOD,
+    "curl": '''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -H) shift; case "$1" in @*) echo "header-file: $(cat "${1#@}")" >>"$STUB_LOG" ;; esac ;;
+    -o) shift; out=$1 ;;
+  esac
+  last=$1
+  shift
+done
+case "$last" in
+  */releases/tags/*) printf '{"assets":[{"name":"other","id":1},{"name":"suslik-1.2.3.tar.gz","id":4242}]}' >"$out" ;;
+  *) if [ -n "${TARBALL_SRC:-}" ]; then cp "$TARBALL_SRC" "$out"; else printf tarball >"$out"; fi ;;
+esac
+''',
+    "systemd-run": "",
+    "apt-get": "",
+    "dpkg": "echo amd64",
+    "gpg": '''
+case "$*" in
+  *--show-keys*) printf '%s' "$GPG_OUT" ;;
+  *--dearmor*) while [ "$#" -gt 0 ]; do [ "$1" = -o ] && : >"$2"; shift; done ;;
+esac
+''',
+    "id": 'echo 0',
+    "chown": "",
+    "ip": 'echo "1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.7 uid 0"',
+}
+
+
+@pytest.fixture
+def env(tmp_path):
+    tpl = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
+    script = (tpl.replace("@VERSION@", "1.2.3").replace("@TARBALL_SHA256@", GOOD)
+              .replace("@REPO@", "owner/repo").replace("@SETUP_PAGE_ORIGIN@", ORIGIN))
+    path = tmp_path / "setup.sh"
+    path.write_text(script)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "stub.log"
+    for name, body in STUBS.items():
+        f = bindir / name
+        f.write_text('#!/bin/sh\necho "%s $*" >>"$STUB_LOG"\n%s\n' % (name, body))
+        f.chmod(0o755)
+    osr = tmp_path / "os-release"
+    osr.write_text("ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n")
+    e = {"PATH": f"{bindir}:/usr/bin:/bin", "STUB_LOG": str(log), "SUSLIK_DRY_RUN": "1",
+         "SUSLIK_SETUP_STATE": str(tmp_path / "state"), "SUSLIK_CHECKOUT": str(tmp_path / "opt"),
+         "SUSLIK_ANSWERS_FILE": str(tmp_path / "answers.env"), "SUSLIK_OS_RELEASE": str(osr),
+         "HOME": str(tmp_path)}
+    return type("E", (), {"script": path, "env": e, "state": tmp_path / "state", "log": log, "tmp": tmp_path})
+
+
+def run(env, *args, stdin=None, extra=None):
+    e = dict(env.env, **(extra or {}))
+    return subprocess.run(["sh", str(env.script), *args], input=stdin, env=e, capture_output=True, text=True, timeout=60)
+
+
+def progress(env):
+    return [l.split(None, 1)[1] for l in (env.state / "progress").read_text().splitlines()]
+
+
+def test_bad_code_is_refused_before_anything_happens(env):
+    r = run(env, "abc")
+    assert r.returncode == 2
+    assert "usage: setup.sh <setup code from the setup page>" in r.stderr
+    assert not env.state.exists()
+
+
+def test_not_root_is_refused(env, tmp_path):
+    (tmp_path / "bin" / "id").write_text("#!/bin/sh\necho 1000\n")
+    r = run(env, CODE)
+    assert r.returncode == 2 and "run it with sudo" in r.stderr
+    assert not env.state.exists()
+
+
+def test_code_on_stdin(env):
+    r = run(env, "-", stdin=CODE + "\n")
+    assert r.returncode == 0, r.stderr
+    assert (env.state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
+
+
+def test_progress_lines_for_boot_docker_fetch(env):
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert progress(env) == ["boot running", "boot done", "docker running", "docker done", "fetch running", "fetch done"]
+    assert (env.state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
+    assert oct((env.state / "code.sha256").stat().st_mode & 0o777) == "0o600"
+    assert oct(env.state.stat().st_mode & 0o777) == "0o700"
+    assert "Paste this address into the setup page: https://203-0-113-7.sslip.io" in r.stdout
+    assert "journalctl -u suslik-setup -f" in r.stdout
+    assert f"--state {env.state} --code-file" in r.stdout and "setup_boot.py" in r.stdout
+    assert not [p for p in env.state.iterdir() if p.name.startswith("code.") and p.name != "code.sha256"]
+
+
+def test_fetch_token_from_the_answers_file(env):
+    (env.tmp / "answers.env").write_text('OWNER_NAME=x\nSUSLIK_FETCH_TOKEN="tok-123"\n')
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    log = env.log.read_text()
+    assert "header-file: Authorization: Bearer tok-123" in log
+    assert "tok-123" not in "\n".join(l for l in log.splitlines() if not l.startswith("header-file:"))
+    assert "tok-123" not in r.stdout + r.stderr
+    assert "api.github.com/repos/owner/repo/releases/assets/" in log
+
+
+def test_fetch_token_from_the_environment_wins(env):
+    (env.tmp / "answers.env").write_text("SUSLIK_FETCH_TOKEN=from-file\n")
+    r = run(env, CODE, extra={"SUSLIK_FETCH_TOKEN": "from-env"})
+    assert r.returncode == 0
+    log = env.log.read_text()
+    assert "Bearer from-env" in log and "from-file" not in log
+
+
+def test_public_download_has_no_token_and_uses_the_release_url(env):
+    r = run(env, CODE)
+    log = env.log.read_text()
+    assert "https://github.com/owner/repo/releases/download/v1.2.3/suslik-1.2.3.tar.gz" in log
+    assert "header-file" not in log
+    assert "would run: tar -xzf" in r.stdout
+
+
+def test_checkout_already_at_the_version_is_kept(env):
+    (env.tmp / "opt").mkdir()
+    (env.tmp / "opt" / "VERSION").write_text("1.2.3\n")
+    r = run(env, CODE)
+    assert r.returncode == 0
+    assert "curl" not in env.log.read_text()
+    assert progress(env)[-1] == "fetch done"
+
+
+def test_checksum_mismatch_fails_fetch(env):
+    r = run(env, CODE, extra={"TARBALL_HASH": "0" * 64})
+    assert r.returncode == 1
+    assert progress(env)[-1] == "fetch failed"
+    assert "checksum" in (env.state / "fail.message").read_text()
+    assert (env.state / "fail.log").exists()
+    assert "would run: tar" not in r.stdout
+    assert "Paste this address" not in r.stdout
+
+
+def test_the_code_never_reaches_argv_or_output(env):
+    r = run(env, CODE)
+    assert r.returncode == 0
+    assert CODE not in env.log.read_text()
+    assert CODE not in r.stdout + r.stderr
+    r2 = run(env, "-", stdin=CODE + "\n")
+    assert CODE not in env.log.read_text() + r2.stdout + r2.stderr
+    for p in env.state.iterdir():
+        assert CODE not in p.read_text(errors="replace")
+
+
+def test_unsupported_system_fails_docker_with_advice(env, tmp_path):
+    (tmp_path / "os-release").write_text("ID=fedora\nVERSION_ID=40\n")
+    r = run(env, CODE, extra={"NO_DOCKER": "1"})
+    assert r.returncode == 1
+    assert progress(env)[-1] == "docker failed"
+    msg = (env.state / "fail.message").read_text()
+    assert "Ubuntu 22.04/24.04 and Debian 12" in msg
+    assert "fetch" not in " ".join(progress(env))
+
+
+def test_missing_docker_on_a_supported_system_installs_it_with_the_key_check(env):
+    r = run(env, CODE, extra={"NO_DOCKER": "1"})
+    assert r.returncode == 0, r.stderr
+    assert "9DC858229FC7DD38854AE2D88D81803C0EBFCD88" in r.stdout
+    assert "apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin" in r.stdout
+
+
+def test_the_page_origin_reaches_the_boot_driver_and_only_the_environment_is_used():
+    src = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
+    assert "--setenv=SETUP_PAGE_ORIGIN=" in src and "SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN nohup" in src
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sb", os.path.join(ROOT, "scripts", "setup_boot.py"))
+    sb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sb)
+    os.environ["SETUP_PAGE_ORIGIN"] = ORIGIN
+    try:
+        assert sb.default_origin() == ORIGIN
+    finally:
+        del os.environ["SETUP_PAGE_ORIGIN"]
+    assert sb.default_origin() == sb.DEFAULT_PAGE_ORIGIN
+
+
+def test_shellcheck_clean(env):
+    dev = open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8").read()
+    image = re.search(r'^SHELLCHECK_IMAGE="([^"]+)"', dev, re.M).group(1)
+    run(env, "abc")  # the fixture has rendered the file
+    if shutil.which("shellcheck"):
+        cmd = ["shellcheck", "-S", "warning", "-s", "sh", str(env.script)]
+    elif shutil.which("docker"):
+        # the script goes in on stdin: the daemon may not share this machine's temp directory
+        cmd = ["docker", "run", "--rm", "-i", image, "shellcheck", "-S", "warning", "-s", "sh", "-"]
+    else:
+        pytest.skip("neither shellcheck nor docker is available")
+    r = subprocess.run(cmd, input=env.script.read_text(), capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+FPR = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+
+
+def gpg_out(*primaries):
+    out = ""
+    for f in primaries:
+        out += f"pub:-:4096:1:AAAA:1:::-:::scESC::::::23::0:\nfpr:::::::::{f}:\nsub:-:4096:1:BBBB:1::::::e::::::23:\nfpr:::::::::{'B' * 40}:\n"
+    return out
+
+
+def docker_run(env, gpg, tarball=None):
+    (env.tmp / "apt").mkdir(exist_ok=True)
+    extra = {"NO_DOCKER": "1", "GPG_OUT": gpg, "SUSLIK_DRY_RUN": "", "SUSLIK_APT_DIR": str(env.tmp / "apt"),
+             "TARBALL_SRC": str(tarball) if tarball else ""}
+    return run(env, CODE, extra=extra)
+
+
+def test_docker_key_with_the_pinned_fingerprint_is_installed(env):
+    r = docker_run(env, gpg_out(FPR))
+    assert "docker done" in progress(env)
+    assert (env.tmp / "apt" / "sources.list.d" / "docker.list").read_text().startswith("deb [arch=amd64 signed-by=")
+    assert (env.tmp / "apt" / "keyrings" / "docker.gpg").exists()
+    assert "docker-ce docker-ce-cli containerd.io docker-compose-plugin" in env.log.read_text()
+
+
+def test_docker_key_with_another_fingerprint_fails_the_step(env):
+    r = docker_run(env, gpg_out("0" * 40))
+    assert r.returncode == 1
+    assert progress(env)[-1] == "docker failed"
+    assert "fingerprint" in (env.state / "fail.message").read_text()
+    assert not (env.tmp / "apt" / "keyrings" / "docker.gpg").exists()
+    assert "docker-ce" not in env.log.read_text()
+
+
+def test_docker_key_file_with_a_second_key_fails_the_step(env):
+    r = docker_run(env, gpg_out(FPR, "1" * 40))
+    assert r.returncode == 1 and progress(env)[-1] == "docker failed"
+    r = docker_run(env, gpg_out("1" * 40, FPR))
+    assert r.returncode == 1
+
+
+def test_fetch_looks_up_the_asset_id_with_the_token_in_a_header_file(env):
+    r = run(env, CODE, extra={"SUSLIK_FETCH_TOKEN": "tok-9", "SUSLIK_DRY_RUN": ""})
+    log = env.log.read_text()
+    assert "releases/tags/v1.2.3" in log
+    assert "api.github.com/repos/owner/repo/releases/assets/4242" in log
+    assert log.count("header-file: Authorization: Bearer tok-9") == 2
+    assert "tok-9" not in "\n".join(l for l in log.splitlines() if not l.startswith("header-file:"))
+    assert "tok-9" not in r.stdout + r.stderr
+
+
+def build_release(tmp_path):
+    """A tarball and setup.sh from scripts/release-assets.sh (its test mode, a small tree)."""
+    tree = tmp_path / "export"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "setup_boot.py").write_text("print('boot')\n")
+    (tree / "scripts" / "setup.sh.in").write_text(open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read())
+    out = tmp_path / "release"
+    e = {**os.environ, "RELEASE_ASSETS_TEST": "1", "RELEASE_ASSETS_EXPORT_DIR": str(tree), "SOURCE_DATE_EPOCH": "1700000000",
+         "SETUP_PAGE_ORIGIN": ORIGIN, "REPO": "owner/repo"}
+    r = subprocess.run([os.path.join(ROOT, "scripts", "release-assets.sh"), "1.2.3", str(out)], env=e,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return out
+
+
+def test_the_real_release_tarball_unpacks_into_the_checkout(env):
+    out = build_release(env.tmp)
+    shutil.copy(out / "setup.sh", env.script)
+    os.remove(env.tmp / "bin" / "sha256sum")  # the real one: the baked checksum is the real tarball's
+    r = run(env, CODE, extra={"SUSLIK_DRY_RUN": "", "TARBALL_SRC": str(out / "suslik-1.2.3.tar.gz")})
+    opt = env.tmp / "opt"
+    assert (opt / "scripts" / "setup_boot.py").is_file(), r.stdout + r.stderr
+    assert (opt / "VERSION").read_text().strip() == "1.2.3"
+    assert not (opt / "suslik-1.2.3").exists()
+    assert "fetch done" in progress(env)
+    # a second run keeps it
+    env.log.write_text("")
+    r2 = run(env, CODE, extra={"SUSLIK_DRY_RUN": ""})
+    assert "curl" not in env.log.read_text() and "already at 1.2.3" in r2.stdout
+
+
+def test_handover_fails_when_the_boot_script_is_missing(env):
+    (env.tmp / "opt").mkdir()
+    (env.tmp / "opt" / "VERSION").write_text("1.2.3\n")
+    r = run(env, CODE, extra={"SUSLIK_DRY_RUN": ""})
+    assert r.returncode == 1
+    assert "Paste this address" not in r.stdout
+    assert "setup_boot.py is missing" in r.stderr

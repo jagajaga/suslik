@@ -11,7 +11,7 @@ reasons: [PACKAGING.md](PACKAGING.md). Risks: [SECURITY.md](SECURITY.md).
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
 | Telegram | a bot token: message @BotFather, `/newbot`, copy the token |
-| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph additionally needs an OpenAI key (the README says which key does what) |
+| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph runs on an Anthropic key alone (local embedder) or an OpenAI key; a subscription with neither key leaves it off (the README says which key does what) |
 
 ```
 git clone <repository> suslik && cd suslik
@@ -87,6 +87,24 @@ and support tool calls for the assistant to be useful. The address must be reach
 the gateway container: not `127.0.0.1`. The install test runs the assistant this way,
 against a stub.
 
+## From the setup page or one command
+
+On a fresh Linux machine the setup page gives you one command that downloads `setup.sh` from
+the project's GitHub release and runs it as root. `setup.sh` is pinned to its release: it
+carries that release's version and the SHA-256 of the server tarball, downloads only
+`suslik-VERSION.tar.gz` from github.com/jagajaga/suslik (and Docker's packages if Docker is
+missing), and stops if the checksum does not match. `SHA256SUMS` on the release lists both files
+so you can check them yourself (`sha256sum -c SHA256SUMS`).
+
+The command (the setup page fills in your code):
+
+```
+curl -fsSL https://github.com/jagajaga/suslik/releases/download/v<version>/setup.sh | sudo sh -s -- <SETUP_CODE>
+```
+
+While it runs, setup opens ports 80 and 443 for the Suslik server only; nothing else on the
+machine is exposed. To stop a setup at any time: `systemctl stop suslik-setup`.
+
 ## 3. Day to day
 
 ```
@@ -153,6 +171,7 @@ result in the scheduler, or that it has not run yet.
 | `people`, `proactive` | [modules/people.md](modules/people.md), [modules/proactive.md](modules/proactive.md) | nothing to set up; useful once data is imported |
 | `tailnet` | [modules/tailnet.md](modules/tailnet.md) | `./install module login tailnet` |
 | `backup` | [modules/backup.md](modules/backup.md) | `./install module login backup` (the rclone remote), `BACKUP_REMOTE`, add the module, store the password elsewhere |
+| `suslik` | [modules/suslik.md](modules/suslik.md) | add the module, then `./install module login suslik` prints a pairing link and code for the apps. **Experimental**: no Google push on a self-built server |
 | `meetings` | [modules/meetings.md](modules/meetings.md) | not installable yet |
 | Maps Timeline | [modules/timeline.md](modules/timeline.md) | three scripts over a Takeout. **Experimental** |
 

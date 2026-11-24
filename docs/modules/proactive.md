@@ -17,6 +17,9 @@ The assistant writes to you first:
 `ANTHROPIC_API_KEY` (`PROACTIVE_MODEL`); without a key, or past the daily budget, the jobs
 still run and fall back to plain facts ("last chat 2026-03-02").
 
+Without Telegram (no bot token or owner id) the brief and nudges arrive in the Suslik app's Inbox instead,
+when module `suslik` is on; with neither, the jobs fail with "nowhere to send".
+
 ## Sources
 
 Each section appears only when its source exists; a missing source is skipped, never an error:

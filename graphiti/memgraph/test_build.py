@@ -15,7 +15,7 @@ from graphiti_core.models.edges import edge_db_queries as eq
 from graphiti_core.models.nodes import node_db_queries as nq
 
 from graphiti_memgraph import default_driver
-from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys
+from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys, vector_dimension
 from graphiti_memgraph.rewrite import UnsupportedQuery, translate
 from graphiti_memgraph.search import oversampled_k, tantivy_query
 
@@ -124,6 +124,37 @@ def ddl_is_complete():
     assert have == {"label+property:Entity:uuid", "edge-type+property:RELATES_TO:uuid", "text:edge_name_and_fact",
                     "text:episode_content", "vector:entity_name_embedding"}, have
     assert have <= set(stmts), have - set(stmts)
+
+
+@case
+def vector_indexes_follow_the_embedder_size():
+    assert vector_dimension({}) == 1536 and vector_dimension({"EMBEDDING_DIMENSIONS": ""}) == 1536
+    assert vector_dimension({"EMBEDDING_DIMENSIONS": "768"}) == 768
+    assert '"dimension": 1536,' in dict(ddl())["vector:edge_fact_embedding"]
+    stmts = dict(ddl(vector_dimension({"EMBEDDING_DIMENSIONS": "768"})))
+    assert '"dimension": 768,' in stmts["vector:edge_fact_embedding"]
+    assert '"dimension": 768,' in stmts["vector:entity_name_embedding"]
+    seen = []
+
+    class _Fake(MemgraphDriver):
+        def __init__(self):
+            pass
+
+        async def _auto(self, query):
+            return []
+
+        async def _ddl(self, statement):
+            seen.append(statement)
+            return True
+
+    old = os.environ.get("EMBEDDING_DIMENSIONS")
+    os.environ["EMBEDDING_DIMENSIONS"] = "512"
+    try:
+        asyncio.run(_Fake().build_indices_and_constraints())
+    finally:
+        os.environ.pop("EMBEDDING_DIMENSIONS") if old is None else os.environ.__setitem__("EMBEDDING_DIMENSIONS", old)
+    vec = [s for s in seen if s.startswith("CREATE VECTOR")]
+    assert len(vec) == 2 and all('"dimension": 512,' in s for s in vec), vec
 
 
 @case

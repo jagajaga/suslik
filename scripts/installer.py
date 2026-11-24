@@ -40,6 +40,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and the Dockerfiles)
+import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
 CONFIG = os.path.join(ROOT, "config")
 INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
 EXAMPLE_ENV = os.path.join(CONFIG, "instance.example.env")
@@ -48,6 +49,7 @@ SECRETS_TEMPLATE = os.path.join(ROOT, "secrets.template.env")
 
 MIN_DOCKER, MIN_COMPOSE = (24, 0), (2, 20)
 CONTAINER_UID = 1000                      # the gateway image's own user; files must be its
+LOCAL_EMBEDDER_MIN_RAM_MB = 3800            # the core and the local embedder's ~2 GB (sizing)
 FORBIDDEN = set('"$\\`')                 # config/instance.env has no quoting rules for these
 SECRET_NAME = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSPHRASE)(_[A-Z0-9]+)?$")
 
@@ -144,16 +146,21 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(g) for g in m.groups(default="0")) if m else ()
 
 
-def sizing(ram_mb: int, disk_free_gb: float) -> dict:
+def sizing(ram_mb: int, disk_free_gb: float, embedding_provider: str = "") -> dict:
     """The graph database's memory for this machine, and whether it is big enough at all.
 
     The core needs roughly: gateway 0.6-1 GB, Memgraph (the whole graph in memory, up to
     MEMGRAPH_MEMORY_LIMIT_MB; its container may use MEMGRAPH_MEM_LIMIT), the graph server 0.4 GB,
-    everything else 0.3 GB. Below 2 GB it does not fit."""
+    everything else 0.3 GB. Below 2 GB it does not fit. The local embedder
+    (EMBEDDING_PROVIDER=local) adds about 2 GB: below 3.8 GB it does not fit either."""
     out = {"errors": [], "warnings": [], "settings": {}}
     if ram_mb < 1900:
         out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
         return out
+    if embedding_provider == "local" and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
+        out["errors"].append(f"{ram_mb} MB of memory: the local embedder (EMBEDDING_PROVIDER=local) needs about "
+                             "2 GB on top of the core, 4 GB in all. Use a machine with 4 GB or more, or let OpenAI "
+                             "embed instead: ./install secret OPENAI_API_KEY and EMBEDDING_PROVIDER=openai")
     if ram_mb < 3800:
         graph, ceiling, browser = "512", "1g", "0"
         out["warnings"].append(f"{ram_mb} MB of memory is tight: the graph is set small and the assistant's "
@@ -240,7 +247,8 @@ def split_answers(answers: dict[str, str]) -> tuple[dict, dict, dict]:
             {k: v for k, v in rest.items() if is_secret(k)})
 
 
-OPTION_KEYS = ("DATA_ROOT", "OWNER_EXTRA_NICKNAMES", "START", "WAIT_SECONDS", "SKIP_CHECKS")
+# SETUP_CODE is here so that a file carrying one has it dropped: clients never send it (and it is never stored).
+OPTION_KEYS = ("DATA_ROOT", "OWNER_EXTRA_NICKNAMES", "START", "WAIT_SECONDS", "SKIP_CHECKS", "SETUP_CODE")
 
 # -- what a fresh install starts from -------------------------------------------------------
 def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: str) -> dict[str, str]:
@@ -260,9 +268,8 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
         "RCLONE_BIN": "rclone", "PUID": str(uid), "PGID": str(gid), "DOCKER_GID": docker_gid,
         "COMPOSE_PROJECT_NAME": "mybot", "STACK_LAYOUT": "hardened", "MODULES": "auth",
         "AUTH_MODE": "local", "EDGE_BIND": "127.0.0.1",
-        # the graph server (graphiti-mcp) and the importers' default: OpenAI for both jobs
-        "GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "gpt-4o-mini",
-        "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
+        # the extraction LLM (GRAPH_LLM_*, GRAPH_MCP_LLM_*) and the embedder (EMBEDDING_*) are decided by
+        # graph_defaults, from the keys the new install has
         # a new vault is small; the sync module's safety floor is for an established one
         "RECONCILE_MIN_FS_FILES": "1",
     }
@@ -271,8 +278,9 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
 def validate_settings(s: dict[str, str]) -> list[str]:
     """Problems that would make the stack unsafe or unable to start."""
     errors = []
-    if not re.fullmatch(r"\d{4,15}", s.get("TELEGRAM_OWNER_ID", "")):
-        errors.append("TELEGRAM_OWNER_ID must be your numeric Telegram id (./install telegram-id finds it)")
+    if s.get("TELEGRAM_OWNER_ID", "") and not re.fullmatch(r"\d{4,15}", s["TELEGRAM_OWNER_ID"]):
+        errors.append("TELEGRAM_OWNER_ID must be your numeric Telegram id (./install telegram-id finds it), "
+                      "or empty for no Telegram")
     if not s.get("OWNER_NAME"):
         errors.append("OWNER_NAME is empty")
     tz = s.get("OWNER_TZ", "")
@@ -294,11 +302,198 @@ def validate_settings(s: dict[str, str]) -> list[str]:
     for key in ("PROJECT_ROOT", "VAULT_HOST_DIR", "DATA_DIR"):
         if not os.path.isabs(s.get(key, "")):
             errors.append(f"{key} must be an absolute path")
+    if s.get("AI_PROVIDER", "") not in ("",) + AI_PROVIDERS:
+        errors.append(f"AI_PROVIDER must be one of: {', '.join(AI_PROVIDERS)}")
+    elif s.get("AI_PROVIDER", "") not in ("",) + offered_providers():
+        errors.append("bad value for AI_PROVIDER: " + subscription_signin.CHATGPT_UNAVAILABLE)
+    if s.get("AI_MONTHLY_LIMIT_USD", "") and not re.fullmatch(r"[1-9]\d{0,6}", s["AI_MONTHLY_LIMIT_USD"]):
+        errors.append("AI_MONTHLY_LIMIT_USD must be a whole number of dollars, 1 or more (or empty for no limit)")
+    name = s.get("SUSLIK_PUBLIC_NAME", "")
+    if name:
+        if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}", name):
+            errors.append(f"SUSLIK_PUBLIC_NAME must be a lower-case host name (got {name!r})")
+        elif "suslik" not in csv(s.get("MODULES", "")):
+            errors.append("SUSLIK_PUBLIC_NAME needs the suslik module (MODULES=suslik)")
+    if s.get("SETUP_PAGE_ORIGIN", "") and not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", s["SETUP_PAGE_ORIGIN"]):
+        errors.append("SETUP_PAGE_ORIGIN must be an origin such as https://host (no path)")
+    errors += embedding_errors(s)
+    if s.get("GRAPH_MCP_LLM_PROVIDER", "") not in ("", "openai", "anthropic"):
+        errors.append("GRAPH_MCP_LLM_PROVIDER must be openai or anthropic (the graph server's extraction model)")
+    tls = s.get("SUSLIK_TLS", "")
+    if tls not in ("", "acme", "external"):
+        errors.append("SUSLIK_TLS must be acme or external")
+    elif tls == "external":
+        port = s.get("SUSLIK_HTTP_PORT", "")
+        if not (port.isdigit() and 1024 <= int(port) <= 65535):
+            errors.append("SUSLIK_TLS=external needs SUSLIK_HTTP_PORT between 1024 and 65535")
     return errors
+
+
+def fallback_name(name: str) -> str:
+    """a-b-c-d.sslip.io <-> a-b-c-d.nip.io (the same address under the other wildcard service); else ''."""
+    m = re.fullmatch(r"([0-9]+(?:-[0-9]+){3})\.(sslip|nip)\.io", name)
+    return f"{m.group(1)}.{'nip' if m.group(2) == 'sslip' else 'sslip'}.io" if m else ""
+
+
+def public_settings(s: dict[str, str]) -> dict[str, str]:
+    """What the public name's proxy needs, derived from SUSLIK_PUBLIC_NAME and SUSLIK_TLS."""
+    name = s.get("SUSLIK_PUBLIC_NAME", "")
+    out = {"SUSLIK_FALLBACK_NAME": fallback_name(name) if s.get("SUSLIK_TLS", "") != "external" else ""}
+    if name and s.get("SUSLIK_TLS", "") == "external":
+        out["PUBLIC_HTTP_BIND"] = f"127.0.0.1:{s.get('SUSLIK_HTTP_PORT', '')}"
+        out["PUBLIC_HTTPS_BIND"] = "127.0.0.1:8443"
+    return out
 
 
 def csv(value: str) -> list[str]:
     return [x.strip() for x in value.split(",") if x.strip()]
+
+
+AI_PROVIDERS = ("anthropic-key", "openai-key", "claude-subscription", "chatgpt-subscription")
+
+
+def offered_providers() -> tuple[str, ...]:
+    """The providers this version can set up (R17: ChatGPT's sign-in cannot be stored yet)."""
+    return tuple(p for p in AI_PROVIDERS
+                 if p != "chatgpt-subscription" or subscription_signin.CHATGPT_STORE_SUPPORTED)
+# One place for the assistant's model ids; checked against the pinned OpenClaw catalogue.
+OPENAI_BOT_MODEL = "openai/gpt-5.6"
+CHATGPT_BOT_MODEL = "openai-codex/gpt-5.6"
+CLAUDE_BOT_MODEL = "anthropic/claude-sonnet-5"
+GRAPH_COPY = ("Claude does the thinking; OpenAI turns your notes into searchable form. "
+              "Claude has no service for that part.")
+NO_OPENAI_NOTE = ("no OPENAI_API_KEY: the assistant, the vault and notes work; the knowledge graph "
+                  "cannot store or search memories until you add one (it needs embeddings): "
+                  "./install secret OPENAI_API_KEY")
+# The graph's embedder (EMBEDDING_PROVIDER) -> the secret it needs. Every provider here speaks
+# OpenAI's /v1/embeddings; one that does not also needs a client in each consumer.
+# local: the stack's own embedder service (embedder/, voyage-4-nano on the CPU), which needs no key.
+EMBEDDING_PROVIDERS = {"openai": "OPENAI_API_KEY", "openai-compatible": "EMBEDDING_API_KEY", "local": ""}
+EMBEDDING_URL = re.compile(r"^https?://[^\s\"$\\`]+$")
+# What an empty EMBEDDING_* means with EMBEDDING_PROVIDER=local (scripts/stack fills them in the same).
+LOCAL_EMBEDDER = {"EMBEDDING_MODEL": "voyage-4-nano", "EMBEDDING_DIMENSIONS": "1024",
+                  "EMBEDDING_BASE_URL": "http://embedder:8000/v1"}
+LOCAL_EMBEDDER_NAMES = ("voyage-4-nano", "MongoDB/voyage-4-nano", "voyageai/voyage-4-nano")
+LOCAL_EMBEDDER_DIMENSIONS = ("2048", "1024", "512", "256")     # its Matryoshka sizes
+
+
+def embedding_key(settings: dict[str, str]) -> str:
+    """The secret the configured embedder needs (openai unless EMBEDDING_PROVIDER says otherwise)."""
+    return EMBEDDING_PROVIDERS.get(settings.get("EMBEDDING_PROVIDER") or "openai", "")
+
+
+def embedding_errors(s: dict[str, str]) -> list[str]:
+    errors = []
+    provider = s.get("EMBEDDING_PROVIDER", "")
+    if provider not in ("",) + tuple(EMBEDDING_PROVIDERS):
+        errors.append(f"EMBEDDING_PROVIDER must be one of: {', '.join(EMBEDDING_PROVIDERS)}")
+    dims = s.get("EMBEDDING_DIMENSIONS", "")
+    if dims and not (re.fullmatch(r"\d{1,4}", dims) and 64 <= int(dims) <= 8192):
+        errors.append(f"EMBEDDING_DIMENSIONS must be a whole number from 64 to 8192 (got {dims!r})")
+    url = s.get("EMBEDDING_BASE_URL", "")
+    if url and not EMBEDDING_URL.match(url):
+        errors.append("EMBEDDING_BASE_URL must be an http(s):// address such as https://host/v1")
+    elif provider == "openai-compatible" and not url:
+        errors.append("EMBEDDING_PROVIDER=openai-compatible needs EMBEDDING_BASE_URL (its /v1 address)")
+    if provider == "local":
+        if s.get("EMBEDDING_MODEL", "") not in ("",) + LOCAL_EMBEDDER_NAMES:
+            errors.append("EMBEDDING_PROVIDER=local runs voyage-4-nano: set EMBEDDING_MODEL=voyage-4-nano or leave it empty")
+        if dims and dims not in LOCAL_EMBEDDER_DIMENSIONS:
+            errors.append(f"EMBEDDING_PROVIDER=local makes vectors of {', '.join(LOCAL_EMBEDDER_DIMENSIONS)} "
+                          f"dimensions: set EMBEDDING_DIMENSIONS to one of them or leave it empty (1024)")
+    return errors
+
+
+# The graph's extraction LLM: graphiti-mcp (GRAPH_MCP_LLM_PROVIDER, graphiti/config.yaml) and the importers
+# (GRAPH_LLM_*). graphiti's Anthropic client takes an API key only: it sends no OAuth beta header and none of
+# the Claude Code system block a subscription token needs, so a Claude subscription alone cannot extract.
+GRAPH_ANTHROPIC_MODEL = "claude-haiku-5-5"          # the cheap Claude model, in the pinned OpenClaw catalogue
+GRAPH_OPENAI_MODEL = "gpt-4o-mini"
+GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "EMBEDDING_API_KEY")
+EXTRACTION_KEY = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+EXTRACTION_SETTINGS = {
+    "openai": {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": GRAPH_OPENAI_MODEL,
+               "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
+               "GRAPH_MCP_LLM_PROVIDER": "openai", "GRAPH_MCP_LLM_MODEL": GRAPH_OPENAI_MODEL},
+    "anthropic": {"GRAPH_LLM_PROVIDER": "anthropic", "GRAPH_LLM_MODEL": GRAPH_ANTHROPIC_MODEL,
+                  "GRAPH_LLM_BASE_URL": "https://api.anthropic.com",
+                  "GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": GRAPH_ANTHROPIC_MODEL},
+}
+OPENAI_EMBEDDER = {"EMBEDDING_PROVIDER": "openai", "EMBEDDING_MODEL": "text-embedding-3-large",
+                   "EMBEDDING_DIMENSIONS": "1536", "EMBEDDING_BASE_URL": ""}
+LOCAL_EMBEDDER_SETTINGS = {"EMBEDDING_PROVIDER": "local", **LOCAL_EMBEDDER}
+
+
+def extraction_provider(settings: dict[str, str]) -> str:
+    """Who extracts for graphiti-mcp: anthropic when the settings say so, else OpenAI (the server's default)."""
+    return "anthropic" if settings.get("GRAPH_MCP_LLM_PROVIDER") == "anthropic" else "openai"
+
+
+def graph_keys(settings: dict[str, str]) -> list[str]:
+    """The secrets the graph needs: its embedder's (none for the local one) and its extraction LLM's
+    (OpenAI's unless GRAPH_MCP_LLM_PROVIDER=anthropic). An unknown embedder gives [""], which no set of
+    secrets satisfies (validate_settings names the problem)."""
+    if (settings.get("EMBEDDING_PROVIDER") or "openai") not in EMBEDDING_PROVIDERS:
+        return [""]
+    return [k for k in dict.fromkeys([embedding_key(settings), EXTRACTION_KEY[extraction_provider(settings)]]) if k]
+
+
+def graph_notes(secrets_set: set[str], settings: dict[str, str], copy: bool) -> list[str]:
+    """Why the graph is off, if it is: the OpenAI note as it always was, or the missing keys named."""
+    if (settings.get("EMBEDDING_PROVIDER") or "openai") not in EMBEDDING_PROVIDERS:
+        return []                              # an unknown provider is validate_settings' to report
+    key, extractor = embedding_key(settings), EXTRACTION_KEY[extraction_provider(settings)]
+    missing = [k for k in graph_keys(settings) if k not in secrets_set]
+    if not missing:
+        return []
+    if missing == ["OPENAI_API_KEY"] and key == extractor == "OPENAI_API_KEY":
+        return [f"{NO_OPENAI_NOTE}. {GRAPH_COPY}" if copy else NO_OPENAI_NOTE]
+    why = {extractor: "fact extraction's"}
+    if key:
+        why[key] = f"its embedder's ({settings.get('EMBEDDING_PROVIDER')})" if key != extractor else \
+            "its embedder's and fact extraction's"
+    note = (f"no {' or '.join(missing)}: the assistant, the vault and notes work; the knowledge graph cannot "
+            f"store or search memories until you add {' and '.join(why[k] for k in missing)} key: "
+            + "; ".join(f"./install secret {k}" for k in missing))
+    return [f"{note}. {GRAPH_COPY}" if copy and "OPENAI_API_KEY" in missing else note]
+
+
+def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str], ram_mb: int | None = None
+                   ) -> tuple[dict[str, str], list[str]]:
+    """What a NEW install's embedder and extraction LLM are, from the AI provider and the keys it has.
+    Settings the answers already carry are left alone (they win); the result is only the rest.
+    OpenAI key: OpenAI embeds (text-embedding-3-large at 1536). No OpenAI key: the stack's own CPU embedder.
+    Extraction follows the AI provider: Anthropic key -> Claude, OpenAI key -> OpenAI; a subscription
+    provider uses an API key of the same family if one was given, and a ChatGPT subscription only OpenAI's."""
+    has_openai, has_claude = "OPENAI_API_KEY" in secrets_set, "ANTHROPIC_API_KEY" in secrets_set
+    out: dict[str, str] = {}
+    notes: list[str] = []
+    if not any(k in given for k in OPENAI_EMBEDDER):
+        if has_openai:
+            out.update(OPENAI_EMBEDDER)
+        elif ram_mb is not None and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
+            out.update(OPENAI_EMBEDDER)
+            notes.append(f"{ram_mb} MB of memory: the graph's own embedder needs a machine with 4 GB or more, so "
+                         "the graph stays off here until you give OpenAI the embedding: ./install secret OPENAI_API_KEY")
+        else:
+            out.update(LOCAL_EMBEDDER_SETTINGS)
+    if provider == "openai-key" or provider == "chatgpt-subscription":
+        who = "openai" if has_openai else ""
+    elif provider == "anthropic-key" or provider == "claude-subscription":
+        who = "anthropic" if has_claude else ("openai" if has_openai else "")
+    else:
+        who = "openai" if has_openai else ("anthropic" if has_claude else "")
+    for key, value in EXTRACTION_SETTINGS[who or "openai"].items():
+        if key not in given:
+            out[key] = value
+    return out, notes
+
+
+def graph_state(secrets_set: set[str], settings: dict[str, str] | None = None) -> str:
+    """'on' when the graph has the keys it needs (graph_keys: the configured embedder's and its extraction
+    LLM's), else why it is off. The off value is contract §1's, whichever key is missing."""
+    keys = graph_keys(settings or {})
+    return "on" if all(k and k in secrets_set for k in keys) else "off-no-openai-key"
 
 
 def llm_plan(secrets_set: set[str], settings: dict[str, str]) -> dict:
@@ -319,10 +514,28 @@ def llm_plan(secrets_set: set[str], settings: dict[str, str]) -> dict:
         out["errors"].append("the assistant needs one model key: ANTHROPIC_API_KEY, or OPENAI_API_KEY with "
                              "BOT_MODEL=openai/<model id>, or BOT_LLM_BASE_URL + BOT_LLM_API_KEY for an "
                              "OpenAI-compatible endpoint of your own")
-    if "OPENAI_API_KEY" not in secrets_set:
-        out["notes"].append("no OPENAI_API_KEY: the assistant, the vault and notes work; the knowledge graph "
-                            "cannot store or search memories until you add one (it needs embeddings): "
-                            "./install secret OPENAI_API_KEY")
+    out["notes"] += graph_notes(secrets_set, settings, copy=False)
+    return out
+
+
+def ai_plan(provider: str, secrets_set: set[str], settings: dict[str, str]) -> dict:
+    """llm_plan for a named AI provider. Empty provider: exactly llm_plan."""
+    if not provider:
+        return llm_plan(secrets_set, settings)
+    out = {"errors": [], "notes": [], "settings": {}}
+    table = {"anthropic-key": ("ANTHROPIC_API_KEY", CLAUDE_BOT_MODEL),
+             "openai-key": ("OPENAI_API_KEY", OPENAI_BOT_MODEL),
+             "claude-subscription": ("", CLAUDE_BOT_MODEL),
+             "chatgpt-subscription": ("", CHATGPT_BOT_MODEL)}
+    if provider not in table:
+        out["errors"].append(f"AI_PROVIDER must be one of: {', '.join(AI_PROVIDERS)}")
+        return out
+    key, model = table[provider]
+    if key and key not in secrets_set:
+        out["errors"].append(f"AI_PROVIDER={provider} needs {key}")
+    if not settings.get("BOT_MODEL", "").startswith(model.split("/")[0] + "/"):
+        out["settings"]["BOT_MODEL"] = model
+    out["notes"] += graph_notes(secrets_set, settings, copy=True)
     return out
 
 
@@ -389,7 +602,7 @@ MODULES: dict[str, dict] = {
                 "(docs/modules/people.md)",
     },
     "proactive": {
-        "what": "morning brief, promise tracking and nudges on Telegram",
+        "what": "morning brief, promise tracking and nudges on Telegram or in the Suslik app",
         "secrets": ["ANTHROPIC_API_KEY"], "requires": [],
         "next": "Nothing to sign in to. Quiet hours and the brief time follow OWNER_TZ (docs/modules/proactive.md)",
     },
@@ -411,6 +624,12 @@ MODULES: dict[str, dict] = {
         "secrets": [], "requires": ["auth"],
         "next": "It stays off until you finish: scripts/selfadmin enroll (adds an approval code to your "
                 "authenticator app), then scripts/selfadmin on. Read docs/SELF_ADMIN.md first",
+    },
+    "suslik": {
+        "what": "the Suslik server: the apps' gateway (chats, inbox, pairing); public over HTTPS when "
+                "SUSLIK_PUBLIC_NAME is set",
+        "secrets": [], "requires": [],
+        "next": "Pair an app: ./install module login suslik prints a pairing link and code (docs/modules/suslik.md)",
     },
     "logins": {
         "what": "sign-ins with your password manager's saved logins (Proton Pass, Bitwarden or Vaultwarden), "
@@ -467,6 +686,8 @@ STATES: dict[str, tuple[str, str]] = {
     "meetings": ("experimental", "never run by the test: transcription needs real ElevenLabs and Anthropic keys and "
                                  "a recorder; the server's own tests run in CI (the suslik workflow). Upload one "
                                  "recording and read ./install doctor meetings"),
+    "suslik": ("experimental", "pairing and the gateway are tested; Google push is off on self-built servers "
+                               "(no Firebase key)"),
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
@@ -548,7 +769,12 @@ def set_secrets(values: dict[str, str]) -> None:
     write_file(SECRETS_ENV, merge_env(text, values, quote=lambda v: v), 0o600)
 
 
+MEETINGS_URL_IN_STACK = "http://meeting-sync:8000"
+
+
 def set_settings(values: dict[str, str]) -> None:
+    if "MODULES" in values:        # the Suslik server reaches meetings only when that module runs
+        values = {**values, "SUSLIK_MEETINGS_URL": MEETINGS_URL_IN_STACK if "meetings" in csv(values["MODULES"]) else ""}
     write_file(INSTANCE_ENV, merge_env(read_file(INSTANCE_ENV) or read_file(EXAMPLE_ENV), values))
 
 
@@ -631,7 +857,7 @@ def machine_facts() -> dict:
     return facts
 
 
-def check_machine(facts: dict) -> tuple[list[str], list[str], dict]:
+def check_machine(facts: dict, embedding_provider: str = "") -> tuple[list[str], list[str], dict]:
     """(errors, warnings, sizing settings)"""
     errors, warnings = [], []
     if sys.version_info < (3, 9):
@@ -652,7 +878,7 @@ def check_machine(facts: dict) -> tuple[list[str], list[str], dict]:
     for tool in ("bash", "git"):
         if not shutil.which(tool):
             errors.append(f"{tool} is not installed")
-    size = sizing(facts["ram_mb"], facts["disk_gb"])
+    size = sizing(facts["ram_mb"], facts["disk_gb"], embedding_provider)
     return errors + size["errors"], warnings + size["warnings"], size["settings"]
 
 
@@ -741,37 +967,51 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
         tz_default = "UTC"
     settings["OWNER_TZ"] = asker.ask("OWNER_TZ", "Your time zone (IANA name)", tz_default)
 
-    say("\n— Telegram —")
+    say("\n— Telegram (optional) —")
     secrets: dict[str, str] = {}
     have = secret_names()
-    token = asker.ask("TELEGRAM_BOT_TOKEN", "Bot token from @BotFather", "kept" if "TELEGRAM_BOT_TOKEN" in have else "",
+    token = asker.ask("TELEGRAM_BOT_TOKEN", "Telegram bot token from @BotFather (empty: no Telegram, use the Suslik apps)",
+                      "kept" if "TELEGRAM_BOT_TOKEN" in have else "",
                       secret=True, help_text="  Create a bot: message @BotFather, send /newbot, copy the token it gives you.")
     if token and token != "kept":
         secrets["TELEGRAM_BOT_TOKEN"] = token
-    elif "TELEGRAM_BOT_TOKEN" not in have:
-        raise Stop("TELEGRAM_BOT_TOKEN is needed (from @BotFather)")
-    owner = asker.ask("TELEGRAM_OWNER_ID", "Your numeric Telegram id (empty: find it by messaging the bot)",
+    has_token = bool(token) or "TELEGRAM_BOT_TOKEN" in have
+    owner = asker.ask("TELEGRAM_OWNER_ID", "Your numeric Telegram id (empty: find it by messaging the bot)"
+                      if has_token else "Your numeric Telegram id (only with a bot token; empty: none)",
                       current.get("TELEGRAM_OWNER_ID", "") if not first_run else "",
                       check=lambda v: None if re.fullmatch(r"\d{4,15}", v) else "digits only")
-    if not owner:
+    if has_token and not owner:
         if not asker.interactive:
-            raise Stop("TELEGRAM_OWNER_ID is needed in the answers file (./install telegram-id finds it)")
+            raise Stop("TELEGRAM_OWNER_ID is needed when TELEGRAM_BOT_TOKEN is set (./install telegram-id finds it)")
         real = secrets.get("TELEGRAM_BOT_TOKEN") or parse_env(read_file(SECRETS_ENV)).get("TELEGRAM_BOT_TOKEN", "")
         owner = discover_telegram_id(real, given_settings.get("TELEGRAM_API_ROOT", current.get("TELEGRAM_API_ROOT", "")))
+    if owner and not has_token:
+        raise Stop("TELEGRAM_BOT_TOKEN is needed when TELEGRAM_OWNER_ID is set (from @BotFather), "
+                   "or leave both empty for no Telegram")
     settings["TELEGRAM_OWNER_ID"] = owner
-    if first_run or not current.get("TELEGRAM_EXPORT_SELF_ID"):
+    if owner and (first_run or not current.get("TELEGRAM_EXPORT_SELF_ID")):
         settings["TELEGRAM_EXPORT_SELF_ID"] = owner
 
     say("\n— Model keys —")
     for key, question, text in (
             ("ANTHROPIC_API_KEY", "Anthropic API key (the assistant; empty to skip)",
              "  The assistant needs ONE of: an Anthropic key, an OpenAI key, or your own OpenAI-compatible endpoint.\n"
-             "  The knowledge graph additionally needs an OpenAI key (embeddings). With both, everything works."),
-            ("OPENAI_API_KEY", "OpenAI API key (graph memory, voice notes; empty to skip)", "")):
+             "  The knowledge graph runs on an Anthropic key alone (it embeds on this machine, about 2 GB of memory);\n"
+             "  an OpenAI key makes OpenAI do the embedding instead."),
+            ("OPENAI_API_KEY", "OpenAI API key (embeddings for graph memory, voice notes; empty to skip)", "")):
         value = asker.ask(key, question, "kept" if key in have else "", secret=True, help_text=text)
         if value and value != "kept":
             secrets[key] = value
     secrets.update({k: v for k, v in given_secrets.items() if v and k not in secrets})
+    offered = offered_providers()
+    provider = asker.ask("AI_PROVIDER", "AI provider: " + ", ".join(offered) + " (empty: whatever the keys allow)",
+                         current.get("AI_PROVIDER", "") or ("anthropic-key" if asker.interactive and (
+                             "ANTHROPIC_API_KEY" in have or "ANTHROPIC_API_KEY" in secrets) else ""),
+                         check=lambda v: None if v in offered else "one of " + ", ".join(offered))
+    limit = asker.ask("AI_MONTHLY_LIMIT_USD", "Monthly AI spend limit in whole dollars (empty: no limit)",
+                      current.get("AI_MONTHLY_LIMIT_USD", ""),
+                      check=lambda v: None if re.fullmatch(r"[1-9]\d{0,6}", v) else "a whole number of dollars, 1 or more")
+    settings["AI_PROVIDER"], settings["AI_MONTHLY_LIMIT_USD"] = provider, limit
 
     say("\n— Modules —")
     wanted = csv(asker.answers["MODULES"]) if "MODULES" in asker.answers else None
@@ -783,17 +1023,32 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     given_settings.pop("MODULES", None)
     settings.update(given_settings)                       # explicit answers win over what was derived
     settings["MODULES"] = ",".join(with_requirements(wanted))
+    if first_run:                                         # an install that has settings keeps them: changing would need a re-embed
+        found, why = graph_defaults(provider, have | set(secrets), given_settings, facts.get("ram_mb"))
+        settings.update(found)
+        graph_notes_now = why
+    else:
+        graph_notes_now = []
     for line in licence_notices([m for m in csv(settings["MODULES"]) if m not in csv(current.get("MODULES", ""))]):
         say(line)
 
     merged = {**parse_env(read_file(EXAMPLE_ENV)), **current, **settings}
-    plan = llm_plan(have | set(secrets), merged)
+    public = public_settings(merged)
+    settings.update(public)
+    merged.update(public)
+    plan = ai_plan(merged.get("AI_PROVIDER", ""), have | set(secrets), merged)
+    plan["settings"]["GRAPH_STATE"] = graph_state(have | set(secrets), merged)
     settings.update(plan["settings"])
     merged.update(plan["settings"])
     problems = validate_settings(merged) + plan["errors"]
     if problems:
         raise Stop("cannot continue:\n  - " + "\n  - ".join(problems))
-    return settings, secrets, plan["notes"]
+    return settings, secrets, graph_notes_now + plan["notes"]
+
+
+# Data directories of root containers with every capability dropped (public-edge's certificate
+# store): without CAP_DAC_OVERRIDE such a root cannot read a uid-1000 0700 tree, so they stay root's.
+ROOT_OWNED_DATA = ("public-edge",)
 
 
 def take_ownership(settings: dict[str, str]) -> None:
@@ -802,8 +1057,19 @@ def take_ownership(settings: dict[str, str]) -> None:
         return
     for path in (settings["VAULT_HOST_DIR"], settings["DATA_DIR"]):
         os.makedirs(path, exist_ok=True)
-    for path in (ROOT, settings["VAULT_HOST_DIR"], settings["DATA_DIR"]):
-        subprocess.run(["chown", "-R", f"{CONTAINER_UID}:{CONTAINER_UID}", path], check=True)
+    owner = f"{CONTAINER_UID}:{CONTAINER_UID}"
+    data = settings["DATA_DIR"]
+    for path in (ROOT, settings["VAULT_HOST_DIR"]):
+        subprocess.run(["chown", "-R", owner, path], check=True)
+    subprocess.run(["chown", owner, data], check=True)
+    for entry in sorted(os.listdir(data)):
+        if entry not in ROOT_OWNED_DATA:
+            subprocess.run(["chown", "-R", owner, os.path.join(data, entry)], check=True)
+    for entry in ROOT_OWNED_DATA:
+        # Also when DATA_DIR sits inside the checkout, or an older installer handed it over.
+        path = os.path.join(data, entry)
+        if os.path.isdir(path) and not os.path.islink(path):
+            subprocess.run(["chown", "-R", "0:0", path], check=True)
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", ROOT], check=False)
     say(f"  running as root: the checkout and the data directories now belong to user {CONTAINER_UID}")
 
@@ -888,7 +1154,10 @@ def next_steps(settings: dict[str, str], notes: list[str]) -> None:
     state = settings.get("STATE_DIR") or os.path.join(ROOT, "state")
     fmt = {**settings, "STATE": state}
     say("\nWhat to do next")
-    say("  1. Send your bot a message on Telegram. It answers only the Telegram id you gave.")
+    if settings.get("TELEGRAM_OWNER_ID"):
+        say("  1. Send your bot a message on Telegram. It answers only the Telegram id you gave.")
+    else:
+        say("  1. Open the Suslik app and pair it: ./install module login suslik")
     step = 2
     for name in csv(settings.get("MODULES", "")):
         say(f"  {step}. {name}: " + MODULES[name]["next"].format_map(_Blank(fmt)))
@@ -915,7 +1184,8 @@ def cmd_install(args: list[str]) -> int:
     asker = Asker(answers)
     say("Checking this machine...")
     facts = machine_facts()
-    errors, warnings, size_settings = check_machine(facts)
+    errors, warnings, size_settings = check_machine(facts, (answers or {}).get("EMBEDDING_PROVIDER")
+                                                    or settings_now().get("EMBEDDING_PROVIDER", ""))
     for w in warnings:
         say(f"  warning: {w}")
     if errors and (answers or {}).get("SKIP_CHECKS") != "yes":
@@ -932,6 +1202,9 @@ def cmd_install(args: list[str]) -> int:
         say("Not starting (START=no). Start with: scripts/stack-init.py && scripts/stack up -d --build")
         return 0
     apply(settings)
+    if (answers or {}).get("WAIT_SECONDS") == "0":
+        say("Started; not waiting (WAIT_SECONDS=0).")
+        return 0
     wait = int((answers or {}).get("WAIT_SECONDS", "600"))
     say(f"Waiting for the services to report healthy (up to {wait // 60} min)...")
     bad = wait_healthy(wait)
@@ -946,7 +1219,7 @@ def cmd_install(args: list[str]) -> int:
 
 def cmd_check(_args: list[str]) -> int:
     facts = machine_facts()
-    errors, warnings, size = check_machine(facts)
+    errors, warnings, size = check_machine(facts, settings_now().get("EMBEDDING_PROVIDER", ""))
     say(f"Docker {'.'.join(map(str, facts['docker'])) or 'missing'}, Compose "
         f"{'.'.join(map(str, facts['compose'])) or 'missing'}, {facts['ram_mb']} MB memory, "
         f"{facts['disk_gb']:.0f} GB free, user id {facts['uid']}")
@@ -1134,6 +1407,27 @@ def module_setup(name: str, settings: dict[str, str]) -> None:
         say("  backup: the repository is ready.")
 
 
+def suslik_login(settings: dict[str, str]) -> int:
+    """Print a pairing link and code for the apps (contract: landing link and suslik:// link)."""
+    host = settings.get("SUSLIK_PUBLIC_NAME", "")
+    if not host:
+        raise Stop("set SUSLIK_PUBLIC_NAME in config/instance.env first: the apps pair with that name")
+    r = stack("exec", "-T", "suslik-gateway", "suslik-admin", "pair-code", check=False, quiet=True)
+    try:
+        made = json.loads((r.stdout or "").strip().splitlines()[-1])
+        code, expires = str(made["pair_code"]), int(made["pair_expires"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise Stop("the Suslik server did not make a pairing code (is it running? ./install status)")
+    origin = f"https://{host}"
+    left = max(0, expires - int(time.time())) // 60
+    when = time.strftime("%H:%M", time.localtime(expires))
+    say(f"Pair an app with this server (one use per device, valid until {when}; about {left} minutes):\n"
+        f"  Open on the phone:  {origin}/pair?code={code}\n"
+        f"  App link:           suslik://pair?server={urllib.parse.quote(origin, safe='')}&code={code}\n"
+        f"  Code:               {code}")
+    return 0
+
+
 def module_login(name: str, settings: dict[str, str]) -> int:
     project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
     if name == "whatsapp":
@@ -1182,6 +1476,8 @@ def module_login(name: str, settings: dict[str, str]) -> int:
     if name == "logins":
         return run([sys.executable, os.path.join(ROOT, "scripts", "logins"), "login", *sys.argv[4:]],
                    check=False).returncode
+    if name == "suslik":
+        return suslik_login(settings)
     say(f"{name} has no sign-in step. " + MODULES[name]["next"].format_map(_Blank(settings)))
     return 0
 
@@ -1204,8 +1500,10 @@ def doctor_core(settings: dict[str, str], states: dict) -> bool:
     ok &= _check("TELEGRAM_BOT_TOKEN" in have, "bot token is set", "./install secret TELEGRAM_BOT_TOKEN")
     plan = llm_plan(have, merged)
     ok &= _check(not plan["errors"], "a model key for the assistant is set", "; ".join(plan["errors"]))
-    _check("OPENAI_API_KEY" in have, "OpenAI key for graph memory is set",
-           "the graph cannot store or search without it: ./install secret OPENAI_API_KEY", advice=True)
+    for key in graph_keys(merged):
+        _check(key in have, {"OPENAI_API_KEY": "OpenAI", "ANTHROPIC_API_KEY": "Anthropic"}.get(key, key)
+               + " key for graph memory is set",
+               f"the graph cannot store or search without it: ./install secret {key}", advice=True)
     for svc in ("openclaw-gateway", "memgraph", "graphiti-mcp", "graphiti-proxy", "graph-tools",
                 "graph-tools-proxy", "scheduler", "docker-proxy"):
         state, health = states.get(svc, ("missing", ""))
@@ -1484,9 +1782,27 @@ def cmd_secret(args: list[str]) -> int:
         raise Stop("empty value; nothing changed")
     set_secrets({args[0]: value})
     say(f"{args[0]} stored in secrets.env.")
+    graph_changed = update_graph_state()
     if "--no-start" not in args:
         run(["bash", os.path.join(ROOT, "scripts", "sync-secrets.sh")], check=False)
+        if graph_changed and "suslik" in csv(settings_now().get("MODULES", "")):
+            # SUSLIK_GRAPH_STATE is the gateway's environment: recreate it so /graphs and its notice follow
+            stack("up", "-d", "--no-deps", "suslik-gateway", quiet=True, check=False)
     return 0
+
+
+def update_graph_state() -> bool:
+    """Recompute GRAPH_STATE after a secret changed (./install computes it otherwise); True if it changed.
+    An install from before GRAPH_STATE existed has none and keeps compose's default (on)."""
+    current = settings_now()
+    if "GRAPH_STATE" not in current:
+        return False
+    state = graph_state(secret_names(), {**parse_env(read_file(EXAMPLE_ENV)), **current})
+    if state == current["GRAPH_STATE"]:
+        return False
+    set_settings({"GRAPH_STATE": state})
+    say(f"  the knowledge graph is now {'on' if state == 'on' else 'off (' + state + ')'}.")
+    return True
 
 
 def cmd_auth(args: list[str]) -> int:

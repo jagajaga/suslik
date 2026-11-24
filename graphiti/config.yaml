@@ -1,4 +1,4 @@
-# Graphiti MCP config for suslik (Phase 4) — Memgraph + OpenAI.
+# Graphiti MCP config for suslik (Phase 4) — Memgraph + OpenAI or Anthropic.
 # Mounted into the graphiti-mcp container at $CONFIG_PATH (/app/mcp/config/config.yaml).
 # All credentials come from the container env (.env + secrets.env) via ${VAR} expansion.
 
@@ -7,23 +7,35 @@ server:
   host: "0.0.0.0"
   port: 8000
 
+# The extraction LLM follows config/instance.env GRAPH_MCP_LLM_PROVIDER / GRAPH_MCP_LLM_MODEL (compose
+# passes them in; ./install sets them from the AI provider). Unset: OpenAI with gpt-4o-mini. An unset
+# key of the provider that is not used is not an error.
 llm:
-  provider: "openai"
-  model: "gpt-4o-mini"        # cheap extraction model (user's choice)
+  provider: ${GRAPH_MCP_LLM_PROVIDER:openai}
+  model: ${GRAPH_MCP_LLM_MODEL:gpt-4o-mini}   # cheap extraction model
   max_tokens: 4096
   providers:
     openai:
       api_key: ${OPENAI_API_KEY}
       api_url: ${OPENAI_API_URL:https://api.openai.com/v1}
+    anthropic:
+      api_key: ${ANTHROPIC_API_KEY}
 
+# The graph's embedder: config/instance.env EMBEDDING_* (compose passes them in). "openai" is the
+# server's client for any endpoint speaking OpenAI's /v1/embeddings. With another embedder its key
+# arrives as EMBEDDER__PROVIDERS__OPENAI__API_KEY (scripts/stack-init.py), which wins over this file.
+# EMBEDDING_PROVIDER=local is the stack's own embedder service (voyage-4-nano, embedder/): scripts/stack
+# fills in its model, size and address. graphiti-core's embedder has no query/document distinction,
+# so this server's searches embed the question with the document prompt too (the embedder's
+# default); graph-tools asks for the query prompt.
 embedder:
   provider: "openai"
-  model: "text-embedding-3-small"
-  dimensions: 1536
+  model: ${EMBEDDING_MODEL:text-embedding-3-small}
+  dimensions: ${EMBEDDING_DIMENSIONS:1536}
   providers:
     openai:
       api_key: ${OPENAI_API_KEY}
-      api_url: ${OPENAI_API_URL:https://api.openai.com/v1}
+      api_url: ${EMBEDDING_BASE_URL:https://api.openai.com/v1}
 
 # The graph is Memgraph. "neo4j" is the name of the MCP server's Bolt provider; the image's patched
 # graphiti-core (graphiti/memgraph) builds the Memgraph driver from these settings.

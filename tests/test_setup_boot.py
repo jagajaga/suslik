@@ -1,0 +1,597 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The unattended boot driver: certificate, install, database, assistant, suslik. Every external effect
+(commands, TLS, sleeping, the clock, the sign-in) is a fake; nothing starts a container."""
+import importlib.util
+import json
+import os
+import stat
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sb = _load("setup_boot", "scripts/setup_boot.py")
+status = _load("setup_status_t", "stack/setup/status.py")
+installer = _load("installer_t", "scripts/installer.py")
+
+CODE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST"[:52]
+ANTHROPIC = "sk-ant-api03-SECRETSECRETSECRET"
+PS_ALL_OK = [{"Service": s, "State": "running", "Health": h} for s, h in
+             [("memgraph", "healthy"), ("openclaw-gateway", "healthy"), ("suslik-gateway", "healthy"),
+              ("public-edge", ""), ("setup-status", "")]]
+OWNER = {"username": "owner", "password": "pw-secret-value", "totp_uri": "otpauth://totp/x?secret=Y"}
+PAIR = {"pair_code": "ABCD2345", "pair_expires": 1795000900}
+
+
+class Fake:
+    def __init__(self):
+        self.calls = []
+        self.ps = PS_ALL_OK
+        self.rules = []          # (predicate(argv), (rc, output) or callable)
+        self.installs = 0
+
+    def __call__(self, argv, input=None):
+        self.calls.append(list(argv))
+        for pred, answer in self.rules:
+            if pred(argv):
+                rule = answer(argv) if callable(answer) else answer
+                if rule is not None:
+                    return rule
+        j = " ".join(argv)
+        if argv[:4] == ["ip", "-4", "route", "get"]:
+            return 0, "1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.7 uid 0\n"
+        if j.endswith(" ps -a --format json"):
+            return 0, json.dumps(self.ps)
+        if "setup-owner" in j:
+            return 0, json.dumps(OWNER) + "\n"
+        if "pair-code" in j:
+            return 0, json.dumps(PAIR) + "\n"
+        return 0, ""
+
+    def index(self, *needles, start=0):
+        for i, c in enumerate(self.calls[start:], start):
+            if all(n in " ".join(c) for n in needles):
+                return i
+        return -1
+
+
+class World:
+    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None):
+        self.tmp = tmp_path
+        self.state = tmp_path / "state"
+        self.state.mkdir()
+        self.fake = Fake()
+        self.t = [1_000_000]
+        self.on_sleep = []
+        self.connected = set(names)
+        self.cloud = tmp_path / "answers.env"
+        if cloud is not None:
+            self.cloud.write_text(cloud)
+        self.signed, self.signed_at = [], []
+        self.chowned, self.links = [], []
+        self.private = tmp_path / "state.private"
+        self.setup = status.SetupDir(str(self.state))
+        self.boot = sb.Boot(self.setup, CODE, self.fake, self.connect, self.sleep, lambda: self.t[0],
+                            signin=signin or (lambda *a: self.signed.append(a[0]) or self.signed_at.append(len(self.fake.calls))),
+                            chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
+                            root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud))
+
+    def connect(self, host, port, server_hostname):
+        if server_hostname not in self.connected:
+            raise OSError("no certificate")
+
+    def sleep(self, s):
+        self.t[0] += s
+        if self.on_sleep:
+            self.on_sleep.pop(0)()
+
+
+ANSWERS = f"OWNER_NAME=Sam\nOWNER_TZ=Europe/Berlin\nAI_PROVIDER=anthropic-key\nANTHROPIC_API_KEY={ANTHROPIC}\n"
+
+
+def test_sslip_name_and_private_addresses():
+    assert sb.sslip_name("203.0.113.7") == "203-0-113-7.sslip.io"
+    for src in ("10.0.0.5", "192.168.1.2", "172.16.0.9", "100.64.1.1", "127.0.0.1", "169.254.3.3"):
+        with pytest.raises(sb.BootError, match="public IPv4"):
+            sb.public_ipv4(lambda argv, input=None, s=src: (0, f"1.1.1.1 via x dev eth0 src {s} uid 0\n"))
+    assert sb.public_ipv4(Fake()) == "203.0.113.7"
+
+
+def test_merge_answers_fills_what_the_server_knows():
+    m = sb.merge_answers({"AI_PROVIDER": "anthropic-key", "SETUP_CODE": "X", "SUSLIK_FETCH_TOKEN": "t",
+                          "MODULES": "core"}, "a.sslip.io", "https://page.example")
+    assert m["MODULES"] == "suslik,proactive" and m["WAIT_SECONDS"] == "0" and m["START"] == "yes"
+    assert m["DATA_ROOT"] == sb.DATA_ROOT and m["SUSLIK_PUBLIC_NAME"] == "a.sslip.io"
+    assert m["SETUP_PAGE_ORIGIN"] == "https://page.example"
+    assert "SETUP_CODE" not in m and "SUSLIK_FETCH_TOKEN" not in m
+    assert sb.merge_answers({"AI_PROVIDER": "openai-key"}, "a", "https://p")["MODULES"] == "suslik"
+    kept = sb.merge_answers({"SUSLIK_PUBLIC_NAME": "mine.example", "SETUP_PAGE_ORIGIN": "https://o"}, "a", "https://p")
+    assert kept["SUSLIK_PUBLIC_NAME"] == "mine.example" and kept["SETUP_PAGE_ORIGIN"] == "https://o"
+
+
+def test_redact_hides_secrets_codes_and_secret_lines():
+    text = f"x {ANTHROPIC} y {CODE}\nOPENAI_API_KEY=sk-x123\nexport GITHUB_TOKEN=abc\nshort=1 hi\nNAME=fine"
+    out = sb.redact(text, [ANTHROPIC, CODE, "short"])
+    assert ANTHROPIC not in out and CODE not in out and "sk-x123" not in out and "=abc" not in out
+    assert "[hidden]" in out and "NAME=fine" in out and "short=1 hi" in out   # under 8 chars: not a secret
+
+
+def test_certificate_ready_uses_the_name_and_system_trust():
+    seen = []
+    assert sb.certificate_ready("a.sslip.io", lambda h, p, server_hostname: seen.append((h, p, server_hostname)))
+    assert seen == [("127.0.0.1", 443, "a.sslip.io")]
+    def refuse(h, p, server_hostname):
+        raise OSError("x")
+    assert sb.certificate_ready("a", refuse) is False
+
+
+def test_the_public_python_is_only_what_compose_pins(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.certificate()
+    pinned = [t for c in w.fake.calls if c[:3] == ["docker", "run", "-d"] for t in c if "@sha256:" in t]
+    assert len(pinned) == 2
+    compose = open(os.path.join(ROOT, "stack/compose.yml")).read()
+    assert pinned and all(p in compose and "@sha256:" in p for p in pinned)
+
+
+def test_certificate_serves_status_through_the_boot_edge(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.certificate()
+    cf = (w.private / "edge" / "Caddyfile").read_text()
+    assert "203-0-113-7.sslip.io" in cf and "respond 503" in cf and "suslik-gateway" not in cf
+    status_run = next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
+    for want in ("--read-only", "--network", "suslik-setup", "setup-status", "1234:1235"):
+        assert want in status_run
+    assert "SETUP_PAGE_ORIGIN=https://jagajaga.github.io" in status_run
+    edge = next(c for c in w.fake.calls if "suslik-setup-edge" in c and "run" in c)
+    assert "80:80" in edge and "443:443" in edge
+    assert w.boot.server_name == "203-0-113-7.sslip.io"
+
+
+def test_external_tls_serves_status_on_loopback(tmp_path):
+    w = World(tmp_path, cloud="SUSLIK_TLS=external\nSUSLIK_HTTP_PORT=8780\nSUSLIK_PUBLIC_NAME=suslik.tail1.ts.net\n"
+                              "SETUP_PAGE_ORIGIN=https://page.example\n" + ANSWERS, names=())
+    w.boot.run_from("certificate")
+    assert not any("suslik-setup-edge" in c for c in w.fake.calls)
+    run = next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
+    assert "127.0.0.1:8780:8790" in run and "SETUP_PAGE_ORIGIN=https://page.example" in run
+    assert w.setup.status(0)["result"]["server_url"] == "https://suslik.tail1.ts.net"
+
+
+def test_server_url_is_the_name_that_has_a_certificate(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, names=("203-0-113-7.nip.io",))
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["result"]["server_url"] == "https://203-0-113-7.nip.io"
+
+
+@pytest.mark.parametrize("cloud", [ANSWERS, ANSWERS + "SUSLIK_PUBLIC_NAME=203-0-113-7.sslip.io\n"])
+def test_the_name_with_a_certificate_becomes_the_public_name_for_the_install(tmp_path, cloud):
+    """The gateway's origin (pair page buttons, pair response, ./install module login suslik) is
+    https://SUSLIK_PUBLIC_NAME: it must be the name that got the certificate, not its twin (R18)."""
+    w = World(tmp_path, cloud=cloud, names=("203-0-113-7.nip.io",))
+    seen = []
+    def peek(argv):
+        if "--answers" in argv:
+            seen.append(sb._read_env(argv[argv.index("--answers") + 1]))
+        return None
+    w.fake.rules.append((lambda a: True, peek))
+    w.boot.run_from("certificate")
+    assert seen and all(a["SUSLIK_PUBLIC_NAME"] == "203-0-113-7.nip.io" for a in seen)
+    assert installer.public_settings(seen[-1])["SUSLIK_FALLBACK_NAME"] == "203-0-113-7.sslip.io"
+    assert w.setup.status(0)["result"]["server_url"] == "https://203-0-113-7.nip.io"
+
+
+def test_no_certificate_in_ten_minutes_fails_the_step(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, names=())
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["failed"]["step"] == "certificate"
+    assert w.t[0] - 1_000_000 >= 600
+
+
+def test_linux_path_waits_for_answers(tmp_path):
+    w = World(tmp_path)
+    seen = []
+    def page_answers():
+        seen.append(w.setup.action())
+        w.setup.save_answers(ANSWERS)
+    w.on_sleep = [lambda: None, page_answers]
+    w.boot.server_name = "203-0-113-7.sslip.io"
+    w.boot.install()
+    assert seen == [{"kind": "answers"}]
+    assert w.setup.action() is None
+    assert w.fake.index("./install") >= 0 or w.fake.index("install", "--answers") >= 0
+
+
+def test_install_order_and_the_proxy_leaves_before_the_stack_takes_the_ports(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = "203-0-113-7.sslip.io"
+    w.boot.public_name = "203-0-113-7.sslip.io"
+    w.boot.install()
+    c = w.fake.calls
+    installs = [i for i, a in enumerate(c) if "--answers" in a]
+    assert len(installs) == 2
+    build = w.fake.index("stack", "build")
+    rm_edge = w.fake.index("rm", "-f", "suslik-setup-edge", start=build)
+    rm_status = w.fake.index("rm", "-f", "suslik-setup-status", start=build)
+    assert installs[0] < build < rm_edge < installs[1] and build < rm_status < installs[1]
+
+
+def test_compose_env_is_rendered_before_the_images_are_fetched(tmp_path):
+    """The START=no install stops before apply(), so nothing has written .env yet; compose interpolates
+    the whole file for build/pull too and refuses on ${NEO4J_PASSWORD:?}. stack-init.py must run first."""
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    w.boot.install()
+    installs = [i for i, a in enumerate(w.fake.calls) if "--answers" in a]
+    init = w.fake.index("scripts/stack-init.py")
+    assert init >= 0 and installs[0] < init < w.fake.index("stack", "build") < installs[1]
+    assert "--secrets" not in w.fake.calls[init]
+
+
+def test_install_writes_answers_with_start_no_then_yes_mode_600(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    seen = []
+    def peek(argv):
+        if "--answers" in argv:
+            p = argv[argv.index("--answers") + 1]
+            seen.append((open(p).read(), stat.S_IMODE(os.stat(p).st_mode)))
+        return None
+    w.fake.rules.append((lambda a: True, peek))
+    w.boot.install()
+    assert [("START=no" in t, "START=yes" in t) for t, _ in seen] == [(True, False), (False, True)]
+    assert all(mode == 0o600 for _, mode in seen)
+    assert "SETUP_CODE" not in seen[0][0] and CODE not in seen[0][0]
+    assert not any(CODE in " ".join(a) for a in w.fake.calls)
+
+
+def test_answers_files_are_deleted_even_on_failure(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = w.boot.public_name = "x.sslip.io"
+    w.fake.rules.append((lambda a: "build" in a, (1, "boom")))
+    with pytest.raises(sb.BootError):
+        w.boot.install()
+    assert not (w.private / "answers.env").exists() and not w.cloud.exists()
+
+
+def test_failure_log_tail_never_carries_a_secret(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = w.boot.public_name = "x.sslip.io"
+    noisy = f"pulling\nusing key {ANTHROPIC}\ncode {CODE}\nOPENAI_API_KEY=placeholder-openai-value\nERROR no space left"
+    w.fake.rules.append((lambda a: "build" in a, (1, noisy)))
+    w.boot.run_from("install")
+    f = w.setup.status(0)["failed"]
+    assert f["step"] == "install" and "no space left" in f["log_tail"]
+    for secret in (ANTHROPIC, CODE, "placeholder-openai-value"):
+        assert secret not in f["log_tail"] and secret not in f["message"]
+    assert "[hidden]" in f["log_tail"]
+    assert ANTHROPIC not in (w.private / "logs" / "install.log").read_text()
+
+
+def test_result_has_the_contract_fields(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    r = w.setup.status(0)["result"]
+    assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph"}
+    assert set(r["owner"]) == {"username", "password", "totp_uri"}
+    assert r["graph"] in ("on", "off-no-openai-key")
+    assert r["server_url"] == "https://203-0-113-7.sslip.io"
+    assert w.setup.status(0)["done"] is True
+
+
+def test_the_command_lines_carry_no_secret(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    flat = "\n".join(" ".join(c) for c in w.fake.calls)
+    for secret in (ANTHROPIC, CODE, OWNER["password"]):
+        assert secret not in flat
+    assert not any(secret in (w.private / "logs" / n).read_text() for secret in (ANTHROPIC, CODE, OWNER["password"])
+                   for n in os.listdir(w.private / "logs"))
+
+
+def test_a_failed_step_is_retried_from_that_step(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    boom = {"n": 0}
+    def db(argv):
+        if " ps -a" in " ".join(argv) and boom["n"] == 0:
+            boom["n"] += 1
+            return 0, json.dumps([{"Service": "memgraph", "State": "exited", "Health": ""}])
+    w.fake.rules.append((lambda a: True, db))
+    w.on_sleep = []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.has_failed_step() and not os.path.exists(w.state / "retry"):
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    assert boom["n"] == 1
+    assert len([a for a in w.fake.calls if "--answers" in a]) == 2      # one install, not two
+    assert w.setup.status(0)["done"] is True
+
+
+def test_a_finished_setup_is_not_run_again(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "consumed").write_text("")
+    codefile = tmp_path / "code"
+    codefile.write_text(CODE)
+    fake = Fake()
+    rc = sb.main(["--state", str(state), "--code-file", str(codefile)], run=fake)
+    assert rc == 0 and fake.calls == [] and not codefile.exists()
+
+
+def test_main_writes_the_code_hash_and_deletes_the_code_file(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    codefile = tmp_path / "code"
+    codefile.write_text(CODE + "\n")
+    fake = Fake()
+    cloud = tmp_path / "a.env"
+    cloud.write_text(ANSWERS)
+    sb.main(["--state", str(state), "--code-file", str(codefile)], run=fake, connect=lambda *a, **k: None,
+            sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"))
+    import hashlib
+    assert (state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
+    assert not codefile.exists()
+
+
+def test_subscription_provider_signs_in_during_assistant(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "claude-subscription"))
+    w.boot.run_from("certificate")
+    assert w.signed == ["claude"]
+    assert any(c[-3:] == ["ps", "-a", "--format"] or " ps -a" in " ".join(c) for c in w.fake.calls[:w.signed_at[0]])
+
+
+def test_chatgpt_signin_failure_is_a_failed_retryable_assistant_step(tmp_path):
+    import importlib
+    sig = _load("sig_t", "scripts/subscription_signin.py")
+    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "chatgpt-subscription"), signin=sig.run_signin)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["failed"]["step"] == "assistant" and "ChatGPT sign-in is not available" in st["failed"]["message"]
+
+
+def _retry_when_failed(w):
+    retries = []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+
+
+def test_answers_the_installer_rejects_are_asked_again_on_retry(tmp_path):
+    """A bad answer must not be a dead end: the retry discards the cached answers and asks the page (R17)."""
+    w = World(tmp_path)
+    w.fake.rules.append((lambda a: "--answers" in a and "OWNER_NAME=\n" in open(a[-1]).read(),
+                         (1, "cannot continue:\n  - OWNER_NAME is empty")))
+    given = iter([ANSWERS.replace("OWNER_NAME=Sam", "OWNER_NAME="), ANSWERS])
+    asked, retries = [], []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.action() == {"kind": "answers"} and not (w.state / "answers.env").exists():
+            asked.append(1)
+            w.setup.save_answers(next(given))
+        elif w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    assert len(asked) == 2
+    assert w.setup.status(0)["done"] is True
+
+
+def test_asking_again_keeps_what_only_the_cloud_answers_carry(tmp_path):
+    """The page can resend only its own keys: a rejected cloud/Mac answer set must keep SUSLIK_TLS,
+    SUSLIK_HTTP_PORT and SETUP_PAGE_ORIGIN for the retried install (R20)."""
+    cloud = ("SUSLIK_TLS=external\nSUSLIK_PUBLIC_NAME=suslik.tail1.ts.net\nSUSLIK_HTTP_PORT=8780\n"
+             "SETUP_PAGE_ORIGIN=https://page.example\n" + ANSWERS.replace("OWNER_NAME=Sam", "OWNER_NAME="))
+    w = World(tmp_path, cloud=cloud)
+    seen = []
+    def install(argv):
+        if "--answers" not in argv:
+            return None
+        a = sb._read_env(argv[-1])
+        seen.append(a)
+        return (1, "cannot continue:\n  - OWNER_NAME is empty") if not a.get("OWNER_NAME") else None
+    w.fake.rules.append((lambda a: True, install))
+    asked, retries = [], []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.action() == {"kind": "answers"} and not (w.state / "answers.env").exists():
+            asked.append(1)
+            w.setup.save_answers(ANSWERS)
+        elif w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    assert asked == [1] and len(seen) == 3
+    for a in seen[1:]:
+        assert a["OWNER_NAME"] == "Sam" and a["SUSLIK_TLS"] == "external" and a["SUSLIK_HTTP_PORT"] == "8780"
+        assert a["SETUP_PAGE_ORIGIN"] == "https://page.example" and a["SUSLIK_PUBLIC_NAME"] == "suslik.tail1.ts.net"
+    assert w.setup.status(0)["done"] is True
+
+
+def test_a_provider_the_sign_in_refuses_is_asked_again_from_the_install(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "chatgpt-subscription"), signin=sb.run_signin)
+    asked, retries = [], []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.action() == {"kind": "answers"} and not (w.state / "answers.env").exists():
+            asked.append(1)
+            w.setup.save_answers(ANSWERS)
+        elif w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    assert asked == [1]
+    assert len([a for a in w.fake.calls if "--answers" in a]) == 4      # installed again with the new answers
+    assert w.setup.status(0)["done"] is True
+
+
+def test_a_failure_not_caused_by_the_answers_keeps_them(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    fails = {"n": 0}
+    def once(argv):
+        if "build" in argv and fails["n"] == 0:
+            fails["n"] += 1
+            return 1, "network down"
+        return None
+    w.fake.rules.append((lambda a: True, once))
+    _retry_when_failed(w)
+    w.boot.run_from("install")
+    assert w.setup.action() is None and w.setup.status(0)["done"] is True
+
+
+def test_every_state_file_is_handed_to_the_status_users_and_the_dir_is_private(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    assert stat.S_IMODE(os.stat(w.state).st_mode) == 0o700
+    w.boot.run_from("certificate")
+    owned = {p for p, u, g in w.chowned if (u, g) == (1234, 1235)}
+    assert str(w.state) in owned
+    for name in ("progress", "result.json", "code.sha256"):
+        path = str(w.state / name)
+        if os.path.exists(path):
+            assert path in owned, name
+    assert str(w.state / "progress") in owned and str(w.state / "result.json") in owned
+    assert "1234:1235" in next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
+
+
+def test_a_failure_after_the_hand_over_is_still_served_and_retry_removes_the_boot_containers_again(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    starts = {"n": 0}
+    def final_install_fails(argv):
+        if "--answers" in argv and starts["n"] == 1:
+            starts["n"] += 2     # second ./install call, once
+            return 1, "no port"
+        if "--answers" in argv:
+            starts["n"] += 1
+        return None
+    def stack_down(argv):
+        if " ps -a" in " ".join(argv) and w.setup.has_failed_step():
+            return 0, "[]"
+    w.fake.rules += [(lambda a: True, final_install_fails), (lambda a: True, stack_down)]
+    seen = []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.has_failed_step() and not seen:
+            seen.append(len(w.fake.calls))
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    calls = w.fake.calls
+    fail_at = seen[0]
+    # boot status and edge were started again after the hand-over, before the retry
+    reruns = [i for i, c in enumerate(calls) if c[:3] == ["docker", "run", "-d"]]
+    assert sum(1 for i in reruns if "suslik-setup-status" in calls[i]) == 2
+    assert sum(1 for i in reruns if "suslik-setup-edge" in calls[i]) == 2
+    # and removed again before the START=yes install that follows
+    last_install = max(i for i, c in enumerate(calls) if "--answers" in c)
+    last_rm = max(i for i, c in enumerate(calls) if c[:3] == ["docker", "rm", "-f"] and "suslik-setup-edge" in c)
+    assert max(reruns) < last_rm < last_install
+    assert w.setup.status(0)["done"] is True
+
+
+def test_the_page_origin_comes_from_answers_then_setup_sh_then_the_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("SETUP_PAGE_ORIGIN", raising=False)
+    assert sb.default_origin() == "https://jagajaga.github.io"
+    monkeypatch.setenv("SETUP_PAGE_ORIGIN", "https://env.example")
+    assert sb.default_origin() == "https://env.example"
+    w = World(tmp_path / "a", cloud=None) if False else None
+    for cloud, want in (("SETUP_PAGE_ORIGIN=https://given.example\n" + ANSWERS, "https://given.example"), (ANSWERS, "https://env.example")):
+        d = tmp_path / want.split("//")[1]
+        d.mkdir()
+        w = World(d, cloud=cloud)
+        w.boot.certificate()
+        run = next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
+        assert f"SETUP_PAGE_ORIGIN={want}" in run
+
+
+def test_a_planted_symlink_is_neither_chowned_nor_written_through(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("untouched")
+    w = World(tmp_path, cloud=ANSWERS)
+    for name in ("progress", "fail.log", "result.json", "logs"):
+        os.symlink(victim, w.state / name)
+    w.boot.run_from("certificate")
+    assert victim.read_text() == "untouched"
+    assert w.links == []            # nothing was chowned while it was a link
+    assert w.setup.status(0)["done"] is True
+
+
+def test_the_merged_answers_and_logs_live_outside_the_shared_dir(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    seen = []
+    def peek(argv):
+        if "--answers" in argv:
+            p = argv[argv.index("--answers") + 1]
+            seen.append(p)
+        return None
+    w.fake.rules.append((lambda a: True, peek))
+    w.boot.run_from("certificate")
+    assert seen and all(p.startswith(str(w.private) + os.sep) for p in seen)
+    assert stat.S_IMODE(os.stat(w.private).st_mode) == 0o700
+    assert sorted(os.listdir(w.state)) == sorted(n for n in os.listdir(w.state) if n not in ("logs", "edge", "answers.env"))
+
+
+def test_a_planted_symlink_for_the_private_dir_is_refused(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink(tmp_path / "elsewhere", tmp_path / "state.private")
+    with pytest.raises(sb.BootError):
+        World(tmp_path, cloud=ANSWERS)
+
+
+def test_a_post_install_failure_with_the_stack_down_is_served_and_the_retry_brings_the_stack_back(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    state = {"up": False}
+    def ps(argv):
+        j = " ".join(argv)
+        if j.endswith("up -d"):
+            state["up"] = True
+        if j.endswith(" ps -a --format json") and not state["up"] and w.boot.step == "database":
+            return 0, "[]"
+    w.fake.rules.append((lambda a: True, ps))
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.has_failed_step() and not (w.state / "retry").exists():
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    calls = w.fake.calls
+    runs = [i for i, c in enumerate(calls) if c[:3] == ["docker", "run", "-d"] and "suslik-setup-edge" in c]
+    assert len(runs) == 2                                   # came back after the database failure
+    rm = max(i for i, c in enumerate(calls) if c[:3] == ["docker", "rm", "-f"] and "suslik-setup-edge" in c)
+    up = max(i for i, c in enumerate(calls) if c[-2:] == ["up", "-d"])
+    assert runs[1] < rm < up
+    assert len([c for c in calls if "--answers" in c]) == 2     # no second install
+    assert w.setup.status(0)["done"] is True
+
+
+def test_the_gateway_origin_is_the_public_name():
+    """What R18 relies on: the gateway names exactly SUSLIK_PUBLIC_NAME (pair page, pair response)."""
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        assert "SUSLIK_PUBLIC_ORIGIN: https://${SUSLIK_PUBLIC_NAME:-localhost}\n" in f.read()
