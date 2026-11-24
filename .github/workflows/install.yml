@@ -84,6 +84,15 @@ jobs:
         run: |
           if [ "$FULL" = 1 ]; then make e2e-full; else make e2e; fi
 
+      # The script removes its container on exit, but a cancelled run never lets it exit: the runner
+      # stops only the step's shell and later SIGKILLs the orphaned make and script, so no trap runs
+      # (suslik-e2e-45350460216-1 and -45377943534-1 were left running). Remove it here, by its name.
+      - name: Remove the nested daemon and its volume
+        if: always()
+        run: |
+          docker rm -f "$E2E_NAME" >/dev/null 2>&1 || true
+          docker volume rm "$E2E_NAME-docker" >/dev/null 2>&1 || true
+
       - name: Stop the mirror, keep its layers readable for the cache
         if: always()
         run: |
