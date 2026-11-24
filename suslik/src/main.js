@@ -27,6 +27,7 @@ import { buildServer, buildInternalServer, buildBotServer, botNotify } from './s
 import { FcmSender, PushService, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
 import { Vault } from './notes.js';
+import { Workspace } from './workspace-docs.js';
 import { Skills } from './skills.js';
 import { TelegramApi, TelegramMirror } from './telegram-mirror.js';
 import { Cards, normalizeCard } from './cards.js';
@@ -66,6 +67,9 @@ const fcmKey = loadServiceAccount(config.fcmDir);
 const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, log });
 const inbox = new Inbox({ db, checkCard: normalizeCard, checkEmoji: oneEmoji });
 const vault = config.vaultDir ? new Vault({ root: config.vaultDir, indexFile: path.join(config.dataDir, 'notes-index.sqlite'), log }) : null;
+const workspace = config.workspace.dir
+  ? new Workspace({ root: config.workspace.dir, agentDir: config.workspace.agentDir, agentVaultDir: config.workspace.agentVaultDir, vault, maxBytes: config.botFileMaxBytes })
+  : null;
 const tts = new Tts({ db, store, config, log });
 // The meetings service with the server's own token (the dossier reads people, recordings and summaries; nothing is written).
 const msGet = async (p) => {
@@ -115,7 +119,7 @@ const markPaired = () => {
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, workspace, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });

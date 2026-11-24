@@ -182,7 +182,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -284,6 +284,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     if (err instanceof AuthError || err instanceof BridgeError || err instanceof FileError || err instanceof InboxError || err instanceof NotesError || err instanceof FolderError || err instanceof DossierError || err instanceof SecureError || err instanceof SkillError) {
       if (err.retryAfterMs) reply.header('Retry-After', Math.ceil(err.retryAfterMs / 1000));
       const body = { error: err.message };
+      if (err instanceof NotesError && err.code) body.code = err.code;
       if (err.offset !== undefined) {
         body.offset = err.offset;
         reply.header('Upload-Offset', err.offset);
@@ -702,9 +703,40 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       if (req.device.user_id !== 1) throw new NotesError(403, 'Notes are only available to the owner');
       return vault;
     };
+    const needOwner = (req) => {
+      if (req.device.user_id !== 1) throw new NotesError(403, 'Notes are only available to the owner');
+    };
+    /** A plain vault-relative path (no "..", no leading "/", nothing hidden): the vault answers it as always. */
+    const cleanVaultPath = (p) => {
+      const s = String(p ?? '').replace(/\\/g, '/');
+      return !!s && !s.startsWith('/') && s.split('/').every((x) => x && !x.startsWith('.'));
+    };
     api.get('/api/v1/notes', async (req) => needVault(req).browse(req.query.dir));
     api.get('/api/v1/notes/search', async (req) => needVault(req).search(req.query.q, { limit: req.query.limit }));
-    api.get('/api/v1/notes/note', async (req) => needVault(req).note(req.query.path));
+    // A note link's path is the bot's: a vault path, or one it got wrong (an absolute path, "../../home/node/...")
+    // that workspace-docs.js resolves into its workspace (a workspace document) or the vault, else 400.
+    api.get('/api/v1/notes/note', async (req) => {
+      const p = req.query.path;
+      if (!workspace || cleanVaultPath(p)) return needVault(req).note(p);
+      needOwner(req);
+      const at = workspace.locate(p, 'vault');
+      return at.where === 'vault' ? needVault(req).note(at.rel) : workspace.doc(at.rel);
+    });
+    // The assistant's workspace documents (suslik://workspace/<path>): text in the note viewer, anything else a download.
+    const needWorkspace = (req) => {
+      needOwner(req);
+      if (!workspace) throw new NotesError(404, 'workspace is not set up on this server', 'no_workspace');
+      return workspace;
+    };
+    api.get('/api/v1/notes/workspace', async (req) => {
+      const at = needWorkspace(req).locate(req.query.path, 'workspace');
+      return at.where === 'vault' ? needVault(req).note(at.rel) : workspace.doc(at.rel);
+    });
+    api.get('/api/v1/notes/workspace/file', async (req, reply) => {
+      const at = needWorkspace(req).locate(req.query.path, 'workspace');
+      if (at.where !== 'workspace') throw new NotesError(400, 'bad note path', 'bad_path');
+      return workspace.send(at.rel, reply);
+    });
     api.get('/api/v1/notes/daily', async (req) => needVault(req).daily(req.query.date));
     api.get('/api/v1/notes/person/:id', async (req) => needVault(req).person(req.params.id, req.query.name));
     api.get('/api/v1/notes/meeting/:id', async (req) => needVault(req).meeting(req.params.id));

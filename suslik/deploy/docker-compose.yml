@@ -58,6 +58,11 @@ services:
       SUSLIK_ELEVENLABS_KEY_FILE: /keys/elevenlabs.key
       # Notes: the owner's Obsidian vault, read-only (the index lives in /data).
       SUSLIK_VAULT_DIR: /vault
+      # The bot's workspace documents in the note viewer (src/workspace-docs.js; suslik://workspace/<path>), read through
+      # the read-only mount below. Agent paths: where the bot sees its workspace and the vault (it links by those).
+      SUSLIK_WORKSPACE_DIR: /oc-workspace
+      SUSLIK_AGENT_WORKSPACE_DIR: /home/node/.openclaw/workspace
+      SUSLIK_AGENT_VAULT_DIR: /vault
       # Graphs (src/graphs.js): graph-tools' JSON routes on the bot's compose network (read-only views).
       GRAPH_TOOLS_URL: http://graph-tools:8000
       # Settings → Secrets (src/secrets.js): the web panel's internal JSON API on the auth-gateway network; its bearer
@@ -72,7 +77,8 @@ services:
       - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/media/inbound/suslik:/uploads
       # The bot's media (files it received or produced), read-only.
       - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/media:/oc-media:ro
-      # The bot's workspace, read-only: only files a reply attaches are read (src/files.js fromBotPath).
+      # The bot's workspace, read-only: files a reply attaches (src/files.js fromBotPath) and documents the owner opens
+      # from a suslik://workspace link (src/workspace-docs.js).
       - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/workspace:/oc-workspace:ro
       - ${SUSLIK_FCM_KEY_HOST_FILE:?set SUSLIK_FCM_KEY_HOST_FILE in deploy/.env}:/fcm/firebase-service-account.json:ro
       # A person's dossier (src/dossier.js) reads every record held about them. The Telegram backup, read-only:

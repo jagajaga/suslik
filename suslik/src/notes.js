@@ -9,7 +9,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export class NotesError extends Error {
-  constructor (status, message) { super(message); this.status = status; }
+  /** code: a stable reason for the apps ('bad_path', 'file_gone'), sent next to the message. */
+  constructor (status, message, code = '') { super(message); this.status = status; if (code) this.code = code; }
 }
 
 const MAX_NOTE_BYTES = 1024 * 1024; // larger .md files (chat exports) are indexed by their first MiB
@@ -75,10 +76,10 @@ export class Vault {
   safe (rel) {
     const p = String(rel ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
     if (!p || !p.toLowerCase().endsWith('.md') || p.split('/').some((s) => s === '..' || s === '' || s.startsWith('.'))) {
-      throw new NotesError(400, 'bad note path');
+      throw new NotesError(400, 'bad note path', 'bad_path');
     }
     const abs = path.resolve(this.root, p);
-    if (!abs.startsWith(this.root + path.sep)) throw new NotesError(400, 'bad note path');
+    if (!abs.startsWith(this.root + path.sep)) throw new NotesError(400, 'bad note path', 'bad_path');
     return { rel: p, abs };
   }
 
@@ -197,11 +198,15 @@ export class Vault {
     const { rel: p, abs } = this.safe(rel);
     let text;
     let mtime = 0;
+    let real;
+    try { real = fs.realpathSync(abs); } catch { throw new NotesError(404, 'no such note'); }
+    // A symlink in the vault may point anywhere: only a note whose real path is in the vault is read.
+    if (!real.startsWith(fs.realpathSync(this.root) + path.sep)) throw new NotesError(400, 'bad note path', 'bad_path');
     try {
-      const st = fs.statSync(abs);
+      const st = fs.statSync(real);
       mtime = Math.floor(st.mtimeMs / 1000);
       if (!st.isFile()) throw new Error();
-      text = fs.readFileSync(abs, 'utf8');
+      text = fs.readFileSync(real, 'utf8');
       if (text.length > 2 * MAX_NOTE_BYTES) text = text.slice(0, 2 * MAX_NOTE_BYTES) + '\n\n…';
     } catch { throw new NotesError(404, 'no such note'); }
     const { fm, body } = parseFrontmatter(text);
@@ -215,7 +220,7 @@ export class Vault {
       .all(name, p).map((r) => this.row(r));
     const h1 = body.match(/^#\s+(.+)$/m);
     return {
-      path: p, title: h1 ? h1[1].trim() : name, mtime, markdown: body, links, backlinks,
+      source: 'vault', path: p, title: h1 ? h1[1].trim() : name, mtime, markdown: body, links, backlinks,
       personId: str(fm.person_id) || null, meetingId: str(fm.meeting_id) || null, date: str(fm.date) || null,
       aliases: Array.isArray(fm.aliases) ? fm.aliases : [],
     };

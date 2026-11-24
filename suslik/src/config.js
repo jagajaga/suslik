@@ -65,6 +65,16 @@ export function loadConfig (env = process.env) {
     trustedProxies: (env.SUSLIK_TRUSTED_PROXIES ?? '127.0.0.1,::1').split(',').map((s) => s.trim()).filter(Boolean),
     // The owner's Obsidian vault, mounted read-only; empty = Notes off.
     vaultDir: env.SUSLIK_VAULT_DIR || '',
+    /**
+     * The assistant's workspace in the note viewer (workspace-docs.js): dir is it mounted read-only here (empty = off),
+     * agentDir the same directory as the bot sees it, agentVaultDir the vault as the bot sees it (its note links'
+     * paths are written relative to that).
+     */
+    workspace: {
+      dir: env.SUSLIK_WORKSPACE_DIR || '',
+      agentDir: env.SUSLIK_AGENT_WORKSPACE_DIR || '/home/node/.openclaw/workspace',
+      agentVaultDir: env.SUSLIK_AGENT_VAULT_DIR ?? '/vault',
+    },
     /** The assistant's learned skills (OpenClaw workshop), read-only; absent = no skill viewer. */
     skillsDir: env.SUSLIK_SKILLS_DIR || '/oc-agent/workshop-skills',
     botToken: fileSecret(env.SUSLIK_BOT_TOKEN, env.SUSLIK_BOT_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'bot-notify.token')),
