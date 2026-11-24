@@ -600,3 +600,13 @@ features:
     notes: "no per-tool approvals (owner: local tools run like any other bot tool); the card comes from the message's localTools"
     android_notes: "a phone shows the reply; the 'On your Mac' card is drawn on the Mac only"
     deferred: "not applicable: the tools run on the computer that shows the card"
+  - id: auth.pair
+    title: "Sign in with a setup link or QR code"
+    android: missing
+    mac: done
+    deferred: "Android pairing lands with the Android setup plan (jagajaga/suslik-android)"
+  - id: setup.local_mac
+    title: "Run Suslik on this Mac"
+    android: n/a
+    mac: done
+    notes: "starts again at launch and login; the Mac stays awake while it runs (both can be turned off in Settings)"
