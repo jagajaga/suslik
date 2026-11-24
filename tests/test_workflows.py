@@ -344,6 +344,41 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert '[ "$tagged" = "$GITHUB_SHA" ]' in create
 
 
+def test_the_release_draft_builds_a_freshly_proven_gate_before_the_page():
+    wf, setup = _load("release-draft.yml"), _load("setup.yml")
+    for key in ("ELAN_VERSION", "ELAN_INIT_SHA256", "SUSLIK_WASI_SDK_CACHE"):
+        assert wf["env"][key] == setup["env"][key], key
+    steps = wf["jobs"]["assets"]["steps"]
+
+    def at(pred, what):
+        hits = [i for i, s in enumerate(steps) if pred(s)]
+        assert hits, what
+        return hits[0]
+
+    def runs(s, needle):
+        return needle in s.get("run", "")
+
+    order = [
+        at(lambda s: runs(s, "elan-init.sh") and runs(s, "sha256sum -c"), "elan install"),
+        at(lambda s: s.get("run", "").strip() == "lake build", "lake build"),
+        at(lambda s: runs(s, "scripts/check-axioms.sh"), "check-axioms"),
+        at(lambda s: runs(s, "scripts/check-subset.sh"), "check-subset"),
+        at(lambda s: s.get("run", "").strip() == "wasm/build.sh", "wasm/build.sh"),
+        at(lambda s: runs(s, "node setup/build.mjs"), "node setup/build.mjs"),
+    ]
+    assert order == sorted(order) and len(set(order)) == len(order)
+    for i in order[:-1]:                                  # skipped only when the commit has no page
+        assert "setup/build.mjs" in steps[i].get("if", ""), steps[i]
+        if "run" in steps[i] and steps[i].get("name") != "Install elan (pinned, checked by sha256)":
+            assert steps[i]["working-directory"] == "setup/gate"
+    caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache@")]
+    assert any(c["with"]["key"].startswith("wasi-sdk-") and c["with"]["path"] == "${{ env.SUSLIK_WASI_SDK_CACHE }}" for c in caches)
+    assert any(c["with"]["path"] == "~/.elan" for c in caches)
+    assert not any(".lake" in c["with"]["path"] or ".lake" in c["with"]["key"] for c in caches)   # every proof re-checked
+    assert '--commit "$GITHUB_SHA"' in steps[order[-1]]["run"]
+    assert wf["jobs"]["assets"]["timeout-minutes"] >= 60
+
+
 def test_release_yml_never_touches_assets_or_the_state_of_an_existing_release():
     run = _step(_load("release.yml"), "Create the release")["run"]
     edit = next(l for l in run.splitlines() if "gh release edit" in l)

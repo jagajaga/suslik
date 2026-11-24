@@ -9,6 +9,9 @@
 #   prerelease=true   a published pre-release (testers and the Mac app download the assets; the
 #                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN);
 #   prerelease=false  a DRAFT, to be audited and then published (`gh release edit vV --draft=false`).
+# When the tree has the page, the run first re-checks every proof of the gate (setup/gate) and builds
+# gate.wasm and connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and
+# never .lake, so the released page always comes from a freshly proven gate.
 # Publishing uploads nothing, so the bytes audited are the bytes published. A public release must
 # carry the page: without setup/build.mjs only a pre-release proceeds, with a notice.
 #
@@ -35,6 +38,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The same values as setup.yml's (tests/test_workflows.py checks they are equal).
+  ELAN_VERSION: v4.4.0
+  ELAN_INIT_SHA256: a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53
+  SUSLIK_WASI_SDK_CACHE: ${{ github.workspace }}/.cache/suslik-wasi-sdk
+
 concurrency:
   group: release-draft-${{ inputs.version }}
   cancel-in-progress: false
@@ -44,7 +53,7 @@ jobs:
     name: build the assets, create the release
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write   # create the release and its tag, and attach the assets
     env:
@@ -88,6 +97,58 @@ jobs:
           set -euo pipefail
           rm -rf dist
           SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist
+      # The gate, as setup.yml's gate job builds it: only the toolchains are cached, never .lake, so
+      # every run re-checks every proof. Skipped when this commit has no page (see the next step).
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        if: hashFiles('setup/build.mjs') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
+      - name: Install elan (pinned, checked by sha256)
+        if: hashFiles('setup/build.mjs') != '' && steps.elan-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
+          echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
+          sh elan-init.sh -y --no-modify-path --default-toolchain none
+      - name: Put elan on the path
+        if: hashFiles('setup/build.mjs') != ''
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        if: hashFiles('setup/build.mjs') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
+          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
+      - name: lake build (every theorem is checked here)
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: lake build
+      - name: lake build GateTests
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: lake build GateTests
+      - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: scripts/check-axioms.sh
+      - name: The run-time Lean stays in its subset
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: scripts/check-subset.sh
+      - name: wasm/build.sh (gate.wasm and connect-src.txt)
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: wasm/build.sh
+      - name: The page's connect-src is the one Lean writes
+        if: hashFiles('setup/build.mjs') != ''
+        working-directory: setup/gate
+        run: |
+          set -euo pipefail
+          lake exe gate-csp | diff - .lake/build/connect-src.txt
       - name: Build the page
         run: |
           set -euo pipefail
@@ -102,7 +163,7 @@ jobs:
           fi
           flags=()
           [ "$PRERELEASE" != true ] || flags+=(--prerelease)
-          node setup/build.mjs --release "v$VERSION" \
+          node setup/build.mjs --release "v$VERSION" --commit "$GITHUB_SHA" \
             --setup-sha256 "$(sha256sum dist/setup.sh | cut -d' ' -f1)" \
             --setup-url "https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh" \
             --out dist/suslik-setup.html "${flags[@]}"
