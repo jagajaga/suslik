@@ -21,7 +21,9 @@ every pull request.
 
 Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
 request whose base cannot be read runs everything but the images, which images.yml builds and
-scans on main, nightly and on tags.
+scans on main, nightly and on tags. A manual run given a base (`--base`, the `base` input of
+test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
+adds to a Dependabot branch, which its own push cannot trigger.
 
 For a pull request, the changed files are `git diff --name-only BASE...HEAD` (the whole pull
 request, not the last push). A file counts as:
@@ -144,7 +146,7 @@ def main(argv: list[str]) -> int:
     pins = _pins()
     head_images = pins.build_matrix(ROOT)
     changed = base_images = None
-    if a.event == "pull_request" and a.base:
+    if a.base:
         try:
             changed = [p for p in _git("diff", "--name-only", f"{a.base}...{a.head}").splitlines() if p]
             base_images = _base_images(pins, a.base)

@@ -37,8 +37,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_ten_workflows_exist():
-    assert NAMES == ["cla.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_eleven_workflows_exist():
+    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -82,7 +82,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
                        "setup-e2e-sweep.yml": {"sweep": {"contents"}},
-                       "cla.yml": {"cla": {"contents", "pull-requests", "actions", "statuses"}}}.get(name, {})
+                       "cla.yml": {"cla": {"contents", "pull-requests", "actions", "statuses"}},
+                       # contents: write for the one regenerated file, actions: write to run test.yml on it
+                       "dependabot-licences.yml": {"regenerate": {"contents", "actions"}}}.get(name, {})
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -196,6 +198,28 @@ def test_dependabot_covers_every_place_a_pin_lives():
     assert set(by["gomod"]["directories"]) == mods
 
 
+def test_the_licence_regeneration_runs_only_for_dependabot_and_none_of_the_branch_s_code():
+    wf = _load("dependabot-licences.yml")
+    assert list(wf["on"]) == ["pull_request"]
+    job = wf["jobs"]["regenerate"]
+    cond = job["if"]
+    for term in ("github.actor == 'dependabot[bot]'", "github.event.pull_request.user.login == 'dependabot[bot]'",
+                 "startsWith(github.head_ref, 'dependabot/')"):
+        assert f" && {term}" in cond, term
+    assert "||" not in cond[len(GUARD):]
+    steps = job["steps"]
+    assert steps[0]["with"]["persist-credentials"] is False
+    run = "\n".join(s.get("run", "") for s in steps)
+    # the generator is the base commit's; nothing from the branch is installed
+    assert 'git checkout "$BASE" -- scripts/third-party-licenses.py scripts/pins.py' in run
+    assert "pip" not in run and "npm" not in run and "make" not in run and "--force" not in run and " -f " not in run
+    # the dispatched run is planned like the pull request
+    test = _load("test.yml")
+    assert "base" in test["on"]["workflow_dispatch"]["inputs"]
+    assert "inputs.base" in test["jobs"]["changes"]["steps"][-1]["env"]["BASE"]
+    assert "inputs.base != ''" in test["jobs"]["image"]["if"]
+
+
 def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
     wf = _load("cla.yml")
     assert wf["jobs"]["cla"]["if"].startswith("vars.CLA_CHECK == 'on' && ")
@@ -247,7 +271,7 @@ def test_the_publish_guards_run_on_every_pull_request():
 
 def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
     pr = _load("test.yml")["jobs"]["image"]
-    assert pr["if"].startswith(GUARD + " && github.event_name == 'pull_request'")
+    assert pr["if"].startswith(GUARD + " && (github.event_name == 'pull_request' || inputs.base != '')")
     build = next(s for s in pr["steps"] if "docker/build-push-action" in s.get("uses", ""))
     assert build["with"]["platforms"] == "linux/amd64" and build["with"]["load"] is True
     assert "cache-to" not in build["with"] and "push" not in build["with"]

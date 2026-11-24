@@ -116,6 +116,18 @@ def test_the_cli_prints_every_output_on_a_real_diff():
     assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "install", "images"}
 
 
+def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():
+    # dependabot-licences.yml starts test.yml by hand, with the pull request's base, for its commit
+    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if not head:
+        import pytest
+        pytest.skip("not a git checkout")
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "workflow_dispatch",
+                          "--base", head], capture_output=True, text=True, check=True).stdout
+    p = dict(line.split("=", 1) for line in out.splitlines())
+    assert p["setup"] == "false" and p["install"] == "false" and p["images"] == "[]"   # no change: nothing optional
+
+
 def test_every_test_file_lands_in_exactly_one_shard():
     files = sorted(os.path.relpath(f, ROOT) for f in glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
     total = cc.SHARDS

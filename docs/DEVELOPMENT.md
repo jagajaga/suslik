@@ -92,6 +92,12 @@ digest of the multi-architecture index, not of one platform), run `make lint tes
 `make e2e`. `scripts/update-check.py` on a running installation reports what is behind
 upstream and compares what runs with what the tree pins.
 
+`THIRD_PARTY_LICENSES.md` records the version of every pin, so every bump changes it:
+`python3 scripts/third-party-licenses.py` regenerates it (`--check` is the test). On a
+Dependabot pull request, `.github/workflows/dependabot-licences.yml` does that by itself: it
+commits the regenerated file to the branch and starts `test.yml` for that commit, planned like
+the pull request. A new dependency still needs its licence added to the script's table by hand.
+
 `make lock` regenerates the hashed `requirements*.txt` files; it keeps the versions already
 locked unless the `.in` file asks for something else (`DEV_LOCK_UPGRADE=1 make lock` takes
 the newest of everything).

@@ -1,0 +1,81 @@
+# THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump
+# fails tests/test_third_party_licenses.py until the file is regenerated. On a Dependabot pull
+# request of this repository, this job regenerates it, commits it to the pull request's branch
+# when it changed, and starts test.yml for that commit (a push with the workflow's own token
+# runs no workflow; a manual run does), planned like the pull request (its `base` input).
+#
+# Safe on a pull request's code because:
+#   * it runs only for Dependabot's own pull requests on this repository's dependabot/ branches
+#     (the owner guard, the actor and the branch name), never for a fork's or anybody else's;
+#   * the generator and the module it imports (scripts/third-party-licenses.py, scripts/pins.py,
+#     both stdlib only) are taken from the base commit, not from the branch: the branch's tree
+#     is only read, and nothing from it is installed or run;
+#   * the token can write contents (the one commit, pushed without force onto the commit it
+#     read) and start a workflow; no other secret is read.
+# A new dependency still fails the check: its licence is looked up by hand and added to the
+# table in the script (the file then shows `?`). By hand: `python3 scripts/third-party-licenses.py`.
+# Once this commit is on the branch, Dependabot no longer rebases it by itself: comment
+# `@dependabot recreate` to rebuild it (this job then runs again).
+name: dependabot-licences
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-licences-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: regenerate THIRD_PARTY_LICENSES.md
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/')
+    timeout-minutes: 10
+    permissions:
+      contents: write   # commits the regenerated file to the Dependabot branch
+      actions: write    # starts test.yml for that commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0          # the base commit, for its generator
+      - name: Regenerate with the base commit's generator
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git checkout "$BASE" -- scripts/third-party-licenses.py scripts/pins.py
+          python3 -I scripts/third-party-licenses.py
+          git checkout HEAD -- scripts/third-party-licenses.py scripts/pins.py
+          git status --short
+      - name: Commit, push, and run CI for the new commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.head_ref }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet -- THIRD_PARTY_LICENSES.md; then
+            echo "THIRD_PARTY_LICENSES.md is up to date"
+            exit 0
+          fi
+          if [ -n "$(git status --porcelain -- . ':!THIRD_PARTY_LICENSES.md')" ]; then
+            echo "the generator changed more than THIRD_PARTY_LICENSES.md" >&2
+            git status --short >&2
+            exit 1
+          fi
+          git add THIRD_PARTY_LICENSES.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m 'chore(licences): regenerate THIRD_PARTY_LICENSES.md'
+          # Onto the commit this run read, never forced: a branch Dependabot moved meanwhile is
+          # refused, and the run for its new commit does this again.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "https://github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"
+          body=$(python3 -c 'import json, os, sys; print(json.dumps({"ref": os.environ["BRANCH"], "inputs": {"base": os.environ["BASE"]}}))')
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/dispatches" -d "$body"
+          echo "pushed $(git rev-parse HEAD) onto $HEAD_SHA and started test.yml" >> "$GITHUB_STEP_SUMMARY"
