@@ -1,7 +1,7 @@
 # What the tests and the linters need (docs/DEVELOPMENT.md). The code under test is
 # stdlib-only apart from the Bolt driver (the `neo4j` package; it talks to Memgraph), at the
 # version the images install.
-neo4j==5.26.0
-pytest==9.0.3
-PyYAML==6.0.3
-ruff==0.17.0
+neo4j==5.28.8
+pytest==9.2.0
+PyYAML==6.0.4
+ruff==0.17.6

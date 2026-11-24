@@ -44,7 +44,7 @@ PYPI = {
     "iniconfig": "MIT", "inquirer": "MIT", "javaobj-py3": "Apache-2.0", "jinja2": "BSD-3-Clause",
     "jinxed": "MPL-2.0", "license-expression": "Apache-2.0", "jsonschema": "MIT", "jsonschema-specifications": "MIT",
     "markdown-it-py": "MIT", "markupsafe": "BSD-3-Clause", "mcp": "MIT", "mdurl": "MIT",
-    "neo4j": "Apache-2.0 AND Python-2.0", "numpy": "BSD-3-Clause", "onnxruntime": "MIT", "packaging": "Apache-2.0 OR BSD-2-Clause", "pexpect": "ISC",
+    "neo4j": "Apache-2.0 AND Python-2.0", "numpy": "BSD-3-Clause", "onnxruntime": "MIT", "opentelemetry-api": "Apache-2.0", "packaging": "Apache-2.0 OR BSD-2-Clause", "pexpect": "ISC",
     "pluggy": "MIT", "protobuf": "BSD-3-Clause", "ptyprocess": "ISC", "pycparser": "BSD-3-Clause",
     "pycryptodome": "BSD-2-Clause AND Unlicense", "pycryptodomex": "BSD-2-Clause AND Unlicense",
     "pydantic": "MIT", "pydantic-core": "MIT", "pydantic-settings": "MIT", "pygments": "BSD-2-Clause",
