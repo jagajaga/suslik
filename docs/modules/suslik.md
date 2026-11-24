@@ -17,9 +17,10 @@ self-built servers (no Firebase key).
 
 ## Pairing an app
 
-`./install module login suslik` asks the running server for a pairing code and prints three things: a
-link to open on the phone (`https://<name>/pair?code=...`), the app link
-(`suslik://pair?server=<name>&code=...`) and the code itself, with the time it runs out. A code is
+`./install module login suslik` asks the running server for a pairing code and prints two links that
+carry it, with the time it runs out: a link to open on the phone (`https://<name>/pair?code=...`) and
+the app link (`suslik://pair?server=<name>&code=...`). On a Mac, paste the app link into the sign-in
+screen's server field. The code is not printed on its own: neither app has a field to type it into. A code is
 valid for 15 minutes, works once per device and for up to five devices. Ten wrong attempts in ten
 minutes from one address are refused for a while. Run the command again for a fresh code.
 

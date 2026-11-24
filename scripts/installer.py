@@ -629,7 +629,7 @@ MODULES: dict[str, dict] = {
         "what": "the Suslik server: the apps' gateway (chats, inbox, pairing); public over HTTPS when "
                 "SUSLIK_PUBLIC_NAME is set",
         "secrets": [], "requires": [],
-        "next": "Pair an app: ./install module login suslik prints a pairing link and code (docs/modules/suslik.md)",
+        "next": "Pair an app: ./install module login suslik prints the pairing links (docs/modules/suslik.md)",
     },
     "logins": {
         "what": "sign-ins with your password manager's saved logins (Proton Pass, Bitwarden or Vaultwarden), "
@@ -1408,7 +1408,9 @@ def module_setup(name: str, settings: dict[str, str]) -> None:
 
 
 def suslik_login(settings: dict[str, str]) -> int:
-    """Print a pairing link and code for the apps (contract: landing link and suslik:// link)."""
+    """Print the pairing links for the apps (contract: landing link and suslik:// link).
+
+    The code is shown only inside the links: neither app has a field to type a bare code into."""
     host = settings.get("SUSLIK_PUBLIC_NAME", "")
     if not host:
         raise Stop("set SUSLIK_PUBLIC_NAME in config/instance.env first: the apps pair with that name")
@@ -1424,7 +1426,7 @@ def suslik_login(settings: dict[str, str]) -> int:
     say(f"Pair an app with this server (one use per device, valid until {when}; about {left} minutes):\n"
         f"  Open on the phone:  {origin}/pair?code={code}\n"
         f"  App link:           suslik://pair?server={urllib.parse.quote(origin, safe='')}&code={code}\n"
-        f"  Code:               {code}")
+        "  (On a Mac, paste the app link into the sign-in screen's server field.)")
     return 0
 
 

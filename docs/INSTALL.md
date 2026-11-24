@@ -171,7 +171,7 @@ result in the scheduler, or that it has not run yet.
 | `people`, `proactive` | [modules/people.md](modules/people.md), [modules/proactive.md](modules/proactive.md) | nothing to set up; useful once data is imported |
 | `tailnet` | [modules/tailnet.md](modules/tailnet.md) | `./install module login tailnet` |
 | `backup` | [modules/backup.md](modules/backup.md) | `./install module login backup` (the rclone remote), `BACKUP_REMOTE`, add the module, store the password elsewhere |
-| `suslik` | [modules/suslik.md](modules/suslik.md) | add the module, then `./install module login suslik` prints a pairing link and code for the apps. **Experimental**: no Google push on a self-built server |
+| `suslik` | [modules/suslik.md](modules/suslik.md) | add the module, then `./install module login suslik` prints the pairing links for the apps. **Experimental**: no Google push on a self-built server |
 | `meetings` | [modules/meetings.md](modules/meetings.md) | not installable yet |
 | Maps Timeline | [modules/timeline.md](modules/timeline.md) | three scripts over a Takeout. **Experimental** |
 

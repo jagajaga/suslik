@@ -857,6 +857,9 @@ def test_suslik_module_login_prints_the_app_link(monkeypatch, capsys):
     assert "https://203-0-113-7.sslip.io/pair?code=ABCDEFGH" in out
     assert "suslik://pair?server=https%3A%2F%2F203-0-113-7.sslip.io&code=ABCDEFGH" in out
     assert "2026" in out or "minutes" in out                                   # the expiry is shown
+    # the code appears only inside the two links: no app has a field to type a bare code into
+    assert out.count("ABCDEFGH") == 2
+    assert "paste the app link" in out
 
 
 def test_suslik_login_without_a_public_name_says_so(monkeypatch):
