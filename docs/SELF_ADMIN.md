@@ -192,10 +192,10 @@ and is listed with a Revoke button on the same page (`scripts/selfadmin grants |
 (`type(scope): lowercase imperative phrase`). The host
 
 1. refuses it if any path is outside `openclaw/skills/`, `proactive/`, `graph-tools/`,
-   `scripts/`, `docs/`, `tests/`, the config examples - or inside the deny-list, which wins:
+   `scripts/`, `docs/`, `tests/`, the config examples - or inside the protected paths, which win:
    `selfadmin/`, `scripts/selfadmin`, `scripts/updates/`, the `self-admin` skill,
    `secrets-panel/`, `stack/`, `deploy/`, the installer, the secrets and stack scripts, the
-   backup, the guard tests (`test_no_owner_literals`, `test_selfadmin*`, `test_stack`,
+   backup, the guard tests (`test_selfadmin*`, `test_stack`,
    `test_dockerproxy`, `test_secrets_panel`, `test_jobs_manifest`, …), `docs/SELF_ADMIN.md`,
    `docs/SECURITY.md`, any dot-file, any secrets or settings file. The message says a human
    has to make that change. Links, submodules and binary files are refused; so is a change

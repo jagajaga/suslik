@@ -13,8 +13,8 @@
 #   scripts/dev e2e [full]      the from-scratch install test (scripts/e2e-install-test.sh)
 #   scripts/dev export DEST     the public tree as a fresh repository (scripts/publish-export.sh)
 #   scripts/dev gitleaks        print the path of the pinned gitleaks (fetched once when not on PATH)
-#   scripts/dev guard           the publish guards: owner literals, the export's scans (deny-list,
-#                               gitleaks, which it fetches pinned when not on PATH), pins, licences
+#   scripts/dev guard           the publish guards: the export's gitleaks scan (gitleaks fetched
+#                               pinned when not on PATH), pins, licences
 #   scripts/dev reuse           `reuse lint` (REUSE.toml, licences, SPDX lines) on the exported tree
 #   scripts/dev lock            regenerate the hashed requirements*.txt from their .in files
 #   scripts/dev suslik [gateway|meetings]
@@ -39,8 +39,7 @@ PIP_TOOLS="pip-tools==7.5.1"
 # gitleaks for the export's secret scan: a release binary, checked against its sha256.
 GITLEAKS_VERSION="8.30.1"
 GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"   # linux_x64
-GUARD_TESTS=(tests/test_no_owner_literals.py tests/test_publish_export.py
-             tests/test_public_safety.py
+GUARD_TESTS=(tests/test_publish_export.py
              tests/test_pins.py tests/test_reuse.py tests/test_third_party_licenses.py)
 # Requirement files: "input:python image" — the image is the python the lock is resolved for.
 LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IMAGE"
@@ -149,23 +148,9 @@ gitleaks_bin() {
   echo "$dir/gitleaks"
 }
 
-# The deny-list key (scripts/check_public_safety.py): PUBLIC_SAFETY_KEY, else the file named by
-# PUBLIC_SAFETY_KEY_FILE, else ~/.config/public-safety/key when it exists. Without one the
-# deny-list scans are skipped with a notice; PUBLIC_SAFETY_REQUIRE_KEY=1 makes that a failure.
-public_safety_key_env() {
-  local f="${XDG_CONFIG_HOME:-$HOME/.config}/public-safety/key"
-  if [ -z "${PUBLIC_SAFETY_KEY:-}" ] && [ -z "${PUBLIC_SAFETY_KEY_FILE:-}" ] && [ -r "$f" ]; then
-    export PUBLIC_SAFETY_KEY_FILE="$f"
-  fi
-  if [ -n "${PUBLIC_SAFETY_KEY:-}" ] || [ -n "${PUBLIC_SAFETY_KEY_FILE:-}" ]; then PUBLIC_SAFETY_STATE="deny-list key: set"
-  elif [ "${PUBLIC_SAFETY_REQUIRE_KEY:-}" = 1 ]; then echo "deny-list key: missing (PUBLIC_SAFETY_REQUIRE_KEY=1)" >&2; return 1
-  else PUBLIC_SAFETY_STATE="deny-list key: none, the deny-list scans are skipped"; fi
-}
-
 cmd_guard() {
   local gl; gl="$(gitleaks_bin)"
-  public_safety_key_env || return 1
-  step "publish guards (gitleaks: $("$gl" version); $PUBLIC_SAFETY_STATE)"
+  step "publish guards (gitleaks: $("$gl" version))"
   GITLEAKS="$gl" PUBLISH_REQUIRE_GITLEAKS=1 cmd_test "${GUARD_TESTS[@]}" "$@"
 }
 

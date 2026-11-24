@@ -7,7 +7,7 @@ REUSE.toml states once, for every file, who holds the copyright and under which 
 is; the licence texts are in LICENSES/. On top of that each of this project's own source
 files says its licence in one comment line, `SPDX-License-Identifier: AGPL-3.0-only`, so a
 file copied out of the tree still says what it is. No file names a person: the copyright
-line lives in REUSE.toml only (tests/test_no_owner_literals.py keeps it there).
+line lives in REUSE.toml only.
 
     spdx.py check          exit 1 when a source file of the public tree lacks the line, or the
                            REUSE metadata is inconsistent (what tests/test_reuse.py runs)

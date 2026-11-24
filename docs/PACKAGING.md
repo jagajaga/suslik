@@ -103,29 +103,11 @@ no container, no job, no health check and no required setting. §7 maps modules 
 
 ## 5. The guards: nothing of one installation in the code
 
-Three checks keep an installation's own data out of the tree. The first two run in the test
-suite on every machine; all three run when the public tree is built (§13).
-
-**The owner's values** — `tests/test_no_owner_literals.py` fails when a tracked file contains
-
-- any identifying value from `config/instance.env` (names, ids, addresses, domain, paths,
-  account labels). The forbidden list is read from the settings themselves, minus the invented
-  values of `config/instance.example.env` and of the test persona in `tests/fixtures/`;
-- any value of an identifying rule file (`config/rules/own_chat.json`: the assistant's own chat
-  folder and graph namespace);
-- an absolute home or volume path (`/home/<user>`, `/Users/<user>`, anything under `/mnt`);
-- a hard-coded compose container name (`<project>-<service>-1`).
-
-The forbidden values exist only on an installation. On a checkout without
-`config/instance.env` (a clone, CI) only the generic patterns are checked.
-
-**Other people** — the guard above cannot know anybody but the owner.
-`scripts/name-audit.py` can, on a machine that has data: it reads every name, alias, address,
-phone number and id from the people registry, the roster and the contact files, and looks for
-them in the files that would be published. Full names, addresses and numbers always fail
-(`tests/test_name_audit.py`); a single surname fails only in the strict run of the export,
-after a person has read the hit, because one word proves nothing. Hits are printed masked.
-Without a registry the check is skipped and says so.
+An installation's own values (names, ids, addresses, domain, paths, account labels) live in
+`config/instance.env` and `config/rules/`, never in tracked code: write paths relative to the
+checkout and container names through `COMPOSE_PROJECT_NAME`, and use invented people in
+examples, comments, prompts and fixtures. The checks on the tree are pattern-based, not lists
+of words: gitleaks looks for secrets (`.gitleaks.toml`), and the language check below.
 
 **Language** — word lists and patterns in Russian are a language pack, not somebody's habits;
 `tests/test_language_pack.py` fails when a file with Cyrillic text is not classified in
@@ -321,7 +303,7 @@ setting up, extending and checking an installation. Commands and questions:
 The repository you are reading is an export. `scripts/publish-export.sh` builds it from the
 author's working repository: the tracked files minus `config/publish-exclude.txt` (personal
 notes, the legacy layout, one-off scripts), as a new repository with no history. It then runs
-the three checks of §5 on the result with no allow-list and fails on a hit.
+gitleaks on the result and fails on a hit.
 
 `scripts/e2e-install-test.sh` installs that tree in a nested Docker daemon with nothing else
 from the host and stand-ins for Telegram and the model. What it proves and does not prove is

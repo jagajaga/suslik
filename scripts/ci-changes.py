@@ -15,8 +15,7 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     install    true/false   the from-scratch install test, quick profile (install.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
-The privacy guards (`make guard`: the owner-literal scan, the keyed deny-list, gitleaks on the
-exported tree), gitleaks on the new commits and `make lint` are not decided here: they run on
+The publish guards (`make guard`: gitleaks on the exported tree, pins, licences), gitleaks on the new commits and `make lint` are not decided here: they run on
 every pull request.
 
 Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
@@ -153,7 +152,7 @@ def main(argv: list[str]) -> int:
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
-            f.write("Every change: lint, the privacy guards (owner literals, deny-list, gitleaks), gitleaks on the new commits.\n\n")
+            f.write("Every change: lint, the publish guards (gitleaks on the exported tree, pins, licences), gitleaks on the new commits.\n\n")
             if changed is None:
                 f.write(f"Not a pull request ({a.event}): everything.\n\n")
             else:

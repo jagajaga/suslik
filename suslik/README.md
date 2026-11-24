@@ -76,8 +76,7 @@ The Android and Mac apps have the same features, or [`features.yml`](features.ym
 ## Repository hygiene
 
 The repository's guards cover this folder like the rest of the tree: the secret scan (gitleaks, `../.gitleaks.toml`),
-the keyed private-term list (`../scripts/check_public_safety.py`, `../.public-safety/deny.hmac`), the owner-literal and
-licence checks, and `../scripts/check_workflows.py`, which keeps pull requests off self-hosted runners. CI runs this
+the licence checks, and `../scripts/check_workflows.py`, which keeps pull requests off self-hosted runners. CI runs this
 folder's own tests in the `suslik` workflow (`../.github/workflows/suslik.yml`).
 
 ## Licence

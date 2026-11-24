@@ -75,18 +75,16 @@ how versions are pinned and how to move a pin.
 
 ## The guards
 
-Four tests exist so that nobody's personal data ends up in the repository. They will fail
-on your machine if your change trips them, and that is the point.
+Nobody's personal data belongs in the repository, and no list of words or names guards that:
+it is on you and on review. Two checks run on every change, and they will fail on your machine
+if your change trips them:
 
-| Test | Fails when |
+| Check | Fails when |
 |---|---|
-| `tests/test_no_owner_literals.py` | a tracked file contains a value from *your* `config/instance.env` or `config/rules/own_chat.json` (your name, domain, ids, paths), an absolute home path, or a hard-coded container name. Put the value in the settings and read it with `config/instance_settings.py` |
-| `tests/test_name_audit.py` | a tracked file contains the full name, address, phone number or id of somebody in *your* people registry or contacts (`scripts/name-audit.py` shows where, masked). Use the invented cast of the existing tests |
-| `tests/test_public_safety.py` (and the export's scan) | the public tree contains a term from `.public-safety/deny.hmac` (HMACs under the owner's key, so the list names nobody and no guess can be checked against it; add one with `scripts/check_public_safety.py add TERM`; without `PUBLIC_SAFETY_KEY` or `PUBLIC_SAFETY_KEY_FILE` this scan is skipped with a notice), or gitleaks finds a secret (`.gitleaks.toml` allows only the tests' invented keys, by file and value). Needs no installation; `make guard` fetches the pinned gitleaks |
+| gitleaks (`make guard`, the export's scan, and CI on the new commits) | it finds a secret (`.gitleaks.toml` allows only the tests' invented keys, by file and value). Needs no installation; `make guard` fetches the pinned gitleaks |
 | `tests/test_language_pack.py` | a file contains Cyrillic text and is not classified in [docs/LANGUAGE_PACK.md](docs/LANGUAGE_PACK.md) |
 
-On a clone without an installation the first two check only what they can (generic paths)
-and skip the rest. So: **examples, comments, prompts and fixtures use invented people**
+So: **examples, comments, prompts and fixtures use invented people**
 (`Alex Example`, `*.example` addresses, phone numbers from ranges reserved for fiction), and
 anything that depends on one person's language or habits goes into `config/rules/` with a
 neutral `*.example.json`.

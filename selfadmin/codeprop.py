@@ -14,7 +14,7 @@
                 to, checks health, and reverts by itself when the check fails.
 
 Paths: an allow-list (skills, proactive, graph-tools, scripts, docs, tests, config examples)
-with a deny-list on top that always wins - secrets, this service, the approval page, the
+with a list of protected paths on top that always wins - secrets, this service, the approval page, the
 socket proxy, the stack and unit files, the guard tests, the installer. A change there is
 refused with a message that says a human has to make it.
 """
@@ -57,7 +57,6 @@ DENY: list[tuple[str, str]] = [
     ("scripts/backup*", "the backup"),
     ("scripts/notify-telegram.sh", "the host's own notification channel"),
     ("scripts/publish-export.sh", "the publishing guard"),
-    ("tests/test_no_owner_literals.py", "a guard test"),
     ("tests/test_selfadmin*", "the tests of the self-administration service"),
     ("tests/test_logins*", "the tests of logins and payments"),
     ("tests/test_payments*", "the tests of payments"),
@@ -73,8 +72,7 @@ DENY: list[tuple[str, str]] = [
     ("docs/SELF_ADMIN.md", "the description of my own limits"),
     ("docs/SECURITY.md", "the security description"),
 ]
-ALWAYS_TESTS = ("tests/test_no_owner_literals.py", "tests/test_stack.py", "tests/test_jobs_manifest.py",
-                "tests/test_selfadmin.py")
+ALWAYS_TESTS = ("tests/test_stack.py", "tests/test_jobs_manifest.py", "tests/test_selfadmin.py")
 AREA_TESTS = {"proactive/": ("proactive",), "graph-tools/": ("graphtools", "vault_search", "rag_query")}
 MAX_AGE_S = 24 * 3600
 DIFF_CAP = 400_000

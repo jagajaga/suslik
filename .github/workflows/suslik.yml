@@ -1,5 +1,5 @@
 # The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's
-# suite. The repository-wide guards (secrets, the keyed deny-list, owner literals, licences,
+# suite. The repository-wide guards (secrets, licences,
 # workflows) cover suslik/ in test.yml. GitHub-hosted runners only: nothing here deploys.
 # Every job runs a scripts/dev command, so the same command works on a laptop.
 # test.yml calls this for pull requests and pushes to main, each part only when the pull request

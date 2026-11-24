@@ -46,15 +46,11 @@ def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
         assert re.search(r"#\s*v\d+\.\d+\.\d+", rest), f"{name}: {ref} has no version comment"
 
 
-# The one other secret: the deny-list's key (scripts/check_public_safety.py), which only the guard
-# step of test.yml reads. Nothing needs it: without it (a fork's pull request) that scan says it
-# skipped and the rest runs.
-OPTIONAL_SECRETS = {"test.yml": {"PUBLIC_SAFETY_KEY"}}
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_no_secret_but_the_workflow_s_own_token(name):
-    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"} | OPTIONAL_SECRETS.get(name, set()), name
+    assert set(re.findall(r"\$\{\{[^}]*\bsecrets\.(\w+)", _text(name))) <= {"GITHUB_TOKEN"}, name
     assert not re.search(r"\$\{\{[^}]*\bsecrets\s*[\[)}]|toJSON\(secrets", _text(name)), name   # nor all of them at once
 
 
@@ -203,12 +199,11 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     assert "pull_request" not in _load("images.yml")["on"]
 
 
-def test_the_privacy_guards_run_on_every_pull_request():
+def test_the_publish_guards_run_on_every_pull_request():
     jobs = _load("test.yml")["jobs"]
     for job in ("lint", "guard", "history"):
         assert "if" not in jobs[job] and "needs" not in jobs[job], job      # never skipped by the change plan
     assert "make guard" in jobs["guard"]["steps"][-1]["run"]
-    assert jobs["guard"]["steps"][-1]["env"]["PUBLIC_SAFETY_KEY"] == "${{ secrets.PUBLIC_SAFETY_KEY }}"
     assert "gitleaks" in jobs["history"]["steps"][1]["run"]
     verdict = jobs["verdict"]["steps"][0]["run"]
     assert '("changes", "lint", "guard", "history", "unit")' in verdict and '!= "success"' in verdict

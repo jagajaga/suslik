@@ -13,18 +13,18 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "LANGUAGE_PACK.md"
 CYRILLIC = re.compile(r"[А-Яа-яЁё]")
-# Test fixtures use an invented cast and are covered by the owner-literal and name guards
-# (docs/LANGUAGE_PACK.md "Tests"): the root suite and the Suslik server's two suites.
+# Test fixtures use an invented cast (docs/LANGUAGE_PACK.md "Tests"): the root suite and the
+# Suslik server's two suites.
 TEST_DIRS = ("tests/", "suslik/test/", "suslik/meetings/server/tests/")
 
 
 def public_files():
     if subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).returncode != 0:
         pytest.skip("not a git checkout")
-    spec = importlib.util.spec_from_file_location("name_audit_lp", ROOT / "scripts" / "name-audit.py")
+    spec = importlib.util.spec_from_file_location("spdx_lp", ROOT / "scripts" / "spdx.py")
     na = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(na)
-    return na.public_paths(ROOT)
+    return na.public_paths(str(ROOT))
 
 
 def has_cyrillic(rel):

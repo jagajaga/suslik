@@ -1,7 +1,7 @@
 # gitleaks (https://github.com/gitleaks/gitleaks) on the public tree: the default rules, plus
 # an allow-list of the invented credentials the tests use. Each entry is one file AND the exact
 # fake value, so a real key added to the same file is still reported. Run by
-# scripts/publish-export.sh (tests/test_public_safety.py, CI).
+# scripts/publish-export.sh (tests/test_publish_export.py, CI).
 
 [extend]
 useDefault = true

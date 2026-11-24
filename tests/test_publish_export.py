@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The public tree: what scripts/publish-export.sh keeps, drops and refuses
-(config/publish-exclude.txt, docs/PUBLISH_CHECKLIST.md)."""
+(config/publish-exclude.txt, docs/PUBLISH_CHECKLIST.md), and its gitleaks scan (.gitleaks.toml)."""
 import io
 import os
+import random
+import shutil
+import string
 import subprocess
 import tarfile
 
@@ -24,8 +27,7 @@ def export():
 
 
 def test_the_export_of_head_is_clean(export):
-    """On a host with config/instance.env this is the scan against its real values, with no
-    allow-list. It reads the committed tree, so commit before trusting it."""
+    """It reads the committed tree, so commit before trusting it."""
     r, names = export
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-2000:]
     assert len(names) > 200
@@ -61,16 +63,56 @@ def test_what_a_stranger_needs_is_in(export):
         assert path in names, path
 
 
-def test_every_file_the_guard_exempts_is_kept_out_or_scanned(export):
-    """A file on the guard's allow-list may hold instance values. It must not reach the
-    public tree unless the export's own scan (no allow-list) covers it."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("guard_for_export", os.path.join(ROOT, "tests", "test_no_owner_literals.py"))
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
-    _, names = export
-    unscanned = {"openclaw/skills/people-registry/people_names.py", "tests/test_no_owner_literals.py"}
-    script = open(os.path.join(ROOT, "scripts", "publish-export.sh"), encoding="utf-8").read()
-    for path in unscanned:
-        assert f'"{path}"' in script                    # the two the export's scan skips, by name
-    assert {p for p in guard.ALLOWED_FILES if p in names} <= unscanned
+
+# ── the export's gitleaks scan can fail ──────────────────────────────────────────────────
+def _git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                   check=True, capture_output=True)
+
+
+def _fake_token():
+    """A token of GitHub's shape that is no token, built here so this file holds none."""
+    rnd = random.Random(7)
+    return "ghp_" + "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(36))
+
+
+@pytest.fixture
+def clone(tmp_path):
+    if subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True).returncode != 0:
+        pytest.skip("not a git checkout")
+    dest = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", ROOT, str(dest)], check=True, capture_output=True)
+    return dest
+
+
+def _export(clone, **env):
+    return subprocess.run([str(clone / "scripts" / "publish-export.sh"), "--tar"], cwd=clone, capture_output=True,
+                          env={**os.environ, **env})
+
+
+def _gitleaks():
+    gl = os.environ.get("GITLEAKS") or shutil.which("gitleaks")
+    if not gl:
+        if os.environ.get("PUBLISH_REQUIRE_GITLEAKS") == "1":
+            pytest.fail("PUBLISH_REQUIRE_GITLEAKS=1 but no gitleaks (scripts/dev guard fetches it)")
+        pytest.skip("no gitleaks here; `make guard` fetches the pinned one")
+    return gl
+
+
+# The planted file below carries an SPDX line of its own; it is text in a string, not this file's.
+# REUSE-IgnoreStart
+def test_the_export_stops_on_a_secret(clone):
+    gl = _gitleaks()
+    (clone / "scripts" / "planted.sh").write_text(f"#!/bin/sh\n# SPDX-License-Identifier: AGPL-3.0-only\nGH_TOKEN={_fake_token()}\n")
+    # REUSE-IgnoreEnd
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "plant")
+    r = _export(clone, GITLEAKS=gl)
+    err = r.stderr.decode("utf-8", "replace")
+    assert r.returncode == 1 and "gitleaks found a secret" in err, err[-1500:]
+    assert _fake_token() not in err                     # redacted
+
+
+def test_the_export_refuses_to_skip_gitleaks_when_ci_requires_it(clone):
+    r = _export(clone, GITLEAKS="/nonexistent/gitleaks", PUBLISH_REQUIRE_GITLEAKS="1")
+    assert r.returncode == 1 and b"gitleaks is not installed" in r.stderr

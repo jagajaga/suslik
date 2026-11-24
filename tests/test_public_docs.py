@@ -21,10 +21,10 @@ INSIDER = re.compile(r"first host\b|HANDOFF|PUBLISH_CHECKLIST|FIRST_HOST", re.I)
 def public():
     if subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).returncode != 0:
         pytest.skip("not a git checkout")
-    spec = importlib.util.spec_from_file_location("name_audit_docs", ROOT / "scripts" / "name-audit.py")
+    spec = importlib.util.spec_from_file_location("spdx_docs", ROOT / "scripts" / "spdx.py")
     na = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(na)
-    return set(na.public_paths(ROOT))
+    return set(na.public_paths(str(ROOT)))
 
 
 def docs_of(public):

@@ -14,7 +14,7 @@ make test          # unit tests (pytest; node --test when node is installed)
 make compose       # docker compose config for every combination of module profiles
 make ci            # the three above: what a pull request must pass
 
-make guard         # only the guard tests: owner-literal scan, public-tree export, pins
+make guard         # only the guard tests: public-tree export with gitleaks, pins, licences
 make test-clean    # the unit tests on the committed tree in clean python 3.11 and 3.12 containers
 make go            # the Go tools: modules verify, offline build is reproducible
 make e2e           # the from-scratch install test, quick profile (about 15 minutes)
@@ -32,7 +32,7 @@ and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your mac
 
 | Workflow | Runs | When |
 |---|---|---|
-| `test.yml` | `make lint`, `make guard` (owner literals, the keyed deny-list, gitleaks), gitleaks on the new commits | every push and pull request |
+| `test.yml` | `make lint`, `make guard` (the public-tree export and its gitleaks scan, pins, licences), gitleaks on the new commits | every push and pull request |
 | | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Memgraph | every push and pull request |
 | | `make compose`, `make go`, the `suslik.yml` suites, the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
 | | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
@@ -49,10 +49,8 @@ graph and are deselected by `pytest.ini`. A few tests skip themselves when what 
 with is not there (a real `config/instance.env`, a scratch Memgraph named by
 `PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
 
-The guard (`tests/test_no_owner_literals.py`) fails when tracked code contains a home
-directory path, a hard-coded container name or — on a machine that has one — a value from
-`config/instance.env`. Write paths relative to the checkout and names through
-`COMPOSE_PROJECT_NAME`.
+Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
+installation's own values belong in `config/instance.env`, not in tracked code.
 
 ### Lint
 
@@ -135,7 +133,7 @@ diaries and host scripts) in the same working tree, untracked and ignored, so a 
 of an installation tracks exactly this history.
 
 `scripts/publish-export.sh` (`make export DEST=/new/dir`) still builds the tree as a fresh
-repository, the tracked files minus `config/publish-exclude.txt`, and scans it for the
-installation's own values; `make test-clean` and `make reuse` run on that tree, and
+repository, the tracked files minus `config/publish-exclude.txt`, and scans it for secrets
+with gitleaks; `make test-clean` and `make reuse` run on that tree, and
 `tests/test_publish_export.py` checks it. In a checkout of this repository the export of a tree
 is the tree itself.
