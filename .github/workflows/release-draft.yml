@@ -104,7 +104,7 @@ jobs:
         if: hashFiles('setup/build.mjs') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.elan
+          path: ${{ runner.temp }}/elan
           key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
       - name: Install elan (pinned, checked by sha256)
         if: hashFiles('setup/build.mjs') != '' && steps.elan-cache.outputs.cache-hit != 'true'
@@ -113,10 +113,12 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
           echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
-          sh elan-init.sh -y --no-modify-path --default-toolchain none
+          ELAN_HOME="$RUNNER_TEMP/elan" sh elan-init.sh -y --no-modify-path --default-toolchain none
       - name: Put elan on the path
         if: hashFiles('setup/build.mjs') != ''
-        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        run: |
+          echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
       - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
         if: hashFiles('setup/build.mjs') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

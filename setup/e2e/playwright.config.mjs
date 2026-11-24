@@ -37,7 +37,12 @@ export default defineConfig({
     contextOptions: { reducedMotion: 'reduce' },
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', testIgnore: 'visual.spec.mjs', use: { ...devices['Desktop Chrome'] } },
+    // visual.spec runs the background with motion in Chromium: software GL draws up to its 4.2 Mpx
+    // cap 30 times a second for as long as a test drives the page. Ten such pages at once starved
+    // each other until a click took 20 s and a screenshot never got its frame (CI, 2026-11-24);
+    // two at a time leave each one the CPU it needs.
+    { name: 'chromium-visual', testMatch: 'visual.spec.mjs', workers: 2, use: { ...devices['Desktop Chrome'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],

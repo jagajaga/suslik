@@ -19,8 +19,6 @@ const QR_M_BLOCKS = [
 const QR_ALIGNMENT = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
 const QR_MAX_VERSION = 10;
 
-const QR_RUN_RE = new RegExp('0+|1+', 'g');
-
 const QR_EXP = new Array(512);
 const QR_LOG = new Array(256);
 (() => {
@@ -242,8 +240,21 @@ function qrPenalty(modules) {
     lines.push(modules.map((row) => (row[a] ? '1' : '0')).join(''));
   }
   for (const line of lines) {
-    const runs = line.match(QR_RUN_RE);
-    for (const run of runs) if (run.length >= 5) score += 3 + (run.length - 5);
+    // Runs of one colour, counted by hand: in Firefox a global match here (twice per row and
+    // column, eight masks) threw "too much recursion" from the regexp engine and the done
+    // screen never appeared (CI, 2026-11-24).
+    let prev = '';
+    let run = 0;
+    for (const c of line) {
+      if (c === prev) {
+        run++;
+        continue;
+      }
+      if (run >= 5) score += 3 + (run - 5);
+      prev = c;
+      run = 1;
+    }
+    if (run >= 5) score += 3 + (run - 5);
     for (const pat of ['10111010000', '00001011101']) {
       for (let i = line.indexOf(pat); i !== -1; i = line.indexOf(pat, i + 1)) score += 40;
     }

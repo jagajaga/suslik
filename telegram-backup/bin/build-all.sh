@@ -12,6 +12,10 @@ ST="type=bolt,path=$ROOT/config/session"
 VAULT="$ROOT/vault"; META="$ROOT/config/chats-meta.json"; USERS="$ROOT/config/users.json"
 MOVE="${1:-}"
 mkdir -p "$ROOT/config" "$VAULT"
+# Scratch files of this run only: two runs at once (or two test jobs on one CI host) sharing fixed
+# /tmp names would merge each other's name directories.
+WORK="$(mktemp -d -t tg-build-all.XXXXXX)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
 
 # Optional S3 publishing: if config/s3.env sets S3_PUBLIC_BASE, link media to that
 # public URL instead of relative vault paths.
@@ -42,15 +46,15 @@ echo "[2/3] user directory (DM contacts + members of the groups/channels the bac
 # Only the chats backup.sh takes (tb_select): a group over TELEGRAM_MAX_GROUP_MEMBERS is not backed
 # up, so its members are not collected either.
 if TAKEN="$(tb_select targets < "$META" | jq -r '.[] | select(.type != "private") | .id')"; then
-  jq 'map(select(.type=="private")) | map({(.id|tostring): .visible_name}) | add' "$META" > /tmp/_udm.json
-  echo '{}' > /tmp/_ugrp.json
+  jq 'map(select(.type=="private")) | map({(.id|tostring): .visible_name}) | add' "$META" > "$WORK/udm.json"
+  echo '{}' > "$WORK/ugrp.json"
   while read -r gid; do
     [ -n "$gid" ] || continue
-    "$TDL" chat users -c "$gid" -o /tmp/_m.json --storage "$ST" </dev/null >/dev/null 2>&1 || continue
+    "$TDL" chat users -c "$gid" -o "$WORK/m.json" --storage "$ST" </dev/null >/dev/null 2>&1 || continue
     jq -s '(.[0]) * (((.[1].users // .[1]) // []) | map({(.id|tostring): ((.first_name//"")+(if (.last_name//"")!="" then " "+.last_name else "" end))}) | add // {})' \
-       /tmp/_ugrp.json /tmp/_m.json > /tmp/_ugrp2.json && mv /tmp/_ugrp2.json /tmp/_ugrp.json
+       "$WORK/ugrp.json" "$WORK/m.json" > "$WORK/ugrp2.json" && mv "$WORK/ugrp2.json" "$WORK/ugrp.json"
   done <<<"$TAKEN"
-  jq -s '(.[0]//{}) * (.[1]//{})' /tmp/_udm.json /tmp/_ugrp.json > "$USERS"
+  jq -s '(.[0]//{}) * (.[1]//{})' "$WORK/udm.json" "$WORK/ugrp.json" > "$USERS"
 else
   echo "  the chat rule failed (config/chats.json, config/group-sizes.json?); keeping the previous directory"
   [ -s "$USERS" ] || echo '{}' > "$USERS"

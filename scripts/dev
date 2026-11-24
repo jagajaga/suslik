@@ -8,7 +8,7 @@
 #   scripts/dev test            unit tests with the python on this machine (pytest, node --test)
 #   scripts/dev test-clean [V]  the same tests on the committed public tree in a clean
 #                               python:V container (3.11 and 3.12 when V is not given)
-#   scripts/dev compose         `docker compose config` for every combination of profiles
+#   scripts/dev compose         `docker compose config` for each profile, pair and all-but-one (COMPOSE_ALL=1: every combination)
 #   scripts/dev go              the Go tools: modules verify, and an offline build is reproducible
 #   scripts/dev e2e [full]      the from-scratch install test (scripts/e2e-install-test.sh)
 #   scripts/dev export DEST     the public tree as a fresh repository (scripts/publish-export.sh)
@@ -191,20 +191,35 @@ cmd_suslik() {
 }
 
 cmd_compose() {
-  local profiles n total failed=0 mask args i jobs
+  local profiles n total failed=0 mask args i jobs masks
   mapfile -t profiles < <(grep -oE 'profiles: \["[a-z-]+"\]' stack/compose.yml | grep -oE '[a-z-]+' | grep -v '^profiles$' | sort -u)
   n="${#profiles[@]}"
-  total=$((1 << n))
-  # One `compose config` per combination, several at once: one after another, 2^13 of them took 13-15
-  # minutes on the CI box, against its 15-minute limit.
+  # Which profile sets to check. Every way `compose config` fails across profiles is a relation
+  # between two profiles at most: a service in one profile needs (depends_on, a shared network or
+  # volume, a variable) something only another profile brings. So every profile alone, every pair,
+  # every "all but one", none and all catch any such break; for 14 profiles that is ~120 sets
+  # instead of 2^14 = 16384, which no longer fit the job's 15 minutes. COMPOSE_ALL=1 checks every
+  # combination (slow; for a release or when changing how profiles relate).
+  combos() {
+    local i j m all=$(((1 << n) - 1))
+    if [ "${COMPOSE_ALL:-0}" = 1 ]; then for ((m = 0; m <= all; m++)); do echo "$m"; done; return; fi
+    echo 0; echo "$all"
+    for ((i = 0; i < n; i++)); do
+      echo $((1 << i)); echo $((all & ~(1 << i)))
+      for ((j = i + 1; j < n; j++)); do echo $(((1 << i) | (1 << j))); done
+    done
+  }
+  mapfile -t masks < <(combos | sort -nu)
+  total="${#masks[@]}"
+  # One `compose config` per combination, several at once.
   jobs="${COMPOSE_JOBS:-$(nproc)}"
   [ "$jobs" -le 8 ] || jobs=8
-  step "compose config: all $total combinations of ${profiles[*]} ($jobs at a time)"
+  step "compose config: $total combinations of ${profiles[*]} ($jobs at a time)"
   export NEO4J_PASSWORD=ci-not-a-secret DOCKER_GID=999 ROOT
   check() { "${COMPOSE[@]}" --project-directory "$ROOT" -f stack/compose.yml --env-file config/instance.example.env "$@" config -q; }
   # each line: the --profile arguments of one combination ("-" for none); a failing one prints FAIL
   failed=$(
-    for ((mask = 0; mask < total; mask++)); do
+    for mask in "${masks[@]}"; do
       args=""
       for ((i = 0; i < n; i++)); do if (( mask >> i & 1 )); then args+=" --profile ${profiles[i]}"; fi; done
       echo "${args:--}"

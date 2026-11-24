@@ -133,6 +133,10 @@ def test_every_image_build_names_its_own_builder_and_never_switches_the_shared_o
             if "docker/setup-buildx-action" in uses:
                 # `use: true` (the action's default) rewrites ~/.docker/buildx/current for every job
                 assert step.get("id") and str(step.get("with", {}).get("use")).lower() == "false", where
+                # a fresh builder has no cache: without the mirror the CI server's runners hit Docker Hub's
+                # anonymous limit (429 on the base image) whenever a run builds several images
+                assert re.search(r'\[registry\."docker\.io"\]\s*mirrors\s*=\s*\["mirror\.gcr\.io"\]',
+                                 step.get("with", {}).get("buildkitd-config-inline", "")), where
                 own.add(step["id"])
             elif "docker/build-push-action" in uses:
                 builder = step.get("with", {}).get("builder", "")

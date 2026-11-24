@@ -127,6 +127,22 @@ def test_build_all_collects_names_only_from_the_chats_the_backup_takes(tmp_path)
     assert not {"2001", "3001", "7001"} & set(users)
 
 
+def test_build_all_keeps_its_scratch_files_to_itself(tmp_path):
+    # Fixed /tmp names let two runs at once (two CI jobs on one host) merge each other's name
+    # directories: a job's users.json held the other job's chats 200 and 300 (CI, 2026-11-24).
+    bin_, home, fake, env = _setup(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env["TMPDIR"] = str(scratch)
+    r = subprocess.run(["bash", str(bin_ / "build-all.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    outs = {Path(line.split()[line.split().index("-o") + 1]) for line in (fake / "calls.log").read_text().splitlines()
+            if line.startswith("chat users ")}
+    assert outs and all(scratch in o.parents for o in outs), outs
+    assert len({o.parent for o in outs}) == 1
+    assert list(scratch.iterdir()) == []   # removed when the run ends
+
+
 def test_a_broken_chat_rule_keeps_the_previous_name_directory(tmp_path):
     bin_, home, fake, env = _setup(tmp_path)
     _export(home, 1, "Ann", ["hi"])

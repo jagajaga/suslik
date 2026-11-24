@@ -29,6 +29,20 @@ test('fixed patterns are in place', () => {
   assert.equal(m[6][9], false);
 });
 
+// The mask the penalty rules pick, read back from the format bits (level M: the 5 data bits are the mask).
+const maskOf = (m) => {
+  let bits = 0;
+  for (let i = 9; i < 15; i++) if (m[8][14 - i]) bits |= 1 << i;
+  return ((bits ^ 0x5412) >>> 10) & 7;
+};
+
+test('the penalty rules pick the same mask as the encoder always has', () => {
+  // Recorded from the encoder before its run count stopped using a regular expression; 48
+  // payloads of 1 to 189 bytes, one digit per payload.
+  const texts = Array.from({ length: 48 }, (_, n) => Array.from({ length: 1 + n * 4 }, (_, i) => String.fromCharCode(33 + ((i * 31 + n * 17) % 94))).join(''));
+  assert.equal(texts.map((t) => maskOf(qrMatrix(t))).join(''), '202445042126242213217520226342264424262327273226');
+});
+
 const haveZbar = spawnSync('zbarimg', ['--version']).status === 0;
 if (process.env.CI && !haveZbar) throw new Error('zbarimg is required when CI is set (apt install zbar-tools)');
 

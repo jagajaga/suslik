@@ -270,7 +270,21 @@ def test_the_setup_e2e_browser_tests_run_in_the_lint_job_and_fail_without_chromi
     assert ("npm ci", "tests/setup-e2e", {}) in runs
     assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
     unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
-    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1"}
+    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright"}
+
+
+def test_the_lint_job_keeps_chromium_in_its_own_temp_directory():
+    # Every runner on the CI box shares one HOME: a job restoring the cache into ~/.cache/ms-playwright
+    # rewrote the files another job's Chromium was starting from (2026-11-24).
+    steps = _load("test.yml")["jobs"]["lint"]["steps"]
+    own = "${{ runner.temp }}/ms-playwright"
+    cache = next(s for s in steps if s.get("name") == "Restore the Playwright browser cache")
+    assert cache["with"]["path"] == own
+    for s in steps:
+        if "playwright" in s.get("run", "") or "setup-e2e" in s.get("run", ""):
+            if s.get("run") == "npm ci":
+                continue
+            assert s.get("env", {}).get("PLAYWRIGHT_BROWSERS_PATH") == own, s.get("name")
 
 
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
@@ -405,7 +419,7 @@ def test_the_release_draft_builds_a_freshly_proven_gate_before_the_page():
             assert steps[i]["working-directory"] == "setup/gate"
     caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache@")]
     assert any(c["with"]["key"].startswith("wasi-sdk-") and c["with"]["path"] == "${{ env.SUSLIK_WASI_SDK_CACHE }}" for c in caches)
-    assert any(c["with"]["path"] == "~/.elan" for c in caches)
+    assert any(c["with"]["path"] == "${{ runner.temp }}/elan" for c in caches)
     assert not any(".lake" in c["with"]["path"] or ".lake" in c["with"]["key"] for c in caches)   # every proof re-checked
     assert '--commit "$GITHUB_SHA"' in steps[order[-1]]["run"]
     assert wf["jobs"]["assets"]["timeout-minutes"] >= 60
@@ -460,3 +474,19 @@ def test_the_first_job_of_every_run_heals_the_workspace_before_checkout():
     assert 'chown -R "$(id -u):$(id -g)" /w' in first["run"] and '! -user "$(id -u)"' in first["run"]
     assert '-v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE"' in first["run"] and "--rm" in first["run"]
     assert '--name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in first["run"] and "prune" not in first["run"]
+
+
+def test_no_workflow_caches_into_the_shared_home():
+    # The CI box's runners share one $HOME. A cache restored into it overwrites files that another
+    # job is using at that moment: a running lean crashed with exit 139, and Chromium failed to
+    # start. Caches go into the job's own ${{ runner.temp }} (or the workspace).
+    bad = []
+    for name in sorted(n for n in os.listdir(WF) if n.endswith(".yml")):
+        for job in (_load(name).get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                if str(step.get("uses", "")).startswith(("actions/cache@", "actions/cache/restore@")):
+                    for path in str(step["with"]["path"]).split("\n"):
+                        path = path.strip()
+                        if path.startswith(("~", "$HOME", "${{ env.HOME")):
+                            bad.append(f"{name}: {path}")
+    assert not bad, bad
