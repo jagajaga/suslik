@@ -47,14 +47,11 @@ updates:
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(images)" }
     groups:
-      # the interpreter and the compiler: their patches together, their minors together, apart
-      # from everything else (a minor of either needs every wheel / module checked against it)
+      # the interpreter and the compiler: their patches together, apart from everything else (a
+      # minor of either needs every wheel / module checked against it)
       python-runtime-patch:
         patterns: ["python"]
         update-types: [patch]
-      python-runtime-minor:
-        patterns: ["python"]
-        update-types: [minor]
       go-runtime:
         patterns: ["golang"]
         update-types: [minor, patch]
@@ -62,6 +59,11 @@ updates:
         patterns: ["*"]
         exclude-patterns: ["python", "golang"]
         update-types: [minor, patch]
+    ignore:
+      # Python 3.12 -> 3.15 waits for onnxruntime (the meetings server's speech models): no cp315
+      # wheel up to 1.32.0, and the images move to a new interpreter together. Patches still come.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: docker-compose
     directory: /stack
@@ -69,6 +71,11 @@ updates:
     commit-message: { prefix: "chore(stack)" }
     # One pull request per service image: each of these is an upgrade with its own notes
     # (a database, the login portal, the proxy), not something to merge in a bundle.
+    ignore:
+      # Python 3.12 -> 3.15 waits for onnxruntime (the meetings server's speech models): no cp315
+      # wheel up to 1.32.0, and the images move to a new interpreter together. Patches still come.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: pip
     directories:
