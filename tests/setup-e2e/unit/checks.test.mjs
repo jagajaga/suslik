@@ -106,7 +106,7 @@ test('landingPage passes and the code still pairs afterwards', () =>
     await landingPage(f.url, r.pair_code);
   }));
 
-for (const [knob, what] of [['landingScript', 'a <script>'], ['landingNoIntent', 'a missing intent link'], ['noAssetlinks', 'missing assetlinks.json'], ['landingSpendsCode', 'a spent code']]) {
+for (const [knob, what] of [['landingScript', 'a <script>'], ['landingNoIntent', 'a missing intent link'], ['noAssetlinks', 'missing assetlinks.json'], ['landingSpendsCode', 'a spent code'], ['landingShowsCode', 'the code shown as text']]) {
   test(`landingPage fails on ${what}`, () =>
     withFake({misbehave: {[knob]: true}}, async (f) => {
       const r = await resultRereadable(f.url, CODE);

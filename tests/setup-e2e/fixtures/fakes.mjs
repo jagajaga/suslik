@@ -82,6 +82,7 @@ export function defaultResult(url) {
 //   landingScript      the landing page carries a <script>
 //   landingNoIntent    the landing page has no intent link
 //   landingSpendsCode  opening the landing page spends the pair code
+//   landingShowsCode   the landing page shows the pair code as text
 //   acceptUnknownCode  any code pairs
 //   reuseDeviceOk      the same device_id may pair twice
 //   botDeliveryError   a sent message comes back with a deliveryError
@@ -207,7 +208,7 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
 ${mb().landingNoIntent ? '' : `<a href="${intent}">Open in Suslik</a>`}
 <a href="${appLink}">Open in Suslik for Mac</a>
 <a href="${url}/downloads/suslik.apk">Get the Android app</a>
-<p>${code}</p>
+${mb().landingShowsCode ? `<p>${code}</p>` : ''}
 ${mb().landingScript ? '<script>1</script>' : ''}
 </body></html>`;
     return send(res, 200, html, {

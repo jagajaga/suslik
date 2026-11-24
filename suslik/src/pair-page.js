@@ -23,8 +23,7 @@ p{margin:0 0 18px;color:var(--mut)}
 a.btn{display:block;min-height:48px;padding:13px 16px;margin:0 0 10px;border-radius:12px;background:var(--btn);color:var(--btnfg);font-weight:600;text-align:center;text-decoration:none}
 a.alt{background:transparent;color:var(--fg);border:1px solid var(--edge);font-weight:500}
 h2{margin:22px 0 8px;font-size:.85rem;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
-.code{margin:0 0 6px;padding:14px 10px 14px calc(10px + .18em);border:1px dashed var(--edge);border-radius:12px;font:600 1.7rem/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.18em;text-align:center;overflow-wrap:anywhere;user-select:all}
-.note{margin:0;font-size:.9rem}
+.note{margin:16px 0 0;font-size:.9rem}
 `.trim();
 
 export const STYLE_HASH = crypto.createHash('sha256').update(STYLE).digest('base64');
@@ -72,9 +71,7 @@ export function pairPage ({ origin, code }) {
 <h2>No app yet</h2>
 <a class="btn alt" href="${esc(APK_URL)}">Get the Android app</a>
 <a class="btn alt" href="${esc(MAC_URL)}">Get the Mac app</a>
-<h2>Or type the code</h2>
-<div class="code">${c}</div>
-<p class="note">The code works for 15 minutes.</p>`);
+<p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>`);
 }
 
 /** Digital Asset Links for the app; empty until the release certificate fingerprint is configured. */

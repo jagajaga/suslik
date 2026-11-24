@@ -28,9 +28,22 @@ test('the page hands off to both apps', () => {
   assert.ok(links.includes(`suslik://pair?server=${enc}&code=K7M2QX9P`));
   assert.ok(links.includes(APK_URL));
   assert.ok(links.includes(MAC_URL));
-  assert.ok(html.includes('>K7M2QX9P<'));
-  assert.ok(html.includes('The code works for 15 minutes.'));
+  assert.ok(html.includes('Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.'));
   assert.equal(ANDROID_PACKAGE, 'me.jagajaga.suslik');
+});
+
+// Neither app has a field to type a pairing code into, so the page must not offer the code as text: only the links carry it.
+const visibleText = (html) => unescapeHtml(html.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]*>/g, ' '));
+
+test('the page never shows the pairing code as text', () => {
+  for (const code of ['K7M2QX9P', 'k7m2-qx9p', 'ABCDEFGH']) {
+    const { html } = pairPage({ origin: ORIGIN, code });
+    const shown = visibleText(html).toUpperCase().replace(/[\s-]/g, '');
+    const c = code.toUpperCase().replace(/-/g, '');
+    assert.ok(html.includes(`code=${c}`), 'the links still carry the code');
+    assert.ok(!shown.includes(c), `the code ${c} is on the page as text`);
+    assert.ok(!/type the code|enter the code/i.test(html), code);
+  }
 });
 
 test('the page has no script and no third-party load', () => {
@@ -93,7 +106,8 @@ test('GET /pair serves the page with the locked-down headers and leaves the code
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
   assert.equal(r.headers['cache-control'], 'no-store');
   assert.equal(r.headers['x-content-type-options'], 'nosniff');
-  assert.ok(r.body.includes(`>${code}<`));
+  assert.ok(r.body.includes(`code=${code}`));
+  assert.ok(!visibleText(r.body).includes(code));
   assert.ok(r.body.includes(encodeURIComponent(ORIGIN)));
   // a link preview did not spend it
   assert.equal(JSON.stringify(db.prepare('SELECT * FROM pair_codes').all()), before);
@@ -143,7 +157,7 @@ const lum = (hex) => {
 };
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test('the outlined buttons and the code box keep a visible border in light and dark', () => {
+test('the outlined buttons keep a visible border in light and dark', () => {
   const style = pairPage({ origin: ORIGIN, code: 'K7M2QX9P' }).html.match(/<style>([\s\S]*?)<\/style>/)[1];
   const vars = (block) => Object.fromEntries([...block.matchAll(/--([a-z]+):(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
   const light = vars(style.match(/:root\{[^}]*\}/)[0]);
@@ -151,14 +165,5 @@ test('the outlined buttons and the code box keep a visible border in light and d
   for (const [scheme, v] of [['light', light], ['dark', dark]]) {
     assert.ok(contrast(v.edge, v.card) >= 3, `${scheme}: --edge ${v.edge} on --card ${v.card}`);
   }
-  for (const rule of ['a.alt', '.code']) {
-    assert.match(style.match(new RegExp(`${rule.replace('.', '\\.')}\\{[^}]*\\}`))[0], /border:1px (solid|dashed) var\(--edge\)/, rule);
-  }
-});
-
-test('the code is centred: the left padding carries the letter-spacing the last letter leaves on the right', () => {
-  const style = pairPage({ origin: ORIGIN, code: 'K7M2QX9P' }).html.match(/<style>([\s\S]*?)<\/style>/)[1];
-  const code = style.match(/\.code\{[^}]*\}/)[0];
-  const spacing = code.match(/letter-spacing:([.\d]+em)/)[1];
-  assert.match(code, new RegExp(`padding:14px 10px 14px calc\\(10px \\+ ${spacing.replace('.', '\\.')}\\)`));
+  assert.match(style.match(/a\.alt\{[^}]*\}/)[0], /border:1px solid var\(--edge\)/);
 });

@@ -128,6 +128,9 @@ export async function landingPage(serverUrl, pairCode, opts) {
   if (!intent) fail('the landing page has no intent://pair link for this server and code');
   if (!intent.includes(`;package=${APP_PACKAGE};`)) fail(`the intent link does not name package ${APP_PACKAGE}`);
   if (!hrefs.includes(`suslik://pair?server=${server}&code=${pairCode}`)) fail('the landing page has no suslik://pair app link for this server and code');
+  // Neither app has a field to type the code into, so only the links may carry it.
+  const text = html.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]*>/g, ' ').toUpperCase().replace(/[\s-]/g, '');
+  if (text.includes(pairCode.toUpperCase())) fail('the landing page shows the pair code as text');
 
   const links = await call(`${serverUrl}/.well-known/assetlinks.json`);
   if (links.status !== 200) fail(`assetlinks.json answered HTTP ${links.status}, expected 200`);
