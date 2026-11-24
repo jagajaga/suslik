@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Mutants for scripts/check_workflows.py: each unsafe change to the workflows must fail it.
-This repo has no self-hosted job today, so the self-hosted cases add one to a copy of the real workflows."""
+The self-hosted cases add a job to a copy of the real workflows (whose jobs run on the owner's CI runners)."""
 import os
 import shutil
 import subprocess
@@ -13,6 +13,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
 CHECK = os.path.join(ROOT, "scripts", "check_workflows.py")
 GUARD = "github.repository_owner == 'example-owner' && github.event_name != 'pull_request'"
+OWN_PR = ("github.repository_owner == 'example-owner' && (github.event_name != 'pull_request' || "
+          "github.event.pull_request.head.repo.full_name == github.repository)")
+REAL = OWN_PR.replace("example-owner", "jagajaga")
 
 
 def job(cond=None):
@@ -60,6 +63,31 @@ class Mutants(unittest.TestCase):
         self.assertEqual(self.run_on(lambda s: s + job("github.repository_owner == 'example-owner'")).returncode, 1)
         self.assertEqual(self.run_on(lambda s: s + job("github.event_name != 'pull_request'")).returncode, 1)
 
+    def test_a_job_for_this_repositorys_pull_requests_passes(self):
+        self.assertEqual(self.run_on(lambda s: s + job(OWN_PR)).returncode, 0)
+        self.assertEqual(self.run_on(lambda s: s + job(OWN_PR + " && always()")).returncode, 0)
+        self.assertEqual(self.run_on(lambda s: s + job(OWN_PR + " && (a == 'x' || b == 'y')")).returncode, 0)
+
+    def test_a_guard_opened_up_by_an_or_fails(self):
+        for cond in (OWN_PR + " || true", OWN_PR + " && always() || true", GUARD + " && a == 'x' || true",
+                     "always() && " + OWN_PR, "true || " + OWN_PR):
+            self.assertEqual(self.run_on(lambda s, c=cond: s + job(c)).returncode, 1, cond)
+
+    def test_a_pull_request_guard_without_the_fork_check_fails(self):
+        weaker = OWN_PR.replace("github.event.pull_request.head.repo.full_name == github.repository",
+                                "github.event.pull_request.head.repo.full_name != ''")
+        self.assertEqual(self.run_on(lambda s: s + job(weaker)).returncode, 1)
+
+    def test_every_job_of_the_real_workflows_is_guarded(self):
+        # Each self-hosted job's guard, dropped one at a time, fails the check (a mutant per job).
+        for name in sorted(os.listdir(WORKFLOWS)):
+            with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
+                n = f.read().count(REAL)
+            for i in range(n):
+                def drop(s, i=i):
+                    parts = s.split(REAL)
+                    return REAL.join(parts[:i + 1]) + "true" + REAL.join(parts[i + 1:])
+                self.assertEqual(self.run_on(drop, name=name).returncode, 1, f"{name} guard {i}")
 
     # The E2E secrets hold real keys: only a schedule or a dispatch may reach them, through the environment.
     def test_e2e_secrets_with_a_pull_request_trigger_fail(self):

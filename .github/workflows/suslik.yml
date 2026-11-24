@@ -1,6 +1,6 @@
 # The Suslik server (suslik/): the gateway's tests and image build, and the meetings service's
 # suite. The repository-wide guards (secrets, licences,
-# workflows) cover suslik/ in test.yml. GitHub-hosted runners only: nothing here deploys.
+# workflows) cover suslik/ in test.yml. Nothing here deploys.
 # Every job runs a scripts/dev command, so the same command works on a laptop.
 # test.yml calls this for pull requests and pushes to main, each part only when the pull request
 # touches it (scripts/ci-changes.py); by hand both parts run.
@@ -27,11 +27,16 @@ on:
 permissions:
   contents: read
 
+# setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
+# python3 child (a test's fake CLI, with a clean environment) fails anywhere else.
+env:
+  AGENT_TOOLSDIRECTORY: /opt/hostedtoolcache
+
 jobs:
   gateway:
     name: gateway (feature registry, node tests, image build)
-    if: inputs.gateway
-    runs-on: ubuntu-24.04
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.gateway
+    runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,8 +54,8 @@ jobs:
 
   meetings:
     name: meetings service (python 3.12, its own requirements)
-    if: inputs.meetings
-    runs-on: ubuntu-24.04
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.meetings
+    runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

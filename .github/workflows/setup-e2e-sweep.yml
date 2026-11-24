@@ -28,8 +28,8 @@ concurrency:
 
 jobs:
   sweep:
-    if: github.repository_owner == 'jagajaga'
-    runs-on: ubuntu-24.04
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-linux]
     environment: setup-e2e
     timeout-minutes: 15
     permissions:

@@ -38,8 +38,8 @@ jobs:
   e2e:
     # The environment and its secrets exist only after the owner's one-time setup; scheduled runs
     # wait for the variable E2E_ENABLED. A manual dispatch always runs.
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'schedule' || vars.E2E_ENABLED == 'true')
-    runs-on: ubuntu-24.04
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'schedule' || vars.E2E_ENABLED == 'true')
+    runs-on: [self-hosted, suslik-linux]
     environment: setup-e2e
     timeout-minutes: 90
     permissions:
@@ -62,7 +62,7 @@ jobs:
           cache-dependency-path: tests/setup-e2e/package-lock.json
       - run: npm ci
         timeout-minutes: 5
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
         timeout-minutes: 5
       # 75 min, so that the cleanup below still has its 10 inside the job's 90.
       - name: Run the scenarios

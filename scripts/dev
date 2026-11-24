@@ -87,7 +87,7 @@ cmd_lint() {
       docker run --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
     fi
     echo "actionlint: $(find .github/workflows -name '*.yml' | wc -l) workflows clean"
-    step "workflows: no pull request reaches a self-hosted runner (scripts/check_workflows.py)"
+    step "workflows: no fork's pull request reaches a self-hosted runner (scripts/check_workflows.py)"
     "$PYTHON" scripts/check_workflows.py
   fi
 }

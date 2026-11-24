@@ -19,7 +19,8 @@ concurrency:
 jobs:
   release:
     name: GitHub release
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 10
     permissions:
       contents: write   # create the release

@@ -7,9 +7,16 @@ the E2E rule parses it with yaml.safe_load and fails closed on a file that does 
   - a workflow that uses `pull_request_target` (it runs with the repository's token for a fork's
     pull request) checks out no code and has no self-hosted job: the CLA check (cla.yml) only
     comments;
-  - every job whose `runs-on` names `self-hosted` has a job-level `if:` that requires both
-    `github.repository_owner == '<the owner>'` (a fork has another owner) and
-    `github.event_name != 'pull_request'`;
+  - every job whose `runs-on` names `self-hosted` has a job-level `if:` that starts with one of
+        github.repository_owner == '<the owner>' && github.event_name != 'pull_request'
+            (pushes, schedules and manual runs only)
+        github.repository_owner == '<the owner>' && (github.event_name != 'pull_request' ||
+            github.event.pull_request.head.repo.full_name == github.repository)
+            (also a pull request from a branch of this repository, never a fork's: a fork has
+            another owner and another repository name)
+    on one line, followed by nothing or by ` && ` and more conditions, none of them joined by an
+    `||` outside parentheses (those only make it stricter). While the repository is private,
+    every job runs on the owner's CI runners (label suslik-linux), so every job carries one.
   - a workflow that reads an `E2E_` secret (the real keys of the setup end-to-end run) or uses the
     `setup-e2e` environment (or a `${{ }}` one, or all secrets at once: `toJSON(secrets)`, a computed
     `secrets[...]` index, `secrets: inherit`) has no trigger but `schedule` and `workflow_dispatch`, and
@@ -25,7 +32,6 @@ import sys
 
 import yaml
 
-OWNER = re.compile(r"github\.repository_owner\s*==\s*'[A-Za-z0-9-]+'")
 # `secrets.E2E_X` / `secrets['E2E_X']` anywhere in a string; the whole `secrets` context inside a
 # `${{ }}` expression: `toJSON(secrets)`, and any index that is not a quoted literal
 # (`secrets[matrix.name]`, `secrets[format('E2E_{0}', x)]`), since it can name any secret
@@ -34,7 +40,35 @@ EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 WHOLE_SECRETS = re.compile(r"\bsecrets\b(?!\s*\.|\s*\[\s*'[^']*'\s*\]|\s*\[\s*\"[^\"]*\"\s*\])", re.IGNORECASE)
 E2E_TRIGGERS = ("schedule", "workflow_dispatch")   # the only events that may reach E2E secrets
 E2E_ENV = "setup-e2e"
-NOT_PR = re.compile(r"github\.event_name\s*!=\s*'pull_request'")
+OWNER = r"github\.repository_owner == '[A-Za-z0-9-]+'"
+GUARDS = (re.compile(OWNER + r" && github\.event_name != 'pull_request'"),
+          re.compile(OWNER + r" && \(github\.event_name != 'pull_request' \|\| "
+                     r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)"))
+
+
+def guarded(cond):
+    """True when the `if:` text starts with one of GUARDS and adds only `&&` terms after it."""
+    cond = re.sub(r"^[>|][-+]?\s*", "", cond.strip())
+    if len(cond) > 1 and cond[0] == cond[-1] and cond[0] in "'\"":
+        cond = cond[1:-1]
+    cond = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", cond)
+    for g in GUARDS:
+        m = g.match(cond)
+        if not m:
+            continue
+        rest = cond[m.end():]
+        if not rest:
+            return True
+        if not rest.startswith(" && "):
+            continue
+        # `GUARD && a || b` is `(GUARD && a) || b`: an `||` outside parentheses opens it up again.
+        depth = 0
+        for i, ch in enumerate(rest):
+            depth += {"(": 1, ")": -1}.get(ch, 0)
+            if depth < 0 or (depth == 0 and rest.startswith("||", i)):
+                return False
+        return depth == 0
+    return False
 
 
 def strip_comment(line):
@@ -158,9 +192,11 @@ def check(path):
         cond = keys.get("if", "")
         if target:
             errors.append(f"{path}:{no}: self-hosted job '{name}' in a pull_request_target workflow")
-        elif not (OWNER.search(cond) and NOT_PR.search(cond)):
-            errors.append(f"{path}:{no}: self-hosted job '{name}' needs "
-                          f"if: github.repository_owner == '<owner>' && github.event_name != 'pull_request'")
+        elif not guarded(cond):
+            errors.append(f"{path}:{no}: self-hosted job '{name}' needs an `if:` starting with "
+                          f"github.repository_owner == '<owner>' && github.event_name != 'pull_request' or "
+                          f"github.repository_owner == '<owner>' && (github.event_name != 'pull_request' || "
+                          f"github.event.pull_request.head.repo.full_name == github.repository)")
     return errors
 
 

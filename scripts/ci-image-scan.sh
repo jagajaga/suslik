@@ -9,7 +9,13 @@ set -euo pipefail
 NAME="$1" BASE="$2" SUMMARY="${3:-/dev/null}"
 : "${TRIVY_IMAGE:?the pinned Trivy image}"
 mkdir -p scan trivy-cache
-trivy() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/trivy-cache:/root/.cache" -v "$PWD/scan:/scan" "$TRIVY_IMAGE" "$@"; }
+# As the runner's own user (with the socket's group): on a self-hosted runner a root-owned cache in
+# the workspace would be left behind for the next job's checkout, which cannot delete it.
+trivy() {
+  docker run --rm --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" -e HOME=/tmp \
+    -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/trivy-cache:/cache" -e TRIVY_CACHE_DIR=/cache \
+    -v "$PWD/scan:/scan" "$TRIVY_IMAGE" "$@"
+}
 trivy image --quiet --scanners vuln --format json --output "/scan/$NAME.trivy.json" "scan/$NAME:ci"
 trivy image --quiet --format spdx-json --output "/scan/$NAME.spdx.json" "scan/$NAME:ci"
 docker pull --quiet "$BASE"

@@ -12,6 +12,10 @@ yaml = pytest.importorskip("yaml")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WF = os.path.join(ROOT, ".github", "workflows")
 NAMES = sorted(n for n in os.listdir(WF) if n.endswith(".yml")) if os.path.isdir(WF) else []
+# The owner guard every self-hosted job starts its `if:` with (scripts/check_workflows.py).
+GUARD = ("github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || "
+         "github.event.pull_request.head.repo.full_name == github.repository)")
+POOL = ["self-hosted", "suslik-linux"]
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
@@ -161,8 +165,10 @@ def test_the_unit_job_runs_both_pythons_with_the_pinned_scratch_graph():
     assert names.index("Start a scratch Memgraph") < names.index("make test")
     # the variable the live people-graph tests read, pointed at the port the step publishes
     make_test = next(s for s in unit["steps"] if s.get("name") == "make test")
-    assert make_test["env"]["PEOPLE_GRAPH_TEST_BOLT"] == "bolt://127.0.0.1:7687"
-    assert "-p 127.0.0.1:7687:7687" in scratch["run"]
+    # (a port of the host's choosing on the shared CI box, handed on through GITHUB_ENV)
+    assert "PEOPLE_GRAPH_TEST_BOLT" not in make_test["env"]
+    assert "-p 127.0.0.1::7687" in scratch["run"]
+    assert 'echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp' in scratch["run"]
     with open(os.path.join(ROOT, "tests", "test_people_graph.py"), encoding="utf-8") as f:
         assert 'os.environ.get("PEOPLE_GRAPH_TEST_BOLT")' in f.read()
 
@@ -195,12 +201,25 @@ def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
     assert all("actions/checkout" not in step.get("uses", "") and "run" not in step for _, step in _steps(wf))
 
 
+def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
+    # While the repository is private there are no GitHub-hosted runners: a job asking for one
+    # would wait forever. cla.yml is dormant and never runs a job (pull_request_target).
+    for name in NAMES:
+        if name == "cla.yml":
+            continue
+        for job_name, job in _load(name)["jobs"].items():
+            if "uses" in job:
+                continue
+            assert job["runs-on"] == POOL, (name, job_name)
+            assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
+
+
 def test_one_verdict_waits_for_every_job_of_a_pull_request():
     wf = _load("test.yml")
     assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main"]
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
-    assert verdict["name"] == "CI verdict" and verdict["if"] == "always()"
+    assert verdict["name"] == "CI verdict" and verdict["if"] == GUARD + " && always()"
     assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved"}
     assert '("failure", "cancelled")' in verdict["steps"][0]["run"]
     # suslik/ and the install test run inside this run, so the verdict covers them
@@ -216,7 +235,8 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
 def test_the_publish_guards_run_on_every_pull_request():
     jobs = _load("test.yml")["jobs"]
     for job in ("lint", "guard", "history"):
-        assert "if" not in jobs[job] and "needs" not in jobs[job], job      # never skipped by the change plan
+        # never skipped by the change plan (only the owner guard: never a fork's pull request)
+        assert jobs[job].get("if") == GUARD and "needs" not in jobs[job], job
     assert "make guard" in jobs["guard"]["steps"][-1]["run"]
     assert "gitleaks" in jobs["history"]["steps"][1]["run"]
     verdict = jobs["verdict"]["steps"][0]["run"]
@@ -225,7 +245,7 @@ def test_the_publish_guards_run_on_every_pull_request():
 
 def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
     pr = _load("test.yml")["jobs"]["image"]
-    assert pr["if"].startswith("github.event_name == 'pull_request'")
+    assert pr["if"].startswith(GUARD + " && github.event_name == 'pull_request'")
     build = next(s for s in pr["steps"] if "docker/build-push-action" in s.get("uses", ""))
     assert build["with"]["platforms"] == "linux/amd64" and build["with"]["load"] is True
     assert "cache-to" not in build["with"] and "push" not in build["with"]
@@ -246,7 +266,7 @@ def test_the_setup_e2e_browser_tests_run_in_the_lint_job_and_fail_without_chromi
     lint = _load("test.yml")["jobs"]["lint"]
     runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in lint["steps"]]
     assert ("npm ci", "tests/setup-e2e", {}) in runs
-    assert ("npx playwright install --with-deps chromium", "tests/setup-e2e", {}) in runs
+    assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
     unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
     assert unit[2] == {"E2E_REQUIRE_BROWSER": "1"}
 
@@ -265,7 +285,7 @@ def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
     assert wf["on"]["schedule"] == [{"cron": "17 */2 * * *"}]
     assert wf["on"]["workflow_dispatch"]["inputs"]["older_than_hours"]["default"] == "2"
     job = wf["jobs"]["sweep"]
-    assert job["if"] == "github.repository_owner == 'jagajaga'" and "vars.E2E_ENABLED" not in _text("setup-e2e-sweep.yml")
+    assert job["if"] == GUARD and "vars.E2E_ENABLED" not in _text("setup-e2e-sweep.yml")
     sweep = _step(wf, "Sweep the test project")
     assert '--older-than-hours "${OLDER_THAN_HOURS:-2}"' in sweep["run"] and "exec node bin/cleanup.mjs --sweep" in sweep["run"]
     # without the owner's setup it ends green with a notice: every later step waits for the token check

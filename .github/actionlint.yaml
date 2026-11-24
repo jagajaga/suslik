@@ -1,0 +1,5 @@
+# actionlint (make lint): the labels of the owner's self-hosted runners, so `runs-on` naming
+# them is not reported as unknown. suslik-linux: the CI pool on the owner's CI box.
+self-hosted-runner:
+  labels:
+    - suslik-linux
