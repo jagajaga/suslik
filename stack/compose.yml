@@ -210,7 +210,7 @@ services:
 
   graphiti-proxy:
     <<: *hardening
-    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     restart: unless-stopped
     volumes:
       - ./graphiti/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -276,7 +276,7 @@ services:
 
   graph-tools-proxy:
     <<: *hardening
-    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     restart: unless-stopped
     volumes:
       - ./graph-tools/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
@@ -373,7 +373,7 @@ services:
   # AUTH_MODE=domain  https://DOMAIN with the Authelia portal (password + second factor).
   edge:
     <<: *hardening
-    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     profiles: ["auth"]
     restart: unless-stopped
     volumes:
@@ -401,7 +401,7 @@ services:
   # TLS terminator that already holds the name.
   public-edge:
     <<: *hardening
-    image: caddy:2.11.7@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d73fc12ee2c52b98c0bb7e
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     profiles: ["public"]
     restart: unless-stopped
     volumes:
