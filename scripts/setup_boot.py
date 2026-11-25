@@ -440,8 +440,48 @@ class Boot:
         except (ValueError, IndexError):
             return rc, {}
 
+    def _gateway_link(self) -> str:
+        """What the Suslik gateway says of its OpenClaw connection (its /healthz `openclaw`): "ready",
+        "connecting", "pairing required: run \"openclaw devices approve <id>\" ...", "connect failed: ..."."""
+        rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "wget", "-qO-", "http://127.0.0.1:8000/healthz"])
+        try:
+            return str(json.loads((out or "").strip().splitlines()[-1]).get("openclaw", "")) if rc == 0 else ""
+        except (ValueError, IndexError, AttributeError):
+            return ""
+
+    def pair_gateway(self) -> None:
+        """Approve the Suslik gateway's device in OpenClaw, then wait until it is connected.
+
+        The gateway is an OpenClaw operator device; its first connect makes a pairing request that, on a
+        server set up by hand, the owner approves with `openclaw devices approve`. Nobody is there to do that
+        here, and until it is done every chat message waits in the outbox and the bot never answers. Only the
+        request the gateway itself reports is approved (OpenClaw gives a request id to the connecting device
+        alone), and only while OpenClaw lists it as the pending request of the device named suslik-gateway."""
+        approved: set[str] = set()
+
+        def ok() -> bool:
+            link = self._gateway_link()
+            if link == "ready":
+                return True
+            m = re.search(r"openclaw devices approve ([0-9A-Za-z-]{8,64})", link)
+            if m and m.group(1) not in approved:
+                rid = m.group(1)
+                rc, out = self.run([self.stack, "exec", "-T", "openclaw-gateway", "openclaw", "devices", "list", "--json"])
+                try:
+                    start = (out or "").index("{")
+                    pending = json.loads(out[start:]).get("pending", []) if rc == 0 else []
+                except (ValueError, AttributeError):
+                    pending = []
+                if any(p.get("requestId") == rid and p.get("displayName") == "suslik-gateway" for p in pending):
+                    self.command([self.stack, "exec", "-T", "openclaw-gateway", "openclaw", "devices", "approve", rid],
+                                 "approving the Suslik gateway in the assistant")
+                    approved.add(rid)
+            return False
+        self.wait_for("the Suslik gateway's connection to the assistant", ok, HEALTH_WAIT)
+
     def suslik(self) -> None:
         self.wait_service("suslik-gateway", True)
+        self.pair_gateway()
         self.wait_service("public-edge", False)
         self.wait_service("setup-status", False)
         if not self.external:

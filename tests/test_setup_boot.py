@@ -50,6 +50,8 @@ class Fake:
             return 0, "1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.7 uid 0\n"
         if j.endswith(" ps -a --format json"):
             return 0, json.dumps(self.ps)
+        if j.endswith("wget -qO- http://127.0.0.1:8000/healthz"):
+            return 0, json.dumps({"ok": True, "openclaw": "ready", "login": "local"}) + "\n"
         if "setup-owner" in j:
             return 0, json.dumps(OWNER) + "\n"
         if "pair-code" in j:
@@ -604,3 +606,49 @@ def test_the_gateway_origin_is_the_public_name():
     """What R18 relies on: the gateway names exactly SUSLIK_PUBLIC_NAME (pair page, pair response)."""
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
         assert "SUSLIK_PUBLIC_ORIGIN: https://${SUSLIK_PUBLIC_NAME:-localhost}\n" in f.read()
+
+
+RID = "86d9012a-8b43-4770-84da-06386f20f4c5"
+WAITING = f'pairing required: run "openclaw devices approve {RID}" on the gateway host'
+
+
+def _gateway_world(tmp_path, pending_name="suslik-gateway"):
+    """The Suslik gateway waits for OpenClaw to approve its device until `openclaw devices approve` runs."""
+    w = World(tmp_path, cloud=ANSWERS)
+    state = {"approved": False}
+    def health(argv):
+        if " ".join(argv).endswith("wget -qO- http://127.0.0.1:8000/healthz"):
+            return 0, json.dumps({"ok": True, "openclaw": "ready" if state["approved"] else WAITING}) + "\n"
+    def devices(argv):
+        if argv[-3:] == ["devices", "list", "--json"]:
+            pending = [] if state["approved"] else [{"requestId": RID, "displayName": pending_name, "clientId": "cli"}]
+            return 0, "OpenClaw 2026.10.2\n" + json.dumps({"pending": pending, "paired": []})
+    def approve(argv):
+        if argv[-3:] == ["devices", "approve", RID]:
+            state["approved"] = True
+            return 0, "Approved"
+    w.fake.rules += [(lambda a: True, health), (lambda a: True, devices), (lambda a: True, approve)]
+    return w, state
+
+
+def test_the_suslik_gateway_is_approved_in_openclaw_before_the_setup_is_done(tmp_path, monkeypatch):
+    """A fresh server: nobody is there to run `openclaw devices approve`, so without this every chat message
+    waits in the outbox and the bot never answers (the Mac's end-to-end check, 2026-11-25)."""
+    monkeypatch.setattr(sb.installer, "machine_facts", lambda: {"ram_mb": 8000})
+    w, state = _gateway_world(tmp_path)
+    w.boot.run_from("certificate")
+    approve = w.fake.index("openclaw-gateway", "devices", "approve", RID)
+    assert approve >= 0 and state["approved"]
+    assert w.fake.calls[approve][-5:] == ["openclaw-gateway", "openclaw", "devices", "approve", RID]
+    assert w.fake.index("devices", "list", "--json") < approve < w.fake.index("pair-code")
+    assert w.setup.status(0)["done"] is True
+    assert sum(1 for c in w.fake.calls if "approve" in c) == 1
+
+
+def test_a_request_openclaw_does_not_list_for_the_suslik_gateway_is_never_approved(tmp_path):
+    w, state = _gateway_world(tmp_path, pending_name="someone-else")
+    w.boot.run_from("certificate")
+    assert not any("approve" in c for c in w.fake.calls)
+    st = w.setup.status(0)
+    assert st["done"] is False and st["failed"]["step"] == "suslik"
+    assert "connection to the assistant" in st["failed"]["message"]
