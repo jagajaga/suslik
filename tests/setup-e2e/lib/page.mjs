@@ -101,7 +101,20 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
       }
     }
   }, FORBIDDEN);
+  // The provider calls the page made, as method, path and status (or the browser's error): no header,
+  // no body, no query. A failing scenario prints them (run 45533359144: a create with "no answer").
+  const providerCalls = [];
+  const providerCall = (req, outcome) => {
+    try {
+      const u = new URL(req.url());
+      if (!['api.hetzner.cloud', 'api.digitalocean.com'].includes(u.hostname)) return;
+      providerCalls.push(`${new Date().toISOString().slice(11, 19)} ${req.method()} ${u.pathname} ${outcome}`);
+      if (providerCalls.length > 40) providerCalls.shift();
+    } catch { /* not a URL */ }
+  };
+  context.on('requestfailed', (req) => providerCall(req, `failed: ${req.failure()?.errorText ?? '?'}`));
   context.on('response', async (res) => {
+    providerCall(res.request(), String(res.status()));
     try {
       const u = new URL(res.url());
       if (u.pathname.endsWith('/setup/status') && res.ok()) {
@@ -150,7 +163,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
 
   const page = await context.newPage();
   await page.goto(liveUrl ?? PAGE_URL);
-  return {page, destinations, statusResult, created};
+  return {page, destinations, statusResult, created, providerCalls};
 }
 
 const tid = (page, id) => page.getByTestId(id);
@@ -251,9 +264,13 @@ export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs
   for (;;) {
     if (await tid(page, 'done').isVisible()) return 'done';
     if (await tid(page, 'failure').isVisible()) {
+      // A failed step has a step and a log tail; a server that stopped answering has neither, only
+      // the panel's message (run 45533359144 waited 30 s for a failure-step that was never there).
+      const text = async (id) => ((await tid(page, id).count()) ? ((await tid(page, id).first().textContent()) ?? '') : '');
       return {
-        failedStep: ((await tid(page, 'failure-step').textContent()) ?? '').trim(),
-        logTail: (await tid(page, 'failure-log').textContent()) ?? '',
+        failedStep: (await text('failure-step')).trim(),
+        logTail: await text('failure-log'),
+        message: (((await tid(page, 'failure').first().locator('p').count()) ? await tid(page, 'failure').first().locator('p').first().textContent() : '') ?? '').trim(),
       };
     }
     if (onChange) {

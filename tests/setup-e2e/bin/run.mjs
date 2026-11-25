@@ -26,7 +26,7 @@ import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
-import {createVm, runSetupCommand, waitForSsh} from '../lib/linux-vm.mjs';
+import {createVm, diagnose, runSetupCommand, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
@@ -155,7 +155,7 @@ function assertDestinations(destinations, allowed, check = 'destinations') {
 // logged (a screenshot is for people to look at, not a check of the product).
 function shooter(X, name, log) {
   const shot = async (page, label) => {
-    shot.lastPage = page;
+    if (X.callsByPage?.has(page)) shot.lastPage = page; // the setup page, not the server's own pages
     try {
       await X.shots.take(page, name, label);
     } catch (e) {
@@ -206,6 +206,7 @@ async function openFor(X, server, defaults = {}) {
     ? {dir: X.pageDir ?? FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
     : {dir: X.pageDir, liveUrl: X.pageUrl};
   const opened = await openPage(X.browser, opts);
+  (X.callsByPage ??= new WeakMap()).set(opened.page, opened.providerCalls);
   opened.getCode = () => within(opened.codeP, X.timeoutMs, 'setup-code');
   return opened;
 }
@@ -332,7 +333,7 @@ async function scenarioCloud(X, {step, log, shot}) {
   await labelled;
   if (outcome !== 'done') {
     await shot(page, 'failure');
-    throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+    throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
   }
   const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot});
   const host = hostOf(address);
@@ -384,11 +385,18 @@ async function scenarioLinux(X, {step, log, shot}) {
     await during;
     if (outcome !== 'done') {
       await shot(page, 'failure');
-      throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+      throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
     }
     const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot});
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+  } catch (e) {
+    // the one server of the run we can look into: what it looked like, before it goes
+    if (!X.dry) {
+      const text = await diagnose({ip: vm.ipv4, keyPath}).catch((d) => `diagnostics failed: ${d?.name ?? 'error'}`);
+      for (const line of text.split('\n')) log(`vm: ${line}`);
+    }
+    throw e;
   } finally {
     await X.client.del(`/servers/${vm.id}`).catch(() => {});
     await rm(keyDir, {recursive: true, force: true});
@@ -462,6 +470,7 @@ async function runScenario(X, name) {
     log(`FAIL ${String(e?.stack ?? e).split('\n').slice(0, 8).join(' | ')}`);
     // where it stopped, for the person reading the run (masked like every other)
     if (shot?.lastPage && !shot.lastPage.isClosed()) await shot(shot.lastPage, 'at-failure').catch(() => {});
+    for (const call of X.callsByPage?.get(shot?.lastPage) ?? []) log(`provider: ${call}`);
     return {status: 'fail', failedCheck: String(e?.check ?? 'scenario'), steps, ms: Date.now() - started};
   }
 }

@@ -90,6 +90,8 @@ test('cloud destinations outside the allowed set fail the scenario', {skip, time
   assert.notEqual(code, 0);
   assert.equal(summary.scenarios.cloud.failedCheck, 'destinations');
   assert.match(log, /tracker\.example\.test/);
+  // a failed scenario prints the provider calls its page made: method, path, status
+  assert.match(log, /\[cloud\] provider: \d\d:\d\d:\d\d POST \/v1\/servers 201/);
 });
 
 test('a setup.sh checksum that differs from the page fails the linux scenario', {skip, timeout: 120_000}, async () => {

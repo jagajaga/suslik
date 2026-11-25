@@ -123,6 +123,21 @@ test('the linux page answers the answers action', {skip}, () => withRun({}, asyn
   assert.match(server.state.answers, /AI_MONTHLY_LIMIT_USD=5\n/);
 }));
 
+// The real page's "The server has not answered for 20 minutes": a failure panel with no step and no log.
+test('a failure without a step (the server stopped answering) is an outcome too, with its message', {skip}, () => withRun({}, async ({page}) => {
+  await page.evaluate(() => {
+    const f = document.querySelector('[data-testid="failure"]');
+    f.querySelector('[data-testid="failure-step"]').remove();
+    f.querySelector('[data-testid="failure-log"]').remove();
+    document.getElementById('failure-message').textContent = 'The server has not answered for 20 minutes.';
+    f.hidden = false;
+  });
+  const started = Date.now();
+  const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
+  assert.deepEqual(out, {failedStep: '', logTail: '', message: 'The server has not answered for 20 minutes.'});
+  assert.ok(Date.now() - started < 5000, 'it waited for a step that is not there');
+}));
+
 test('a failure shows the step and log tail', {skip}, () => withRun({failed: {step: 'install', message: 'boom', log_tail: 'line one\nline two'}}, async ({page, server}) => {
   await driveCloud(page, answers, new Secrets());
   const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});

@@ -104,3 +104,23 @@ export async function runSetupCommand({ssh: sshFn = ssh, ip, keyPath, command, f
     await sleep(pollMs);
   }
 }
+
+// When the Linux scenario fails: what the VM looks like, for the person reading the run. Only
+// states, sizes and the setup's own logs (which setup_boot.py has already redacted); never the
+// answers, the environment of a container or the assistant's own logs. The caller redacts again.
+export const DIAGNOSTICS = [
+  'echo "== uptime"; uptime',
+  'echo "== memory"; free -m',
+  'echo "== disk"; df -h / | tail -n 1',
+  'echo "== out of memory"; dmesg -T 2>/dev/null | grep -iE "out of memory|killed process|oom-kill" | tail -n 8',
+  'echo "== containers"; docker ps -a --format "{{.Names}}\\t{{.Status}}"',
+  'echo "== listening"; ss -ltn | grep -E ":(80|443|8790) " || true',
+  'echo "== status from the machine"; curl -sk -o /dev/null -w "%{http_code}\\n" --max-time 10 https://127.0.0.1/setup/status || true',
+  'for s in public-edge setup-status; do c=$(docker ps -a --format "{{.Names}}" | grep -m1 -- "$s"); [ -n "$c" ] && { echo "== $c (last 25 lines)"; docker logs --tail 25 "$c" 2>&1; }; done',
+  'for f in /var/lib/suslik-setup.private/logs/*.log; do [ -f "$f" ] && { echo "== $f (last 25 lines)"; tail -n 25 "$f"; }; done',
+].join('; ');
+
+export async function diagnose({ssh: sshFn = ssh, ip, keyPath}) {
+  const r = await sshFn(ip, keyPath, DIAGNOSTICS, {timeoutMs: 90_000});
+  return r.stdout.trim() || `(no answer over ssh, exit ${r.code})`;
+}

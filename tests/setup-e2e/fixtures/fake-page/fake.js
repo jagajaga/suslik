@@ -169,6 +169,7 @@
     show($('failure'), !!j.failed);
     if (j.failed) {
       $('failure-step').textContent = j.failed.step;
+      document.getElementById('failure-message').textContent = j.failed.message ?? '';
       $('failure-log').textContent = j.failed.log_tail;
     }
     const a = j.action;
