@@ -6,7 +6,7 @@ import {Secrets} from '../lib/redact.mjs';
 import {createClient, assertTestProject} from '../lib/hcloud.mjs';
 import {
   CheckFailed, twinName, statusRejectsWrongCode, statusNotOnHttp, statusGone, resultRereadable, landingPage,
-  pairDevices, botAnswers, graphState, ownerLogin,
+  pairDevices, botAnswers, isErrorBubble, graphState, ownerLogin,
 } from '../lib/checks.mjs';
 
 const CODE = 'setup-code-0123456789abcdef';
@@ -208,6 +208,32 @@ test('botAnswers names an answer that is the AI provider refusing, without quoti
     assert.match(err.message, /reads as the AI provider refusing the call/);
     assert.ok(!err.message.includes('specified API usage'));
   }));
+
+test('botAnswers fails when the only reply is an error bubble (a failed run, stop=error)', () =>
+  withFake({misbehave: {botErrored: true}}, async (f) => {
+    const {tokens} = await paired(f);
+    const started = Date.now();
+    const err = await botAnswers(f.url, tokens.android, {pollMs: 10, timeoutMs: 60_000}).then(() => null, (e) => e);
+    assert.equal(err?.check, 'botAnswers');
+    assert.match(err.message, /error bubble, not an answer/);
+    assert.ok(Date.now() - started < 10_000); // at once, not at the timeout
+    assert.ok(!err.message.includes('unknown error'));
+  }));
+
+test('botAnswers fails when the bot answers without the word it was asked for', () =>
+  withFake({misbehave: {botOffTopic: true}}, async (f) => {
+    const {tokens} = await paired(f);
+    const err = await botAnswers(f.url, tokens.android, {pollMs: 10, timeoutMs: 200}).then(() => null, (e) => e);
+    assert.equal(err?.check, 'botAnswers');
+    assert.match(err.message, /no answer says "pong"/);
+    assert.ok(!err.message.includes('How can I help'));
+  }));
+
+test('isErrorBubble knows the server\'s failed-run bubble and nothing else', () => {
+  assert.ok(isErrorBubble('\u26A0\uFE0F An unknown error occurred'));
+  assert.ok(isErrorBubble('  \u26A0 The bot failed to answer'));
+  for (const t of ['pong', 'Pong!', 'the \u26A0 sign', '', null]) assert.ok(!isErrorBubble(t), String(t));
+});
 
 test('statusRejectsWrongCode asks the nip.io twin when the sslip.io name has no certificate', async () => {
   const asked = [];

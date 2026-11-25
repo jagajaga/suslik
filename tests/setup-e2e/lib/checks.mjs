@@ -212,6 +212,12 @@ async function chatState(call, serverUrl, chatId, sentId, headers) {
   }
 }
 
+// The word botAnswers asks the bot to reply with; an answer must contain it.
+export const ANSWER_TOKEN = 'pong';
+const saysToken = (text) => new RegExp(`\\b${ANSWER_TOKEN}\\b`, 'i').test(String(text ?? ''));
+// The bubble the server (suslik/src/bridge.js) shows when the bot's run fails: "⚠️ <why>".
+export const isErrorBubble = (text) => /^\s*\u26A0/u.test(String(text ?? ''));
+
 export async function botAnswers(serverUrl, token, opts = {}) {
   // The first answer of a new server is slow (2.5 min on the Linux VM in run 45551631078; over 5
   // min on the cloud server of run 45561112116): 8 minutes, and a poll that gets no answer in time
@@ -230,7 +236,7 @@ export async function botAnswers(serverUrl, token, opts = {}) {
   let sent;
   try {
     sent = await call(`${serverUrl}/api/v1/chats/${chat.id}/messages`, {
-      method: 'POST', ...json({clientId: randomUUID(), text: 'Reply with one word: pong'}, auth(token)),
+      method: 'POST', ...json({clientId: randomUUID(), text: `Reply with one word: ${ANSWER_TOKEN}`}, auth(token)),
     }, {timeoutMs: opts.sendTimeoutMs ?? 120_000});
   } catch (e) {
     if (e instanceof CheckFailed && /TimeoutError/.test(e.detail)) fail(`sending the first message got no answer within ${(opts.sendTimeoutMs ?? 120_000) / 1000} s (${await chatState(call, serverUrl, chat.id, null, auth(token))})`);
@@ -260,12 +266,22 @@ export async function botAnswers(serverUrl, token, opts = {}) {
     }
     const {messages = []} = body;
     if (messages.some((m) => m.deliveryError)) fail('a message in the chat has a deliveryError');
-    const done = messages.find((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '');
-    if (done && /usage limit|rate limit|rate_limit|credit balance|quota|billing/i.test(done.text) && !/pong/i.test(done.text)) {
+    const finished = messages.filter((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '');
+    if (finished.some((m) => /usage limit|rate limit|rate_limit|credit balance|quota|billing/i.test(m.text) && !saysToken(m.text))) {
       fail('the bot answered, but its answer reads as the AI provider refusing the call (a usage or rate limit): everything up to the AI call works');
     }
-    if (done) return Date.now() - askedAt;
-    if (Date.now() + pollMs > deadline) fail(`no finished answer from the bot within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
+    // A failed run (stop=error, often with no tokens at all) still leaves a finished assistant bubble: the server's
+    // "⚠️ <why>". That is the run failing, not an answer (the Linux scenario once counted one as "all checks passed").
+    if (finished.some((m) => isErrorBubble(m.text))) {
+      fail(`the bot's run failed: its only reply is an error bubble, not an answer (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
+    }
+    // A real answer says the word it was asked for, as the Mac e2e requires "OK".
+    if (finished.some((m) => saysToken(m.text))) return Date.now() - askedAt;
+    if (Date.now() + pollMs > deadline) {
+      fail(finished.length
+        ? `the bot answered, but no answer says "${ANSWER_TOKEN}" within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`
+        : `no finished answer from the bot within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
+    }
     await sleep(pollMs);
   }
 }

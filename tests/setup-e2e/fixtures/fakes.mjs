@@ -89,6 +89,8 @@ export function defaultResult(url) {
 //   botSilent          the bot never answers
 //   botStreaming       the bot's answer never finishes
 //   botRefused         the bot's answer is the AI provider's usage-limit refusal
+//   botErrored         the bot's run fails (stop=error, no tokens): only the server's "⚠️ ..." error bubble
+//   botOffTopic        the bot answers, but not with the word it was asked for
 //   noInboxItem        the inbox never holds the setup-graph-off item
 //   noAssetlinks       /.well-known/assetlinks.json is 404
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
@@ -123,6 +125,11 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
   const getResult = () => res0();
   const graphOn = () => (graphEnabled !== undefined ? !!graphEnabled : getResult().graph === 'on');
   const mb = () => state.misbehave;
+  const botText = () => (mb().botStreaming ? 'po'
+    : mb().botRefused ? 'API Error: 400 You have reached your specified API usage limits.'
+    : mb().botErrored ? '\u26A0\uFE0F An unknown error occurred'
+    : mb().botOffTopic ? 'Hello! How can I help you today?'
+    : 'pong');
 
   const steps = ['boot', 'docker', 'fetch', 'certificate', 'install', 'database', 'assistant', 'suslik']
     .map((id) => ({id, state: 'done', started: 1795000000, finished: 1795000060}));
@@ -237,7 +244,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       else mine.delivery = 'sent';
       state.messages.push({chatId, ...mine});
       if (!mb().botSilent && !mb().botDeliveryError) {
-        state.messages.push({id: state.nextMessageId++, chatId, role: 'assistant', text: mb().botStreaming ? 'po' : mb().botRefused ? 'API Error: 400 You have reached your specified API usage limits.' : 'pong', date: mine.date, streaming: !!mb().botStreaming, clientId: null, attachments: []});
+        state.messages.push({id: state.nextMessageId++, chatId, role: 'assistant', text: botText(), date: mine.date, streaming: !!mb().botStreaming, clientId: null, attachments: []});
       }
       return send(res, 200, mine);
     }
