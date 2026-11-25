@@ -1,0 +1,504 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/anthropic_failover.py: the state machine (leave only on a confirmed limit, back on one 200, never during a
+live call, no flapping) and whole switches on a scratch copy of the bot's files (docker, Anthropic and notifications
+faked): order, pins, cooldown, backups, rollback, notifications."""
+import datetime as dt
+import json
+import os
+import sqlite3
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import anthropic_failover as af  # noqa: E402
+
+SUB, KEY = af.SUBSCRIPTION, af.KEY
+T0 = dt.datetime(2026, 11, 25, 18, 30, tzinfo=dt.timezone.utc).timestamp()   # :30 past, in every whole-hour zone
+MIN = 60
+
+
+def at(minute: int, hour: int = 19) -> float:
+    return dt.datetime(2026, 11, 25, hour, minute, tzinfo=dt.timezone.utc).timestamp()
+
+
+# ----------------------------------------------------------------------------- a scratch bot
+
+def make_bot(tmp_path, order=SUB, usage=None):
+    oc = tmp_path / "openclaw"
+    (oc / "state").mkdir(parents=True)
+    (oc / "agents" / "main" / "agent").mkdir(parents=True)
+    (oc / "openclaw.json").write_text(json.dumps({
+        "agents": {"defaults": {"model": {"primary": "anthropic/claude-sonnet-5"}}},
+        "auth": {"profiles": {SUB: {"provider": "anthropic", "mode": "token"}, KEY: {"provider": "anthropic", "mode": "api_key"}},
+                 "order": {"anthropic": [order]}}}, indent=2) + "\n")
+    sdb = sqlite3.connect(oc / "state" / "openclaw.sqlite")
+    sdb.execute("CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER)")
+    sdb.execute("INSERT INTO config_machine_state VALUES ('authProfiles.store', ?, 0)", (json.dumps({"version": 1, "profiles": {
+        SUB: {"type": "token", "provider": "anthropic", "token": "sk-ant-oat-test"},
+        KEY: {"type": "api_key", "provider": "anthropic", "key": "sk-ant-api-test"}}}),))
+    sdb.execute("INSERT INTO config_machine_state VALUES ('authProfiles.state', ?, 0)",
+                (json.dumps({"version": 1, "usageStats": usage or {SUB: {"errorCount": 0}, KEY: {"errorCount": 0}}}),))
+    sdb.commit()
+    sdb.close()
+    adb = sqlite3.connect(oc / "agents" / "main" / "agent" / "openclaw-agent.sqlite")
+    adb.execute("CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT, updated_at INTEGER)")
+    adb.execute("INSERT INTO auth_profile_state VALUES ('primary', ?, 0)", (json.dumps({"version": 1, "order": {"anthropic": [order]}}),))
+    adb.execute("CREATE TABLE session_nodes (session_key TEXT PRIMARY KEY, entry_json TEXT)")
+    sessions = {
+        "auto-sub": {"authProfileOverride": SUB, "authProfileOverrideSource": "auto", "authProfileOverrideCompactionCount": 2},
+        "nosource-sub": {"authProfileOverride": SUB},
+        "user-sub": {"authProfileOverride": SUB, "authProfileOverrideSource": "user"},
+        "auto-key": {"authProfileOverride": KEY, "authProfileOverrideSource": "auto"},
+        "user-key": {"authProfileOverride": KEY, "authProfileOverrideSource": "user"},
+        "nested-sub": {"x": [{"authProfileOverride": SUB, "authProfileOverrideSource": "auto"}], "label": "keep"},
+        "plain": {"label": "no pin"},
+    }
+    for k, v in sessions.items():
+        adb.execute("INSERT INTO session_nodes VALUES (?, ?)", (k, json.dumps(v)))
+    adb.commit()
+    adb.close()
+    return af.Bot(str(oc))
+
+
+def sessions(bot):
+    db = sqlite3.connect(bot.agent_db)
+    try:
+        return {k: json.loads(v) for k, v in db.execute("SELECT session_key, entry_json FROM session_nodes")}
+    finally:
+        db.close()
+
+
+def usage(bot, profile):
+    return bot.usage(profile)
+
+
+class FakeHost(af.Host):
+    def __init__(self, bot, hook_file, codes=(), log="", live="clear"):
+        super().__init__(bot, hook_file)
+        self.codes = list(codes)
+        self.log_text = log
+        self.live = live
+        self.running = True
+        self.order_ok = True
+        self.probes, self.notes, self.alerts, self.events = [], [], [], []
+
+    def probe(self, now):
+        fake = self.test_code(now)
+        code = fake or (self.codes.pop(0) if self.codes else "200")
+        self.probes.append(code)
+        return code
+
+    def bot_log(self, since):
+        text, self.log_text = self.log_text, ""
+        return text
+
+    def bot_running(self):
+        return self.running
+
+    def live_call(self):
+        return self.live
+
+    def stop_bot(self):
+        self.events.append("stop")
+        return True
+
+    def start_bot(self):
+        self.events.append("start")
+        return True
+
+    def order_set(self, profile):
+        self.events.append(f"order {profile}")
+        if not self.order_ok:
+            return False, "Error: gateway is running"
+        db = sqlite3.connect(self.bot.agent_db)
+        db.execute("UPDATE auth_profile_state SET state_json = ? WHERE state_key = 'primary'",
+                   (json.dumps({"version": 1, "order": {"anthropic": [profile]}}),))
+        db.commit()
+        db.close()
+        return True, f"Auth profile order override: {profile}"
+
+    def notify(self, title, body, dedupe):
+        self.notes.append((title, body))
+        return True
+
+    def alert(self, text):
+        self.alerts.append(text)
+        return True
+
+
+LIMIT_LOG = ("\x1b[90m2026-11-25T18:29:40.1+00:00\x1b[39m [agent/embedded] embedded run agent end: runId=r1 isError=true "
+             "model=claude-sonnet-5 provider=anthropic error=⚠️ API rate limit reached. rawError=429 "
+             '{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit."}}\n')
+
+
+@pytest.fixture
+def rig(tmp_path):
+    def make(order=SUB, codes=(), log="", live="clear", usage=None):
+        bot = make_bot(tmp_path, order, usage)
+        state_dir = tmp_path / "state"
+        host = FakeHost(bot, str(state_dir / "anthropic-failover.test-limit"), codes, log, live)
+        fo = af.Failover(bot, host, str(state_dir))
+        return fo, bot, host
+    return make
+
+
+def on_key(fo, since, last_probe=0.0):
+    st = af.State(mode="key", since=since, last_probe=last_probe)
+    st.save(fo.state_file)
+
+
+# ----------------------------------------------------------------------------- the pure state machine
+
+def test_two_429_in_a_row_confirm_the_limit():
+    st = af.State(mode="subscription", since=T0)
+    assert af.after_probe(st, T0, "429") is None and st.fails == 1
+    assert af.after_probe(st, T0 + MIN, "429") == "key"
+
+
+def test_a_200_between_429s_starts_over():
+    st = af.State(mode="subscription", since=T0)
+    for code in ("429", "200", "429", "200", "429"):
+        assert af.after_probe(st, T0, code) is None
+    assert st.fails == 1
+
+
+def test_an_error_neither_confirms_nor_clears():
+    st = af.State(mode="subscription", since=T0)
+    af.after_probe(st, T0, "429")
+    assert af.after_probe(st, T0, "err") is None and st.fails == 1
+    assert af.after_probe(st, T0, "529") is None and st.fails == 1
+    assert af.after_probe(st, T0, "429") == "key"
+
+
+def test_on_the_key_one_200_returns_and_anything_else_drops_the_return():
+    st = af.State(mode="key", since=T0)
+    assert af.after_probe(st, T0, "429") is None
+    assert af.after_probe(st, T0, "200") == "subscription"
+    assert af.after_probe(st, T0, "err") is None
+
+
+def test_subscription_probes_on_a_signal_while_confirming_and_routinely():
+    st = af.State(mode="subscription", since=T0, last_probe=T0)
+    assert af.probe_reason(st, T0 + MIN, None) is None
+    assert af.probe_reason(st, T0 + MIN, "limit error") == "limit error"
+    assert af.probe_reason(st, T0 + af.ROUTINE_PROBE, None) == "routine check"
+    st.fails = 1
+    assert af.probe_reason(st, T0 + MIN, None) == "confirming the limit"
+
+
+@pytest.mark.parametrize("minute,due", [(59, True), (0, True), (1, True), (2, True), (5, True), (10, True), (55, True),
+                                        (3, False), (7, False), (58, False), (31, False)])
+def test_key_probe_schedule_every_5_minutes_and_around_the_hour(minute, due):
+    since = at(0, 17)
+    now = at(minute)
+    st = af.State(mode="key", since=since, last_probe=now - MIN)
+    assert (af.probe_reason(st, now, None) is not None) == due
+
+
+def test_no_probe_before_the_minimum_time_on_the_key():
+    since = at(55, 18)
+    st = af.State(mode="key", since=since)
+    for minute in (0, 1, 2, 4):                  # :00 to :04 — scheduled minutes, but under 10 min on the key
+        assert af.probe_reason(st, at(minute), None) is None
+    assert af.probe_reason(st, at(5), None) == "scheduled"
+
+
+def test_first_probe_as_soon_as_the_minimum_time_is_over():
+    since = at(3, 19) - af.MIN_ON_KEY            # 18:53: the minimum is over at 19:03, an unscheduled minute
+    st = af.State(mode="key", since=since, last_probe=since)
+    assert af.probe_reason(st, at(3), None) == "minimum time on the key is over"
+    st.last_probe = at(3)
+    assert af.probe_reason(st, at(4), None) is None
+
+
+def test_a_pending_switch_probes_every_minute():
+    st = af.State(mode="key", since=T0, pending="subscription", last_probe=T0)
+    assert af.probe_reason(st, T0 + MIN, None)
+
+
+# ----------------------------------------------------------------------------- signals
+
+def test_limit_lines_find_anthropic_rate_limits_only():
+    text = LIMIT_LOG + (
+        "2026-11-25T18:29:41 [gateway] GitHub API rate limit reached. Pull request status may be out of date\n"
+        "2026-11-25T18:29:42 [agents/session-maintenance] Optional session maintenance failed\n"
+        "2026-11-25T18:29:43 [agent/embedded] embedded run agent end: isError=true provider=anthropic error=overloaded rawError=529\n"
+        "2026-11-25T18:29:44 [agent/embedded] embedded run agent end: isError=true provider=openai rawError=429\n"
+        "2026-11-25T18:29:45 [agent/embedded] embedded run agent end: isError=true provider=anthropic "
+        'error=rate limited {"type":"error","error":{"type":"rate_limit_error"}}\n'
+        "2026-11-25T18:29:46 [agent/embedded] embedded run agent end: isError=true provider=anthropic rawError=429\n")
+    lines = af.limit_lines(text)
+    assert len(lines) == 3
+    assert "rate_limit_error" in lines[0] and "\x1b" not in lines[0]
+    assert "rawError" not in lines[1]                    # the error type alone is enough
+    assert lines[2].endswith("rawError=429")             # and so is the status
+
+
+def test_usage_stats_signal():
+    now = T0
+    ms = now * 1000
+    assert af.limit_in_usage({"cooldownReason": "rate_limit", "cooldownUntil": ms + 60_000}, now)
+    assert not af.limit_in_usage({"cooldownReason": "rate_limit", "cooldownUntil": ms - 1}, now)
+    assert not af.limit_in_usage({"cooldownReason": "timeout", "cooldownUntil": ms + 60_000}, now)
+    assert af.limit_in_usage({"blockedReason": "subscription_limit", "blockedUntil": ms + 60_000}, now)
+    assert af.limit_in_usage({"lastRateLimitAt": ms - 30_000}, now)
+    assert not af.limit_in_usage({"lastRateLimitAt": ms - 30 * 60_000}, now)
+    assert not af.limit_in_usage({"errorCount": 0}, now)
+
+
+# ----------------------------------------------------------------------------- whole runs
+
+def test_leaves_the_subscription_after_a_confirmed_limit(rig):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    fo.run(T0)                                           # first run: the log shows a 429, the probe agrees once
+    st = fo.run(T0 + MIN)
+    assert host.probes == ["429", "429"]
+    assert st.mode == "key" and st.since == T0 + MIN and st.fails == 0 and not st.pending
+    assert bot.order() == [KEY] and bot.agent_order() == [KEY]
+    assert host.events == ["stop", f"order {KEY}", "start"]
+    s = sessions(bot)
+    assert s["auto-sub"] == {} and s["nosource-sub"] == {}                       # automatic pins gone
+    assert s["nested-sub"] == {"x": [{}], "label": "keep"}
+    assert s["user-sub"]["authProfileOverride"] == SUB                            # the owner's own pin stays
+    assert s["auto-key"]["authProfileOverride"] == KEY and s["plain"] == {"label": "no pin"}
+    (title, body), = host.notes
+    assert title == "Claude subscription limit hit at 13:31"                      # OWNER_TZ of the fixture: New York
+    assert body == f"Claude subscription limit hit at 13:31 — switched to {af.KEY_LABEL}; switching back automatically."
+    backups = os.listdir(fo.backups)
+    assert len(backups) == 1 and backups[0].endswith("-to-key")
+    rows = json.load(open(os.path.join(fo.backups, backups[0], "rows.json")))
+    assert {k for k, _ in rows["session_nodes"]} == {"auto-sub", "nosource-sub", "user-sub", "nested-sub"}
+
+
+def test_one_429_never_leaves(rig):
+    fo, bot, host = rig(codes=["429", "200"], log=LIMIT_LOG)
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "subscription" and st.fails == 0 and bot.order() == [SUB] and not host.events and not host.notes
+
+
+def test_no_signal_no_probe_between_routine_checks(rig):
+    fo, bot, host = rig()
+    fo.run(T0)                                           # first run: a routine check
+    for i in range(1, 10):
+        fo.run(T0 + i * MIN)
+    assert host.probes == ["200"]
+
+
+def test_the_bots_cooldown_bookkeeping_is_a_signal(rig):
+    ms = (T0 + 3600) * 1000
+    fo, bot, host = rig(codes=["429", "429"], usage={SUB: {"cooldownReason": "rate_limit", "cooldownUntil": ms}})
+    st = af.State(mode="subscription", since=T0 - 3600, last_probe=T0 - MIN, last_log_check=T0 - MIN)
+    st.save(fo.state_file)
+    fo.run(T0)
+    assert host.probes == ["429"]
+
+
+def test_held_during_a_live_call_then_switches(rig):
+    fo, bot, host = rig(codes=["429", "429", "429", "429"], log=LIMIT_LOG, live="live")
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "subscription" and st.pending == "key" and not host.events and bot.order() == [SUB]
+    st = fo.run(T0 + 2 * MIN)                            # still live: the switch waits, the probe repeats
+    assert st.pending == "key" and not host.events and len(host.probes) == 3
+    log = open(fo.log_file).read()
+    assert log.count("held: a live call is in progress") == 1
+    host.live = "clear"
+    st = fo.run(T0 + 3 * MIN)
+    assert st.mode == "key" and bot.order() == [KEY] and len(host.notes) == 1
+
+
+def test_a_held_switch_is_dropped_when_the_subscription_recovers(rig):
+    fo, bot, host = rig(codes=["429", "429", "200"], log=LIMIT_LOG, live="live")
+    fo.run(T0)
+    fo.run(T0 + MIN)
+    host.live = "clear"
+    st = fo.run(T0 + 2 * MIN)
+    assert st.mode == "subscription" and not st.pending and not host.events
+
+
+@pytest.mark.parametrize("live", ["unknown"])
+def test_an_unknown_live_status_also_holds(rig, live):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG, live=live)
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.pending == "key" and not host.events
+
+
+def test_never_starts_a_bot_that_is_not_running(rig):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    host.running = False
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.pending == "key" and not host.events and "the bot is not running" in open(fo.log_file).read()
+
+
+def test_returns_to_the_subscription_on_one_200(rig):
+    cooled = {SUB: {"errorCount": 3, "cooldownReason": "rate_limit", "cooldownUntil": (T0 + 86400) * 1000,
+                    "failureCounts": {"rate_limit": 3}, "lastFailureAt": 1}, KEY: {"errorCount": 0}}
+    fo, bot, host = rig(order=KEY, codes=["429", "200"], usage=cooled)
+    on_key(fo, at(40, 18))
+    fo.run(at(45, 18))                                   # :45, 5 min on the key: no probe yet
+    assert host.probes == []
+    fo.run(at(50, 18))                                   # 10 min: probe, still limited
+    assert host.probes == ["429"]
+    fo.run(at(51, 18))                                   # unscheduled minute
+    assert host.probes == ["429"]
+    st = fo.run(at(55, 18))
+    assert host.probes == ["429", "200"]
+    assert st.mode == "subscription" and bot.order() == [SUB] and bot.agent_order() == [SUB]
+    assert st.last_log_check == at(55, 18)
+    s = sessions(bot)
+    assert s["auto-key"] == {} and s["user-key"]["authProfileOverride"] == KEY
+    assert s["auto-sub"]["authProfileOverride"] == SUB                            # pins to where it goes are left
+    u = usage(bot, SUB)
+    assert "cooldownUntil" not in u and u["errorCount"] == 0 and "failureCounts" not in u and u["lastFailureAt"] == 1
+    (title, body), = host.notes
+    assert title == "Back on your subscription"
+    assert body == f"Back on your Claude subscription at 13:55; {af.KEY_LABEL} is off for the bot again."
+
+
+def test_back_within_two_minutes_of_the_hour(rig):
+    fo, bot, host = rig(order=KEY, codes=["429", "429", "200"])
+    on_key(fo, at(30, 18), last_probe=at(55, 18))
+    for minute in (56, 57, 58):
+        fo.run(at(minute, 18))
+    assert host.probes == []
+    fo.run(at(59, 18))
+    fo.run(at(0, 19))
+    st = fo.run(at(1, 19))
+    assert host.probes == ["429", "429", "200"] and st.mode == "subscription"
+
+
+def test_no_flapping(rig):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    fo.run(T0)
+    fo.run(T0 + MIN)                                     # on the key from T0+1min
+    host.codes = ["200"] * 20
+    for i in range(2, 11):                               # a 200 is there at once, but 10 minutes on the key first
+        st = fo.run(T0 + i * MIN)
+        assert st.mode == "key", i
+    st = fo.run(T0 + 11 * MIN)
+    assert st.mode == "subscription"
+    host.codes = ["429", "200"]
+    host.log_text = LIMIT_LOG
+    st = fo.run(T0 + 12 * MIN)                           # one 429 right after coming back: stays
+    st = fo.run(T0 + 13 * MIN)
+    assert st.mode == "subscription" and len(host.notes) == 2
+
+
+def test_a_failed_switch_restores_everything_and_retries_later(rig):
+    fo, bot, host = rig(codes=["429"] * 10, log=LIMIT_LOG)
+    host.order_ok = False
+    before_cfg = open(bot.config).read()
+    before = sessions(bot)
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "subscription" and st.attempts == 1 and st.retry_at == T0 + 2 * MIN
+    assert open(bot.config).read() == before_cfg and sessions(bot) == before and bot.agent_order() == [SUB]
+    assert host.events == ["stop", f"order {KEY}", "start"]
+    assert len(host.alerts) == 1 and not host.notes
+    fo.run(T0 + 90)                                      # before retry_at: no second attempt
+    assert host.events.count("stop") == 1
+    host.order_ok = True
+    st = fo.run(T0 + 3 * MIN)
+    assert st.mode == "key" and st.attempts == 0 and len(host.alerts) == 1
+
+
+def test_a_failure_after_the_order_is_set_rolls_the_order_back(rig, monkeypatch):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    monkeypatch.setattr(af, "clear_pins", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "subscription" and bot.order() == [SUB] and bot.agent_order() == [SUB]
+    assert host.events[-1] == "start"
+
+
+def test_adopts_an_order_changed_by_hand(rig):
+    fo, bot, host = rig(order=KEY)
+    af.State(mode="subscription", since=T0 - 3600, last_probe=T0, last_log_check=T0).save(fo.state_file)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "key" and st.since == T0 + MIN and not host.events
+
+
+def test_first_run_takes_the_mode_from_the_config(rig):
+    fo, bot, host = rig(order=KEY)
+    st = fo.run(T0)
+    assert st.mode == "key" and st.since == T0 and host.probes == []
+
+
+def test_without_a_key_profile_it_does_nothing(rig):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    db = sqlite3.connect(bot.state_db)
+    db.execute("UPDATE config_machine_state SET value_json = ? WHERE state_key = 'authProfiles.store'",
+               (json.dumps({"profiles": {SUB: {"token": "t"}}}),))
+    db.commit()
+    db.close()
+    fo.run(T0)
+    fo.run(T0 + MIN)
+    assert not host.probes and not os.path.exists(fo.state_file)
+
+
+def test_the_test_hook_runs_the_whole_cycle_marked_as_a_test(rig):
+    fo, bot, host = rig(codes=["200"] * 10)
+    os.makedirs(fo.state_dir, exist_ok=True)
+    with open(fo.hook_file, "w") as f:
+        f.write("429\n")
+    os.utime(fo.hook_file, (T0, T0))
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "key" and st.test and host.probes == ["429", "429"]
+    assert host.notes[0][0] == "[test] Claude subscription limit hit at 13:31"
+    os.remove(fo.hook_file)
+    st = fo.run(T0 + 11 * MIN)
+    assert st.mode == "subscription" and not st.test
+    assert host.notes[1][0] == "[test] Back on your subscription"
+
+
+def test_a_stale_test_hook_is_ignored_and_removed(rig):
+    fo, bot, host = rig()
+    os.makedirs(fo.state_dir, exist_ok=True)
+    with open(fo.hook_file, "w") as f:
+        f.write("429")
+    os.utime(fo.hook_file, (T0 - af.TEST_HOOK_MAX_AGE - 1,) * 2)
+    fo.run(T0)
+    assert host.probes == ["200"] and not os.path.exists(fo.hook_file)
+
+
+def test_switch_by_hand_respects_the_live_call(rig):
+    fo, bot, host = rig(live="live")
+    assert fo.switch_by_hand("key", T0) == 1 and bot.order() == [SUB]
+    host.live = "clear"
+    assert fo.switch_by_hand("key", T0) == 0 and bot.order() == [KEY]
+    assert fo.switch_by_hand("key", T0) == 0 and host.events.count("stop") == 1
+
+
+def test_backups_are_pruned(tmp_path):
+    root = tmp_path / "b"
+    for i in range(af.KEEP_BACKUPS + 5):
+        (root / f"2026112{i:02d}").mkdir(parents=True)
+    af.prune_backups(str(root))
+    left = sorted(os.listdir(root))
+    assert len(left) == af.KEEP_BACKUPS and left[0] == "202611205"
+
+
+def test_a_limit_in_the_bots_log_triggers_the_probe(rig):
+    fo, bot, host = rig(codes=["429"])
+    af.State(mode="subscription", since=T0 - 3600, last_probe=T0 - MIN, last_log_check=T0 - MIN).save(fo.state_file)
+    fo.run(T0)
+    assert host.probes == []                             # quiet log, recent probe: nothing
+    host.log_text = LIMIT_LOG
+    st = fo.run(T0 + MIN)
+    assert host.probes == ["429"] and st.fails == 1
+    assert "probe (limit error in the bot's log: " in open(fo.log_file).read()
+
+
+def test_an_order_set_that_changed_nothing_is_a_failed_switch(rig, monkeypatch):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    monkeypatch.setattr(host, "order_set", lambda profile: (True, "Auth profile order override: (unchanged)"))
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "subscription" and st.attempts == 1 and bot.order() == [SUB]
+    assert "after order set" in open(fo.log_file).read()

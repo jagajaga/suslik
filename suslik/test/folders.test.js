@@ -494,12 +494,12 @@ test('the re-sort is streamed (no 5-minute wait for headers): the answer text is
   const store = new Store(openDb(':memory:'));
   const ok = sseFetch(answerEvents({ titles: [] }));
   const f = new Folders({ store, fetch: ok.fetchImpl, config: { ai: { anthropicKey: 'k', namingModel: 'haiku', foldersModel: 'sonnet' } } });
-  assert.equal(await f.askModel('sys', 'text', {}, { maxTokens: 32000, big: true, purpose: 'organise' }), '{"titles":[]}');
+  assert.equal(await f.askModel('sys', 'text', {}, { maxTokens: 32000, big: true, purpose: 'organise', userId: 1 }), '{"titles":[]}');
   assert.equal(ok.sent[0].model, 'sonnet');
   assert.equal(ok.sent[0].stream, true);
   const cut = sseFetch(answerEvents({ titles: [] }, { stop: 'max_tokens' }));
   const g = new Folders({ store, fetch: cut.fetchImpl, config: { ai: { anthropicKey: 'k', namingModel: 'haiku' } } });
-  await assert.rejects(g.askModel('sys', 'text', {}, { purpose: 'organise' }), /max_tokens/);
+  await assert.rejects(g.askModel('sys', 'text', {}, { purpose: 'organise', userId: 1 }), /max_tokens/);
 });
 
 test('past SOFT_MAX_FOLDERS a folder made this week is not the one offered for merging, even when least used', async () => {

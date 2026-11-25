@@ -65,7 +65,9 @@ def default_deps(settings: Settings) -> Deps:
         return scribe.transcribe(path, settings.elevenlabs_api_key, settings.scribe_model,
                                  diarization_threshold=settings.scribe_diarization_threshold)
 
-    claude = llm.Claude.from_env(settings.openclaw_db)
+    # Every meeting here is the owner's: the gateway lets no other account into the meetings service
+    # (suslik/src/meetings-proxy.js and the live assistant answer 403), so its calls may use the owner's API key.
+    claude = llm.Claude.from_env(settings.openclaw_db, user_id=llm.OWNER_USER_ID)
 
     def _summarize(text: str, **kw) -> dict:
         return summarize.summarize(text, claude=claude, model=settings.anthropic_model,

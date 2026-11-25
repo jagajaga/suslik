@@ -4,7 +4,8 @@
 // named himself, from the first real messages, by a cheap LLM (Claude Haiku; OpenAI as the
 // fallback). Runs once per chat when it has a real question and a reply, again only on request.
 import { Budget, SerialQueue, postJson, AiError } from './ai.js';
-import { claudeMessages, hasClaude } from './claude.js';
+import { claudeMessages, hasClaude, noClaudeError } from './claude.js';
+import { OWNER_ID } from './auth.js';
 import { CATEGORIES, DEFAULT_EMOJI, isMainChat } from './chat-look.js';
 
 // Rows that are the agent's machinery, not the conversation: exec/cron/system events the
@@ -171,7 +172,7 @@ export class Namer {
     bridge?.on('chat', this.onChat);
   }
 
-  get enabled () { return !!(hasClaude(this.ai) || this.ai.openaiKey); }
+  get enabled () { return !!(hasClaude(this.ai, OWNER_ID) || this.ai.openaiKey); }
 
   firstMessages (chatId, n = 60) {
     return this.db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY id LIMIT ?').all(chatId, n);
@@ -230,12 +231,14 @@ export class Namer {
     return result;
   }
 
-  /** Haiku first, then OpenAI. Each HTTP call counts against the daily budget. */
+  /** Haiku first, then OpenAI. Each HTTP call counts against the daily budget. The chat's account decides the key. */
   async name (transcript, chatId = '-', opts = {}) {
     const attempts = [];
-    if (hasClaude(this.ai)) attempts.push(() => this.anthropic(transcript, chatId, opts));
+    const userId = opts.userId ?? this.store.chatById?.(chatId)?.user_id;
+    opts = { ...opts, userId };
+    if (hasClaude(this.ai, userId)) attempts.push(() => this.anthropic(transcript, chatId, opts));
     if (this.ai.openaiKey) attempts.push(() => this.openai(transcript, chatId, opts));
-    let last = new AiError('no model configured');
+    let last = noClaudeError(this.ai, userId);
     for (const attempt of attempts) {
       if (!this.budget.take()) throw new AiError('daily budget used up');
       try {
@@ -254,7 +257,7 @@ export class Namer {
     this.log(`naming chat ${chatId} model=${model} in=${inTok} out=${outTok} cost≈$${cost.toFixed(5)}${via ? ` via=${via}` : ''}`);
   }
 
-  async anthropic (transcript, chatId, { system = NAMING_SYSTEM, schema = SCHEMA, parse = parseNaming, tag = 'conversation', maxTokens = 200 } = {}) {
+  async anthropic (transcript, chatId, { system = NAMING_SYSTEM, schema = SCHEMA, parse = parseNaming, tag = 'conversation', maxTokens = 200, userId } = {}) {
     const model = this.ai.namingModel;
     const r = await claudeMessages(this.fetch, this.ai, {
       model,
@@ -262,7 +265,7 @@ export class Namer {
       system,
       output_config: { format: { type: 'json_schema', schema } },
       messages: [{ role: 'user', content: `<${tag}>\n${transcript}\n</${tag}>` }],
-    }, { timeoutMs: 30_000, log: this.log, label: `naming chat ${chatId}` });
+    }, { timeoutMs: 30_000, log: this.log, label: `naming chat ${chatId}`, userId });
     this.logCall(chatId, model, r.usage?.input_tokens ?? 0, r.usage?.output_tokens ?? 0, r.via);
     const text = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     return parse(text);

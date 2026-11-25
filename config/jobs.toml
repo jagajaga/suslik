@@ -67,6 +67,18 @@ catch_up = true
 runner = "host"
 systemd = "bootstrap-budget"
 
+# Two-way failover of the bot between the owner's Claude subscription and the API key (owner, 2026-11-25: "Automate
+# that for me"). Every minute: a limit in the bot's log, confirmed by two 429 probes, moves it to the key; a probe every
+# 5 minutes (and around each hour's :59/:00) moves it back on a 200. Never during a live call. Host: it stops and
+# starts the bot's container and edits OpenClaw's auth order.
+[jobs.anthropic-failover]
+module = "core"
+cron = ["* * * * *"]
+run = ["python3 scripts/anthropic_failover.py run"]
+timeout = "10m"
+runner = "host"
+systemd = "anthropic-failover"
+
 [jobs.openclaw-watch]
 module = "core"
 every = "10m"
@@ -270,4 +282,4 @@ systemd = "proactive-promises"
 # ── units in deploy/systemd/ that are deliberately not jobs ──────────────────────────
 # One-off watchers of finished migrations; kept for history, enabled nowhere.
 [retired]
-units = ["backfill-watch", "watch-catchup", "watch-grounded", "watch-shard9"]
+units = ["anthropic-sub-return", "backfill-watch", "watch-catchup", "watch-grounded", "watch-shard9"]

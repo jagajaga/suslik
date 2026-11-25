@@ -5,9 +5,14 @@
 // anthropic:manual in OpenClaw's state database (mounted read-only), re-read whenever that database changes.
 // A subscription token is accepted only with the OAuth beta header and a system prompt that starts with the Claude
 // Code identity block; the real instructions follow it as a second block.
+//
+// The API key is the owner's own (owner, 2026-11-25: "only for me"): only a call made for the owner's account
+// (OWNER_ID) may fall back to it. Any other account (test users, setup and pairing accounts) — or a call that does
+// not say whose it is — gets the subscription or a clear error, never the key.
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { postJson, postAnthropicStream, AiError } from './ai.js';
+import { OWNER_ID } from './auth.js';
 
 export const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -54,9 +59,21 @@ export function subscriptionToken (file, { now = Date.now(), log = () => {} } = 
   return token.value && !expired(token.expires, now) ? token.value : '';
 }
 
-/** Whether a Claude call can be made at all (a subscription token or an API key). */
-export function hasClaude (ai = {}) {
-  return !!(ai.anthropicKey || subscriptionToken(ai.claudeTokenDb));
+/** Whether the API key may answer a call made for `userId`: the owner's account only. */
+export function keyAllowed (ai = {}, userId) {
+  return !!ai.anthropicKey && userId != null && Number(userId) === OWNER_ID;
+}
+
+/** Why no Claude call can be made for `userId`: the key exists but is the owner's, or there is nothing at all. */
+export function noClaudeError (ai = {}, userId) {
+  return new AiError(ai.anthropicKey && !keyAllowed(ai, userId)
+    ? `no Claude subscription, and the API key is only for the owner's account (not user ${userId ?? 'unknown'})`
+    : 'no model configured');
+}
+
+/** Whether a Claude call can be made for `userId` at all (a subscription token, or the API key for the owner). */
+export function hasClaude (ai = {}, userId) {
+  return !!(keyAllowed(ai, userId) || subscriptionToken(ai.claudeTokenDb));
 }
 
 /** The system prompt as blocks, the Claude Code identity first (required for a subscription token). */
@@ -91,15 +108,17 @@ export function claudeRequest (cred, body, headers = {}) {
 
 /**
  * POST a Messages request: the subscription token first, the API key when there is no token or the token is
- * refused (401) or rate-limited (429). Resolves to the response (streamed responses read to the end) plus
- * `via`: 'subscription' or 'api-key', for the caller's log line.
+ * refused (401) or rate-limited (429) — and only when the call is made for the owner (`userId` = OWNER_ID).
+ * Resolves to the response (streamed responses read to the end) plus `via`: 'subscription' or 'api-key', for the
+ * caller's log line.
  */
-export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60_000, stream = false, headers = {}, log = () => {}, label = 'claude' } = {}) {
+export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60_000, stream = false, headers = {}, log = () => {}, label = 'claude', userId } = {}) {
   const creds = [];
   const token = subscriptionToken(ai.claudeTokenDb, { log });
   if (token) creds.push({ via: 'subscription', secret: token });
-  if (ai.anthropicKey) creds.push({ via: 'api-key', secret: ai.anthropicKey });
-  if (!creds.length) throw new AiError('no model configured');
+  const ownerOnly = !!ai.anthropicKey && !keyAllowed(ai, userId);
+  if (keyAllowed(ai, userId)) creds.push({ via: 'api-key', secret: ai.anthropicKey });
+  if (!creds.length) throw noClaudeError(ai, userId);
   for (let i = 0; i < creds.length; i++) {
     const cred = creds[i];
     const req = claudeRequest(cred, body, headers);
@@ -113,6 +132,10 @@ export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60
       if (cred.via === 'subscription' && next && (e.status === 401 || e.status === 429)) {
         log(`${label}: subscription refused (HTTP ${e.status}), falling back to the API key`);
         continue;
+      }
+      if (cred.via === 'subscription' && ownerOnly && (e.status === 401 || e.status === 429)) {
+        log(`${label}: subscription refused (HTTP ${e.status}); no API key fallback for user ${userId ?? 'unknown'}`);
+        throw new AiError(`Claude subscription refused (HTTP ${e.status}); the API key is only for the owner's account`, { status: e.status });
       }
       throw e;
     }

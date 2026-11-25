@@ -392,7 +392,7 @@ export class Dossiers {
     const text = renderInput(g, rejected);
     let raw;
     try {
-      raw = parseAnswer(await this.askModel(text));
+      raw = parseAnswer(await this.askModel(text, userId));
     } catch (e) {
       this.log(`dossier ${pid}: ${e.message}`);
       return;
@@ -439,7 +439,8 @@ export class Dossiers {
     return { ok: true };
   }
 
-  async askModel (text) {
+  /** `userId`: whose dossier; only the owner's may fall back to the API key (src/claude.js). */
+  async askModel (text, userId) {
     const model = this.ai.dossierModel || this.ai.foldersModel || 'claude-sonnet-5';
     const r = await claudeMessages(this.fetch, this.ai, {
       model,
@@ -447,7 +448,7 @@ export class Dossiers {
       system: systemPrompt(this.ownerName),
       output_config: { format: { type: 'json_schema', schema: OUTPUT } },
       messages: [{ role: 'user', content: text }],
-    }, { timeoutMs: 180_000, log: this.log, label: 'dossier' });
+    }, { timeoutMs: 180_000, log: this.log, label: 'dossier', userId });
     this.log(`dossier model=${model} in=${r.usage?.input_tokens ?? 0} out=${r.usage?.output_tokens ?? 0} via=${r.via}`);
     return (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
   }

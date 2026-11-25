@@ -80,7 +80,7 @@ def ask(claude, **kw):
 def test_token_present_uses_the_subscription_with_identity_and_oauth_beta(tmp_path, caplog, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-capped")
     f = Factory()
-    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-capped", f)
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-capped", f, user_id=llm.OWNER_USER_ID)
     with caplog.at_level("INFO", logger="suslik.meetings.llm"):
         ask(claude, betas=["server-side-fallback-2026-07-01"])
     assert f.used == ["subscription"]
@@ -110,7 +110,7 @@ def test_token_missing_uses_the_api_key(tmp_path, db, caplog):
     elif db == "expired":
         openclaw_db(path, expires=int((time.time() - 60) * 1000))
     f = Factory()
-    claude = llm.Claude(llm.TokenStore(path), "sk-ant-api-key", f)
+    claude = llm.Claude(llm.TokenStore(path), "sk-ant-api-key", f, user_id=llm.OWNER_USER_ID)
     with caplog.at_level("INFO", logger="suslik.meetings.llm"):
         ask(claude)
     assert f.used == ["api-key"]
@@ -128,7 +128,7 @@ def test_no_token_setting_and_no_key_is_a_clear_error():
                                  api_error(anthropic.AuthenticationError, 401)])
 def test_subscription_429_or_401_falls_back_to_the_api_key(tmp_path, exc, caplog):
     f = Factory(fail={"subscription": exc})
-    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f)
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f, user_id=llm.OWNER_USER_ID)
     with caplog.at_level("INFO", logger="suslik.meetings.llm"):
         out = summarize.summarize("[00:00:00] Speaker 1: hi", meeting_start="", duration="", claude=claude)
     assert out == SUMMARY
@@ -141,7 +141,7 @@ def test_subscription_429_or_401_falls_back_to_the_api_key(tmp_path, exc, caplog
                                  api_error(anthropic.InternalServerError, 500)])
 def test_other_subscription_errors_do_not_spend_the_api_key(tmp_path, exc):
     f = Factory(fail={"subscription": exc})
-    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f)
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f, user_id=llm.OWNER_USER_ID)
     with pytest.raises(type(exc)):
         ask(claude)
     assert f.used == ["subscription"]
@@ -179,14 +179,14 @@ def test_every_call_site_goes_through_the_subscription(tmp_path, monkeypatch):
     db = openclaw_db(tmp_path / "openclaw.sqlite")
     built = []
 
-    def from_env(path):
-        built.append(path)
-        return llm.Claude(llm.TokenStore(path), "sk-ant-api-key", f)
+    def from_env(path, user_id=None):
+        built.append((path, user_id))
+        return llm.Claude(llm.TokenStore(path), "sk-ant-api-key", f, user_id=user_id)
     monkeypatch.setattr(llm.Claude, "from_env", staticmethod(from_env))
     s = settings(tmp_path, openclaw_db=db, voice_model_dir=tmp_path / "no-models", bot_data_dir=None,
                  timeline_dir=None, roster_path=None, people_code_dir=None)
     d = pipeline.default_deps(s)
-    assert built == [db]
+    assert built == [(db, llm.OWNER_USER_ID)]  # the meetings service is the owner's alone
     assert d.match_call("Match these.", "speakers", {"type": "object"}) == {"matches": []}
     f.text = json.dumps(SUMMARY)
     assert d.summarize("[00:00:00] Speaker 1: hi", meeting_start="", duration="") == SUMMARY
@@ -196,6 +196,49 @@ def test_every_call_site_goes_through_the_subscription(tmp_path, monkeypatch):
 
 def test_speaker_matching_falls_back_on_429(tmp_path):
     f = Factory(fail={"subscription": api_error(anthropic.RateLimitError, 429)}, text=json.dumps({"matches": []}))
-    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f)
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f, user_id=llm.OWNER_USER_ID)
     assert match.anthropic_call("claude-sonnet-5", claude)("sys", "user", {}) == {"matches": []}
     assert f.used == ["subscription", "api-key"]
+
+
+# --- the API key is the owner's alone (owner, 2026-11-25: "only for me")
+
+NOT_OWNER = [None, 2, 7, 0]
+
+
+@pytest.mark.parametrize("user_id", NOT_OWNER)
+def test_without_a_token_other_accounts_get_a_clear_error_not_the_key(tmp_path, user_id):
+    f = Factory()
+    claude = llm.Claude(llm.TokenStore(None), "sk-ant-api-key", f, user_id=user_id)
+    assert not claude.key_allowed and claude.auths() == []
+    with pytest.raises(RuntimeError, match=f"API key is only for the owner's account \\(not user {user_id}\\)"):
+        ask(claude)
+    assert f.used == []
+
+
+@pytest.mark.parametrize("user_id", NOT_OWNER)
+@pytest.mark.parametrize("exc", [api_error(anthropic.RateLimitError, 429),
+                                 api_error(anthropic.AuthenticationError, 401)])
+def test_a_limited_subscription_does_not_fall_back_for_other_accounts(tmp_path, exc, user_id, caplog):
+    f = Factory(fail={"subscription": exc})
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f, user_id=user_id)
+    with caplog.at_level("INFO", logger="suslik.meetings.llm"), \
+            pytest.raises(RuntimeError, match=f"subscription answered {exc.status_code}; the API key is only for the owner"):
+        ask(claude)
+    assert f.used == ["subscription"]
+    assert f"no API key fallback for user {user_id}" in caplog.text
+
+
+def test_the_owner_still_falls_back(tmp_path):
+    f = Factory(fail={"subscription": api_error(anthropic.RateLimitError, 429)})
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-key", f,
+                        user_id=llm.OWNER_USER_ID)
+    ask(claude)
+    assert llm.OWNER_USER_ID == 1 and f.used == ["subscription", "api-key"]
+
+
+def test_from_env_binds_the_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-key")
+    assert llm.Claude.from_env(None).key_allowed is False
+    assert llm.Claude.from_env(None, user_id=2).key_allowed is False
+    assert llm.Claude.from_env(None, user_id=llm.OWNER_USER_ID).key_allowed is True

@@ -5,7 +5,9 @@ How the subscription is read and asked (OpenClaw's token, the oauth beta, the Cl
 claude_subscription.py, shared with the graph feeders.
 
 ANTHROPIC_API_KEY is used only when there is no subscription token, or the subscription answers 429 (its limit)
-or 401 (a dead token). Every call logs which of the two answered.
+or 401 (a dead token), and only for calls made for the owner's account (owner, 2026-11-25: the key is "only for
+me"): a Claude built without user_id=OWNER_USER_ID never touches the key and says so. Every call logs which of the
+two answered.
 """
 
 from __future__ import annotations
@@ -23,6 +25,9 @@ from .claude_subscription import (IDENTITY, OAUTH_BETA, PROFILE, STATE_KEY,  # n
 
 log = logging.getLogger("suslik.meetings.llm")
 
+# The owner's account in the Suslik gateway (suslik/src/auth.js OWNER_ID): the only one the API key may serve.
+OWNER_USER_ID = 1
+
 
 @dataclass(frozen=True)
 class Auth:
@@ -35,24 +40,31 @@ def _fall_back(exc: Exception) -> bool:
 
 
 class Claude:
-    """Makes beta Messages calls with the subscription when it can, else the API key."""
+    """Makes beta Messages calls with the subscription when it can, else — for the owner only — the API key.
+
+    user_id: whose calls these are (the gateway's account id); the API key answers only OWNER_USER_ID."""
 
     def __init__(self, tokens: TokenStore | None, api_key: str | None,
-                 make_client: Callable[..., Any] = anthropic.Anthropic):
+                 make_client: Callable[..., Any] = anthropic.Anthropic, *, user_id: int | None = None):
         self.tokens = tokens
         self.api_key = api_key or None
         self.make_client = make_client
+        self.user_id = user_id
 
     @classmethod
-    def from_env(cls, openclaw_db: Path | None) -> "Claude":
-        return cls(TokenStore(openclaw_db), os.environ.get("ANTHROPIC_API_KEY"))
+    def from_env(cls, openclaw_db: Path | None, *, user_id: int | None = None) -> "Claude":
+        return cls(TokenStore(openclaw_db), os.environ.get("ANTHROPIC_API_KEY"), user_id=user_id)
+
+    @property
+    def key_allowed(self) -> bool:
+        return bool(self.api_key) and self.user_id is not None and int(self.user_id) == OWNER_USER_ID
 
     def auths(self) -> list[Auth]:
         out = []
         token = self.tokens.token() if self.tokens is not None else None
         if token:
             out.append(Auth("subscription", token))
-        if self.api_key:
+        if self.key_allowed:
             out.append(Auth("api-key", self.api_key))
         return out
 
@@ -65,7 +77,11 @@ class Claude:
     def message(self, *, stream: bool = False, what: str = "claude", **kw):
         """client.beta.messages.create(**kw), or .stream(**kw) to its final message; the subscription first."""
         auths = self.auths()
+        owner_only = bool(self.api_key) and not self.key_allowed
         if not auths:
+            if owner_only:
+                raise RuntimeError(f"no Claude subscription token in OpenClaw's state, and the API key is only for "
+                                   f"the owner's account (not user {self.user_id})")
             raise RuntimeError("no Anthropic credentials: no subscription token in OpenClaw's state "
                                "and ANTHROPIC_API_KEY is not set")
         for i, auth in enumerate(auths):
@@ -82,6 +98,11 @@ class Claude:
                     log.warning("%s: subscription answered %s, falling back to the API key",
                                 what, getattr(exc, "status_code", type(exc).__name__))
                     continue
+                if auth.kind == "subscription" and owner_only and _fall_back(exc):
+                    status = getattr(exc, "status_code", type(exc).__name__)
+                    log.warning("%s: subscription answered %s; no API key fallback for user %s", what, status, self.user_id)
+                    raise RuntimeError(f"Claude subscription answered {status}; the API key is only for the "
+                                       f"owner's account") from exc
                 log.warning("%s via %s failed: %s", what, auth.kind, exc)
                 raise
             log.info("%s (%s) answered via %s", what, kw.get("model"), auth.kind)
