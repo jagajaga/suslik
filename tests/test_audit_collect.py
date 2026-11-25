@@ -68,7 +68,8 @@ class World:
         r = f"repos/{REPO}"
         self.routes = {
             f"GET {r}": {"json": {"full_name": REPO, "default_branch": "main", "has_wiki": False,
-                                  "has_discussions": False, "visibility": "private"}},
+                                  "has_discussions": False, "visibility": "private",
+                                  "temp_clone_token": "EXAMPLE-NOT-A-TOKEN"}},
             f"GET {r}/activity": {"json": [
                 {"activity_type": "branch_deletion", "before": gone_sha, "after": "0" * 40},
                 {"activity_type": "force_push", "before": GONE, "after": "e" * 40}]},
@@ -166,6 +167,9 @@ def test_collect_unzips_logs_and_artifacts_and_keeps_names_only_of_secrets(tmp_p
     assert (run / "artifacts" / "shots" / "a.txt").read_text() == "artifact\n"
     meta = json.loads((out / "example__demo" / "meta.json").read_text())
     assert meta["secret_names"] == ["A_SECRET"] and meta["pages"] is None
+    # the API's short-lived clone token of a private repository is never written down
+    assert "temp_clone_token" not in meta["repo"] and meta["repo"]["full_name"] == REPO
+    assert "EXAMPLE-NOT-A-TOKEN" not in (out / "example__demo" / "meta.json").read_text()
     assert json.loads((out / "example__demo" / "discussions.json").read_text()) == {"disabled": True}
     assert json.loads((out / "example__demo" / "reviews.json").read_text())[0]["body"] == "looks fine"
 

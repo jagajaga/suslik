@@ -339,6 +339,9 @@ def collect_discussions(repo, meta_repo):
     return {"discussions": nodes}
 
 
+SECRET_REPO_FIELDS = ("temp_clone_token",)
+
+
 def collect_meta(repo, repo_json):
     def names(path, key):
         items = gh_list(path, key=key, missing=(404, 403))
@@ -348,7 +351,8 @@ def collect_meta(repo, repo_json):
     owner = repo.split("/")[0]
     packages = gh_list(f"users/{owner}/packages?package_type=container", missing=(404, 403))
     meta = {
-        "repo": repo_json,
+        # temp_clone_token is a live credential GitHub adds for a private repository: never written down.
+        "repo": {k: v for k, v in repo_json.items() if k not in SECRET_REPO_FIELDS},
         "topics": (gh_json(f"repos/{repo}/topics") or {}).get("names", []),
         "environments": [
             {"name": e["name"], "protection_rules": e.get("protection_rules"),
