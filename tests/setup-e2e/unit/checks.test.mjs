@@ -200,6 +200,28 @@ test('botAnswers fails on timeout when the bot is silent or never finishes', asy
   }
 });
 
+test('botAnswers names an answer that is the AI provider refusing, without quoting it', () =>
+  withFake({misbehave: {botRefused: true}}, async (f) => {
+    const {tokens} = await paired(f);
+    const err = await botAnswers(f.url, tokens.android, {pollMs: 10, timeoutMs: 2000}).then(() => null, (e) => e);
+    assert.equal(err?.check, 'botAnswers');
+    assert.match(err.message, /reads as the AI provider refusing the call/);
+    assert.ok(!err.message.includes('specified API usage'));
+  }));
+
+test('statusRejectsWrongCode tries a transport error again, never an answer', async () => {
+  await withFake({}, async (f) => {
+    let n = 0;
+    const flaky = (url, init) => (++n <= 2 ? Promise.reject(Object.assign(new TypeError('fetch failed'), {cause: {code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR'}})) : fetch(url, init));
+    await statusRejectsWrongCode(f.url, {fetch: flaky, retryMs: 1});
+    assert.equal(n, 3);
+    let m = 0;
+    const down = () => { m++; return Promise.reject(Object.assign(new TypeError('fetch failed'), {cause: {code: 'ECONNREFUSED'}})); };
+    await assert.rejects(statusRejectsWrongCode(f.url, {fetch: down, retryMs: 1, tries: 3}), failsWith('statusRejectsWrongCode'));
+    assert.equal(m, 3);
+  });
+});
+
 test('graphState passes for on, off-no-openai-key and off-small-machine', async () => {
   await withFake({result: {graph: 'on'}}, async (f) => graphState(f.url, (await paired(f)).tokens.mac, 'on'));
   await withFake({result: {graph: 'off-no-openai-key'}}, async (f) => graphState(f.url, (await paired(f)).tokens.mac, 'off-no-openai-key'));

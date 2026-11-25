@@ -34,9 +34,9 @@ function context(check, opts = {}) {
     throw new CheckFailed(check, detail, secrets);
   };
   // A transport error is a failed check too, never a stack trace with a URL in it.
-  async function call(url, init = {}) {
+  async function call(url, init = {}, {timeoutMs} = {}) {
     try {
-      return await doFetch(url, {redirect: 'manual', signal: AbortSignal.timeout(opts.requestTimeoutMs ?? 30_000), ...init});
+      return await doFetch(url, {redirect: 'manual', signal: AbortSignal.timeout(timeoutMs ?? opts.requestTimeoutMs ?? 30_000), ...init});
     } catch (e) {
       return fail(`request failed: ${e?.cause?.code ?? e?.name ?? 'error'}`);
     }
@@ -53,9 +53,21 @@ function context(check, opts = {}) {
   return {secrets, call, fail, json, auth, readJson};
 }
 
-export async function statusRejectsWrongCode(base, opts) {
+// While setup runs the server's edge changes hands (the boot proxy, then the stack's, each with its
+// own certificate), so a transport error is tried again a few times; an answer is never retried.
+export async function statusRejectsWrongCode(base, opts = {}) {
   const {call, fail} = context('statusRejectsWrongCode', opts);
-  const res = await call(`${base}/setup/status`, {headers: {'x-setup-code': 'A'.repeat(32)}});
+  const {tries = 5, retryMs = 5000} = opts;
+  let res;
+  for (let i = 1; ; i++) {
+    try {
+      res = await call(`${base}/setup/status`, {headers: {'x-setup-code': 'A'.repeat(32)}});
+      break;
+    } catch (e) {
+      if (!(e instanceof CheckFailed) || !/^request failed/.test(e.detail) || i >= tries) throw e;
+      await sleep(retryMs);
+    }
+  }
   const body = await res.text();
   if (res.status !== 403) fail(`a wrong setup code got HTTP ${res.status}, expected 403`);
   if (body !== '') fail('the 403 for a wrong setup code has a body, expected none');
@@ -180,10 +192,13 @@ export async function pairDevices(serverUrl, pairCode, opts) {
 // a text: the sent message's delivery, then each later message.
 async function chatState(call, serverUrl, chatId, sentId, headers) {
   try {
-    const res = await call(`${serverUrl}/api/v1/chats/${chatId}/messages?after=${encodeURIComponent(Number(sentId) - 1)}`, {headers});
+    const res = await call(`${serverUrl}/api/v1/chats/${chatId}/messages?after=${sentId === null ? 0 : encodeURIComponent(Number(sentId) - 1)}`, {headers});
     const {messages = []} = await res.json();
-    const sent = messages.find((m) => m.id === sentId);
-    const later = messages.filter((m) => m.id !== sentId).map((m) => `${m.role}${m.streaming ? ' streaming' : ''} ${String(m.text ?? '').length} chars${m.deliveryError ? ` deliveryError ${m.deliveryError.status}` : ''}`);
+    const sent = sentId === null ? messages.find((m) => m.role === 'user') : messages.find((m) => m.id === sentId);
+    // An assistant reply that reads as the provider refusing (a usage or rate limit, credit, quota):
+    // named as such, never quoted.
+    const refusal = (t) => (/usage limit|rate limit|rate_limit|credit|quota|billing|429|overloaded/i.test(t) ? ' (reads as the AI provider refusing)' : '');
+    const later = messages.filter((m) => m !== sent).map((m) => `${m.role}${m.streaming ? ' streaming' : ''} ${String(m.text ?? '').length} chars${m.role === 'assistant' ? refusal(String(m.text ?? '')) : ''}${m.deliveryError ? ` deliveryError ${m.deliveryError.status}` : ''}`);
     return `sent message: ${sent ? `delivery ${sent.delivery ?? '?'}${sent.deliveryError ? ` error ${sent.deliveryError.status}` : ''}` : 'not found'}; after it: ${later.length ? later.join(', ') : 'nothing'}`;
   } catch (e) {
     return `chat state unreadable: ${e?.name ?? 'error'}`;
@@ -199,9 +214,17 @@ export async function botAnswers(serverUrl, token, opts = {}) {
   const chat = await readJson(chatRes);
   if (chat.id === undefined) fail('creating a chat returned no id');
 
-  const sent = await call(`${serverUrl}/api/v1/chats/${chat.id}/messages`, {
-    method: 'POST', ...json({clientId: randomUUID(), text: 'Reply with one word: pong'}, auth(token)),
-  });
+  // The send waits for the hand-over to the assistant (bridge.js deliverOutbox): give it 2 minutes
+  // (runs 45540036931 and 45547214832 timed out at 30 s), and say so plainly when that is not enough.
+  let sent;
+  try {
+    sent = await call(`${serverUrl}/api/v1/chats/${chat.id}/messages`, {
+      method: 'POST', ...json({clientId: randomUUID(), text: 'Reply with one word: pong'}, auth(token)),
+    }, {timeoutMs: opts.sendTimeoutMs ?? 120_000});
+  } catch (e) {
+    if (e instanceof CheckFailed && /TimeoutError/.test(e.detail)) fail(`sending the first message got no answer within ${(opts.sendTimeoutMs ?? 120_000) / 1000} s (${await chatState(call, serverUrl, chat.id, null, auth(token))})`);
+    throw e;
+  }
   if (sent.status !== 200) fail(`sending a message answered HTTP ${sent.status}, expected 200`);
   const mine = await readJson(sent);
   if (mine.deliveryError) fail('the bot could not be reached (the sent message has a deliveryError)');
@@ -212,7 +235,11 @@ export async function botAnswers(serverUrl, token, opts = {}) {
     if (res.status !== 200) fail(`reading messages answered HTTP ${res.status}, expected 200`);
     const {messages = []} = await readJson(res);
     if (messages.some((m) => m.deliveryError)) fail('a message in the chat has a deliveryError');
-    if (messages.some((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '')) return;
+    const done = messages.find((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '');
+    if (done && /usage limit|rate limit|rate_limit|credit balance|quota|billing/i.test(done.text) && !/pong/i.test(done.text)) {
+      fail('the bot answered, but its answer reads as the AI provider refusing the call (a usage or rate limit): everything up to the AI call works');
+    }
+    if (done) return;
     if (Date.now() + pollMs > deadline) fail(`no finished answer from the bot within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
     await sleep(pollMs);
   }

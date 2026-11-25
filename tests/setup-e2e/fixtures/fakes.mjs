@@ -88,6 +88,7 @@ export function defaultResult(url) {
 //   botDeliveryError   a sent message comes back with a deliveryError
 //   botSilent          the bot never answers
 //   botStreaming       the bot's answer never finishes
+//   botRefused         the bot's answer is the AI provider's usage-limit refusal
 //   noInboxItem        the inbox never holds the setup-graph-off item
 //   noAssetlinks       /.well-known/assetlinks.json is 404
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
@@ -236,7 +237,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       else mine.delivery = 'sent';
       state.messages.push({chatId, ...mine});
       if (!mb().botSilent && !mb().botDeliveryError) {
-        state.messages.push({id: state.nextMessageId++, chatId, role: 'assistant', text: mb().botStreaming ? 'po' : 'pong', date: mine.date, streaming: !!mb().botStreaming, clientId: null, attachments: []});
+        state.messages.push({id: state.nextMessageId++, chatId, role: 'assistant', text: mb().botStreaming ? 'po' : mb().botRefused ? 'API Error: 400 You have reached your specified API usage limits.' : 'pong', date: mine.date, streaming: !!mb().botStreaming, clientId: null, attachments: []});
       }
       return send(res, 200, mine);
     }

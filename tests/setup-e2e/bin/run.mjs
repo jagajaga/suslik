@@ -301,9 +301,10 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   await shotLanding(X, qr, shot);
   const tokens = await step('pair-devices', () => checks.pairDevices(d.serverUrl, result.pair_code, o));
   await step('status-gone', () => checks.statusGone(d.serverUrl, code, o));
-  await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
   await step('graph-state', () => checks.graphState(d.serverUrl, tokens.android, expectGraph, o));
   await step('owner-login', () => checks.ownerLogin(d.serverUrl, result.owner, o));
+  // Last: the one check that needs the AI provider, so a refused AI call leaves every other check run.
+  await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
   log('all checks on the finished server passed');
   return d;
 }
