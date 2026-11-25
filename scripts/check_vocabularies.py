@@ -225,6 +225,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/connect.js", "LOGIN_STATES"): "a sign-in's states as the API names them (docs/API.md Connections)",
     ("scripts/connector.py", "MODULES"): "the Connections API's ids (docs/API.md) and the installer's module names behind them",
     ("scripts/connector.py", "SIGNINS"): "the Connections API's ids that have a sign-in (docs/API.md)",
+    ("scripts/connector.py", "KEYS"): "interface text shown to the user (i18n output): each key's label and description",
     ("scripts/connector.py", "TITLES"): "interface text shown to the user (i18n output): each connection in a sentence",
     ("scripts/connector.py", "Connector.switch_now"): "the Telegram backup's data directories, as ./install module login telegram makes them",
     ("setup/src/keys.js", "KEY_GROUPS.keys"): "interface text shown to the user (i18n output): the keys of a More features group",

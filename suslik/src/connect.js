@@ -118,6 +118,8 @@ export function connections (st) {
   const modules = new Set((st.modules || []).map(String));
   const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? st.busy : null;
   const logins = st.logins || {};
+  // what the apps call each key (the connector's catalog), never its variable name
+  const labels = Object.fromEntries((st.catalog || []).map((c) => [String(c.key), String(c.label || '')]));
   return CONNECTIONS.map((id) => {
     const needs = (NEEDS[id] || []).filter((k) => !keys[k]?.set);
     const module = MODULE[id] ? { name: MODULE[id], on: modules.has(MODULE[id]) && (id !== 'google' || modules.has('calendar')) } : null;
@@ -168,7 +170,8 @@ export function connections (st) {
       state = 'off';
       detail = id === 'bot' && st.bot?.token ? 'Token saved; send your bot a message to finish' : 'Off';
     }
-    return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, state, detail, needs, module, accounts, login };
+    const label = (k) => labels[k] || 'key';
+    return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login };
   });
 }
 
@@ -333,7 +336,7 @@ export class LocalPanel {
     return {
       generated: Math.floor(this.now() / 1000), panelUrl: null, only: ['keys'],
       secrets: (st.catalog || []).map((c) => ({
-        key: c.key, description: c.description, required: false, set: !!keys[c.key]?.set, last4: keys[c.key]?.last4 || null,
+        key: c.key, label: c.label || '', description: c.description, required: false, set: !!keys[c.key]?.set, last4: keys[c.key]?.last4 || null,
         kind: 'secret', restartsAssistant: true, format: { hint: c.hint || '', pattern: c.pattern || '' }, changed: changed[c.key] || null,
       })),
       google: {

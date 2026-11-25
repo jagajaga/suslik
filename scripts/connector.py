@@ -68,22 +68,24 @@ from selfadmin import secret_formats  # noqa: E402  (what each key looks like; t
 
 # Settings ▸ Secrets on a set-up server: the keys the setup page asks for, the AI keys and the bot.
 # (name, description). The apps show them in this order.
-KEYS: list[tuple[str, str]] = [
-    ("ANTHROPIC_API_KEY", "Anthropic API key: the assistant, the graph and meeting notes"),
-    ("OPENAI_API_KEY", "OpenAI API key: the assistant or the graph, when OpenAI is your AI"),
-    ("ELEVENLABS_API_KEY", "ElevenLabs: speaker names in voice notes and meetings, replies read aloud"),
-    ("GOOGLE_OAUTH_CLIENT_ID", "Your Google OAuth client (Desktop app): Gmail and Calendar"),
-    ("GOOGLE_OAUTH_CLIENT_SECRET", "The secret of that Google OAuth client"),
-    ("FIREFLIES_API_KEY", "Fireflies: meetings it recorded become notes"),
-    ("SERPAPI_KEY", "SerpApi: live Google Flights prices"),
-    ("TRAVELPAYOUTS_TOKEN", "Travelpayouts: cheapest-day flight calendars"),
-    ("WHATSAPP_DECRYPTION_KEY", "The 64-digit key of your WhatsApp backup"),
-    ("TG_API_ID", "Your Telegram application's api_id: contacts and media in the Telegram backup"),
-    ("TG_API_HASH", "Your Telegram application's api_hash"),
-    ("DEEPSEEK_API_KEY", "DeepSeek: reads facts out of imported chats and mail for less"),
-    ("TELEGRAM_BOT_TOKEN", "The Telegram bot's token from @BotFather (Settings ▸ Connections ▸ Telegram bot checks it)"),
+# (name, label, description): the label is what the apps call the key (never its variable name).
+KEYS: list[tuple[str, str, str]] = [
+    ("ANTHROPIC_API_KEY", "Anthropic API key", "The assistant, the graph and meeting notes"),
+    ("OPENAI_API_KEY", "OpenAI API key", "The assistant or the graph, when OpenAI is your AI"),
+    ("ELEVENLABS_API_KEY", "ElevenLabs API key", "Speaker names in voice notes and meetings, replies read aloud"),
+    ("GOOGLE_OAUTH_CLIENT_ID", "Google OAuth client ID", "Your own Google app (a Desktop OAuth client): Gmail and Calendar"),
+    ("GOOGLE_OAUTH_CLIENT_SECRET", "Google OAuth client secret", "The secret that comes with the Google OAuth client ID"),
+    ("FIREFLIES_API_KEY", "Fireflies API key", "Meetings Fireflies recorded become notes"),
+    ("SERPAPI_KEY", "SerpApi key", "Live Google Flights prices"),
+    ("TRAVELPAYOUTS_TOKEN", "Travelpayouts API token", "Cheapest-day flight calendars"),
+    ("WHATSAPP_DECRYPTION_KEY", "WhatsApp backup key", "The 64 digits that unlock your WhatsApp backup"),
+    ("TG_API_ID", "Telegram api_id", "Your Telegram application: contacts and media in the Telegram backup"),
+    ("TG_API_HASH", "Telegram api_hash", "The hash that comes with your Telegram api_id"),
+    ("DEEPSEEK_API_KEY", "DeepSeek API key", "Reads facts out of imported chats and mail for less"),
+    ("TELEGRAM_BOT_TOKEN", "Telegram bot token", "From @BotFather; Settings ▸ Connections ▸ Telegram bot checks it"),
 ]
-KEY_NAMES = [k for k, _ in KEYS]
+KEY_NAMES = [k for k, _, _ in KEYS]
+KEY_LABELS = {k: label for k, label, _ in KEYS}
 # What the apps may check as the owner types; problem() below has the last word.
 PATTERNS = {
     "WHATSAPP_DECRYPTION_KEY": (r"^[0-9]{64}$", "64 digits"),
@@ -129,16 +131,23 @@ def problem(key: str, value) -> str:
     if not isinstance(value, str) or not VALUE_OK.match(value):
         return "a key is one line of letters, digits and signs, without spaces"
     if key in PATTERNS and not re.match(PATTERNS[key][0], value):
-        return f"{key} is {PATTERNS[key][1]}"
-    return secret_formats.problem(key, value)
+        return f"the {KEY_LABELS.get(key, 'key')} is {PATTERNS[key][1]}"
+    return human(secret_formats.problem(key, value))
+
+
+def human(text: str) -> str:
+    """`text` with each key's variable name replaced by what the apps call it."""
+    for key, label in sorted(KEY_LABELS.items(), key=lambda kv: -len(kv[0])):
+        text = text.replace(key, f"the {label}")
+    return text
 
 
 def catalog() -> list[dict]:
     out = []
-    for key, text in KEYS:
+    for key, label, text in KEYS:
         fmt = secret_formats.hint(key)
         pattern, hint = PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
-        out.append({"key": key, "description": text, "pattern": pattern, "hint": hint})
+        out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint})
     return out
 
 
@@ -230,7 +239,7 @@ def telegram_failure(clean: str, asked_password: bool) -> str:
             return text
     m = re.search(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b", clean[-2000:])
     if m:
-        return f"Telegram did not sign in ({m.group(1)}); start again"
+        return f"Telegram did not sign in ({m.group(1).replace('_', ' ').lower()}); start again"
     return "That password is not right; start again" if asked_password else "Telegram did not sign in; start again"
 
 

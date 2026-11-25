@@ -144,7 +144,7 @@ test('the overview, payments and approvals carry names, last 4 and hints, never 
   assert.equal(o.statusCode, 200);
   assert.equal(o.headers['cache-control'], 'no-store');
   const v = o.json();
-  assert.deepEqual(v.secrets, [{ key: 'OPENAI_API_KEY', description: 'OpenAI', required: false, set: true, last4: 'x9Qa', kind: 'secret', restartsAssistant: true,
+  assert.deepEqual(v.secrets, [{ key: 'OPENAI_API_KEY', label: '', description: 'OpenAI', required: false, set: true, last4: 'x9Qa', kind: 'secret', restartsAssistant: true,
     format: { hint: '', pattern: '' }, changed: { at: 5, by: 'app:Pixel 9' } }]);
   assert.deepEqual(v.devices, [{ id: keyId(key.pub), name: 'Pixel 9', enrolled: 1 }]);
   assert.equal(v.google.accounts[0].reloginUrl, 'https://example.org/secure/secrets/?oauth=start&label=personal');

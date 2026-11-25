@@ -142,7 +142,7 @@ export function shapeOverview (v, devices) {
     generated: num(v.generated),
     panelUrl: str(v.panelUrl),
     secrets: (v.secrets || []).filter((x) => KEY.test(String(x?.key))).map((x) => ({
-      key: String(x.key), description: String(x.description || ''), required: !!x.required, set: !!x.set,
+      key: String(x.key), label: String(x.label || ''), description: String(x.description || ''), required: !!x.required, set: !!x.set,
       last4: typeof x.last4 === 'string' && x.last4.length <= 4 && x.last4 ? x.last4 : null,
       kind: String(x.kind || 'secret'), restartsAssistant: x.restartsAssistant !== false,
       format: { hint: String(x.format?.hint || ''), pattern: String(x.format?.pattern || '') },
