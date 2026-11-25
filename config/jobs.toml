@@ -55,6 +55,18 @@ run = ["scripts/vault-snapshot.sh"]
 jitter = "2m"
 systemd = "vault-snapshot"
 
+# The assistant's AGENTS.md / MEMORY.md / USER.md back under budget (OpenClaw cuts them at its limit without a
+# word): moves the longest situational sections verbatim into workspace skills, after the 04:30 backup, never during a
+# live call (waits up to 3 h). Host: it reads OpenClaw's state and asks both gateways through docker.
+[jobs.bootstrap-budget]
+module = "core"
+cron = ["0 6 * * *"]
+run = ["python3 scripts/bootstrap_budget.py run"]
+timeout = "4h"
+catch_up = true
+runner = "host"
+systemd = "bootstrap-budget"
+
 [jobs.openclaw-watch]
 module = "core"
 every = "10m"

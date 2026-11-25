@@ -47,6 +47,8 @@ when the module is in `MODULES`.
 | `memory` | less than 1.5 GB of memory available | warn |
 | `gtoken:<label>` | a Google refresh token expired. `check-google-tokens.py` already messages you on its own, so this appears only in `--list` and the weekly summary | summary only |
 | `meeting-sync:healthz` | the meeting-sync service's `/healthz` is not 200 (module `meetings`) | warn |
+| `bootstrap:<file>`, `bootstrap:total` | one of the assistant's bootstrap files (`openclaw/workspace/AGENTS.md`, `…/MEMORY.md`, `…/USER.md`, …) is above 95 % of the limit OpenClaw cuts it at (`agents.defaults.bootstrapMaxChars`: AGENTS above 38,000 characters of 40,000; USER has its own 4,000), or all of them above 95 % of `bootstrapTotalMaxChars`. **Critical** once over the limit: the assistant no longer sees the end of the file. The nightly `bootstrap-budget` job (`scripts/bootstrap_budget.py`) keeps them at 80 % by moving sections into skills | warn / **critical** |
+| `bootstrap:budget-job` | the nightly split failed its no-loss checks and restored the files (warn), or only pinned sections are left to move (summary only) | warn / summary only |
 | `check:<name>` | a check crashed (a bug in the monitor should be visible too) | warn |
 | `update:security:<component>` | a published advisory affects a running internet-facing version, or OS security updates are off or stuck for more than 3 days (from `scripts/update-check.py`). Low-severity advisories are summary-only | warn / summary only |
 | `update:stale` | the update check has not refreshed its status in 3 days | warn |

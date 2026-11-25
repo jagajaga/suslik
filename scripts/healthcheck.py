@@ -360,6 +360,61 @@ def disk_problem(mount: str, pct: float) -> Problem | None:
     return None
 
 
+# The assistant's bootstrap files. OpenClaw cuts each one at its limit without a word, so
+# the monitor alerts before that: AGENTS.md above 38,000 characters when its limit is 40,000.
+OPENCLAW_DIR = settings.get("OPENCLAW_DIR") or os.path.join(LIVE, "openclaw")
+BOOTSTRAP_STATUS = f"{STATE_DIR}/bootstrap-budget.json"            # written nightly by bootstrap_budget.py
+BOOTSTRAP_ALERT_SHARE = 0.95
+BOOTSTRAP_FILES = ("AGENTS.md", "MEMORY.md", "USER.md", "SOUL.md", "IDENTITY.md", "HEARTBEAT.md")
+USER_MD_MAX_CHARS = 4_000
+
+
+def bootstrap_limits(cfg: dict) -> tuple[int, int]:
+    """(per-file limit, total limit) in characters, from openclaw.json (OpenClaw's defaults: 20,000 and 60,000)."""
+    d = (cfg.get("agents") or {}).get("defaults") or {}
+    return int(d.get("bootstrapMaxChars") or 20_000), int(d.get("bootstrapTotalMaxChars") or 60_000)
+
+
+def bootstrap_problems(sizes: dict[str, int], max_chars: int, total_max: int, job: dict, now: float) -> list[Problem]:
+    """sizes: file name -> characters (not bytes: the limits count characters). job: bootstrap-budget.json."""
+    out = []
+    for name, n in sorted(sizes.items()):
+        limit = min(USER_MD_MAX_CHARS, max_chars) if name == "USER.md" else max_chars
+        alert_at = int(limit * BOOTSTRAP_ALERT_SHARE)
+        if n > limit:
+            out.append(Problem(f"bootstrap:{name}", f"{name} is {n:,} characters, over OpenClaw's {limit:,}: the "
+                               f"assistant no longer sees its end (scripts/bootstrap_budget.py run)", "critical"))
+        elif n > alert_at:
+            out.append(Problem(f"bootstrap:{name}", f"{name} is {n:,} characters, above {alert_at:,} "
+                               f"(OpenClaw cuts it at {limit:,}): scripts/bootstrap_budget.py run"))
+    total = sum(sizes.values())
+    if total > int(total_max * BOOTSTRAP_ALERT_SHARE):
+        out.append(Problem("bootstrap:total", f"the bootstrap files total {total:,} characters "
+                           f"(OpenClaw injects at most {total_max:,})", "critical" if total > total_max else "warn"))
+    if job.get("result") == "failed":
+        out.append(Problem("bootstrap:budget-job", "the nightly AGENTS.md split failed and was rolled back: "
+                           + str(job.get("reason", ""))[:300]))
+    elif job.get("result") == "stuck":
+        out.append(Problem("bootstrap:budget-job", "AGENTS.md is over its budget and only pinned sections are "
+                           "left to move: trim it by hand", alert=False))
+    return out
+
+
+def check_bootstrap(now: float, ctx: dict) -> list[Problem]:
+    ws = os.path.join(OPENCLAW_DIR, "workspace")
+    if not os.path.isdir(ws):
+        return []
+    sizes = {}
+    for name in BOOTSTRAP_FILES:
+        try:
+            with open(os.path.join(ws, name), encoding="utf-8") as f:
+                sizes[name] = len(f.read())
+        except OSError:
+            pass
+    max_chars, total_max = bootstrap_limits(load_json(os.path.join(OPENCLAW_DIR, "openclaw.json")))
+    return bootstrap_problems(sizes, max_chars, total_max, load_json(BOOTSTRAP_STATUS), now)
+
+
 UPDATE_STATUS_MAX_AGE_H = 3 * 24
 
 
@@ -680,7 +735,7 @@ def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
 
 CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
           check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates,
-          check_subscription_cap]
+          check_subscription_cap, check_bootstrap]
 
 
 def collect(state: dict, now: float) -> list[Problem]:

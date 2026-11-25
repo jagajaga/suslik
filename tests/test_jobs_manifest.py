@@ -119,8 +119,9 @@ def test_active_filters_by_module_and_runner():
     # the backup is the scheduler's too: its tools run as the stack's own containers
     assert {"bot-backup", "backup-recover"} <= set(jobs.active(all_jobs, {"backup"}))
     assert not [n for n, j in jobs.active(all_jobs, {"backup"}, runner="host").items() if j.module == "backup"]
-    # the one core job on the host: Maps uploads -> graph reads the bot inbound media and starts a container
-    assert list(jobs.active(all_jobs, set(), runner="host")) == ["maps-graph"]
+    # the core jobs on the host: Maps uploads -> graph reads the bot inbound media and starts a container;
+    # bootstrap-budget reads OpenClaw's state and asks both gateways through docker
+    assert list(jobs.active(all_jobs, set(), runner="host")) == ["bootstrap-budget", "maps-graph"]
     host = {**all_jobs, "x": jobs._job("x", {"module": "core", "run": ["x"], "every": "1h", "runner": "host"})}
     assert "x" not in jobs.active(host, set()) and "x" in jobs.active(host, set(), runner="host")
 
