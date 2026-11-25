@@ -87,7 +87,7 @@ then tune them.
 | **core: graph** (Memgraph, graphiti, graph-tools, the embedder, people panel) | an extraction key (Anthropic or OpenAI); about 3.8 GB of memory for the embedder | `OWNER_*`, `GRAPH_LLM_*`, `GRAPH_MCP_LLM_*` |
 | **core: vault** (capture, vault-fs, snapshots) | — | `VAULT_HOST_DIR` |
 | Telegram history (`telegram-backup/`) | Telegram session | `TELEGRAM_BACKUP_DIR`, `TELEGRAM_EXPORT_SELF_ID`, `MEDIA_*` |
-| Gmail | Google OAuth per account | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*`, rules `gmail_senders` |
+| Gmail | Google OAuth per account; an LLM key for sender verdicts (`GMAIL_LLM_*`) | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*` |
 | Calendar / Contacts | Google OAuth | `GOOGLE_PRIMARY_ACCOUNT` |
 | WhatsApp | backup key, Google token | `WHATSAPP_DATA_DIR`, `WHATSAPP_BACKUP_EMAIL`, `WHATSAPP_NUMBERS` |
 | Google Timeline | a Takeout in `DATA_DIR/maps-takeout` | `DATA_DIR` |

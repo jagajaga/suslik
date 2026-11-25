@@ -243,8 +243,10 @@ Thanks!
   (frontmatter `thread_id`, `participants`, `participant_emails`).
 - A sender is grounded as the owner only when it equals `OWNER_NAME` (case-insensitive) or one
   of `FEEDER_SELF_ALIASES`; the renderer writes the `From:` display name as it was sent.
-- Correspondents classified `self`, `system` or `marketing` (`config/rules/gmail_senders.json`)
-  are skipped unless `GMAIL_SKIP_TIERS` says otherwise.
+- Correspondents classified `self` (the `OWNER_EMAIL*` settings), `system` or `marketing` are
+  skipped unless `GMAIL_SKIP_TIERS` says otherwise. A correspondent the owner wrote to is a person;
+  any other gets one LLM verdict (the feeder's own provider), cached in
+  `<GMAIL_STATE_FILE>.sender-tiers.json`; one the LLM could not judge is deferred to the next run.
 
 **Read-only.** `gmail_backup.py` rebuilds each note from its journal
 (`DATA_DIR/gmail/sections.<label>.jsonl`) and overwrites it when the content differs.

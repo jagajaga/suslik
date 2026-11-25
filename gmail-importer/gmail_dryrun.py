@@ -42,6 +42,8 @@ def run(label, before):
         try:
             th = gb.api(label, f"/threads/{tid}?format=full")
             keep, reason = gb.decide(th, acct, contacts)
+            if keep is None:                 # a sender the LLM could not judge: retried next run
+                continue
             msgs = sorted(th.get("messages", []), key=gb.msg_dt)
             h0 = gb.headers(msgs[0]) if msgs else {}
             last = gb.msg_dt(msgs[-1]) if msgs else gb.msg_dt({})
@@ -99,13 +101,13 @@ def summarize(label):
     print("\nkept by reason:")
     for reason, c in Counter(r["reason"] for r in kept).most_common():
         print(f"  {c:6}  {reason}")
-    # ⚠️ personal-domain senders that were EXCLUDED (likeliest mistakes)
+    # ⚠️ senders judged persons that were EXCLUDED (likeliest mistakes)
     pers = defaultdict(int)
     for r in drop:
         if gb.is_personal_domain(r["addr"]):
             pers[r["addr"]] += 1
     if pers:
-        print(f"\n⚠️ personal-provider senders EXCLUDED ({len(pers)} senders) — review:")
+        print(f"\n⚠️ person senders EXCLUDED ({len(pers)} senders) — review:")
         for a, c in sorted(pers.items(), key=lambda kv: -kv[1])[:30]:
             print(f"  {c:4}  {a}")
     # write review files (NOT in the vault)

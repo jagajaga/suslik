@@ -2,7 +2,7 @@
 """Unit tests for the enhanced cross-source Gmail↔Telegram identity matcher.
 
 Covers:
-  - Cyrillic↔Latin transliteration helper (both directions)
+  - transliteration to one Latin space (anyascii)
   - Signature name extraction from note bodies
   - Full-name transliteration matching (full_name_translit tier)
   - First-name matching surfaces a candidate (first_name tier)
@@ -30,66 +30,27 @@ import gmail_feeder as gf
 
 # ─── transliteration helpers ─────────────────────────────────────────────────
 
-class TestCyrToLat:
-    def test_artem(self):
-        # _cyr_to_lat lowercases all characters via _MAP (keys are lowercase)
-        assert gf._cyr_to_lat("Артем").lower() == "artem"
+class TestLatin:
+    """Names are compared in one Latin space produced by the anyascii library (no own table)."""
 
-    def test_artemov(self):
-        assert gf._cyr_to_lat("Артемов").lower() == "artemov"
+    def test_cyrillic_to_latin(self):
+        assert gf._latin("Артем") == "artem"
+        assert gf._latin("Артемов") == "artemov"
+        assert gf._latin("АРТЕМ") == "artem"
+        assert gf._latin("Николай") == "nikolay"
 
-    def test_mixed_case_preserved(self):
-        # uppercase Ф → F, rest lowercased via _MAP
-        assert gf._cyr_to_lat("АРТЕМ").lower() == "artem"
+    def test_latin_passthrough_lowercased(self):
+        assert gf._latin("Artem") == "artem"
+        assert gf._latin("Mélanie") == "melanie"
 
-    def test_already_latin_passthrough(self):
-        assert gf._cyr_to_lat("Artem") == "Artem"
-
-    def test_nikolay(self):
-        result = gf._cyr_to_lat("Николай").lower()
-        assert result == "nikolay"
+    def test_soft_sign_apostrophe_dropped(self):
+        assert gf._latin_tokens("Ульяна") == ["ulyana"]
 
     def test_empty(self):
-        assert gf._cyr_to_lat("") == ""
+        assert gf._latin("") == ""
 
-
-class TestLatToCyr:
-    def test_artem(self):
-        result = gf._lat_to_cyr("Artem")
-        assert result == "артем"
-
-    def test_artemov(self):
-        result = gf._lat_to_cyr("Artemov")
-        assert result == "артемов"
-
-    def test_digraph_zh(self):
-        # zh → ж
-        assert "ж" in gf._lat_to_cyr("Zhenya")
-
-    def test_digraph_sh(self):
-        # sh → ш
-        assert "ш" in gf._lat_to_cyr("Masha")
-
-    def test_already_cyrillic_passthrough(self):
-        assert gf._lat_to_cyr("Артем") == "артем"  # already cyr → lowercased only
-
-    def test_empty(self):
-        assert gf._lat_to_cyr("") == ""
-
-
-class TestTranslitNormalization:
-    def test_is_cyrillic_true(self):
-        assert gf._is_cyrillic("Артем") is True
-
-    def test_is_cyrillic_false(self):
-        assert gf._is_cyrillic("Artem") is False
-
-    def test_artem_roundtrip(self):
-        """Artem (Latin) → _lat_to_cyr → артем == _cyr_to_lat(Артем).lower()"""
-        cyr_of_lat = gf._lat_to_cyr("Artem")
-        lat_of_cyr = gf._cyr_to_lat("Артем").lower()
-        assert cyr_of_lat == "артем"
-        assert lat_of_cyr == "artem"
+    def test_both_scripts_meet(self):
+        assert gf._latin_tokens("Артем Артемов") == gf._latin_tokens("Artem Artemov")
 
 
 # ─── signature extraction ─────────────────────────────────────────────────────
@@ -169,6 +130,23 @@ class TestExtractSignatureNames:
         names = gf.extract_signature_names(NOTE_WITH_SIG_CYRILLIC, "other@example.com")
         # "Артем Артемов" is paired with artem.artemov@kestrel.example — should NOT appear
         assert "Артем Артемов" not in names
+
+
+class TestSignatureLayout:
+    """Pattern B is found by layout (comma-ended sign-off line, then a name closing the paragraph)."""
+
+    def test_any_language_signoff(self):
+        for signoff in ("Merci,", "Viele Grüße,", "Спасибо,", "Cheers,"):
+            names = gf.extract_signature_names(f"Body text.\n\n{signoff}\nJean Dupont\n", "j@x.example")
+            assert names == ["Jean Dupont"], signoff
+
+    def test_dash_signature(self):
+        assert gf.extract_signature_names("ok\n— Jean Dupont\n", "j@x.example") == ["Jean Dupont"]
+
+    def test_prose_is_not_a_name(self):
+        assert gf.extract_signature_names("Thanks for your help!\nSee You\nlater", "j@x.example") == []
+        # a two-word capitalised line in the middle of a paragraph is not a signature
+        assert gf.extract_signature_names("Hi,\nNew York\nis great", "j@x.example") == []
 
 
 # ─── score_pair_extended unit tests ──────────────────────────────────────────

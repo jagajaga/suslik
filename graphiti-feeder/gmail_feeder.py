@@ -67,55 +67,177 @@ def namespace_for(email: str) -> str:
 # want precision: paying an LLM to extract cron-daemon and RAID-monitor emails is
 # wasted cost. classify_sender() tiers each correspondent; main() skips the tiers
 # named in $GMAIL_SKIP_TIERS (default: self,system,marketing). Conservative —
-# anything unmatched stays a 'person' (kept). 'transactional' (receipts/flights)
-# is KEPT by default: those are real-world life events worth recording.
+# 'transactional' (receipts/flights) is KEPT by default: real-world life events.
+#
+# No word lists. The tiers come from, in order:
+#   1. self      — the owner's own addresses (OWNER_EMAILS / OWNER_EMAIL_LOCALPART_HINTS settings);
+#   2. person    — two-way traffic: the owner wrote in this correspondent's note (the owner's names:
+#                  the settings, plus the sender names found in many correspondents' notes);
+#   3. otherwise — one LLM verdict per correspondent (the feeder's own configured provider), asked in
+#                  batches and cached next to the state file, so each address is judged once ever.
+# A correspondent the LLM could not judge (provider refused / errored) is DEFERRED for this run, not
+# guessed: nothing is ingested for it and its watermark does not move, so the next run retries it.
+# With no LLM configured at all, an unjudged correspondent is a person (never drop a human).
 
-# The word lists are locale- and person-specific, so they live in config/rules/gmail_senders.json
-# (neutral defaults: gmail_senders.example.json); "self" comes from config/instance.env.
-_RULES = F.settings.rules("gmail_senders")
 _SELF_ADDRESSES = {a.lower() for a in F.settings.get_list("OWNER_EMAILS")}
 _SELF_LP_HINTS = tuple(h.lower() for h in F.settings.get_list("OWNER_EMAIL_LOCALPART_HINTS"))
-
-
-def _rule(tier: str, key: str) -> tuple:
-    return tuple(_RULES.get(tier, {}).get(key, ()))
-
-
-_SYS_LOCALPARTS = set(_rule("system", "localparts"))
-_SYS_NAMES_EXACT = set(_rule("system", "names_exact"))
-_SYS_NAME_HINTS = _rule("system", "name_substrings")
-_TXN_LP_HINTS = _rule("transactional", "localpart_substrings")
-_TXN_ADDR_HINTS = _rule("transactional", "address_substrings")
-_TXN_NAME_HINTS = _rule("transactional", "name_substrings")
-_MKT_LOCALPARTS = set(_rule("marketing", "localparts"))
-_MKT_ADDR_HINTS = _rule("marketing", "address_substrings")
-_MKT_LP_PREFIXES = _rule("marketing", "localpart_prefixes")
+_SELF_NAMES = {n.lower() for n in F.settings.get_list("OWNER_EMAIL_NAMES")}
 SENDER_TIERS = ("person", "self", "system", "transactional", "marketing")
 DEFAULT_SKIP_TIERS = ("self", "system", "marketing")
+UNDECIDED = "undecided"
 
 
-def classify_sender(email: str, name: str = "") -> str:
-    """Classify a Gmail correspondent: person | self | system | transactional | marketing.
+def is_self_address(email: str) -> bool:
+    e = (email or "").strip().lower()
+    lp = e.split("@", 1)[0] if e else ""
+    return bool(e) and (e in _SELF_ADDRESSES or any(h in lp for h in _SELF_LP_HINTS))
 
-    Pure heuristic, order-sensitive (self → system → transactional → marketing →
-    person). Defaults to 'person' so an unknown human is never silently dropped.
+
+def owner_wrote(messages: list, self_names) -> bool:
+    """True if any message in the note was written by the owner (two-way correspondence)."""
+    names = {n.lower() for n in self_names if n}
+    return any((m.sender or "").strip().lower() in names for m in messages)
+
+
+def frequent_sender_names(corrs: list, min_notes: int = 10) -> set:
+    """Sender names that occur in many different correspondents' notes. Only the owner writes in
+    everybody's note, so these are the owner's own display names (all of them: "Alex Example",
+    "Alex from Acme"…), learned from the vault instead of listed. min_notes guards a small vault."""
+    seen: dict = {}
+    for d in corrs:
+        for n in {(m.sender or "").strip().lower() for m in d["messages"]}:
+            seen[n] = seen.get(n, 0) + 1
+    floor = max(min_notes, len(corrs) // 100)
+    return {n for n, c in seen.items() if n and c >= floor}
+
+
+def classify_sender(email: str, name: str = "", *, two_way: bool = False,
+                    tiers: Optional[dict] = None) -> str:
+    """Classify a Gmail correspondent: person | self | system | transactional | marketing | undecided.
+
+    self from the settings; person when the owner wrote to them; otherwise the cached LLM tier.
+    A correspondent with no address cannot be judged and stays 'person' (never silently dropped);
+    one with an address but no verdict yet is 'undecided' (deferred, see above).
     """
     e = (email or "").strip().lower()
-    nm = (name or "").strip().lower()
-    lp = e.split("@", 1)[0] if e else ""
-
-    if e in _SELF_ADDRESSES or any(h in lp for h in _SELF_LP_HINTS):
+    if is_self_address(e):
         return "self"
-    if lp in _SYS_LOCALPARTS or nm in _SYS_NAMES_EXACT or any(h in nm for h in _SYS_NAME_HINTS):
-        return "system"
-    if any(h in lp for h in _TXN_LP_HINTS) \
-            or any(h in e for h in _TXN_ADDR_HINTS) \
-            or any(h in nm for h in _TXN_NAME_HINTS):
-        return "transactional"
-    if lp in _MKT_LOCALPARTS or any(h in e for h in _MKT_ADDR_HINTS) \
-            or any(lp.startswith(p) for p in _MKT_LP_PREFIXES):
-        return "marketing"
-    return "person"
+    if two_way or "@" not in e:
+        return "person"
+    t = (tiers or {}).get(e)
+    return t if t in SENDER_TIERS else UNDECIDED
+
+
+_TIER_PROMPT = (
+    "You sort the correspondents of a personal email archive before their mail is added to a "
+    "knowledge graph. For each numbered correspondent (display name, address, subjects of their "
+    "threads, start of their first message) answer with exactly one tier:\n"
+    "person - a human writing personally: friends, family, colleagues, clients, individuals at a "
+    "company or organisation writing to the owner themselves.\n"
+    "system - machine output about computers: cron jobs, server/RAID/monitoring alerts, build bots, "
+    "delivery-failure bounces.\n"
+    "transactional - automated mail about the owner's own dealings: receipts, invoices, orders, "
+    "bookings, tickets, appointments, bank or account notices, app/service notifications.\n"
+    "marketing - newsletters, promotions, digests, mass mailings, templated sales or SEO pitches "
+    "sent to many.\n"
+    "A named individual who writes to the owner about something specific to the owner (a question, "
+    "a document, a job, a meeting) is person, even if it is their only message. When unsure whether "
+    "a human wrote personally, answer person.\n"
+    "Reply with JSON only: {\"1\": \"person\", \"2\": \"marketing\", ...}\n\n")
+
+
+def _llm_complete(prompt: str, env) -> str:
+    """One completion from the feeder's configured provider (FEEDER_LLM_PROVIDER: openai-compatible
+    via FEEDER_LLM_BASE_URL, or anthropic). Raises on any failure; the caller defers."""
+    import urllib.request
+    provider = (env.get("FEEDER_LLM_PROVIDER") or "openai").strip().lower()
+    model = env.get("FEEDER_LLM_MODEL") or F.DEFAULT_LLM_MODEL
+    if provider == "anthropic":
+        key = env.get("ANTHROPIC_API_KEY") or ""
+        req = urllib.request.Request(
+            "https://api.anthropic.com/v1/messages",
+            data=json.dumps({"model": model, "max_tokens": 2000,
+                             "messages": [{"role": "user", "content": prompt}]}).encode(),
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)["content"][0]["text"]
+    base = (env.get("FEEDER_LLM_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    # Same key choice as feeder._make_sink: the provider's own key, else OPENAI_API_KEY.
+    own = (env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY")) if env.get("FEEDER_LLM_BASE_URL") else ""
+    key = own or env.get("OPENAI_API_KEY") or ""
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps({"model": model, "response_format": {"type": "json_object"},
+                         "messages": [{"role": "user", "content": prompt}]}).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.load(r)["choices"][0]["message"]["content"]
+
+
+def _with_deadline(fn, seconds: float):
+    """fn() but give up after `seconds` in total (a provider that keeps the socket alive while never
+    answering would otherwise hold the run forever). Raises TimeoutError."""
+    import concurrent.futures as cf
+    ex = cf.ThreadPoolExecutor(max_workers=1)
+    try:
+        return ex.submit(fn).result(timeout=seconds)
+    except cf.TimeoutError:
+        raise TimeoutError(f"no answer within {seconds:.0f}s") from None
+    finally:
+        ex.shutdown(wait=False)
+
+
+def llm_sender_tiers(profiles: list[dict], env, complete=None, batch: int = 40) -> dict:
+    """{email: tier} for the given correspondent profiles ({email, name, subjects, first}), asked
+    in batches. A batch that fails or answers off-schema yields nothing for its members."""
+    complete = complete or (lambda p: _with_deadline(lambda: _llm_complete(p, env), 300))
+    out: dict = {}
+    for i in range(0, len(profiles), batch):
+        chunk = profiles[i:i + batch]
+        lines = []
+        for n, pr in enumerate(chunk, 1):
+            subj = " | ".join(pr.get("subjects", [])[:4])
+            lines.append(f"{n}. {pr.get('name', '')[:80]} <{pr['email']}> subjects: {subj[:300]} "
+                         f"first: {(pr.get('first') or '')[:200]!r}")
+        try:
+            raw = complete(_TIER_PROMPT + "\n".join(lines))
+            m = re.search(r"\{.*\}", raw or "", re.S)
+            ans = json.loads(m.group(0)) if m else {}
+        except Exception as exc:  # noqa: BLE001 — provider refused/errored: those stay undecided
+            print(f"  sender-tier LLM batch failed ({type(exc).__name__}): {str(exc)[:120]}", file=sys.stderr)
+            continue
+        for n, pr in enumerate(chunk, 1):
+            t = str(ans.get(str(n), "")).strip().lower()
+            if t in SENDER_TIERS and t != "self":
+                out[pr["email"].lower()] = t
+    return out
+
+
+def llm_configured(env) -> bool:
+    """A key for the feeder's provider is present (the same choice _llm_complete makes)."""
+    if (env.get("FEEDER_LLM_PROVIDER") or "openai").strip().lower() == "anthropic":
+        return bool(env.get("ANTHROPIC_API_KEY"))
+    own = (env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY")) if env.get("FEEDER_LLM_BASE_URL") else ""
+    return bool(own or env.get("OPENAI_API_KEY"))
+
+
+def tier_cache_path(state_file: str) -> str:
+    base = state_file[:-5] if state_file.endswith(".json") else state_file
+    return base + ".sender-tiers.json"
+
+
+def load_tier_cache(path: str) -> dict:
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_tier_cache(path: str, cache: dict) -> None:
+    tmp = path + ".tmp"
+    Path(tmp).write_text(json.dumps(cache, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def parse_skip_tiers(raw: Optional[str]) -> set:
@@ -164,6 +286,7 @@ _FM_EMAIL_RE = re.compile(r"^email:\s*(.+?)\s*$", re.M)
 _FM_ACCOUNT_RE = re.compile(r"^account:\s*(.+?)\s*$", re.M)
 _FM_ALIASES_RE = re.compile(r'^aliases:\s*\[(.+?)\]', re.S)
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.M)
+_SUBJECT_RE = re.compile(r"^##\s+(.+?)\s*$", re.M)     # one "## <subject>" section per thread
 
 
 def parse_gmail_frontmatter(text: str) -> dict:
@@ -282,6 +405,7 @@ def read_correspondent(corr_dir: Path) -> dict | None:
     account = ""
     seen: set = set()
     messages: list = []
+    subjects: list = []
 
     for path in md_files:
         try:
@@ -295,6 +419,9 @@ def read_correspondent(corr_dir: Path) -> dict | None:
             canonical = meta["canonical"]
         if not account and meta["account"]:
             account = meta["account"]
+        for sm in _SUBJECT_RE.finditer(text):
+            if sm.group(1) not in subjects:
+                subjects.append(sm.group(1))
         for m in F.parse_messages(text):
             key = (int(m.dt.timestamp()), m.sender, m.text)
             if key not in seen:
@@ -313,126 +440,89 @@ def read_correspondent(corr_dir: Path) -> dict | None:
         "email": email,
         "account": account,
         "messages": messages,
+        "subjects": subjects,
         "dir_name": corr_dir.name,
     }
 
 
 # ─── cross-source match-suggester ─────────────────────────────────────────────
 
-# Cyrillic→Latin mapping (standard transliteration scheme)
-_CYR_TO_LAT: dict[str, str] = {
-    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
-    'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
-    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
-    'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch',
-    'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya',
-}
+def _latin(s: str) -> str:
+    """Any script -> lower-case ASCII Latin, via the anyascii library (no hand-written table).
 
-# Latin→Cyrillic reverse mapping (multi-char sequences first to avoid partial matches)
-_LAT_TO_CYR_MULTI: list[tuple[str, str]] = [
-    ('shch', 'щ'), ('sch', 'щ'), ('yo', 'ё'), ('zh', 'ж'), ('kh', 'х'),
-    ('ts', 'ц'), ('ch', 'ч'), ('sh', 'ш'), ('yu', 'ю'), ('ya', 'я'),
-]
-_LAT_TO_CYR_SINGLE: dict[str, str] = {
-    'a': 'а', 'b': 'б', 'v': 'в', 'g': 'г', 'd': 'д', 'e': 'е',
-    'z': 'з', 'i': 'и', 'y': 'й', 'k': 'к', 'l': 'л', 'm': 'м',
-    'n': 'н', 'o': 'о', 'p': 'п', 'r': 'р', 's': 'с', 't': 'т',
-    'u': 'у', 'f': 'ф',
-}
-
-
-def _cyr_to_lat(s: str) -> str:
-    """Cyrillic→Latin transliteration."""
-    return "".join(_CYR_TO_LAT.get(c.lower(), c) for c in s)
-
-
-def _lat_to_cyr(s: str) -> str:
-    """Latin→Cyrillic transliteration (approximate; digraphs handled first)."""
-    result = []
-    sl = s.lower()
-    i = 0
-    while i < len(sl):
-        matched = False
-        for lat_seq, cyr_char in _LAT_TO_CYR_MULTI:
-            if sl[i:i + len(lat_seq)] == lat_seq:
-                result.append(cyr_char)
-                i += len(lat_seq)
-                matched = True
-                break
-        if not matched:
-            c = sl[i]
-            result.append(_LAT_TO_CYR_SINGLE.get(c, c))
-            i += 1
-    return "".join(result)
-
-
-def _is_cyrillic(s: str) -> bool:
-    """True if the string contains at least one Cyrillic character."""
-    return bool(re.search(r"[А-Яа-яёЁ]", s))
-
-
-def _translit_to_latin(s: str) -> str:
-    """Convert either Cyrillic→Latin or pass-through if already Latin."""
-    return _cyr_to_lat(s) if _is_cyrillic(s) else s.lower()
-
-
-def _translit_to_cyrillic(s: str) -> str:
-    """Convert either Latin→Cyrillic or pass-through if already Cyrillic."""
-    return _lat_to_cyr(s) if not _is_cyrillic(s) else s.lower()
+    Every name is compared in this one space, so "Артем Артемов" and "Artem Artemov" meet without a
+    per-language map. Imported lazily: only the matcher needs it, so an ingest run on an image built
+    before the dependency was added still works.
+    """
+    from anyascii import anyascii
+    return anyascii(s or "").replace("'", "").lower()
 
 
 def _tokenize(s: str) -> list[str]:
-    """Lower-cased word tokens of length >= 2, preserving order."""
-    return [t.lower() for t in re.findall(r"[A-Za-zА-Яа-яёЁ]+", s) if len(t) >= 2]
+    """Lower-cased letter-run tokens of length >= 2 (any script), preserving order."""
+    return [t.lower() for t in re.findall(r"[^\W\d_]+", s) if len(t) >= 2]
+
+
+def _latin_tokens(s: str) -> list[str]:
+    """Tokens of the name after transliteration to Latin."""
+    return _tokenize(_latin(s))
 
 
 def _token_set(s: str) -> set[str]:
     return set(_tokenize(s))
 
 
-# Signature extraction: name immediately before own email, or after sign-off keywords.
-#
-# Pattern A: "Firstname Lastname\nemail@..." — the name-then-email pair.
-# Pattern B: known sign-off keywords followed by a capitalised First + Last name.
-#   Deliberately excludes bare "---" / "--" dashes that appear as YAML frontmatter
-#   or Markdown separators; only explicit textual sign-offs are matched.
-_SIG_RE = re.compile(
-    r"(?:"
-    # Pattern A: "FirstName Lastname\nemail@..." or "FirstName Lastname email@..."
-    r"([А-ЯЁA-Z][а-яёa-z]+ [А-ЯЁA-Z][а-яёa-z]+)\s*\n?\s*([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})"
-    r"|"
-    # Pattern B: textual sign-off keyword + First Last (two-token name required)
-    r"(?:(?:С уважением|Best regards?|Kind regards?|Sincerely|Thanks?|Cheers|—)\s*[,.]?\s*\n?\s*)"
-    r"([А-ЯЁA-Z][а-яёa-z]+ [А-ЯЁA-Z][а-яёa-z]+)"
-    r")",
-    re.IGNORECASE | re.MULTILINE,
-)
+# Signature extraction, by the layout of a signature rather than by sign-off phrases (which would be
+# a word list in every language):
+#   A. a name line directly followed by a line carrying the correspondent's own address;
+#   B. a name line that closes a paragraph, right after a short line ending in a comma (the sign-off,
+#      whatever its language: "Best regards," / "С уважением," / "Merci,"), or prefixed by a dash.
+# A "name line" is exactly two words, each a capital letter followed by lower-case letters (any script).
+_EMAIL_RE = re.compile(r"[\w.%+\-]+@[\w.\-]+\.\w{2,}")
+_DASH_PREFIX_RE = re.compile(r"^[\u2014\u2013-]{1,2}\s*")
+
+
+def _name_line(line: str) -> str:
+    """The line itself when it is a two-word capitalised name, else ""."""
+    toks = line.strip().split()
+    if len(toks) != 2:
+        return ""
+    if all(t.isalpha() and t[0].isupper() and (t[1:].islower() and len(t) > 1) for t in toks):
+        return " ".join(toks)
+    return ""
 
 
 def extract_signature_names(text: str, correspondent_email: str) -> list[str]:
     """Extract full names from email signatures in a note body.
 
     Looks for:
-    1. A "Firstname Lastname\\nemail" pattern where the email matches the correspondent.
-    2. Sign-off keywords followed by a capitalised name.
+    1. A name line directly followed by the correspondent's own address (local part or full).
+    2. A name line closing a paragraph after a comma-terminated short sign-off line, or after a dash.
 
     Returns a de-duplicated list of candidate full names found (may be empty).
     """
     found: list[str] = []
-    email_local = correspondent_email.split("@")[0].lower() if correspondent_email else ""
+    email_l = (correspondent_email or "").lower()
+    email_local = email_l.split("@")[0] if email_l else ""
+    lines = [ln.strip() for ln in (text or "").split("\n")]
 
-    for m in _SIG_RE.finditer(text):
-        if m.group(1) and m.group(2):
-            # Pattern A: name + email pair
-            sig_email = m.group(2).lower()
-            sig_name = m.group(1).strip()
-            # Only keep if the email matches the correspondent
-            if (sig_email == correspondent_email.lower()
-                    or sig_email.split("@")[0] == email_local):
-                found.append(sig_name)
-        elif m.group(3):
-            # Pattern B: sign-off + name
-            found.append(m.group(3).strip())
+    for i, ln in enumerate(lines):
+        dashed = bool(_DASH_PREFIX_RE.match(ln)) and not ln.startswith("---")
+        name = _name_line(_DASH_PREFIX_RE.sub("", ln) if dashed else ln)
+        if not name:
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) else ""
+        prev = lines[i - 1] if i > 0 else ""
+        m = _EMAIL_RE.search(nxt)
+        if m:                                                    # A: name, then own address
+            sig = m.group(0).lower()
+            if email_l and (sig == email_l or sig.split("@")[0] == email_local):
+                found.append(name)
+            continue
+        closes = not nxt or nxt.startswith("**")                 # end of a paragraph / message
+        signoff = prev.endswith(",") and 0 < len(prev.split()) <= 3
+        if closes and (signoff or dashed):                       # B: sign-off line, then name
+            found.append(name)
 
     # De-duplicate while preserving first-seen order
     seen: set[str] = set()
@@ -504,14 +594,13 @@ def _score_pair_extended(
     if not gc_toks:
         return 0.0, "none"
 
-    # 3. Full-name transliteration: translate gmail_name to Latin, then check each tg name
-    gc_lat_toks = _tokenize(_cyr_to_lat(gmail_name)) if _is_cyrillic(gmail_name) else gc_toks
-    gc_cyr_toks = _tokenize(_lat_to_cyr(gmail_name)) if not _is_cyrillic(gmail_name) else gc_toks
+    # 3. Full-name transliteration: both sides to Latin (anyascii), then compare
+    gc_lat_toks = _latin_tokens(gmail_name)
 
     for tg_tok_list in all_tg_tok_lists:
         if not tg_tok_list:
             continue
-        tg_lat_toks = [_cyr_to_lat(t) if _is_cyrillic(t) else t for t in tg_tok_list]
+        tg_lat_toks = [_latin(t) for t in tg_tok_list]
 
         # Both directions: gmail→Latin vs tg→Latin, then compare
         common_lat = set(gc_lat_toks) & set(tg_lat_toks)
@@ -537,13 +626,13 @@ def _score_pair_extended(
     # 5. First-name match (cross-script): first token of gmail matches first token of any tg entry
     gc_first = _first_token(gmail_name)
     if gc_first:
-        gc_first_lat = _cyr_to_lat(gc_first) if _is_cyrillic(gc_first) else gc_first
+        gc_first_lat = _latin(gc_first)
         for tg_tok_list in all_tg_tok_lists:
             if not tg_tok_list:
                 continue
             # Match against first token and ONLY first token of this tg entry
             tg_first = tg_tok_list[0]
-            tg_first_lat = _cyr_to_lat(tg_first) if _is_cyrillic(tg_first) else tg_first
+            tg_first_lat = _latin(tg_first)
             # Both normalised to Latin for comparison
             if gc_first_lat == tg_first_lat and len(gc_first_lat) >= 3:
                 return 0.6, "first_name"
@@ -828,25 +917,49 @@ def main(argv=None, env=None, sink=None):
           f"shard={args.shard or 'all'}",
           flush=True)
 
+    tier_path = tier_cache_path(state_file)
+    tiers = load_tier_cache(tier_path)
+    owner_names = [self_name, *self_aliases, *_SELF_NAMES]
+    deferred = 0
+    can_judge = llm_configured(env)
+
     try:
         for acct in selected_accounts:
             corr_dirs = discover_correspondents(vault_dir, acct)
             print(f"  account {acct}: {len(corr_dirs)} correspondent dir(s)", flush=True)
 
-            for corr_dir in corr_dirs:
-                data = read_correspondent(corr_dir)
-                if not data or not data["messages"]:
+            # Pass 1: read this shard's correspondents; ask the LLM, in batches, about the one-way
+            # ones it has never judged (cached, so a steady-state run asks about new senders only).
+            every = [d for d in (read_correspondent(c) for c in corr_dirs) if d and d["messages"]]
+            names = set(owner_names) | frequent_sender_names(every)   # all shards: same answer
+            corrs = []
+            for data in every:
+                if not _in_shard(data["email"], shard):
                     continue
+                data["two_way"] = owner_wrote(data["messages"], names)
+                corrs.append(data)
+            ask = [{"email": d["email"].lower(), "name": d["canonical"], "subjects": d.get("subjects", []),
+                    "first": next((m.text for m in d["messages"]), "")}
+                   for d in corrs
+                   if classify_sender(d["email"], d["canonical"], two_way=d["two_way"], tiers=tiers) == UNDECIDED]
+            if ask and can_judge and not args.dry_run:   # a dry run sends nothing anywhere
+                got = llm_sender_tiers(ask, env)
+                tiers.update(got)
+                if got:
+                    save_tier_cache(tier_path, tiers)
+                print(f"  account {acct}: judged {len(got)}/{len(ask)} new one-way correspondent(s)", flush=True)
 
+            for data in corrs:
                 email = data["email"]
                 canonical = data["canonical"]
 
-                # Parallel-backfill shard: only this shard's correspondents.
-                if not _in_shard(email, shard):
-                    continue
-
                 # Graph-quality filter: skip automated/system/self/bulk senders.
-                tier = classify_sender(email, canonical)
+                tier = classify_sender(email, canonical, two_way=data["two_way"], tiers=tiers)
+                if tier == UNDECIDED and not can_judge:
+                    tier = "person"                   # no LLM configured at all: never drop a human
+                if tier == UNDECIDED:
+                    deferred += 1                     # retried next run; nothing marked done
+                    continue
                 if tier in skip_tiers:
                     skipped_senders[tier] = skipped_senders.get(tier, 0) + 1
                     continue
@@ -920,6 +1033,8 @@ def main(argv=None, env=None, sink=None):
         if owns_sink and sink is not None:
             sink.close()
 
+    if deferred:
+        print(f"deferred {deferred} correspondent(s): no sender tier yet (LLM unavailable); retried next run")
     if skipped_senders:
         detail = ", ".join(f"{t}={n}" for t, n in sorted(skipped_senders.items()))
         print(f"filtered out {sum(skipped_senders.values())} correspondent(s) by tier: {detail}")

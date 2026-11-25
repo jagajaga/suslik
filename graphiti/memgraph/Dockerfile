@@ -13,7 +13,8 @@ USER root
 # The Anthropic SDK, for graphiti's AnthropicClient (the graph server and the importers extract with Claude
 # when GRAPH_MCP_LLM_PROVIDER / GRAPH_LLM_PROVIDER is anthropic). The upstream image does not carry it.
 # Babel, for CLDR's country names (graphiti-feeder/maps_feeder.py via scripts/maps_timeline.py).
-RUN uv pip install --python /app/mcp/.venv/bin/python "anthropic==0.84.0" "babel==2.19.0"
+# anyascii: Unicode transliteration for the feeders' name matching (no hand-written tables).
+RUN uv pip install --python /app/mcp/.venv/bin/python "anthropic==0.84.0" "anyascii==0.3.3" "babel==2.19.0"
 ARG SITE=/app/mcp/.venv/lib/python3.11/site-packages
 COPY graphiti_memgraph ${SITE}/graphiti_memgraph
 COPY patch_graphiti.py test_build.py /tmp/graphiti-memgraph/

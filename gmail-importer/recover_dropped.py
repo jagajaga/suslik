@@ -51,6 +51,9 @@ def recover(label, vault):
         try:
             th = gb.api(label, f"/threads/{tid}?format=full")
             keep, reason = gb.decide(th, acct, contacts)
+            if keep is None:                 # a sender the LLM could not judge: recheck next run
+                n += 1
+                continue
             if keep:
                 secf.write(json.dumps(gb.render_section(label, acct, th, contacts),
                                       ensure_ascii=False) + "\n")
