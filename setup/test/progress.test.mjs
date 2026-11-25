@@ -79,7 +79,7 @@ test('a failed step shows its log tail and delete/keep', () => {
   let m = progressModel(start(), server, T0);
   m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed }), T0 + MIN);
   assert.equal(m.failure.step, 'install');
-  assert.equal(m.failure.message, 'compose up failed');
+  assert.equal(m.failure.message, 'Compose up failed', 'a sentence: a capital first letter, the rest as the server wrote it');
   assert.equal(m.failure.logTail, 'line 1\nline 2 [hidden]');
   assert.deepEqual(m.failure.actions, ['retry', 'delete', 'keep']);
   assert.equal(m.pollEveryMs, 0);
@@ -87,6 +87,16 @@ test('a failed step shows its log tail and delete/keep', () => {
   const lm = progressModel(l, status({ steps: steps(['done']), failed }), T0 + MIN);
   assert.deepEqual(lm.failure.actions, ['retry']);
   assert.match(lm.failure.hint, /run the command again/);
+});
+
+test("the server's failure message is shown as a sentence, word for word after its first letter", () => {
+  for (const [given, shown] of [
+    ['the Anthropic API key was refused (HTTP 401): check it and enter it again', 'The Anthropic API key was refused (HTTP 401): check it and enter it again'],
+    ['Already one.', 'Already one.'], ['[Errno 28] No space left', '[Errno 28] No space left'], ['', ''],
+  ]) {
+    const m = progressModel(progressModel(start(), server, T0), status({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: given, log_tail: '' } }), T0 + MIN);
+    assert.equal(m.failure.message, shown);
+  }
 });
 
 test('403 and 410 have their own messages', () => {

@@ -32,9 +32,26 @@ const buildTo = (name, extra) => {
 
 const RELEASE = ['--release', 'v1.2.3', '--setup-sha256', 'a'.repeat(64), '--setup-url', 'https://example.org/setup.sh'];
 
+const TOKEN_FIELD = ['GitHub token', 'prerelease-fetch-token', 'SUSLIK_FETCH_TOKEN', 'fetchToken'];
+
 test('release build has no github token field', () => {
   const html = buildTo('release.html', RELEASE);
-  for (const s of ['GitHub token', 'prerelease-fetch-token', 'SUSLIK_FETCH_TOKEN', 'fetchToken']) assert.ok(!html.includes(s), s);
+  for (const s of TOKEN_FIELD) assert.ok(!html.includes(s), s);
+  // and a pre-release build of the same sources has it, so the absence above is the flag's doing
+  const pre = buildTo('pre.html', ['--release', 'v1.2.3-setup.1', ...RELEASE.slice(2), '--prerelease']);
+  for (const s of TOKEN_FIELD) assert.ok(pre.includes(s), s);
+});
+
+// The field can only ever reach a pre-release: a full release version, or no release, with --prerelease fails the build.
+test('--prerelease is refused for a full release and for a build with no release', () => {
+  for (const extra of [[...RELEASE, '--prerelease'], ['--release', 'v1.2.3+build.5', ...RELEASE.slice(2), '--prerelease'], ['--prerelease']]) {
+    const out = join(work, 'refused.html');
+    rmSync(out, { force: true });
+    const r = spawnSync('node', [join(setupDir, 'build.mjs'), '--gate-dir', gateDir, '--commit', 'a'.repeat(40), '--out', out, ...extra], { encoding: 'utf8' });
+    assert.equal(r.status, 1, extra.join(' '));
+    assert.match(r.stderr, /--prerelease needs a pre-release version/);
+    assert.ok(!existsSync(out), 'nothing is written');
+  }
 });
 
 // A release page that imports every release module (as main.js will) still has no token path.

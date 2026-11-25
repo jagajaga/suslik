@@ -2,8 +2,11 @@
 
 // The pairing landing page (contract §5): the QR code on the setup page opens <server>/pair?code=… in the phone's
 // camera app, and this page hands the code to the app. Static HTML: no script, no third-party load, one hashed inline
-// style. It never checks or spends the code (a link preview must not), and nothing here is logged.
+// style, the mascot as a data: image. It never checks or spends the code (a link preview must not), and nothing here
+// is logged. It looks like the setup page that sent the user here: the same look (../assets/look.css, which the setup
+// page is built with too), THE card and THE buttons, the still aurora instead of the setup page's live one.
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { PAIR_ALPHABET } from './pairing.js';
 
 export const ANDROID_PACKAGE = 'me.jagajaga.suslik';
@@ -14,19 +17,22 @@ export const MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/d
 
 const CODE_RE = new RegExp(`^[${PAIR_ALPHABET}]{8}$`);
 
-const STYLE = `
-:root{color-scheme:light dark;--bg:#f6f5f1;--fg:#1d1d1b;--mut:#5f5e57;--card:#ffffff;--line:#d9d6cc;--edge:#938f83;--btn:#1f5f4a;--btnfg:#fff}
-@media (prefers-color-scheme:dark){:root{--bg:#161815;--fg:#f0efe8;--mut:#a3a298;--card:#202320;--line:#43483e;--edge:#6c7266;--btn:#7bc9a8;--btnfg:#0e1a14}}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{width:100%;max-width:26rem;padding:28px 22px;background:var(--card);border:1px solid var(--line);border-radius:16px}
-h1{margin:0 0 6px;font-size:1.4rem;line-height:1.2}
-p{margin:0 0 18px;color:var(--mut)}
-a.btn{display:block;min-height:48px;padding:13px 16px;margin:0 0 10px;border-radius:12px;background:var(--btn);color:var(--btnfg);font-weight:600;text-align:center;text-decoration:none}
-a.alt{background:transparent;color:var(--fg);border:1px solid var(--edge);font-weight:500}
-h2{margin:22px 0 8px;font-size:.85rem;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
-.note{margin:16px 0 0;font-size:.9rem}
-`.trim();
+/** The look both of Suslik's pages share: tokens, background, THE card, THE button. */
+export const LOOK = readFileSync(new URL('../assets/look.css', import.meta.url), 'utf8');
+const MASCOT = `data:image/webp;base64,${readFileSync(new URL('../assets/mascot.webp', import.meta.url)).toString('base64')}`;
+
+// This page's own layout, in the look's terms only (suslik/test/pair-page.test.js: no colour and no token of its own).
+// Laid out like the setup page on a phone: the figure's head above the card, the card's buttons full width.
+const LAYOUT = `
+body { margin: 0; box-sizing: border-box; min-height: 100vh; padding: 0 1rem 1.5rem; display: flex; flex-direction: column; align-items: center; }
+main { box-sizing: border-box; width: 100%; max-width: 28rem; margin-top: 0.25rem; }
+main .button { align-self: stretch; }
+.more { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--card-edge); padding-top: 1.25rem; }
+.more h2 { font-size: 1.05rem; line-height: 1.3; }
+.note { font-size: 0.9rem; }
+`;
+
+const STYLE = LOOK + LAYOUT.trim();
 
 export const STYLE_HASH = crypto.createHash('sha256').update(STYLE).digest('base64');
 
@@ -49,7 +55,8 @@ const shell = (title, body) => ({
 <style>${STYLE}</style>
 </head>
 <body>
-<main>
+<img class="mascot" src="${MASCOT}" alt="" aria-hidden="true" width="437" height="559">
+<main class="card">
 ${body}
 </main>
 </body>
@@ -68,11 +75,13 @@ export function pairPage ({ origin, code }) {
   const appLink = `suslik://pair?server=${server}&code=${c}`;
   return shell('Open Suslik', `<h1>Pair Suslik</h1>
 <p>Open the app on this device to connect it to your server.</p>
-<a class="btn" href="${esc(intent)}">Open in Suslik</a>
-<a class="btn" href="${esc(appLink)}">Open in Suslik for Mac</a>
+<a class="button" href="${esc(intent)}">Open in Suslik</a>
+<a class="button quiet" href="${esc(appLink)}">Open in Suslik for Mac</a>
+<section class="more">
 <h2>No app yet</h2>
-<a class="btn alt" href="${esc(APK_URL)}">Get the Android app</a>
-<a class="btn alt" href="${esc(MAC_URL)}">Get the Mac app</a>
+<a class="button quiet" href="${esc(APK_URL)}">Get the Android app</a>
+<a class="button quiet" href="${esc(MAC_URL)}">Get the Mac app</a>
+</section>
 <p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>`);
 }
 

@@ -77,9 +77,24 @@ def test_steps_follow_the_progress_file(setup, url):
 def test_a_failure_carries_the_last_40_lines(setup, url):
     setup.fail("install", "the installer stopped", "\n".join(f"l{i}" for i in range(100)))
     d = json.loads(get(url)[1])
-    assert d["failed"] == {"step": "install", "message": "the installer stopped",
+    assert d["failed"] == {"step": "install", "message": "The installer stopped",
                            "log_tail": "\n".join(f"l{i}" for i in range(60, 100))}
     assert {s["id"]: s for s in d["steps"]}["install"]["state"] == "failed"
+
+
+# The page shows the message on its own line, as a sentence: a capital first letter, the rest word for word.
+@pytest.mark.parametrize("given, shown", [
+    ("the Anthropic API key was refused (HTTP 401): check it and enter it again",
+     "The Anthropic API key was refused (HTTP 401): check it and enter it again"),
+    ("getting the images failed (exit 1)\nmore", "Getting the images failed (exit 1)"),
+    ("Already a sentence.", "Already a sentence."),
+    ("[Errno 28] No space left on device", "[Errno 28] No space left on device"),
+    ("éclair failed", "Éclair failed"),
+    ("", ""),
+])
+def test_the_failure_message_is_a_sentence(setup, url, given, shown):
+    setup.fail("install", given, "log")
+    assert json.loads(get(url)[1])["failed"]["message"] == shown
 
 
 def test_action_is_served_and_cleared(setup, url):

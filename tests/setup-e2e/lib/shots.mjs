@@ -110,6 +110,27 @@ export function plan(snap, hidden) {
   return {mark, leaks, shown};
 }
 
+// The whole page in one picture, as a person scrolling it sees it: the viewport made as tall as the page
+// for the capture, so the setup page's live background (a fixed canvas, laid out for the viewport) covers
+// all of it. A full-page capture of the short viewport paints that canvas once, for the first screen, and
+// the still background under it below. Up to 8000 px; the viewport is given back after.
+const TALLEST = 8000;
+async function wholePage(page, capture) {
+  const size = page.viewportSize();
+  const tall = size ? await page.evaluate(() => document.documentElement.scrollHeight) : 0;
+  const grow = size !== null && tall > size.height && tall <= TALLEST;
+  if (grow) {
+    await page.setViewportSize({width: size.width, height: tall});
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(500);   // a frame of the background, drawn for the new size
+  }
+  try {
+    return await capture();
+  } finally {
+    if (grow) await page.setViewportSize(size);
+  }
+}
+
 // `dir` null: `take` does nothing. `record` keeps, in memory only, what each written shot shows as
 // text and which known elements it covered, for the tests.
 export function createShots({dir, secrets, log = () => {}}) {
@@ -132,7 +153,7 @@ export function createShots({dir, secrets, log = () => {}}) {
     for (let tries = 1; ; tries++) {
       try {
         await page.bringToFront();
-        png = await page.screenshot({fullPage: true, mask: [page.locator(MASK_SELECTOR)], maskColor: '#000000', animations: 'disabled', caret: 'hide'});
+        png = await wholePage(page, () => page.screenshot({fullPage: true, mask: [page.locator(MASK_SELECTOR)], maskColor: '#000000', animations: 'disabled', caret: 'hide'}));
         break;
       } catch (e) {
         if (tries >= 5 || !/Unable to capture screenshot/.test(String(e?.message))) throw e;

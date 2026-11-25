@@ -35,6 +35,13 @@ CHATGPT_REFUSED = ("bad value for AI_PROVIDER: ChatGPT sign-in is not available 
                    "choose an API key or a Claude subscription")
 
 
+def sentence(text: str) -> str:
+    """A failure message as the page shows it, on its own line: a sentence, so it starts with a capital.
+    Errors are written the Python way, lower-case ("the Anthropic API key was refused ..."); only the first
+    letter changes, the rest is kept word for word (a key name, a command, a path)."""
+    return text[:1].upper() + text[1:] if text[:1].islower() else text
+
+
 class BadAnswers(ValueError):
     """The message is the `error` the page gets: it names a key, never a value."""
 
@@ -106,7 +113,7 @@ class SetupDir:
             os.close(fd)
 
     def fail(self, step: str, message: str, log_text: str) -> None:
-        self._write_atomic("fail.message", message.splitlines()[0] if message else "")
+        self._write_atomic("fail.message", sentence(message.splitlines()[0]) if message else "")
         self._write_atomic("fail.log", log_text)
         self.mark(step, "failed")
 

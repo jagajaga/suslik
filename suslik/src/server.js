@@ -326,7 +326,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   app.get('/pair', async (req, reply) => {
     const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code });
     return reply
-      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')

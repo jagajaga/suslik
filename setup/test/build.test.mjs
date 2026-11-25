@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
 const setupDir = join(import.meta.dirname, '..');
+// The look and the mascot are the server's too (its pairing page): they live in suslik/assets.
+const assetsDir = join(setupDir, '../suslik/assets');
 const work = mkdtempSync(join(tmpdir(), 'setup-build-'));
 after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -97,10 +99,10 @@ test('two builds are byte-identical', () => {
 
 test('a dev build shows the banner and a release build does not', () => {
   assert.ok(buildTo('dev.html').includes('id="dev-banner"'));
-  const rel = buildTo('rel.html', ['--release', 'v1.2.3', '--setup-sha256', 'b'.repeat(64), '--setup-url', 'https://example.com/setup.sh', '--prerelease']);
+  const rel = buildTo('rel.html', ['--release', 'v1.2.3-rc.1', '--setup-sha256', 'b'.repeat(64), '--setup-url', 'https://example.com/setup.sh', '--prerelease']);
   assert.ok(!rel.includes('id="dev-banner"'));
   const info = JSON.parse(/<script type="application\/json" id="build-info">([^<]*)<\/script>/.exec(rel)[1]);
-  assert.deepEqual([info.release, info.prerelease, info.setupSha256], ['v1.2.3', true, 'b'.repeat(64)]);
+  assert.deepEqual([info.release, info.prerelease, info.setupSha256], ['v1.2.3-rc.1', true, 'b'.repeat(64)]);
 });
 
 test('the wasm is embedded as base64 in a data block', () => {
@@ -150,33 +152,40 @@ test('a missing gate artefact fails clearly, naming the file', () => {
   assert.ok(r.stderr.includes(join(empty, 'gate.wasm')), r.stderr);
 });
 
-test('the mascot is the WebP in assets/, inlined whole, decorative', () => {
+test('the mascot is the WebP in suslik/assets/, inlined whole, decorative', () => {
   const html = buildTo('a.html');
   const img = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
   assert.equal(img.length, 1);
   const src = /\ssrc="data:image\/webp;base64,([A-Za-z0-9+/=]+)"/.exec(img[0]);
   assert.ok(src, 'the image is a data:image/webp URI');
-  assert.ok(Buffer.from(src[1], 'base64').equals(readFileSync(join(setupDir, 'assets/mascot.webp'))));
+  assert.ok(Buffer.from(src[1], 'base64').equals(readFileSync(join(assetsDir, 'mascot.webp'))));
   assert.match(img[0], /\salt=""/);
   assert.match(img[0], /\saria-hidden="true"/);
   // Small enough to inline: the page is one file every visitor downloads whole.
-  assert.ok(readFileSync(join(setupDir, 'assets/mascot.webp')).length < 60 * 1024);
+  assert.ok(readFileSync(join(assetsDir, 'mascot.webp')).length < 60 * 1024);
   assert.match(metaCsp(html), /; img-src data:;/);
+});
+
+// THE look (look.test.mjs): the page's one style is suslik/assets/look.css, then its own layout.
+test("the page's style is the shared look, then style.css", () => {
+  const style = /<style>([\s\S]*?)<\/style>/.exec(buildTo('a.html'))[1];
+  assert.equal(style, readFileSync(join(assetsDir, 'look.css'), 'utf8') + readFileSync(join(setupDir, 'style.css'), 'utf8'));
 });
 
 test('a mascot that is not a WebP fails the build', () => {
   const root = sourceCopy('notwebp');
-  writeFileSync(join(root, 'assets/mascot.webp'), Buffer.from('\x89PNG\r\n\x1a\n0000', 'latin1'));
+  writeFileSync(join(root, '../suslik/assets/mascot.webp'), Buffer.from('\x89PNG\r\n\x1a\n0000', 'latin1'));
   const r = run(join(root, 'build.mjs'), ['--out', join(work, 'notwebp.html')]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /assets\/mascot\.webp is not a WebP image/);
 });
 
-// A private copy of the sources, for mutating.
+// A private copy of the sources, for mutating: <name>/setup, and the assets it shares in <name>/suslik/assets.
 function sourceCopy(name) {
-  const root = join(work, name);
-  mkdirSync(root);
-  for (const f of ['build.mjs', 'check-network.mjs', 'index.html', 'style.css', 'assets', 'src', 'vendor']) cpSync(join(setupDir, f), join(root, f), { recursive: true });
+  const root = join(work, name, 'setup');
+  mkdirSync(root, { recursive: true });
+  for (const f of ['build.mjs', 'check-network.mjs', 'index.html', 'style.css', 'src', 'vendor']) cpSync(join(setupDir, f), join(root, f), { recursive: true });
+  cpSync(assetsDir, join(work, name, 'suslik/assets'), { recursive: true });
   return root;
 }
 
@@ -287,7 +296,7 @@ test('a prerelease-only module is bundled only with --prerelease', () => {
     return readFileSync(join(work, name), 'utf8');
   };
   assert.ok(!out('pre-rel.html', []).includes('prereleaseMarker'));
-  assert.ok(out('pre-pre.html', ['--prerelease']).includes('prereleaseMarker'));
+  assert.ok(out('pre-pre.html', ['--release', 'v1.2.3-rc.1', '--setup-sha256', 'b'.repeat(64), '--setup-url', 'https://example.com/setup.sh', '--prerelease']).includes('prereleaseMarker'));
 });
 
 test('a release build fails when a module imports a prerelease-only module', () => {

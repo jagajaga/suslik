@@ -134,3 +134,64 @@ export function meanFlatRun(rgba, width, height, region, along = 'rows') {
   const runs = flatRuns(rgba, width, height, region, along);
   return runs.reduce((a, b) => a + b, 0) / runs.length;
 }
+
+const lumaOf = (rgba, width, height) => {
+  const l = new Float32Array(width * height);
+  for (let i = 0; i < l.length; i++) l[i] = 0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] + 0.0722 * rgba[i * 4 + 2];
+  return l;
+};
+
+/** The hardest edge in a picture of the background: across and down, the luminance step over two pixels
+ *  divided by the mean step over the 16 pixels around it. Each step is taken on a 7 px mean across its
+ *  direction (down a column for a step across), which takes the dither and the grain out and leaves a
+ *  step along it as sharp as it is. A soft gradient, however steep (a narrow curtain at 360 px), changes
+ *  about as fast close up as around it: at most 2.1 (measured on the page at 360 to 1920 px, on screen
+ *  and full-page). A layer that ends puts its whole step in a pixel or two: 6.4 to 26 (the live canvas's
+ *  edge in a full-page capture before look.css faded it). Only steps of 2 levels or more across two
+ *  pixels count: nothing smaller shows, even at 8x. Returns { sharpness, at: [x, y] }. */
+export function edgeSharpness(rgba, width, height) {
+  const l = lumaOf(rgba, width, height);
+  const A = 7, h = A >> 1, K = 8, NEAR = 2, FLOOR = 0.25;
+  const down = new Float32Array(width * height), along = new Float32Array(width * height);
+  for (let y = h; y < height - h; y++) {
+    for (let x = h; x < width - h; x++) {
+      let a = 0, b = 0;
+      for (let k = -h; k <= h; k++) { a += l[(y + k) * width + x]; b += l[y * width + x + k]; }
+      down[y * width + x] = a / A;
+      along[y * width + x] = b / A;
+    }
+  }
+  let sharpness = 0, at = null;
+  for (let y = K + h + 1; y < height - K - h - 1; y++) {
+    for (let x = K + h + 1; x < width - K - h - 1; x++) {
+      for (const [s, dx, dy] of [[down, 1, 0], [along, 0, 1]]) {
+        const near = Math.abs(s[(y + dy) * width + x + dx] - s[(y - dy) * width + x - dx]) / 2;
+        if (near < NEAR) continue;
+        const around = Math.abs(s[(y + K * dy) * width + x + K * dx] - s[(y - K * dy) * width + x - K * dx]) / (2 * K);
+        const r = near / Math.max(around, FLOOR);
+        if (r > sharpness) { sharpness = r; at = [x, y]; }
+      }
+    }
+  }
+  return { sharpness, at };
+}
+
+/** 16x16 blocks of one flat colour: background the dither never reached, so nothing is drawn there
+ *  (the dithered aurora and the grain change every pixel or two). Returns how many. */
+export function bareBlocks(rgba, width, height, size = 16) {
+  let n = 0;
+  for (let by = 0; by + size <= height; by += size) {
+    for (let bx = 0; bx + size <= width; bx += size) {
+      const o = (by * width + bx) * 4;
+      let flat = true;
+      for (let y = by; y < by + size && flat; y++) {
+        for (let x = bx; x < bx + size; x++) {
+          const i = (y * width + x) * 4;
+          if (rgba[i] !== rgba[o] || rgba[i + 1] !== rgba[o + 1] || rgba[i + 2] !== rgba[o + 2]) { flat = false; break; }
+        }
+      }
+      if (flat) n++;
+    }
+  }
+  return n;
+}

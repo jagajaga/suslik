@@ -1,0 +1,140 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The look of Suslik's pages in a browser: the setup page (setup/, put in front of setup/style.css by
+   setup/build.mjs) and the server's pairing landing page (suslik/src/pair-page.js). One file, so the two
+   cannot drift apart: colours, type, the background, THE card and THE button are written down here only
+   (setup/test/look.test.mjs and suslik/test/pair-page.test.js fail on a colour or a token outside it).
+   Static CSS: every image is a data: URI, nothing needs a script. */
+:root {
+  color-scheme: dark;
+  --backdrop: #030503;
+  --ink: #e8f0e8;
+  --ink-soft: #a9b8a9;
+  --ink-faint: rgb(169 184 169 / 0.6);
+  --card-fill: rgb(8 14 10 / 0.62);
+  --card-edge: rgb(180 255 200 / 0.14);
+  --field-fill: rgb(1 3 2 / 0.5);
+  --field-edge: rgb(180 255 200 / 0.22);
+  --log-fill: rgb(0 0 0 / 0.42);
+  --accent: #7be3a5;
+  --accent-hover: #98ecbb;
+  --accent-ink: #030503;
+  --accent-quiet: rgb(123 227 165 / 0.18);
+  --info-fill: rgb(123 227 165 / 0.08);
+  --info-edge: rgb(123 227 165 / 0.3);
+  --focus-ring: #c4f7d8;
+  --warn-fill: #3a2d08;
+  --warn-ink: #ffe08a;
+  --warn-edge: rgb(255 224 138 / 0.4);
+  --warn-soft-fill: rgb(255 200 80 / 0.07);
+  --radius-card: 18px;
+  --radius-small: 10px;
+  --radius-chip: 6px;
+  --blur-card: 18px;
+  --card-pad: clamp(1.15rem, 0.6rem + 2.5vw, 1.75rem);
+  --page-top: clamp(1rem, 7vh, 5rem);
+  --mascot-top: clamp(0.5rem, 3vh, 2rem);
+  /* How far the standing figure reaches behind the card's left edge (less than the card's padding),
+     and the hero card's height at that width, which the figure's feet line up with. */
+  --mascot-tuck: 1.25rem;
+  --hero-height: 20.8rem;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  /* The aurora, still: soft green-to-teal curtains tilted 22 degrees (as coaurora draws them), a shade
+     that dims them along their length (coaurora's folds) and two broad glows, over the floor colour. The pairing page's whole background; under the setup page's
+     live canvas, what shows wherever the canvas does not reach (see body > canvas below). Each curtain
+     is a bell sampled at nine stops, so it has neither an edge nor a ridge. */
+  --aurora-still:
+    linear-gradient(190deg, rgb(3 5 3 / 0.6), rgb(3 5 3 / 0.15) 22%, transparent 38%, rgb(3 5 3 / 0.2) 58%, rgb(3 5 3 / 0.55) 76%, rgb(3 5 3 / 0.25) 90%, transparent),
+    linear-gradient(112deg,
+      transparent -2%, rgb(140 230 60 / 0.016) -0.125%, rgb(140 230 60 / 0.053) 1.75%, rgb(140 230 60 / 0.110) 3.625%, rgb(140 230 60 / 0.140) 5.5%, rgb(140 230 60 / 0.110) 7.375%, rgb(140 230 60 / 0.053) 9.25%, rgb(140 230 60 / 0.016) 11.12%, transparent 13%,
+      transparent 14%, rgb(90 220 90 / 0.021) 16.12%, rgb(90 220 90 / 0.069) 18.25%, rgb(90 220 90 / 0.141) 20.38%, rgb(90 220 90 / 0.180) 22.5%, rgb(90 220 90 / 0.141) 24.62%, rgb(90 220 90 / 0.069) 26.75%, rgb(90 220 90 / 0.021) 28.88%, transparent 31%,
+      transparent 32%, rgb(60 210 130 / 0.014) 33.62%, rgb(60 210 130 / 0.046) 35.25%, rgb(60 210 130 / 0.094) 36.88%, rgb(60 210 130 / 0.120) 38.5%, rgb(60 210 130 / 0.094) 40.12%, rgb(60 210 130 / 0.046) 41.75%, rgb(60 210 130 / 0.014) 43.38%, transparent 45%,
+      transparent 48%, rgb(50 200 160 / 0.021) 50.25%, rgb(50 200 160 / 0.069) 52.5%, rgb(50 200 160 / 0.141) 54.75%, rgb(50 200 160 / 0.180) 57%, rgb(50 200 160 / 0.141) 59.25%, rgb(50 200 160 / 0.069) 61.5%, rgb(50 200 160 / 0.021) 63.75%, transparent 66%,
+      transparent 67%, rgb(90 220 100 / 0.015) 68.75%, rgb(90 220 100 / 0.050) 70.5%, rgb(90 220 100 / 0.102) 72.25%, rgb(90 220 100 / 0.130) 74%, rgb(90 220 100 / 0.102) 75.75%, rgb(90 220 100 / 0.050) 77.5%, rgb(90 220 100 / 0.015) 79.25%, transparent 81%,
+      transparent 83%, rgb(130 225 70 / 0.013) 84.75%, rgb(130 225 70 / 0.042) 86.5%, rgb(130 225 70 / 0.086) 88.25%, rgb(130 225 70 / 0.110) 90%, rgb(130 225 70 / 0.086) 91.75%, rgb(130 225 70 / 0.042) 93.5%, rgb(130 225 70 / 0.013) 95.25%, transparent 97%),
+    radial-gradient(ellipse 75% 55% at 88% 6%, rgb(40 190 140 / 0.1), rgb(40 190 140 / 0.04) 40%, transparent 72%),
+    radial-gradient(ellipse 75% 55% at 10% 96%, rgb(110 200 50 / 0.09), rgb(110 200 50 / 0.035) 40%, transparent 72%);
+  /* 64x64 grey triangular noise at alpha 5/255: dithers every soft gradient on the page (the still
+     aurora, the card's blurred glass), which would otherwise show as rings. Every translucent dark
+     fill over the glass (fields, code) lays it again: the fill halves the grain under it. */
+  --grain: url(data:image/png;base64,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);
+}
+/* The background is the root's: it covers the whole document, however long, and is dithered. */
+html {
+  background: var(--grain), var(--aurora-still), var(--backdrop);
+  color: var(--ink); font-family: var(--font); -webkit-text-size-adjust: 100%;
+}
+
+/* The live aurora: coaurora's canvas (setup/src/main.js), fixed and turned 22 degrees, sized to cover
+   the viewport. Its edges fade out (eased, like the mascot's) into the still aurora under it, so
+   wherever the canvas ends there is no edge: a full-page capture paints the fixed canvas once, laid
+   out for the viewport, over a document taller than that. Scaled up so the faded rim stays outside
+   the viewport: coaurora covers it with 6% to spare, the rim takes 6% of each side, the scale gives
+   (1.12 x 1.06 x 0.88 = 1.045) the cover back. */
+body > canvas {
+  --rim: transparent, rgb(0 0 0 / 0.15) 1.5%, rgb(0 0 0 / 0.45) 3%, rgb(0 0 0 / 0.8) 4.5%, #000 6%,
+    #000 94%, rgb(0 0 0 / 0.8) 95.5%, rgb(0 0 0 / 0.45) 97%, rgb(0 0 0 / 0.15) 98.5%, transparent;
+  scale: 1.12;
+  -webkit-mask-image: linear-gradient(to right, var(--rim)), linear-gradient(to bottom, var(--rim));
+  mask-image: linear-gradient(to right, var(--rim)), linear-gradient(to bottom, var(--rim));
+  -webkit-mask-composite: source-in; mask-composite: intersect;
+}
+
+/* The mascot, head and shoulders, centred above the card (the setup page stands the whole figure
+   beside the card on a wide screen). The picture's cut-off bottom fades out into the background:
+   eased, so neither end of the fade shows as a line, and fully clear before the picture's last rows. */
+.mascot {
+  --fade-from: 50%;
+  --fade: linear-gradient(to bottom, #000 var(--fade-from),
+    rgb(0 0 0 / 0.8) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.25),
+    rgb(0 0 0 / 0.45) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.5),
+    rgb(0 0 0 / 0.15) calc(var(--fade-from) + (93% - var(--fade-from)) * 0.75), transparent 93%);
+  -webkit-mask-image: var(--fade); mask-image: var(--fade);
+  display: block; margin: var(--mascot-top) auto 0;
+  width: clamp(10rem, 5rem + 14vw, 12.5rem); height: auto; aspect-ratio: 437 / 260;
+  object-fit: cover; object-position: 50% 0;
+  pointer-events: none; user-select: none;
+}
+
+a { color: var(--accent); text-underline-offset: 0.18em; }
+a:hover { color: var(--accent-hover); }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+/* THE card: on the setup page every card is ui.js's card(); the pairing page has one, its <main>. */
+.card {
+  background: var(--grain), var(--card-fill);
+  border: 1px solid var(--card-edge);
+  border-radius: var(--radius-card);
+  -webkit-backdrop-filter: blur(var(--blur-card));
+  backdrop-filter: blur(var(--blur-card));
+  padding: var(--card-pad);
+  display: flex; flex-direction: column; gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.card h1 { margin: 0; font-size: clamp(1.6rem, 1.35rem + 1vw, 2rem); line-height: 1.3; letter-spacing: -0.01em; }
+.card h2 { margin: 0; font-size: 1.35rem; line-height: 1.2; }
+.card h3 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+:where(.card) p { margin: 0; color: var(--ink-soft); line-height: 1.5; }
+.card > h1 + p { font-size: 1.05rem; margin-top: -0.35rem; }
+
+.button {
+  font: inherit; font-weight: 600; line-height: 1.25; color: var(--accent-ink); background: var(--accent);
+  border: 1px solid transparent; border-radius: var(--radius-small); padding: 0.7rem 1.15rem; min-height: 2.75rem;
+  cursor: pointer; align-self: flex-start; text-align: center;
+}
+.button:hover { background: var(--accent-hover); }
+.button.quiet { color: var(--ink); background: transparent; border-color: var(--field-edge); font-weight: 500; }
+.button.quiet:hover { background: var(--accent-quiet); }
+.button.danger { color: var(--warn-ink); background: var(--warn-fill); border-color: var(--warn-edge); }
+/* A chosen option among several: tinted and edged, never the primary fill. */
+.button.quiet[aria-pressed="true"], .button.quiet[aria-pressed="true"]:hover {
+  color: var(--ink); background: var(--accent-quiet); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent);
+}
+.button:disabled, .button:disabled:hover { color: var(--ink-faint); background: var(--accent-quiet); border-color: transparent; cursor: not-allowed; }
+a.button { display: inline-block; box-sizing: border-box; text-decoration: none; }
+a.button:hover { color: var(--accent-ink); }
+/* A quiet link-button keeps its own ink on hover (the primary's dark ink is for the accent fill). */
+a.button.quiet:hover { color: var(--ink); }
+/* On a phone every button in a card takes the full width: one thumb target, no ragged right edge. */
+@media (max-width: 30rem) { .card .button { align-self: stretch; } }

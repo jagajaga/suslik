@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { doneStatus, mockAll, status } from './mock/providers.mjs';
-import { decodePng, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
+import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
 
 const PAGE = 'suslik-setup.html';
 const WIDTHS = [360, 768, 1280, 1920];
@@ -139,8 +139,9 @@ const STATES = {
 async function shoot(page, name) {
   mkdirSync(OUT, { recursive: true });
   await page.mouse.move(0, 0); // no hover state in the pictures
-  // The whole page in one picture: a viewport as tall as the page, so the fixed background is
-  // laid out for it (a full-page capture would stretch the page past the background's edge).
+  // The whole page in one picture: a viewport as tall as the page, so the live background is laid
+  // out for all of it, as a person scrolling sees it (a full-page capture shows the still aurora
+  // under the page below the first screen; the test after the banding ones checks that).
   const size = page.viewportSize();
   for (let i = 0; i < 3; i++) {
     const tall = await page.evaluate(() => document.documentElement.scrollHeight);
@@ -313,6 +314,8 @@ const STRIP_HEIGHT = 160;
 // Limits on the runs down columns of that frame (deterministic: same scene each run; only the
 // dither's phase moves a few pixels by one or two levels). Measured, mean run, dither on / off:
 //   360: 1.82 / 2.99   768: 2.11 / 4.34   1280: 2.45 / 6.47   1920: 2.80 / 8.81
+// With look.css's 1.12 scale on the canvas (and the pixel cap grown to match), dither on:
+//   360: 2.10   768: 2.37   1280: 2.84   1920: 3.06
 // median run: 1 everywhere with dither, 2 / 2 / 3 / 4 without. Each mean limit is the geometric
 // midpoint (margin x1.28 at 360, x1.43 at 768, x1.62 at 1280, x1.77 at 1920 on either side).
 const MEDIAN_LIMIT = 2;
@@ -344,6 +347,52 @@ test('background has no banding', async ({ browser, browserName }) => {
     await context.close();
   }
 });
+
+// No edge in the background, anywhere a person looks at it: the viewport scrolled to the top and to
+// the bottom of the longest screens, and a full-page capture (what the setup e2e's pictures are). A
+// full-page capture paints the fixed live canvas once, laid out for the viewport, over the whole
+// document: before look.css faded the canvas's rim into the still aurora under it, the canvas ended
+// there in a hard slanted line over the bare floor (owner's review of the e2e pictures, 2026-11).
+// Everything but the background is hidden while it is measured. Limits: edgeSharpness's own (a soft
+// gradient measures at most 2.1, the canvas's edge 6.4 to 26: the limit sits 1.6x from either), and
+// not one bare 16 px block (the bare floor beyond the canvas: about a thousand of them, before).
+const EDGE_LIMIT = 4;
+async function backgroundShots(page) {
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('main, footer, .mascot, .banner')) el.style.visibility = 'hidden';
+    window.scrollTo(0, 0);
+  });
+  await page.waitForTimeout(300);
+  const top = await page.screenshot({ animations: 'allow' });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(300);
+  const bottom = await page.screenshot({ animations: 'allow' });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const full = await page.screenshot({ fullPage: true, animations: 'disabled' });
+  return { top, bottom, 'full page': full };
+}
+
+for (const state of ['cloud', 'done']) {
+  for (const width of WIDTHS) {
+    test(`${state} at ${width}: the background has no edge, on screen and in a full-page capture`, async ({ page, browserName }) => {
+      test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
+      await page.setViewportSize(viewport(width));
+      await STATES[state](page);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight), 'a screen longer than the viewport').toBeGreaterThan(viewport(width).height);
+      mkdirSync(OUT, { recursive: true });
+      for (const [where, png] of Object.entries(await backgroundShots(page))) {
+        const img = decodePng(png);
+        const name = `background-${state}-${width}-${where.replace(' ', '-')}`;
+        writeFileSync(join(OUT, `${name}.png`), png);
+        writeFileSync(join(OUT, `${name}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+        expect.soft(bareBlocks(img.rgba, img.width, img.height), `${where}: 16 px blocks of bare floor`).toBe(0);
+        const edge = edgeSharpness(img.rgba, img.width, img.height);
+        expect.soft(edge.sharpness, `${where}: the hardest edge, at ${edge.at}`).toBeLessThan(EDGE_LIMIT);
+      }
+    });
+  }
+}
 
 // Every control reached with the keyboard shows where the focus is.
 test('keyboard focus is visible on every control', async ({ page }) => {

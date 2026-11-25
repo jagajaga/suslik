@@ -159,7 +159,10 @@ export function bundle(entry, { prerelease = false } = {}) {
 
 // The figure beside the card: a WebP inlined as a data: URI (img-src allows data: only), so the
 // page stays one file and showing it makes no request.
-export const MASCOT = 'assets/mascot.webp';
+// The look and the figure are the server's too (its pairing landing page), so they live with it,
+// in the one directory its image is built from.
+export const MASCOT = '../suslik/assets/mascot.webp';
+export const LOOK = '../suslik/assets/look.css';
 function mascotDataUri(path) {
   if (!existsSync(path)) fail(`missing ${relative(here, path)}`);
   const bytes = readFileSync(path);
@@ -186,6 +189,11 @@ export function build(argv) {
     if (!/^[0-9a-f]{64}$/.test(args['setup-sha256'] ?? '')) fail('--release needs --setup-sha256 (64 hex digits)');
     if (!/^https:\/\/\S+$/.test(args['setup-url'] ?? '')) fail('--release needs --setup-url (an https URL)');
   } else if (args['setup-sha256'] || args['setup-url']) fail('--setup-sha256 and --setup-url need --release');
+  // The token field and the token in the answers (src/prerelease.js) are for testers of a pre-release
+  // only: a full release (vX.Y.Z, no suffix) can never be built with them, nor can a build with no release.
+  if (args.prerelease && !/^v\d+\.\d+\.\d+-[\w.]+$/.test(release ?? '')) {
+    fail(`--prerelease needs a pre-release version (--release vX.Y.Z-suffix), got ${release ?? 'none'}`);
+  }
 
   const gateDir = resolve(args['gate-dir'] ?? join(here, 'gate/.lake/build'));
   const wasmPath = join(gateDir, 'gate.wasm'), cspPath = join(gateDir, 'connect-src.txt');
@@ -197,8 +205,9 @@ export function build(argv) {
 
   const script = bundle(join(here, 'src/main.js'), { prerelease: Boolean(args.prerelease) });
   if (/<\/script/i.test(script)) fail('the bundled script contains </script');
-  const style = readFileSync(join(here, 'style.css'), 'utf8');
-  if (/<\/style/i.test(style)) fail('style.css contains </style');
+  // The look both of Suslik's pages share (suslik/assets/look.css), then this page's own layout.
+  const style = readFileSync(join(here, LOOK), 'utf8') + readFileSync(join(here, 'style.css'), 'utf8');
+  if (/<\/style/i.test(style)) fail('style.css or look.css contains </style');
   const mascot = mascotDataUri(join(here, MASCOT));
 
   const csp = [

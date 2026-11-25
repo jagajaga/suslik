@@ -387,7 +387,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (args[0] === '--root') { root = resolve(args[1]); args = args.slice(2); }
   const files = args.length ? args : [
     ...walk(join(here, 'src'), '.js'), ...walk(join(here, 'vendor'), '.js'),
-    join(here, 'index.html'), join(here, 'style.css'),
+    join(here, 'index.html'), join(here, 'style.css'), join(here, '../suslik/assets/look.css'),
   ];
   const found = check(files, root);
   if (found.length) { console.error(found.join('\n')); process.exit(1); }

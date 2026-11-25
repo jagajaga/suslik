@@ -26,7 +26,9 @@ const info = JSON.parse(document.getElementById('build-info').textContent);
 const root = document.documentElement;
 root.dataset.build = info.release === null ? 'dev' : 'release';
 root.dataset.lockdownMissed = lockdownMissed.join(' ');
-aurora(document.body, { reducedMotion: 'auto' });
+// look.css scales the canvas up by 1.12 (its faded rim stays outside the viewport): the pixel cap
+// (coaurora's default 4.2e6) grows by the same area, so a big screen keeps a dither pixel per pixel.
+aurora(document.body, { reducedMotion: 'auto', resolutionCap: 4.2e6 * 1.12 * 1.12 });
 // The promise about the keys sits above the build stamp on every screen.
 const footer = document.querySelector('footer.stamp');
 footer.prepend(renderClaim(info.commit));

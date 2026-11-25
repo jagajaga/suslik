@@ -9,7 +9,8 @@ import { openDb, Store } from '../src/db.js';
 import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { Pairing } from '../src/pairing.js';
-import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, pairPage, assetLinks } from '../src/pair-page.js';
+import { readFileSync } from 'node:fs';
+import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, LOOK, pairPage, assetLinks } from '../src/pair-page.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -49,11 +50,30 @@ test('the page never shows the pairing code as text', () => {
 test('the page has no script and no third-party load', () => {
   for (const code of ['K7M2QX9P', 'bad']) {
     const { html } = pairPage({ origin: ORIGIN, code });
-    for (const bad of ['<script', 'src=', '<link', 'url(', '@import', 'http://']) assert.ok(!html.includes(bad), bad);
+    // the one image is the mascot, inline; the one url() is the look's grain, inline
+    const inline = html.replace(/ src="data:image\/webp;base64,[A-Za-z0-9+/=]+"/g, '').replace(/url\(data:image\/png;base64,[A-Za-z0-9+/=]+\)/g, '');
+    for (const bad of ['<script', 'src=', '<link', 'url(', '@import', 'http://']) assert.ok(!inline.includes(bad), bad);
+    assert.equal((html.match(/<img /g) || []).length, 1);
     const allowed = [(h) => h.startsWith('intent://pair?'), (h) => h.startsWith('suslik://pair?'), (h) => h === APK_URL, (h) => h === MAC_URL];
     for (const h of hrefs(html)) assert.ok(allowed.some((f) => f(h)), h);
     assert.equal((html.match(/<style>/g) || []).length, 1);
   }
+});
+
+// It looks like the setup page that sent the user here (setup/test/look.test.mjs holds both pages to it): the same
+// stylesheet, THE card, THE buttons, the mascot.
+test('the page wears the look the setup page is built with', () => {
+  assert.equal(LOOK, readFileSync(new URL('../assets/look.css', import.meta.url), 'utf8'));
+  for (const code of ['K7M2QX9P', 'bad']) {
+    const { html } = pairPage({ origin: ORIGIN, code });
+    assert.ok(html.match(/<style>([\s\S]*?)<\/style>/)[1].startsWith(LOOK));
+    assert.match(html, /<main class="card">/);
+    assert.match(html, /<img class="mascot" src="data:image\/webp;base64,[^"]+" alt="" aria-hidden="true"/);
+    assert.ok(!/\sstyle="/.test(html), 'no inline style attribute: the policy pins the one <style>');
+  }
+  const { html } = pairPage({ origin: ORIGIN, code: 'K7M2QX9P' });
+  const classes = [...html.matchAll(/<a class="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(classes, ['button', 'button quiet', 'button quiet', 'button quiet'], 'one primary action, then quiet ones');
 });
 
 test('a bad code gets the incomplete-link page', () => {
@@ -113,7 +133,7 @@ test('GET /pair serves the page with the locked-down headers and leaves the code
   const styles = [...r.body.matchAll(/<style>([\s\S]*?)<\/style>/g)];
   assert.equal(styles.length, 1);
   const hash = crypto.createHash('sha256').update(styles[0][1]).digest('base64');
-  assert.equal(r.headers['content-security-policy'], `default-src 'none'; style-src 'sha256-${hash}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  assert.equal(r.headers['content-security-policy'], `default-src 'none'; style-src 'sha256-${hash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
   assert.equal(r.headers['cache-control'], 'no-store');
   assert.equal(r.headers['x-content-type-options'], 'nosniff');
@@ -160,22 +180,4 @@ test('the request log never holds the query of /pair', async () => {
   assert.ok(log.includes('/pair?') === false && log.includes('"url":"/pair"'), 'the request is still logged');
   assert.ok(!log.includes(code), log);
   assert.ok(!log.includes('code='), log);
-});
-
-// WCAG non-text contrast: a border that is the only outline of a control needs 3:1 against what is behind it.
-const lum = (hex) => {
-  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-};
-const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-
-test('the outlined buttons keep a visible border in light and dark', () => {
-  const style = pairPage({ origin: ORIGIN, code: 'K7M2QX9P' }).html.match(/<style>([\s\S]*?)<\/style>/)[1];
-  const vars = (block) => Object.fromEntries([...block.matchAll(/--([a-z]+):(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
-  const light = vars(style.match(/:root\{[^}]*\}/)[0]);
-  const dark = { ...light, ...vars(style.match(/prefers-color-scheme:dark\)\{:root\{[^}]*\}/)[0]) };
-  for (const [scheme, v] of [['light', light], ['dark', dark]]) {
-    assert.ok(contrast(v.edge, v.card) >= 3, `${scheme}: --edge ${v.edge} on --card ${v.card}`);
-  }
-  assert.match(style.match(/a\.alt\{[^}]*\}/)[0], /border:1px solid var\(--edge\)/);
 });

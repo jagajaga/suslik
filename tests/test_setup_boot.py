@@ -748,7 +748,7 @@ def test_a_refused_key_fails_the_assistant_step_without_showing_it(tmp_path, ref
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "assistant"
-    assert st["failed"]["message"] == f"the Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
     assert f"checking the Anthropic API key: HTTP {refused}" in st["failed"]["log_tail"]
     assert ANTHROPIC not in json.dumps(st)
     assert len(w.key_checks) == 1                                   # refused is final: no retries

@@ -34,8 +34,9 @@ request, not the last push). A file counts as:
     go        telegram-backup/tools/
     code      everything else
 
-The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check)
-and under tests/setup-e2e/ (its page job drives the page with that harness).
+The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
+under tests/setup-e2e/ (its page job drives the page with that harness), and for the server's files the page
+is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The unit tests run on both Pythons when any `code` file changed, otherwise on the newest only
 (the tests that read docs, suslik/ and the Go tools still run once). Stdlib only.
 """
@@ -58,7 +59,9 @@ SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD v
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
             "scripts/dev", "Makefile",
             ".github/workflows/setup.yml"}
-SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/")
+SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
+                  # the look and the mascot the page is built with, and the server's page held to the same look
+                  "suslik/assets/look.css", "suslik/assets/mascot.webp", "suslik/src/pair-page.js")
 # What the from-scratch install exercises directly; the rest of the tree is covered by the install
 # test on every push to main and nightly.
 INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-", "scripts/publish-export.sh",

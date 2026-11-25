@@ -94,6 +94,12 @@ def test_the_setup_e2e_harness_runs_setup():
     assert "setup" in ran(plan("tests/setup-e2e/fixtures/fake-page/fake.js"))
 
 
+# The page is built with the server's look and mascot, and setup/test/look.test.mjs holds the pairing page to it.
+def test_the_shared_look_runs_setup_and_the_gateway():
+    for f in ("suslik/assets/look.css", "suslik/assets/mascot.webp", "suslik/src/pair-page.js"):
+        assert {"setup", "gateway"} <= ran(plan(f)), f
+
+
 def test_the_gate_readme_runs_setup_because_the_proof_check_reads_it():
     assert ran(plan("setup/gate/README.md")) == {"setup"}
 

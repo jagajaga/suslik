@@ -115,12 +115,18 @@ function progressConsole(m) {
   return PROGRESS_CONSOLES[provider] || null;
 }
 
+// The server's failure message stands on its own line: a sentence, so it starts with a capital. The
+// server writes it so (stack/setup/status.py sentence()); this holds for a server that does not.
+function progressSentence(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function progressStepFailure(m, failed) {
   const cloud = m.mode === 'cloud';
   return {
     kind: 'step',
     step: String(failed.step),
-    message: String(failed.message || ''),
+    message: progressSentence(String(failed.message || '')),
     logTail: String(failed.log_tail || ''),
     actions: cloud ? ['retry', 'delete', 'keep'] : ['retry'],
     hint: cloud ? null : 'Or fix the machine and run the command again.',
