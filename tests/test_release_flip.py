@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/release/flip.py: a dry run unless --yes, never without five clean audits on the
+digest, and the order that leaves no gap (tests/fixtures/fake-gh records every call)."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FLIP = os.path.join(ROOT, "scripts", "release", "flip.py")
+FAKE_GH = os.path.join(ROOT, "tests", "fixtures", "fake-gh")
+DIGEST = "sha256:" + "a" * 64
+REPOS = ["example/app", "example/site"]
+PAGES = "example/site"
+
+_spec = importlib.util.spec_from_file_location("ledger_tests", os.path.join(ROOT, "tests", "test_audit_ledger.py"))
+_ledger_tests = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ledger_tests)
+
+
+def ledger(tmp_path, clean=5, digest=DIGEST, same_auditor=False):
+    d = tmp_path / "audits"
+    d.mkdir()
+    for n in range(1, clean + 1):
+        _ledger_tests.put(d, n, _ledger_tests.report(run=n, digest=digest, auditor="one" if same_auditor else None))
+    return d
+
+
+def routes(after=True, **over):
+    """GitHub as it answers: the state after a good flip, so the read back passes."""
+    r = {}
+    for repo in REPOS:
+        r[f"GET repos/{repo}"] = {"json": {"visibility": "public" if after else "private", "default_branch": "main"}}
+        r[f"GET repos/{repo}/actions/permissions"] = {"json": {"enabled": True, "allowed_actions": "selected"}}
+        r[f"GET repos/{repo}/actions/permissions/workflow"] = {"json": {"default_workflow_permissions": "read",
+                                                                        "can_approve_pull_request_reviews": False}}
+        r[f"GET repos/{repo}/actions/permissions/fork-pr-contributor-approval"] = {
+            "json": {"approval_policy": "all_external_contributors"}}
+        r[f"GET repos/{repo}/branches/main/protection"] = {"json": {
+            "required_status_checks": {"contexts": ["CI verdict"]},
+            "allow_force_pushes": {"enabled": False}, "allow_deletions": {"enabled": False}}}
+    r[f"GET repos/{PAGES}/pages"] = {"json": {"build_type": "workflow"}}
+    r.update(over)
+    return r
+
+
+def flip(tmp_path, *args, gh_routes=None, ledger_dir=None, env=None):
+    (tmp_path / "routes.json").write_text(json.dumps({"routes": gh_routes or routes()}))
+    log = tmp_path / "gh.log"
+    log.write_text("")
+    e = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "CI")}
+    e.update(GH=FAKE_GH, FAKE_GH_ROUTES=str(tmp_path / "routes.json"), FAKE_GH_LOG=str(log), **(env or {}))
+    ld = ledger_dir if ledger_dir is not None else ledger(tmp_path)
+    r = subprocess.run([sys.executable, FLIP, "--repos", ",".join(REPOS), "--ledger", str(ld), "--digest", DIGEST,
+                        "--pages-repo", PAGES, *args], capture_output=True, text=True, env=e)
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    return r, calls
+
+
+def writes(calls):
+    return [c for c in calls if c["method"] != "GET"]
+
+
+def index(calls, method, path, **body):
+    for i, c in enumerate(calls):
+        if c["method"] == method and c["path"] == path and all((c["body"] or {}).get(k) == v for k, v in body.items()):
+            return i
+    raise AssertionError(f"no {method} {path} {body} in {calls}")
+
+
+# ---- the two refusals the owner asked to be proven: no clean ledger, no --yes
+
+def test_without_yes_it_is_a_dry_run_that_changes_nothing(tmp_path):
+    r, calls = flip(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "DRY RUN" in r.stdout and "would run:" in r.stdout
+    assert calls and writes(calls) == []
+
+
+def test_dry_run_wins_over_yes(tmp_path):
+    r, calls = flip(tmp_path, "--yes", "--dry-run")
+    assert r.returncode == 0 and writes(calls) == []
+
+
+def test_without_a_clean_ledger_it_refuses_and_changes_nothing(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r, calls = flip(tmp_path, "--yes", ledger_dir=empty)
+    assert r.returncode == 1 and "REFUSED" in r.stderr and "clean-run count 0/5" in r.stdout
+    assert writes(calls) == []
+
+
+def test_four_clean_runs_are_not_enough(tmp_path):
+    r, calls = flip(tmp_path, "--yes", ledger_dir=ledger(tmp_path, clean=4))
+    assert r.returncode == 1 and writes(calls) == []
+
+
+def test_five_runs_by_one_auditor_are_not_independent(tmp_path):
+    r, calls = flip(tmp_path, "--yes", ledger_dir=ledger(tmp_path, same_auditor=True))
+    assert r.returncode == 1 and writes(calls) == []
+
+
+def test_clean_runs_on_another_digest_do_not_count(tmp_path):
+    r, calls = flip(tmp_path, "--yes", ledger_dir=ledger(tmp_path, digest="sha256:" + "b" * 64))
+    assert r.returncode == 1 and writes(calls) == []
+
+
+def test_the_dry_run_shows_the_refusal_too(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r, calls = flip(tmp_path, ledger_dir=empty)
+    assert r.returncode == 1 and "REFUSED" in r.stderr and "would run:" in r.stdout and writes(calls) == []
+
+
+def test_it_never_runs_under_ci(tmp_path):
+    r, calls = flip(tmp_path, "--yes", env={"GITHUB_ACTIONS": "true"})
+    assert r.returncode == 2 and writes(calls) == []
+
+
+def test_an_unprotected_default_branch_refuses(tmp_path):
+    r, calls = flip(tmp_path, "--yes", gh_routes=routes(**{f"GET repos/{REPOS[0]}/branches/main/protection": {"status": 404}}))
+    assert r.returncode == 1 and "not protected" in r.stderr and writes(calls) == []
+
+
+def test_force_pushes_on_the_default_branch_refuse(tmp_path):
+    rt = routes()
+    rt[f"GET repos/{REPOS[1]}/branches/main/protection"]["json"]["allow_force_pushes"]["enabled"] = True
+    r, calls = flip(tmp_path, "--yes", gh_routes=rt)
+    assert r.returncode == 1 and "force pushes" in r.stderr and writes(calls) == []
+
+
+# ---- the flip itself
+
+def test_actions_are_off_before_the_visibility_changes(tmp_path):
+    r, calls = flip(tmp_path, "--yes")
+    assert r.returncode == 0, r.stderr
+    for repo in REPOS:
+        assert index(calls, "PUT", f"repos/{repo}/actions/permissions", enabled=False) < \
+            index(calls, "PATCH", f"repos/{repo}", visibility="public")
+
+
+def test_approval_is_set_before_actions_come_back(tmp_path):
+    r, calls = flip(tmp_path, "--yes")
+    assert r.returncode == 0, r.stderr
+    for repo in REPOS:
+        on = index(calls, "PUT", f"repos/{repo}/actions/permissions", enabled=True)
+        assert index(calls, "PUT", f"repos/{repo}/actions/permissions/fork-pr-contributor-approval",
+                     approval_policy="all_external_contributors") < on
+        assert index(calls, "PUT", f"repos/{repo}/actions/permissions/workflow", default_workflow_permissions="read",
+                     can_approve_pull_request_reviews=False) < on
+        assert calls[on]["body"]["allowed_actions"] == "selected"       # as it was, not widened
+        assert f"{repo}: public, all_external_contributors, read-only, actions on" in r.stdout
+
+
+def test_pages_are_turned_on_for_the_pages_repository_only(tmp_path):
+    audits = ledger(tmp_path)
+    r, calls = flip(tmp_path, "--dry-run", gh_routes=routes(**{f"GET repos/{PAGES}/pages": {"status": 404}}), ledger_dir=audits)
+    assert f"{PAGES}: pages from actions: POST repos/{PAGES}/pages" in r.stdout
+    assert f"{REPOS[0]}: pages" not in r.stdout
+    r, calls = flip(tmp_path, "--yes", ledger_dir=audits)
+    assert index(calls, "PUT", f"repos/{PAGES}/pages", build_type="workflow") < \
+        index(calls, "PUT", f"repos/{PAGES}/actions/permissions", enabled=True)
+    assert not [c for c in calls if c["path"] == f"repos/{REPOS[0]}/pages" and c["method"] != "GET"]
+
+
+def test_a_failed_approval_call_leaves_actions_disabled(tmp_path):
+    rt = routes(**{f"PUT repos/{REPOS[0]}/actions/permissions/fork-pr-contributor-approval": {"status": 422}})
+    r, calls = flip(tmp_path, "--yes", gh_routes=rt)
+    assert r.returncode == 1
+    assert not [c for c in writes(calls) if (c["body"] or {}).get("enabled") is True]
+    assert not [c for c in writes(calls) if c["path"].startswith(f"repos/{REPOS[1]}")]     # stops there
+    assert "Not done:" in r.stderr and f"{REPOS[1]}: public" in r.stderr
+
+
+def test_a_read_back_that_differs_leaves_actions_disabled(tmp_path):
+    rt = routes(**{f"GET repos/{REPOS[0]}/actions/permissions/fork-pr-contributor-approval":
+                   {"json": {"approval_policy": "first_time_contributors"}}})
+    r, calls = flip(tmp_path, "--yes", gh_routes=rt)
+    assert r.returncode == 1 and "first_time_contributors" in r.stderr
+    assert not [c for c in writes(calls) if (c["body"] or {}).get("enabled") is True]
+
+
+def test_no_workflow_runs_the_flip():
+    wf = os.path.join(ROOT, ".github", "workflows")
+    for name in os.listdir(wf):
+        with open(os.path.join(wf, name), encoding="utf-8") as f:
+            assert "flip.py" not in f.read(), name
