@@ -4,7 +4,7 @@
 # .github/workflows/ call these same commands through `make`, so a green run here means a
 # green run there (docs/DEVELOPMENT.md).
 #
-#   scripts/dev lint            pins, python (ruff), shell (shellcheck), workflows (actionlint)
+#   scripts/dev lint            pins, python (ruff), vocabularies, shell (shellcheck), workflows (actionlint)
 #   scripts/dev test            unit tests with the python on this machine (pytest, node --test)
 #   scripts/dev test-clean [V]  the same tests on the committed public tree in a clean
 #                               python:V container (3.11 and 3.12 when V is not given)
@@ -75,6 +75,8 @@ cmd_lint() {
   "$PYTHON" scripts/pins.py check
   step "python: ruff (ruff.toml)"
   "$PYTHON" -m ruff check --no-cache .
+  step "vocabularies: no hand-written word lists (scripts/check_vocabularies.py, docs/NO_VOCABULARIES.md)"
+  "$PYTHON" scripts/check_vocabularies.py
   step "shell: shellcheck (.shellcheckrc)"
   mapfile -t files < <(shell_files)
   if command -v shellcheck >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then

@@ -205,6 +205,8 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `torch` | 2.15.0+cpu | BSD-3-Clause AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSL-1.0 AND ISC AND Zlib | embedder |
 | `tqdm` | 4.70.1 | MPL-2.0 AND MIT | embedder, whatsapp-importer |
 | `transformers` | 5.24.0 | Apache-2.0 | embedder |
+| `tree-sitter` | 0.27.0 | MIT | development |
+| `tree-sitter-javascript` | 0.25.0 | MIT | development |
 | `truststore` | 0.10.5 | MIT | embedder |
 | `typer` | 0.29.2 | MIT | embedder |
 | `typing-extensions` | 4.16.0 | PSF-2.0 | embedder, graph-tools, telegram-backup |

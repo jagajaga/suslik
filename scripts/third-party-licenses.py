@@ -52,7 +52,7 @@ PYPI = {
     "pyjwt": "MIT", "pytest": "MIT", "python-debian": "GPL-2.0-or-later", "python-dotenv": "BSD-3-Clause",
     "python-magic": "MIT", "python-multipart": "Apache-2.0",
     "pytz": "MIT", "pyyaml": "MIT", "readchar": "MIT", "referencing": "MIT", "requests": "Apache-2.0",
-    "reuse": "Apache-2.0 AND CC0-1.0 AND CC-BY-SA-4.0 AND GPL-3.0-or-later", "rich": "MIT", "rpds-py": "MIT", "ruff": "MIT", "runs": "MIT", "sherpa-onnx": "Apache-2.0", "sse-starlette": "BSD-3-Clause",
+    "reuse": "Apache-2.0 AND CC0-1.0 AND CC-BY-SA-4.0 AND GPL-3.0-or-later", "rich": "MIT", "rpds-py": "MIT", "ruff": "MIT", "tree-sitter": "MIT", "tree-sitter-javascript": "MIT", "runs": "MIT", "sherpa-onnx": "Apache-2.0", "sse-starlette": "BSD-3-Clause",
     "starlette": "BSD-3-Clause", "timezonefinder": "MIT", "tomlkit": "MIT", "tqdm": "MPL-2.0 AND MIT", "typing-extensions": "PSF-2.0",
     "typing-inspection": "MIT", "urllib3": "MIT", "uvicorn": "BSD-3-Clause", "uvloop": "MIT OR Apache-2.0",
     "wa-crypt-tools": "GPL-3.0-or-later", "wabdd": "Apache-2.0", "watchfiles": "MIT", "wcwidth": "MIT",

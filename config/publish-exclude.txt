@@ -57,5 +57,6 @@
 +docs/DEVELOPMENT.md
 +docs/SELF_ADMIN.md
 +docs/LANGUAGE_PACK.md
++docs/NO_VOCABULARIES.md
 +docs/LICENSING.md
 +docs/LOGIN_PROVIDERS.md

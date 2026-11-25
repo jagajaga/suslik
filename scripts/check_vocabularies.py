@@ -1,0 +1,802 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""No hand-written vocabularies in the code: no word lists, stopword sets, keyword-to-intent
+maps, diminutive or kinship dictionaries, junk-name regexes, ending tables or transliteration
+tables. The owner's rule, without exception (docs/NO_VOCABULARIES.md says why and what replaces
+them: the embedder, the graph's own names and aliases, the LLM, the structure the data carries,
+and maintained libraries for transliteration and dates).
+
+How it finds them: by structure, not with a vocabulary of its own. It parses every Python file
+(ast) and every JavaScript file (tree-sitter) of the tree and looks at
+
+  - literal collections: a set, list, tuple or dict literal (Python), an array or object literal
+    (JavaScript), and a string literal split into words (`"a b c".split()`), nested ones counted
+    together with the outermost;
+  - regular expressions: every string or regex literal whose pattern parses into alternations,
+    counting the literal word that starts each alternative.
+
+A collection or a pattern is a vocabulary when it holds at least MIN_WORDS word-like strings:
+letters only (any script; an inner hyphen, apostrophe or space allowed), not an identifier
+(no underscore, digit, camelCase or dot). Dict and object keys count only when their value is
+a constant (a mapping of words to words or numbers), never when it is code or a structure.
+
+What is legitimately such a collection (interface strings shown to the user, names a protocol
+or an export format defines, settings read from config) is allowed by exact file and symbol in
+ALLOWED below, each with its reason. A symbol is the name the collection is assigned to, or the
+function or class it sits in; `<module>` for an anonymous one at the top level.
+
+  python3 scripts/check_vocabularies.py            check the tree (exit 1 on a finding)
+  python3 scripts/check_vocabularies.py --all      also print what ALLOWED lets through
+  python3 scripts/check_vocabularies.py FILE...    check these files only
+  python3 scripts/check_vocabularies.py --root DIR  check another checkout
+"""
+from __future__ import annotations
+
+import ast
+import functools
+import os
+import re
+import subprocess
+import sys
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MIN_WORDS = 4
+
+# Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
+ALLOWED: dict[tuple[str, str], str] = {
+    ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
+    ("scripts/check_vocabularies.py", "_PY_CONSUMERS"): "Python function names a table may be handed to",
+    ("scripts/check_vocabularies.py", "_PY_RE_FUNCS"): "the names of Python's re functions",
+    ("scripts/check_vocabularies.py", "_js_const"): "tree-sitter's JavaScript node types",
+    ("scripts/check_vocabularies.py", "scan_js.visit.kind"): "tree-sitter's JavaScript node types",
+    ("gmail-importer/gmail_backup.py", "IMG_EXT"): "file extensions, MIME types or file-system names",
+    ("gmail-importer/gmail_backup.py", "_Html2Md.SKIP"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("gmail-importer/gmail_backup.py", "_Html2Md.BLOCK"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("gmail-importer/gmail_backup.py", "SENDER_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/engine.py", "Engine._scope_namespaces"): "graph namespace prefixes",
+    ("graph-tools/engine.py", "Engine.VIEW_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/evidence.py", "STRONG_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/graph_view.py", "STRINGS"): "interface text shown to the user (i18n output)",
+    ("graph-tools/graph_view.py", "PAGE_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/graph_view.py", "_MONTHS"): "interface text shown to the user (i18n output)",
+    ("graph-tools/graphs_api.py", "VIEWS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/graphs_api.py", "Graphs._meetings"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/graphs_api.py", "CATALOG"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/network.py", "<module>"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graph-tools/people_link.py", "PeopleLink.resolve"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graphiti-feeder/gmail_feeder.py", "SENDER_TIERS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("graphiti/memgraph/graphiti_memgraph/driver.py", "RANGE_INDEXES"): "Memgraph schema: labels and properties",
+    ("graphiti/memgraph/graphiti_memgraph/driver.py", "EDGE_INDEXES"): "Memgraph schema: labels and properties",
+    ("graphiti/memgraph/graphiti_memgraph/driver.py", "TEXT_INDEXES"): "file extensions, MIME types or file-system names",
+    ("graphiti/memgraph/graphiti_memgraph/driver.py", "MemgraphDriver._ddl"): "Memgraph's own error messages, to retry a lock conflict",
+    ("graphiti/memgraph/graphiti_memgraph/search.py", "TEXT_FIELDS"): "file extensions, MIME types or file-system names",
+    ("openclaw/skills/garmin/garmin_monitor.py", "build_ai_context"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/gmail/gmail.py", "main.meta"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("openclaw/skills/gmail/gmail.py", "main.m"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("openclaw/skills/google-actions/sidecar.py", "FIELDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/google-actions/sidecar.py", "gmail_call"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people.py", "SOURCES"): "interface text shown to the user (i18n output)",
+    ("openclaw/skills/people-registry/people_notes.py", "MANAGED"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_notes.py", "SOURCE_LABEL"): "interface text shown to the user (i18n output)",
+    ("openclaw/skills/people-registry/people_notes.py", "YAML_WORDS"): "YAML 1.1's boolean literals, quoted so a note keeps its value",
+    ("openclaw/skills/people-registry/people_notes.py", "Sync.__init__.s"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_notes.py", "Sync.read_back"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_notes.py", "Sync.project.new_written"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_registry.py", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_registry.py", "Registry.merge"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_registry.py", "Registry.find"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/people-registry/people_seed.py", "seed.n"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/proactive/proactive.py", "LABEL"): "interface text shown to the user (i18n output)",
+    ("openclaw/skills/proactive/proactive_config.py", "FEATURES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/proactive/proactive_config.py", "DAYS"): "the config's own day and time-unit values",
+    ("openclaw/skills/proactive/proactive_config.py", "DEFAULTS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/promises/promises.py", "source.kind"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/promises/promises.py", "main.status"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/promises/promises_store.py", "SCHEMA"): "SQL schema of the promises store",
+    ("openclaw/skills/rag-query/query.py", "VALID_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/self-admin/selfadmin.py", "VERBS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/self-admin/selfadmin.py", "OPTIONS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/self-admin/selfadmin.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/telegram-chats/tgchats.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("proactive/common.py", "DAYS_INDEX"): "the config's own day and time-unit values",
+    ("proactive/common.py", "INBOX_TITLES"): "interface text shown to the user (i18n output)",
+    ("proactive/context.py", "CONTEXT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("proactive/promises_sync.py", "MEETING_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("proactive/promises_sync.py", "CHAT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("scripts/audit/collect.py", "collect_meta"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/audit/ledger.py", "KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/audit/scan.py", "IMAGE_MAGIC"): "image format names by magic number",
+    ("scripts/audit/scan.py", "EXIF_TAGS"): "EXIF tag names",
+    ("scripts/backup.py", "COUNT_QUERIES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/backup.py", "GRAPH_WRITER_JOBS"): "service, module, package or step ids",
+    ("scripts/backup.py", "MISSING_IN_THIS_SQLITE"): "SQLite's own error messages for a missing extension",
+    ("scripts/changelog.py", "SECTIONS"): "conventional-commit types and their release-note headings",
+    ("scripts/ci-changes.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/docs_check.py", "CHECKED"): "file extensions, MIME types or file-system names",
+    ("scripts/graph_reembed.py", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/graph_reembed.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/healthcheck.py", "EXPECTED_CONTAINERS"): "service, module, package or step ids",
+    ("scripts/healthcheck.py", "FRESHNESS_H"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/healthcheck.py", "KEY_MODULE"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/import-export.py", "TG_KIND"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/import-export.py", "TG_HTML_LABEL"): "interface text shown to the user (i18n output)",
+    ("scripts/installer.py", "SECRET_NAME"): "the naming convention of this project's own secret settings",
+    ("scripts/installer.py", "AI_PROVIDERS"): "service, module, package or step ids",
+    ("scripts/installer.py", "MODULES"): "service, module, package or step ids",
+    ("scripts/installer.py", "ON_DEMAND"): "service, module, package or step ids",
+    ("scripts/installer.py", "STATES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/installer.py", "Asker.yes"): "the answers file's boolean values",
+    ("scripts/installer.py", "module_login"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/installer.py", "doctor_core"): "service, module, package or step ids",
+    ("scripts/jobs.py", "DOW"): "the config's own day and time-unit values",
+    ("scripts/jobs.py", "SPAN_UNITS"): "the config's own day and time-unit values",
+    ("scripts/jobs.py", "KNOWN"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/maps_timeline.py", "analyze.P"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/maps_timeline.py", "analyze.tot"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/maps_upload.py", "merge.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/mcp-probe.py", "CALLS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/mcp-probe.py", "main.init"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/pins.py", "compose_services"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/pins.py", "pinned_versions"): "service, module, package or step ids",
+    ("scripts/render-openclaw.py", "EXEC_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/salience.py", "CATEGORY_WEIGHT"): "the product's own fact categories and their weights",
+    ("scripts/salience.py", "CATEGORY_DESCRIPTIONS"): "definitions of the product's own fact categories, embedded as prototypes (an instruction, not words to match)",
+    ("scripts/setup_boot.py", "STEPS"): "service, module, package or step ids",
+    ("scripts/setup_boot.py", "Boot.assistant.provider"): "service, module, package or step ids",
+    ("scripts/stack-init.py", "SCOPES"): "service, module, package or step ids",
+    ("scripts/stack-init.py", "SCOPE_SERVICES"): "service, module, package or step ids",
+    ("scripts/stack-init.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/subscription_signin.py", "CLAUDE"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/subscription_signin.py", "CHATGPT"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/third-party-licenses.py", "PYPI"): "service, module, package or step ids",
+    ("scripts/third-party-licenses.py", "PROGRAMS"): "service, module, package or step ids",
+    ("scripts/third-party-licenses.py", "DEBIAN"): "service, module, package or step ids",
+    ("scripts/third-party-licenses.py", "COPYLEFT"): "SPDX licence identifiers",
+    ("scripts/update-check.py", "components"): "service, module, package or step ids",
+    ("scripts/update-check.py", "components.own"): "service, module, package or step ids",
+    ("scripts/update-check.py", "ALERTING_SEVERITIES"): "GitHub advisory severity levels",
+    ("scripts/update-check.py", "SEVERITY_RANK"): "GitHub advisory severity levels",
+    ("scripts/whatsapp-render.py", "IMG_EXT"): "file extensions, MIME types or file-system names",
+    ("scripts/whatsapp-render.py", "AUD_EXT"): "file extensions, MIME types or file-system names",
+    ("secrets-panel/app.py", "PAY_FIELDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("secrets-panel/app.py", "Handler.selfadmin_get.chosen"): "interface text shown to the user (i18n output)",
+    ("secrets-panel/app.py", "GOOGLE_SCOPES"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("secrets-panel/app.py", "InternalHandler.do_GET"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/appops.py", "_card.card"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/appops.py", "view.pay"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/appops.py", "view.w"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/appops.py", "publish_devices.items"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/cdpfill.py", "INSPECT"): "JavaScript identifiers of the page helper",
+    ("selfadmin/cdpfill.py", "CLICK"): "JavaScript identifiers of the page helper",
+    ("selfadmin/cdpfill.py", "FIND"): "HTML autocomplete tokens and input types (the HTML standard)",
+    ("selfadmin/cdpfill.py", "op_pay_fill"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/codeprop.py", "DENY"): "path rules with the descriptions shown to the owner",
+    ("selfadmin/codeprop.py", "patch_paths.m"): "git diff's own rename/copy headers",
+    ("selfadmin/codeprop.py", "v_propose"): "git diff's own markers",
+    ("selfadmin/execute.py", "v_logs.unit"): "the config's own day and time-unit values",
+    ("selfadmin/ops.py", "DECISION_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/ops.py", "Ops.write_result.out"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/payments.py", "BRANDS"): "card networks of the card-number prefix table, shown to the owner",
+    ("selfadmin/payments.py", "REPLY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("selfadmin/payments.py", "FIELDS_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("selfadmin/payments.py", "OUTCOME_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("selfadmin/payments.py", "v_fill"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/payments.py", "SETTINGS_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("selfadmin/payments.py", "publish.log"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/selfupdate.py", "SKIP_DIRS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/selfupdate.py", "UPDATE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("selfadmin/selfupdate.py", "public_status.out"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/selfupdate.py", "report"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/verbs.py", "TOP_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/verbs.py", "COMMIT_SUBJECT"): "conventional-commit types",
+    ("selfadmin/verbs.py", "MODULES_SWITCHABLE"): "service, module, package or step ids",
+    ("selfadmin/verbs.py", "SERVICES_RESTARTABLE"): "service, module, package or step ids",
+    ("setup/build.mjs", "EXPORT"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/build.mjs", "TOP_NAME"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "ALLOWED_TAGS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "SVG_TAGS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "BAD_ATTRS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "URL_PARTS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "KEYWORDS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "BLOCK_AFTER"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/check-network.mjs", "HTML_TAGS"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("setup/e2e/mock/providers.mjs", "PROVIDER_CORS"): "fixtures of the setup page's e2e mock",
+    ("setup/e2e/mock/providers.mjs", "STEP_IDS"): "fixtures of the setup page's e2e mock",
+    ("setup/e2e/mock/providers.mjs", "createAnswer.error"): "fixtures of the setup page's e2e mock",
+    ("setup/e2e/mock/providers.mjs", "mockAll.error"): "fixtures of the setup page's e2e mock",
+    ("setup/e2e/mock/providers.mjs", "mockAll.action"): "fixtures of the setup page's e2e mock",
+    ("setup/src/ai.js", "AI_CHOICES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("setup/src/progress.js", "PROGRESS_LABELS"): "interface text shown to the user (i18n output)",
+    ("setup/src/progress.js", "PROGRESS_TEXT"): "file extensions, MIME types or file-system names",
+    ("setup/src/progress.js", "renderProgress"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("setup/src/wire.js", "EVENT_TAGS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("setup/src/wire.js", "OPS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("stack/dockerproxy/proxy.py", "DENY_READS"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("stack/dockerproxy/proxy.py", "CONTAINER_VERBS"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("stack/setup/status.py", "STEP_IDS"): "service, module, package or step ids",
+    ("suslik/meetings/server/app/fireflies.py", "Importer._poll.out"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/looks.py", "SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/meetings/server/app/main.py", "public_job.keys"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/main.py", "create_app.assign_lines.keys"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/match.py", "SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/meetings/server/app/people.py", "ALIAS_SOURCES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/people.py", "KIND_SOURCES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/people.py", "SOURCE_ORDER"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/people.py", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/resumable.py", "META_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/speakers.py", "line_target"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/meetings/server/app/suggest.py", "describe.head"): "confidence levels and the words shown for them",
+    ("suslik/meetings/server/app/summarize.py", "SUMMARY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/meetings/server/app/voice_tasks.py", "STEPS"): "service, module, package or step ids",
+    ("suslik/meetings/server/tools/voice_eval.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "OPTION"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.kind"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.items"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "PARAMETERS.properties.fields"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "WIDGET_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/scripts/avatar-sheet.mjs", "TOPICS"): "sample inputs of a design script",
+    ("suslik/scripts/features.py", "KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/scripts/features.py", "report.other"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/activity.js", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/activity.js", "s"): "file extensions, MIME types or file-system names",
+    ("suslik/src/activity.js", "noteName"): "file extensions, MIME types or file-system names",
+    ("suslik/src/activity.js", "fallbackLabel"): "interface text shown to the user (i18n output)",
+    ("suslik/src/background.js", "STATUS"): "interface text shown to the user (i18n output)",
+    ("suslik/src/background.js", "DOC_EXT"): "file extensions, MIME types or file-system names",
+    ("suslik/src/bridge.js", "ATTACHMENT_BLOCKS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/bridge.js", "isInternalRow"): "OpenClaw's own fixed English markers on system rows (its format)",
+    ("suslik/src/bridge.js", "kinds"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/cards.js", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/cards.js", "FIELD_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/cards.js", "LIMITS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/cards.js", "DEFAULT_SUBMIT"): "interface text shown to the user (i18n output)",
+    ("suslik/src/cards.js", "WORDS.ru.submit"): "interface text shown to the user (i18n output)",
+    ("suslik/src/chat-look.js", "CATEGORY_COLORS"): "interface text shown to the user (i18n output)",
+    ("suslik/src/chat-look.js", "MAIN_LOOK"): "interface text shown to the user (i18n output)",
+    ("suslik/src/circle-names.js", "SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/circle-names.js", "kind"): "interface text shown to the user (i18n output)",
+    ("suslik/src/diagnostics.js", "FIELDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/dossier.js", "OUTPUT"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/dossier.js", "exclude"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/file-types.js", "FILE_TYPES"): "file extensions, MIME types or file-system names",
+    ("suslik/src/file-types.js", "EXT"): "file extensions, MIME types or file-system names",
+    ("suslik/src/file-types.js", "fileType"): "file extensions, MIME types or file-system names",
+    ("suslik/src/files.js", "p"): "file extensions, MIME types or file-system names",
+    ("suslik/src/find-text.js", "TYPE_LABELS"): "interface text shown to the user (i18n output)",
+    ("suslik/src/find-text.js", "FIND_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/find.js", "NON_OWNER_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/find.js", "PRIOR_SHORT"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/find.js", "TEXT_EXT"): "file extensions, MIME types or file-system names",
+    ("suslik/src/find.js", "ACTIONS"): "interface text shown to the user (i18n output)",
+    ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.folders.items.properties.chats"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.folders.items.required"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "ORGANISE_SCHEMA.properties.merge"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "RETITLE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "SIMILAR_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "ASSIGN_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/inbox.js", "TARGET"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/live.js", "event"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/live.js", "SPEAKER_NAME"): "the live protocol's speaker ids and their labels",
+    ("suslik/src/meeting-context.js", "day"): "Intl.DateTimeFormat options",
+    ("suslik/src/meetings-proxy.js", "PASS_REQUEST"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("suslik/src/meetings-proxy.js", "DROP_RESPONSE"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("suslik/src/mentions.js", "MENTION_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/mentions.js", "REFS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/mentions.js", "want"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("suslik/src/naming.js", "SYSTEM_USER"): "OpenClaw's own fixed English markers on system rows (its format)",
+    ("suslik/src/naming.js", "ICON_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/openclaw.js", "CLIENT"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("suslik/src/secrets.js", "options"): "interface text shown to the user (i18n output)",
+    ("suslik/src/telegram-format.js", "s"): "URL schemes",
+    ("suslik/src/telegram-format.js", "visibleLength"): "HTML entity names",
+    ("suslik/src/telegram-mirror.js", "postFile"): "file extensions, MIME types or file-system names",
+    ("suslik/src/tts.js", "TTS_VOICES"): "interface text shown to the user (i18n output)",
+    ("suslik/src/widgets.js", "EXTERNAL"): "file extensions, MIME types or file-system names",
+    ("suslik/src/widgets.js", "checkScripts"): "HTML and JavaScript grammar (tags, attributes, keywords)",
+    ("suslik/src/widgets.js", "LINK_PERMISSIONS"): "permission-policy feature names",
+    ("suslik/src/workspace-docs.js", "LANG"): "file extensions, MIME types or file-system names",
+    ("telegram-backup/bin/build-vault.py", "TYPE_DIR"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("telegram-backup/bin/build-vault.py", "TYPE_LABEL"): "interface text shown to the user (i18n output)",
+    ("telegram-backup/bin/build-vault.py", "IMG_EXT"): "file extensions, MIME types or file-system names",
+    ("telegram-backup/bin/build-vault.py", "AUD_EXT"): "file extensions, MIME types or file-system names",
+    ("telegram-backup/bin/tg-html-import.py", "FOLDERS"): "folder names of Telegram's HTML export",
+    ("telegram-backup/bin/tg-html-import.py", "KIND"): "folder names of Telegram's HTML export and media kinds",
+    ("telegram-backup/bin/tg-html-import.py", "IMG"): "file extensions, MIME types or file-system names",
+    ("telegram-backup/bin/tg-textlog-import.py", "EXT_MARK"): "file extensions, MIME types or file-system names",
+    ("whatsapp-importer/wa_increments.py", "_MEDIA"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("whatsapp-importer/wa_increments.py", "Merger.__init__.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("whatsapp-importer/wa_increments.py", "Merger._chat"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("whatsapp-importer/wa_increments.py", "_MEDIA_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+}
+
+# Fixtures and expected values of the test suites are inputs, not matchers.
+TEST_PARTS = ("tests/", "test/", "/tests/", "/test/")
+SKIP_PARTS = ("node_modules/", "/vendor/", "vendor/")
+
+_WORDLIKE = re.compile(r"^[^\W\d_]+(?:[-'’ ][^\W\d_]+)*$")
+_CAMEL = re.compile(r"[a-z][A-Z]")
+
+
+def wordlike(s: str, caps: bool = False) -> bool:
+    """Letters only, any script; a phrase of up to three words (a longer one is a message). Not an
+    identifier (camelCase) and, in a collection, not a protocol constant in capitals (GET, EUR,
+    HIGH); an alternative of a pattern in capitals (NFT|HR) still counts."""
+    s = s.strip()
+    return (bool(s) and bool(_WORDLIKE.match(s)) and not _CAMEL.search(s) and len(s.split()) <= 3
+            and (caps or not (len(s) > 1 and s.upper() == s)))
+
+
+@dataclass
+class Finding:
+    path: str
+    line: int
+    symbol: str
+    kind: str
+    words: list[str]
+
+    def __str__(self) -> str:
+        sample = ", ".join(repr(w) for w in self.words[:6]) + (", …" if len(self.words) > 6 else "")
+        return f"{self.path}:{self.line}: {self.kind} `{self.symbol}` holds {len(self.words)} words: {sample}"
+
+
+# ── regular expressions ──────────────────────────────────────────────────────────────────────────
+try:
+    import re._parser as _sre_parse  # Python 3.11+
+    import re._constants as _sre_c
+except ImportError:  # pragma: no cover - Python 3.10
+    import sre_parse as _sre_parse  # type: ignore[no-redef]
+    import sre_constants as _sre_c  # type: ignore[no-redef]
+
+
+def _leading_word(items) -> str:
+    """The literal text an alternative starts with (letters only, in order)."""
+    out = []
+    for op, av in items:
+        if op is _sre_c.LITERAL:
+            ch = chr(av)
+            if not (ch.isalpha() or ch in "-'’ "):
+                break
+            out.append(ch)
+        elif op is _sre_c.AT:
+            continue
+        elif op is _sre_c.SUBPATTERN and not out:
+            inner = _leading_word(av[-1])
+            if not inner:
+                break
+            out.append(inner)
+            break
+        else:
+            break
+    return "".join(out).strip()
+
+
+def regex_words(pattern: str) -> list[str]:
+    """Word-like literal alternatives of every alternation in `pattern` (empty if not a regex)."""
+    if "|" not in pattern:
+        return []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = _sre_parse.parse(pattern)
+    except Exception:  # noqa: BLE001 - not a Python-compatible pattern: split the top level
+        return [w for w in (p.strip("()^$\\b?:") for p in pattern.split("|")) if wordlike(w) and len(w) >= 2]
+    words: list[str] = []
+
+    def walk(items):
+        for op, av in items:
+            if op is _sre_c.BRANCH:
+                for alt in av[1]:
+                    w = _leading_word(alt)
+                    if len(w) >= 2 and wordlike(w, caps=True):
+                        words.append(w)
+                    walk(alt)
+            elif op is _sre_c.SUBPATTERN:
+                walk(av[-1])
+            elif op in (_sre_c.MAX_REPEAT, _sre_c.MIN_REPEAT, getattr(_sre_c, "POSSESSIVE_REPEAT", None)):
+                walk(av[-1])
+            elif op in (_sre_c.ASSERT, _sre_c.ASSERT_NOT):
+                walk(av[-1])
+    walk(tree)
+    return words
+
+
+# ── Python ───────────────────────────────────────────────────────────────────────────────────────
+# Calls a literal collection may be handed to and still be a table of words: building a set, a
+# sorted tuple, an alternation joined from words, a prefix or suffix test. A collection handed to
+# any other call is an argument list (argv, a payload), not a table.
+_PY_CONSUMERS = {"set", "frozenset", "tuple", "list", "sorted", "dict", "join", "startswith", "endswith",
+                 "any", "all", "fromkeys", "enumerate", "zip"}
+_PY_RE_FUNCS = {"compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer"}
+_PY_RE_MODULES = {"re", "regex"}
+
+
+def _is_split_literal(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "split"
+            and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
+
+
+def _py_const(node) -> bool:
+    """A constant, or a collection of nothing but constants (any depth)."""
+    if isinstance(node, ast.Constant) or _is_split_literal(node):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_py_const(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(k is not None and _py_const(k) and _py_const(v) for k, v in zip(node.keys, node.values))
+    if isinstance(node, ast.UnaryOp):
+        return _py_const(node.operand)
+    return False
+
+
+def _py_strings(node) -> list[str]:
+    out: list[str] = []
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        out.append(node.value)
+    elif _is_split_literal(node):
+        sep = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+        out.extend(node.func.value.value.split(sep))
+    elif isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        for e in node.elts:
+            out.extend(_py_strings(e))
+    elif isinstance(node, ast.Dict):
+        for k, v in zip(node.keys, node.values):
+            out.extend(_py_strings(k))
+            out.extend(_py_strings(v))
+    return out
+
+
+def _callee(call: ast.Call) -> str:
+    f = call.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+
+def _py_is_table(node) -> bool:
+    """A literal collection of constants that is kept as data, not sent or spread into a call."""
+    if not _py_const(node):
+        return False
+    parent = getattr(node, "_parent", None)
+    if isinstance(parent, ast.keyword):
+        return False
+    if isinstance(parent, ast.Call) and node is not parent.func:
+        return _callee(parent) in _PY_CONSUMERS
+    if isinstance(parent, (ast.Return, ast.Yield, ast.Await)) and isinstance(node, ast.Dict):
+        return False
+    return True
+
+
+def _re_call(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _PY_RE_FUNCS
+            and isinstance(node.func.value, ast.Name) and node.func.value.id in _PY_RE_MODULES)
+
+
+class _PyScan(ast.NodeVisitor):
+    def __init__(self, path: str, js=None):
+        self.js = js
+        self.path = path
+        self.scope: list[str] = []
+        self.target: str | None = None
+        self.findings: list[Finding] = []
+        self._inside = 0
+
+    def _symbol(self) -> str:
+        return self.target or ".".join(self.scope) or "<module>"
+
+    def _def(self, node):
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _def
+
+    def _assign(self, node, targets):
+        names = [t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None for t in targets]
+        prev = self.target
+        name = next((n for n in names if n), None)
+        self.target = ".".join([*self.scope, name]) if name else None
+        self.generic_visit(node)
+        self.target = prev
+
+    def visit_Assign(self, node):
+        self._assign(node, node.targets)
+
+    def visit_AnnAssign(self, node):
+        self._assign(node, [node.target])
+
+    def _collection(self, node, kind):
+        if not self._inside and _py_is_table(node):
+            words = [w.strip() for w in _py_strings(node) if wordlike(w)]
+            if len(words) >= MIN_WORDS:
+                self.findings.append(Finding(self.path, node.lineno, self._symbol(), kind, words))
+            self._inside += 1
+            self.generic_visit(node)
+            self._inside -= 1
+            return
+        self.generic_visit(node)
+
+    def visit_Set(self, node):
+        self._collection(node, "set")
+
+    def visit_List(self, node):
+        self._collection(node, "list")
+
+    def visit_Tuple(self, node):
+        self._collection(node, "tuple")
+
+    def visit_Dict(self, node):
+        self._collection(node, "dict")
+
+    def _regex(self, node: ast.Constant):
+        words = regex_words(node.value)
+        if len(words) >= MIN_WORDS:
+            self.findings.append(Finding(self.path, node.lineno, self._symbol(), "regex", words))
+
+    def visit_Call(self, node):
+        if _is_split_literal(node):
+            self._collection(node, "split string")
+            return
+        self.generic_visit(node)
+
+    def visit_Expr(self, node):
+        if isinstance(node.value, ast.Constant):
+            return  # a docstring
+        self.generic_visit(node)
+
+    def visit_JoinedStr(self, node):
+        """An f-string used as a pattern (rf"(?:hi|hey|hello)\\s+({NAME})"): its constant parts, with
+        each substitution standing in as one opaque group."""
+        parent = getattr(node, "_parent", None)
+        if isinstance(parent, ast.Call) and not _re_call(parent):
+            return  # a message being built
+        text = "".join(v.value if isinstance(v, ast.Constant) else "(?:x)" for v in node.values)
+        if "|" in text:
+            self._regex(ast.Constant(text, lineno=node.lineno))
+
+    def visit_Constant(self, node):
+        if not isinstance(node.value, str) or "|" not in node.value and "function" not in node.value:
+            return
+        parent = getattr(node, "_parent", None)
+        if isinstance(parent, ast.Call) and not _re_call(parent) and _callee(parent) not in _PY_CONSUMERS:
+            return  # a message, a usage line, a format: printed, not matched
+        if isinstance(parent, ast.Attribute) and parent.attr == "join":
+            return  # the separator of "|".join(...): the joined collection is checked itself
+        if node.value.lstrip().startswith("|"):
+            return  # a Markdown table row
+        if self.js is not None and len(node.value) > 40 and ("function" in node.value or "=>" in node.value):
+            js_tree = self.js.parse(node.value.encode("utf-8"))
+            if not js_tree.root_node.has_error:
+                for f in scan_js(self.path, node.value, self.js):
+                    self.findings.append(Finding(self.path, node.lineno + f.line - 1, self._symbol(), "embedded " + f.kind, f.words))
+                return
+        self._regex(node)
+
+
+def scan_python(path: str, text: str, js=None) -> list[Finding]:
+    try:
+        tree = ast.parse(text, filename=path)
+    except SyntaxError:
+        return []
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            child._parent = parent  # type: ignore[attr-defined]
+    s = _PyScan(path, js)
+    s.visit(tree)
+    return s.findings
+
+
+# ── JavaScript ───────────────────────────────────────────────────────────────────────────────────
+@functools.cache
+def _js_parser():
+    try:
+        import tree_sitter
+        import tree_sitter_javascript
+    except ImportError:
+        return None
+    return tree_sitter.Parser(tree_sitter.Language(tree_sitter_javascript.language()))
+
+
+def _text(node, src: bytes) -> str:
+    return src[node.start_byte:node.end_byte].decode("utf-8", "replace")
+
+
+def _js_string(node, src: bytes) -> str | None:
+    if node.type == "string":
+        return _text(node, src)[1:-1]
+    if node.type == "template_string" and not any(c.type == "template_substitution" for c in node.children):
+        return _text(node, src)[1:-1]
+    return None
+
+
+def _js_split_literal(node, src) -> bool:
+    if node.type != "call_expression":
+        return False
+    fn = node.child_by_field_name("function")
+    if fn is None or fn.type != "member_expression":
+        return False
+    prop, obj = fn.child_by_field_name("property"), fn.child_by_field_name("object")
+    return prop is not None and _text(prop, src) == "split" and obj is not None and _js_string(obj, src) is not None
+
+
+def _js_const(node, src) -> bool:
+    if node.type in ("string", "number", "true", "false", "null", "regex") or _js_split_literal(node, src):
+        return True
+    if node.type == "template_string":
+        return _js_string(node, src) is not None
+    if node.type == "unary_expression":
+        return all(_js_const(c, src) for c in node.named_children)
+    if node.type in ("array", "object"):
+        kids = [c for c in node.named_children if c.type != "comment"]
+        return all(_js_const(c, src) for c in kids)
+    if node.type == "pair":
+        v = node.child_by_field_name("value")
+        return v is not None and _js_const(v, src)
+    return False
+
+
+def _js_strings(node, src) -> list[str]:
+    out: list[str] = []
+    s = _js_string(node, src)
+    if s is not None:
+        out.append(s)
+    elif node.type == "array":
+        for c in node.named_children:
+            out.extend(_js_strings(c, src))
+    elif node.type == "object":
+        for c in node.named_children:
+            if c.type != "pair":
+                continue
+            k, v = c.child_by_field_name("key"), c.child_by_field_name("value")
+            if k is not None:
+                ks = _js_string(k, src)
+                out.append(ks if ks is not None else _text(k, src))
+            if v is not None:
+                out.extend(_js_strings(v, src))
+    elif _js_split_literal(node, src):
+        obj = node.child_by_field_name("function").child_by_field_name("object")
+        out.extend(_js_string(obj, src).split())
+    return out
+
+
+def _js_is_table(node, src) -> bool:
+    if not _js_const(node, src):
+        return False
+    parent = node.parent
+    if parent is not None and parent.type == "arguments":
+        call = parent.parent
+        return call is not None and call.type == "new_expression"
+    if parent is not None and parent.type == "return_statement" and node.type == "object":
+        return False
+    if parent is not None and parent.type == "arrow_function" and node.type == "object":
+        return False
+    return True
+
+
+def _js_symbol(node, src) -> str:
+    names = []
+    n = node.parent
+    while n is not None:
+        if n.type == "variable_declarator":
+            nm = n.child_by_field_name("name")
+            if nm is not None and nm.type == "identifier":
+                names.append(_text(nm, src))
+                break
+        if n.type in ("function_declaration", "method_definition", "class_declaration", "generator_function_declaration"):
+            nm = n.child_by_field_name("name")
+            if nm is not None:
+                names.append(_text(nm, src))
+                break
+        if n.type == "pair":
+            k = n.child_by_field_name("key")
+            if k is not None:
+                names.append(_text(k, src).strip("'\""))
+        if n.type == "assignment_expression":
+            left = n.child_by_field_name("left")
+            if left is not None:
+                names.append(_text(left, src))
+                break
+        n = n.parent
+    return ".".join(reversed(names)) or "<module>"
+
+
+def _js_new_regexp(node, src) -> str | None:
+    """The pattern string of `new RegExp("…")` / `RegExp("…")`."""
+    if node.type not in ("new_expression", "call_expression"):
+        return None
+    fn = node.child_by_field_name("constructor") or node.child_by_field_name("function")
+    if fn is None or _text(fn, src) != "RegExp":
+        return None
+    args = node.child_by_field_name("arguments")
+    first = args.named_children[0] if args is not None and args.named_children else None
+    return _js_string(first, src) if first is not None else None
+
+
+def scan_js(path: str, text: str, parser) -> list[Finding]:
+    src = text.encode("utf-8")
+    tree = parser.parse(src)
+    findings: list[Finding] = []
+
+    def regex(node, pattern):
+        words = regex_words(pattern)
+        if len(words) >= MIN_WORDS:
+            findings.append(Finding(path, node.start_point[0] + 1, _js_symbol(node, src), "regex", words))
+
+    def visit(node, inside: bool):
+        kind = {"array": "array", "object": "object"}.get(node.type)
+        if _js_split_literal(node, src):
+            kind = "split string"
+        table = bool(kind) and not inside and _js_is_table(node, src)
+        if table:
+            words = [w.strip() for w in _js_strings(node, src) if wordlike(w)]
+            if len(words) >= MIN_WORDS:
+                findings.append(Finding(path, node.start_point[0] + 1, _js_symbol(node, src), kind, words))
+        if node.type == "regex":
+            pat = node.child_by_field_name("pattern")
+            if pat is not None:
+                regex(node, _text(pat, src))
+        pattern = _js_new_regexp(node, src)
+        if pattern is not None:
+            regex(node, pattern)
+        for c in node.children:
+            visit(c, inside or table)
+    visit(tree.root_node, False)
+    return findings
+
+
+# ── the tree ─────────────────────────────────────────────────────────────────────────────────────
+def tracked_files() -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    return [p for p in out.decode().split("\0") if p]
+
+
+def is_test(path: str) -> bool:
+    name = os.path.basename(path)
+    return (path.startswith(TEST_PARTS) or any(p in path for p in TEST_PARTS[2:])
+            or name.startswith("test_") or name.endswith(("_test.py", ".test.js", ".test.mjs", ".spec.js", ".spec.mjs")))
+
+
+def scan(paths: list[str]) -> list[Finding]:
+    js = _js_parser()
+    if js is None:
+        raise SystemExit("check_vocabularies: tree-sitter-javascript is not installed (requirements-dev.txt)")
+    findings: list[Finding] = []
+    for rel in paths:
+        if is_test(rel) or any(p in rel for p in SKIP_PARTS):
+            continue
+        full = ROOT / rel
+        if rel.endswith(".py"):
+            findings += scan_python(rel, full.read_text(encoding="utf-8", errors="replace"), js)
+        elif rel.endswith((".js", ".mjs", ".cjs")):
+            findings += scan_js(rel, full.read_text(encoding="utf-8", errors="replace"), js)
+    return findings
+
+
+def main(argv: list[str]) -> int:
+    global ROOT
+    if "--root" in argv:
+        i = argv.index("--root")
+        ROOT = Path(argv[i + 1]).resolve()
+        argv = argv[:i] + argv[i + 2:]
+    show_all = "--all" in argv
+    files = [a for a in argv if not a.startswith("--")] or tracked_files()
+    findings = scan(files)
+    bad = [f for f in findings if (f.path, f.symbol) not in ALLOWED]
+    used = {(f.path, f.symbol) for f in findings}
+    for f in findings:
+        if show_all and (f.path, f.symbol) in ALLOWED:
+            print(f"allowed: {f}  ({ALLOWED[(f.path, f.symbol)]})")
+    for f in bad:
+        print(f)
+    stale = [k for k in ALLOWED if k not in used] if not argv or show_all and len(argv) == 1 else []
+    for k in stale:
+        print(f"{k[0]}: `{k[1]}` is allowed but holds no vocabulary any more: drop it from ALLOWED")
+    if bad or stale:
+        print(f"\n{len(bad)} vocabularies found. A hand-written list of words is never the answer: "
+              "see docs/NO_VOCABULARIES.md for what replaces one.", file=sys.stderr)
+        return 1
+    print(f"vocabularies: none ({len(findings)} allowed collections)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
