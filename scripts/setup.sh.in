@@ -27,6 +27,9 @@ CHECKOUT=${SUSLIK_CHECKOUT:-/opt/suslik}
 ANSWERS=${SUSLIK_ANSWERS_FILE:-/etc/suslik/answers.env}
 OS_RELEASE=${SUSLIK_OS_RELEASE:-/etc/os-release}
 APT_DIR=${SUSLIK_APT_DIR:-/etc/apt}
+MEMINFO=${SUSLIK_MEMINFO:-/proc/meminfo}
+FSTAB=${SUSLIK_FSTAB:-/etc/fstab}
+SWAPFILE=${SUSLIK_SWAPFILE:-/suslik.swap}
 DRY=${SUSLIK_DRY_RUN:-}
 USAGE='usage: setup.sh <setup code from the setup page>'
 
@@ -127,6 +130,37 @@ act() {
 
 step_boot() {
   echo "Suslik setup $VERSION"
+  swap_space
+}
+
+# Under 8 GB of memory and no swap at all: a 2 GB swap file, so that a memory peak slows the machine
+# down instead of hanging it. The stack's first answer takes a 4 GB server to about 3.1 GB used
+# (setup e2e run 45565839536), and cloud images come without swap; a 4 GB cloud server that peaked
+# stopped answering, ssh included. Only with 12 GB free on /; never a failure of setup.
+swap_space() {
+  swap_kb=$(awk '/^SwapTotal:/ {print $2}' "$MEMINFO" 2>/dev/null || echo 0)
+  mem_kb=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2>/dev/null || echo 0)
+  if [ "${swap_kb:-0}" -gt 0 ] || [ "${mem_kb:-0}" -ge 7800000 ] || [ "${mem_kb:-0}" -eq 0 ]; then
+    return 0
+  fi
+  free_kb=$(df -Pk / 2>/dev/null | awk 'NR == 2 {print $4}')
+  if [ "${free_kb:-0}" -lt 12000000 ]; then
+    echo "No swap file: under 12 GB free on /"
+    return 0
+  fi
+  echo "Adding a 2 GB swap file ($SWAPFILE): $((mem_kb / 1024)) MB of memory and no swap"
+  if ! { act fallocate -l 2G "$SWAPFILE" && act chmod 600 "$SWAPFILE" && act mkswap "$SWAPFILE" && act swapon "$SWAPFILE"; }; then
+    echo "Could not add the swap file; going on without it"
+    act rm -f "$SWAPFILE" || true
+    return 0
+  fi
+  if ! grep -qs "^$SWAPFILE " "$FSTAB"; then
+    if [ -n "$DRY" ]; then
+      echo "would add to $FSTAB: $SWAPFILE none swap sw 0 0"
+    else
+      echo "$SWAPFILE none swap sw 0 0" >>"$FSTAB"
+    fi
+  fi
 }
 
 # -- docker -----------------------------------------------------------------------------------

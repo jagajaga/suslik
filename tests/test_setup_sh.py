@@ -71,7 +71,8 @@ def env(tmp_path):
     e = {"PATH": f"{bindir}:/usr/bin:/bin", "STUB_LOG": str(log), "SUSLIK_DRY_RUN": "1",
          "SUSLIK_SETUP_STATE": str(tmp_path / "state"), "SUSLIK_CHECKOUT": str(tmp_path / "opt"),
          "SUSLIK_ANSWERS_FILE": str(tmp_path / "answers.env"), "SUSLIK_OS_RELEASE": str(osr),
-         "HOME": str(tmp_path)}
+         "HOME": str(tmp_path), "SUSLIK_MEMINFO": str(tmp_path / "meminfo"), "SUSLIK_FSTAB": str(tmp_path / "fstab")}
+    (tmp_path / "meminfo").write_text("MemTotal:        3905000 kB\nSwapTotal:       1048572 kB\n")
     return type("E", (), {"script": path, "env": e, "state": tmp_path / "state", "log": log, "tmp": tmp_path})
 
 
@@ -310,3 +311,29 @@ def test_handover_fails_when_the_boot_script_is_missing(env):
     assert r.returncode == 1
     assert "Paste this address" not in r.stdout
     assert "setup_boot.py is missing" in r.stderr
+
+
+# A machine without swap under 8 GB gets a 2 GB swap file (run 45565839536: a 4 GB cloud server
+# without swap stopped answering during its first answer); with swap, or 8 GB, nothing.
+def _meminfo(env, mem_kb, swap_kb):
+    (env.tmp / "meminfo").write_text(f"MemTotal:        {mem_kb} kB\nSwapTotal:       {swap_kb} kB\n")
+
+
+def test_a_machine_without_swap_gets_a_swap_file(env):
+    _meminfo(env, 3905000, 0)
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    for cmd in ("fallocate -l 2G /suslik.swap", "chmod 600 /suslik.swap", "mkswap /suslik.swap", "swapon /suslik.swap"):
+        assert f"would run: {cmd}" in lines, cmd
+    assert f"would add to {env.tmp / 'fstab'}: /suslik.swap none swap sw 0 0" in lines
+    assert progress(env)[:2] == ["boot running", "boot done"]
+
+
+@pytest.mark.parametrize("mem_kb,swap_kb", [(3905000, 1048572), (8000000, 0)])
+def test_swap_or_8_gb_means_no_swap_file(env, mem_kb, swap_kb):
+    _meminfo(env, mem_kb, swap_kb)
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert "suslik.swap" not in r.stdout and "swap file" not in r.stdout
+
