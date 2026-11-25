@@ -22,6 +22,9 @@
 //                            (--no-telegram: the app only)
 //   resync <chatId> [limit]   read the chat's last transcript rows again (default 200): files its replies
 //                            named that were not attached then (e.g. from the bot's workspace) are attached now
+//   live status      live calls a deploy would cut: one line of JSON {active, sessions [{id, state, mode, app,
+//                            startedAt, lastSeenSecondsAgo, segments, active}]}; exit 3 while one is going on
+//                            (open and heard from in the last 10 min, or being saved), else 0 (deploy/deploy.sh)
 //   merge-duplicates [--apply]   bot replies shown twice (a run's rows plus a copy of its joined final text):
 //                            lists each copy and the message it merges into; --apply merges them (card, star,
 //                            files, quotes move over) and removes the copies on every device
@@ -30,6 +33,7 @@ import qrcode from 'qrcode-terminal';
 import { loadConfig } from './config.js';
 import { openDb } from './db.js';
 import { Auth, matchTotp, newTotpSecret, otpauthUri, base32Encode } from './auth.js';
+import { liveStatus } from './live.js';
 
 const config = loadConfig();
 const db = openDb(config.dbPath);
@@ -136,10 +140,17 @@ switch (cmd) {
     console.log(JSON.stringify(await r.json()));
     break;
   }
+  case 'live': {
+    if (arg !== 'status') { console.error('usage: suslik-admin live status'); process.exit(2); }
+    const st = liveStatus(db);
+    console.log(JSON.stringify(st));
+    db.close();
+    process.exit(st.active ? 3 : 0);
+  }
   case 'notify-test':
     console.log(JSON.stringify(await internal('POST', '/internal/notify-test', arg ? { deviceId: Number(arg) } : {}), null, 2));
     break;
   default:
-    console.log('commands: set-password | enroll-totp | devices | revoke <id> | status | resync <chatId> [limit] | merge-duplicates [--apply] | test-user create|list|delete | pair-code | setup-owner | notify-test [deviceId] | tts usage|grant <id> | folders [organise] <userId>');
+    console.log('commands: set-password | enroll-totp | devices | revoke <id> | status | resync <chatId> [limit] | merge-duplicates [--apply] | test-user create|list|delete | pair-code | setup-owner | notify-test [deviceId] | live status | tts usage|grant <id> | folders [organise] <userId>');
 }
 db.close();

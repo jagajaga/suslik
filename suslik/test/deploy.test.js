@@ -21,15 +21,25 @@ const TOKEN = 'upload-token-0123456789abcdef';
  * a `run` mounting a path containing "/missing" fails (no such host folder), `ps` prints `holders`, and what the
  * token write gets on stdin is kept apart. The meetings env file is a readable local file unless `env` names another.
  * With `plugin: false` the fake has no `compose` command, and a fake standalone `docker-compose` logs as "docker-compose …".
+ * Live calls: `live` lists what each `suslik-admin live status` prints in turn (the last one repeats; none: no gateway
+ * container runs), `fallback` what the old image's database query prints.
  */
-function deploy (env, { holders = '', meetingsEnv = `UPLOAD_TOKEN=${TOKEN}\n`, plugin = true } = {}) {
+function deploy (env, { holders = '', meetingsEnv = `UPLOAD_TOKEN=${TOKEN}\n`, plugin = true, live = null, fallback = '', args = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-deploy-'));
   const log = path.join(dir, 'docker.log');
   const stdin = path.join(dir, 'token.stdin');
   fs.writeFileSync(path.join(dir, 'meetings.env'), meetingsEnv);
+  fs.writeFileSync(path.join(dir, 'live'), (live || []).join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'fallback'), fallback);
   fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
 echo "$*" >> '${log}'
 case "$*" in
+  ps\\ --filter\\ name=^suslik-gateway\\$*) ${live ? 'echo suslik-gateway' : ':'} ;;
+  exec\\ suslik-gateway\\ suslik-admin\\ live\\ status*)
+    n=$(cat '${dir}/n' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '${dir}/n'
+    line=$(sed -n "\${n}p" '${dir}/live'); [ -n "$line" ] || line=$(grep . '${dir}/live' | tail -n 1)
+    printf '%s\\n' "$line"; exit 0 ;;
+  exec\\ suslik-gateway\\ node\\ -e*) cat '${dir}/fallback'; exit 0 ;;
   compose\\ *) ${plugin ? 'exit 0' : 'exit 1'} ;;
   *src=*/missing*) exit 1 ;;
   ps\\ *) printf '%s' '${holders}'; [ -n '${holders}' ] && echo ;;
@@ -41,8 +51,8 @@ exit 0
 echo "docker-compose $*" >> '${log}'
 exit 0
 `, { mode: 0o755 });
-  const r = spawnSync('bash', [SCRIPT], { encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, SUSLIK_MEETINGS_ENV_FILE: path.join(dir, 'meetings.env'), ...env } });
+  const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8',
+    env: { PATH: `${dir}:${process.env.PATH}`, SUSLIK_MEETINGS_ENV_FILE: path.join(dir, 'meetings.env'), SUSLIK_DEPLOY_LIVE_POLL_SECONDS: '0', ...env } });
   return { ...r, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [],
     token: fs.existsSync(stdin) ? fs.readFileSync(stdin, 'utf8') : null };
 }
@@ -168,4 +178,64 @@ test('without the compose plugin the standalone docker-compose deploys the same 
   const plugin = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE });
   assert.ok(composeUp(plugin.calls));
   assert.ok(!plugin.calls.some((c) => c.startsWith('docker-compose')));
+});
+
+// Never during a live call (a deploy in the middle of a call cut it). The gateway says whether one is
+// going on (suslik-admin live status); deploy.sh refuses, waits with --wait, or goes ahead only with --force.
+const IDLE = '{"active":0,"sessions":[]}';
+const CALL = '{"active":1,"sessions":[{"id":"c1","state":"open","mode":"call","app":"Zoom","startedAt":"2030-01-01T12:00:00.000Z","lastSeenSecondsAgo":12,"segments":40,"active":true}]}';
+const built = (calls) => calls.some((c) => /^compose .* build --pull$/.test(c));
+
+test('a live call stops the deploy before anything is built or restarted, and says which', () => {
+  const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [CALL] });
+  assert.equal(r.status, 4, r.stderr);
+  assert.match(r.stderr, /refusing: a live call is going on \(1\)/);
+  assert.match(r.stderr, /"app":"Zoom"/);
+  assert.match(r.stderr, /--wait/);
+  assert.ok(!built(r.calls) && !composeUp(r.calls), r.calls.join('\n'));
+  const idle = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [IDLE] });
+  assert.equal(idle.status, 0, idle.stderr);
+  assert.ok(composeUp(idle.calls));
+});
+
+test('a call that starts while the images build is caught right before the restart', () => {
+  const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [IDLE, CALL] });
+  assert.equal(r.status, 4, r.stderr);
+  assert.ok(built(r.calls));
+  assert.ok(!composeUp(r.calls));
+  const up = r.calls.findIndex((c) => / up -d /.test(c));
+  assert.equal(up, -1);
+});
+
+test('--wait waits for the call to end, then deploys; --force deploys without asking', () => {
+  const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [CALL, CALL, IDLE], args: ['--wait=5'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.match(/waiting for it to end/g).length, 2);
+  assert.ok(composeUp(r.calls));
+  const askedAt = r.calls.map((c, i) => (c.includes('live status') ? i : -1)).filter((i) => i >= 0);
+  assert.ok(askedAt.at(-1) < r.calls.findIndex((c) => / up -d /.test(c)), 'checked again right before the restart');
+  const gaveUp = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [CALL], args: ['--wait=0'] });
+  assert.equal(gaveUp.status, 4);
+  const forced = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [CALL], args: ['--force'] });
+  assert.equal(forced.status, 0, forced.stderr);
+  assert.ok(composeUp(forced.calls));
+  assert.ok(!forced.calls.some((c) => c.includes('live status')));
+  assert.equal(deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { args: ['--now'] }).status, 2);
+});
+
+test('an older gateway without live status: its database is asked instead; no answer at all refuses', () => {
+  const usage = 'commands: set-password | enroll-totp | devices';
+  const old = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [usage], fallback: CALL });
+  assert.equal(old.status, 4, old.stderr);
+  assert.ok(old.calls.some((c) => c.startsWith('exec suslik-gateway node -e ') && c.includes('live_sessions')));
+  const oldIdle = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [usage], fallback: IDLE });
+  assert.equal(oldIdle.status, 0, oldIdle.stderr);
+  const mute = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { live: [usage], fallback: '' });
+  assert.equal(mute.status, 4);
+  assert.match(mute.stderr, /cannot tell whether a live call is going on/);
+  assert.ok(!composeUp(mute.calls));
+  // No gateway running (a first deploy): nothing to cut.
+  const fresh = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.ok(!fresh.calls.some((c) => c.includes('live status')));
 });

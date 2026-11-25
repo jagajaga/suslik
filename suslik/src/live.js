@@ -33,7 +33,11 @@ CREATE TABLE IF NOT EXISTS live_sessions (
   told_through INTEGER NOT NULL DEFAULT 0, -- transcript seq the bot has seen
   meeting_id TEXT,
   meeting_title TEXT,
-  error TEXT
+  error TEXT,
+  summary TEXT,                       -- JSON, the bot's meeting record once written (a retried save reuses it)
+  seen_at INTEGER,                    -- ms, last sign of life from the app (a frame or a pong): the deploy guard reads it
+  retries INTEGER NOT NULL DEFAULT 0, -- failed saves so far (the sweep tries again)
+  retry_at INTEGER                    -- ms, when the sweep next tries a failed save
 );
 CREATE INDEX IF NOT EXISTS live_sessions_user ON live_sessions (user_id, state);
 CREATE TABLE IF NOT EXISTS live_segments (
@@ -49,11 +53,12 @@ CREATE TABLE IF NOT EXISTS live_segments (
 `;
 
 export class LiveError extends Error {
-  constructor (status, message, { retryAfterMs = 0, fatal = false } = {}) {
+  constructor (status, message, { retryAfterMs = 0, fatal = false, extra = null } = {}) {
     super(message);
     this.status = status;
     this.retryAfterMs = retryAfterMs;
     this.fatal = fatal; // the socket is closed after the error frame
+    this.extra = extra; // more fields for the error frame (live.end: { stored })
   }
 }
 
@@ -144,7 +149,8 @@ export const FRAMES = {
   'live.lang': { session: id, lang },
   // A quick action (a button in the panel) names its action; its question is the button's label as shown on the card.
   'live.ask': { id, session: id, question: opt(str(MAX_QUESTION, 1)), via: opt(oneOf('typed', 'voice')), action: opt((v) => Object.hasOwn(QUICK, v)) },
-  'live.end': { id, session: id, discard: opt((v) => typeof v === 'boolean') },
+  // count: how many segments the app made for this session; with it, the gateway ends the call only once it has them all.
+  'live.end': { id, session: id, discard: opt((v) => typeof v === 'boolean'), count: opt((v) => Number.isInteger(v) && v >= 0 && v <= 1_000_000) },
 };
 
 /**
@@ -318,12 +324,45 @@ const SUMMARY_ASK = (owner, mode = 'call') => `The ${mode === 'room' ? 'meeting'
     : `[{"speaker": "me", "name": "${owner}", "role": "…", "evidence": "…"}, {"speaker": "them", "name": "a name only if the transcript or the invitation settles it, else null", "role": "…", "evidence": "…"}]`}, "language": "en | ru | …"}
 Write it in the language of the ${mode === 'room' ? 'meeting' : 'call'}. Only what was said; empty lists are fine. No tools needed.`;
 
+/** Minutes before the sweep tries a failed save again, by the number of failures so far; then it stops trying. */
+export const RETRY_MINUTES = [1, 2, 5, 10, 30, 60, 60, 60, 60, 60, 60, 60];
+
+/** A call counts as going on for the deploy guard when the app was heard from this recently (its socket answers pings every 30 s). */
+export const ACTIVE_MS = 10 * 60_000;
+
+/**
+ * The live sessions a deploy would interrupt (suslik-admin live status, deploy/deploy.sh): open ones whose app was heard
+ * from in the last ACTIVE_MS (a frame or a pong) and ones being saved right now. Open ones gone quiet and failed saves are
+ * listed but do not count: the app keeps the transcript and resumes, the sweep retries the save. Works on a database
+ * from before seen_at (or without live tables at all).
+ */
+export function liveStatus (db, now = Date.now(), activeMs = ACTIVE_MS) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'live_sessions'").get()) return { active: 0, sessions: [] };
+  const seen = db.prepare('PRAGMA table_info(live_sessions)').all().some((c) => c.name === 'seen_at') ? 'MAX(last_at, COALESCE(seen_at, 0))' : 'last_at';
+  const rows = db.prepare(`SELECT id, state, mode, app, started_at, ${seen} AS seen, (SELECT COUNT(*) FROM live_segments g WHERE g.session_id = s.id) AS segments
+    FROM live_sessions s WHERE state IN ('open', 'saving', 'failed') ORDER BY started_at`).all();
+  const sessions = rows.map((r) => ({
+    id: r.id, state: r.state, mode: r.mode || 'call', app: r.app || null, startedAt: new Date(r.started_at).toISOString(),
+    lastSeenSecondsAgo: Math.max(0, Math.round((now - r.seen) / 1000)), segments: r.segments,
+    active: r.state === 'saving' || (r.state === 'open' && now - r.seen < activeMs),
+  }));
+  return { active: sessions.filter((x) => x.active).length, sessions };
+}
+
 /** One call's state in memory: its turn chain (the bot answers one thing at a time per call). */
 export class LiveSessions {
   constructor ({ db, oc, agentId = 'main', config = {}, ownerName = 'Owner', graphs = null, meetingsApi = null, log = () => {}, now = () => Date.now() }) {
     db.exec(LIVE_SCHEMA);
-    // Sessions from before rooms (2026-11-20) are calls.
-    if (!db.prepare('PRAGMA table_info(live_sessions)').all().some((c) => c.name === 'mode')) db.exec("ALTER TABLE live_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'call'");
+    // Columns added since the table first shipped: rooms (2026-11-20: older sessions are calls), surviving restarts (2026-11-25).
+    const have = new Set(db.prepare('PRAGMA table_info(live_sessions)').all().map((c) => c.name));
+    if (!have.has('mode')) db.exec("ALTER TABLE live_sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'call'");
+    if (!have.has('summary')) db.exec('ALTER TABLE live_sessions ADD COLUMN summary TEXT');
+    if (!have.has('seen_at')) db.exec('ALTER TABLE live_sessions ADD COLUMN seen_at INTEGER');
+    if (!have.has('retries')) db.exec('ALTER TABLE live_sessions ADD COLUMN retries INTEGER NOT NULL DEFAULT 0');
+    if (!have.has('retry_at')) db.exec('ALTER TABLE live_sessions ADD COLUMN retry_at INTEGER');
+    // A save the last run was in the middle of (a restart, a deploy): its segments are all here; the sweep saves it again.
+    const cut = db.prepare("UPDATE live_sessions SET state = 'failed', error = 'interrupted by a restart', retry_at = ? WHERE state = 'saving'").run(now());
+    if (cut.changes) log(`live: ${cut.changes} save(s) interrupted by a restart: retried by the sweep`);
     this.db = db;
     this.oc = oc;
     this.agentId = agentId;
@@ -334,6 +373,7 @@ export class LiveSessions {
     this.log = log;
     this.now = now;
     this.chains = new Map(); // session id → Promise (the last turn)
+    this.saving = new Map(); // session id → Promise (a save running now: another end waits for it)
     this.watchers = new Map(); // user id → Set of { send(frame), from } (sockets that joined: live.join)
     this.answers = new Map(); // session id → the call's questions and answers so far (memory only, for a joining device)
     this.asksMinute = new Window(this.cfg.asksPerMinute, 60_000, now);
@@ -391,6 +431,7 @@ export class LiveSessions {
       id: s.id, startedAt: new Date(s.started_at).toISOString(), state: s.state, lang: s.lang, mode: s.mode || 'call', app: s.app || null,
       event: s.event ? JSON.parse(s.event) : null, people: s.people ? JSON.parse(s.people) : [],
       lastSeq: this.db.prepare('SELECT MAX(seq) AS n FROM live_segments WHERE session_id = ?').get(s.id)?.n ?? 0,
+      stored: this.db.prepare('SELECT COUNT(*) AS n FROM live_segments WHERE session_id = ?').get(s.id).n,
       meeting: s.meeting_id ? { id: s.meeting_id, title: s.meeting_title, link: `suslik://meeting/${s.meeting_id}` } : null,
     };
   }
@@ -467,6 +508,11 @@ export class LiveSessions {
       return out;
     };
     return Promise.all(list.map(brief));
+  }
+
+  /** A sign of life from the app's socket (a pong): the deploy guard counts the call as going on. */
+  seen (sessionId) {
+    this.db.prepare("UPDATE live_sessions SET seen_at = ? WHERE id = ? AND state = 'open'").run(this.now(), sessionId);
   }
 
   resume (userId, f) {
@@ -626,7 +672,10 @@ export class LiveSessions {
 
   /**
    * live.end: summary by the bot, then the meeting through the meetings service. discard: nothing is kept.
-   * Too little speech (under 20 words) is not worth a meeting: discarded.
+   * Too little speech (under 20 words) is not worth a meeting: discarded. With count (how many segments the app made),
+   * the call ends only once every one of them is here: until then the answer is 409 with what is stored, the session
+   * stays open and the app sends them again. Ending again is safe: a saved or discarded call answers with its state, a
+   * save running now is waited for, a failed one is tried again.
    */
   async end (userId, f, reply = () => {}, from = null) {
     const s = this.own(userId, f.session);
@@ -634,9 +683,17 @@ export class LiveSessions {
     const emit = (fr) => { reply(fr); this.publish(userId, { type: 'live.ended', state: fr.state, session: fr.session }, from); };
     const done = (view) => { if (view.state !== 'saving') this.publish(userId, { type: 'live.ended', state: view.state, session: view }, from); return view; };
     if (s.state === 'saved' || s.state === 'discarded') return this.view(s);
-    if (s.state === 'saving') throw new LiveError(409, 'Already saving this call');
+    const running = this.saving.get(s.id);
+    if (running) {
+      await running;
+      return this.view(this.row(s.id));
+    }
     const t = this.now();
     const segs = this.segments(s.id);
+    if (!f.discard && f.count != null && segs.length < f.count) {
+      this.log(`live: ${s.id} end refused: ${segs.length} of ${f.count} segments here`);
+      throw new LiveError(409, `Missing segments: have ${segs.length} of ${f.count}`, { extra: { stored: segs.length } });
+    }
     const words = segs.reduce((n, x) => n + x.text.split(/\s+/).filter(Boolean).length, 0);
     if (f.discard || words < 20) {
       this.db.prepare('UPDATE live_sessions SET state = \'discarded\', ended_at = ? WHERE id = ?').run(t, s.id);
@@ -647,30 +704,43 @@ export class LiveSessions {
     }
     this.db.prepare('UPDATE live_sessions SET state = \'saving\', ended_at = COALESCE(ended_at, ?) WHERE id = ?').run(t, s.id);
     emit({ type: 'live.ended', id: f.id, state: 'saving', session: this.view(this.row(s.id)) });
+    const job = this.save(s.id, t);
+    this.saving.set(s.id, job);
+    try { await job; } finally { this.saving.delete(s.id); }
+    return done(this.view(this.row(s.id)));
+  }
+
+  /** The meeting from a call's transcript (its state goes to saved, or failed with the next try planned). Never throws. */
+  async save (sid, t) {
     try {
-      const summary = await this.summarize(s.id).catch((e) => { this.log(`live: ${s.id} summary: ${e.message}`); return null; });
+      let summary = this.row(sid).summary ? JSON.parse(this.row(sid).summary) : null;
+      if (!summary) {
+        summary = await this.summarize(sid).catch((e) => { this.log(`live: ${sid} summary: ${e.message}`); return null; });
+        if (summary) this.db.prepare('UPDATE live_sessions SET summary = ? WHERE id = ?').run(JSON.stringify(summary), sid);
+      }
       if (!this.meetingsApi) throw new LiveError(501, 'Meetings are not set up on this server');
-      const row = this.row(s.id);
-      const all = this.segments(s.id);
+      const row = this.row(sid);
+      const all = this.segments(sid);
       const langs = all.map((x) => x.lang).filter(Boolean);
       const majority = langs.sort((a, b) => langs.filter((x) => x === b).length - langs.filter((x) => x === a).length)[0];
       const language = (row.lang !== 'auto' ? row.lang : majority || summary?.language || 'en').slice(0, 2);
       const r = await this.meetingsApi('POST', '/v1/transcripts', meetingBody({
-        id: s.id, startedAt: row.started_at, endedAt: row.ended_at || t, language, segments: all, summary,
+        id: sid, startedAt: row.started_at, endedAt: row.ended_at || t, language, segments: all, summary,
         event: row.event ? JSON.parse(row.event) : null,
       }));
       const ev = row.event ? JSON.parse(row.event) : null;
-      this.db.prepare('UPDATE live_sessions SET state = \'saved\', meeting_id = ?, meeting_title = ?, error = NULL WHERE id = ?')
-        .run(String(r.id), summary?.title || ev?.title || 'Live call', s.id);
+      this.db.prepare('UPDATE live_sessions SET state = \'saved\', meeting_id = ?, meeting_title = ?, error = NULL, retry_at = NULL WHERE id = ?')
+        .run(String(r.id), summary?.title || ev?.title || 'Live call', sid);
       // The meetings service has the transcript now: the gateway keeps none.
-      this.db.prepare('DELETE FROM live_segments WHERE session_id = ?').run(s.id);
-      this.archiveBot(s.id);
-      this.log(`live: ${s.id} saved as meeting ${r.id} (${all.length} segments, summary ${summary ? 'by the bot' : 'left to the meetings service'})`);
+      this.db.prepare('DELETE FROM live_segments WHERE session_id = ?').run(sid);
+      this.archiveBot(sid);
+      this.log(`live: ${sid} saved as meeting ${r.id} (${all.length} segments, summary ${summary ? 'by the bot' : 'left to the meetings service'})`);
     } catch (e) {
-      this.db.prepare('UPDATE live_sessions SET state = \'failed\', error = ? WHERE id = ?').run(String(e.message).slice(0, 300), s.id);
-      this.log(`live: ${s.id} saving failed: ${e.message}`);
+      const tries = (this.row(sid).retries || 0) + 1;
+      const next = tries <= RETRY_MINUTES.length ? this.now() + RETRY_MINUTES[tries - 1] * 60_000 : null;
+      this.db.prepare('UPDATE live_sessions SET state = \'failed\', error = ?, retries = ?, retry_at = ? WHERE id = ?').run(String(e.message).slice(0, 300), tries, next, sid);
+      this.log(`live: ${sid} saving failed (${tries}): ${e.message}${next ? '' : '; no more automatic tries'}`);
     }
-    return done(this.view(this.row(s.id)));
   }
 
   async summarize (sid) {
@@ -694,11 +764,19 @@ export class LiveSessions {
       .catch((e) => this.log(`live: archive ${sid}: ${e.message}`));
   }
 
-  /** Open sessions nobody has spoken in for a while are ended and saved (the app went away mid-call). */
+  /**
+   * Open sessions nobody has spoken in for a while are ended and saved (the app went away mid-call); failed saves (the
+   * meetings service or the bot was down, a restart cut a save short) are tried again when their time comes.
+   */
   async sweep () {
     const cut = this.now() - this.cfg.idleEndMinutes * 60_000;
     for (const s of this.db.prepare('SELECT * FROM live_sessions WHERE state = \'open\' AND last_at < ?').all(cut)) {
       this.log(`live: ${s.id} idle for ${this.cfg.idleEndMinutes} min: ending it`);
+      await this.end(s.user_id, { session: s.id }).catch((e) => this.log(`live: ${s.id} sweep: ${e.message}`));
+    }
+    for (const s of this.db.prepare('SELECT * FROM live_sessions WHERE state = \'failed\' AND retry_at IS NOT NULL AND retry_at <= ?').all(this.now())) {
+      if (this.saving.has(s.id)) continue;
+      this.log(`live: ${s.id} saving again (try ${s.retries + 1})`);
       await this.end(s.user_id, { session: s.id }).catch((e) => this.log(`live: ${s.id} sweep: ${e.message}`));
     }
   }
@@ -728,7 +806,10 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
   api.get('/api/v1/live', { websocket: true, preHandler: gate }, (socket, req) => {
     const userId = req.device.user_id;
     sockets.add(socket);
-    socket.on('pong', () => { socket.livePinged = false; });
+    // A pong (or the app's own ping) is a sign of life of the call this socket carries: the deploy guard reads it.
+    const alive = () => { if (socket.liveSession) live.seen(socket.liveSession); };
+    socket.on('pong', () => { socket.livePinged = false; alive(); });
+    socket.on('ping', alive);
     const emit = (frame) => { if (socket.readyState === 1) socket.send(JSON.stringify(frame)); };
     let unwatch = null;
     socket.on('close', () => { sockets.delete(socket); if (unwatch) unwatch(); });
@@ -752,8 +833,18 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
       try {
         f = parseFrame(raw, isBinary);
         switch (f.type) {
-          case 'live.start': emit({ type: 'live.started', id: f.id, session: await live.start(userId, f, emit, socket) }); break;
-          case 'live.resume': emit({ type: 'live.started', id: f.id, session: live.resume(userId, f) }); break;
+          case 'live.start': {
+            const session = await live.start(userId, f, emit, socket);
+            socket.liveSession = session.id;
+            emit({ type: 'live.started', id: f.id, session });
+            break;
+          }
+          case 'live.resume': {
+            const session = live.resume(userId, f);
+            if (session.state === 'open') socket.liveSession = session.id;
+            emit({ type: 'live.started', id: f.id, session });
+            break;
+          }
           case 'live.join': {
             // From now on this socket follows the owner's live sessions (a companion device); once per socket.
             if (!unwatch) unwatch = live.watch(userId, { from: socket, send: emit });
@@ -776,8 +867,16 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
         }
       } catch (e) {
         const err = e instanceof LiveError ? e : new LiveError(500, 'Internal error');
+        // A frame refused by the check still names its id and type when they can be read, so the app's request fails
+        // at once instead of waiting for an answer.
+        if (!f && !err.fatal) {
+          try {
+            const o = JSON.parse(String(raw));
+            if (o && typeof o === 'object' && !Array.isArray(o)) f = { ...(id(o.id) ? { id: o.id } : {}), ...(typeof o.type === 'string' && FRAMES[o.type] ? { type: o.type } : {}) };
+          } catch {}
+        }
         if (!(e instanceof LiveError)) log(`live: ${f?.type || 'frame'}: ${e.message}`);
-        emit({ type: 'live.error', ...(f?.id ? { id: f.id } : {}), ...(f?.type ? { of: f.type } : {}), ...(f?.seq ? { seq: f.seq } : {}), status: err.status, error: err.message, ...(err.retryAfterMs ? { retryAfterMs: err.retryAfterMs } : {}) });
+        emit({ type: 'live.error', ...(f?.id ? { id: f.id } : {}), ...(f?.type ? { of: f.type } : {}), ...(f?.seq ? { seq: f.seq } : {}), status: err.status, error: err.message, ...(err.retryAfterMs ? { retryAfterMs: err.retryAfterMs } : {}), ...(err.extra || {}) });
         if (err.fatal) socket.close(err.status === 413 ? 1009 : 1003, err.status === 413 ? 'frame too big' : 'audio is never accepted');
       }
     });

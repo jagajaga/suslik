@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,7 +15,7 @@ import { openDb, Store } from '../src/db.js';
 import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
-import { LiveSessions, LiveError, parseFrame, clock, transcriptLines, quotesFor, parseSummary, meetingBody, FRAMES, MAX_FRAME, QUICK, CATCH_UP_SECONDS, catchUpWindow, askMessage } from '../src/live.js';
+import { LiveSessions, LiveError, liveStatus, ACTIVE_MS, RETRY_MINUTES, parseFrame, clock, transcriptLines, quotesFor, parseSummary, meetingBody, FRAMES, MAX_FRAME, QUICK, CATCH_UP_SECONDS, catchUpWindow, askMessage } from '../src/live.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
@@ -95,10 +96,10 @@ function bot (oc, answer) {
   };
 }
 
-async function setup (t, { meetingsApi, graphs = null, config = {} } = {}) {
+async function setup (t, { meetingsApi, graphs = null, config = {}, dbPath = ':memory:', heartbeatMs = 0 } = {}) {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-live-'));
   const cfg = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_APP_DIR: appDir });
-  const db = openDb(':memory:');
+  const db = openDb(dbPath);
   const store = new Store(db);
   const auth = new Auth({ db, config: cfg });
   const oc = new FakeOpenClaw();
@@ -112,10 +113,13 @@ async function setup (t, { meetingsApi, graphs = null, config = {} } = {}) {
     return { id: '20261120-live-1', status: 'queued' };
   };
   const live = new LiveSessions({ db, oc, config: { ...cfg.live, ...config }, ownerName: 'Alex', graphs, meetingsApi: msCall });
-  const app = buildServer({ config: cfg, auth, bridge, store, live, heartbeatMs: 0 });
+  const app = buildServer({ config: cfg, auth, bridge, store, live, heartbeatMs });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const sockets = [];
-  t.after(async () => { for (const s of sockets) s.terminate(); await app.close(); });
+  let closed = false;
+  // A gateway going away (a deploy): its sockets close, the database file stays.
+  const stop = async () => { if (closed) return; closed = true; await app.close(); for (const s of sockets) s.terminate(); if (dbPath !== ':memory:') db.close(); };
+  t.after(stop);
   const owner = auth.issueToken('MacBook').token;
   const tester = auth.createTestUser('t');
   const testToken = auth.issueToken('probe', tester.id, { account: 't', method: 'password' }).token;
@@ -143,7 +147,7 @@ async function setup (t, { meetingsApi, graphs = null, config = {} } = {}) {
     const closed = new Promise((resolve) => ws.once('close', (code, reason) => resolve({ code, reason: String(reason) })));
     return { ws, got, next, open, send, closed };
   };
-  return { app, db, oc, live, ms, connect, testToken };
+  return { app, db, oc, live, ms, connect, testToken, stop };
 }
 
 async function started (c, extra = {}) {
@@ -304,6 +308,22 @@ test('binary frames (audio) close the socket and store nothing; JSON with an aud
   assert.equal((await c2.next((f) => f.type === 'live.error')).status, 415);
   assert.equal((await c2.closed).code, 1003);
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM live_segments').get().n, 0);
+});
+
+test('a frame the check refuses still names its id and type, so the app is not left waiting', async (t) => {
+  const s = await setup(t);
+  bot(s.oc, 'ready');
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  c.send({ type: 'live.end', id: 'e9', session: a.id, colour: 'red' });
+  const err = await c.next((f) => f.type === 'live.error' && f.id === 'e9');
+  assert.equal(err.status, 400);
+  assert.equal(err.of, 'live.end');
+  assert.match(err.error, /^live\.end: unknown field colour/);
+  c.ws.send('{"type":"live.nope","id":"x1"}');
+  const unknown = await c.next((f) => f.type === 'live.error' && f.id === 'x1');
+  assert.equal(unknown.of, undefined);
 });
 
 test('owner only; another account is refused before the socket opens', async (t) => {
@@ -685,4 +705,206 @@ test('quick actions over the socket: streamed into the usual answer card, the la
   assert.deepEqual(j.answers.map((a) => [a.id, a.question, a.action || null]), [['c0', 'Что я пропустил (последняя минута)', 'catchup'], ['c1', 'Catch up (last 1 min)', 'catchup'], ['s1', 'Summarize so far', 'summary']]);
   // Quick actions are asks: the same limits.
   assert.equal(s.live.asksMinute.hits.get(1).length, 3);
+});
+
+// Surviving restarts (a deploy during a call; the gateway ended it with fewer than 20
+// words and the transcript was gone). The gateway keeps a call in SQLite across its own restarts, ends it only once it
+// has every segment the app made, and finishes saves a restart cut short.
+const words = (i) => `segment ${i} has more than a handful of words in it`;
+const tmpDb = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-live-db-')), 'suslik.sqlite');
+
+test('a gateway restart mid-call: the app resumes the same session, sends what it lacks, and the call is saved whole', async (t) => {
+  const dbPath = tmpDb();
+  const before = await setup(t, { dbPath });
+  bot(before.oc, (p) => (/The call is over/.test(p.message) ? '{"title":"Pilot"}' : 'ready'));
+  const c = before.connect();
+  await c.open;
+  const a = await started(c);
+  for (let i = 1; i <= 4; i++) c.send({ type: 'live.segment', session: a.id, seq: i, speaker: i % 2 ? 'them' : 'me', t0: i * 5, t1: i * 5 + 3, text: words(i) });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 4);
+  const oc = before.live.row(a.id).oc_key;
+  await before.stop();
+  assert.equal((await c.closed).code !== undefined, true);
+
+  const after = await setup(t, { dbPath, meetingsApi: async (method, p) => (p.startsWith('/v1/calendar') ? { event: null } : { id: 'M9', status: 'queued' }) });
+  bot(after.oc, (p) => (/The call is over/.test(p.message) ? '{"title":"Pilot"}' : 'ready'));
+  const c2 = after.connect();
+  await c2.open;
+  c2.send({ type: 'live.resume', id: 'r', session: a.id });
+  const resumed = (await c2.next((f) => f.type === 'live.started' && f.id === 'r')).session;
+  assert.equal(resumed.state, 'open');
+  assert.equal(resumed.lastSeq, 4);
+  assert.equal(resumed.stored, 4);
+  assert.equal(after.live.row(a.id).oc_key, oc, 'the bot session is the same one');
+  // The app sends again what was never acked (3 and 4 were, but a resend is harmless), then the rest.
+  for (let i = 3; i <= 8; i++) c2.send({ type: 'live.segment', session: a.id, seq: i, speaker: 'them', t0: i * 5, t1: i * 5 + 3, text: words(i) });
+  await c2.next((f) => f.type === 'live.ack' && f.seq === 8);
+  c2.send({ type: 'live.end', id: 'e', session: a.id, count: 8 });
+  const ended = await c2.next((f) => f.type === 'live.ended' && f.id === 'e' && f.state !== 'saving', 5000);
+  assert.equal(ended.state, 'saved');
+  const body = after.ms.calls.find((x) => x.method === 'POST').body;
+  assert.deepEqual(body.segments.map((x) => x.text), [1, 2, 3, 4, 5, 6, 7, 8].map(words));
+});
+
+test('end with a count waits for every segment: 409 with what is stored, the call stays open, then it is saved', async (t) => {
+  const s = await setup(t);
+  bot(s.oc, (p) => (/The call is over/.test(p.message) ? '{"title":"T"}' : 'ready'));
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  for (const i of [1, 2, 5]) c.send({ type: 'live.segment', session: a.id, seq: i, speaker: 'them', t0: i, t1: i + 1, text: words(i) });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 5);
+  c.send({ type: 'live.end', id: 'e1', session: a.id, count: 5 });
+  const refused = await c.next((f) => f.type === 'live.error' && f.id === 'e1');
+  assert.equal(refused.status, 409);
+  assert.equal(refused.of, 'live.end');
+  assert.equal(refused.stored, 3);
+  assert.equal(s.live.row(a.id).state, 'open');
+  assert.equal(s.ms.calls.filter((x) => x.method === 'POST').length, 0);
+  for (const i of [3, 4]) c.send({ type: 'live.segment', session: a.id, seq: i, speaker: 'me', t0: i, t1: i + 1, text: words(i) });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 4);
+  c.send({ type: 'live.end', id: 'e2', session: a.id, count: 5 });
+  assert.equal((await c.next((f) => f.type === 'live.ended' && f.id === 'e2' && f.state !== 'saving', 5000)).state, 'saved');
+  assert.equal(s.ms.calls.find((x) => x.method === 'POST').body.segments.length, 5);
+  // Ending again answers with the state it has: no second meeting.
+  c.send({ type: 'live.end', id: 'e3', session: a.id, count: 5 });
+  assert.equal((await c.next((f) => f.type === 'live.ended' && f.id === 'e3')).state, 'saved');
+  assert.equal(s.ms.calls.filter((x) => x.method === 'POST').length, 1);
+  // Under 20 words, but not all here yet: refused rather than thrown away.
+  const b = await started(c);
+  c.send({ type: 'live.segment', session: b.id, seq: 1, speaker: 'me', t0: 1, t1: 2, text: 'Hello?' });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 1);
+  c.send({ type: 'live.end', id: 'e4', session: b.id, count: 2 });
+  assert.equal((await c.next((f) => f.type === 'live.error' && f.id === 'e4')).status, 409);
+  assert.equal(s.live.row(b.id).state, 'open');
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM live_segments WHERE session_id = ?').get(b.id).n, 1);
+});
+
+test('a save a restart cut short is saved again by the sweep, with the record the bot already wrote', async (t) => {
+  const dbPath = tmpDb();
+  let release;
+  const hold = new Promise((r) => { release = r; });
+  const before = await setup(t, { dbPath, meetingsApi: async (method, p) => { if (p.startsWith('/v1/calendar')) return { event: null }; await hold; return { id: 'never' }; } });
+  let summaries = 0;
+  bot(before.oc, (p) => (/The call is over/.test(p.message) ? (summaries++, '{"title":"Budget review"}') : 'ready'));
+  const c = before.connect();
+  await c.open;
+  const a = await started(c);
+  for (let i = 1; i <= 3; i++) c.send({ type: 'live.segment', session: a.id, seq: i, speaker: 'them', t0: i, t1: i + 1, text: words(i) });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 3);
+  c.send({ type: 'live.end', id: 'e', session: a.id, count: 3 });
+  await c.next((f) => f.type === 'live.ended' && f.state === 'saving');
+  for (let i = 0; i < 50 && !before.live.row(a.id).summary; i++) await sleep(10);
+  assert.equal(summaries, 1);
+  await before.stop(); // the deploy, mid-save
+  release();
+
+  const after = await setup(t, { dbPath });
+  bot(after.oc, (p) => (/The call is over/.test(p.message) ? (summaries++, '{"title":"Other"}') : 'ready'));
+  assert.equal(after.live.row(a.id).state, 'failed');
+  assert.match(after.live.row(a.id).error, /restart/);
+  await after.live.sweep();
+  const row = after.live.row(a.id);
+  assert.equal(row.state, 'saved');
+  assert.equal(row.meeting_title, 'Budget review');
+  assert.equal(summaries, 1, 'the bot is not asked again');
+  assert.equal(after.ms.calls.find((x) => x.method === 'POST').body.segments.length, 3);
+});
+
+test('failed saves are retried by the sweep on a backoff, and stop after the last planned try', async (t) => {
+  let now = Date.now();
+  const s = await setup(t, { meetingsApi: async (method, p) => { if (p.startsWith('/v1/calendar')) return { event: null }; throw Object.assign(new Error('meetings 502'), { status: 502 }); } });
+  s.live.now = () => now;
+  bot(s.oc, (p) => (/The call is over/.test(p.message) ? '{"title":"T"}' : 'ready'));
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  for (let i = 1; i <= 3; i++) c.send({ type: 'live.segment', session: a.id, seq: i, speaker: 'them', t0: i, t1: i + 1, text: words(i) });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 3);
+  c.send({ type: 'live.end', id: 'e', session: a.id, count: 3 });
+  assert.equal((await c.next((f) => f.type === 'live.ended' && f.id === 'e' && f.state !== 'saving', 5000)).state, 'failed');
+  const posts = () => s.ms.calls.filter((x) => x.method === 'POST').length;
+  assert.equal(posts(), 1);
+  await s.live.sweep();
+  assert.equal(posts(), 1, 'not before its time');
+  for (let i = 0; i < RETRY_MINUTES.length; i++) {
+    now += RETRY_MINUTES[i] * 60_000;
+    await s.live.sweep();
+    assert.equal(posts(), i + 2);
+  }
+  assert.equal(s.live.row(a.id).retry_at, null);
+  now += 24 * 3_600_000;
+  await s.live.sweep();
+  assert.equal(posts(), RETRY_MINUTES.length + 1, 'no more automatic tries');
+  assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM live_segments WHERE session_id = ?').get(a.id).n, 3, 'the transcript is still kept');
+});
+
+test('live status: a call heard from lately counts, a quiet one or a failed save does not, a save in progress does; pongs keep a call fresh', async (t) => {
+  let now = Date.now();
+  const s = await setup(t, { heartbeatMs: 40 });
+  s.live.now = () => now;
+  bot(s.oc, 'ready');
+  assert.deepEqual(liveStatus(s.db, now), { active: 0, sessions: [] });
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  let st = liveStatus(s.db, now);
+  assert.equal(st.active, 1);
+  assert.deepEqual(Object.keys(st.sessions[0]).sort(), ['active', 'app', 'id', 'lastSeenSecondsAgo', 'mode', 'segments', 'startedAt', 'state']);
+  assert.equal(st.sessions[0].id, a.id);
+  now += ACTIVE_MS + 1000;
+  // The socket answers the gateway's pings: seen just now.
+  await sleep(150);
+  st = liveStatus(s.db, now);
+  assert.equal(st.active, 1, JSON.stringify(st));
+  c.ws.terminate();
+  now += ACTIVE_MS + 1000;
+  st = liveStatus(s.db, now);
+  assert.equal(st.active, 0);
+  assert.equal(st.sessions[0].state, 'open');
+  s.db.prepare("UPDATE live_sessions SET state = 'saving' WHERE id = ?").run(a.id);
+  assert.equal(liveStatus(s.db, now).active, 1);
+  s.db.prepare("UPDATE live_sessions SET state = 'failed' WHERE id = ?").run(a.id);
+  assert.equal(liveStatus(s.db, now).active, 0);
+  s.db.prepare("UPDATE live_sessions SET state = 'saved' WHERE id = ?").run(a.id);
+  assert.deepEqual(liveStatus(s.db, now).sessions, []);
+});
+
+test('live status reads a database from before seen_at, and one without live tables', () => {
+  const db = openDb(':memory:');
+  assert.deepEqual(liveStatus(db), { active: 0, sessions: [] });
+  const now = Date.now();
+  // The tables as deployed before 2026-11-25.
+  db.exec(`CREATE TABLE live_sessions (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, started_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+    ended_at INTEGER, state TEXT NOT NULL DEFAULT 'open', lang TEXT NOT NULL DEFAULT 'auto', mode TEXT NOT NULL DEFAULT 'call', app TEXT,
+    event TEXT, people TEXT, oc_key TEXT, oc_session_id TEXT, primed INTEGER NOT NULL DEFAULT 0, told_through INTEGER NOT NULL DEFAULT 0,
+    meeting_id TEXT, meeting_title TEXT, error TEXT);
+    CREATE TABLE live_segments (session_id TEXT NOT NULL, seq INTEGER NOT NULL, speaker TEXT NOT NULL, t0 REAL NOT NULL, t1 REAL NOT NULL,
+    text TEXT NOT NULL, lang TEXT, PRIMARY KEY (session_id, seq));`);
+  db.prepare("INSERT INTO live_sessions (id, user_id, started_at, last_at, app) VALUES ('old', 1, ?, ?, 'Zoom')").run(now - 60_000, now - 30_000);
+  assert.equal(liveStatus(db, now).active, 1);
+  // Opening it as the gateway does adds the new columns and keeps the session.
+  const live = new LiveSessions({ db, oc: null, now: () => now + 20 * 60_000 });
+  assert.equal(live.row('old').state, 'open');
+  assert.equal(liveStatus(db, now + 20 * 60_000).active, 0, 'quiet for 20 min');
+  live.seen('old');
+  assert.equal(liveStatus(db, now + 20 * 60_000).active, 1, 'a pong on the migrated table');
+});
+
+test('suslik-admin live status: one line of JSON, exit 3 while a call goes on, 0 when none', () => {
+  // The data folder inside a folder of its own: the CLI's config makes its keys next to it (dataDir/../keys).
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-live-cli-')), 'data');
+  const env = { ...process.env, SUSLIK_DATA_DIR: dir, SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), NODE_NO_WARNINGS: '1' };
+  const run = () => spawnSync(process.execPath, [path.join(HERE, '../src/cli.js'), 'live', 'status'], { env, encoding: 'utf8' });
+  const db = openDb(path.join(dir, 'suslik.sqlite'));
+  new LiveSessions({ db, oc: null }); // eslint-disable-line no-new
+  let r = run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { active: 0, sessions: [] });
+  db.prepare("INSERT INTO live_sessions (id, user_id, started_at, last_at, state) VALUES ('c1', 1, ?, ?, 'open')").run(Date.now(), Date.now());
+  r = run();
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(r.stdout.trim().split('\n').length, 1);
+  assert.equal(JSON.parse(r.stdout).sessions[0].id, 'c1');
+  db.close();
 });

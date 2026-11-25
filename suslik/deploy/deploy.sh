@@ -5,9 +5,24 @@
 # Needs only the docker CLI with access to the target daemon (no root; DOCKER_HOST=ssh://... works): host paths are
 # checked and written through throwaway alpine containers, so they need not exist where this script runs.
 # Settings: deploy/.env (see deploy/.env.example), or the file SUSLIK_DEPLOY_ENV names; the environment wins.
-# Refuses to deploy while any required setting is missing or a meetings host folder does not exist.
+# Refuses to deploy while any required setting is missing or a meetings host folder does not exist, and while a live
+# call is going on (the gateway restart would cut it):
+#   deploy.sh               refuse at once when a call is going on (exit 4)
+#   deploy.sh --wait[=MIN]  wait for it to end, checking every 30 s (default up to 240 min), then deploy
+#   deploy.sh --force       deploy anyway (the apps keep the transcript and resend it, but never do this during a call)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+FORCE=0
+WAIT_MIN=0
+for a in "$@"; do
+  case $a in
+    --force) FORCE=1 ;;
+    --wait) WAIT_MIN=240 ;;
+    --wait=*) WAIT_MIN=${a#--wait=}; [[ "$WAIT_MIN" =~ ^[0-9]+$ ]] || { echo "deploy: --wait=MINUTES, got '$a'" >&2; exit 2; } ;;
+    *) echo "deploy: unknown argument '$a' (deploy.sh [--wait[=MINUTES]] [--force])" >&2; exit 2 ;;
+  esac
+done
 
 REQUIRED=(SUSLIK_HOME SUSLIK_PUBLIC_ORIGIN SUSLIK_OWNER_NAME AUTHELIA_HOST AUTHELIA_ALLOWED_USERS SUSLIK_APP_CERT_SHA256
   SUSLIK_TELEGRAM_CHAT_ID SECRETS_PANEL_PUBLIC_URL OPENCLAW_HOST_DIR SUSLIK_VAULT_HOST_DIR SUSLIK_FCM_KEY_HOST_FILE
@@ -122,11 +137,43 @@ for name in $absent; do
   rm -rf "$dl"
 done
 
+# Never during a live call (STATUS.md standing rules): the gateway's own answer (suslik-admin live status: open calls
+# heard from in the last 10 min, saves in progress), or, from an image older than that command, its database read
+# directly (open calls with a frame in the last 45 min). No gateway container: nothing to cut.
+LIVE_QUERY='const {DatabaseSync}=require("node:sqlite");const d=new DatabaseSync((process.env.SUSLIK_DATA_DIR||"/data")+"/suslik.sqlite",{readOnly:true});const now=Date.now();let r=[];try{r=d.prepare("SELECT id,state,app,last_at FROM live_sessions WHERE state IN (\x27open\x27,\x27saving\x27)").all()}catch{}const s=r.map(x=>({id:x.id,state:x.state,app:x.app,lastSeenSecondsAgo:Math.round((now-x.last_at)/1000),active:x.state==="saving"||now-x.last_at<2700000}));console.log(JSON.stringify({active:s.filter(x=>x.active).length,sessions:s}))'
+live_status () {
+  [[ -n "$(docker ps --filter 'name=^suslik-gateway$' --format '{{.Names}}')" ]] || { echo '{"active":0,"sessions":[]}'; return 0; }
+  local out
+  out=$(docker exec suslik-gateway suslik-admin live status 2>/dev/null) || true
+  [[ "$out" == '{"active":'* ]] || out=$(docker exec suslik-gateway node -e "$LIVE_QUERY" 2>/dev/null) || true
+  [[ "$out" == '{"active":'* ]] || return 1
+  printf '%s\n' "$out"
+}
+no_live_call () {
+  if (( FORCE )); then echo "deploy: --force: not checking for a live call"; return 0; fi
+  local deadline=$(( SECONDS + WAIT_MIN * 60 )) st n
+  while :; do
+    st=$(live_status) || { echo "deploy: refusing: cannot tell whether a live call is going on (suslik-admin live status did not answer); --force deploys anyway" >&2; exit 4; }
+    [[ "$st" =~ \"active\":([0-9]+) ]] && n=${BASH_REMATCH[1]} || n=1
+    (( n == 0 )) && return 0
+    if (( SECONDS >= deadline )); then
+      echo "deploy: refusing: a live call is going on ($n), and restarting the gateway would cut it. Nothing was changed. $st" >&2
+      echo "deploy: wait for it to end (deploy.sh --wait[=MINUTES]) or, only if you must, --force" >&2
+      exit 4
+    fi
+    echo "deploy: a live call is going on ($n); waiting for it to end ($(( (deadline - SECONDS + 59) / 60 )) min left)"
+    sleep "${SUSLIK_DEPLOY_LIVE_POLL_SECONDS:-30}"
+  done
+}
+no_live_call
+
 # The compose plugin (docker compose), else the standalone docker-compose (a host without the plugin).
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
 COMPOSE+=(-p suslik-gateway -f deploy/docker-compose.yml)
 "${COMPOSE[@]}" config -q
 "${COMPOSE[@]}" build --pull
+# A call may have started while the images built.
+no_live_call
 "${COMPOSE[@]}" up -d --remove-orphans
 # Healthy = the gateway answers, the meetings service answers, the gateway reaches it by name, and the host port the
 # system Caddy uses answers.
