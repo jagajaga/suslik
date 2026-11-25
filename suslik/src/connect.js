@@ -336,7 +336,7 @@ export class LocalPanel {
     return {
       generated: Math.floor(this.now() / 1000), panelUrl: null, only: ['keys'],
       secrets: (st.catalog || []).map((c) => ({
-        key: c.key, label: c.label || '', description: c.description, required: false, set: !!keys[c.key]?.set, last4: keys[c.key]?.last4 || null,
+        key: c.key, label: c.label || '', description: c.description, required: c.required === true, set: !!keys[c.key]?.set, last4: keys[c.key]?.last4 || null,
         kind: 'secret', restartsAssistant: true, format: { hint: c.hint || '', pattern: c.pattern || '' }, changed: changed[c.key] || null,
       })),
       google: {

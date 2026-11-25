@@ -948,3 +948,22 @@ def test_a_graph_key_on_a_small_machine_leaves_the_graph_off(tmp_path, monkeypat
     settings, ran = _secret_in(tmp_path, monkeypatch, "GRAPH_STATE=off-no-openai-key\n", "OPENAI_API_KEY", "sk-x",
                                ram_mb=3000)
     assert settings["GRAPH_STATE"] == "off-small-machine" and _gateway_restarted(ran)
+
+
+@pytest.mark.parametrize("settings,required", [
+    # what the setup page makes: the provider's own key is the one required key; the Telegram bot never is
+    ({"AI_PROVIDER": "anthropic-key", "MODULES": "suslik,proactive"}, {"ANTHROPIC_API_KEY"}),
+    ({"AI_PROVIDER": "openai-key", "MODULES": "suslik"}, {"OPENAI_API_KEY"}),
+    ({"AI_PROVIDER": "claude-subscription", "MODULES": "suslik"}, set()),
+    # a module switched on brings its own needs (an upload token is made, extraction keys are alternatives)
+    ({"AI_PROVIDER": "claude-subscription", "MODULES": "suslik,auth,meetings"}, {"ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY"}),
+    ({"AI_PROVIDER": "openai-key", "MODULES": "suslik,gmail,whatsapp,media,auth"},
+     {"OPENAI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "WHATSAPP_DECRYPTION_KEY"}),
+    # an installation from before AI_PROVIDER: its model says which
+    ({"BOT_MODEL": "openai/gpt-x"}, {"OPENAI_API_KEY"}),
+    ({}, {"ANTHROPIC_API_KEY"}),
+])
+def test_required_secrets_follow_the_installation(settings, required):
+    got = ins.required_secrets(settings)
+    assert set(got) == required
+    assert "TELEGRAM_BOT_TOKEN" not in got and "UPLOAD_TOKEN" not in got

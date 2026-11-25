@@ -50,8 +50,9 @@ def parse_template(path: str) -> dict[str, dict]:
             key = m.group(1)
             desc = " ".join(buf).strip()
             desc = re.sub(r"\s+", " ", desc)[:200]
-            required = "REQUIRED" in desc.upper()
-            schema[key] = {"description": desc, "required": required}
+            # whether a key is required is this installation's (required_keys below), not the template's
+            desc = re.sub(r"^(REQUIRED|OPTIONAL)\b[^—:-]*[—:-]\s*", "", desc)
+            schema[key] = {"description": desc, "required": False}
             buf = []
         elif not s:
             buf = []          # blank line ends a comment block
@@ -106,9 +107,27 @@ def ensure_api_token(data: str, gateway_keys: str) -> None:
     os.replace(copy + ".tmp", copy)
 
 
+def required_keys() -> dict[str, str]:
+    """{KEY: why} this installation needs: its AI provider's key and what its switched-on modules need
+    (scripts/installer.py required_secrets). {} when the settings cannot be read (nothing is marked)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("suslik_installer", os.path.join(ROOT, "scripts", "installer.py"))
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        return installer.required_secrets(installer.settings_now())
+    except Exception as e:  # noqa: BLE001 — the panel still works without the marks
+        print(f"warn: cannot tell which keys are required ({e.__class__.__name__})", file=sys.stderr)
+        return {}
+
+
 def main() -> None:
     os.makedirs(DATA, exist_ok=True)
     schema = parse_template(TEMPLATE)
+    for key, why in required_keys().items():
+        schema.setdefault(key, {"description": ""})
+        schema[key]["required"] = True
+        schema[key]["requiredBy"] = why
     values = read_secret_keys(SECRETS)
 
     # union: template keys (with docs) + any extra keys already in secrets.env (e.g. DEEPSEEK)

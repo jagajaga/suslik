@@ -520,6 +520,41 @@ def ai_plan(provider: str, secrets_set: set[str], settings: dict[str, str]) -> d
     return out
 
 
+def provider_key(settings: dict[str, str]) -> str:
+    """The one key the assistant's AI needs on this installation, '' for a subscription: AI_PROVIDER's, else (an
+    installation from before it) what BOT_LLM_BASE_URL or BOT_MODEL say, else Claude's, the default model."""
+    provider = settings.get("AI_PROVIDER", "")
+    if provider:
+        return {"anthropic-key": "ANTHROPIC_API_KEY", "openai-key": "OPENAI_API_KEY"}.get(provider, "")
+    if settings.get("BOT_LLM_BASE_URL"):
+        return "BOT_LLM_API_KEY"
+    model = settings.get("BOT_MODEL", "")
+    if model.startswith("openai-codex/"):
+        return ""
+    return "OPENAI_API_KEY" if model.startswith("openai/") else "ANTHROPIC_API_KEY"
+
+
+# Made by the installer (or the connector) when missing: never something to type.
+GENERATED_SECRETS = ("UPLOAD_TOKEN",)
+
+
+def required_secrets(settings: dict[str, str]) -> dict[str, str]:
+    """{KEY: why} for the keys this installation cannot do without: the AI provider's own key, and what a
+    module that is switched on needs (MODULES[...]["secrets"]). The graph's extraction keys are alternatives
+    (graph_notes says which helps), so a module never makes them required; neither is anything else (the
+    Telegram bot, Google, WhatsApp…) until its module is on."""
+    out: dict[str, str] = {}
+    key = provider_key(settings)
+    if key:
+        out[key] = "the assistant's AI"
+    alternatives = {"OPENAI_API_KEY", "DEEPSEEK_API_KEY"}
+    for module in csv(settings.get("MODULES", "")):
+        for key in MODULES.get(module, {}).get("secrets", []):
+            if key not in out and key not in GENERATED_SECRETS and key not in alternatives:
+                out[key] = f"module {module}"
+    return out
+
+
 # ============================================================================ modules
 
 MODULES: dict[str, dict] = {

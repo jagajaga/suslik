@@ -142,12 +142,16 @@ def human(text: str) -> str:
     return text
 
 
-def catalog() -> list[dict]:
+def catalog(settings: dict | None = None) -> list[dict]:
+    """Every key with its label, description, format and whether this installation needs it: its AI provider's
+    key, and what a switched-on module needs (installer.required_secrets), never a fixed list."""
+    needed = installer.required_secrets(settings or {})
     out = []
     for key, label, text in KEYS:
         fmt = secret_formats.hint(key)
         pattern, hint = PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
-        out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint})
+        out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint,
+                    "required": key in needed})
     return out
 
 
@@ -436,7 +440,7 @@ class Connector:
         session = self._telegram_session()
         token = self._whatsapp_token()
         return {
-            "keys": keys, "catalog": catalog(),
+            "keys": keys, "catalog": catalog(settings),
             "modules": csv(settings.get("MODULES", "")),
             "busy": busy, "switched": switched, "logins": logins,
             "google": {"accounts": self._google_accounts()},

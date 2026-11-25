@@ -353,11 +353,27 @@ class TestRefreshStatus:
         monkeypatch.setattr(refresh_mod, "DATA", str(data))
         return data
 
-    def test_parse_template_descriptions_and_required(self, env):
+    def test_parse_template_descriptions_without_the_templates_required_mark(self, env):
         schema = refresh_mod.parse_template(refresh_mod.TEMPLATE)
-        assert schema["ANTHROPIC_API_KEY"]["required"] is True
-        assert "agent key" in schema["ANTHROPIC_API_KEY"]["description"]
-        assert schema["LIGHTRAG_API_KEY"]["required"] is False
+        # the template's REQUIRED / OPTIONAL words decide nothing and are not shown
+        assert schema["ANTHROPIC_API_KEY"] == {"description": "the agent key", "required": False}
+        assert schema["LIGHTRAG_API_KEY"] == {"description": "rag key", "required": False}
+
+    @pytest.mark.parametrize("settings,required", [
+        ({"AI_PROVIDER": "anthropic-key", "MODULES": "suslik"}, {"ANTHROPIC_API_KEY"}),
+        ({"AI_PROVIDER": "openai-key", "MODULES": "suslik"}, {"OPENAI_API_KEY"}),
+        ({"AI_PROVIDER": "claude-subscription", "MODULES": "suslik"}, set()),
+    ])
+    def test_main_marks_what_this_installation_requires(self, env, monkeypatch, settings, required):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("i", os.path.join(os.path.dirname(refresh_mod.__file__), "installer.py"))
+        inst = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inst)
+        monkeypatch.setattr(refresh_mod, "required_keys", lambda: inst.required_secrets(settings))
+        refresh_mod.main()
+        schema = json.loads((env / "schema.json").read_text())
+        assert {k for k, v in schema.items() if v.get("required")} == required
+        assert not schema.get("TELEGRAM_BOT_TOKEN", {}).get("required")
 
     def test_main_writes_redacted_status_and_unions_extra_keys(self, env):
         refresh_mod.main()
