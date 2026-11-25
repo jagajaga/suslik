@@ -42,7 +42,7 @@ def main() -> None:
     bank = json.loads((args.data / "voices" / "bank.json").read_text())
     people = bank["people"]
     owner = people.get(voices.OWNER_ID, {}).get("name") or "Me"
-    jobs = voice_eval.load_jobs(args.data / "jobs")
+    jobs = voice_eval.load_jobs(args.data / "jobs", people)
     queries = voice_eval.labelled_queries(people, jobs)
     truth = {q.source: q.truth for q in queries}
     out: dict = {"queries": {"gold": sum(q.tier == "gold" for q in queries),

@@ -161,7 +161,7 @@ test('devices report version and push state; requests are logged without queries
     appVersionName: '0.29.1.44634-arm64-v8a', appVersionCode: 44634502, playServices: 'SUCCESS', fcmToken: false,
     lastPushError: 'SERVICE_NOT_AVAILABLE', notificationsPermission: false, foregroundService: true, token: 'secret-token', extra: 'x'.repeat(10),
     files: { mediaSends: 3, sentKept: 1, sentKeepFailed: 2, lastSendPath: 'content-uri', lastProblem: 'sent file gone before it was kept',
-      dataSaver: false, nested: { a: 1 }, fcmToken: 'x', 'bad key': 1 },
+      dataSaver: false, nested: { a: 1 }, lastRef: 'a1b2c3d4e5f6a1b2c3d4e5f6', 'bad key': 1 },
     uploads: [1, 2],
   } });
   assert.equal(r.statusCode, 200);

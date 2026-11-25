@@ -42,7 +42,7 @@ test('model, title, result and file names read naturally and safely', () => {
   assert.equal(resultSummary('Ran `rm -rf /tmp/x` then (/a/b/c) done'), 'Ran then done');
   assert.equal(producedFileName('/home/node/.openclaw/workspace/out/Project_A material.md'), 'Project A material.md');
   assert.equal(producedFileName('/x/deck.PPTX'), 'deck.pptx');
-  for (const p of ['/x/run.sh', '/x/.env', '/vault/secrets/plan.md', '/x/credentials/a.txt', '/x/.hidden.md', '']) assert.equal(producedFileName(p), '', p);
+  for (const p of ['/x/run.sh', '/x/.env', '/vault/.secrets/plan.md', '/home/node/.config/a.txt', '/x/.hidden.md', '']) assert.equal(producedFileName(p), '', p);
   assert.match(workId(CHILD), /^bg_[0-9a-f]{16}$/);
   assert.equal(workId(CHILD), workId(CHILD));
 });
@@ -94,7 +94,7 @@ test('a sub-agent of a chat becomes its background task: title, model, steps, do
   assert.deepEqual(b.step, { kind: 'note', label: 'Writing “Project A material”' }, 'the current step');
   assert.deepEqual(b.steps.map((s) => [s.kind, s.label, s.status]), [
     ['thinking', 'Thinking', 'done'],
-    ['note', 'Read meeting notes for 12 Nov', 'done'],
+    ['command', 'Read meeting notes for 12 Nov', 'done'],
     ['note', 'Writing “Project A material”', 'running'],
   ], 'a tool inside a titled exec is part of that step; the same call on two streams is one step');
   assert.equal(b.steps[0].summary, 'You want quotes from November meetings');

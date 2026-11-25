@@ -13,7 +13,7 @@
 // Snapshots are stored (background_work) so a reopened app, a restarted gateway and the chat's history still show
 // the work; a running one is checked against OpenClaw again whenever the gateway (re)connects.
 import crypto from 'node:crypto';
-import { sanitizeLabel, thinkingSummary, toolStep } from './activity.js';
+import { hiddenPath, sanitizeLabel, thinkingSummary, toolStep } from './activity.js';
 
 const MAX_STEPS = 30;
 const MAX_FILES = 5;
@@ -29,7 +29,6 @@ const YIELD_GRACE_MS = 2 * 60_000;
 const STATUS = { running: 'running', done: 'done', failed: 'failed', timeout: 'failed', error: 'failed', killed: 'cancelled', cancelled: 'cancelled', aborted: 'cancelled' };
 /** Files worth naming as what the work produced (a written note, a deck, a table…), never code or config. */
 const DOC_EXT = /\.(md|markdown|txt|pdf|docx?|pptx?|key|xlsx?|csv|html?|rtf|odt|pages|numbers|png|jpe?g|svg)$/i;
-const SECRET_PATH = /(secret|token|passw|credential|private|\.env\b|api[-_]?key|auth|cookie|\bkeys?\b|\.pem\b|id_rsa|ssh)/i;
 
 /** Stable public id of a sub-agent session (its key never leaves the gateway). */
 export function workId (sessionKey) {
@@ -73,7 +72,7 @@ export function resultSummary (text) {
 /** A produced file's own name ("…/out/Project A material.md" → "Project A material.md"), '' for anything else. */
 export function producedFileName (path) {
   const p = String(path || '');
-  if (!p || SECRET_PATH.test(p)) return '';
+  if (!p || hiddenPath(p)) return '';
   const base = p.split(/[\\/]/).filter(Boolean).pop() || '';
   if (!DOC_EXT.test(base) || base.startsWith('.')) return '';
   const ext = base.match(DOC_EXT)[0];

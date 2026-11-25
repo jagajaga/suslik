@@ -12,11 +12,11 @@ const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
 
 // --- labels ---
 
-test('exec steps use their human title; memory and note titles get those kinds', () => {
+test('exec steps use their human title, as a command: no kind guessed from its words', () => {
   assert.deepEqual(toolStep('exec', { title: 'Search memory for Hale/Northwind context', command: 'rg -n Hale /vault' }),
-    { kind: 'memory', label: 'Search memory for Hale/Northwind context' });
-  assert.deepEqual(toolStep('exec', { title: 'Read the dinner note', code: 'fs.readFileSync(x)' }), { kind: 'note', label: 'Read the dinner note' });
-  assert.deepEqual(toolStep('exec', { title: 'Poll diarize job' }), { kind: 'wait', label: 'Poll diarize job' });
+    { kind: 'command', label: 'Search memory for Hale/Northwind context' });
+  assert.deepEqual(toolStep('exec', { title: 'Read the dinner note', code: 'fs.readFileSync(x)' }), { kind: 'command', label: 'Read the dinner note' });
+  assert.deepEqual(toolStep('exec', { title: 'Check the OAuth token scope' }), { kind: 'command', label: 'Check the OAuth token scope' }, 'words about secrets are not secrets');
   assert.deepEqual(toolStep('exec', { title: 'Check gmail.py for unread' }), { kind: 'command', label: 'Check gmail for unread' });
   // No title: never the command itself.
   assert.deepEqual(toolStep('exec', { command: 'cat ~/.openclaw/credentials/x.token' }), { kind: 'command', label: 'Running a command' });
@@ -44,7 +44,7 @@ test('labels never carry paths, secrets, commands, addresses or long ids', () =>
     ['exec', { title: 'Open ~/notes/private/plan.md and ./run.sh --force' }],
     ['exec', { title: 'Check C:\\Users\\me\\secret.txt' }],
     ['read', { path: '/home/node/.openclaw/credentials/suslik-notify.token' }],
-    ['read', { path: '/vault/secrets/passwords.md' }],
+    ['read', { path: '/home/node/.openclaw/workspace/.secrets/plan.md' }],
     ['write', { path: '/etc/app/.env', content: 'TOKEN=abc' }],
     ['memory_search', { query: 'token ghp_1234567890abcdefghijklmnop' }],
   ];
@@ -54,7 +54,9 @@ test('labels never carry paths, secrets, commands, addresses or long ids', () =>
     assert.doesNotMatch(label, /\/|\\|~|\.token|\.env|sk-|ghp_|@|\$|rm -rf|--force|Authorization|Bearer|secret|password|credential/i, `${name}: ${label}`);
   }
   assert.equal(sanitizeLabel('List files in /tmp and ~ too'), 'List files in and too');
-  assert.equal(noteName('/vault/secrets/a.md'), '');
+  assert.equal(noteName('/vault/.private/a.md'), '', 'hidden below the vault');
+  assert.equal(noteName('~/.ssh/notes.md'), '', 'hidden');
+  assert.equal(noteName('/home/node/.openclaw/workspace/out/Plan.md'), 'Plan', 'the workspace itself sits in a hidden directory');
   assert.equal(noteName('/x/run.sh'), '');
   assert.equal(noteName('Real Meetings/2026-10-30 Dinner with Charles.md'), '2026-10-30 Dinner with Charles');
 });
@@ -110,7 +112,7 @@ test('a turn: thinking, a titled exec with a nested tool, answer, finish', () =>
   assert.equal(fin.thoughtMs, 5000, 'thought until the answer began');
   assert.deepEqual(fin.steps.map((s) => [s.kind, s.label, s.summary ?? null, s.status]), [
     ['thinking', 'Thinking', 'Let me check memory for this', 'done'],
-    ['memory', 'Search memory for Charles', null, 'done'],
+    ['command', 'Search memory for Charles', null, 'done'],
   ], 'the nested memory_search is part of the titled exec');
   assert.equal(fin.steps[0].endedAt, 2000, 'thinking ends when the tool starts');
   const answering = out.find((s) => s.phase === 'answering');

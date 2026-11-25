@@ -18,8 +18,21 @@ const MAX_LABEL = 64;
 const MAX_SUMMARY = 90;
 const MAX_STEPS = 40;
 
-/** Words that mark a path, file or value as secret-bearing: never shown, not even shortened. */
-const SECRET_WORD = /(secret|token|passw|credential|private|\.env\b|api[-_]?key|auth|cookie|session[-_]?key|\bkeys?\b|\.pem\b|id_rsa|ssh)/i;
+/** The bot's own places (its workspace, media and the vault; config.js sets them from the instance's settings). */
+let ownRoots = ['/home/node/.openclaw/workspace', '/home/node/.openclaw/media', '/vault'];
+export function setOwnRoots (roots) { ownRoots = [...new Set((roots || []).filter(Boolean).map((r) => String(r).replace(/\/+$/, '')))]; }
+
+/**
+ * A path that is hidden or inside a hidden directory below the bot's own places (".env", "~/.ssh/id_rsa",
+ * "~/.openclaw/credentials/…"): where keys and configuration live. Never shown, not even its name. Structure only:
+ * the bot's workspace may itself sit in a hidden directory, so what counts is the part below the deepest own place.
+ */
+export function hiddenPath (path) {
+  const p = String(path || '');
+  const root = ownRoots.filter((r) => p === r || p.startsWith(r + '/')).sort((a, b) => b.length - a.length)[0];
+  const rest = root ? p.slice(root.length) : p;
+  return rest.split(/[\\/]/).some((part) => part.length > 1 && part.startsWith('.') && part !== '..');
+}
 
 /** Plain-text cleanup shared by every label: no paths, URLs, flags, code, secrets; one line. */
 export function sanitizeLabel (input, max = MAX_LABEL, { capitalize = true } = {}) {
@@ -39,8 +52,8 @@ export function sanitizeLabel (input, max = MAX_LABEL, { capitalize = true } = {
   s = s.replace(/\$\{?[A-Z_][A-Z0-9_]*\}?/g, ' ');                   // $VARS
   s = s.replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[^\s]*\d)[A-Za-z0-9_-]+\b/g, ' '); // ids, hashes, keys
   s = s.replace(/\b[0-9a-f]{12,}\b/gi, ' ');
+  s = s.replace(/(^|\s)\.[\w.-]+/g, ' ');                           // hidden files: .env, .pem
   s = s.replace(/[|&;<>{}[\]$*^\\]+/g, ' ');                         // shell / code punctuation
-  s = s.split(/\s+/).filter((w) => w && !SECRET_WORD.test(w)).join(' ');
   // A script or data file reads as its name: "gmail.py" → "gmail".
   s = s.replace(/\b([\w-]+)\.(py|sh|js|mjs|cjs|ts|json|jsonl|ya?ml|toml|sqlite|db|csv|log|txt|md|html?)\b/gi, '$1');
   s = s.replace(/\s+([,.;:!?…])/g, '$1').replace(/\s{2,}/g, ' ').trim();
@@ -69,7 +82,7 @@ const forQ = (value) => {
 /** A note's own name ("Real Meetings/2026-10-30 Dinner.md" → "2026-10-30 Dinner"); '' for anything secret-looking. */
 export function noteName (path) {
   const p = String(path || '');
-  if (!p || SECRET_WORD.test(p)) return '';
+  if (!p || hiddenPath(p)) return '';
   const base = p.split(/[\\/]/).filter(Boolean).pop() || '';
   if (!/\.(md|markdown|txt|pdf|docx?)$/i.test(base)) return '';
   const name = base.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
@@ -84,17 +97,6 @@ function host (url) {
   }
 }
 
-/** Kind of an exec step from its human title: memory and note searches read as such. */
-function execKind (title) {
-  const t = String(title || '');
-  if (/\b(memory|memories|remember)\b/i.test(t)) return 'memory';
-  if (/\b(transcript|meeting|recording)s?\b/i.test(t) && /\b(search|grep|find|look|scan)/i.test(t)) return 'memory';
-  if (/\b(note|notes|vault|obsidian)\b/i.test(t)) return 'note';
-  if (/\b(poll|wait|waiting)\b/i.test(t)) return 'wait';
-  if (/\b(fetch|browse|download|web|site|page)\b/i.test(t) && !/\b(transcript|gmail|mail|inbox)\b/i.test(t)) return 'browse';
-  return 'command';
-}
-
 /**
  * Kind and label of one tool call: friendly text for every known tool, the exec call's own
  * human title when it has one. Never the command, code or output.
@@ -107,8 +109,9 @@ export function toolStep (name, args) {
   switch (lower) {
     case 'exec':
     case 'bash': {
+      // The bot's own title says what the command does; the kind stays a command (no guessing from its words).
       const title = sanitizeLabel(a.title);
-      if (title) return { kind: execKind(a.title), label: title };
+      if (title) return { kind: 'command', label: title };
       return step('command', 'Running a command');
     }
     case 'process': {
@@ -193,11 +196,10 @@ export function toolStep (name, args) {
     default:
       break;
   }
-  if (/^graph(iti|-tools)__/.test(lower)) {
-    if (/add|write|save|update/.test(lower)) return step('memory', 'Saving to memory');
-    return step('memory', `Searching memory${forQ(a.question ?? a.query)}`);
-  }
-  if (/search/.test(lower)) return step('memory', `Searching${forQ(a.query)}`);
+  // The memory servers' tools (graph-tools, graphiti): a search when asked something, else memory work.
+  const ask = a.question ?? a.query;
+  if (/^graph(iti|-tools)__/.test(lower)) return step('memory', ask != null ? `Searching memory${forQ(ask)}` : 'Using memory');
+  if (a.query != null) return step('memory', `Searching${forQ(a.query)}`);
   const words = sanitizeLabel(tool.replace(/^[a-z0-9-]+__/i, '').replace(/[_.-]+/g, ' ').toLocaleLowerCase(), 30);
   return step('tool', words ? `Using ${words.toLocaleLowerCase()}` : 'Using a tool');
 }

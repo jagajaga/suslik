@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import asking, context, llm, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
+from . import asking, context, llm, looks, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
 from .config import Settings
 from .jobs import JobStore
 from .telegram import Telegram, shrink_audio
@@ -49,6 +49,7 @@ class Deps:
     build_voice: Callable = asking.build_voice
     people: people.People | None = None                   # the owner's people registry (the bot)
     match_call: Callable | None = None                    # speaker -> person matching (match.py); None = off
+    look_call: Callable | None = None                     # emoji + title people of older meetings (looks.py)
     upcoming: context.Upcoming | None = None              # calendar-upcoming.jsonl: what is on now (live meetings)
 
 
@@ -83,6 +84,7 @@ def default_deps(settings: Settings) -> Deps:
     registry = people.People(settings.people_code_dir, settings.people_db) if settings.people_code_dir else None
     return Deps(transcribe=_transcribe, summarize=_summarize, telegram=tg, embedders=embedders, bank=bank,
                 match_call=match.anthropic_call(os.environ.get("MATCH_MODEL", "claude-sonnet-5"), claude),
+                look_call=looks.anthropic_call(os.environ.get("LOOK_MODEL", "claude-sonnet-5"), claude),
                 timeline=timeline, geocoder=geocoder, calendar=calendar, roster=roster, people=registry,
                 upcoming=upcoming)
 
@@ -307,8 +309,8 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
             summary = summarize.fallback_summary(len(turns), language)
             summary["_error"] = str(last_exc)
         with_title(summary, meta)
-        _save(d / "summary.json", summary)
-        store.update(job_id, summary_retry=None)  # a new summary (a re-run): its retries start afresh
+        _save(d / "summary.json", with_look(summary, meta))
+        store.update(job_id, summary_retry=None, emoji=looks.clean_emoji(summary.get("emoji")))  # a new summary (a re-run): its retries start afresh
 
     # 3. Vault: Real Meetings/<date>/<HH-MM title>.{m4a,md,pdf}
     placed = _load(d / "vault.json")
@@ -390,10 +392,21 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
 
 def request_summary(deps: Deps, turns, names: dict, v: dict | None, meta: dict, start: datetime,
                     duration: float) -> dict:
-    """One summary request for a meeting's transcript (a fresh run and a retry ask the same)."""
-    return deps.summarize(render_plain(turns, names), meeting_start=f"{start:%Y-%m-%d %H:%M}",
-                          duration=duration_label(duration),
-                          speaker_key="\n".join(x for x in (speaker_key(deps.bank, v, names), context_lines(meta)) if x))
+    """One summary request for a meeting's transcript (a fresh run and a retry ask the same). The summary keeps
+    the names it was given by voice (_by_voice): a name it repeats from them was not read from the talk."""
+    summary = deps.summarize(render_plain(turns, names), meeting_start=f"{start:%Y-%m-%d %H:%M}",
+                             duration=duration_label(duration),
+                             speaker_key="\n".join(x for x in (speaker_key(deps.bank, v, names), context_lines(meta)) if x))
+    if isinstance(summary, dict):  # a copy: the summarizer's own answer is left as it gave it
+        summary = {**summary, "_by_voice": {str(n): name for n, name in sorted(names.items())}}  # what it was told by voice
+    return summary
+
+
+def with_look(summary: dict, meta: dict) -> dict:
+    """The summary with the calendar title its title_people were read from (a later event is read again)."""
+    if "title_people" in summary:
+        return {**summary, "_calendar_title": ((meta.get("calendar") or {}).get("title") or "").strip()}
+    return summary
 
 
 def fallback_title(meta: dict) -> str:
@@ -534,9 +547,9 @@ def _summarize_again(job_id: str, d: Path, store: JobStore, meta: dict, deps: De
         store.update(job_id, summary_retry=r)
         return r
     with_title(fresh, meta)
-    _save(d / "summary.json", fresh)  # a new mtime: the speaker matches (match.py) are made again from it
+    _save(d / "summary.json", with_look(fresh, meta))  # a new mtime: the speaker matches (match.py) are made again from it
     r.update(stage="render", error=None, next_at=0, gave_up=False, previous_error=summary.get("_error"))
-    store.update(job_id, summary_retry=r)
+    store.update(job_id, summary_retry=r, emoji=looks.clean_emoji(fresh.get("emoji")) or meta.get("emoji"))
     return r
 
 
@@ -857,6 +870,10 @@ def housekeeping(store: JobStore, settings: Settings, deps: Deps, state: dict, n
         retry_summaries(store, settings, deps, state, now)
     except Exception:  # noqa: BLE001
         log.exception("summary retries failed")
+    try:
+        looks.fill(store, deps.look_call, [settings.owner_name, *settings.owner_aliases], state, now)
+    except Exception:  # noqa: BLE001
+        log.exception("meeting looks failed")
     if deps.bank is None or not deps.embedders:
         return
     if migrate_clips(store, settings, deps):

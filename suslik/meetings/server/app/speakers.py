@@ -614,7 +614,7 @@ def name_person(store: JobStore, settings, bank: voices.VoiceBank, pid: str, nam
         raise KeyError(pid)
     if not name:
         raise ValueError("empty name")
-    target = voices.OWNER_ID if name.casefold() in ("me", "я", bank.owner_name.casefold()) else bank.find_by_name(name)
+    target = voices.OWNER_ID if is_me(bank, name) else bank.find_by_name(name)
     remap: dict[str, str] = {}
     if target and target != pid:
         if pid == voices.OWNER_ID:
@@ -662,7 +662,7 @@ def name_speaker(store: JobStore, settings, bank: voices.VoiceBank, job_id: str,
     if v is None:
         v = {"speakers": {}, "overrides": {}, "written": {}}
     name = name.strip()
-    if name.casefold() in ("me", "я"):
+    if name.casefold() == ME:
         name = bank.owner_name
     people, remap = apply_name(bank, job_id, v, n, name)
     voice_tasks.set_subject(v.get("speakers", {}).get(n, {}).get("person"))
@@ -836,10 +836,22 @@ def not_voice(store: JobStore, settings, bank: voices.VoiceBank, pid: str, perso
     return {"person": pid, "not": other, "relabelled": relabelled}
 
 
+ME = "me"  # the API's name for the owner: the apps and the meeting-voices skill send it
+
+
+def is_me(bank, name: str | None) -> bool:
+    """The owner: "me", or one of the owner's names (OWNER_NAME, OWNER_ALIASES)."""
+    n = (name or "").strip().casefold()
+    if not n:
+        return False
+    owner = bank.people.get(voices.OWNER_ID, {}) if bank is not None else {}
+    return n == ME or n in {x.casefold() for x in [getattr(bank, "owner_name", ""), *owner.get("aliases", [])] if x}
+
+
 def resolve_person(bank: voices.VoiceBank, person: str) -> str:
     """A voice id (old ids follow merges), "me", or a known name -> a person in the bank."""
     person = (person or "").strip()
-    if person.casefold() in ("me", "я", "owner"):
+    if person == voices.OWNER_ID or is_me(bank, person):
         return voices.OWNER_ID
     pid = bank.resolve_id(person)
     if pid in bank.people:
@@ -1043,7 +1055,7 @@ def line_target(bank: voices.VoiceBank | None, v: dict, raw: dict, target: dict)
     pid: str | None = None
     if target.get("new"):
         pid = bank.new_person() if bank is not None else None
-    elif name and name.casefold() not in ("me", "я") and (bank is None or name.casefold() != bank.owner_name.casefold()):
+    elif name and not is_me(bank, name):
         if bank is not None:
             pid = bank.find_by_name(name)
             if pid is None:

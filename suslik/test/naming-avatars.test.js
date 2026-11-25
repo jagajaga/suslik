@@ -83,7 +83,7 @@ async function chatWithReply (t, question = 'Plan my trip to Madrid in December'
 test('isRealMessage skips exec/system events and bot bookkeeping', () => {
   assert.equal(isRealMessage('user', 'Plan my trip'), true);
   assert.equal(isRealMessage('assistant', 'Here is a plan'), true);
-  for (const t of ['Exec completed (calm-zep, code 0) :: ok', 'Exec failed (good-lob, signal SIGTERM)', 'System: restarted', '[cron daily] run', 'Learned: x', '💾 Learned: updated `x`', '[Заметка администратора, не от пользователя] x', '<system-reminder>x</system-reminder>', '  ']) {
+  for (const t of ['Exec completed (calm-zep, code 0) :: ok', 'Exec failed (good-lob, signal SIGTERM)', 'System: restarted', '[cron daily] run', 'Learned: x', '💾 Learned: updated `x`', '<system-reminder>x</system-reminder>', '  ']) {
     assert.equal(isRealMessage('user', t), false, t);
   }
   assert.equal(isRealMessage('assistant', '💾 Learned: updated `gmail-bulk-triage`'), false);

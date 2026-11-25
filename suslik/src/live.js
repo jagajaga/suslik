@@ -62,8 +62,8 @@ export const MAX_SEGMENT_TEXT = 2000;
 export const MAX_QUESTION = 1000;
 const LANG = /^(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?)$/;
 const ID = /^[\w.:-]{1,64}$/;
-/** Field names that would carry sound. Refused anywhere in a frame, with the socket closed. */
-const AUDIO_KEY = /audio|pcm|wav|sample|opus|m4a|mp3|aac|flac|caf|blob|bytes|buffer/i;
+/** Text that is encoded bytes: base64 in blocks of four, mixed case or with digits or padding ("UklGRg=="). */
+const BASE64 = /^(?=.*(?:[0-9+/=]|[a-z].*[A-Z]|[A-Z].*[a-z]))[A-Za-z0-9+/_-]{6,}={0,2}$/;
 
 const str = (max, min = 0) => (v) => typeof v === 'string' && v.length >= min && v.length <= max;
 const num = (lo, hi) => (v) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
@@ -147,9 +147,16 @@ export const FRAMES = {
   'live.end': { id, session: id, discard: opt((v) => typeof v === 'boolean') },
 };
 
-function hasAudioKey (v, depth = 0) {
-  if (!v || typeof v !== 'object' || depth > 4) return false;
-  return Object.entries(v).some(([k, x]) => AUDIO_KEY.test(k) || hasAudioKey(x, depth + 1));
+/**
+ * Whether a value could be sound, by its shape (no field names guessed at): a list of numbers (samples) anywhere,
+ * or, under a field no frame defines, text that is encoded bytes. Refused with the socket closed.
+ */
+function carriesSound (v, unknown = false, depth = 0) {
+  if (v == null || depth > 5) return false;
+  if (typeof v === 'string') return unknown && v.length >= 8 && v.length % 4 === 0 && BASE64.test(v);
+  if (typeof v !== 'object') return false;
+  if (Array.isArray(v)) return (v.length > 0 && v.every((x) => typeof x === 'number')) || v.some((x) => carriesSound(x, unknown, depth + 1));
+  return Object.values(v).some((x) => carriesSound(x, unknown, depth + 1));
 }
 
 /** A frame from the app, checked: { type, ...fields }. Throws LiveError (fatal for anything that could be sound). */
@@ -160,9 +167,9 @@ export function parseFrame (raw, isBinary = false) {
   let f;
   try { f = JSON.parse(text); } catch { throw new LiveError(400, 'Not JSON'); }
   if (!f || typeof f !== 'object' || Array.isArray(f)) throw new LiveError(400, 'A frame is a JSON object');
-  if (hasAudioKey(f)) throw new LiveError(415, 'Audio is never accepted: send transcript text only', { fatal: true });
-  const spec = FRAMES[f.type];
-  if (!spec) throw new LiveError(400, `Unknown frame type ${JSON.stringify(String(f.type)).slice(0, 40)}`);
+  const spec = FRAMES[f.type] || {};
+  if (Object.entries(f).some(([k, x]) => carriesSound(x, k !== 'type' && !spec[k]))) throw new LiveError(415, 'Audio is never accepted: send transcript text only', { fatal: true });
+  if (!FRAMES[f.type]) throw new LiveError(400, `Unknown frame type ${JSON.stringify(String(f.type)).slice(0, 40)}`);
   for (const k of Object.keys(f)) {
     if (k !== 'type' && !spec[k]) throw new LiveError(400, `${f.type}: unknown field ${k}`);
   }

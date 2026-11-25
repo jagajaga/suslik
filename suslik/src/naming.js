@@ -9,7 +9,7 @@ import { CATEGORIES, DEFAULT_EMOJI, isMainChat } from './chat-look.js';
 
 // Rows that are the agent's machinery, not the conversation: exec/cron/system events the
 // gateway posts as "user" turns, and the bot's own bookkeeping notes.
-const SYSTEM_USER = /^(?:Exec (?:completed|failed|started)\b|System:|System \(untrusted\):|\[cron\b|\[system\b|\[Заметка администратора|\[Queued|\[Subagent|Learned:|💾\s*Learned|Read HEARTBEAT|HEARTBEAT|Pre-compaction|<\/?[a-z][\w-]*(?:\s[^>]*)?>)/i;
+const SYSTEM_USER = /^(?:Exec (?:completed|failed|started)\b|System:|System \(untrusted\):|\[cron\b|\[system\b|\[Queued|\[Subagent|Learned:|💾\s*Learned|Read HEARTBEAT|HEARTBEAT|Pre-compaction|<\/?[a-z][\w-]*(?:\s[^>]*)?>)/i;
 const SYSTEM_BOT = /^(?:💾\s*Learned|Learned:|NO_REPLY\b|HEARTBEAT_OK\b|\*\*Context saved before truncation|<\/?[a-z][\w-]*(?:\s[^>]*)?>)/i;
 
 /** True for conversation text a person would recognise as the chat (not system/exec events). */

@@ -27,7 +27,7 @@ test('transcript lines carry the time and the speaker', () => {
 
 test('dates and titles', () => {
   assert.equal(meetingDate('2026-10-29T14:05:00'), 'Oct 29, 14:05');
-  assert.equal(meetingDate('2026-10-29T14:05:00', 'ru'), '29 окт, 14:05');
+  assert.equal(meetingDate('2026-10-29T14:05:00', 'ru'), '29 окт., 14:05');
   assert.equal(meetingDate(null), '');
   assert.equal(meetingDate('2026-10-29T14:05:00', 'en', { time: false }), 'Oct 29');
   assert.equal(chatTitle([rec('a', 'Weekly sync')]), 'Weekly sync');

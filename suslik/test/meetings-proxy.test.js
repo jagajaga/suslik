@@ -116,7 +116,7 @@ test('POST /api/v1/discussions: several meetings become one chat with their cont
   assert.deepEqual(chat.meetingIds, ['rec-aaaaaaaa', 'rec-bbbbbbbb']);
   assert.equal(chat.context.meetings, 2);
   assert.equal(chat.context.trimmed, false);
-  assert.match(chat.lastMessage.text, /^📎 \*\*Контекст: 2 встречи\*\*\n\n1\. \[T rec-aaaaaaaa\]\(suslik:\/\/meeting\/rec-aaaaaaaa\) — 30 окт · 10 мин/);
+  assert.match(chat.lastMessage.text, /^📎 \*\*Контекст: 2 встречи\*\*\n\n1\. \[T rec-aaaaaaaa\]\(suslik:\/\/meeting\/rec-aaaaaaaa\) — 30 окт\. · 10 мин/);
   assert.ok(fake.seen.filter((s) => /\/detail$/.test(s.url)).every((s) => s.headers.authorization === 'Bearer ms-secret'));
   const ctx = store.chatById(chat.id).meeting_context;
   assert.match(ctx, /about rec-aaaaaaaa[\s\S]*\[0:05\] Speaker 0: words of rec-aaaaaaaa[\s\S]*words of rec-bbbbbbbb/);

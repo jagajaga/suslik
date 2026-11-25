@@ -19,14 +19,17 @@ const FIELDS = {
 const SECTIONS = ['files', 'uploads'];
 const SECTION_KEY = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 
+/** A string that reads as a credential: one unbroken run of 16+ letters, digits and -_./+= with both letters and digits. */
+const CREDENTIAL = /(?=[^\s]*\d)(?=[^\s]*[A-Za-z])[A-Za-z0-9_\-./+=]{16,}/;
+
 function cleanSection (v) {
   if (v == null || typeof v !== 'object' || Array.isArray(v)) return null;
   const out = {};
   for (const [k, x] of Object.entries(v).slice(0, 40)) {
-    if (!SECTION_KEY.test(k) || /token|secret|password|key$/i.test(k)) continue;
+    if (!SECTION_KEY.test(k)) continue;
     if (typeof x === 'number' && Number.isFinite(x)) out[k] = x;
     else if (typeof x === 'boolean') out[k] = x;
-    else if (typeof x === 'string') out[k] = x.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 200);
+    else if (typeof x === 'string' && !CREDENTIAL.test(x)) out[k] = x.replace(/[\u0000-\u001f]+/g, ' ').slice(0, 200);
   }
   return out;
 }

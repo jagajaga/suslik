@@ -21,24 +21,20 @@ export const MIN_SHARE = 1_500;
 const HEAD_PART = 0.7;
 const DISCUSS = 'python3 /home/node/.openclaw/skills/meeting-discuss/discuss.py';
 
-const MONTHS = {
-  en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
-  ru: ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'],
-};
-
 export function clock (seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
   const two = (n) => String(n).padStart(2, '0');
   return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
-/** "Oct 29, 14:05" / "29 окт, 14:05" from the meetings service's local ISO time ("2026-10-29T14:05:00"). */
+/** "Oct 29, 14:05" / "29 окт., 14:05" (CLDR's day and short month through Intl) from the meetings service's local ISO time. */
 export function meetingDate (iso, lang = 'en', { time = true } = {}) {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(String(iso || ''));
   if (!m) return '';
-  const mon = (MONTHS[lang] || MONTHS.en)[Number(m[2]) - 1];
-  if (!mon) return '';
-  const day = lang === 'ru' ? `${Number(m[3])} ${mon}` : `${mon} ${Number(m[3])}`;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime()) || d.getUTCMonth() !== Number(m[2]) - 1) return '';
+  let day;
+  try { day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d); } catch { day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d); }
   return m[4] && time ? `${day}, ${m[4]}:${m[5]}` : day;
 }
 

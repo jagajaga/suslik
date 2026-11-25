@@ -11,6 +11,7 @@
 //   link, and the relevant content), size-capped, so it does not have to search. Never shown in the apps.
 
 import { deepLink as findDeepLink } from './find.js';
+import { typeNamed } from './find-text.js';
 import { displayTitle } from './chat-look.js';
 import { clock, meetingDate, transcriptLines } from './meeting-context.js';
 
@@ -179,22 +180,15 @@ export function mentionsForSend (store, userId, text, raw) {
 
 // ------------------------------------------------------------------ the picker's type prefixes
 
-const PREFIXES = {
-  person: ['person', 'people', 'p', 'who', 'человек', 'люди', 'кто', 'ч'],
-  meeting: ['meeting', 'meetings', 'm', 'call', 'встреча', 'встречи', 'созвон', 'в'],
-  chat: ['chat', 'chats', 'c', 'чат', 'чаты'],
-  file: ['file', 'files', 'f', 'doc', 'файл', 'файлы', 'ф'],
-  note: ['note', 'notes', 'n', 'заметка', 'заметки', 'з'],
-  folder: ['folder', 'folders', 'папка', 'папки'],
-  inbox: ['inbox', 'входящие', 'уведомление'],
-};
-const PREFIX_OF = new Map(Object.entries(PREFIXES).flatMap(([t, ws]) => ws.map((w) => [w, t])));
-
-/** "meeting:weekly" → { type: 'meeting', text: 'weekly' }; anything else → { type: null, text }. */
+/**
+ * "meeting:weekly" → { type: 'meeting', text: 'weekly' }; anything else → { type: null, text }. The word before the colon
+ * names a type by find-text.js typeNamed: the type id, or a prefix of the type's label in a UI language ("meet:",
+ * "встр:", "p:") that no other mentionable type shares.
+ */
 export function parseTypePrefix (q) {
   const s = String(q ?? '').replace(/^\s+/, '');
   const m = /^([\p{L}]+):\s*/u.exec(s);
-  const type = m ? PREFIX_OF.get(m[1].toLocaleLowerCase()) : null;
+  const type = m ? typeNamed(m[1], MENTION_TYPES) : null;
   return type ? { type, text: s.slice(m[0].length) } : { type: null, text: s };
 }
 

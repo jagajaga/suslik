@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Text side of universal search (find.js): normalisation with Russian and English stems, keyboard-layout swap,
-// Cyrillic⇄Latin transliteration, Damerau–Levenshtein distance and the query syntax. Pure functions, no I/O.
-import snowball from 'snowball-stemmers';
-
-const RU = snowball.newStemmer('russian');
-const EN = snowball.newStemmer('english');
+// Text side of universal search (find.js): normalisation, word stems found among the index's own words, Unicode
+// transliteration to Latin, Damerau–Levenshtein distance and the query syntax. Pure functions, no I/O.
+import anyAscii from 'any-ascii';
 
 export const WORD = /[\p{L}\p{N}]+/gu;
-const CYR = /^[\u0400-\u04ff]+$/;
-const LAT = /^[a-z]+$/;
 
-/** Lowercase, ё→е, accents off; the form both the index and the query see. */
+/**
+ * Lowercase, accents off (every combining mark but the breve U+0306, which makes a letter of its own); the form both
+ * the index and the query see. Diaereses go with the accents, so "ё" reads "е".
+ */
 export function fold (s) {
-  return String(s ?? '').normalize('NFKD').replace(/[\u0300-\u0305\u0307-\u036f]/g, '').normalize('NFC')
-    .toLocaleLowerCase('ru').replace(/ё/g, 'е');
+  return String(s ?? '').normalize('NFKD').replace(/[\u0300-\u0305\u0307-\u036f]/g, '').normalize('NFC').toLocaleLowerCase();
 }
 
 /** Folded words with their offsets in the original string (for highlights). */
@@ -27,85 +24,67 @@ export function wordsWithOffsets (s) {
 
 export function words (s) { return fold(s).match(WORD) || []; }
 
-/** Snowball stem for a Russian or English word; other scripts and numbers stay as they are. */
-export function stem (w) {
-  if (w.length < 3) return w;
-  if (CYR.test(w)) return RU.stem(w);
-  if (LAT.test(w)) return EN.stem(w);
-  return w;
+/** The length of the start two words share. */
+export function commonPrefix (a, b) {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
 }
 
-/** The index's copy of a text: every word followed by its stem when that differs. */
-export function indexText (s, max = Infinity) {
-  const out = [];
-  for (const w of words(s)) {
-    if (out.length >= max) break;
-    out.push(w);
-    const st = stem(w);
-    if (st !== w) out.push(st);
+/**
+ * The part of `word` its inflected siblings in the index share ("будущих" → "будущ", as the index also holds
+ * "будущее", "будущем"; "assuming" → "assum"), for a prefix search that finds every form. No table of endings, one
+ * length rule for every language: a sibling shares at least four letters with the word, the word goes on for at most
+ * three letters after them and the sibling for at most two ("встретил" is not a form of "встреча"). The stem is the
+ * shortest such shared start within one letter of the closest sibling's; the word itself when it has no sibling or is short.
+ */
+export function stemAmong (word, siblings) {
+  if (word.length < 5) return word;
+  const shared = [];
+  for (const s of siblings) {
+    if (s === word) continue;
+    const c = commonPrefix(s, word);
+    if (c >= 4 && word.length - c <= 3 && s.length - c <= 2 && c < word.length) shared.push(c);
   }
-  return out.join(' ');
+  if (!shared.length) return word;
+  // At most one letter shorter than the closest sibling: "будущих" → "будущ" (будущие, будущее), not "буду" (будут).
+  const closest = Math.max(...shared);
+  return word.slice(0, Math.min(...shared.filter((c) => c >= closest - 1)));
 }
+/** Where a word's siblings are looked up: its first max(4, length − 3) letters. */
+export const stemFloor = (word) => Math.max(4, word.length - 3);
 
-// ------------------------------------------------------------------ keyboard layout (QWERTY ⇄ ЙЦУКЕН)
-
-const EN_KEYS = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
-const RU_KEYS = 'ёйцукенгшщзхъфывапролджэячсмитьбю';
-const TO_RU = new Map([...EN_KEYS].map((c, i) => [c, RU_KEYS[i]]));
-const TO_EN = new Map([...RU_KEYS].map((c, i) => [c, EN_KEYS[i]]));
-
-/** "ghbdtn" → "привет", "руддщ" → "hello"; null when the word is not all in one layout. */
-export function swapLayout (w) {
-  const s = String(w).toLowerCase();
-  if ([...s].every((c) => TO_RU.has(c)) && /[a-z]/.test(s)) return [...s].map((c) => TO_RU.get(c)).join('').replace(/ё/g, 'е');
-  if ([...s].every((c) => TO_EN.has(c)) && /[а-яё]/.test(s)) return [...s].map((c) => TO_EN.get(c)).join('');
-  return null;
+/** The index's copy of a text: its folded words. */
+export function indexText (s, max = Infinity) {
+  return words(s).slice(0, max).join(' ');
 }
 
 // ------------------------------------------------------------------ transliteration
 
-const C2L = {
-  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
-  п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
-};
-// Common alternatives of the same letters (Grisha / Grischa, Khabarov / Habarov, Yuri / Iouri…).
-const C2L_ALT = { х: 'h', й: 'i', ю: 'ju', я: 'ja', ц: 'c', щ: 'sch', ж: 'j', ы: 'i', кс: 'x' };
-const L2C = [
-  ['shch', 'щ'], ['sch', 'щ'], ['yo', 'е'], ['zh', 'ж'], ['kh', 'х'], ['ts', 'ц'], ['ch', 'ч'], ['sh', 'ш'], ['yu', 'ю'], ['ya', 'я'],
-  ['ju', 'ю'], ['ja', 'я'], ['ye', 'е'], ['iy', 'ий'], ['yi', 'ый'], ['ck', 'к'], ['ph', 'ф'], ['th', 'т'], ['ee', 'и'], ['oo', 'у'],
-  ['a', 'а'], ['b', 'б'], ['c', 'к'], ['d', 'д'], ['e', 'е'], ['f', 'ф'], ['g', 'г'], ['h', 'х'], ['i', 'и'], ['j', 'й'], ['k', 'к'],
-  ['l', 'л'], ['m', 'м'], ['n', 'н'], ['o', 'о'], ['p', 'п'], ['q', 'к'], ['r', 'р'], ['s', 'с'], ['t', 'т'], ['u', 'у'], ['v', 'в'],
-  ['w', 'в'], ['x', 'кс'], ['y', 'ы'], ['z', 'з'],
-];
+const ASCII_WORD = /^[a-z0-9]+$/;
 
-/** Cyrillic → Latin (one main spelling, plus common alternatives); Latin → Cyrillic. [] for other words. */
-export function transliterate (w) {
+/**
+ * A word's Latin spelling by Unicode transliteration (any-ascii: "гриша" → "grisha", "Ελένη" → "eleni"), folded;
+ * '' when the word is Latin already or has no Latin form. Latin words are matched to other scripts the other way
+ * round, against the Latin spellings of the words the index holds (Find.expand), never by a letter table.
+ */
+export function latinOf (w) {
   const s = fold(w);
-  if (CYR.test(s)) {
-    const main = [...s].map((c) => C2L[c] ?? c).join('');
-    const alt = [...s].map((c) => C2L_ALT[c] ?? C2L[c] ?? c).join('');
-    return [...new Set([main, alt])].filter((x) => x && x !== s);
-  }
-  if (LAT.test(s)) {
-    let out = '';
-    for (let i = 0; i < s.length;) {
-      const hit = L2C.find(([l]) => s.startsWith(l, i));
-      if (!hit) { out += s[i++]; continue; }
-      out += hit[1];
-      i += hit[0].length;
-    }
-    const v = [out];
-    if (out.endsWith('ы')) v.push(out.slice(0, -1) + 'й'); // Yuriy, Dmitriy → …й
-    if (/[^аеиоуыэюя]ы/.test(out)) v.push(out.replace(/([^аеиоуыэюя])ы/g, '$1и'));
-    return [...new Set(v)];
-  }
-  return [];
+  if (!s || ASCII_WORD.test(s)) return '';
+  const lat = fold(anyAscii(s)).replace(/[^a-z0-9]+/g, '');
+  return lat && lat !== s ? lat : '';
 }
 
-/** Spellings of a name in the other script, for the people index ("Гриша" → "grisha", "Greg" → "грег"). */
+/** Kept for callers: a word's spellings in another script ([] when it has none). */
+export function transliterate (w) {
+  const lat = latinOf(w);
+  return lat ? [lat] : [];
+}
+
+/** Latin spellings of a name's words in other scripts, for the people index ("Гриша" → "grisha"). */
 export function nameVariants (name) {
   const out = new Set();
-  for (const w of words(name)) for (const t of transliterate(w)) out.add(t);
+  for (const w of words(name)) { const t = latinOf(w); if (t) out.add(t); }
   return [...out];
 }
 
@@ -142,12 +121,27 @@ export function typoBudget (w) {
 
 // ------------------------------------------------------------------ query syntax
 
-const TYPES = {
-  meeting: 'meeting', meetings: 'meeting', call: 'meeting', calls: 'meeting', file: 'file', files: 'file', doc: 'file', note: 'note',
-  notes: 'note', person: 'person', people: 'person', contact: 'person', chat: 'chat', chats: 'chat', message: 'message',
-  messages: 'message', msg: 'message', inbox: 'inbox', notification: 'inbox', folder: 'folder', folders: 'folder', action: 'action',
-  actions: 'action', command: 'action', settings: 'action',
+/**
+ * What each type is called in the apps (their group titles, in every UI language they ship: suslik-android
+ * SusStrings / tr(), suslik-mac Localizable.xcstrings). UI strings: the apps show these words.
+ */
+export const TYPE_LABELS = {
+  en: { person: 'People', folder: 'Folders', chat: 'Chats', meeting: 'Meetings', file: 'Files', note: 'Notes', inbox: 'Inbox', message: 'Messages', action: 'Actions' },
+  ru: { person: 'Люди', folder: 'Папки', chat: 'Чаты', meeting: 'Встречи', file: 'Файлы', note: 'Заметки', inbox: 'Входящие', message: 'Сообщения', action: 'Действия' },
 };
+
+/**
+ * The type a word names among `types`: the type id itself ("meeting"), or a case-insensitive prefix of the type's
+ * own label in a UI language ("meet", "Встр", "p") that no other of `types` shares. null otherwise. The apps
+ * (Mentions.swift, the Android picker) apply the same rule.
+ */
+export function typeNamed (word, types) {
+  const w = fold(word).trim();
+  if (!w) return null;
+  if (types.includes(w)) return w;
+  const hits = types.filter((t) => Object.values(TYPE_LABELS).some((l) => l[t] && fold(l[t]).startsWith(w)));
+  return hits.length === 1 ? hits[0] : null;
+}
 export const FIND_TYPES = ['person', 'folder', 'chat', 'meeting', 'file', 'note', 'inbox', 'message', 'action'];
 
 /** "2026-11-03" / "2026-11" / "2026" → [start, end) in unix seconds (UTC), or null. */
@@ -164,7 +158,7 @@ export function dateRange (s) {
 /**
  * The query: free words, "quoted phrases", -excluded words and the filters
  *   from:/with: person · in: folder · type:meeting|file|note|person|chat|message|inbox|folder|action (comma-separated)
- *   before:/after: date (YYYY, YYYY-MM, YYYY-MM-DD; after: from its start on, before: up to its start) · a bare YYYY-MM or YYYY-MM-DD · has:file
+ *   before:/after: date (YYYY, YYYY-MM, YYYY-MM-DD; after: from its start on, before: up to its start) · a bare YYYY-MM or YYYY-MM-DD · has:file (the type rule of typeNamed: has:f, has:файл)
  * Unknown key:value tokens stay plain words. `chips` is what the apps show above the results.
  */
 export function parseQuery (q) {
@@ -180,10 +174,10 @@ export function parseQuery (q) {
       if (key === 'from' || key === 'with') { out.people.push(val); out.chips.push({ kind: 'person', value: val, raw }); continue; }
       if (key === 'in') { out.folders.push(val); out.chips.push({ kind: 'folder', value: val, raw }); continue; }
       if (key === 'type' || key === 'is') {
-        const ts = val.toLowerCase().split(',').map((t) => TYPES[t]).filter(Boolean);
+        const ts = val.split(',').map((t) => typeNamed(t, FIND_TYPES)).filter(Boolean);
         if (ts.length) { for (const t of ts) if (!out.types.includes(t)) out.types.push(t); out.chips.push({ kind: 'type', value: ts.join(','), raw }); continue; }
       }
-      if (key === 'has' && /^(file|files|attachment|attachments)$/i.test(val)) { out.hasFile = true; out.chips.push({ kind: 'has', value: 'file', raw }); continue; }
+      if (key === 'has' && typeNamed(val, ['file'])) { out.hasFile = true; out.chips.push({ kind: 'has', value: 'file', raw }); continue; }
       if (key === 'before' || key === 'after') {
         const r = dateRange(val);
         if (r) {

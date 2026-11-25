@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -43,8 +42,6 @@ from . import voices
 from .transcript import build_turns
 
 SILVER_OWNER = 0.75
-# the summarizer's evidence for a name, when it only repeats what the voice bank already said
-_BY_VOICE = re.compile(r"голос|voice", re.I)
 TALK_EXCHANGES = 0.5  # voices.EXCHANGES: they talk to each other
 
 
@@ -67,8 +64,9 @@ def _group(source: str) -> str:
     return source
 
 
-def load_jobs(jobs_dir: Path) -> dict[str, dict]:
-    """{job: {"voices": voices.json with int speaker keys, "turns": [...]|None, "start": str}}."""
+def load_jobs(jobs_dir: Path, people: dict | None = None) -> dict[str, dict]:
+    """{job: {"voices": voices.json with int speaker keys, "turns": [...]|None, "start": str}}. people: the
+    bank's people, for the names the summarizer was given by voice."""
     out = {}
     for d in sorted(p for p in jobs_dir.iterdir() if p.is_dir()):
         vp = d / "voices.json"
@@ -80,18 +78,38 @@ def load_jobs(jobs_dir: Path) -> dict[str, dict]:
         meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
         summary = json.loads((d / "summary.json").read_text()) if (d / "summary.json").exists() else {}
         out[d.name] = {"voices": v, "turns": turns, "start": meta.get("meeting_start") or d.name,
-                       "named": text_names(summary)}
+                       "named": text_names(summary, given_by_voice(summary, v, people or {}))}
     return out
 
 
-def text_names(summary: dict) -> dict[int, str]:
+def given_by_voice(summary: dict, v: dict, people: dict) -> dict[int, str]:
+    """Speaker -> the name the summarizer was given by voice: as the summary recorded it (_by_voice), else, for
+    a summary from before that, the name the voice bank gives the voice now."""
+    if isinstance(summary.get("_by_voice"), dict):
+        return {int(n): name for n, name in summary["_by_voice"].items()}
+    return voice_names(v, people)
+
+
+def voice_names(v: dict, people: dict) -> dict[int, str]:
+    """Speaker -> the name the voice bank gives its voice (what the summarizer is shown as "recognised by voice")."""
+    out = {}
+    for n, s in v.get("speakers", {}).items():
+        name = (people.get(s.get("person") or "") or {}).get("name")
+        if name:
+            out[int(n)] = name
+    return out
+
+
+def text_names(summary: dict, by_voice: dict[int, str] | None = None) -> dict[int, str]:
     """Speaker -> name the summarizer read from what was said ("Никита, а кстати..." and he answers),
-    not from the voice bank's labels."""
+    not the voice bank's label it was given for that speaker (by_voice) repeated back."""
+    from .suggest import same_name  # noqa: PLC0415 - heavy import
+    by_voice = by_voice or {}
     out = {}
     for sp in summary.get("speakers") or []:
-        name, evidence = (sp.get("name") or "").strip(), (sp.get("evidence") or "").strip()
-        if name and evidence and not _BY_VOICE.search(evidence) and isinstance(sp.get("speaker"), int):
-            out[sp["speaker"]] = name
+        name, evidence, n = (sp.get("name") or "").strip(), (sp.get("evidence") or "").strip(), sp.get("speaker")
+        if name and evidence and isinstance(n, int) and not (n in by_voice and same_name(name, by_voice[n])):
+            out[n] = name
     return out
 
 

@@ -42,8 +42,11 @@ SUMMARY_SCHEMA = {
             },
         },
         "language": {"type": "string"},
+        "emoji": {"type": "string"},
+        "title_people": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["title", "description", "key_points", "decisions", "action_items", "speakers", "language"],
+    "required": ["title", "description", "key_points", "decisions", "action_items", "speakers", "language", "emoji",
+                 "title_people"],
     "additionalProperties": False,
 }
 
@@ -69,7 +72,13 @@ Russian, English stays English; for mixed conversations use the dominant one).
   name, introduce themselves, or are referred to unambiguously); otherwise "".
   role is a short description of how they take part. evidence quotes or
   paraphrases what the name is based on, "" when name is "".
-- language: ISO 639-1 code of the main language."""
+- language: ISO 639-1 code of the main language.
+- emoji: one emoji for what the meeting was about (its topic or kind), as a person
+  would pick it for a list of their meetings. Exactly one emoji, no text.
+- title_people: the people the calendar event title names (as names, in the
+  title's script, in the form a person is called by, not inflected), never the
+  owner; [] when there is no calendar event or its title names no person.
+  Companies, projects, places and event names are not people."""
 
 
 class SummaryError(RuntimeError):

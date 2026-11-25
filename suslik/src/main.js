@@ -12,6 +12,7 @@ import { SpendWatch } from './spend.js';
 import { OpenClawClient } from './openclaw.js';
 import { LiveSessions } from './live.js';
 import { Bridge } from './bridge.js';
+import { setOwnRoots } from './activity.js';
 import { Files } from './files.js';
 import { AutheliaClient } from './authelia.js';
 import { Namer, oneEmoji } from './naming.js';
@@ -39,6 +40,8 @@ import { Mentions } from './mentions.js';
 import { MacTools } from './mac-tools.js';
 
 const config = loadConfig();
+// Paths below the bot's own places are named in its steps unless hidden (activity.js hiddenPath).
+setOwnRoots([config.workspace.agentDir, config.workspace.agentVaultDir, ...config.botFileRoots.map((r) => r.agent)]);
 const log = (msg) => console.log(`${new Date().toISOString()} ${msg}`);
 const db = openDb(config.dbPath);
 const store = new Store(db);

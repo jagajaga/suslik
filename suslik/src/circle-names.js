@@ -76,7 +76,8 @@ export function cleanName (raw) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!s || s.length > NAME_MAX) return null;
-  if (/[@#]|https?:|www\.|\.(?:com|io|ru|org|net|ai|school|edu|me|vc)\b/i.test(s)) return null;
+  // An address, a handle or a domain name ("lakeside.example", "acme.io"): letters, a dot, letters, no space.
+  if (/[@#]|https?:|[\p{L}\d-]\.[\p{L}]{2,}\b/u.test(s)) return null;
   if (s.split(' ').length > 6) return null;
   return s;
 }

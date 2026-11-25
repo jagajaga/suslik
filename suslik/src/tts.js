@@ -299,7 +299,8 @@ export class Tts {
     if ((res.status === 400 || res.status === 422) && /model/i.test(`${status} ${detail.message || ''}`) && this.cfg.fallbackModel && model !== this.cfg.fallbackModel) {
       return this.upstream(voiceId, text, this.cfg.fallbackModel);
     }
-    if (/quota|credit|limit_reached|payment/i.test(status) || res.status === 402) throw new TtsError(402, 'The ElevenLabs quota is used up', 'tts_quota');
+    // ElevenLabs' own error code for a used-up quota (it comes with 401), or Payment Required.
+    if (status === 'quota_exceeded' || res.status === 402) throw new TtsError(402, 'The ElevenLabs quota is used up', 'tts_quota');
     if (res.status === 401 || res.status === 403) throw new TtsError(502, 'ElevenLabs refused the API key', 'tts_key');
     if (res.status === 429) throw new TtsError(429, 'ElevenLabs is busy, try again in a moment', 'tts_busy');
     throw new TtsError(502, `ElevenLabs failed (${res.status})`, 'tts_upstream');

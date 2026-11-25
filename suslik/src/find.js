@@ -8,12 +8,12 @@
 //
 //   docs        one row per thing found, with the text shown (title, body) and what filters need (type, user, chat,
 //               people, folders, time, has a file)
-//   docs_words  FTS5 over a folded copy (lowercase, ё→е, every word followed by its Russian/English Snowball stem)
+//   docs_words  FTS5 over a folded copy (lowercase, accents off)
 //   docs_tri    FTS5 trigram over the short texts: substrings and partial words
 //   vocab       every word with its document count, and vocab_tri (trigram) to find spelling neighbours
 //
-// A query is parsed (find-text.js parseQuery), each word expanded (stem, prefix for the last word, keyboard layout
-// swap, transliteration, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
+// A query is parsed (find-text.js parseQuery), each word expanded (stem, prefix for the last word, transliteration
+// both ways through the words the index holds, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
 // retrievers (words, trigrams; vectors later through addRetriever), fused with reciprocal rank fusion (k = 60) and
 // re-ranked: exact or prefix title ×3, type priors for short queries, frecency (POST /api/v1/find/opened), recency.
 
@@ -24,14 +24,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { displayTitle } from './chat-look.js';
 import { parseFrontmatter } from './notes.js';
-import { WORD, fold, words, stem, indexText, swapLayout, transliterate, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES } from './find-text.js';
+import { WORD, fold, words, stemAmong, stemFloor, indexText, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
 
 const DAY = 86_400;
 const RRF_K = 60;
 const POOL = 300; // candidates per retriever
 const OWNER = 1;
 
-export const GROUP_TITLES = { person: 'People', folder: 'Folders', chat: 'Chats', meeting: 'Meetings', file: 'Files', note: 'Notes', inbox: 'Inbox', message: 'Messages', action: 'Actions' };
+export const GROUP_TITLES = TYPE_LABELS.en;
 /** Index types per group: transcript lines ("line") show among meetings. */
 const INDEX_TYPES = { meeting: ['meeting', 'line'] };
 const groupOf = (type) => (type === 'line' ? 'meeting' : type);
@@ -77,29 +77,34 @@ export function pdftotext (file, { max = MAX_FILE_BODY, timeoutMs = 60_000 } = {
   });
 }
 const NOTE_BODY = 3_000;
+/** What docs_words holds: words only (before: each word followed by its Snowball stem). */
+const WORDS_FORMAT = 'words-1';
 /** Bumped when what a meeting doc holds changes: every meeting is indexed again on the next pass. */
 const MEETING_DOC = 'summary-2';
 /** A meeting whose summary or title matches gets this share of its best transcript moment's score on top. */
 const MOMENT_SHARE = 0.3;
 
-/** The apps' own places and commands. Deep links: suslik://settings/<page>, suslik://chat/new, … (docs/API.md). */
+/**
+ * The apps' own places and commands. Deep links: suslik://settings/<page>, suslik://chat/new, … (docs/API.md). `keys`: the
+ * same place's title in the apps' other UI language (their own strings), so it is found in either.
+ */
 export const ACTIONS = [
-  { id: 'new-chat', title: 'New chat', keys: 'новый чат create start conversation написать', link: 'suslik://chat/new' },
-  { id: 'new-folder', title: 'New folder', keys: 'новая папка create', link: 'suslik://folder/new' },
-  { id: 'inbox', title: 'Inbox', keys: 'входящие уведомления notifications', link: 'suslik://inbox' },
-  { id: 'meetings', title: 'Meetings', keys: 'встречи записи recordings calls звонки', link: 'suslik://meetings' },
-  { id: 'people', title: 'People', keys: 'люди контакты contacts', link: 'suslik://people' },
-  { id: 'notes', title: 'Notes', keys: 'заметки obsidian vault', link: 'suslik://notes' },
-  { id: 'files', title: 'Files', keys: 'файлы documents документы', link: 'suslik://files' },
-  { id: 'settings', title: 'Settings', keys: 'настройки preferences', link: 'suslik://settings' },
-  { id: 'settings-notifications', title: 'Notifications settings', keys: 'уведомления push пуш', link: 'suslik://settings/notifications' },
-  { id: 'settings-appearance', title: 'Appearance', keys: 'оформление тема theme dark light', link: 'suslik://settings/appearance' },
-  { id: 'settings-read-aloud', title: 'Read aloud', keys: 'озвучка голос voice tts elevenlabs', link: 'suslik://settings/read-aloud' },
-  { id: 'settings-devices', title: 'Devices', keys: 'устройства sessions sign out выйти', link: 'suslik://settings/devices' },
-  { id: 'settings-passkeys', title: 'Passkeys', keys: 'ключи доступа passkey', link: 'suslik://settings/passkeys' },
-  { id: 'settings-secrets', title: 'Secrets & payments', keys: 'секреты платежи payments cards карты', link: 'suslik://settings/secrets' },
-  { id: 'settings-updates', title: 'Updates', keys: 'обновления version версия', link: 'suslik://settings/updates' },
-  { id: 'settings-diagnostics', title: 'Diagnostics', keys: 'диагностика debug logs', link: 'suslik://settings/diagnostics' },
+  { id: 'new-chat', title: 'New chat', keys: 'Новый чат', link: 'suslik://chat/new' },
+  { id: 'new-folder', title: 'New folder', keys: 'Новая папка', link: 'suslik://folder/new' },
+  { id: 'inbox', title: 'Inbox', keys: TYPE_LABELS.ru.inbox, link: 'suslik://inbox' },
+  { id: 'meetings', title: 'Meetings', keys: TYPE_LABELS.ru.meeting, link: 'suslik://meetings' },
+  { id: 'people', title: 'People', keys: TYPE_LABELS.ru.person, link: 'suslik://people' },
+  { id: 'notes', title: 'Notes', keys: TYPE_LABELS.ru.note, link: 'suslik://notes' },
+  { id: 'files', title: 'Files', keys: TYPE_LABELS.ru.file, link: 'suslik://files' },
+  { id: 'settings', title: 'Settings', keys: 'Настройки', link: 'suslik://settings' },
+  { id: 'settings-notifications', title: 'Notifications settings', keys: 'Уведомления Настройки', link: 'suslik://settings/notifications' },
+  { id: 'settings-appearance', title: 'Appearance', keys: 'Оформление', link: 'suslik://settings/appearance' },
+  { id: 'settings-read-aloud', title: 'Read aloud', keys: 'Чтение вслух', link: 'suslik://settings/read-aloud' },
+  { id: 'settings-devices', title: 'Devices', keys: 'Устройства', link: 'suslik://settings/devices' },
+  { id: 'settings-passkeys', title: 'Passkeys', keys: 'Ключи доступа', link: 'suslik://settings/passkeys' },
+  { id: 'settings-secrets', title: 'Secrets & payments', keys: 'Секреты', link: 'suslik://settings/secrets' },
+  { id: 'settings-updates', title: 'Updates', keys: 'Обновления', link: 'suslik://settings/updates' },
+  { id: 'settings-diagnostics', title: 'Diagnostics', keys: 'Диагностика', link: 'suslik://settings/diagnostics' },
 ];
 
 const SCHEMA = `
@@ -130,6 +135,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS docs_words USING fts5(title, body, content=''
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_tri USING fts5(text, content='', contentless_delete=1, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS vocab (id INTEGER PRIMARY KEY, term TEXT NOT NULL UNIQUE, n INTEGER NOT NULL DEFAULT 0);
 CREATE VIRTUAL TABLE IF NOT EXISTS vocab_tri USING fts5(term, content='', contentless_delete=1, tokenize='trigram');
+-- The Latin spelling (find-text.js latinOf) of every vocab word in another script: a Latin query word finds them.
+-- What format the index's parts are in (rewriteWords).
+CREATE TABLE IF NOT EXISTS find_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vocab_lat (id INTEGER PRIMARY KEY, latin TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS vocab_lat_latin ON vocab_lat(latin);
+CREATE VIRTUAL TABLE IF NOT EXISTS vocab_lat_tri USING fts5(latin, content='', contentless_delete=1, tokenize='trigram');
 -- Text taken out of PDFs (pdftotext, in the background): file id, the size it was read at, the text or why not.
 CREATE TABLE IF NOT EXISTS file_text (file_id TEXT PRIMARY KEY, size INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '', error TEXT, at INTEGER NOT NULL);
 `;
@@ -137,6 +148,8 @@ CREATE TABLE IF NOT EXISTS file_text (file_id TEXT PRIMARY KEY, size INTEGER NOT
 const vocabTerms = (s) => new Set(words(s).filter((w) => w.length >= 3 && w.length <= 40 && !/^\d+$/.test(w)));
 const sha = (s) => crypto.createHash('sha1').update(s).digest('base64url').slice(0, 16);
 const yieldLoop = () => new Promise((r) => setImmediate(r));
+/** Edits allowed between a word and its spelling in another script: one more than a typo (1 up to 8 letters, 2 from 9… capped at 2). */
+const translitBudget = (w) => Math.min(2, typoBudget(w) + 1);
 const quote = (w) => `"${w.replace(/"/g, '')}"`;
 const clock = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`; };
 const json = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
@@ -199,7 +212,15 @@ export class Find {
       vocabTriDel: this.db.prepare('DELETE FROM vocab_tri WHERE rowid = ?'),
       vocabN: this.db.prepare('SELECT n FROM vocab WHERE term = ?'),
       vocabPrefix: this.db.prepare("SELECT term, n FROM vocab WHERE term >= ? AND term < ? || char(1114111) ORDER BY n DESC LIMIT 1"),
+      vocabSiblings: this.db.prepare("SELECT term FROM vocab WHERE term >= ? AND term < ? || char(1114111) AND length(term) <= ? ORDER BY n DESC LIMIT 300"),
+      latAdd: this.db.prepare('INSERT OR REPLACE INTO vocab_lat (id, latin) VALUES (?, ?)'),
+      latTriAdd: this.db.prepare('INSERT INTO vocab_lat_tri (rowid, latin) VALUES (?, ?)'),
+      latDel: this.db.prepare('DELETE FROM vocab_lat WHERE id = ?'),
+      latTriDel: this.db.prepare('DELETE FROM vocab_lat_tri WHERE rowid = ?'),
+      byLatin: this.db.prepare('SELECT v.term, v.n FROM vocab_lat l JOIN vocab v ON v.id = l.id WHERE l.latin = ? ORDER BY v.n DESC LIMIT 3'),
+      byLatinPrefix: this.db.prepare("SELECT v.term, v.n FROM vocab_lat l JOIN vocab v ON v.id = l.id WHERE l.latin >= ? AND l.latin < ? || char(1114111) ORDER BY v.n DESC LIMIT 3"),
     };
+    this.fillLatin();
     this.pending = new Set();
     this.timer = null;
     this.debounceMs = debounceMs;
@@ -270,12 +291,49 @@ export class Find {
         if (delta <= 0) continue;
         const id = Number(this.q.vocabIns.run(term, delta).lastInsertRowid);
         this.q.vocabTriAdd.run(id, term);
+        this.addLatin(id, term);
       } else if (r.n + delta <= 0) {
         this.q.vocabDel.run(r.id);
         this.q.vocabTriDel.run(r.id);
+        if (this.q.latDel.run(r.id).changes) this.q.latTriDel.run(r.id);
       } else this.q.vocabSet.run(r.n + delta, r.id);
     }
     this.vocabDelta.clear();
+  }
+
+  addLatin (id, term) {
+    const lat = latinOf(term);
+    if (lat.length < 3) return;
+    this.q.latAdd.run(id, lat);
+    this.q.latTriAdd.run(id, lat);
+  }
+
+  /** An index made before vocab_lat existed gets the Latin spellings of its words once. */
+  fillLatin () {
+    if (this.db.prepare('SELECT 1 FROM vocab_lat LIMIT 1').get() || !this.db.prepare('SELECT 1 FROM vocab LIMIT 1').get()) return;
+    this.db.exec('BEGIN');
+    try {
+      for (const r of this.db.prepare('SELECT id, term FROM vocab').all()) this.addLatin(r.id, r.term);
+      this.db.exec('COMMIT');
+    } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  /** Words in other scripts whose Latin spelling is `w` (a prefix of it for the word being typed), or within its typo budget. */
+  fromLatin (w, { prefix = false, fuzzy = true } = {}) {
+    if (w.length < 4) return [];
+    const exact = this.q.byLatin.all(w);
+    if (exact.length) return exact.map((r) => r.term);
+    if (prefix) { const p = this.q.byLatinPrefix.all(w, w); if (p.length) return p.map((r) => r.term); }
+    if (!fuzzy) return [];
+    const budget = translitBudget(w);
+    const grams = new Set();
+    for (let i = 0; i + 3 <= w.length; i++) grams.add(w.slice(i, i + 3));
+    const rows = this.db.prepare(`SELECT l.latin, v.term, v.n FROM vocab_lat_tri JOIN vocab_lat l ON l.id = vocab_lat_tri.rowid JOIN vocab v ON v.id = l.id
+      WHERE vocab_lat_tri MATCH ? AND length(l.latin) BETWEEN ? AND ? ORDER BY rank LIMIT 200`).all([...grams].map(quote).join(' OR '), w.length - budget, w.length + budget);
+    const out = [];
+    for (const r of rows) { const dist = damerau(w, r.latin, budget); if (dist <= budget) out.push({ ...r, dist }); }
+    out.sort((a, b) => a.dist - b.dist || b.n - a.n);
+    return out.filter((c) => c.dist === out[0]?.dist).slice(0, 3).map((c) => c.term);
   }
 
   removeId (id) {
@@ -513,7 +571,7 @@ export class Find {
       const ref = `meeting:${rec.id}`;
       seen.add(ref);
       const labels = [...new Set((rec.participants || []).filter((p) => p.named).map((p) => p.label).filter(Boolean))];
-      const version = sha(`${MEETING_DOC}|${rec.title}|${labels.join(',')}|${rec.meeting_start}`);
+      const version = sha(`${MEETING_DOC}|${rec.title}|${labels.join(',')}|${rec.meeting_start}|${rec.emoji || ''}`);
       if (this.q.byRef.get(ref)?.version === version) continue;
       let d = null;
       try { d = await this.msGet(`/v1/recordings/${encodeURIComponent(rec.id)}/detail`); } catch (e) { this.log(`find: meeting ${rec.id}: ${e.message}`); continue; }
@@ -550,7 +608,7 @@ export class Find {
       }
       this.tx(() => {
         n += this.upsert({ type: 'meeting', ref, title, body, keys: keys.filter(Boolean).join(' '), people, at, version,
-          extra: { meetingId: rec.id, duration: Math.round(rec.duration_s || 0), participants: labels, summary: source } });
+          extra: { meetingId: rec.id, duration: Math.round(rec.duration_s || 0), participants: labels, summary: source, ...(rec.emoji ? { emoji: rec.emoji } : {}) } });
         for (const old of this.db.prepare('SELECT id FROM docs WHERE parent_ref = ?').all(ref)) this.removeId(old.id);
         for (const c of chunks) {
           this.upsert({ type: 'line', ref: `line:${rec.id}:${Math.floor(c.start)}:${chunks.indexOf(c)}`, parentRef: ref, title, indexTitle: false, body: c.text, people, at,
@@ -577,7 +635,7 @@ export class Find {
     return this.db.prepare("SELECT COUNT(*) AS n FROM docs WHERE type = 'meeting' AND json_extract(extra, '$.summary') IS NULL").get().n;
   }
 
-  /** A meeting's vault note (Real Meetings/…, meeting_id in its front matter): its Summary section and who was invited. */
+  /** A meeting's vault note (Real Meetings/…, meeting_id in its front matter): its first section (the summary) and who was invited. */
   async meetingNote (meetingId) {
     const v = this.vault;
     if (!v) return null;
@@ -589,7 +647,8 @@ export class Find {
       try { const buf = Buffer.alloc(Math.min(r.size, 32 * 1024)); await fh.read(buf, 0, buf.length, 0); text = buf.toString('utf8'); } finally { await fh.close(); }
     } catch { return null; }
     const { fm, body } = parseFrontmatter(text);
-    const sec = body.match(/^##\s+(?:Summary|Саммари|Резюме|Итоги)\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+    // The note's first section is its summary: the meetings service writes it first (render.py note_markdown).
+    const sec = body.match(/^##\s+\S.*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m);
     return { summary: sec ? cleanNote(sec[1]).slice(0, NOTE_BODY) : '', invited: nameList(fm.invited) };
   }
 
@@ -644,12 +703,39 @@ export class Find {
     return n;
   }
 
+  /**
+   * An index written when every word was followed by its Snowball stem gets its words written again, without the
+   * stems (once, in the background; docs_words.version in find_meta says it is done).
+   */
+  async rewriteWords () {
+    if (this.db.prepare("SELECT value FROM find_meta WHERE key = 'words'").get()?.value === WORDS_FORMAT) return 0;
+    const ids = this.db.prepare('SELECT id FROM docs ORDER BY id').all().map((r) => r.id);
+    const get = this.db.prepare('SELECT id, type, title, body, keys FROM docs WHERE id = ?');
+    let n = 0;
+    for (let i = 0; i < ids.length; i += 500) {
+      this.tx(() => {
+        for (const id of ids.slice(i, i + 500)) {
+          const d = get.get(id);
+          if (!d) continue;
+          this.q.wordsDel.run(id);
+          this.q.wordsAdd.run(id, indexText(d.type === 'line' || d.type === 'message' ? '' : d.title), indexText(d.body + ' ' + d.keys));
+          n++;
+        }
+      });
+      await yieldLoop();
+    }
+    this.db.prepare("INSERT OR REPLACE INTO find_meta (key, value) VALUES ('words', ?)").run(WORDS_FORMAT);
+    if (n) this.log(`find: ${n} docs' words written again (no stems)`);
+    return n;
+  }
+
   /** Builds what is missing, then keeps it fresh: local every 5 min (events in between), meetings 10 min, notes 5 min. */
   start () {
     const run = (name, fn) => fn().catch((e) => this.log(`find: ${name}: ${e.message}`));
     try { this.syncLocal(); } catch (e) { this.log(`find: local: ${e.message}`); }
     this.kickPdfs();
     (async () => {
+      await run('words', () => this.rewriteWords());
       await run('people', () => this.syncPeople());
       await run('meetings', () => this.syncMeetings());
       await run('notes', () => this.syncNotes());
@@ -663,6 +749,20 @@ export class Find {
 
   vocabN (w) { return this.q.vocabN.get(w)?.n || 0; }
   vocabPrefixed (w) { return this.q.vocabPrefix.get(w, w) || null; }
+
+  /** A word's stem among the index's own words (find-text.js stemAmong): "встречи" → "встреч". Memoised per pass. */
+  stem (w) {
+    if (w.length < 5) return w;
+    this.stems ??= new Map();
+    let st = this.stems.get(w);
+    if (st === undefined) {
+      const lo = w.slice(0, stemFloor(w));
+      st = stemAmong(w, this.q.vocabSiblings.all(lo, lo, w.length + 2).map((r) => r.term));
+      if (this.stems.size > 5000) this.stems.clear();
+      this.stems.set(w, st);
+    }
+    return st;
+  }
 
   /** Vocabulary words within the typo budget of `w`, best (closest, then most frequent) first. */
   typos (w, budget) {
@@ -682,26 +782,29 @@ export class Find {
     return out.filter((c) => c.dist === out[0].dist).slice(0, 3);
   }
 
-  /** A query word's forms: itself, its stem, a prefix for the word being typed, layout swap, transliteration, typos. */
+  /** A query word's forms: itself, its stem, a prefix for the word being typed, transliteration, typos. */
   expand (t, { prefix = false } = {}) {
     const forms = [];
     const add = (w, why, pre = false) => { if (w && !forms.some((f) => f.w === w && f.prefix === pre)) forms.push({ w, why, prefix: pre }); };
     add(t, 'exact', prefix && t.length >= 2);
-    const st = stem(t);
-    if (st !== t) add(st, 'stem', st.length >= 4);
+    const st = this.stem(t);
+    if (st !== t) add(st, 'stem', true);
     const nT = this.vocabN(t);
     const known = (w) => this.vocabN(w) > 0 || (prefix && w.length >= 3 && this.vocabPrefixed(w));
-    const sw = swapLayout(t);
-    if (sw && sw !== t && (this.vocabN(sw) > nT || (!nT && known(sw)))) { add(sw, 'layout', prefix); const s2 = stem(sw); if (s2 !== sw) add(s2, 'layout', s2.length >= 4); }
-    for (const tr of transliterate(t)) {
-      if (known(tr)) { add(tr, 'translit', prefix); const s2 = stem(tr); if (s2 !== tr) add(s2, 'translit', s2.length >= 4); continue; }
-      const b = typoBudget(tr);
-      if (b && tr.length >= 5) for (const c of this.typos(tr, 1)) add(c.term, 'translit');
+    // Another script: a word's Latin spelling ("гриша" → "grisha"); a Latin word, the words whose Latin spelling it is.
+    const lat = latinOf(t);
+    // Spellings differ by a letter or two between scripts ("максим" is "maksim", the name is "Maxim"): for a word rare
+    // in its own script, the closest words of the other within one more typo than usual are taken too.
+    if (lat) {
+      if (known(lat)) { add(lat, 'translit', prefix); const s2 = this.stem(lat); if (s2 !== lat) add(s2, 'translit', true); }
+      if (lat.length >= 4 && nT < 3) for (const c of this.typos(lat, translitBudget(lat))) add(c.term, 'translit');
+    } else if (/^[a-z]+$/.test(t)) {
+      for (const w of this.fromLatin(t, { prefix, fuzzy: nT < 3 })) { add(w, 'translit', prefix); const s2 = this.stem(w); if (s2 !== w) add(s2, 'translit', true); }
     }
     const budget = typoBudget(t);
     const hasPrefix = prefix && t.length >= 3 && this.vocabPrefixed(t);
     if (budget && nT < 3 && !hasPrefix) {
-      for (const c of this.typos(t, budget)) if (c.n > nT * 5) { add(c.term, 'typo'); const s2 = stem(c.term); if (s2 !== c.term) add(s2, 'typo'); }
+      for (const c of this.typos(t, budget)) if (c.n > nT * 5) { add(c.term, 'typo'); const s2 = this.stem(c.term); if (s2 !== c.term) add(s2, 'typo', true); }
     }
     return { term: t, forms };
   }
@@ -807,8 +910,9 @@ export class Find {
     const match = matcher(groups);
     const scored = [];
     const moments = new Map(); // meeting ref -> its best matching transcript moment
-    const ex = new Set(parsed.exclude.map(stem));
-    const excluded = (d) => ex.size > 0 && words(`${d.title} ${d.body}`).some((w) => ex.has(stem(w)));
+    // An excluded word goes with its forms: a document word starting with its stem.
+    const ex = parsed.exclude.map((w) => this.stem(w));
+    const excluded = (d) => ex.length > 0 && words(`${d.title} ${d.body}`).some((w) => ex.some((x) => w === x || (x.length >= 4 && w.startsWith(x))));
     for (const [id, base] of fused) {
       const d = docs.get(id);
       if (!d) continue;
@@ -1012,17 +1116,15 @@ function nameExpr (p) { return matchExpr(p.groups); }
 
 /** Which query form a document word matches, and the spans of matching words in a text (memoised per query). */
 function matcher (groups) {
-  const formHit = (f, w, sw) => {
+  const formHit = (f, w) => {
     if (w === f.w) return f.why;
     if (f.prefix && w.startsWith(f.w)) return f.why === 'exact' ? 'prefix' : f.why;
-    if (sw === f.w || sw === f.stem) return f.why === 'exact' ? 'stem' : f.why;
     return null;
   };
-  for (const g of groups) for (const f of g.forms) f.stem ??= stem(f.w);
-  const one = (g, w, sw = stem(w)) => {
+  const one = (g, w) => {
     let best = null;
     for (const f of g.forms) {
-      const h = formHit(f, w, sw);
+      const h = formHit(f, w);
       if (h === 'exact') return h;
       if (h && !best) best = h;
     }
@@ -1034,8 +1136,7 @@ function matcher (groups) {
     let h = memo.get(w);
     if (h !== undefined) return h;
     h = null;
-    const sw = stem(w);
-    for (const g of groups) { h = one(g, w, sw); if (h) break; }
+    for (const g of groups) { h = one(g, w); if (h) break; }
     memo.set(w, h);
     return h;
   };
