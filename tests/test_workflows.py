@@ -200,6 +200,26 @@ def test_dependabot_covers_every_place_a_pin_lives():
     assert set(by["gomod"]["directories"]) == mods
 
 
+def test_dependabot_never_proposes_a_node_major():
+    """Node 26 breaks universal search (RangeError in suslik/src/find.js): every Dockerfile on node must have
+    its majors ignored, so Dependabot proposes only patches and minors there."""
+    with open(os.path.join(ROOT, ".github", "dependabot.yml"), encoding="utf-8") as f:
+        conf = yaml.safe_load(f)
+    import subprocess
+    tracked = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout.split("\n")
+    on_node = set()
+    for p in tracked:
+        if os.path.basename(p) == "Dockerfile":
+            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+                if re.search(r"^FROM\s+node:", f.read(), re.M):
+                    on_node.add("/" + os.path.dirname(p))
+    assert on_node, "no Dockerfile on node any more: drop this test and the ignore"
+    for u in conf["updates"]:
+        if u["package-ecosystem"] != "docker" or not on_node & set(u.get("directories") or [u.get("directory")]):
+            continue
+        assert {"dependency-name": "node", "update-types": ["version-update:semver-major"]} in u.get("ignore", [])
+
+
 def test_the_licence_regeneration_runs_only_for_dependabot_and_none_of_the_branch_s_code():
     wf = _load("dependabot-licences.yml")
     assert list(wf["on"]) == ["pull_request"]

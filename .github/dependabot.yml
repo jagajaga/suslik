@@ -64,6 +64,12 @@ updates:
       # wheel up to 1.32.0, and the images move to a new interpreter together. Patches still come.
       - dependency-name: python
         update-types: ["version-update:semver-minor"]
+      # Node stays on 24 (suslik/Dockerfile; the workflows' node-version "24" is set by hand to
+      # match): Node 26 breaks universal search with a RangeError in suslik/src/find.js (the
+      # 24 -> 26 bump, #2, was closed). A major moves by hand once find.js runs on it. Patches
+      # and minors still come.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker-compose
     directory: /stack
