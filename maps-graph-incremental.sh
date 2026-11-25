@@ -14,7 +14,9 @@
 # (scripts/feeder-guard.sh), and for the Gmail/meetings feeders; it never skips an upload. It does not start
 # between MAPS_GRAPH_STOP_AT (11:00) and MAPS_GRAPH_RESUME_AT (13:05), the window the owner keeps around the
 # 13:00 Telegram run (a pass is capped at 90 min).
-# Cost guard: MAPS_GRAPH_DAILY_MAX_COST (USD/day, default 5 ~ 250 trips); the rest goes on the next run.
+# Cost guard: MAPS_GRAPH_DAILY_MAX_COST (USD/day, default 5 ~ 250 trips); the rest goes on the next run. Only
+# for a paid API: with GRAPH_LLM_PROVIDER=claude-subscription the subscription cap is the only limit
+# (feeder_dollar_capped / feeder_cap_paused in scripts/feeder-guard.sh).
 # Log: maps-graph.log (scripts/healthcheck.py: an upload not in the graph 6 h after it arrived alerts).
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
@@ -85,13 +87,17 @@ spent=$(python3 -c "import json,sys
 try: d=json.load(open('$SPENT'))
 except Exception: d={}
 print(d.get('usd',0) if d.get('date')=='$today' else 0)")
-left=$(python3 -c "print(round($DAILY_MAX_COST - $spent, 2))")
-python3 -c "import sys; sys.exit(0 if $left >= 0.02 else 1)" || { log "stop: daily cost guard \$$DAILY_MAX_COST reached; resumes tomorrow"; log "maps-graph END"; exit 0; }
+cost_args=()
+if feeder_dollar_capped "$LLM_PROVIDER"; then
+  left=$(python3 -c "print(round($DAILY_MAX_COST - $spent, 2))")
+  python3 -c "import sys; sys.exit(0 if $left >= 0.02 else 1)" || { log "stop: daily cost guard \$$DAILY_MAX_COST reached; resumes tomorrow"; log "maps-graph END"; exit 0; }
+  cost_args=(--max-cost "$left")
+fi                                   # the subscription: the sink checks its cap before each episode
 
 docker ps -q --filter name=maps-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 timeout 5400 docker-compose --profile feeder run --rm --no-deps \
   -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="$LLM_MODEL" -e FEEDER_LLM_BASE_URL="$LLM_BASE_URL" \
-  maps-feeder --ingest --max-cost "$left" >/tmp/maps-graph-pass.out 2>&1 </dev/null
+  maps-feeder --ingest ${cost_args[@]+"${cost_args[@]}"} >/tmp/maps-graph-pass.out 2>&1 </dev/null
 rc=$?
 docker ps -q --filter name=maps-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 feeder_slot_release

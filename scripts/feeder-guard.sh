@@ -21,6 +21,12 @@
 #                                     GRAPH_LLM_PROVIDER=claude-subscription; graphiti-feeder/subscription_cap.py),
 #                                     with its one-line reason and resume time in $FEEDER_CAP_WHY; else 1. A lane
 #                                     starts no pass while it holds: the pause lasts until the weekly reset.
+#   feeder_dollar_capped [provider]   0 when the daily USD caps (WA_GRAPH_DAILY_MAX_COST, MAPS_GRAPH_DAILY_MAX_COST)
+#                                     apply: a paid API (openai, deepseek, anthropic with a key). 1 with
+#                                     claude-subscription: nothing there is billed per episode, so the feeders'
+#                                     share of the week and the 0.95 hard stop (feeder_cap_paused) are the only
+#                                     limits. (2026-11-25: the $40 guard, still charging $0.02/episode, stopped
+#                                     the WhatsApp lanes at a 0.09 share.)
 #
 # Paths are relative to the repo dir (the wrappers cd there). FEEDER_PROC (default /proc) is for tests.
 
@@ -92,4 +98,10 @@ feeder_cap_paused() {
   [ "${1:-${GRAPH_LLM_PROVIDER:-}}" = "claude-subscription" ] || return 1
   FEEDER_CAP_WHY=$(python3 graphiti-feeder/subscription_cap.py status 2>&1)
   [ $? = 2 ]
+}
+
+feeder_dollar_capped() {
+  local p="${1:-${GRAPH_LLM_PROVIDER:-openai}}"
+  p=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  [ "$p" != "claude-subscription" ]
 }

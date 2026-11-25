@@ -12,7 +12,9 @@
 # next at 13:45: a backfill runs in daily windows, newest month first.
 # Cost: WA_GRAPH_DAILY_MAX_COST (USD) per daily run for ALL lanes together. A lane reserves a pass's budget
 # before the pass and settles it with what the pass reported (scripts/feeder_budget.py,
-# data/whatsapp-graph/spent.json), so spent + reserved never passes the cap.
+# data/whatsapp-graph/spent.json), so spent + reserved never passes the cap. Only for a paid API: with
+# GRAPH_LLM_PROVIDER=claude-subscription there is no dollar cap and no --max-cost; the feeders' share of the
+# week and the 0.95 hard stop (feeder_cap_paused, graphiti-feeder/subscription_cap.py) are the only limits.
 # Log: whatsapp-graph.log (same shape as incremental.log; scripts/healthcheck.py reads it).
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
@@ -57,30 +59,36 @@ exec 8>&-
 WINDOW=$(date +%F)                     # the daily cap belongs to the run that starts today
 WANT=$(python3 -c "print(round($PASS_EPISODES * $PER_EP, 2))")
 RUN_DIR=$(mktemp -d /tmp/feeder-wa.XXXXXX)
+CAPPED=0; feeder_dollar_capped "$LLM_PROVIDER" && CAPPED=1
 budget() { nice -n 10 python3 scripts/feeder_budget.py "$1" --ledger "$LEDGER" --window "$WINDOW" "${@:2}"; }
 
 lane() {
-  local i=$1 pass rc grant cost done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-whatsapp-feeder-run-lane$1"
+  local i=$1 pass rc grant cost done_line cost_args out="$RUN_DIR/lane$1.out" cname="${PROJECT}-whatsapp-feeder-run-lane$1"
   shift
   for pass in $(seq 1 48); do
     [ "$(date +%s)" -lt "$deadline" ] || { log "lane $i stop: $STOP_AT reached (resumes on the next run)"; break; }
     if feeder_cap_paused "$LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
-    grant=$(budget reserve --cap "$DAILY_MAX_COST" --want "$WANT") || grant=0
-    python3 -c "import sys; sys.exit(0 if float('$grant') >= 0.02 else 1)" \
-      || { log "lane $i stop: daily cost guard \$$DAILY_MAX_COST reached"; break; }
+    if [ "$CAPPED" = 1 ]; then
+      grant=$(budget reserve --cap "$DAILY_MAX_COST" --want "$WANT") || grant=0
+      python3 -c "import sys; sys.exit(0 if float('$grant') >= 0.02 else 1)" \
+        || { log "lane $i stop: daily cost guard \$$DAILY_MAX_COST reached"; break; }
+      cost_args=(--max-cost "$grant")
+    else
+      cost_args=()                       # the subscription: no dollar cap (its share cap is checked above)
+    fi
     for other in .gmail-incremental.lock .meetings-incremental.lock; do   # not alongside those feeders
       [ -e "$other" ] && flock -w 3600 "$other" true
     done
     if ! feeder_wait_resources 3600 || ! feeder_slot_acquire 21600; then
       log "lane $i: host busy or no feeder slot (${FEEDER_RESOURCES_WHY:-slots}); resumes on the next run"
-      budget settle --reserved "$grant" --spent 0 >/dev/null
+      [ "$CAPPED" = 1 ] && budget settle --reserved "$grant" --spent 0 >/dev/null
       break
     fi
     docker rm -f "$cname" >/dev/null 2>&1 || true
     timeout 5400 docker-compose --profile feeder run --rm --no-deps --name "$cname" \
       -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="$LLM_MODEL" -e FEEDER_LLM_BASE_URL="$LLM_BASE_URL" \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT="$deadline" \
-      whatsapp-feeder --all --max-episodes "$PASS_EPISODES" --max-cost "$grant" "$@" >"$out" 2>&1 </dev/null
+      whatsapp-feeder --all --max-episodes "$PASS_EPISODES" ${cost_args[@]+"${cost_args[@]}"} "$@" >"$out" 2>&1 </dev/null
     rc=$?
     docker stop -t 5 "$cname" >/dev/null 2>&1 || true
     feeder_slot_release
@@ -88,7 +96,7 @@ lane() {
     done_line=$(grep -E '^(done|aborted):' "$out" | tail -1)
     log "lane $i pass $pass rc=$rc: $done_line"
     cost=$(sed -nE 's/^done: .*estimated \$([0-9.]+).*/\1/p' "$out" | tail -1)
-    budget settle --reserved "$grant" --spent "$cost" >/dev/null     # no cost line: the whole grant counts
+    [ "$CAPPED" = 1 ] && budget settle --reserved "$grant" --spent "$cost" >/dev/null   # no cost line: the whole grant counts
     [ "$rc" = 0 ] || { log "lane $i: pass failed (rc=$rc); resumes on the next run"; break; }
     # A pass the cap did not stop sent everything there was for this lane (a pass of only low-content days
     # sends 0 and is not the end). Chats another lane held are that lane's: it goes on until it is done.
@@ -103,9 +111,13 @@ done
 wait
 rm -rf "$RUN_DIR"
 docker ps -q --filter name=whatsapp-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
-spent=$(python3 -c "import json
+if [ "$CAPPED" = 1 ]; then
+  spent=$(python3 -c "import json
 try: d = json.load(open('$LEDGER'))
 except Exception: d = {}
 print(d.get('spent', 0) if d.get('window') == '$WINDOW' else 0)")
-log "whatsapp-graph END (spent ~\$$spent)"
+  log "whatsapp-graph END (spent ~\$$spent)"
+else
+  log "whatsapp-graph END (claude subscription: no dollar cap)"
+fi
 exit 0

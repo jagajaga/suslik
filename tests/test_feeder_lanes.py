@@ -8,7 +8,8 @@ What must hold for the owner while 3-6 feeders write the graph side by side:
 - the lanes cover every chat, starting far apart;
 - a graph write conflict between two feeders is retried, and never stores an episode twice;
 - a feeder asked to stop does so between days, with every finished day committed;
-- the WhatsApp daily cost cap holds for all lanes together;
+- the WhatsApp daily cost cap holds for all lanes together, and only for a paid API: on the Claude subscription
+  the dollar guard never stops a run (its share cap is the limit);
 - the host-wide feeder slots cap how many run at once, and a pass waits while the host is short of memory.
 """
 import json
@@ -413,3 +414,63 @@ def test_a_pass_waits_while_the_host_is_short_of_memory(tmp_path):
     r = _bash("feeder_wait_resources 1 && echo ok || echo gave-up", tmp_path,
               dict(env, FEEDER_RESOURCES_POLL_S="0.2"))
     assert r.stdout.strip() == "gave-up"
+
+
+
+# The lane script, run for real with docker stubbed (bash functions win over PATH, and the script sets its own
+# PATH). The ledger is already at the cap, as on 2026-11-25 when the $40 guard stopped the lanes at a 0.09 share.
+_STUBS = r"""
+docker-compose() { echo "$*" >> "$CALLS"; echo 'done: 3 episode(s) ingested (0 skipped), estimated $0.06'; }
+docker() { :; }
+timeout() { shift; "$@"; }
+sleep() { :; }
+export -f docker-compose docker timeout sleep
+"""
+
+
+def _wa_run(tmp_path, provider):
+    import shutil
+    from datetime import date
+    root = tmp_path / "repo"
+    for d in ("config", "scripts", "graphiti-feeder", "whatsapp-importer/data", "data/whatsapp-graph"):
+        (root / d).mkdir(parents=True)
+    shutil.copy(os.path.join(ROOT, "whatsapp-graph-incremental.sh"), root)
+    for f in ("feeder-guard.sh", "feeder_budget.py"):
+        shutil.copy(os.path.join(ROOT, "scripts", f), root / "scripts")
+    (root / "config" / "instance_settings.sh").write_text("")
+    (root / "graphiti-feeder" / "whatsapp_feeder.py").write_text(
+        "import sys\nopen(sys.argv[sys.argv.index('--write-meta') + 1], 'w').write('{}')\n")
+    (root / "graphiti-feeder" / "subscription_cap.py").write_text(
+        "print('feeders 0.09 of 0.20 this week; total 0.50')\n")                   # exit 0: not paused
+    (root / "data" / "whatsapp-graph" / "spent.json").write_text(
+        json.dumps({"window": date.today().isoformat(), "spent": 40.0, "reserved": 0.0}))
+    calls = tmp_path / "calls"
+    env = dict(os.environ, GRAPH_LLM_PROVIDER=provider, WA_GRAPH_DAILY_MAX_COST="40", WA_LANES="1",
+               CALLS=str(calls), FEEDER_PROC=str(_proc(tmp_path, 8_000_000)), FEEDER_MAX_LOAD="1000",
+               FEEDER_SWAP_SAMPLE_S="0")
+    r = subprocess.run(["bash", "-c", _STUBS + f"bash {root}/whatsapp-graph-incremental.sh"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return (root / "whatsapp-graph.log").read_text(), calls.read_text().splitlines() if calls.exists() else []
+
+
+def test_the_dollar_guard_never_stops_the_whatsapp_lanes_on_the_subscription(tmp_path):
+    log, calls = _wa_run(tmp_path, "claude-subscription")
+    assert "cost guard" not in log
+    assert len(calls) == 1 and "whatsapp-feeder --all" in calls[0]
+    assert "--max-cost" not in calls[0]                    # no dollar limit inside the pass either
+    assert "lane 1 caught up" in log
+
+
+@pytest.mark.parametrize("provider", ["openai", "deepseek", "anthropic"])
+def test_the_dollar_guard_still_stops_a_paid_api(tmp_path, provider):
+    log, calls = _wa_run(tmp_path, provider)
+    assert "lane 1 stop: daily cost guard $40 reached" in log
+    assert calls == []
+
+
+def test_only_the_subscription_escapes_the_dollar_caps(tmp_path):
+    out = _bash('for p in claude-subscription " Claude-Subscription" openai deepseek anthropic ""; do '
+                'feeder_dollar_capped "$p" && echo capped || echo free; done', tmp_path,
+                {"GRAPH_LLM_PROVIDER": "claude-subscription"})
+    assert out.stdout.split() == ["free", "free", "capped", "capped", "capped", "free"]   # "" = GRAPH_LLM_PROVIDER
