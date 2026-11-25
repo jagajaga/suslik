@@ -232,6 +232,7 @@ async function labelCreated(X, created) {
     const {server} = await X.client.get(`/servers/${id}`);
     await X.client.put(`/servers/${id}`, {labels: {...(server.labels ?? {}), [RUN_LABEL]: X.runId}});
     const type = X.pre.types.find((t) => t.name === server.server_type?.name);
+    if (type) X.out(`the page made a ${type.name} (${type.memory} GB, ${type.cores} vCPU ${type.cpu_type ?? ''}) at ${server.datacenter?.location?.name ?? '?'}`);
     if (!type) throw new ScenarioFailed('server-size', 'the page created a server of a type the project does not list');
     if (!(type.memory >= 2)) throw new ScenarioFailed('server-size', `the page's default size has ${type.memory} GB of RAM, expected 2 GB or more`);
     try {
@@ -314,7 +315,8 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   await step('graph-state', () => checks.graphState(d.serverUrl, tokens.android, expectGraph, o));
   await step('owner-login', () => checks.ownerLogin(d.serverUrl, result.owner, o));
   // Last: the one check that needs the AI provider, so a refused AI call leaves every other check run.
-  await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
+  const took = await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
+  log(`the bot's first answer took ${Math.round(took / 1000)} s`);
   log('all checks on the finished server passed');
   return d;
 }

@@ -213,9 +213,11 @@ async function chatState(call, serverUrl, chatId, sentId, headers) {
 }
 
 export async function botAnswers(serverUrl, token, opts = {}) {
-  // The first answer of a new server is slow (2.5 min in run 45551631078): 5 minutes, and a poll
-  // that gets no answer in time is only a slow poll.
-  const {timeoutMs = 300_000, pollMs = 3000} = opts;
+  // The first answer of a new server is slow (2.5 min on the Linux VM in run 45551631078; over 5
+  // min on the cloud server of run 45561112116): 8 minutes, and a poll that gets no answer in time
+  // is only a slow poll. Resolves to how long the answer took.
+  const {timeoutMs = 480_000, pollMs = 3000} = opts;
+  const askedAt = Date.now();
   const {call, fail, json, auth, readJson, secrets} = context('botAnswers', opts);
   secrets.add('device-token', token);
   const chatRes = await call(`${serverUrl}/api/v1/chats`, {method: 'POST', ...json({title: 'e2e'}, auth(token))}, {timeoutMs: 60_000});
@@ -247,13 +249,22 @@ export async function botAnswers(serverUrl, token, opts = {}) {
       if (!(e instanceof CheckFailed && /TimeoutError/.test(e.detail))) throw e;
     }
     if (res && res.status !== 200) fail(`reading messages answered HTTP ${res.status}, expected 200`);
-    const {messages = []} = res ? await readJson(res) : {};
+    // a body cut off by the poll's own timeout is a slow poll too (run 45561112116)
+    let body = {};
+    if (res) {
+      try {
+        body = await res.json();
+      } catch (e) {
+        if (!['AbortError', 'TimeoutError'].includes(e?.name)) fail('reading messages answered HTTP 200 with a body that is not JSON');
+      }
+    }
+    const {messages = []} = body;
     if (messages.some((m) => m.deliveryError)) fail('a message in the chat has a deliveryError');
     const done = messages.find((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '');
     if (done && /usage limit|rate limit|rate_limit|credit balance|quota|billing/i.test(done.text) && !/pong/i.test(done.text)) {
       fail('the bot answered, but its answer reads as the AI provider refusing the call (a usage or rate limit): everything up to the AI call works');
     }
-    if (done) return;
+    if (done) return Date.now() - askedAt;
     if (Date.now() + pollMs > deadline) fail(`no finished answer from the bot within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
     await sleep(pollMs);
   }
