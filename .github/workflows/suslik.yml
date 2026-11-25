@@ -51,6 +51,12 @@ jobs:
         run: scripts/dev suslik gateway
       - name: Container image builds
         run: docker build -t suslik-gateway:ci suslik
+      - name: The image has the OS's keyboard layouts (keyboard.js, wrong-layout search)
+        run: |
+          docker run --rm suslik-gateway:ci node --input-type=module -e "
+            import { keyboardSwap, compileKeymap } from '/app/src/keyboard.js';
+            const got = keyboardSwap(['us', 'ru'], { compile: compileKeymap, log: (m) => { throw new Error(m); } })('ghbdtn');
+            if (got[0] !== '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442') throw new Error('ghbdtn read as ' + JSON.stringify(got));"
 
   meetings:
     name: meetings service (python 3.12, its own requirements)

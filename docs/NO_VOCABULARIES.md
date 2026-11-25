@@ -26,12 +26,16 @@ Use what the system already knows.
 | words that say "flight", "hotel", "trip" | the embeddings of the calendar's own titles | `graph-tools/lexicon.py` (`CalendarIndex`) |
 | month names | CLDR locale data (babel, `Intl`, the platform's locale) for `OWNER_LANGUAGES` | `graph-tools/lexicon.py` (`Months`) |
 | transliteration tables | Unicode transliteration from a maintained library: `anyascii`, ICU | everywhere a name is compared across scripts |
+| keyboard-layout tables (QWERTY ⇄ ЙЦУКЕН key positions) | the operating system's keyboard data: XKB (xkeyboard-config via `xkbcli`, keysymdef.h) for the install's `SUSLIK_KEYBOARD_LAYOUTS` on the server; the apps ask their OS (`UCKeyTranslate` on the Mac) | `suslik/src/keyboard.js` |
+| category definitions embedded as prototypes | the LLM, given only the category names | `scripts/salience.py` (`classify_facts`) |
 | bot, service, channel and newsletter names | what the data says: the export's chat type, bot commands in the owner's messages, one-way traffic, mail headers (`List-Unsubscribe`, `Precedence`, `Auto-Submitted`), Gmail's own categories | `graph-tools/graphs_api.py` (`chat_junk_reason`), the importers |
 | webmail and role-address lists | how the addresses behave: an organisation's people share mail threads, a role's local part recurs at many domains | `graph-tools/graphs_api.py` (`MailThreads`), `graph-ui/app.py` (`_role_localparts`) |
 | media type names | the export's structured fields; the lines a chat repeats | importers, `graph-ui/nickname_detect.py` |
 | a decision that needs understanding (is this a promise, is this a nickname) | the LLM the component already calls, batched and cached, failing safe | the feeders, graph-ui, proactive |
 
-Libraries are allowed for exactly two things: Unicode transliteration and locale data (CLDR). A
+Libraries are allowed for exactly two things: Unicode transliteration and locale data (CLDR); the
+OS's own keyboard layouts are platform data, like the locale. The check also flags a string that
+lists characters rather than spelling anything (a keyboard row, an alphabet to map letter by letter). A
 library's stopword list, synonym list, stemmer or name-diminutive list is still a vocabulary.
 
 ## What is not a vocabulary

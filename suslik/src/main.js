@@ -92,7 +92,7 @@ const dossiers = new Dossiers({ store, vault, config, msGet, log, telegram: tele
   businessDb: exists(config.sources.telegramBusiness) ? config.sources.telegramBusiness : null,
   memoryDb: exists(config.sources.assistantMemory) ? config.sources.assistantMemory : null });
 // Universal search over everything above (find.js), in its own index file.
-const find = new Find({ store, files, vault, msGet: config.meetings.url ? msGet : null, bridge, indexFile: path.join(config.dataDir, 'find-index.sqlite'), log });
+const find = new Find({ store, files, vault, msGet: config.meetings.url ? msGet : null, bridge, indexFile: path.join(config.dataDir, 'find-index.sqlite'), keyboardLayouts: config.keyboardLayouts, log });
 // @-mentions: the picker runs the search above; the bot gets each mention looked up (people, meetings, files, notes…).
 const mentions = new Mentions({ store, find, files, vault, msGet: config.meetings.url ? msGet : null, dossiers, contextChars: config.mentionContextChars, log });
 bridge.mentions = mentions;

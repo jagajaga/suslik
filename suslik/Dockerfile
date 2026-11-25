@@ -3,8 +3,9 @@
 FROM node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 ENV NODE_ENV=production
 WORKDIR /app
-# pdftotext: universal search reads the text of PDFs (find.js extractPdfs).
-RUN apk add --no-cache poppler-utils
+# pdftotext: universal search reads the text of PDFs (find.js extractPdfs). xkeyboard-config + xkbcli + xorgproto:
+# the OS's keyboard layouts and keysym characters, for words typed on the wrong layout (keyboard.js).
+RUN apk add --no-cache poppler-utils xkeyboard-config xkbcli xorgproto
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src

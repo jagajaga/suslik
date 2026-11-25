@@ -13,7 +13,7 @@
 //   vocab       every word with its document count, and vocab_tri (trigram) to find spelling neighbours
 //
 // A query is parsed (find-text.js parseQuery), each word expanded (stem, prefix for the last word, keyboard layout
-// swap, transliteration both ways through the words the index holds, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
+// swap between the install's layouts (keyboard.js, the OS's XKB data), transliteration both ways through the words the index holds, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
 // retrievers (words, trigrams; vectors later through addRetriever), fused with reciprocal rank fusion (k = 60) and
 // re-ranked: exact or prefix title ×3, type priors for short queries, frecency (POST /api/v1/find/opened), recency.
 
@@ -24,7 +24,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { displayTitle } from './chat-look.js';
 import { parseFrontmatter } from './notes.js';
-import { WORD, fold, words, stemAmong, stemFloor, indexText, swapLayout, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
+import { keyboardSwap } from './keyboard.js';
+import { WORD, fold, words, stemAmong, stemFloor, indexText, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
 
 const DAY = 86_400;
 const RRF_K = 60;
@@ -177,10 +178,12 @@ export class Find {
   /**
    * store: the gateway's Store (chats, messages, files, inbox and folders live in its db). files: Files (absPath, for
    * the text of small text files). vault: notes.js Vault. msGet: the meetings service GET (people, recordings). bridge: its
-   * events keep chats and messages fresh within seconds.
+   * events keep chats and messages fresh within seconds. keyboardLayouts: XKB layout names whose keys a word may have been
+   * typed on by mistake (["us", "ru"]); swap: word → its readings on the other layouts (tests inject one).
    */
-  constructor ({ store, files = null, vault = null, msGet = null, bridge = null, indexFile = ':memory:', log = () => {}, now = () => Date.now(), debounceMs = 1500, pdfText = pdftotext }) {
+  constructor ({ store, files = null, vault = null, msGet = null, bridge = null, indexFile = ':memory:', log = () => {}, now = () => Date.now(), debounceMs = 1500, pdfText = pdftotext, keyboardLayouts = [], swap = null }) {
     this.store = store;
+    this.swap = swap || keyboardSwap(keyboardLayouts, { log });
     this.pdfText = pdfText;
     this.main = store.db;
     this.files = files;
@@ -791,8 +794,9 @@ export class Find {
     if (st !== t) add(st, 'stem', true);
     const nT = this.vocabN(t);
     const known = (w) => this.vocabN(w) > 0 || (prefix && w.length >= 3 && this.vocabPrefixed(w));
-    const sw = swapLayout(t);
-    if (sw && sw !== t && (this.vocabN(sw) > nT || (!nT && known(sw)))) { add(sw, 'layout', prefix); const s2 = this.stem(sw); if (s2 !== sw) add(s2, 'layout', true); }
+    for (const sw of this.swap(t).map(fold)) {
+      if (sw !== t && (this.vocabN(sw) > nT || (!nT && known(sw)))) { add(sw, 'layout', prefix); const s2 = this.stem(sw); if (s2 !== sw) add(s2, 'layout', true); }
+    }
     // Another script: a word's Latin spelling ("гриша" → "grisha"); a Latin word, the words whose Latin spelling it is.
     const lat = latinOf(t);
     // Spellings differ by a letter or two between scripts ("максим" is "maksim", the name is "Maxim"): for a word rare

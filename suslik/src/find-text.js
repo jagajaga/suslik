@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Text side of universal search (find.js): normalisation, word stems found among the index's own words, keyboard
-// layout swap, Unicode transliteration to Latin, Damerau–Levenshtein distance and the query syntax. Pure functions, no I/O.
+// Text side of universal search (find.js): normalisation, word stems found among the index's own words, Unicode
+// transliteration to Latin, Damerau–Levenshtein distance and the query syntax. Pure functions, no I/O. (The keyboard
+// layout swap reads the OS's keyboard data: keyboard.js.)
 import anyAscii from 'any-ascii';
 
 export const WORD = /[\p{L}\p{N}]+/gu;
@@ -57,28 +58,6 @@ export const stemFloor = (word) => Math.max(4, word.length - 3);
 /** The index's copy of a text: its folded words. */
 export function indexText (s, max = Infinity) {
   return words(s).slice(0, max).join(' ');
-}
-
-// ------------------------------------------------------------------ keyboard layout (QWERTY ⇄ ЙЦУКЕН)
-
-/**
- * The character each physical key types in the US QWERTY and Russian ЙЦУКЕН layouts, key by key (row by row, left to
- * right). Not a vocabulary: no word is in it, it maps key positions to characters (format data, like a code page),
- * so a word typed with the wrong layout on reads as meant. The apps keep the same table (DemoFind KEYS_EN/KEYS_RU).
- */
-const KEY_POSITIONS = {
-  en: "`qwertyuiop[]asdfghjkl;'zxcvbnm,.",
-  ru: 'ёйцукенгшщзхъфывапролджэячсмитьбю',
-};
-const TO_RU = new Map([...KEY_POSITIONS.en].map((c, i) => [c, KEY_POSITIONS.ru[i]]));
-const TO_EN = new Map([...KEY_POSITIONS.ru].map((c, i) => [c, KEY_POSITIONS.en[i]]));
-
-/** "ghbdtn" → "привет", "руддщ" → "hello"; null when the word is not all in one layout. */
-export function swapLayout (w) {
-  const s = String(w).toLowerCase();
-  if ([...s].every((c) => TO_RU.has(c)) && /[a-z]/.test(s)) return fold([...s].map((c) => TO_RU.get(c)).join(''));
-  if ([...s].every((c) => TO_EN.has(c)) && /\p{Script=Cyrillic}/u.test(s)) return [...s].map((c) => TO_EN.get(c)).join('');
-  return null;
 }
 
 // ------------------------------------------------------------------ transliteration

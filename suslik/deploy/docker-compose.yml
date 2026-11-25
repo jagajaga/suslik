@@ -37,6 +37,8 @@ services:
       SUSLIK_FCM_DIR: /fcm
       # Streaming diagnostics (timings and sizes only); off unless set when deploying.
       SUSLIK_TRACE_EVENTS: ${SUSLIK_TRACE_EVENTS:-0}
+      # Search reads a word typed on the wrong one of these keyboard layouts (XKB names, "us,ru"); unset = off.
+      SUSLIK_KEYBOARD_LAYOUTS: ${SUSLIK_KEYBOARD_LAYOUTS:-}
       # Meetings: the meetings service below, on this stack's own network; its upload token is a key file here
       # (written by deploy.sh from UPLOAD_TOKEN in SUSLIK_MEETINGS_ENV_FILE), never in the app.
       SUSLIK_MEETINGS_URL: http://meetings:8000

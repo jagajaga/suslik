@@ -134,6 +134,8 @@ export function loadConfig (env = process.env) {
       asksPerHour: Number(env.SUSLIK_LIVE_ASKS_PER_HOUR || 60),
     },
     botName: env.SUSLIK_BOT_NAME || 'Суслик Ассистант',
+    /** XKB keyboard layouts the owner types on ("us,ru"): search reads a word typed on the wrong one (keyboard.js). */
+    keyboardLayouts: (env.SUSLIK_KEYBOARD_LAYOUTS || '').split(',').map((s) => s.trim()).filter(Boolean),
     /** Times the bot reads in a reply's quote line ("12:06"); an IANA zone, UTC by default. */
     timeZone: env.SUSLIK_TIME_ZONE || 'UTC',
     /** Android app signing certificate SHA-256 (AA:BB:..), for passkeys (assetlinks.json). */

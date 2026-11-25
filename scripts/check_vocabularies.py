@@ -12,7 +12,12 @@ How it finds them: by structure, not with a vocabulary of its own. It parses eve
     (JavaScript), and a string literal split into words (`"a b c".split()`), nested ones counted
     together with the outermost;
   - regular expressions: every string or regex literal whose pattern parses into alternations,
-    counting the literal word that starts each alternative.
+    counting the literal word that starts each alternative;
+  - character tables: a string literal that lists characters rather than spelling anything, i.e.
+    at least MIN_TABLE_LETTERS letters, no whitespace and no character twice (a keyboard layout
+    such as "qwertyuiop[]asdf…", an alphabet handed to a letter-for-letter
+    mapping). No word or identifier has sixteen different letters and no repeat. An encoding's
+    digits (base32, base64: digits among them, in code-point order) are not a table of letters.
 
 A collection or a pattern is a vocabulary when it holds at least MIN_WORDS word-like strings:
 letters only (any script; an inner hyphen, apostrophe or space allowed), not an identifier
@@ -43,6 +48,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MIN_WORDS = 4
+MIN_TABLE_LETTERS = 16
 
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
@@ -142,7 +148,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/pins.py", "pinned_versions"): "service, module, package or step ids",
     ("scripts/render-openclaw.py", "EXEC_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/salience.py", "CATEGORY_WEIGHT"): "the product's own fact categories and their weights",
-    ("scripts/salience.py", "CATEGORY_DESCRIPTIONS"): "definitions of the product's own fact categories, embedded as prototypes (an instruction, not words to match)",
     ("scripts/setup_boot.py", "STEPS"): "service, module, package or step ids",
     ("scripts/setup_boot.py", "Boot.assistant.provider"): "service, module, package or step ids",
     ("scripts/stack-init.py", "SCOPES"): "service, module, package or step ids",
@@ -328,6 +333,18 @@ def wordlike(s: str, caps: bool = False) -> bool:
             and (caps or not (len(s) > 1 and s.upper() == s)))
 
 
+def char_table(s: str) -> list[str]:
+    """The characters of `s` when it is a character table (see the module docstring), else []."""
+    if len(s) < MIN_TABLE_LETTERS or any(c.isspace() for c in s) or len(set(s)) != len(s):
+        return []
+    if sum(c.isalpha() for c in s) < MIN_TABLE_LETTERS:
+        return []
+    ascending = sum(a < b for a, b in zip(s, s[1:]))
+    if any(c.isdigit() for c in s) and ascending >= 0.8 * (len(s) - 1):
+        return []  # an encoding's digits
+    return list(s)
+
+
 @dataclass
 class Finding:
     path: str
@@ -338,7 +355,8 @@ class Finding:
 
     def __str__(self) -> str:
         sample = ", ".join(repr(w) for w in self.words[:6]) + (", …" if len(self.words) > 6 else "")
-        return f"{self.path}:{self.line}: {self.kind} `{self.symbol}` holds {len(self.words)} words: {sample}"
+        unit = "characters" if self.kind == "character table" else "words"
+        return f"{self.path}:{self.line}: {self.kind} `{self.symbol}` holds {len(self.words)} {unit}: {sample}"
 
 
 # ── regular expressions ──────────────────────────────────────────────────────────────────────────
@@ -554,6 +572,9 @@ class _PyScan(ast.NodeVisitor):
             self._regex(ast.Constant(text, lineno=node.lineno))
 
     def visit_Constant(self, node):
+        if isinstance(node.value, str) and char_table(node.value):
+            self.findings.append(Finding(self.path, node.lineno, self._symbol(), "character table", char_table(node.value)))
+            return
         if not isinstance(node.value, str) or "|" not in node.value and "function" not in node.value:
             return
         parent = getattr(node, "_parent", None)
@@ -730,6 +751,9 @@ def scan_js(path: str, text: str, parser) -> list[Finding]:
             words = [w.strip() for w in _js_strings(node, src) if wordlike(w)]
             if len(words) >= MIN_WORDS:
                 findings.append(Finding(path, node.start_point[0] + 1, _js_symbol(node, src), kind, words))
+        literal = _js_string(node, src)
+        if literal is not None and char_table(literal):
+            findings.append(Finding(path, node.start_point[0] + 1, _js_symbol(node, src), "character table", char_table(literal)))
         if node.type == "regex":
             pat = node.child_by_field_name("pattern")
             if pat is not None:

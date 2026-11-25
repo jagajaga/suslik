@@ -39,6 +39,8 @@ def js(src):
     'G = re.compile(rf"(?:привет|hi|hey|hello)\\s+({NAME})")',                   # an f-string pattern
     'MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr"])}',       # a list inside a comprehension
     'JS = r"""function() { return /(?:pay now|place order|purchase|checkout)/i.test(x); }"""',  # JS in Python
+    'SWAP = str.maketrans("qwertyuiop[]asdfghjkl;", "йцукенгшщзхъфывапролдж")',  # a keyboard-layout table
+    'CYR = "абвгдежзийклмнопрстуфхцчшщ"',                                         # an alphabet to map letter by letter
 ])
 def test_a_vocabulary_put_back_into_python_fails(src):
     assert py(src), src
@@ -50,6 +52,7 @@ def test_a_vocabulary_put_back_into_python_fails(src):
     "if (/(?:lunch|dinner|breakfast|coffee)/i.test(title)) {}",
     "const KEYS = 'one two three four'.split(' ');",
     "const re = new RegExp('quota|credit|limit|payment');",
+    "const KEY_POSITIONS = { en: \"`qwertyuiop[]asdfghjkl;'zxcvbnm,.\", ru: 'ёйцукенгшщзхъфывапролджэячсмитьбю' };",
 ])
 def test_a_vocabulary_put_back_into_javascript_fails(src):
     assert js(src), src
@@ -62,6 +65,8 @@ def test_a_vocabulary_put_back_into_javascript_fails(src):
     'X = re.compile(r"^\\*\\*(\\d{4}-\\d\\d-\\d\\d) · ([^*]+)\\*\\*")',                     # a pattern, no words
     'def f():\n    """Modes: person|connection|circles|meeting."""',                        # a docstring
     'T = "| Count | Sender | Latest | Why |"',                                               # a Markdown table row
+    'B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"',                                              # an encoding's digits
+    'P = "anthropic-key"',                                                                  # an identifier
 ])
 def test_shapes_full_of_words_that_are_not_vocabularies_pass(src):
     assert not py(src), src
