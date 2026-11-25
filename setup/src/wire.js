@@ -24,6 +24,7 @@ const EVENT_TAGS = {
   serverShown: 15,
   sendSigninCode: 16,
   retry: 17,
+  sendKeys: 18,
   response: 200,
   netError: 201,
 };
@@ -32,18 +33,25 @@ const PROVIDERS = { hetzner: 1, digitalocean: 2 };
 const SECRET_KEYS = {
   cloudToken: 1, anthropicKey: 2, openaiKey: 3, setupCode: 4, signinCode: 6,
 };
+// The "More features" keys (Gate/Wire.lean FeatureKey.code), by their name on the server.
+export const FEATURE_KEY_CODES = {
+  ELEVENLABS_API_KEY: 16, DEEPSEEK_API_KEY: 17, GOOGLE_OAUTH_CLIENT_ID: 18, GOOGLE_OAUTH_CLIENT_SECRET: 19,
+  WHATSAPP_DECRYPTION_KEY: 20, TG_API_ID: 21, TG_API_HASH: 22, FIREFLIES_API_KEY: 23, SERPAPI_KEY: 24,
+  TRAVELPAYOUTS_TOKEN: 25,
+};
+for (const [name, wireCode] of Object.entries(FEATURE_KEY_CODES)) SECRET_KEYS[name] = wireCode;
 // A secret key that only some builds have (the pre-release token) registers itself here.
 export function registerSecretKey(name, wireCode) {
   SECRET_KEYS[name] = wireCode;
 }
 
 const ANSWER_KEYS = {
-  ownerName: 1, ownerTz: 2, aiProvider: 3, monthlyLimit: 4, setupPageOrigin: 5,
+  ownerName: 1, ownerTz: 2, aiProvider: 3, monthlyLimit: 4, setupPageOrigin: 5, setupKeys: 7, // 6: the memory import's cap
 };
 const METHODS = { 1: 'GET', 2: 'POST', 3: 'DELETE' };
 const OPS = {
   1: 'checkToken', 2: 'catalogA', 3: 'catalogB', 4: 'create', 5: 'getServer',
-  6: 'findServer', 7: 'delete', 8: 'status', 9: 'linuxAnswers', 10: 'signinCode', 11: 'retry',
+  6: 'findServer', 7: 'delete', 8: 'status', 9: 'linuxAnswers', 10: 'signinCode', 11: 'retry', 12: 'keys',
 };
 
 const utf8 = new TextEncoder();

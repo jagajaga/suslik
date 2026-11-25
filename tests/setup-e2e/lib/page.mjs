@@ -50,9 +50,24 @@ const STUB_TYPES = {document: 'text/html', stylesheet: 'text/css', script: 'text
 // these channels (contract 6). The real page then locks the same names down itself.
 export const FORBIDDEN = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport', 'SharedWorker'];
 
-export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp = false} = {}) {
+// `watch`: values whose every carrier is recorded: `carriers.get(value)` is the set of hosts of the
+// requests whose URL, headers or body held it, in any of carriedForms (never the value itself).
+export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp = false, watch = []} = {}) {
   const context = await browser.newContext();
   const destinations = new Set();
+  const carriers = new Map(watch.map((v) => [v, new Set()]));
+  const forms = watch.map((v) => [v, carriedForms(v)]);
+  context.on('request', (req) => {
+    if (!forms.length) return;
+    let host;
+    try {
+      host = new URL(req.url()).hostname;
+    } catch {
+      return;
+    }
+    const text = [req.url(), ...Object.values(req.headers()), req.postData() ?? ''].join('\n');
+    for (const [v, fs] of forms) if (fs.some((f) => text.includes(f))) carriers.get(v).add(host);
+  });
   let resolveStatus;
   let resolveCreated;
   const statusResult = new Promise((r) => { resolveStatus = r; });
@@ -163,7 +178,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
 
   const page = await context.newPage();
   await page.goto(liveUrl ?? PAGE_URL);
-  return {page, destinations, statusResult, created, providerCalls};
+  return {page, destinations, statusResult, created, providerCalls, carriers};
 }
 
 const tid = (page, id) => page.getByTestId(id);
@@ -200,6 +215,36 @@ async function fillYou(page, a, secrets, {cloud}) {
   await setField(page, 'owner-name', a.ownerName, secrets);
   await setField(page, 'owner-tz', a.ownerTz, secrets);
   if (cloud && a.fetchToken) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
+  await fillExtraKeys(page, a.extraKeys ?? {}, secrets);
+}
+
+// The "More features" keys (setup/src/keys.js): each field is in a closed group; open it, type the
+// key. Registered first, under `more-key-<name>`. A page without the step (the fake page of a dry
+// run) has no such field: then nothing is typed, and the run's key checks say so.
+export async function fillExtraKeys(page, keys, secrets) {
+  for (const [name, value] of Object.entries(keys)) {
+    secrets.add(`more-key-${name}`, value);
+    const id = extraKeyTestId(name);
+    const group = page.locator(`[data-testid^="more-group-"]:has([data-testid="${id}"])`);
+    if (await group.count() === 0) continue;
+    if (!(await group.evaluate((d) => d.open))) await group.locator('summary').click();
+    await setField(page, id, value, secrets);
+  }
+}
+
+// keys.js keyTestId
+export const extraKeyTestId = (name) => 'more-key-' + name.toLowerCase().replaceAll('_', '-');
+
+// The forms a value takes in a request: as it is, and base64 at each of the three alignments (the
+// cloud-init carries files base64-encoded), less the characters the neighbours change.
+export function carriedForms(value) {
+  const forms = [value];
+  for (let k = 0; k < 3; k++) {
+    const b = Buffer.from('\0'.repeat(k) + value).toString('base64').replace(/=+$/, '');
+    const head = Math.ceil((k * 4) / 3), tail = b.length - 1;
+    if (tail - head >= 8) forms.push(b.slice(head + 1, tail));
+  }
+  return forms;
 }
 
 // The address the progress card shows, read the moment it appears: the card goes once setup is

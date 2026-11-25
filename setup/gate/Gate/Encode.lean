@@ -87,6 +87,9 @@ inductive AnswerKey
   | aiProvider
   | monthlyLimit
   | setupPageOrigin
+  /-- `SETUP_KEYS=yes`: the page sends "More features" keys to the server once it asks for
+  them (`POST /setup/keys`); `answersReady` requires it exactly when a feature key is given. -/
+  | setupKeys
   deriving DecidableEq
 
 def AnswerKey.name : AnswerKey → Bytes
@@ -95,6 +98,7 @@ def AnswerKey.name : AnswerKey → Bytes
   | .aiProvider => b!"AI_PROVIDER"
   | .monthlyLimit => b!"AI_MONTHLY_LIMIT_USD"
   | .setupPageOrigin => b!"SETUP_PAGE_ORIGIN"
+  | .setupKeys => b!"SETUP_KEYS"
 
 /-- Whether `v` may be sent as the answer `k`. -/
 def answerValueOk : AnswerKey → Bytes → Bool
@@ -126,6 +130,7 @@ def answerSecretName : SecretKind → Option Bytes
   | .cloudToken => none
   | .setupCode => none
   | .signinCode => none
+  | .feature _ => none
 
 def publicEntries (pub : List (AnswerKey × Bytes)) : List AnswerKey → List (Bytes × Part)
   | [] => []
@@ -157,12 +162,51 @@ def answerEntries (keys : List AnswerKey) (pub : List (AnswerKey × Bytes))
 `pub` are expected to have passed `answerValueOk`. -/
 def answersFile (pub : List (AnswerKey × Bytes)) (withOpenai withFetch : Bool) : List Part :=
   envParts (answerEntries
-    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .setupPageOrigin] pub withOpenai withFetch)
+    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .setupPageOrigin, .setupKeys] pub withOpenai
+    withFetch)
 
 /-- The answers a Linux server is sent by `POST /setup/answers` (contract §3): the same file
 without `SETUP_PAGE_ORIGIN` and `SUSLIK_FETCH_TOKEN`. -/
 def linuxAnswersFile (pub : List (AnswerKey × Bytes)) (withOpenai : Bool) : List Part :=
-  envParts (answerEntries [.ownerName, .ownerTz, .aiProvider, .monthlyLimit] pub withOpenai false)
+  envParts (answerEntries [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .setupKeys] pub withOpenai
+    false)
+
+/-! ## The "More features" keys -/
+
+/-- The key's name in the keys file and on the server (`secrets.env`). -/
+def FeatureKey.envName : FeatureKey → Bytes
+  | .elevenlabs => b!"ELEVENLABS_API_KEY"
+  | .deepseek => b!"DEEPSEEK_API_KEY"
+  | .googleClientId => b!"GOOGLE_OAUTH_CLIENT_ID"
+  | .googleClientSecret => b!"GOOGLE_OAUTH_CLIENT_SECRET"
+  | .whatsappKey => b!"WHATSAPP_DECRYPTION_KEY"
+  | .telegramApiId => b!"TG_API_ID"
+  | .telegramApiHash => b!"TG_API_HASH"
+  | .fireflies => b!"FIREFLIES_API_KEY"
+  | .serpapi => b!"SERPAPI_KEY"
+  | .travelpayouts => b!"TRAVELPAYOUTS_TOKEN"
+
+/-- Whether `k` is among `owned`. -/
+def ownsKind (k : SecretKind) : List SecretKind → Bool
+  | [] => false
+  | k' :: rest => if k = k' then true else ownsKind k rest
+
+/-- The entries of the keys file: each feature key of `fs` the user gave, as a secret. -/
+def featureEntries (owned : List SecretKind) : List FeatureKey → List (Bytes × Part)
+  | [] => []
+  | f :: fs =>
+    if ownsKind (.feature f) owned then (f.envName, .secret (.feature f)) :: featureEntries owned fs
+    else featureEntries owned fs
+
+/-- Whether the user gave any feature key. -/
+def anyFeature (owned : List SecretKind) : Bool :=
+  match featureEntries owned FeatureKey.all with
+  | [] => false
+  | _ :: _ => true
+
+/-- The keys file `POST /setup/keys` carries (contract §3): `NAME="value"` for each feature key
+given, and nothing else. -/
+def keysFile (owned : List SecretKind) : List Part := envParts (featureEntries owned FeatureKey.all)
 
 /-! ## The installer's reader, modelled -/
 
@@ -571,3 +615,33 @@ theorem cloudConfig_secrets {k : SecretKind} (pub w f r g)
     subst h
     exact ⟨by decide, by decide⟩
 
+
+/-- A keys file holds feature keys and nothing else. -/
+theorem keysFile_secrets {k : SecretKind} (owned : List SecretKind)
+    (h : k ∈ Part.secretsList (keysFile owned)) : ∃ f, k = .feature f := by
+  unfold keysFile at h
+  obtain ⟨e, he, hk⟩ := secretsList_envParts _ h
+  generalize FeatureKey.all = fs at he
+  induction fs with
+  | nil => simp [featureEntries] at he
+  | cons f fs ih =>
+    simp only [featureEntries] at he
+    split at he
+    · rcases List.mem_cons.mp he with rfl | he
+      · simp only [Part.secrets, List.mem_singleton] at hk
+        exact ⟨f, hk⟩
+      · exact ih he
+    · exact ih he
+
+/-- No feature key is ever in a cloud server's user data (so never sent to a provider). -/
+theorem cloudConfig_no_feature {k : SecretKind} (pub w f r g)
+    (h : k ∈ Part.secretsList (cloudConfig (answersFile pub w f) r g)) : ∀ x, k ≠ .feature x := by
+  unfold cloudConfig at h
+  simp only [Lst.append_eq, secretsList_append, Part.secretsList, Part.secrets,
+    List.mem_append, List.nil_append, List.append_nil] at h
+  intro x hx
+  subst hx
+  rcases h with h | h | h
+  · exact (answerEntries_secrets _ _ _ _ h).2 rfl
+  · cases g <;> simp [Part.secretsList, Part.secrets] at h
+  · simp at h

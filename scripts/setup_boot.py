@@ -41,6 +41,9 @@ DEFAULT_PAGE_ORIGIN = "https://jagajaga.github.io"
 STATUS_PORT = 8790
 CERTIFICATE_WAIT = 10 * 60
 ANSWERS_WAIT = 60 * 60
+# The "More features" keys (SETUP_KEYS=yes): the page sends them once it sees the `keys` action, a few
+# seconds; a page closed by then leaves them out (the done screen and the Inbox say which are off).
+KEYS_WAIT = 15 * 60
 HEALTH_WAIT = 20 * 60
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
@@ -128,7 +131,7 @@ def public_ipv4(run) -> str:
 
 
 def merge_answers(given: dict[str, str], public_name: str, page_origin: str) -> dict[str, str]:
-    out = {k: v for k, v in given.items() if k not in ("SETUP_CODE", "SUSLIK_FETCH_TOKEN")}
+    out = {k: v for k, v in given.items() if k not in ("SETUP_CODE", "SUSLIK_FETCH_TOKEN", "SETUP_KEYS")}
     out["DATA_ROOT"] = DATA_ROOT
     out["START"] = "yes"
     out["WAIT_SECONDS"] = "0"
@@ -232,7 +235,7 @@ def _default_chown(path: str, uid: int, gid: int) -> None:
 class Owned:
     """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
     root; the status container runs as an unprivileged user and must read and replace these files."""
-    WRITERS = ("mark", "fail", "set_action", "finish", "save_answers", "take_answers", "take_retry",
+    WRITERS = ("mark", "fail", "set_action", "finish", "save_answers", "take_answers", "take_keys", "take_retry",
                "take_signin_code", "consume_if_due")
 
     def __init__(self, setup, own):
@@ -288,6 +291,7 @@ class Boot:
         self.given: dict[str, str] | None = None     # kept so a retried install does not ask again
         self.answers_rejected = False                 # ... unless the answers themselves were the problem
         self.kept: dict[str, str] = {}                # then what the page cannot resend is kept (memory only)
+        self.keys: dict[str, str] | None = None      # the "More features" keys, once asked for (memory only)
         self.owner: dict | None = None
         self.step = ""
         self.stack = os.path.join(root, "scripts", "stack")
@@ -502,10 +506,36 @@ class Boot:
         self.secrets += [v for k, v in self.given.items() if len(v) >= 8 and installer.SECRET_NAME.search(k)]
         return self.given
 
+    def _keys(self, given: dict[str, str]) -> dict[str, str]:
+        """The "More features" keys, when the answers say some will come (SETUP_KEYS=yes): asked for with
+        the `keys` action and taken once. None arriving in KEYS_WAIT is not a failure: setup goes on without
+        them, and their features stay off."""
+        if self.keys is not None:
+            return self.keys
+        if given.get("SETUP_KEYS") != "yes":
+            self.keys = {}
+            return self.keys
+        self.setup.set_action({"kind": "keys"})
+        box: list = [None]
+        def got() -> bool:
+            box[0] = self.setup.take_keys()
+            return box[0] is not None
+        try:
+            self.wait_for("the extra keys", got, KEYS_WAIT)
+        except BootError:
+            self._log("the extra keys did not arrive; going on without them")
+        finally:
+            self.setup.set_action(None)
+        self.keys = {k: v for k, v in (box[0] or {}).items() if k in status_mod.FEATURE_KEYS and v}
+        self.secrets += [v for v in self.keys.values() if v]
+        self._log("extra keys: " + (", ".join(sorted(self.keys)) or "none"))
+        return self.keys
+
     def install(self) -> None:
         answers_path = os.path.join(self.private, "answers.env")
         try:
-            given = self._answers()
+            given = {**self._answers()}
+            given.update(self._keys(given))
             if not self.public_name:
                 self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
             merged = merge_answers(given, self.public_name,
@@ -520,6 +550,8 @@ class Boot:
             lock = read_lock(self.root)
             if lock and not given.get("IMAGE_SOURCE"):
                 merged.update(images_lock.settings(lock))     # the release's own images, by digest
+            # what setup leaves off, for the app's one-time Inbox notice (suslik/src/setup-notices.js)
+            merged["SETUP_FEATURES_OFF"] = ",".join(k for k in status_mod.FEATURE_KEYS if not merged.get(k))
             install = os.path.join(self.root, "install")
             def write(start: str) -> None:
                 _write_private(answers_path, "".join(f"{k}={v}\n" for k, v in {**merged, "START": start}.items()))
@@ -693,6 +725,7 @@ class Boot:
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
             "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
+            "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have],
         })
 
     # -- the run ----------------------------------------------------------------------------

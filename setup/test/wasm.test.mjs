@@ -41,7 +41,7 @@ function runWasm(events, gate = newGate()) {
 
 const utf8 = new TextEncoder();
 const OPS = ['checkToken', 'catalogA', 'catalogB', 'create', 'getServer', 'findServer', 'delete',
-  'status', 'linuxAnswers', 'signinCode', 'retry'];
+  'status', 'linuxAnswers', 'signinCode', 'retry', 'keys'];
 const METHODS = ['GET', 'POST', 'DELETE'];
 
 function out() {
@@ -100,8 +100,8 @@ test('wasm module exports exactly memory and the four gate functions', () => {
     'function:gate_step', 'memory:memory']);
 });
 
-test('there are 34 vectors and every one has an output per event', () => {
-  assert.equal(vectors.length, 34);
+test('there are 35 vectors and every one has an output per event', () => {
+  assert.equal(vectors.length, 35);
   for (const v of vectors) assert.equal(v.outputs.length, v.events.length);
 });
 
@@ -168,7 +168,7 @@ test('wire.js encodes every well-formed event exactly as the gate does', () => {
         x instanceof Uint8Array ? bytesToHex(x) : x));
     }
   }
-  assert.equal(tags.size, 19, [...tags].join(' '));
+  assert.equal(tags.size, 20, [...tags].join(' '));
 });
 
 test('wire.js refuses what does not fit the tables', () => {

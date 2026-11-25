@@ -86,10 +86,12 @@ if [[ "$SEED_LIGHTRAG" -eq 1 ]]; then
 fi
 
 # ---- 3. validate (names only) ----------------------------------------------
-# An install made from stack/compose.yml needs the bot token and ONE way to reach a model.
+# An install made from stack/compose.yml needs ONE way to reach a model: a key, or a subscription
+# signed in on the server (AI_PROVIDER=*-subscription). Telegram is optional there (the installer:
+# no bot token and no owner id = no Telegram), so a set-up server can take `./install secret NAME`.
 if [[ "${STACK_LAYOUT:-legacy}" == hardened ]]; then
-  REQUIRED_KEYS=(TELEGRAM_BOT_TOKEN)
-  OPTIONAL_KEYS=(ANTHROPIC_API_KEY OPENAI_API_KEY BOT_LLM_API_KEY)
+  REQUIRED_KEYS=()
+  OPTIONAL_KEYS=(TELEGRAM_BOT_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY BOT_LLM_API_KEY)
 fi
 missing=0
 log ""
@@ -101,7 +103,7 @@ for key in "${OPTIONAL_KEYS[@]}"; do
   if [[ -n "$(get_val "$key")" ]]; then log "  [set]     $key"; else log "  [blank]   $key (optional)"; fi
 done
 
-if [[ "${STACK_LAYOUT:-legacy}" == hardened ]] \
+if [[ "${STACK_LAYOUT:-legacy}" == hardened ]] && [[ "${AI_PROVIDER:-}" != *-subscription ]] \
    && [[ -z "$(get_val ANTHROPIC_API_KEY)$(get_val OPENAI_API_KEY)$(get_val BOT_LLM_API_KEY)" ]]; then
   log "  [MISSING] a model key: ANTHROPIC_API_KEY, OPENAI_API_KEY or BOT_LLM_API_KEY"
   missing=1

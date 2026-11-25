@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
+import { PROGRESS_KEYS_RETRY_MS, progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
 
 const MIN = 60000;
 const T0 = 1_800_000_000_000;
@@ -386,4 +386,24 @@ test('answersAccepted ends the sending notice; clearResume runs once on deleted'
   v.note({ kind: 'deleted' });
   v.note({ kind: 'deleted' });
   assert.deepEqual(v.calls.filter((c) => c === 'clear'), ['clear']);
+});
+
+test('the keys action sends the keys, in both modes, at most every few seconds while asked', () => {
+  for (const mode of ['cloud', 'linux']) {
+    let t = T0;
+    const v = fakeView(mode, { now: () => t, sendKeys() { v.calls.push('keys'); } });
+    v.st(null);
+    assert.deepEqual(v.calls, []);
+    v.st({ kind: 'keys' });
+    v.st({ kind: 'keys' });
+    assert.deepEqual(v.calls, ['keys']);
+    assert.ok(v.ids().texts.includes('Sending your extra keys to your server…'));
+    t += PROGRESS_KEYS_RETRY_MS;
+    v.st({ kind: 'keys' });
+    assert.deepEqual(v.calls, ['keys', 'keys']);
+    t += PROGRESS_KEYS_RETRY_MS;
+    v.st(null);
+    assert.deepEqual(v.calls, ['keys', 'keys']);
+    assert.ok(!v.ids().texts.includes('Sending your extra keys to your server…'));
+  }
 });

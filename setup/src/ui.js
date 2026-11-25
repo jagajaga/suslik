@@ -121,3 +121,25 @@ export function message(text, tone) {
   p.textContent = text;
   return p;
 }
+
+// THE collapsible section: a native <details>, closed unless opts.expanded. The summary is the title and
+// a one-line note (setNote changes it, e.g. a count); `body` is a Node, a string or an array of them.
+export function disclosure(title, note, body, opts) {
+  const details = document.createElement('details');
+  details.className = 'disclosure';
+  if (opts?.expanded) details.setAttribute('open', '');
+  if (opts?.testid) details.setAttribute('data-testid', opts.testid);
+  const summary = document.createElement('summary');
+  const name = document.createElement('span');
+  name.className = 'disclosure-title';
+  name.textContent = title;
+  const small = document.createElement('span');
+  small.className = 'disclosure-note';
+  small.textContent = note ?? '';
+  summary.append(name, small);
+  const inner = document.createElement('div');
+  inner.className = 'disclosure-body';
+  append(inner, body);
+  details.append(summary, inner);
+  return { element: details, setNote: (text) => { small.textContent = text; } };
+}

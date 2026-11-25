@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The done screen. The pure model (links, countdown, texts) is separate from the DOM
 // rendering so the model is tested without a document. renderDone takes the shared UI
-// helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js and ai.js's constant.
+// helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js, ai.js's
+// constant and keys.js's catalog.
 import { qrMatrix, qrSvg } from './qr.js';
 import { AI_GRAPH_OFF_LINE } from './ai.js';
+import { KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
@@ -13,6 +15,7 @@ export const DONE_TOKEN_CONSOLES = {
 };
 export const DONE_GRAPH_OFF_TEXT = AI_GRAPH_OFF_LINE;
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
+export const DONE_FEATURES_OFF_TEXT = 'These stay off until you add their keys: ';
 export const DONE_EXPIRED_TEXT =
   'This pairing code has expired. Sign in on your phone with the username and password below and the code from your authenticator app.';
 
@@ -59,7 +62,15 @@ export function doneModel(result, nowMs, provider = null) {
     androidUrl: DONE_ANDROID_URL,
     macUrl: DONE_MAC_URL,
     tokenConsole: DONE_TOKEN_CONSOLES[provider] || null,
+    // the server's `features_off` (key names it has no value for); absent from an older server
+    featuresOff: featuresOff(result.features_off),
   };
+}
+
+// How to add one later, with a real name as the example.
+export function doneAddLater(off) {
+  const first = off.length && off[0].keys.length ? off[0].keys[0] : 'NAME';
+  return KEYS_ADD_LATER + ', for example `./install secret ' + first + '`.';
 }
 
 function doneMake(tag) {
@@ -195,6 +206,16 @@ export function renderDone(model, deps) {
 
   const finish = doneEl('div', null, null, 'done-section');
   if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));
+  if (model.featuresOff.length) {
+    const off = doneEl('div', null, 'done-features-off', 'message info done-off');
+    off.appendChild(doneEl('p', DONE_FEATURES_OFF_TEXT + model.featuresOff.map((g) => g.title).join(', ') + '.'));
+    const later = doneEl('p', null, 'done-add-later');
+    doneAddLater(model.featuresOff).split('`').forEach((part, i) => {
+      if (part) later.appendChild(i % 2 === 1 ? doneEl('code', part) : document.createTextNode(part));
+    });
+    off.appendChild(later);
+    finish.appendChild(off);
+  }
 
   if (model.tokenConsole) {
     const revoke = doneEl('p', 'Revoke the cloud token now; Suslik does not need it any more. ');

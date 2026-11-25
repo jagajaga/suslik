@@ -363,7 +363,7 @@ def test_result_has_the_contract_fields(tmp_path, monkeypatch):
     w = World(tmp_path, cloud=ANSWERS)
     w.boot.run_from("certificate")
     r = w.setup.status(0)["result"]
-    assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph"}
+    assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph", "features_off"}
     assert set(r["owner"]) == {"username", "password", "totp_uri"}
     assert r["graph"] in ("on", "off-no-openai-key")
     assert r["server_url"] == "https://203-0-113-7.sslip.io"
@@ -1003,3 +1003,72 @@ def test_prefetch_pulls_the_locked_images_instead_of_what_they_are_built_from(tm
     assert not any(n.startswith(("ghcr.io/openclaw/openclaw:", "zepai/", "node:")) for n in names)   # no build bases
     assert any(n.startswith("memgraph/memgraph:") for n in names)             # third-party images as before
     assert not any("/whatsapp-importer" in n or "/backup" in n for n in names)   # nor what setup does not run
+
+
+FF_KEY = "ff_SECRETSECRETSECRET.1"
+
+
+def _answers_files(w):
+    seen = []
+    def peek(argv):
+        if "--answers" in argv:
+            seen.append(open(argv[argv.index("--answers") + 1]).read())
+        return None
+    w.fake.rules.append((lambda a: True, peek))
+    return seen
+
+
+def test_extra_keys_are_asked_for_once_and_reach_the_installer(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    seen, files = [], _answers_files(w)
+    def page_keys():
+        seen.append(w.setup.action())
+        w.setup.save_keys(f"FIREFLIES_API_KEY={FF_KEY}\nSERPAPI_KEY=serp-1\n")
+    w.on_sleep = [lambda: None, page_keys]
+    w.boot.install()
+    assert seen == [{"kind": "keys"}] and w.setup.action() is None
+    assert all(f"FIREFLIES_API_KEY={FF_KEY}\n" in t and "SERPAPI_KEY=serp-1\n" in t for t in files) and len(files) == 2
+    assert all("SETUP_KEYS" not in t for t in files)
+    off = [line for line in files[0].splitlines() if line.startswith("SETUP_FEATURES_OFF=")]
+    assert off and "FIREFLIES_API_KEY" not in off[0] and "ELEVENLABS_API_KEY" in off[0]
+    # the installer stores them in secrets.env (mode 600), never in config/instance.env
+    _, settings, secrets = installer.split_answers(status.parse_env(files[0]))
+    assert {"FIREFLIES_API_KEY", "SERPAPI_KEY"} <= set(secrets) and "FIREFLIES_API_KEY" not in settings
+    # a value is a secret: redacted from every failure tail
+    assert FF_KEY in w.boot.secrets
+    # a retried install does not ask again
+    w.boot.install()
+    assert seen == [{"kind": "keys"}]
+
+
+def test_without_setup_keys_nothing_is_asked_and_every_feature_is_off(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    files = _answers_files(w)
+    w.boot.run_from("certificate")
+    assert all(a != {"kind": "keys"} for a in [w.setup.action()])
+    st = w.setup.status(0)
+    assert st["done"] is True
+    assert st["result"]["features_off"] == list(status.FEATURE_KEYS)
+    assert f"SETUP_FEATURES_OFF={','.join(status.FEATURE_KEYS)}\n" in files[0]
+
+
+def test_keys_that_never_come_leave_their_features_off_and_setup_goes_on(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None and st["action"] is None
+    assert st["result"]["features_off"] == list(status.FEATURE_KEYS)
+    assert w.t[0] - 1_000_000 >= sb.KEYS_WAIT
+    assert "the extra keys did not arrive" in (w.private / "logs" / "install.log").read_text()
+
+
+def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    (w.state / "keys.env").write_text(f"FIREFLIES_API_KEY={FF_KEY}\nANTHROPIC_API_KEY=sk-ant-evil\nMODULES=all\n")
+    assert w.boot._keys({"SETUP_KEYS": "yes"}) == {"FIREFLIES_API_KEY": FF_KEY}
+
+
+def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
+    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(status.FEATURE_KEYS):
+        assert installer.is_secret(name), name

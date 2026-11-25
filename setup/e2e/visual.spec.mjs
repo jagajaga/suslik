@@ -88,6 +88,35 @@ const STATES = {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
+  // More features: closed (the one-click path) and every group open, some keys typed, one wrong.
+  keys: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    await expect(page.getByTestId('more-features')).toBeVisible();
+  },
+  'keys-open': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    for (const g of await page.locator('[data-testid^="more-group-"] > summary').all()) await g.click();
+    await page.getByTestId('more-key-fireflies-api-key').fill('ff-example-key-0001');
+    await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
+    await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
+    await expect(page.getByText('That is not 64 digits.')).toBeVisible();
+  },
+  'done-off': async (page) => {
+    await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
+      features_off: ['ELEVENLABS_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'SERPAPI_KEY',
+        'TRAVELPAYOUTS_TOKEN', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY'] })] }));
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await fillAi(page);
+    await page.getByTestId('cloud-create').click();
+    await expect(page.getByTestId('done-features-off')).toBeVisible({ timeout: 60_000 });
+  },
   // Every other screen, so the whole page is looked at, not five pictures of it.
   token: async (page) => {
     await ready(page);

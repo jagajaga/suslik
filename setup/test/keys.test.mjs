@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The "More features" keys: what the step asks, refuses and sends, and that the gate, the wire, the
+// page and the server name the same keys.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { KEY_GROUPS, KEY_NAMES, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
+import { FEATURE_KEY_CODES } from '../src/wire.js';
+import { safeLink } from '../src/links.js';
+import { doneAddLater, doneModel } from '../src/done.js';
+
+const repo = join(import.meta.dirname, '../..');
+const WA = '1234 5678 9012 3456 7890 1234 5678 9012 3456 7890 1234 5678 9012 3456 7890 1234';
+
+test('the page, the wire, the gate and the server list the same keys, in the same order', () => {
+  const lean = readFileSync(join(repo, 'setup/gate/Gate/Encode.lean'), 'utf8');
+  const envNames = [...lean.slice(lean.indexOf('def FeatureKey.envName')).split('\n\n')[0].matchAll(/=> b!"([A-Z0-9_]+)"/g)].map((m) => m[1]);
+  const part = readFileSync(join(repo, 'setup/gate/Gate/Part.lean'), 'utf8');
+  const all = part.slice(part.indexOf('def FeatureKey.all')).split('\n\n')[0].split(':=')[1];
+  const order = [...all.matchAll(/\.([a-zA-Z]+)/g)].map((m) => m[1]);
+  const ctors = [...lean.slice(lean.indexOf('def FeatureKey.envName')).split('\n\n')[0].matchAll(/\| \.([a-zA-Z]+) =>/g)].map((m) => m[1]);
+  const byCtor = Object.fromEntries(ctors.map((c, i) => [c, envNames[i]]));
+  const status = readFileSync(join(repo, 'stack/setup/status.py'), 'utf8');
+  const server = [...status.slice(status.indexOf('FEATURE_KEYS = (')).split(')')[0].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
+  assert.equal(KEY_NAMES.length, 10);
+  assert.deepEqual([...KEY_NAMES].sort(), [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');
+  assert.deepEqual(order.map((c) => byCtor[c]), server, 'the gate keys file order is status.py FEATURE_KEYS');
+  assert.deepEqual(Object.keys(FEATURE_KEY_CODES).sort(), [...KEY_NAMES].sort(), 'wire.js');
+  assert.deepEqual([...server].sort(), [...KEY_NAMES].sort(), 'stack/setup/status.py FEATURE_KEYS');
+});
+
+test('every key says what it unlocks, where to get it and what stays off; its link is allowed', () => {
+  for (const g of KEY_GROUPS) {
+    assert.ok(g.title && g.blurb, g.id);
+    for (const k of g.keys) {
+      assert.ok(k.label && k.unlocks, k.name);
+      assert.ok(k.pair || k.skip, `${k.name} has a skip disclaimer`);
+      assert.ok(k.pair || k.link || k.where, `${k.name} says where to get it`);
+      if (k.link) assert.equal(safeLink(k.link), k.link, k.link);
+    }
+  }
+  const fireflies = KEY_GROUPS.flatMap((g) => g.keys).find((k) => k.name === 'FIREFLIES_API_KEY');
+  assert.equal(fireflies.skip, "Skip it and meeting notes from Fireflies won't work.");
+});
+
+test('sign-ins a key cannot replace are lines, not fields', () => {
+  const later = KEY_GROUPS.flatMap((g) => g.later).join('\n');
+  for (const what of ['./install module login gmail', './install module login whatsapp', './install module login telegram',
+    '@BotFather', './install module add tailnet']) assert.ok(later.includes(what), what);
+  assert.ok(!KEY_NAMES.includes('TELEGRAM_BOT_TOKEN') && !KEY_NAMES.some((n) => n.startsWith('GOOGLE_REFRESH_TOKEN')));
+});
+
+test('nothing typed is ready and sends nothing, not even SETUP_KEYS', () => {
+  assert.deepEqual(keysModel({}), { given: [], errors: {}, ready: true });
+  assert.deepEqual(keyEvents({}), []);
+  assert.deepEqual(keyEvents({ SERPAPI_KEY: '   ' }), []);
+});
+
+test('a key goes in as a secret by its server name, then SETUP_KEYS=yes', () => {
+  assert.deepEqual(keyEvents({ FIREFLIES_API_KEY: ' ff_abc.123 ' }), [
+    { kind: 'setSecret', key: 'FIREFLIES_API_KEY', value: 'ff_abc.123' },
+    { kind: 'setAnswer', key: 'setupKeys', value: 'yes' },
+  ]);
+});
+
+test('bad values and half pairs are refused before anything is sent', () => {
+  assert.equal(keysModel({ SERPAPI_KEY: 'a b' }).errors.SERPAPI_KEY, 'A key has only letters, digits and _ . : / + = -');
+  assert.ok(keysModel({ SERPAPI_KEY: 'a$b' }).errors.SERPAPI_KEY);
+  assert.ok(keysModel({ SERPAPI_KEY: 'x'.repeat(513) }).errors.SERPAPI_KEY);
+  assert.equal(keysModel({ WHATSAPP_DECRYPTION_KEY: '1234' }).errors.WHATSAPP_DECRYPTION_KEY, 'That is not 64 digits.');
+  assert.equal(keysModel({ TG_API_ID: 'abc', TG_API_HASH: 'f00' }).errors.TG_API_ID, 'The api_id is a number.');
+  assert.equal(keysModel({ GOOGLE_OAUTH_CLIENT_ID: 'id.apps.googleusercontent.com' }).errors.GOOGLE_OAUTH_CLIENT_SECRET,
+    'Needed with the Google OAuth client ID.');
+  assert.throws(() => keyEvents({ WHATSAPP_DECRYPTION_KEY: '1' }), /not ready/);
+});
+
+test('the WhatsApp key may be pasted with its spaces', () => {
+  assert.equal(keyValue('WHATSAPP_DECRYPTION_KEY', WA), WA.replaceAll(' ', ''));
+  assert.ok(keysModel({ WHATSAPP_DECRYPTION_KEY: WA }).ready);
+  assert.equal(keyEvents({ WHATSAPP_DECRYPTION_KEY: WA })[0].value.length, 64);
+});
+
+test('field test ids are the key names', () => {
+  assert.equal(keyTestId('FIREFLIES_API_KEY'), 'more-key-fireflies-api-key');
+});
+
+test('the done screen groups what the server says is off and shows how to add a key', () => {
+  assert.deepEqual(featuresOff(undefined), []);
+  assert.deepEqual(featuresOff(['FIREFLIES_API_KEY', 'SERPAPI_KEY', 'NOT_A_KEY']), [
+    { title: 'Meeting notes', keys: ['FIREFLIES_API_KEY'] },
+    { title: 'Flight search', keys: ['SERPAPI_KEY'] },
+  ]);
+  const result = { server_url: 'https://x.sslip.io', pair_code: 'ABCDEFGH', pair_expires: 2e9, graph: 'on',
+    owner: { username: 'o', password: 'p', totp_uri: 'otpauth://totp/x?secret=AB' }, features_off: ['SERPAPI_KEY'] };
+  const m = doneModel(result, 0);
+  assert.deepEqual(m.featuresOff.map((g) => g.title), ['Flight search']);
+  assert.equal(doneAddLater(m.featuresOff), 'Add a key later on your server with `./install secret NAME`, for example `./install secret SERPAPI_KEY`.');
+  assert.deepEqual(doneModel({ ...result, features_off: [] }, 0).featuresOff, []);
+});

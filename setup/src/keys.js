@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The "More features" step: the optional keys the assistant's features use, what each unlocks,
+// where to get it, and what stays off without it. Pure; keys-step.js draws it.
+//
+// Every key here is one the installed stack reads (scripts/stack-init.py SCOPES, the scheduler's
+// secrets.env); the names are the gate's (Gate/Encode.lean FeatureKey.envName), the server's
+// (stack/setup/status.py FEATURE_KEYS) and the wire's (wire.js FEATURE_KEY_CODES), and
+// test/keys.test.mjs keeps the four lists equal. A key goes only to the new server: the gate sends
+// it in its own request (POST /setup/keys) once the server asks, never in the cloud-init.
+//
+// Features that need a sign-in no key can replace (a phone login, a Google consent screen) are
+// `later` lines: what to run on the server once it is up, never a field. Text in backticks is a
+// command (keys-step.js sets it as code).
+
+// The server's own way to add a key afterwards (scripts/installer.py cmd_secret).
+export const KEYS_ADD_LATER = 'Add a key later on your server with `./install secret NAME`';
+
+export const KEY_GROUPS = [
+  {
+    id: 'voice',
+    title: 'Voice',
+    blurb: 'Speaker names in voice notes and read-aloud',
+    keys: [
+      {
+        name: 'ELEVENLABS_API_KEY',
+        label: 'ElevenLabs API key',
+        unlocks: 'Voice notes transcribed with who said what, and replies read aloud in the app.',
+        link: 'https://elevenlabs.io/app/settings/api-keys',
+        linkText: 'Get one at ElevenLabs',
+        skip: 'Skip it and voice notes have no speaker names, and the app reads aloud with the phone\'s own voice.',
+      },
+    ],
+    later: [],
+  },
+  {
+    id: 'google',
+    title: 'Gmail and Calendar',
+    blurb: 'Your mail and calendar, through your own Google app',
+    keys: [
+      {
+        name: 'GOOGLE_OAUTH_CLIENT_ID',
+        label: 'Google OAuth client ID',
+        unlocks: 'Lets the assistant read your mail and calendar through a Google app of your own.',
+        link: 'https://console.cloud.google.com/apis/credentials',
+        linkText: 'Create a Desktop OAuth client in Google Cloud',
+        skip: 'Skip it and Gmail and Calendar stay off.',
+        pair: 'GOOGLE_OAUTH_CLIENT_SECRET',
+      },
+      {
+        name: 'GOOGLE_OAUTH_CLIENT_SECRET',
+        label: 'Google OAuth client secret',
+        unlocks: 'The secret that comes with the client ID above.',
+        link: null,
+        linkText: null,
+        skip: null,
+        pair: 'GOOGLE_OAUTH_CLIENT_ID',
+      },
+    ],
+    later: [
+      'Connect your Google account later, on the server: `./install module add gmail` (or calendar), then `./install module login gmail`. Google shows its consent screen there; a key cannot replace it.',
+    ],
+  },
+  {
+    id: 'meetings',
+    title: 'Meeting notes',
+    blurb: 'Import meetings recorded by Fireflies',
+    keys: [
+      {
+        name: 'FIREFLIES_API_KEY',
+        label: 'Fireflies API key',
+        unlocks: 'Meetings recorded by Fireflies show up as notes with their transcript.',
+        link: 'https://app.fireflies.ai/settings',
+        linkText: 'Get one in Fireflies ▸ Settings ▸ Developer settings',
+        skip: 'Skip it and meeting notes from Fireflies won\'t work.',
+      },
+    ],
+    later: [
+      'Meetings also need the meetings module on the server: `./install module add meetings`.',
+    ],
+  },
+  {
+    id: 'travel',
+    title: 'Flight search',
+    blurb: 'Live and cached flight prices',
+    keys: [
+      {
+        name: 'SERPAPI_KEY',
+        label: 'SerpApi key',
+        unlocks: 'Live Google Flights prices when you ask the assistant for flights.',
+        link: 'https://serpapi.com/manage-api-key',
+        linkText: 'Get one at SerpApi (100 free searches a month)',
+        skip: 'Skip it and the assistant cannot look up live flight prices.',
+      },
+      {
+        name: 'TRAVELPAYOUTS_TOKEN',
+        label: 'Travelpayouts API token',
+        unlocks: 'Cheapest-day calendars from Aviasales\' price cache.',
+        link: 'https://app.travelpayouts.com/profile/api-token',
+        linkText: 'Get one at Travelpayouts',
+        skip: 'Skip it and there are no cheapest-day calendars.',
+      },
+    ],
+    later: [],
+  },
+  {
+    id: 'imports',
+    title: 'Chat imports',
+    blurb: 'WhatsApp and Telegram history in your notes',
+    keys: [
+      {
+        name: 'WHATSAPP_DECRYPTION_KEY',
+        label: 'WhatsApp backup key (64 digits)',
+        unlocks: 'Decrypts your WhatsApp backup so your chats become notes.',
+        link: null,
+        linkText: null,
+        where: 'On your phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup.',
+        skip: 'Skip it and WhatsApp chats are not imported.',
+        digits: 64,
+      },
+      {
+        name: 'TG_API_ID',
+        label: 'Telegram api_id',
+        unlocks: 'Lets the Telegram backup fetch your contacts and media.',
+        link: 'https://my.telegram.org/apps',
+        linkText: 'Get it at my.telegram.org ▸ API development tools',
+        skip: 'Skip it and the Telegram backup has no contacts or media.',
+        pair: 'TG_API_HASH',
+        numeric: true,
+      },
+      {
+        name: 'TG_API_HASH',
+        label: 'Telegram api_hash',
+        unlocks: 'The hash that comes with the api_id above.',
+        link: null,
+        linkText: null,
+        skip: null,
+        pair: 'TG_API_ID',
+      },
+      {
+        name: 'DEEPSEEK_API_KEY',
+        label: 'DeepSeek API key',
+        unlocks: 'Reads facts out of imported chats and mail for less.',
+        link: 'https://platform.deepseek.com/api_keys',
+        linkText: 'Get one at DeepSeek',
+        skip: 'Skip it and imports use your main AI key.',
+      },
+    ],
+    later: [
+      'WhatsApp needs a Google sign-in to download the backup: `./install module add whatsapp`, then `./install module login whatsapp`.',
+      'Telegram needs your phone to scan a QR code: `./install module add telegram`, then `./install module login telegram`.',
+    ],
+  },
+  {
+    id: 'later',
+    title: 'Connect later on the server',
+    blurb: 'Sign-ins that no key can replace',
+    keys: [],
+    later: [
+      'Telegram bot chat: make a bot with @BotFather, then run `./install` on the server; it finds your Telegram id when you message the bot.',
+      'Tailscale: `./install module add tailnet`, then sign in at the link it prints.',
+    ],
+  },
+];
+
+export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
+
+const KEY_BY_NAME = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.keys.map((k) => [k.name, k])));
+
+// The gate's featureByte (Gate/Wire.lean): [A-Za-z0-9_.:/+=-], 1-512 bytes.
+const KEYS_VALUE_RE = new RegExp('^[A-Za-z0-9_.:/+=-]{1,512}$');
+const KEYS_SPACES_RE = new RegExp('[\\s-]+', 'g');
+const KEYS_NUMBER_RE = new RegExp('^[0-9]{1,12}$');
+
+/** What the user typed, as it is sent: surrounding space dropped; the WhatsApp key's spaces too. */
+export function keyValue(name, text) {
+  const t = typeof text === 'string' ? text.trim() : '';
+  return KEY_BY_NAME[name]?.digits ? t.replace(KEYS_SPACES_RE, '') : t;
+}
+
+// values: { NAME: text }. given: the names with a value, in KEY_NAMES order; errors: a message per
+// name filled in wrongly or missing its pair; ready: no errors (every key is optional).
+export function keysModel(values = {}) {
+  const errors = {};
+  const given = [];
+  for (const name of KEY_NAMES) {
+    const k = KEY_BY_NAME[name];
+    const v = keyValue(name, values[name]);
+    if (v === '') continue;
+    given.push(name);
+    if (k.digits && !new RegExp(`^[0-9]{${k.digits}}$`).test(v)) errors[name] = `That is not ${k.digits} digits.`;
+    else if (k.numeric && !KEYS_NUMBER_RE.test(v)) errors[name] = 'The api_id is a number.';
+    else if (!KEYS_VALUE_RE.test(v)) errors[name] = 'A key has only letters, digits and _ . : / + = -';
+  }
+  for (const name of given) {
+    const pair = KEY_BY_NAME[name].pair;
+    if (pair && !given.includes(pair) && !errors[name]) errors[pair] = `Needed with the ${KEY_BY_NAME[name].label}.`;
+  }
+  return { given, errors, ready: Object.keys(errors).length === 0 };
+}
+
+/** The gate events for the keys: each one as a secret, then SETUP_KEYS when there is any. */
+export function keyEvents(values = {}) {
+  const m = keysModel(values);
+  if (!m.ready) throw new Error('the keys are not ready: ' + Object.keys(m.errors).join(', '));
+  const events = m.given.map((name) => ({ kind: 'setSecret', key: name, value: keyValue(name, values[name]) }));
+  if (events.length) events.push({ kind: 'setAnswer', key: 'setupKeys', value: 'yes' });
+  return events;
+}
+
+/** How many of a group's keys have a value. */
+export function groupCount(group, values = {}) {
+  return group.keys.filter((k) => { const name = k.name; return keyValue(name, values[name]) !== ''; }).length;
+}
+
+/**
+ * For the done screen: the features still off, from the server's `features_off` (the key names it
+ * has no value for), grouped as the step shows them. Each: { title, keys: [label], skip }.
+ */
+export function featuresOff(namesOff) {
+  if (!Array.isArray(namesOff)) return [];
+  const off = new Set(namesOff.filter((n) => typeof n === 'string'));
+  return KEY_GROUPS.filter((g) => g.keys.some((k) => off.has(k.name))).map((g) => ({
+    title: g.title,
+    keys: g.keys.filter((k) => off.has(k.name)).map((k) => k.name),
+  }));
+}
+
+/** The data-testid of a key's field. */
+export function keyTestId(name) {
+  return 'more-key-' + name.toLowerCase().replaceAll('_', '-');
+}

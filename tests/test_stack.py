@@ -749,7 +749,8 @@ def test_gateway_keys_are_private_and_the_notify_token_is_shared(tmp_path):
     assert init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-y", "UPLOAD_TOKEN": "u"}, str(copy)) == [
         "anthropic.key", "meetings.token"]
     assert init.GATEWAY_KEYS == {"ANTHROPIC_API_KEY": "anthropic.key", "OPENAI_API_KEY": "openai.key",
-                                 "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token"}
+                                 "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token",
+                                 "ELEVENLABS_API_KEY": "elevenlabs.key"}
 
 
 def test_gateway_key_files_hold_the_values_not_the_env_lines(tmp_path):
@@ -890,3 +891,21 @@ def test_a_release_tarball_without_git_pulls_the_tag_of_its_version(tmp_path):
     assert name() == (0, "ghcr.io/a/b/x:v1.2.3")
     (tree / ".git").mkdir()                                       # a checkout: its tag, never VERSION
     assert name() == (0, "ghcr.io/a/b/x:latest")
+
+
+def test_each_more_features_key_reaches_only_the_service_that_uses_it():
+    """The setup page's optional keys (stack/setup/status.py FEATURE_KEYS) are useless unless a service
+    reads them: flight search in the assistant, Fireflies in the meetings service, Google in its
+    sidecar, the chat imports in their importers, DeepSeek in the graph's feeders."""
+    lines = {k: f"{k}=v" for k in ("SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN", "FIREFLIES_API_KEY", "ELEVENLABS_API_KEY",
+                                   "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+                                   "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH")}
+    where = {scope: set(_keys(init.scoped(lines, scope))) for scope in init.SCOPES}
+    assert where["gateway"] == {"SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN", "ELEVENLABS_API_KEY"}
+    assert where["meetings"] == {"FIREFLIES_API_KEY", "ELEVENLABS_API_KEY"}
+    assert where["graph"] == {"DEEPSEEK_API_KEY"}
+    assert where["google"] == {"GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"}
+    assert where["whatsapp"] == {"WHATSAPP_DECRYPTION_KEY"} and where["telegram"] == {"TG_API_ID", "TG_API_HASH"}
+    assert not where["selfadmin"] and not where["graph-ui"]
+    # read aloud: the Suslik server reads ElevenLabs from its own key file
+    assert init.GATEWAY_KEYS["ELEVENLABS_API_KEY"] == "elevenlabs.key"

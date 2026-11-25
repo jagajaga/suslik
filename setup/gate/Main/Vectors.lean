@@ -26,6 +26,7 @@ def secretValue : SecretKind → Bytes
   | .setupCode => b!"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST"
   | .fetchToken => b!"github_pat_synthetic"
   | .signinCode => b!"pasted#code-1"
+  | .feature f => Lst.append b!"synthetic_" f.envName
 
 /-- An event as the page sends it: a secret comes with its value. -/
 def wire : Event → Bytes
@@ -101,8 +102,13 @@ def scenarios : List (List Bytes) :=
         secret .signinCode (List.replicate 513 97), secret .anthropicKey b!"sk-ant\n",
         secret .fetchToken "töken".toUTF8.toList ]
       ++ evs [.checkToken]
+    -- "More features": a key to the shown server only, SETUP_KEYS in the cloud-init, refused bytes
+  , evs (ready .hetzner ++ [.secretSet (.feature .fireflies), create, .setAnswer .setupKeys b!"yes",
+      create, .response 1 201 hetznerCreated, .sendKeys, .serverShown ipH, .sendKeys,
+      .response 2 500 [], .sendKeys, .response 3 204 [], .sendKeys])
+      ++ [secret (.feature .serpapi) b!"a b", secret (.feature .serpapi) []]
     -- malformed events: unknown tags and codes, short, trailing bytes
-  , [ [], [14, 0], [18], [99], [1], [1, 3], [1, 1, 0], [3, 7, 0, 0, 0, 0], [3, 1, 5, 0, 0, 0, 97],
+  , [ [], [14, 0], [19], [99], [1], [1, 3], [1, 1, 0], [3, 7, 0, 0, 0, 0], [3, 1, 5, 0, 0, 0, 97],
       [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2], [15, 203, 0, 113], [200, 1, 0, 0, 0, 200],
       [201, 1, 0, 0], [9, 9] ]
   ]
@@ -125,7 +131,8 @@ def randomEvent (r1 r2 r3 : UInt32) : Bytes :=
   let pool : List Bytes :=
     evs [ .chooseCloud .hetzner, .chooseCloud .digitalocean, .chooseLinux, .checkToken,
       .loadCatalog, create, doCreate, .tick, .tick, .tick, .delete, .sendLinuxAnswers, .renderCloudInit,
-      .sendSigninCode, .retry, .serverShown ipH, .serverShown ipD,
+      .sendSigninCode, .retry, .sendKeys, .secretSet (.feature .elevenlabs),
+      .setAnswer .setupKeys b!"yes", .serverShown ipH, .serverShown ipD,
       .setLinuxServer b!"203.0.113.7", .resume [] b!"suslik-ab12", .resume b!"4711" [],
       .secretSet .cloudToken, .secretSet .setupCode, .secretSet .anthropicKey,
       .secretSet .signinCode, .setAnswer .ownerName zoe, .setAnswer .ownerTz b!"Europe/Berlin",

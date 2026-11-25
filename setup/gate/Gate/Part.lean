@@ -16,8 +16,29 @@ Theorems: `render_noninterference` (a secret a request does not list cannot chan
 byte of it) and `url_host` (a request's URL has its destination's host).
 -/
 
+/-- The optional keys of the page's "More features" step (`setup/src/keys.js`, contract §1):
+each unlocks a feature of the assistant and goes only to the new server (`POST /setup/keys`),
+never to a provider. -/
+inductive FeatureKey
+  | elevenlabs
+  | deepseek
+  | googleClientId
+  | googleClientSecret
+  | whatsappKey
+  | telegramApiId
+  | telegramApiHash
+  | fireflies
+  | serpapi
+  | travelpayouts
+  deriving DecidableEq
+
+/-- Every feature key, in the order the keys file lists them. -/
+def FeatureKey.all : List FeatureKey :=
+  [ .elevenlabs, .deepseek, .googleClientId, .googleClientSecret, .whatsappKey, .telegramApiId
+  , .telegramApiHash, .fireflies, .serpapi, .travelpayouts ]
+
 /-- The secrets the user types into the page. `signinCode` is the code the user pastes back
-for a Claude subscription sign-in (contract §3). -/
+for a Claude subscription sign-in (contract §3); `feature f` is one of the optional keys. -/
 inductive SecretKind
   | cloudToken
   | anthropicKey
@@ -25,6 +46,7 @@ inductive SecretKind
   | setupCode
   | fetchToken
   | signinCode
+  | feature (f : FeatureKey)
   deriving DecidableEq
 
 /-- The secret values, outside the gate's state. -/

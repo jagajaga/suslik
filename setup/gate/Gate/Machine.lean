@@ -66,6 +66,8 @@ structure State where
   createdName : Bytes
   /-- The server id a reloaded page asked to resume (`getServer`), until the provider describes it. -/
   resumeId : Option Bytes
+  /-- The "More features" keys went to the server (`sendKeys`) and no failure came back. -/
+  keysSent : Bool
 
 def State.init : State where
   mode := .none
@@ -84,6 +86,7 @@ def State.init : State where
   statusDomains := []
   createdName := []
   resumeId := none
+  keysSent := false
 
 inductive Event
   | chooseCloud (p : Provider)
@@ -110,6 +113,8 @@ inductive Event
   | serverShown (ip : IPv4)
   | sendSigninCode
   | retry
+  /-- The server asked for the "More features" keys (status `action` `keys`): send them, once. -/
+  | sendKeys
   | response (id : UInt32) (status : UInt16) (body : Bytes)
   | netError (id : UInt32)
 
@@ -224,6 +229,7 @@ def answerOk (k : AnswerKey) (v : Bytes) : Bool :=
     | .aiProvider => aiProviderOk v
     | .monthlyLimit => limitOk v
     | .setupPageOrigin => originOk v
+    | .setupKeys => Bytes.beq v b!"yes"
 
 def allAnswersOk : List (AnswerKey × Bytes) → Bool
   | [] => true
@@ -251,11 +257,17 @@ def limitFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
     | none => false
   | _ => true
 
+/-- `SETUP_KEYS` is given exactly when a "More features" key is: the server waits for the keys
+only when some will come. -/
+def setupKeysFit (s : State) : Bool :=
+  if present .setupKeys s.answers then anyFeature s.haveSecret else !anyFeature s.haveSecret
+
 /-- Every answer given passes contract §1, the required ones are there, and so are the AI
 secrets they name. -/
 def answersReady (s : State) : Bool :=
   allAnswersOk s.answers && present .ownerName s.answers && present .ownerTz s.answers
     && present .aiProvider s.answers && aiSecretsOk s && limitFitsProvider s.answers
+    && setupKeysFit s
 
 /-! ## Sending -/
 
@@ -540,6 +552,17 @@ def onRetry (s : State) : Out :=
   | some ip => let (s1, rs) := sendServer s ip .retry; (s1, rs, [])
   | none => ignore s b!"server not shown"
 
+/-- The "More features" keys, to the shown server only, once (again after a failure). -/
+def onSendKeys (s : State) : Out :=
+  if s.keysSent then ignore s b!"keys already sent"
+  else if !anyFeature s.haveSecret then ignore s b!"no keys"
+  else
+    match shownIp s with
+    | some ip =>
+      let (s1, rs) := sendServer s ip (.keys (keysFile s.haveSecret))
+      ({ s1 with keysSent := true }, rs, [])
+    | none => ignore s b!"server not shown"
+
 /-! ## Responses -/
 
 /-- A response to a create, get or find: the server it describes replaces ours. -/
@@ -578,6 +601,7 @@ def onResponse (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (bo
     else ({ s with linuxAnswersSent := false }, [], [.providerError .linuxAnswers st body])
   | .signinCode => (s, [], [.posted .signinCode st])
   | .retry => (s, [], [.posted .retry st])
+  | .keys => ({ s with keysSent := isOk st }, [], [.posted .keys st])
   | _ =>
     match s.mode with
     | .cloud p =>
@@ -600,6 +624,7 @@ def onNetError (s : State) (op : Op) : Out :=
   | .linuxAnswers => ({ s with linuxAnswersSent := false }, [], [.providerError .linuxAnswers 0 []])
   | .signinCode => (s, [], [.posted .signinCode 0])
   | .retry => (s, [], [.posted .retry 0])
+  | .keys => ({ s with keysSent := false }, [], [.posted .keys 0])
   | .create =>
     match s.mode with
     | .cloud p =>
@@ -648,5 +673,6 @@ def step (s : State) (e : Event) : State × List Request × List Note :=
   | .serverShown ip => onServerShown s ip
   | .sendSigninCode => onSendSigninCode s
   | .retry => onRetry s
+  | .sendKeys => onSendKeys s
   | .response id st body => onResponseEvent s id st body
   | .netError id => onNetErrorEvent s id

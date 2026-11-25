@@ -99,3 +99,20 @@ test('one failing notice is logged and the other still goes out', async () => {
   assert.deepEqual(sent, ['setup-meetings-off']);
   assert.equal(logs.length, 1);
 });
+
+test('keys setup was not given give one notice naming the features and how to add a key', () => {
+  const n = setupNotices({ graphState: 'on', meetingsOn: true, featuresOff: ['FIREFLIES_API_KEY', 'TG_API_ID', 'TG_API_HASH', 'NOT_A_KEY'] });
+  assert.equal(n.length, 1);
+  assert.equal(n[0].dedupe, 'setup-features-off');
+  assert.equal(n[0].title, 'Some features are off');
+  assert.ok(n[0].body.includes('meeting notes from Fireflies; Telegram contacts and media in the backup.'));
+  assert.ok(n[0].body.includes('./install secret NAME (names: FIREFLIES_API_KEY, TG_API_ID, TG_API_HASH)'));
+  assert.ok(!n[0].body.includes('NOT_A_KEY'));
+  assert.deepEqual(setupNotices({ graphState: 'on', meetingsOn: true, featuresOff: [] }), []);
+});
+
+test('the server reads the keys setup was not given from its environment', () => {
+  const c = loadConfig({ SUSLIK_SETUP_FEATURES_OFF: 'SERPAPI_KEY,bad name,TRAVELPAYOUTS_TOKEN' });
+  assert.deepEqual(c.setup.featuresOff, ['SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN']);
+  assert.deepEqual(loadConfig({}).setup.featuresOff, []);
+});

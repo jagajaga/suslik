@@ -44,7 +44,11 @@ export const PROGRESS_TEXT = {
   answersRetrying: 'Could not reach the server with your answers; trying again…',
   answersRefused: 'The server did not take your answers',
   changeAnswers: 'Change answers',
+  sendingKeys: 'Sending your extra keys to your server…',
 };
+// The server asks for the "More features" keys (status action `keys`): asked again at most this
+// often while it still asks (the gate sends them once, and again only after a failed upload).
+export const PROGRESS_KEYS_RETRY_MS = 5000;
 
 // The one place that knows the gate's output items. Returns a model input or null.
 export function progressInputFromNote(note) {
@@ -307,7 +311,7 @@ function progressSwap(slot, signature, build) {
 }
 
 // deps: { api: {tick, retry, deleteServer, sendSigninCode, serverShown}, ui: {card, button},
-//   links: {safeLink, anchor}, clearResume, sendLinuxAnswers, subscribe(cb) -> unsubscribe, onDone(result),
+//   links: {safeLink, anchor}, clearResume, sendLinuxAnswers, sendKeys, subscribe(cb) -> unsubscribe, onDone(result),
 //   mode, provider, now?, document? }
 export function renderProgress(model, deps) {
   const doc = deps.document || globalThis.document;
@@ -328,6 +332,7 @@ export function renderProgress(model, deps) {
   let answersCalled = false;
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
+  let keysNextAt = 0;
 
   function feed(input) {
     if (disposed || !input) return;
@@ -357,6 +362,11 @@ export function renderProgress(model, deps) {
       answersCalled = false;
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
+    }
+    if (m.action && m.action.kind === 'keys' && input.type === 'status' && now() >= keysNextAt
+        && typeof deps.sendKeys === 'function') {
+      keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
+      deps.sendKeys();
     }
     schedule();
   }
@@ -413,6 +423,7 @@ export function renderProgress(model, deps) {
       text = answersNotice();
       change = progressAnswersRefused(m.answersError) && typeof deps.onChangeAnswers === 'function';
     }
+    else if (m.action && m.action.kind === 'keys' && !m.failure) text = PROGRESS_TEXT.sendingKeys;
     else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;
     else if (m.slow) text = m.slow;
     progressSwap(slots.notice, (text || '') + (change ? '+change' : ''), () => {

@@ -80,6 +80,37 @@ code { font-family: var(--font-mono); }
 .field-error:empty, .ai-graph-line:empty, .address-trouble:empty, .ai-keys:empty { display: none; }
 .ai-part { border-top: 1px solid var(--card-edge); padding-top: 1.25rem; margin-top: 0.25rem; }
 
+/* THE collapsible section (ui.js disclosure): a row with a chevron, the title and a quiet note. */
+.disclosure { border-top: 1px solid var(--card-edge); }
+.disclosure:last-child { border-bottom: 1px solid var(--card-edge); }
+.disclosure > summary {
+  display: flex; flex-direction: column; gap: 0.1rem; padding: 0.8rem 0 0.8rem 1.6rem;
+  position: relative; cursor: pointer; list-style: none; color: var(--ink);
+}
+.disclosure > summary::-webkit-details-marker { display: none; }
+.disclosure > summary::before {
+  content: ""; position: absolute; left: 0.3rem; top: 1.2rem; width: 0.45rem; height: 0.45rem;
+  border-right: 2px solid var(--ink-soft); border-bottom: 2px solid var(--ink-soft);
+  transform: translateY(-50%) rotate(-45deg); transition: transform 0.15s ease;
+}
+.disclosure[open] > summary::before { transform: translateY(-70%) rotate(45deg); }
+.disclosure > summary:hover .disclosure-title { color: var(--accent); }
+.disclosure > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-chip); }
+.disclosure-title { font-weight: 600; }
+.disclosure-note { color: var(--ink-soft); font-size: 0.9rem; }
+.disclosure-body { display: flex; flex-direction: column; gap: 1.25rem; padding: 0.25rem 0 1.25rem 1.6rem; }
+@media (max-width: 30rem) { .disclosure-body { padding-left: 0; } }
+@media (prefers-reduced-motion: reduce) { .disclosure > summary::before { transition: none; } }
+
+/* More features (keys-step.js) */
+.keys-step { display: flex; flex-direction: column; gap: 1rem; border-top: 1px solid var(--card-edge); padding-top: 1.25rem; margin-top: 0.25rem; }
+.key-groups { display: flex; flex-direction: column; }
+.key-item, .key-later { display: flex; flex-direction: column; gap: 0.45rem; }
+.key-item + .key-item, .key-item + .key-later { padding-top: 1.25rem; border-top: 1px solid var(--card-edge); }
+.key-item .key-unlocks, .key-item .key-where, .key-later-line, .keys-step .key-add-later { font-size: 0.9rem; line-height: 1.5; }
+.key-item .key-link { font-size: 0.9rem; }
+.key-later-line code, .key-add-later code { color: var(--ink); font-size: 0.85rem; overflow-wrap: anywhere; }
+
 /* Progress */
 .progress, .progress-slot:not(:empty) { display: flex; flex-direction: column; gap: 1rem; }
 .progress-slot:empty { display: none; }
@@ -118,3 +149,6 @@ code { font-family: var(--font-mono); }
 .qr { display: block; flex: none; width: min(100%, 13rem); max-width: 100%; height: auto; border-radius: var(--radius-small); }
 .qr.small { width: min(100%, 10.5rem); }
 .done-body { display: flex; flex-direction: column; gap: 1.25rem; }
+.done-off { display: flex; flex-direction: column; gap: 0.5rem; }
+.done-off p { color: var(--ink); }
+.done-off code { font-size: 0.9rem; overflow-wrap: anywhere; }

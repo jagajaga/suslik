@@ -46,10 +46,13 @@ RCLONE_IMAGE = pins.dockerfile_stage("media-proxy/Dockerfile", "rclone")
 # it; the scheduler is the only place that reads secrets.env whole (docs/PACKAGING.md §7).
 SCOPES: dict[str, list[str]] = {
     "gateway": ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
-                "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD"],
+                "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD",
+                "SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],      # the flight-search skill reads these two
+
     "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
     "graph-ui": ["ANTHROPIC_API_KEY"],
-    "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN"],
+    "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN",
+                 "FIREFLIES_API_KEY"],                      # the Fireflies importer (off without it)
     "google": [],               # every key matching GOOGLE_KEYS: the google-actions sidecar
     "selfadmin": ["TELEGRAM_BOT_TOKEN"],     # to send the owner approval requests itself
     "whatsapp": [],             # every key matching WHATSAPP_KEYS: the run-on-demand importer
@@ -73,7 +76,8 @@ BOOTSTRAP = {"NEO4J_USER": "neo4j", "NEO4J_PASSWORD": None, "GRAPHITI_GROUP_ID":
 # The Suslik server's own keys: one file each in DATA_DIR/suslik/keys (it reads them as files, so they never
 # sit in its environment). secrets.env name -> file name.
 GATEWAY_KEYS = {"ANTHROPIC_API_KEY": "anthropic.key", "OPENAI_API_KEY": "openai.key",
-                "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token"}
+                "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token",
+                "ELEVENLABS_API_KEY": "elevenlabs.key"}     # read aloud (suslik/src/config.js tts)
 KEY_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 
 

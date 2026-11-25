@@ -200,8 +200,12 @@ def merge_env(text: str, updates: dict[str, str], quote=env_value) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Secrets whose names do not end like one (secrets.template.env lists them): they go to secrets.env too.
+SECRET_NAMES = ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID", "TG_API_HASH")
+
+
 def is_secret(key: str) -> bool:
-    return bool(SECRET_NAME.search(key))
+    return bool(SECRET_NAME.search(key)) or key in SECRET_NAMES
 
 
 def split_answers(answers: dict[str, str]) -> tuple[dict, dict, dict]:

@@ -9,6 +9,14 @@ const LINK_PREFIXES = [
   'https://platform.openai.com/',
   'https://claude.ai/',
   'https://auth.openai.com/',
+  // where the "More features" keys come from (keys.js)
+  'https://elevenlabs.io/app/settings/api-keys',
+  'https://console.cloud.google.com/apis/credentials',
+  'https://app.fireflies.ai/settings',
+  'https://serpapi.com/manage-api-key',
+  'https://app.travelpayouts.com/profile/api-token',
+  'https://my.telegram.org/apps',
+  'https://platform.deepseek.com/api_keys',
 ];
 
 const LINKS_BAD_RE = new RegExp('[\\s\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');

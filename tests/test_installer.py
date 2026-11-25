@@ -116,9 +116,10 @@ def test_answers_are_split_into_options_settings_and_secrets():
         "TELEGRAM_BOT_TOKEN": "t", "ANTHROPIC_API_KEY": "k", "GOOGLE_OAUTH_CLIENT_SECRET": "s",
         "GOOGLE_REFRESH_TOKEN_WORK": "r", "COUCHDB_PASSWORD": "p", "GOOGLE_OAUTH_CLIENT_ID": "i"})
     assert options == {"DATA_ROOT": "/srv/x", "START": "no"}
-    assert settings == {"OWNER_NAME": "A B", "EDGE_HTTP_PORT": "9000", "GOOGLE_OAUTH_CLIENT_ID": "i"}
+    # the client ID's name does not end like a secret's, but every reader takes it from secrets.env
+    assert settings == {"OWNER_NAME": "A B", "EDGE_HTTP_PORT": "9000"}
     assert set(secrets) == {"TELEGRAM_BOT_TOKEN", "ANTHROPIC_API_KEY", "GOOGLE_OAUTH_CLIENT_SECRET",
-                            "GOOGLE_REFRESH_TOKEN_WORK", "COUCHDB_PASSWORD"}
+                            "GOOGLE_REFRESH_TOKEN_WORK", "COUCHDB_PASSWORD", "GOOGLE_OAUTH_CLIENT_ID"}
 
 
 def test_a_fresh_install_starts_from_empty_accounts_and_one_data_root():

@@ -17,8 +17,8 @@ Event: `u8 tag`, then its fields.
 |---|---|---|
 | 1 | chooseCloud | `u8` provider: 1 hetzner, 2 digitalocean |
 | 2 | chooseLinux | |
-| 3 | setSecret | `u8` kind: 1 cloudToken, 2 anthropicKey, 3 openaiKey, 4 setupCode, 5 fetchToken, 6 signinCode; `bytes` value |
-| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin; `bytes` value |
+| 3 | setSecret | `u8` kind: 1 cloudToken, 2 anthropicKey, 3 openaiKey, 4 setupCode, 5 fetchToken, 6 signinCode, 16–25 the "More features" keys (`FeatureKey.code`); `bytes` value |
+| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin, 7 setupKeys; `bytes` value |
 | 5 | setRelease | `bytes` version, `bytes` sha256, `bytes` url, `u8` prerelease (0 or 1) |
 | 6 | checkToken | |
 | 7 | loadCatalog | |
@@ -32,6 +32,7 @@ Event: `u8 tag`, then its fields.
 | 15 | serverShown | `u8` a, `u8` b, `u8` c, `u8` d (the address `a.b.c.d`) |
 | 16 | sendSigninCode | |
 | 17 | retry | |
+| 18 | sendKeys | |
 | 200 | response | `u32` request id, `u16` HTTP status, `bytes` body |
 | 201 | netError | `u32` request id |
 
@@ -58,7 +59,7 @@ Output: `u32` count, then the items, each `u8 kind` and its fields.
 | 13 | posted | `u8` op, `u16` status |
 
 Op codes follow `Op`: 1 checkToken, 2 catalogA, 3 catalogB, 4 create, 5 getServer,
-6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry. Requests come first, in `step`'s order, then notes;
+6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys. Requests come first, in `step`'s order, then notes;
 a request whose secrets are not all set becomes `invalid "secret"`.
 
 `cloudInit` is the one item other than a request that carries secret values: the cloud-init for
@@ -127,6 +128,26 @@ def Provider.code : Provider → UInt8
 def providerOf (c : UInt8) : Option Provider :=
   if c = 1 then some .hetzner else if c = 2 then some .digitalocean else none
 
+/-- The "More features" keys are secrets 16–25. -/
+def FeatureKey.code : FeatureKey → UInt8
+  | .elevenlabs => 16
+  | .deepseek => 17
+  | .googleClientId => 18
+  | .googleClientSecret => 19
+  | .whatsappKey => 20
+  | .telegramApiId => 21
+  | .telegramApiHash => 22
+  | .fireflies => 23
+  | .serpapi => 24
+  | .travelpayouts => 25
+
+def featureKeyOf (c : UInt8) : Option FeatureKey :=
+  if c = 16 then some .elevenlabs else if c = 17 then some .deepseek
+  else if c = 18 then some .googleClientId else if c = 19 then some .googleClientSecret
+  else if c = 20 then some .whatsappKey else if c = 21 then some .telegramApiId
+  else if c = 22 then some .telegramApiHash else if c = 23 then some .fireflies
+  else if c = 24 then some .serpapi else if c = 25 then some .travelpayouts else none
+
 def SecretKind.code : SecretKind → UInt8
   | .cloudToken => 1
   | .anthropicKey => 2
@@ -134,11 +155,16 @@ def SecretKind.code : SecretKind → UInt8
   | .setupCode => 4
   | .fetchToken => 5
   | .signinCode => 6
+  | .feature f => f.code
 
 def secretKindOf (c : UInt8) : Option SecretKind :=
   if c = 1 then some .cloudToken else if c = 2 then some .anthropicKey
   else if c = 3 then some .openaiKey else if c = 4 then some .setupCode
-  else if c = 5 then some .fetchToken else if c = 6 then some .signinCode else none
+  else if c = 5 then some .fetchToken else if c = 6 then some .signinCode
+  else
+    match featureKeyOf c with
+    | some f => some (.feature f)
+    | none => none
 
 def AnswerKey.code : AnswerKey → UInt8
   | .ownerName => 1
@@ -146,11 +172,12 @@ def AnswerKey.code : AnswerKey → UInt8
   | .aiProvider => 3
   | .monthlyLimit => 4
   | .setupPageOrigin => 5
+  | .setupKeys => 7   -- 6 is MEMORY_IMPORT_CAP's (the memory import)
 
 def answerKeyOf (c : UInt8) : Option AnswerKey :=
   if c = 1 then some .ownerName else if c = 2 then some .ownerTz
   else if c = 3 then some .aiProvider else if c = 4 then some .monthlyLimit
-  else if c = 5 then some .setupPageOrigin else none
+  else if c = 5 then some .setupPageOrigin else if c = 7 then some .setupKeys else none
 
 def Method.code : Method → UInt8
   | .get => 1
@@ -172,6 +199,7 @@ def Op.code : Op → UInt8
   | .linuxAnswers => 9
   | .signinCode => 10
   | .retry => 11
+  | .keys => 12
 
 /-! ## Events -/
 
@@ -208,6 +236,7 @@ def encodeEvent : Event → Bytes
   | .serverShown ip => [15, ip.a, ip.b, ip.c, ip.d]
   | .sendSigninCode => [16]
   | .retry => [17]
+  | .sendKeys => [18]
   | .response id st body => 200 :: Lst.append (u32le id) (Lst.append (u16le st) (putBytes body))
   | .netError id => 201 :: u32le id
 
@@ -303,6 +332,7 @@ def decodeFields (tag : UInt8) (b : Bytes) : Option (Input × Bytes) :=
     | _ => none
   else if tag = 16 then bare .sendSigninCode b
   else if tag = 17 then bare .retry b
+  else if tag = 18 then bare .sendKeys b
   else if tag = 200 then
     match getU32 b with
     | some (id, r1) =>
@@ -478,6 +508,9 @@ def tokenByte (c : UInt8) : Bool :=
 
 def base32Byte (c : UInt8) : Bool := isUpper c || (50 ≤ c && c ≤ 55)
 
+/-- A "More features" key's bytes: `tokenByte`, and `/`, `+`, `=` (base64-style keys). -/
+def featureByte (c : UInt8) : Bool := tokenByte c || c = 47 || c = 43 || c = 61
+
 def signinByte (c : UInt8) : Bool :=
   isUpper c || isLower c || isDigit c || c = 95 || c = 35 || c = 46 || c = 45
 
@@ -489,6 +522,7 @@ def secretOk (k : SecretKind) (v : Bytes) : Bool :=
     match k with
     | .setupCode => lenEq 52 v && allBytes base32Byte v
     | .signinCode => !(Bytes.beq v []) && lenLe 512 v && allBytes signinByte v
+    | .feature _ => !(Bytes.beq v []) && lenLe 512 v && allBytes featureByte v
     | _ => !(Bytes.beq v []) && allBytes tokenByte v
 
 def SecretKind.what : SecretKind → Bytes
@@ -498,6 +532,7 @@ def SecretKind.what : SecretKind → Bytes
   | .setupCode => b!"setup code"
   | .fetchToken => b!"fetch token"
   | .signinCode => b!"sign-in code"
+  | .feature f => f.envName
 
 def Secrets.set (σ : Secrets) (k : SecretKind) (v : Bytes) : Secrets :=
   ⟨fun k' => if k' = k then some v else σ.get k'⟩

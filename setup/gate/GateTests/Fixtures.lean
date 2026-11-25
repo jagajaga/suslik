@@ -17,7 +17,8 @@ def secrets : Secrets := ⟨fun
   | .openaiKey => some b!"sk-oa"
   | .setupCode => some b!"CODE"
   | .fetchToken => some b!"ghp"
-  | .signinCode => some b!"pasted#code"⟩
+  | .signinCode => some b!"pasted#code"
+  | .feature f => some (Lst.append b!"key-" f.envName)⟩
 
 def zoe : Bytes := "Zoë O'Neil".toUTF8.toList
 

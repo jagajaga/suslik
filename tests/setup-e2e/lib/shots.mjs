@@ -22,8 +22,11 @@ export const SECRET_TESTIDS = Object.freeze([
   'linux-command', 'linux-server', 'server-address', 'signin-user-code', 'signin-paste',
   'done-server-url', 'done-qr', 'done-owner-username', 'done-owner-password', 'done-totp-qr', 'done-totp-text',
 ]);
+// Every "More features" key field (setup/src/keys.js keyTestId), present and future, by its prefix.
+export const SECRET_TESTID_PREFIXES = Object.freeze(['more-key-']);
 export const MARK = 'data-e2e-mask';
-export const KNOWN_SELECTOR = [...SECRET_TESTIDS.map((id) => `[data-testid="${id}"]`), 'input[type="password"]'].join(', ');
+export const KNOWN_SELECTOR = [...SECRET_TESTIDS.map((id) => `[data-testid="${id}"]`),
+  ...SECRET_TESTID_PREFIXES.map((p) => `[data-testid^="${p}"]`), 'input[type="password"]'].join(', ');
 export const MASK_SELECTOR = `${KNOWN_SELECTOR}, [${MARK}]`;
 
 export class ShotLeak extends Error {

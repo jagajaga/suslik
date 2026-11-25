@@ -7,6 +7,8 @@ import { createGate, lockdownMissed } from './gate-host.js';
 import { createApi } from './api.js';
 import { renderClaim } from './claim.js';
 import { renderAiStep } from './ai-step.js';
+import { renderKeysStep } from './keys-step.js';
+import { keyEvents } from './keys.js';
 import { answerEvents } from './answers.js';
 import { fromBase64, newSetupCode } from './base32.js';
 import { renderCloud } from './cloud.js';
@@ -103,12 +105,15 @@ function runPage(gate) {
   }
 
   let downloadToken = '';
-  function sendAnswers(ai, cloud) {
+  // The "More features" keys go in as secrets with SETUP_KEYS; the gate sends them to the server
+  // only, when it asks (progress.js), never in the cloud-init.
+  function sendAnswers(ai, keys, cloud) {
     for (const ev of answerEvents({ ...ai.form(), cloud, prerelease: info.prerelease && cloud, downloadToken })) gate.send(ev);
+    for (const ev of keyEvents(keys.values())) gate.send(ev);
   }
 
-  function answersReady(ai, cloud) {
-    return ai.model().ready && (!(info.prerelease && cloud) || downloadToken !== '');
+  function answersReady(ai, keys, cloud) {
+    return ai.model().ready && keys.model().ready && (!(info.prerelease && cloud) || downloadToken !== '');
   }
 
   // `onChange` runs on every keystroke: the token is one of the answers Create waits for, so
@@ -161,6 +166,7 @@ function runPage(gate) {
       links: { safeLink, anchor },
       clearResume,
       sendLinuxAnswers: () => api.sendLinuxAnswers(),
+      sendKeys: () => gate.send({ kind: 'sendKeys' }),
       subscribe: (cb) => gate.onOutput(cb),
       onDone: (result) => showDone(result, mode === 'cloud' ? provider : null),
       onChangeAnswers,
@@ -205,20 +211,21 @@ function runPage(gate) {
     const onAnswers = [];
     let ready = false;
     const recheck = () => {
-      const now = answersReady(ai, true);
+      const now = answersReady(ai, keys, true);
       if (now === ready) return;
       ready = now;
       for (const cb of onAnswers) cb();
     };
     const ai = renderAiStep({ cloud: true, onChange: recheck });
-    const aiPart = block('ai-part', [ai.element, tokenField(recheck)]);
+    const keys = renderKeysStep({ onChange: recheck });
+    const aiPart = block('ai-part', [ai.element, keys.element, tokenField(recheck)]);
     const back = backLink();
     const trouble = block('address-trouble', []);
     addressTrouble(s, trouble);
     let cardEl = null;
     // The card sends the answers right before a create or a cloud-init, outside its check of
     // the gate's refusals, which judges the create (or cloud-init) alone.
-    const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, true) };
+    const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, keys, true) };
     cardEl = renderCloud({
       api: cloudApi,
       resetGate: freshGate,
@@ -226,7 +233,7 @@ function runPage(gate) {
       onServerMaybe: (maybe) => { back.hidden = maybe; },
       onDispose: s.own,
       buildInfo: info,
-      answersReady: () => answersReady(ai, true),
+      answersReady: () => answersReady(ai, keys, true),
       onAnswersChange: (cb) => onAnswers.push(cb),
       aiStep: () => aiPart,
       linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
@@ -247,16 +254,19 @@ function runPage(gate) {
     s.api.chooseLinux();
     const next = button('Show the command', reveal, { testid: 'linux-continue', disabled: true });
     const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
-    const ai = renderAiStep({ heading: false, onChange: (m) => { next.disabled = !m.ready; resend.disabled = !m.ready; } });
+    const ready = () => answersReady(ai, keys, false);
+    const recheck = () => { next.disabled = !ready(); resend.disabled = !ready(); };
+    const ai = renderAiStep({ heading: false, onChange: recheck });
+    const keys = renderKeysStep({ onChange: recheck });
     let code = '';
     let again = null;
-    next.disabled = !ai.model().ready;
+    next.disabled = !ready();
     const back = backLink();
-    show(card('AI and you', [ai.element, next]), back);
+    show(card('AI and you', [ai.element, keys.element, next]), back);
 
     function reveal() {
-      if (!ai.model().ready) return;
-      sendAnswers(ai, false);
+      if (!ready()) return;
+      sendAnswers(ai, keys, false);
       code = newSetupCode();
       s.api.setSecret('setupCode', code);
       let model;
@@ -279,7 +289,7 @@ function runPage(gate) {
     // The server refused the answers: the AI step comes back above the progress.
     function changeAnswers() {
       if (again !== null) return;
-      again = card('AI and you', [ai.element, resend]);
+      again = card('AI and you', [ai.element, keys.element, resend]);
       page.prepend(again);
       window.scrollTo(0, 0);
     }
@@ -287,13 +297,13 @@ function runPage(gate) {
     // The gate has no way to take an answer back: a fresh one gets the setup code the server
     // already has, the new answers and the address again, and the progress sends them.
     function sendAgain() {
-      if (!ai.model().ready || again === null) return;
+      if (!ready() || again === null) return;
       again.remove();
       again = null;
       freshGate();
       s.api.chooseLinux();
       s.api.setSecret('setupCode', code);
-      sendAnswers(ai, false);
+      sendAnswers(ai, keys, false);
       s.api.setLinuxServer(s.address ?? '');
     }
     return s;

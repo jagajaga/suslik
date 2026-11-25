@@ -44,7 +44,7 @@ export function status(states, extra = {}) {
   return { steps, failed: null, action: null, done: false, result: null, ...extra };
 }
 
-export function doneStatus(serverUrl, extra = {}) {
+export function doneStatus(serverUrl, extra = {}, result = {}) {
   return status(STEP_IDS.map(() => 'done'), {
     done: true,
     result: {
@@ -53,6 +53,7 @@ export function doneStatus(serverUrl, extra = {}) {
       pair_expires: Math.floor(Date.now() / 1000) + 900,
       owner: { username: 'owner', password: 'example-password-1', totp_uri: 'otpauth://totp/Suslik:owner?secret=JBSWY3DPEHPK3PXP&issuer=Suslik' },
       graph: 'on',
+      ...result,
     },
     ...extra,
   });

@@ -15,11 +15,15 @@ export function decodeEventForTest(b) {
   const u32 = () => { need(4); at += 4; return new DataView(b.buffer, b.byteOffset).getUint32(at - 4, true); };
   const bytes = () => { const n = u32(); need(n); at += n; return b.slice(at - n, at); };
   const text = () => fromUtf8.decode(bytes());
-  const one = (names, c) => { if (c < 1 || c > names.length) throw new RangeError('code'); return names[c - 1]; };
-  const secrets = ['cloudToken', 'anthropicKey', 'openaiKey', 'setupCode', 'fetchToken', 'signinCode'];
-  const answers = ['ownerName', 'ownerTz', 'aiProvider', 'monthlyLimit', 'setupPageOrigin'];
+  const one = (names, c) => { if (c < 1 || c > names.length || names[c - 1] === undefined) throw new RangeError('code'); return names[c - 1]; };
+  // codes 7-15 are unused; 16-25 are the "More features" keys (Gate/Wire.lean FeatureKey.code)
+  const secrets = ['cloudToken', 'anthropicKey', 'openaiKey', 'setupCode', 'fetchToken', 'signinCode',
+    ...Array(9).fill(undefined), 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID',
+    'GOOGLE_OAUTH_CLIENT_SECRET', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'FIREFLIES_API_KEY',
+    'SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN'];
+  const answers = ['ownerName', 'ownerTz', 'aiProvider', 'monthlyLimit', 'setupPageOrigin', undefined, 'setupKeys'];
   const bare = { 2: 'chooseLinux', 6: 'checkToken', 7: 'loadCatalog', 9: 'tick', 10: 'delete',
-    13: 'sendLinuxAnswers', 14: 'renderCloudInit', 16: 'sendSigninCode', 17: 'retry' };
+    13: 'sendLinuxAnswers', 14: 'renderCloudInit', 16: 'sendSigninCode', 17: 'retry', 18: 'sendKeys' };
   try {
     const tag = u8();
     let ev;

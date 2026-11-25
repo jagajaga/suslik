@@ -425,3 +425,41 @@ def resumedByName : List Event := ready .hetzner ++ [.resume [] b!"suslik-ab12"]
 #guard (Json.parse (List.replicate 64 91 ++ List.replicate 64 93)).isSome
 #guard (Json.parse (List.replicate 65 91 ++ List.replicate 65 93)).isNone
 #guard (Json.parse (List.replicate 3000 91)).isNone
+
+/-! ## "More features" keys: to the server only, never to a provider -/
+
+def ffKey : SecretKind := .feature .fireflies
+def elKey : SecretKind := .feature .elevenlabs
+/-- A Hetzner create with two feature keys and `SETUP_KEYS=yes`. -/
+def readyKeys : List Event := ready .hetzner ++ [.secretSet ffKey, .secretSet elKey, .setAnswer .setupKeys b!"yes"]
+def keysShown : List Event := readyKeys ++ [create, .response 1 201 hetznerCreated, .serverShown ipH]
+
+-- the create carries SETUP_KEYS but no feature key, not even as a secret
+#guard (posts (readyKeys ++ [create])).map (·.secrets) = [[.cloudToken, .anthropicKey, .setupCode]]
+def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.isPrefixOf (b.drop i)
+#guard (Part.renderList secrets (answersFile (final readyKeys).answers false false)).map
+  (infixOf b!"SETUP_KEYS=\"yes\"\n") = some true
+-- SETUP_KEYS must match: given without a key, or a key without it, refuses the create
+#guard (posts (ready .hetzner ++ [.setAnswer .setupKeys b!"yes", create])).isEmpty
+#guard (posts (ready .hetzner ++ [.secretSet ffKey, create])).isEmpty
+#guard (notes [.setAnswer .setupKeys b!"no"]).any Note.isInvalid
+-- sendKeys: once, a POST of the keys file to the shown server only
+#guard ((reqs (keysShown ++ [.sendKeys, .sendKeys])).drop 1).map (fun r => (r.method, r.url))
+  = [(.post, b!"https://203-0-113-7.sslip.io/setup/keys")]
+#guard ((reqs (keysShown ++ [.sendKeys])).getLast?.bind body)
+  = some b!"ELEVENLABS_API_KEY=\"key-ELEVENLABS_API_KEY\"\nFIREFLIES_API_KEY=\"key-FIREFLIES_API_KEY\"\n"
+#guard ((reqs (keysShown ++ [.sendKeys])).getLast?.map (·.secrets)) = some [.setupCode, elKey, ffKey]
+-- not before the address is shown, and not without a key
+#guard (reqs (readyKeys ++ [create, .response 1 201 hetznerCreated, .sendKeys])).length = 1
+#guard (reqs (shown ++ [.sendKeys])).length = 1
+-- a failed or lost upload may be sent again; an accepted one not
+#guard (reqs (keysShown ++ [.sendKeys, .response 2 500 [], .sendKeys])).length = 3
+#guard (reqs (keysShown ++ [.sendKeys, .netError 2, .sendKeys])).length = 3
+#guard (reqs (keysShown ++ [.sendKeys, .response 2 204 [], .sendKeys])).length = 2
+#guard (notes (keysShown ++ [.sendKeys, .response 2 204 []])).getLast? matches some (.posted .keys 204)
+-- Linux: SETUP_KEYS in the answers, the keys themselves only in their own request
+#guard ((reqs (linuxShown ++ [.secretSet ffKey, .setAnswer .setupKeys b!"yes", .sendLinuxAnswers,
+    .sendKeys])).map (·.secrets)) = [[.setupCode, .anthropicKey], [.setupCode, ffKey]]
+-- Other provider: the cloud-init holds no feature key
+#guard (cloudInits (other ++ [.secretSet ffKey, .setAnswer .setupKeys b!"yes", .renderCloudInit])).map
+  Part.secretsList = [[.anthropicKey, .setupCode]]

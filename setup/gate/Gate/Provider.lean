@@ -27,6 +27,7 @@ inductive Op
   | linuxAnswers
   | signinCode
   | retry
+  | keys
   deriving DecidableEq
 
 /-- A server as the gate knows it. `id`: decimal digits only (the provider's id), empty for a
@@ -158,12 +159,15 @@ inductive ServerCall
   | answers (file : List Part)
   | signin
   | retry
+  /-- `POST /setup/keys`: the "More features" keys (`keysFile`), to the server only. -/
+  | keys (file : List Part)
 
 def ServerCall.op : ServerCall → Op
   | .status => .status
   | .answers _ => .linuxAnswers
   | .signin => .signinCode
   | .retry => .retry
+  | .keys _ => .keys
 
 def setupCodeHeader : Bytes × List Part := (b!"X-Setup-Code", [.secret .setupCode])
 
@@ -177,6 +181,9 @@ def serverRequest (ip : IPv4) (d : ServerDomain) (id : UInt32) : ServerCall → 
       [setupCodeHeader, (b!"Content-Type", [.lit b!"application/json"])],
       [.lit b!"{\"code\": \"", .jsonStr [.secret .signinCode], .lit b!"\"}"]⟩
   | .retry => ⟨id, .post, .server ip d, b!"/setup/retry", [setupCodeHeader], []⟩
+  | .keys file =>
+    ⟨id, .post, .server ip d, b!"/setup/keys",
+      [setupCodeHeader, (b!"Content-Type", [.lit b!"text/plain"])], file⟩
 
 /-! ## Reading servers from responses -/
 

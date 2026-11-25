@@ -24,7 +24,15 @@ RESULT_TTL = 86400
 LOG_LINES = 40
 LOG_BYTES = 65536
 MAX_BODY = 8192
-ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_MONTHLY_LIMIT_USD")
+ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_MONTHLY_LIMIT_USD",
+               "SETUP_KEYS")
+# The page's optional "More features" keys (setup/src/keys.js, the gate's FeatureKey.envName; a test keeps
+# them equal). They come in their own POST /setup/keys, only while the action is `keys`.
+FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
+                "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
+                "TRAVELPAYOUTS_TOKEN")
+# The gate's featureByte: what a key may hold (1-512 bytes).
+FEATURE_VALUE = re.compile(r"[A-Za-z0-9_.:/+=-]{1,512}")
 # Copies of scripts/installer.py's FORBIDDEN and parse_env (this file is mounted alone); a test keeps them equal.
 FORBIDDEN = set('"$\\`')
 SIGNIN_CODE_MAX = 2048
@@ -138,12 +146,39 @@ class SetupDir:
                 raise BadAnswers(f"unknown key {key}")
             if FORBIDDEN & set(value) or "\n" in value or "\r" in value or (key == "OWNER_NAME" and ("," in value or "=" in value)):
                 raise BadAnswers(f"bad value for {key}")
+            if key == "SETUP_KEYS" and value != "yes":
+                raise BadAnswers(f"bad value for {key}")
         if values.get("AI_PROVIDER") == "chatgpt-subscription" and not CHATGPT_SUBSCRIPTION_SUPPORTED:
             raise BadAnswers(CHATGPT_REFUSED)
         with self._lock:
             if os.path.exists(self._p("answers.env")) or os.path.exists(self._p("answers.taken")):
                 raise FileExistsError("answers already given")
             self._write_atomic("answers.env", "".join(f"{k}={v}\n" for k, v in values.items()))
+
+    def save_keys(self, text: str) -> None:
+        """The "More features" keys: only FEATURE_KEYS, each a featureByte value; kept 0600 until taken."""
+        values = parse_env(text)
+        if not values:
+            raise BadAnswers("no keys")
+        for key, value in values.items():
+            if key not in FEATURE_KEYS:
+                raise BadAnswers(f"unknown key {key}")
+            if not FEATURE_VALUE.fullmatch(value):
+                raise BadAnswers(f"bad value for {key}")
+        with self._lock:
+            if os.path.exists(self._p("keys.env")) or os.path.exists(self._p("keys.taken")):
+                raise FileExistsError("keys already given")
+            self._write_atomic("keys.env", "".join(f"{k}={v}\n" for k, v in values.items()))
+
+    def take_keys(self) -> dict[str, str] | None:
+        with self._lock:
+            try:
+                os.rename(self._p("keys.env"), self._p("keys.taken"))
+            except FileNotFoundError:
+                return None
+        values = parse_env(self._read("keys.taken", "") or "")
+        os.unlink(self._p("keys.taken"))
+        return values
 
     def take_answers(self) -> dict[str, str] | None:
         with self._lock:
@@ -317,7 +352,7 @@ def make_server(setup: SetupDir, origin: str, host: str = "0.0.0.0", port: int =
         def do_POST(self):
             setup.consume_if_due(int(time.time()))
             path = self._path()
-            if path not in ("/setup/answers", "/setup/signin", "/setup/retry"):
+            if path not in ("/setup/answers", "/setup/keys", "/setup/signin", "/setup/retry"):
                 return self._send(404)
             if setup.consumed() or not setup.code_ok(self.headers.get("X-Setup-Code", "")):
                 self.close_connection = True
@@ -344,6 +379,18 @@ def make_server(setup: SetupDir, origin: str, host: str = "0.0.0.0", port: int =
                     return self._send(409)
                 try:
                     setup.save_answers(raw.decode("utf-8"))
+                except UnicodeDecodeError:
+                    return error(400, "bad body")
+                except BadAnswers as e:
+                    return error(400, str(e))
+                except FileExistsError:
+                    return self._send(409)
+            elif path == "/setup/keys":
+                if action != {"kind": "keys"} or os.path.exists(setup._p("keys.env")) \
+                        or os.path.exists(setup._p("keys.taken")):
+                    return self._send(409)
+                try:
+                    setup.save_keys(raw.decode("utf-8"))
                 except UnicodeDecodeError:
                     return error(400, "bad body")
                 except BadAnswers as e:

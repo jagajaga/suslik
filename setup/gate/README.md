@@ -17,7 +17,7 @@ them rests on an axiom other than `propext`, `Classical.choice` and `Quot.sound`
 - `csp_iff_allowlist`: `connect-src` allows an `https` host exactly when the gate's allowlist does.
 - `csp_https_only`: `connect-src` allows no scheme but `https`.
 - `url_host`: a request's URL has its destination's host, as the browser's URL parser reads it.
-- `step_secrets_placed`: each secret goes only in requests to where it belongs (cloud and fetch tokens to the provider, the sign-in code to the server, the AI keys to the provider or, for a Linux server, to the server).
+- `step_secrets_placed`: each secret goes only in requests to where it belongs (cloud and fetch tokens to the provider, the sign-in code to the server, the AI keys to the provider or, for a Linux server, to the server, and each "More features" key (`FeatureKey`) only to the server, never to a provider).
 - `render_noninterference`: a secret a request does not list cannot change a single byte of it.
 - `answers_roundtrip`: the answers file's text reads back, through the model of the installer's reader, as exactly the keys and values written (keys `[A-Z][A-Z0-9_]*`, values `valueOk` accepts).
 - `server_from_provider_or_user`: the server changes only to what the provider's answer to a pending create, get or find describes (`Provider.parseFor`), or in Linux mode on the user's typed address.
@@ -46,7 +46,7 @@ host must start a new instance.
 
 The byte format is in `Gate/Wire.lean`; `setup/src/wire.js` is the page's side of it.
 `lake exe gate-vectors` writes `setup/test/wire-vectors.json`, the native gate's output for
-34 event lists, and `node --test setup/test/wasm.test.mjs` requires the module and `wire.js`
+35 event lists, and `node --test setup/test/wasm.test.mjs` requires the module and `wire.js`
 to agree with it byte for byte.
 
 ## Where secrets leave the gate
@@ -66,7 +66,13 @@ from the state alone.
   provider's create-server form. It is refused under the same conditions as a create, less the
   cloud token. Page code does not assemble it: the gate returns the text to the page that typed
   those secrets and to nothing else, and makes no request; the cloud token and the sign-in code
-  are not in it (`cloud_init_note_local`, with `cloudConfig_secrets`).
+  are not in it (`cloud_init_note_local`, with `cloudConfig_secrets`), and neither is any "More
+  features" key (`cloudConfig_no_feature`).
+- **The "More features" keys** (`SecretKind.feature`, the optional keys of `setup/src/keys.js`) go
+  in one request of their own, `POST /setup/keys` to the shown server (`sendKeys`, `keysFile`),
+  sent when the server asks for them; they are never in an answers file or a cloud-init, so the
+  provider never sees one (`step_secrets_placed`). The answers carry only `SETUP_KEYS=yes`, which
+  the gate requires exactly when a feature key is given.
 
 ## The host
 

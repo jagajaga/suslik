@@ -74,7 +74,8 @@ def σ : Secrets := ⟨fun
   | .openaiKey => some b!"sk-oa"
   | .setupCode => some b!"CODE"
   | .fetchToken => some b!"ghp"
-  | .signinCode => none⟩
+  | .signinCode => none
+  | .feature _ => none⟩
 
 def statusReq : Request :=
   ⟨7, .get, .server ⟨203, 0, 113, 7⟩ .sslip, b!"/setup/status",

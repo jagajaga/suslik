@@ -29,7 +29,7 @@ import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
-import {createVm, diagnose, runSetupCommand, sampleVm, timings, waitForSsh} from '../lib/linux-vm.mjs';
+import {createVm, diagnose, runSetupCommand, sampleVm, ssh, timings, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
@@ -174,6 +174,33 @@ async function certificateDoneOrFinished(page, timeoutMs, pollMs) {
   }
 }
 
+// The one "More features" key a scenario gives (FIREFLIES_API_KEY, a synthetic value: the importer
+// stays off without the meetings module, so no real key is needed): it went to the new server and
+// nowhere else, in any form (never to Hetzner inside the cloud-init), and the server has it: its
+// result does not list it as off. `serverHosts`: the server's names.
+export function assertExtraKeys(X, carriers, result, serverHosts) {
+  for (const [name, value] of Object.entries(X.extraKeys ?? {})) {
+    const hosts = [...(carriers?.get(value) ?? [])];
+    if (!hosts.length) throw new ScenarioFailed('extra-key-sent', `${name} was never sent`);
+    const elsewhere = hosts.filter((h) => !serverHosts.has(h));
+    if (elsewhere.length) throw new ScenarioFailed('extra-key-destinations', `${name} went to ${elsewhere.join(', ')}`);
+    if (!Array.isArray(result?.features_off)) throw new ScenarioFailed('extra-key-stored', 'the result has no features_off');
+    if (result.features_off.includes(name)) throw new ScenarioFailed('extra-key-stored', `the server says ${name} is off`);
+  }
+}
+
+// Linux: the VM's secrets.env holds the key exactly, mode 600, compared by SHA-256 (no value printed).
+export async function assertExtraKeysOnVm(X, {ip, keyPath, sshFn = ssh}) {
+  for (const [name, value] of Object.entries(X.extraKeys ?? {})) {
+    const want = createHash('sha256').update(value).digest('hex');
+    const {stdout} = await sshFn(ip, keyPath,
+      `sudo stat -c %a /opt/suslik/secrets.env; sudo sed -n 's/^${name}=//p' /opt/suslik/secrets.env | tr -d '\\n' | sha256sum`);
+    const [mode, sum] = String(stdout).trim().split(/\s+/);
+    if (mode !== '600') throw new ScenarioFailed('extra-key-on-server', `secrets.env has mode ${mode}`);
+    if (sum !== want) throw new ScenarioFailed('extra-key-on-server', `secrets.env does not hold the ${name} the page was given`);
+  }
+}
+
 function assertDestinations(destinations, allowed, check = 'destinations') {
   const bad = [...destinations].filter((h) => !allowed.has(h));
   if (bad.length) throw new ScenarioFailed(check, `the browser contacted hosts outside the allowed set: ${bad.join(', ')}`);
@@ -235,7 +262,7 @@ async function openFor(X, server, defaults = {}) {
   const opts = X.dry
     ? {dir: X.pageDir ?? FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
     : {dir: X.pageDir, liveUrl: X.pageUrl};
-  const opened = await openPage(X.browser, opts);
+  const opened = await openPage(X.browser, {...opts, watch: Object.values(X.extraKeys ?? {})});
   (X.callsByPage ??= new WeakMap()).set(opened.page, opened.providerCalls);
   opened.getCode = () => within(opened.codeP, X.timeoutMs, 'setup-code');
   return opened;
@@ -338,7 +365,7 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   const took = await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
   log(`the bot's first answer took ${Math.round(took / 1000)} s`);
   log('all checks on the finished server passed');
-  return d;
+  return {...d, result};
 }
 
 // While setup runs: a wrong code is refused, and once the certificate exists plain HTTP serves nothing.
@@ -380,6 +407,8 @@ async function scenarioCloud(X, {step, log, shot}) {
   const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot});
   const host = hostOf(address);
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+  if (!X.dry) await step('extra-key', () => assertExtraKeys(X, opened.carriers, d.result,
+    new Set([host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)])));
 }
 
 async function scenarioLinux(X, {step, log, shot}) {
@@ -439,6 +468,11 @@ async function scenarioLinux(X, {step, log, shot}) {
     }
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+    if (!X.dry) {
+      await step('extra-key', () => assertExtraKeys(X, opened.carriers, d.result,
+        new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)])));
+      await step('extra-key-on-server', () => assertExtraKeysOnVm(X, {ip: vm.ipv4, keyPath}));
+    }
   } catch (e) {
     // the one server of the run we can look into: what it looked like, before it goes
     if (!X.dry) {
@@ -625,14 +659,17 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const persona = {ownerName: 'Ada Example', ownerTz: 'Europe/Berlin', monthlyLimit: '5'};
   secrets.add('owner-name', persona.ownerName);
   const prerelease = !!values.fetch;
-  const base = {...persona, aiChoice: provider.choice, [provider.field]: values[providerName], ...(prerelease ? {fetchToken: values.fetch} : {})};
+  // One optional key, synthetic and new each run, registered (masked) before the page sees it.
+  const extraKeys = {FIREFLIES_API_KEY: 'e2e-ff-' + createHash('sha256').update(`${runId}:${Math.random()}`).digest('hex').slice(0, 32)};
+  for (const [name, value] of Object.entries(extraKeys)) secrets.add(`more-key-${name}`, value);
+  const base = {...persona, extraKeys, aiChoice: provider.choice, [provider.field]: values[providerName], ...(prerelease ? {fetchToken: values.fetch} : {})};
 
   const startedAt = new Date(Date.now() - 1000);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'setup-e2e-'));
   const closers = [];
   const shots = createShots({dir: get('E2E_SHOTS_DIR', dry ? path.join(tmp, 'shots') : null), secrets, log: out});
   const X = {
-    dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null, shots,
+    dry: null, knobs: {...dryKnobs}, extraKeys, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null, shots,
     answers: {cloud: {...base, hcloudToken: values.hcloud, region: location}, linux: {...base}},
   };
   let client;

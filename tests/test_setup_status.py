@@ -339,3 +339,43 @@ def test_the_answers_rules_equal_the_installers():
     samples = ['A=1', 'A="x y"', 'A=""', 'A="', 'a=1', 'A_B2=  v  ', '# c\nA=1\nB="q"\n\nC', 'A="a"b"', 'A=x\r\nB=y']
     for s in samples:
         assert status.parse_env(s) == inst.parse_env(s), s
+
+
+def test_keys_are_accepted_once_while_asked_for_and_kept_private(setup, url):
+    body = 'FIREFLIES_API_KEY="ff_abc.123"\nSERPAPI_KEY="serp-1/2+3="\n'
+    assert post(url, "/setup/keys", body)[0] == 409                  # not asked for
+    setup.set_action({"kind": "answers"})
+    assert post(url, "/setup/keys", body)[0] == 409                  # asked for something else
+    setup.set_action({"kind": "keys"})
+    assert post(url, "/setup/keys", body) == (204, b"")
+    path = os.path.join(setup.path, "keys.env")
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert post(url, "/setup/keys", body)[0] == 409                  # once
+    assert setup.take_keys() == {"FIREFLIES_API_KEY": "ff_abc.123", "SERPAPI_KEY": "serp-1/2+3="}
+    assert not os.path.exists(path) and setup.take_keys() is None
+
+
+def test_keys_refuse_anything_but_the_feature_keys_and_their_bytes(setup, url):
+    setup.set_action({"kind": "keys"})
+    for bad, error in (("ANTHROPIC_API_KEY=sk-ant-x\n", "unknown key ANTHROPIC_API_KEY"),
+                       ("OWNER_NAME=Ann\n", "unknown key OWNER_NAME"),
+                       ("SERPAPI_KEY=a b\n", "bad value for SERPAPI_KEY"),
+                       ("SERPAPI_KEY=a$b\n", "bad value for SERPAPI_KEY"),
+                       ("SERPAPI_KEY=" + "x" * 513 + "\n", "bad value for SERPAPI_KEY"),
+                       ("", "no keys")):
+        st, out = post(url, "/setup/keys", bad)
+        assert (st, json.loads(out)) == (400, {"error": error}), bad
+        assert "a b" not in out.decode() and "sk-ant" not in out.decode()
+    assert not os.path.exists(os.path.join(setup.path, "keys.env"))
+    assert post(url, "/setup/keys", "SERPAPI_KEY=k\n", code="B" * 52)[0] == 403
+
+
+def test_setup_keys_is_an_answer_and_only_yes(setup, url):
+    setup.set_action({"kind": "answers"})
+    st, out = post(url, "/setup/answers", "OWNER_NAME=Ann\nSETUP_KEYS=no\n")
+    assert (st, json.loads(out)) == (400, {"error": "bad value for SETUP_KEYS"})
+    assert post(url, "/setup/answers", "OWNER_NAME=Ann\nSETUP_KEYS=yes\n")[0] == 204
+    # a feature key is never an answer: it comes in its own request
+    setup.take_answers()
+    st, out = post(url, "/setup/answers", "OWNER_NAME=Ann\nFIREFLIES_API_KEY=k\n")
+    assert (st, json.loads(out)) == (400, {"error": "unknown key FIREFLIES_API_KEY"})

@@ -5,8 +5,22 @@
 export const GRAPH_SMALL_MACHINE = 'This server has too little memory for the graph: its embedder needs 4 GB of memory or more.';
 export const GRAPH_NO_KEY = 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one on the server: ./install secret ANTHROPIC_API_KEY (or OPENAI_API_KEY).';
 
+// The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on.
+export const FEATURE_NAMES = {
+  ELEVENLABS_API_KEY: 'speaker names in voice notes and read-aloud',
+  GOOGLE_OAUTH_CLIENT_ID: 'Gmail and Calendar',
+  GOOGLE_OAUTH_CLIENT_SECRET: 'Gmail and Calendar',
+  FIREFLIES_API_KEY: 'meeting notes from Fireflies',
+  SERPAPI_KEY: 'live flight prices',
+  TRAVELPAYOUTS_TOKEN: 'cheapest-day flight calendars',
+  WHATSAPP_DECRYPTION_KEY: 'WhatsApp import',
+  TG_API_ID: 'Telegram contacts and media in the backup',
+  TG_API_HASH: 'Telegram contacts and media in the backup',
+  DEEPSEEK_API_KEY: 'cheaper fact reading for imports',
+};
+
 /** Inbox items for what is off: { title, body, kind: 'setup', priority, dedupe }. Empty when everything is on. */
-export function setupNotices ({ graphState = 'on', meetingsOn = true } = {}) {
+export function setupNotices ({ graphState = 'on', meetingsOn = true, featuresOff = [] } = {}) {
   const out = [];
   if (graphState !== 'on') {
     out.push({
@@ -24,6 +38,19 @@ export function setupNotices ({ graphState = 'on', meetingsOn = true } = {}) {
       kind: 'setup',
       priority: 'normal',
       dedupe: 'setup-meetings-off',
+    });
+  }
+  const off = featuresOff.filter((k) => Object.hasOwn(FEATURE_NAMES, k));
+  if (off.length) {
+    const features = [...new Set(off.map((k) => FEATURE_NAMES[k]))];
+    out.push({
+      title: 'Some features are off',
+      body: `Setup was not given their keys, so these stay off: ${features.join('; ')}. ` +
+        `Add a key on the server with ./install secret NAME (names: ${off.join(', ')}). Gmail and Calendar, ` +
+        'meetings and the chat imports also need their module: ./install module add gmail (or meetings, whatsapp, telegram).',
+      kind: 'setup',
+      priority: 'normal',
+      dedupe: 'setup-features-off',
     });
   }
   return out;

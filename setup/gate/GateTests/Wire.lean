@@ -50,12 +50,16 @@ def everyInput : List Input :=
 -- malformed: unknown tags and codes, short fields, bytes left over
 #guard decodeInput [] |>.isNone
 #guard decodeInput [14, 0] |>.isNone
-#guard decodeInput [18] |>.isNone
+#guard decodeInput [19] |>.isNone
+#guard decodeInput [18] matches some (.event .sendKeys)
 #guard decodeInput [0] |>.isNone
 #guard decodeInput [1, 3] |>.isNone
 #guard decodeInput [1, 1, 0] |>.isNone
 #guard decodeInput [3, 7, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [4, 8, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [4, 6, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [3, 15, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [3, 26, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 1, 2, 0, 0, 0, 97] |>.isNone
 #guard decodeInput [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2] |>.isNone
 #guard decodeInput [15, 1, 2, 3] |>.isNone
@@ -132,7 +136,7 @@ def code52 : Bytes := List.replicate 26 65 ++ List.replicate 26 55   -- A…A7�
 #guard (gateAfter [.setSecret .cloudToken b!"t1", .setSecret .cloudToken b!"t2"]).σ.get .cloudToken
   = some b!"t2"
 -- an undecodable event changes nothing and says so
-#guard (stepList initGate [18]).2.map Item.what = [b!"event"]
+#guard (stepList initGate [19]).2.map Item.what = [b!"event"]
 
 -- the token goes out in the request, filled in by render
 def tokenCheck : List Input :=
@@ -172,3 +176,12 @@ def Item.cloudInitText : Item → Option Bytes | .cloudInit t => some t | _ => n
       Item.cloudInitText
 -- the gate is left as it was
 #guard (gateAfter (otherProvider ++ [.event .renderCloudInit])).s.nextId = (gateAfter otherProvider).s.nextId
+
+-- "More features" keys: codes 16-25, base64-style bytes allowed, nothing else
+#guard FeatureKey.all.map (fun f => secretKindOf f.code) = FeatureKey.all.map (fun f => some (.feature f))
+#guard secretOk (.feature .googleClientSecret) b!"GOCSPX-abc_DEF.1/2+3="
+#guard secretOk (.feature .whatsappKey) (List.replicate 64 49)
+#guard !secretOk (.feature .fireflies) []
+#guard !secretOk (.feature .fireflies) b!"a b"
+#guard !secretOk (.feature .fireflies) b!"a$b"
+#guard !secretOk (.feature .fireflies) (List.replicate 513 97)
