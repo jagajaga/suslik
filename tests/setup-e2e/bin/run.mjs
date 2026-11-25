@@ -31,6 +31,7 @@ import {createVm, diagnose, runSetupCommand, sampleVm, waitForSsh} from '../lib/
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
+import {probeServer} from '../lib/probe.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '../../..');
@@ -329,15 +330,21 @@ async function scenarioCloud(X, {step, log, shot}) {
   const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets, {shot: (l) => shot(page, l)})), labelled);
   const code = await abortable(opened.getCode(), labelled);
   const address = addressFrom(shownAddress);
-  const during = duringChecks(X, {page, base: server ? server.url : address, code, plain: server ? `${server.url}/plain/setup/status` : null, step});
-  during.catch(() => {});
-  const onChange = (states) => shot(page, progressLabel(states));
-  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
-  await during;
-  await labelled;
-  if (outcome !== 'done') {
-    await shot(page, 'failure');
-    throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
+  try {
+    const during = duringChecks(X, {page, base: server ? server.url : address, code, plain: server ? `${server.url}/plain/setup/status` : null, step});
+    during.catch(() => {});
+    const onChange = (states) => shot(page, progressLabel(states));
+    const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+    await labelled;
+    // the outcome first: a check during setup that failed because setup did is not the news
+    if (outcome !== 'done') {
+      await shot(page, 'failure');
+      throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
+    }
+    await during;
+  } catch (e) {
+    if (!X.dry) for (const line of await probeServer(address).catch(() => ['probe: failed'])) log(line);
+    throw e;
   }
   const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot});
   const host = hostOf(address);
@@ -388,11 +395,11 @@ async function scenarioLinux(X, {step, log, shot}) {
     during.catch(() => {});
     const onChange = (states) => shot(page, progressLabel(states));
     const outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})}));
-    await during;
     if (outcome !== 'done') {
       await shot(page, 'failure');
       throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
     }
+    await during;
     const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot});
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
