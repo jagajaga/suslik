@@ -95,6 +95,8 @@ def iter_visits():
             if coords:
                 resolver.add(coords[0], coords[1], cty, nm)   # OLD builds the resolver only (not the stream)
 
+    resolver.settle()   # address labels CLDR does not name get the country of the places around them
+
     try:
         with open(COUNTRIES_FILE) as f:
             countries = json.load(f)

@@ -10,7 +10,7 @@ Sources:
 
 Read-only over the exports; writes only the vault under Maps/Timeline/.
 """
-import json, glob, collections, datetime as dt, os, re, math
+import json, glob, collections, datetime as dt, functools, os, re, math
 
 import sys
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
@@ -21,55 +21,101 @@ NEW_FILE = f"{BASE}/Timeline.json"
 VAULT = os.path.join(settings.get("VAULT_HOST_DIR"), "Maps/Timeline")
 
 # ─── country detection from a local-language address string ────────────────────
+# No country list: the names come from CLDR (babel). A Google address ends (or, in East Asian
+# order, starts) with the country, written in the language of the place or of the owner, so a
+# name is recognised in the owner's languages (OWNER_LANGUAGES) and in each country's own official
+# languages. Labels CLDR does not know ("USA", "UK", a long official form) are settled by the
+# coordinates of the visits that carry them (Resolver.settle).
 _POSTAL = re.compile(r"^(?:[A-Z]{0,3}[-\s]?\d{3,6}[A-Z]?|[A-Z]{1,2}\d[A-Z]?\s?\d[A-Z]{2}|〒[\d-]+.*)$")
-_CNAME = {
-    "россия": "Russia", "российская федерация": "Russia", "україна": "Ukraine",
-    "беларусь": "Belarus", "қазақстан": "Kazakhstan", "france": "France",
-    "espanya": "Spain", "españa": "Spain", "spain": "Spain", "schweiz": "Switzerland",
-    "suisse": "Switzerland", "svizzera": "Switzerland", "switzerland": "Switzerland",
-    "italia": "Italy", "italy": "Italy", "deutschland": "Germany", "germany": "Germany",
-    "latvija": "Latvia", "eesti": "Estonia", "lietuva": "Lithuania", "malta": "Malta",
-    "united kingdom": "United Kingdom", "uk": "United Kingdom", "usa": "United States",
-    "united states": "United States", "andorra": "Andorra", "日本": "Japan",
-    "nederland": "Netherlands", "netherlands": "Netherlands", "belgië": "Belgium",
-    "belgique": "Belgium", "österreich": "Austria", "polska": "Poland",
-    "česko": "Czechia", "suomi": "Finland", "sverige": "Sweden", "norge": "Norway",
-    "danmark": "Denmark", "türkiye": "Turkey", "portugal": "Portugal",
-    "hrvatska": "Croatia", "ελλάδα": "Greece", "العربية المتحدة": "UAE",
-    "الإمارات العربية المتحدة": "UAE", "monaco": "Monaco", "luxembourg": "Luxembourg",
-    "ireland": "Ireland", "ísland": "Iceland", "magyarország": "Hungary",
-    "中国": "China", "中华人民共和国": "China", "china": "China", "香港": "Hong Kong",
-    "대한민국": "South Korea", "한국": "South Korea", "south korea": "South Korea",
-    "ประเทศไทย": "Thailand", "thailand": "Thailand", "việt nam": "Vietnam", "vietnam": "Vietnam",
-    "méxico": "Mexico", "mexico": "Mexico", "भारत": "India", "india": "India",
-    "brasil": "Brazil", "brazil": "Brazil", "canada": "Canada", "australia": "Australia",
-    "singapore": "Singapore", "新加坡": "Singapore", "indonesia": "Indonesia",
-    "المغرب": "Morocco", "مصر": "Egypt", "قطر": "Qatar", "türkiye ": "Turkey",
-    "србија": "Serbia", "црна гора": "Montenegro", "cyprus": "Cyprus", "κύπρος": "Cyprus",
-    "საქართველო": "Georgia", "հայաստан": "Armenia", "azərbaycan": "Azerbaijan",
-    "slovensko": "Slovakia", "slovenija": "Slovenia", "românia": "Romania", "българия": "Bulgaria",
-}
+
+
+def _languages():
+    return settings.get_list("OWNER_LANGUAGES") or ["en"]
+
+
+@functools.lru_cache(maxsize=None)
+def _country_names(langs: tuple) -> dict:
+    """casefolded country name -> ISO 3166 code."""
+    from babel import Locale, UnknownLocaleError
+    from babel.languages import get_official_languages
+    out = {}
+
+    def put(name, code):
+        out.setdefault(name.casefold(), code)
+
+    def territories(lang):
+        try:
+            return Locale.parse(lang).territories
+        except (UnknownLocaleError, ValueError):
+            return {}
+
+    for lang in langs:
+        for code, name in territories(lang).items():
+            if code.isalpha():
+                put(name, code)
+    for code in territories("en"):
+        if code.isalpha():
+            for lang in get_official_languages(code, regional=True, de_facto=True):
+                name = territories(lang).get(code)
+                if name:
+                    put(name, code)
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _english():
+    from babel import Locale
+    return Locale("en").territories
+
+
+@functools.lru_cache(maxsize=None)
+def _english_names():
+    return frozenset(_english().values())
+
+
+def is_country(name) -> bool:
+    """True for a name country_of resolved (CLDR's English name), False for a raw address label."""
+    return bool(name) and name in _english_names()
+
+
+def _spaceless(ch):
+    return ord(ch) >= 0x2E80      # CJK, kana, hangul: scripts that run the country into the address
+
+
+def _match(part, names, from_end):
+    p = part.casefold()
+    if p in names:
+        return names[p]
+    words = p.split()
+    for k in range(min(3, len(words) - 1), 0, -1):
+        seq = " ".join(words[-k:] if from_end else words[:k])
+        if seq in names:
+            return names[seq]
+    if not from_end and _spaceless(p[0]):
+        best = max((n for n in names if p.startswith(n) and _spaceless(n[-1])), key=len, default=None)
+        if best:
+            return names[best]
+    return None
+
 
 def country_of(address):
+    """The country of a postal address in any language: CLDR's English name, or, when no part of
+    the address is a country name CLDR knows, the address's last part as written (a label)."""
     if not address:
         return None
     a = address.replace("\n", ", ").strip()
-    if a.startswith("日本") or a.startswith("〒"):
-        return "Japan"
-    parts = [p.strip() for p in re.split(r"\s*[,،]\s*|\s+-\s+", a) if p.strip()]
-    for p in reversed(parts):
-        if _POSTAL.match(p):
-            continue
-        low = p.lower()
-        if low in _CNAME:
-            return _CNAME[low]
-        for key, val in _CNAME.items():
-            if key in low:
-                return val
-        if re.search(r"[а-яё]", low) and not re.search(r"[іїєґ]", low):
-            return "Russia"
-        return p[:24]
-    return None
+    parts = [p.strip() for p in re.split(r"\s*[,،、]\s*|\s+-\s+", a) if p.strip()]
+    cands = [" ".join(w for w in p.split() if not _POSTAL.match(w)) for p in parts if not _POSTAL.match(p)]
+    cands = [p for p in cands if p]
+    if not cands:
+        return None
+    names = _country_names(tuple(_languages()))
+    for p in reversed(cands):
+        code = _match(p, names, from_end=True)
+        if code:
+            return _english()[code]
+    code = _match(cands[0], names, from_end=False)
+    return _english()[code] if code else cands[-1][:24]
 
 def ts(s):
     try:
@@ -108,6 +154,53 @@ class Resolver:
         if best and bestd <= 30:
             return best[0], (best[1] if bestd <= 0.4 else None)
         return None, None
+
+    def _nearest(self, lat, lng, keep):
+        best, bestd = None, 30.0
+        for dla in (-0.1, 0, 0.1):
+            for dlo in (-0.1, 0, 0.1):
+                for (la, lo, c, _n) in self.grid.get((round(lat + dla, 1), round(lng + dlo, 1)), ()):
+                    if keep(c):
+                        d = haversine((lat, lng), (la, lo))
+                        if d <= bestd:
+                            bestd, best = d, c
+        return best
+
+    def _around(self, lat, lng, km=30.0):
+        """Labels of the places within km."""
+        return {c for dla in (-0.1, 0, 0.1) for dlo in (-0.1, 0, 0.1)
+                for (la, lo, c, _n) in self.grid.get((round(lat + dla, 1), round(lng + dlo, 1)), ())
+                if haversine((lat, lng), (la, lo)) <= km}
+
+    def settle(self) -> dict:
+        """Give the places whose address named no country CLDR knows ("USA", "UK", a long official
+        form, an address in a script with no separators) the country of the places around them:
+        the country most of their visits have a resolved place within 30 km of; failing that, the
+        commonest unresolved label within 30 km, when it is commoner than their own. Relabels the resolver; returns {label: country}."""
+        points = collections.defaultdict(list)
+        size = collections.Counter()
+        for cell in self.grid.values():
+            for (la, lo, c, _n) in cell:
+                if not is_country(c):
+                    points[c].append((la, lo))
+                    size[c] += 1
+        out = {}
+        for label, pts in points.items():
+            votes = collections.Counter(self._nearest(la, lo, is_country) for la, lo in pts)
+            votes.pop(None, None)
+            if votes:
+                top, n = votes.most_common(1)[0]
+                if 2 * n >= sum(votes.values()):
+                    out[label] = top
+        rest = {lb for lb in points if lb not in out}
+        for label in sorted(rest):
+            around = {c for la, lo in points[label] for c in self._around(la, lo) if c in rest and c != label}
+            top = max(around, key=lambda c: (size[c], c), default=None)
+            if top and size[top] > size[label]:
+                out[label] = top
+        for cell in self.grid.values():
+            cell[:] = [(la, lo, out.get(c, c), n) for (la, lo, c, n) in cell]
+        return out
 
 # ─── aggregate both sources ────────────────────────────────────────────────────
 def analyze():
@@ -151,7 +244,8 @@ def analyze():
             flights.append({"date": when.date().isoformat() if when else "?", "km": round(km),
                             "sc": sc, "ec": ec, "from": None, "to": None})
 
-    # OLD format
+    # OLD format (visits are recorded once the resolver has settled the address labels)
+    old_visits = []
     for f in sorted(glob.glob(SEM_GLOB, recursive=True)):
         try:
             obj = json.load(open(f))
@@ -165,7 +259,7 @@ def analyze():
                 secs = (b - a).total_seconds() if a and b else 0
                 cty = country_of(loc.get("address", ""))
                 nm = loc.get("name") or (loc.get("address", "").split(",")[0] if loc.get("address") else "?")
-                record_visit(pid, nm, cty, secs, a, loc.get("semanticType"))
+                old_visits.append((pid, nm, cty, secs, a, loc.get("semanticType")))
                 lat, lng = (loc.get("latitudeE7"), loc.get("longitudeE7"))
                 if lat and lng:
                     resolver.add(lat / 1e7, lng / 1e7, cty, nm)
@@ -177,6 +271,10 @@ def analyze():
                 sc = (sl["latitudeE7"] / 1e7, sl["longitudeE7"] / 1e7) if sl.get("latitudeE7") else None
                 ec = (el["latitudeE7"] / 1e7, el["longitudeE7"] / 1e7) if el.get("latitudeE7") else None
                 record_activity(at, km, a, sc, ec)
+
+    settled = resolver.settle()
+    for pid, nm, cty, secs, a, st in old_visits:
+        record_visit(pid, nm, settled.get(cty, cty), secs, a, st)
 
     # NEW format (resolve countries against the OLD-built resolver)
     if os.path.exists(NEW_FILE):

@@ -65,11 +65,11 @@ backslash.
 - **Media lines.** The renderers write a label line per attachment (`🖼 Photo`, `🎤 Voice
   message · 0:18`, `🎬 Video`, `⭕ Video message`, `🎵 Audio`, `🩷 Sticker`, `🎞 GIF`,
   `📎 <file name>`, `📍 Location`, `📊 Poll`, `👤 Contact`), followed by ` _(missing)_` when the
-  file is not in the media store, or wrapped in a link/embed when it is. The feeder drops only
-  lines that *start* with `🎤 Voice message`, `📎 Media`, `📎 File`, `🖼 Photo`, `📷`, `🎥`,
-  `📍 Location`, `GIF` or `Sticker`. The other labels, and every `![label](url)` embed, reach
-  the graph extractor as message text. This is a disagreement between renderer and parser, not
-  a rule to follow.
+  file is not in the media store, or wrapped in a link/embed when it is. The feeder drops a
+  media line by its shape, never by its label: a whole-line `![label](url)` or `[label](url)`
+  whose URL points into the media store (`…/media/…`), the label line right above an
+  `<audio>`/`<video>` player, and a line ending in `_(…)_` (the "missing" mark). A bare label
+  with no such shape (a text import rendered with an empty missing mark) stays message text.
 - `feeder.parse_chat()` merges all notes of one folder and feeds a message once per
   (minute, sender, text). Two identical messages from one person inside one minute are fed once.
 

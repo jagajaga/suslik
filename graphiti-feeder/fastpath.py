@@ -6,9 +6,12 @@ behaviour is byte-identical to before this file existed.
 
 Public API
 ----------
-should_extract(text, recent_embs, *, dup_threshold, min_tokens) -> (bool, str)
+should_extract(text, recent_embs, *, dup_threshold, min_tokens, common) -> (bool, str)
     Pure decision: returns (True, "") to proceed with LLM extraction, or
     (False, reason) to skip.  No I/O — safe to call in tests with fake embs.
+
+common_words(documents, share) -> frozenset[str]
+    The words that occur in a large share of the documents: the owner's own filler words.
 
 embed(texts) -> list[list[float]]
     Thin client of the graph's embedder (the stack's embedder service, embedding.py).
@@ -17,7 +20,8 @@ embed(texts) -> list[list[float]]
 from __future__ import annotations
 
 import re
-from typing import Sequence
+from collections import Counter
+from typing import Iterable, Sequence
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -29,23 +33,12 @@ from typing import Sequence
 DEFAULT_DUP_THRESHOLD = 0.94
 DEFAULT_MIN_TOKENS = 8
 
-# Minimal English + Russian stopwords.  Intentionally small — we only want
-# to filter pure-noise episodes, not anything with real content.
-_STOPWORDS: frozenset[str] = frozenset({
-    # English
-    "the", "and", "for", "are", "but", "not", "you", "all", "can", "was",
-    "have", "has", "had", "its", "our", "this", "with", "that", "from",
-    "they", "will", "been", "she", "him", "his", "her", "which", "when",
-    "what", "who", "how", "get", "got", "did", "let", "yes", "yeah", "ok",
-    "okay", "hey", "hm", "hmm", "lol", "haha", "ahh", "wow", "too",
-    # Russian
-    "это", "что", "как", "тоже", "там", "уже", "или", "нет", "да", "но",
-    "вот", "был", "так", "есть", "она", "еще", "ещё", "все", "всё",
-    "можно", "надо", "хорошо", "только", "потому", "тут", "где", "когда",
-    "спасибо", "привет", "пока", "просто", "меня", "тебя", "него", "них",
-    "ним", "его", "ее", "её", "мне", "тебе", "нас", "вас", "мы", "вы",
-    "они", "оно", "себя", "сейчас", "потом", "ладно", "ага", "ок",
-})
+# Words too common to count as content are not listed: they are measured. A word that occurs in
+# at least COMMON_SHARE of the owner's chat-days (any language) is filler for this owner. 0.2
+# keeps about twenty words on a large archive of chat-days and skips fewer episodes than the hand-written
+# list it replaced did (a scratch measurement).
+COMMON_SHARE = 0.2
+_WORD_RE = re.compile(r"[^\W\d_]{3,}")
 
 # Strip URLs, emoji, @mentions/hashtags
 _NOISE_RE = re.compile(
@@ -60,16 +53,30 @@ _NOISE_RE = re.compile(
 # Decision logic (pure — no I/O)
 # ---------------------------------------------------------------------------
 
-def _count_tokens(episode_body: str) -> int:
-    """Count substantive words in an episode body (speaker-prefixed lines)."""
+def words(episode_body: str) -> list[str]:
+    """Lower-cased words (3+ letters, any script) of an episode body's message texts."""
     lines: list[str] = []
     for line in episode_body.splitlines():
         # Strip "[YYYY-MM-DD HH:MM] Sender: " prefix
         colon = line.find(": ", 10)
         lines.append(line[colon + 2:] if colon != -1 else line)
     text = _NOISE_RE.sub(" ", " ".join(lines))
-    words = re.findall(r"\b[A-Za-zА-Яа-яёЁ]{3,}\b", text)
-    return sum(1 for w in words if w.lower() not in _STOPWORDS)
+    return [w.lower() for w in _WORD_RE.findall(text)]
+
+
+def common_words(documents: Iterable[Iterable[str]], share: float = COMMON_SHARE) -> frozenset[str]:
+    """Words found in at least `share` of the documents (each an iterable of words)."""
+    df: Counter[str] = Counter()
+    n = 0
+    for doc in documents:
+        n += 1
+        df.update(set(doc))
+    return frozenset(w for w, k in df.items() if n and k / n >= share)
+
+
+def _count_tokens(episode_body: str, common: frozenset[str] = frozenset()) -> int:
+    """Count substantive words in an episode body: those not in `common`."""
+    return sum(1 for w in words(episode_body) if w not in common)
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -88,6 +95,7 @@ def should_extract(
     *,
     dup_threshold: float = DEFAULT_DUP_THRESHOLD,
     min_tokens: int = DEFAULT_MIN_TOKENS,
+    common: frozenset[str] = frozenset(),
 ) -> tuple[bool, str]:
     """Decide whether the episode warrants LLM extraction.
 
@@ -103,13 +111,15 @@ def should_extract(
     min_tokens:
         Minimum substantive-token count below which the episode is low-content
         (default 8).
+    common:
+        Words that do not count as content (common_words() over the owner's chats).
 
     Returns
     -------
     (True, "")        — extract (normal path)
     (False, reason)   — skip; reason is one of "low-content" or "near-dup"
     """
-    if _count_tokens(text) < min_tokens:
+    if _count_tokens(text, common) < min_tokens:
         return False, "low-content"
 
     if recent_embs:

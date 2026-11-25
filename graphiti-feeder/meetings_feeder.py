@@ -28,6 +28,9 @@ MEETINGS_DIR = os.path.join(VAULT_DIR, os.environ.get("MEETINGS_FOLDER", "Real M
 STATE_FILE = os.environ.get("MEETINGS_STATE_FILE", "/state/meetings-feeder-state.json")
 MAX_CHARS = int(os.environ.get("MEETINGS_MAX_CHARS", "9000"))
 NAMESPACE = "meetings"
+# The meeting note's own section names (suslik/meetings/server/app/render.py writes them).
+SPEAKERS_SECTION = "Speakers"
+TRANSCRIPT_SECTION = "Transcript"
 SELF_NAME = F.SELF_NAME
 
 _FM_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
@@ -94,11 +97,15 @@ def build_episode(path: str):
     if who:
         head.append(f"Speakers: {', '.join(who)}. {SELF_NAME} is the owner who recorded it.")
     parts = ["\n".join(head)]
-    for key in ("Summary", "Key points", "Decisions", "Action items"):
-        if sec.get(key):
-            parts.append(f"{key}:\n{sec[key]}")
+    # The summary is every section above the generated tail, which starts at the speakers section
+    # (render.py, generated_tail); the transcript is added below, cut to fit.
+    for key, text in sec.items():
+        if key == SPEAKERS_SECTION:
+            break
+        if text:
+            parts.append(f"{key}:\n{text}")
     body = "\n\n".join(parts)
-    transcript = re.sub(r"\*\*\[(\d{2}:\d{2}:\d{2})\] ([^*]+?):\*\*", r"[\1] \2:", sec.get("Transcript", ""))
+    transcript = re.sub(r"\*\*\[(\d{2}:\d{2}:\d{2})\] ([^*]+?):\*\*", r"[\1] \2:", sec.get(TRANSCRIPT_SECTION, ""))
     room = MAX_CHARS - len(body) - 40
     if transcript and room > 500:
         body += "\n\nTranscript (beginning):\n" + transcript[:room]

@@ -366,3 +366,11 @@ def test_render_day_contains_events_sorted():
     assert md.startswith("# 2021-03-14 — Calendar")
     assert md.index("Earlier") < md.index("Later")
     assert "09:00–10:00" in md
+
+
+def test_calendar_export_skips_googles_generated_calendars_by_id_not_name():
+    assert cal.generated_calendar({"id": "en.usa#holiday@group.v.calendar.google.com", "summary": "Jours fériés"})
+    assert cal.generated_calendar({"id": "addressbook#contacts@group.v.calendar.google.com"})
+    assert not cal.generated_calendar({"id": "owner@example.com", "summary": "Holidays"})
+    assert not cal.generated_calendar({"id": "abc123@group.calendar.google.com"})   # a calendar someone made
+    assert not cal.generated_calendar({})

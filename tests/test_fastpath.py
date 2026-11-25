@@ -12,7 +12,7 @@ import os
 import pytest
 
 # graphiti-feeder is on sys.path via conftest.py
-from fastpath import should_extract, _count_tokens, _cosine
+from fastpath import should_extract, _count_tokens, _cosine, common_words, words
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -66,9 +66,22 @@ def test_count_tokens_empty():
     assert _count_tokens("") == 0
 
 
-def test_count_tokens_only_stopwords():
+def test_count_tokens_only_common_words():
     body = "[2024-01-01 10:00] Alice: yes okay the and"
-    assert _count_tokens(body) == 0
+    assert _count_tokens(body, frozenset({"yes", "okay", "the", "and"})) == 0
+    assert _count_tokens(body) == 4          # nothing measured as common: every word counts
+
+
+def test_common_words_are_measured_by_document_frequency():
+    docs = [["the", "cat", "sat"], ["the", "dog"], ["the", "cat"], ["a", "bird"], ["the", "fish"]]
+    assert common_words(docs, share=0.5) == {"the"}
+    assert common_words(docs, share=0.4) == {"the", "cat"}
+    assert common_words([], share=0.2) == frozenset()
+
+
+def test_words_any_script_without_speaker_prefix():
+    body = "[2024-01-01 10:00] Alice Smith: Привет, ok мир https://x.org/abc 東京駅"
+    assert words(body) == ["привет", "мир", "東京駅"]
 
 
 def test_count_tokens_substantive():

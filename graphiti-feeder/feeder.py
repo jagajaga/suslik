@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,10 +39,14 @@ DEFAULT_LLM_MODEL = "gpt-4o-mini"
 
 _HEADER_RE = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+?)\*\* *$", re.M)
 _HTML_RE = re.compile(r"<[^>]+>")
-# media markers that carry no extractable text -> dropped
-_MEDIA_DROP_RE = re.compile(
-    r"^(🎤 Voice message|📎 (Media|File)|🖼 Photo|📷|🎥|📍 Location|GIF|Sticker)\b.*$"
-)
+# Media lines carry no extractable text and are dropped, recognised by the shape the renderers
+# give them (docs/VAULT_FORMAT.md, "Media lines"), never by their label text:
+#   a whole-line embed or link into the media store   ![label](…/media/…)  [label](…/media/…)
+#   the label line right above an <audio>/<video> player
+#   a label the renderer marked as not in the store     label _(missing)_
+_MEDIA_EMBED_RE = re.compile(r"^!?\[[^\]\n]*\]\([^)\s]*/media/[^)\s]*\)$")
+_MEDIA_PLAYER_RE = re.compile(r"^<(?:audio|video)\b", re.I)
+_MEDIA_MISSING_RE = re.compile(r"_\([^)]*\)_$")
 _FM_CHAT_ID_RE = re.compile(r"^chat_id:\s*(\d+)", re.M)
 _FM_ALIASES_RE = re.compile(r'^aliases:\s*\[\s*"([^"]+)"', re.M)
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.M)
@@ -97,9 +102,13 @@ class Episode:
 def clean_text(segment: str) -> str:
     """Strip HTML + contentless media markers; keep real text/captions/place names."""
     out_lines = []
-    for ln in segment.splitlines():
-        ln = _HTML_RE.sub("", ln).strip()
-        if not ln or _MEDIA_DROP_RE.match(ln):
+    lines = segment.splitlines()
+    for i, raw in enumerate(lines):
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if _MEDIA_EMBED_RE.match(raw.strip()) or _MEDIA_PLAYER_RE.match(nxt):
+            continue
+        ln = _HTML_RE.sub("", raw).strip()
+        if not ln or _MEDIA_MISSING_RE.search(ln):
             continue
         if ln.startswith("📍 "):  # a named location -> keep the place text
             ln = ln[2:].strip()
@@ -746,6 +755,44 @@ class GraphitiCoreSink:
 
 # --------------------------- CLI ---------------------------
 
+FASTPATH_COMMON_MAX_AGE = 7 * 86400   # the owner's filler words are re-measured weekly
+
+
+def fastpath_common_words(telegram_dir, state_file, now=None) -> frozenset:
+    """The owner's filler words for the fast-path: words in a large share of all chat-days
+    (fastpath.common_words), measured over every chat under telegram_dir and cached beside the
+    state file. A failure to measure leaves the set empty: every word then counts as content,
+    so the fast-path skips less, never more."""
+    import fastpath
+    now = time.time() if now is None else now
+    cache = Path(state_file).with_name("feeder-common-words.json")
+    try:
+        c = json.loads(cache.read_text(encoding="utf-8"))
+        if now - float(c["built"]) < FASTPATH_COMMON_MAX_AGE and c.get("share") == fastpath.COMMON_SHARE:
+            return frozenset(c["words"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        def chat_days():
+            for ref in discover_chats(telegram_dir):
+                days: dict[str, set] = {}
+                for m in parse_chat(ref).messages:
+                    days.setdefault(m.dt.strftime("%Y-%m-%d"), set()).update(fastpath.words(m.text))
+                yield from days.values()
+        common = fastpath.common_words(chat_days())
+    except (OSError, FeederError) as exc:
+        print(f"fastpath: could not measure common words ({exc}); counting every word", file=sys.stderr)
+        return frozenset()
+    try:
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"built": now, "share": fastpath.COMMON_SHARE, "words": sorted(common)},
+                                  ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cache)
+    except OSError as exc:
+        print(f"fastpath: could not cache common words ({exc})", file=sys.stderr)
+    return common
+
+
 def _build_parser():
     p = argparse.ArgumentParser(prog="graphiti-feeder",
                                 description="Ingest Telegram vault markdown into Graphiti (selective + incremental, real dates).")
@@ -991,6 +1038,7 @@ def main(argv=None, env=None, sink=None):
     _fastpath_on = (env.get("FEEDER_FASTPATH") or "").strip() not in ("", "0")
     if _fastpath_on:
         from fastpath import should_extract as _fp_should_extract, embed as _fp_embed
+        _fp_common = fastpath_common_words(telegram_dir, state_file)
         # Per-namespace recent-embedding window: namespace -> list[emb] (last ~50 kept)
         _fp_windows: dict[str, list] = {}
         _FP_WINDOW = 50    # how many recent embeddings to compare against per namespace
@@ -1119,7 +1167,7 @@ def main(argv=None, env=None, sink=None):
                         ep_emb = None
                     if ep_emb is not None:
                         recent = window + [ep_emb]   # candidate is the last element
-                        _fp_extract, _fp_reason = _fp_should_extract(ep.body, recent)
+                        _fp_extract, _fp_reason = _fp_should_extract(ep.body, recent, common=_fp_common)
                         if not _fp_extract:
                             print(f"  fastpath skip ({_fp_reason}) {ep.name}", flush=True)
                             # Advance window even for skipped episodes (keeps dup window accurate)

@@ -20,7 +20,7 @@ Read-only against Google (calendar.readonly); writes only Calendar/ in the vault
 Never touches the Telegram folder, the feeder, or the graph. Stdlib only. Idempotent: notes are
 regenerated deterministically from the full event set on every run.
 
-Usage: scripts/calendar-export.py [--accounts personal,work] [--exclude-calendar "Holidays.*"]
+Usage: scripts/calendar-export.py [--accounts personal,work] [--exclude-calendar "<name regex>"]
                                   [--upcoming-days 7] [--upcoming-only] [--dry-run]
 """
 import argparse
@@ -205,12 +205,22 @@ def render_day(date: str, recs: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Calendars Google generates for an account (public holidays of a country, contacts' birthdays,
+# week numbers) live under this domain, whatever the language of their name: they hold no events
+# of the owner's.
+GENERATED_CALENDAR_DOMAIN = "@group.v.calendar.google.com"
+
+
+def generated_calendar(cal: dict) -> bool:
+    return (cal.get("id") or "").endswith(GENERATED_CALENDAR_DOMAIN)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--accounts", default="", help="comma-separated labels (default: all linked)")
-    ap.add_argument("--exclude-calendar",
-                    default=r"Holidays|Birthdays|Week Numbers|Phases of the Moon|Праздники",
-                    help="regex of calendar names to skip")
+    ap.add_argument("--exclude-calendar", default="",
+                    help="regex of further calendar names to skip (Google's generated calendars, "
+                         "holidays, birthdays and week numbers, are always skipped)")
     ap.add_argument("--upcoming-days", type=int, default=7,
                     help="also export the next N days to data/calendar-upcoming.jsonl (0 = off)")
     ap.add_argument("--upcoming-only", action="store_true",
@@ -226,7 +236,7 @@ def main() -> None:
         tokens = {k: v for k, v in tokens.items() if k in want}
     if not tokens:
         sys.exit("no linked Google accounts found (GOOGLE_REFRESH_TOKEN_* in secrets.env)")
-    excl = re.compile(args.exclude_calendar, re.I)
+    excl = re.compile(args.exclude_calendar, re.I) if args.exclude_calendar else None
 
     upcoming_days = max(0, args.upcoming_days) or (7 if args.upcoming_only else 0)
     all_recs: list[dict] = []
@@ -244,7 +254,7 @@ def main() -> None:
             tzs[label] = account_timezone(tok)
         for cal in cals:
             name = cal.get("summaryOverride") or cal.get("summary") or cal.get("id", "?")
-            if excl.search(name):
+            if generated_calendar(cal) or (excl and excl.search(name)):
                 print(f"  ~ {name} (excluded)")
                 continue
             if not args.upcoming_only:

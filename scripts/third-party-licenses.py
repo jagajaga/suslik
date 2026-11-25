@@ -37,6 +37,7 @@ DEV_LOCKS = ("requirements-dev.txt", "requirements-reuse.txt")
 # ── licences, looked up by hand (SPDX identifiers) ───────────────────────────────────────
 PYPI = {
     "annotated-doc": "MIT", "annotated-types": "MIT", "anthropic": "MIT", "anyio": "MIT", "attrs": "MIT",
+    "babel": "BSD-3-Clause",
     "bleach": "Apache-2.0", "boolean-py": "BSD-2-Clause", "blessed": "MIT", "certifi": "MPL-2.0", "cffi": "MIT-0",
     "charset-normalizer": "MIT", "click": "BSD-3-Clause", "cryptography": "Apache-2.0 OR BSD-3-Clause",
     "editor": "MIT", "fastapi": "MIT", "gpsoauth": "MIT", "h11": "MIT", "httpcore": "BSD-3-Clause",

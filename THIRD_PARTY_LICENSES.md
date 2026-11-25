@@ -112,6 +112,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `anthropic` | 1.12.1, <1, ==0.84.0 | MIT | graphiti-feeder, graphiti/memgraph, suslik/meetings/server |
 | `anyio` | 4.16.0 | MIT | embedder, graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
+| `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graphiti/memgraph, stack/scheduler |
 | `bleach` | 6.4.0 | Apache-2.0 | whatsapp-importer |
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |

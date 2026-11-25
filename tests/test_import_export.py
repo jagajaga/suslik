@@ -84,7 +84,7 @@ def test_telegram_json_chat_round_trips_through_the_feeder_parser(vault):
         (utc(2024, 1, 1, 9, 2), BELLA, "ok"),
         (utc(2024, 1, 1, 9, 3), BELLA,
          "quoting you: \\**2024-01-01 08:00 · Alex Example** not a real header"),
-        (utc(2024, 1, 1, 9, 5), OWNER, "📎 plan.pdf _(missing)_ Trip plan"),
+        (utc(2024, 1, 1, 9, 5), OWNER, "Trip plan"),   # the missing-file label line is dropped, the caption kept
     ]
     text = note.read_text(encoding="utf-8")
     assert "**2024-01-01 09:01 · Alex Example**  \n🎤 Voice message · 0:18 _(missing)_\n" in text
@@ -195,7 +195,8 @@ def test_whatsapp_ios_group_zip_round_trips_through_the_feeder_parser(vault, tmp
         (utc(2023, 12, 31, 22, 16), OWNER, "Yes"),
         (utc(2024, 1, 1, 0, 5), BELLA, "midnight note"),                 # 12:05 AM
         (utc(2024, 1, 1, 9, 1), "Carl Madeup", "The view"),              # "<This message was edited>" removed
-        # 09:00 photo: label only. 09:02 "audio omitted" is the export's only marked notice, so
+        # 09:00 photo: a label marked missing, which the feeder drops (docs/VAULT_FORMAT.md,
+        # "Media lines"). 09:02 "audio omitted" is the export's only marked notice, so
         # nothing tells it from a deleted-message notice: it is dropped (wa_media_notices).
     ]
     text = note.read_text(encoding="utf-8")
