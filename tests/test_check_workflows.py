@@ -195,6 +195,19 @@ class Mutants(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("E2E secrets", r.stdout)
 
+    def test_named_secrets_to_a_called_workflow_are_not_every_secret(self):
+        # a caller passing secrets by name, and the callee declaring them under workflow_call
+        caller = ("name: x\non:\n  pull_request:\n  push:\njobs:\n  j:\n    uses: ./.github/workflows/b.yml\n"
+                  "    secrets:\n      KEY: ${{ secrets.KEY }}\n")
+        self.assertEqual(self.run_on(lambda s: caller, name="setup-e2e.yml").returncode, 0)
+        callee = ("name: b\non:\n  push:\n  workflow_call:\n    secrets:\n      KEY:\n        required: false\n"
+                  "jobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"$K\"\n"
+                  "        env:\n          K: ${{ secrets.KEY }}\n")
+        self.assertEqual(self.run_on(lambda s: callee, name="setup-e2e.yml").returncode, 0)
+        # but an E2E secret passed by name, or `inherit`, still reaches the rule
+        self.assert_e2e_fails(caller.replace("secrets.KEY", "secrets.E2E_KEY"))
+        self.assert_e2e_fails(caller.replace("    secrets:\n      KEY: ${{ secrets.KEY }}\n", "    secrets: inherit\n"))
+
     def test_a_secret_job_with_a_quoted_key_environment_is_accepted(self):
         ok = self.e2e_wf(on="  schedule:\n    - cron: '7 4 * * *'\n  workflow_dispatch:\n",
                          env="\n      'name': 'Setup-E2E'")

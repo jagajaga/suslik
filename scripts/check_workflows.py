@@ -122,9 +122,13 @@ def strings(node):
         yield node
     elif isinstance(node, dict):
         for k, v in node.items():
-            yield from strings(k)
-            if k == "secrets" and isinstance(v, str):
-                yield "secrets"          # `secrets: inherit` passes every secret to a called workflow
+            if k == "secrets":
+                # `secrets: inherit` passes every secret to a called workflow; a mapping names each one (its
+                # values, `${{ secrets.X }}`, are read below), so the key alone is not every secret.
+                if not isinstance(v, dict):
+                    yield "secrets"
+            else:
+                yield from strings(k)
             yield from strings(v)
     elif isinstance(node, list):
         for v in node:
