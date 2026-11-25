@@ -621,7 +621,8 @@ test('quick actions: each one routes to its own ask, in the language of its labe
   const catchup = askMessage({ ...base, action: 'catchup', question: QUICK.catchup.label }).split('Quick action:')[1];
   assert.match(catchup, /\[01:10\] Me \(Alex\): Who signs the contract\?\n\[01:20\] Them: Ann will send the draft by Friday\./);
   assert.doesNotMatch(catchup, /forty thousand/);
-  assert.match(catchup, /2–3 short lines/);
+  assert.match(catchup, /Retell only these lines, in 2–3 short lines/);
+  assert.match(catchup, /Nothing said before 00:30, even if it is related\./);
   // Language: the label's (Russian buttons → Russian answers); questions to ask: the call's own language.
   assert.match(askMessage({ ...base, action: 'summary', question: 'Итоги на сейчас' }), /"Решения:".*In Russian;/);
   assert.match(askMessage({ ...base, action: 'summary', question: 'Summarize so far' }), /"Decisions:".*In English;/);

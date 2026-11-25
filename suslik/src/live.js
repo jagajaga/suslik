@@ -95,7 +95,7 @@ export const QUICK = {
   },
   catchup: {
     label: 'Catch up (last 1 min)',
-    ask: ({ lang, window, lines }) => `Quick action: catch up. He looked away; this is what was said in the last minute of the ${window.mode}, ${clock(window.from)}–${clock(window.to)} by the transcript:\n${lines}\n\nRetell only this minute in 2–3 short lines, each starting with "• ": who said what, numbers, names and asks kept exact, each line with its [mm:ss]. In ${lang}; no intro, no tools.`,
+    ask: ({ lang, window, lines }) => `Quick action: catch up. He looked away; this is what was said in the last minute of the ${window.mode}, ${clock(window.from)}–${clock(window.to)} by the transcript:\n${lines}\n\nRetell only these lines, in 2–3 short lines (about 20 words each), each starting with "• ": who said what, numbers, names and asks kept exact, each with its [mm:ss]. Nothing said before ${clock(window.from)}, even if it is related. In ${lang}; no intro, no tools.`,
   },
   summary: {
     label: 'Summarize so far',
