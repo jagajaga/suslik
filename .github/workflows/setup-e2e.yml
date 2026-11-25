@@ -195,17 +195,29 @@ jobs:
       # Docker's bridge network, it sees only its own eth0. Only the browser is there: a Playwright
       # server from this job's own node_modules (npm ci, so server and client are the same version;
       # the image is that version's, pinned by digest), as the runner's uid, published on the host's
-      # loopback only. Each connection gets a browser of its own. bin/run.mjs connects to it
-      # (lib/browser.mjs); the harness, its secrets, the page it serves, screenshots and cleanup stay
-      # here. Started just before the run, removed by the always() step below.
+      # loopback only. bin/run.mjs connects to it (lib/browser.mjs); the harness, its secrets, the page
+      # it serves, screenshots and cleanup stay here. Started just before the run, removed by the
+      # always() step below.
+      # The server has no login: whoever can reach its port and knows its path drives the browser, and
+      # this box is shared. So its path is a random 256-bit secret (bin/browser-server.mjs, which
+      # chromium.launchServer serves under it) that is in no argv (`ps` on the host lists the
+      # container's processes too), no environment and no log: it goes through a 0600 file in
+      # RUNNER_TEMP, mounted read-only at /run/ws-path, which the container's entry and the harness
+      # (E2E_BROWSER_WS_FILE) read. The entry refuses to start without it; the step checks that the
+      # server answers no WebSocket on the bare root. The always() step below deletes the file.
       - name: Start Chromium in the Playwright image
         timeout-minutes: 5
         run: |
           set -euo pipefail
           name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          wsfile="$RUNNER_TEMP/browser-ws-path"
+          ( umask 077; rm -f "$wsfile"; node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex') + '\n')" > "$wsfile" )
+          chmod 600 "$wsfile"
+          [ "$(stat -c %a "$wsfile")" = 600 ] && [ "$(wc -c < "$wsfile")" -ge 65 ] || { echo "::error::the server's secret path file is not 0600 or too short"; exit 1; }
           docker run -d --rm --init --ipc=host --memory=4g --name "$name" \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/node_modules:/pw/node_modules:ro" -p 127.0.0.1::3000 \
-            "$PLAYWRIGHT_IMAGE" node /pw/node_modules/playwright/cli.js run-server --port 3000 --host 0.0.0.0 >/dev/null
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/node_modules:/pw/node_modules:ro" \
+            -v "$PWD/bin/browser-server.mjs:/pw/browser-server.mjs:ro" -v "$wsfile:/run/ws-path:ro" -p 127.0.0.1::3000 \
+            "$PLAYWRIGHT_IMAGE" node /pw/browser-server.mjs >/dev/null
           for _ in $(seq 60); do
             if docker logs "$name" 2>&1 | grep -q '^Listening on '; then break; fi
             sleep 1
@@ -214,7 +226,13 @@ jobs:
             || { docker logs "$name" 2>&1 | tail -20; echo "::error::the Playwright server did not start"; exit 1; }
           port="$(docker port "$name" 3000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)"
           [ -n "$port" ] || { echo "::error::the Playwright server is not published on 127.0.0.1"; exit 1; }
+          # the bare root is not the server: a WebSocket upgrade there must not succeed
+          nonce="$(head -c 16 /dev/urandom | base64)"
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: $nonce" "http://127.0.0.1:$port/" || true)"
+          [ "$code" != 101 ] || { echo "::error::the Playwright server accepts a WebSocket without its secret path"; exit 1; }
           echo "E2E_BROWSER_WS=ws://127.0.0.1:$port/" >> "$GITHUB_ENV"
+          echo "E2E_BROWSER_WS_FILE=$wsfile" >> "$GITHUB_ENV"
           echo "browser container $name: image $(docker inspect -f '{{.Config.Image}}' "$name"), network $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name"), interfaces: $(docker exec "$name" ls /sys/class/net | tr '\n' ' ')"
       # 75 min, so that the cleanup below still has its 10 inside the job's 90.
       - name: Run the scenarios
@@ -264,11 +282,13 @@ jobs:
         run: |
           name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker rm -f "$name" >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/browser-ws-path"
           if [ -n "$(docker ps -aq --filter "name=^/${name}\$")" ]; then
             echo "::error::the browser's container $name is still there"
             exit 1
           fi
-          echo "no container $name is left"
+          [ ! -e "$RUNNER_TEMP/browser-ws-path" ] || { echo "::error::the server's secret path file is still there"; exit 1; }
+          echo "no container $name is left, and no secret path file"
       # Then what the whole project holds: nothing but the marker key, or the run fails and lists the
       # leftovers (ids, names, labels; the sweep deletes them). Deletes nothing itself.
       - name: The test project afterwards (nothing but the marker key)

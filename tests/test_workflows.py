@@ -388,13 +388,20 @@ def test_the_setup_e2e_browser_runs_in_the_playwright_image_and_is_always_remove
     name = 'name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
     assert name in start["run"] and name in remove["run"]
     # the server is the job's own npm ci'd Playwright (the client's version), published on the loopback only
-    assert '-v "$PWD/node_modules:/pw/node_modules:ro"' in start["run"] and "node /pw/node_modules/playwright/cli.js run-server" in start["run"]
+    assert '-v "$PWD/node_modules:/pw/node_modules:ro"' in start["run"] and "node /pw/browser-server.mjs" in start["run"]
+    # the server's path is its password: a random 0600 file mounted read-only, in no argv, env var or log
+    assert "run-server" not in start["run"] and "--path" not in start["run"] and "--env-file" not in start["run"]
+    assert "umask 077" in start["run"] and "randomBytes(32)" in start["run"] and 'chmod 600 "$wsfile"' in start["run"]
+    assert '-v "$wsfile:/run/ws-path:ro"' in start["run"] and 'E2E_BROWSER_WS_FILE=$wsfile' in start["run"]
+    assert "cat " not in start["run"] and "echo \"$(" not in start["run"]
+    assert "set -x" not in start["run"] and "-e E2E_BROWSER" not in start["run"] and "ws-path" not in str(run.get("env", ""))
     assert "-p 127.0.0.1::3000" in start["run"] and "--network" not in start["run"]
     assert '--user "$(id -u):$(id -g)"' in start["run"] and '"$PLAYWRIGHT_IMAGE"' in start["run"] and "--rm" in start["run"]
     assert 'echo "E2E_BROWSER_WS=ws://127.0.0.1:$port/" >> "$GITHUB_ENV"' in start["run"]
     assert GATE_STEPS[-1] in names and names.index(GATE_STEPS[-1]) < names.index(start["name"]) == names.index(run["name"]) - 1
     # no Chromium on the host, and none the run could fall back to
     assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text
+    assert 'rm -f "$RUNNER_TEMP/browser-ws-path"' in remove["run"]
     assert remove["if"] == "always()" and 'docker rm -f "$name"' in remove["run"] and "docker system prune" not in text and "container prune" not in text
     assert names.index(remove["name"]) > names.index(run["name"])
     assert names.index(remove["name"]) < names.index("The test project afterwards (nothing but the marker key)")

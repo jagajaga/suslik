@@ -14,6 +14,11 @@ import {main, summaryTable, aiProviderName, addressFrom, AI_PROVIDERS, DEFAULT_A
 import {startFakeHetzner} from '../fixtures/fakes.mjs';
 import {cleanup} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
+import {mkdtempSync as mkdtempSyncWs, writeFileSync as writeFileSyncWs} from 'node:fs';
+
+// the secret path file of the container's server (lib/browser.mjs)
+const WS_FILE = path.join(mkdtempSyncWs(path.join(os.tmpdir(), 'run-wspath-')), 'ws-path');
+writeFileSyncWs(WS_FILE, `${'wspath-test-'.padEnd(48, 'x')}\n`, {mode: 0o600});
 
 const required = process.env.E2E_REQUIRE_BROWSER === '1';
 const pw = await import('@playwright/test').catch(() => null);
@@ -126,7 +131,7 @@ test('a real run needs the Playwright server of the container, on the loopback',
   assert.match(none.log, /missing environment: E2E_BROWSER_WS/);
   assert.equal(none.fetched, 0);
   for (const ws of ['ws://10.0.0.5:3000/', 'http://127.0.0.1:3000/', 'ws://127.0.0.1/', 'not a url']) {
-    const r = await realRunEnv({...keys, E2E_BROWSER_WS: ws});
+    const r = await realRunEnv({...keys, E2E_BROWSER_WS: ws, E2E_BROWSER_WS_FILE: WS_FILE});
     assert.equal(r.code, 2, ws);
     assert.equal(r.summary.aborted, 'environment', ws);
     assert.match(r.log, /E2E_BROWSER_WS/, ws);
@@ -135,7 +140,7 @@ test('a real run needs the Playwright server of the container, on the loopback',
 });
 
 test('E2E_AI_PROVIDER requires only its own key and names it when missing', async () => {
-  const common = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-3', E2E_BROWSER_WS: 'ws://127.0.0.1:9/'};
+  const common = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-3', E2E_BROWSER_WS: 'ws://127.0.0.1:9/', E2E_BROWSER_WS_FILE: WS_FILE};
   for (const [provider, given, missing] of [
     [undefined, {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
     ['openai', {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
@@ -368,7 +373,7 @@ test('a run that fails building its assets writes the summary and does not fail 
   const fetch = (url, init) => globalThis.fetch(String(url).replace('https://api.hetzner.cloud/v1', hetzner.url), init);
   try {
     const code = await main(['--scenarios', 'cloud', '--source', 'ref', '--summary', summaryFile], {
-      env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-2', E2E_BROWSER_WS: 'ws://127.0.0.1:9/'},
+      env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-2', E2E_BROWSER_WS: 'ws://127.0.0.1:9/', E2E_BROWSER_WS_FILE: WS_FILE},
       repoRoot: dir, exec, fetch, stdout: (l) => lines.push(l), stderr: (l) => lines.push(l),
     });
     const log = lines.join('\n');

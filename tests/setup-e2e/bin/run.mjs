@@ -7,7 +7,8 @@
 // E2E_ANTHROPIC_API_KEY (only the chosen provider's is required), E2E_FETCH_TOKEN, E2E_RUN_ID,
 // E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (unset: one of ROTATION, by day), E2E_TIMEOUT_MIN (60),
 // E2E_LINUX_MIN_GB (4), E2E_BROWSER_WS (a real run: ws://127.0.0.1:PORT/ of the Playwright server in
-// the container that runs Chromium, lib/browser.mjs; a dry run without it launches Chromium here);
+// the container that runs Chromium) and E2E_BROWSER_WS_FILE (the file holding its secret path; never
+// printed), lib/browser.mjs; a dry run without it launches Chromium here);
 // empty counts as unset.
 // Exit 0 only if every scenario passed and nothing is left in the test project; 2 on bad usage.
 // Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
@@ -32,7 +33,7 @@ import * as checks from '../lib/checks.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
 import {createVm, diagnose, runSetupCommand, sampleVm, ssh, timings, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
-import {BROWSER_WS, browserEndpoint, startBrowser} from '../lib/browser.mjs';
+import {BROWSER_WS, BROWSER_WS_FILE, browserEndpoint, startBrowser} from '../lib/browser.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
 import {probeServer} from '../lib/probe.mjs';
@@ -663,7 +664,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     }
     // only the chosen provider's key: a run on OpenAI needs no Anthropic key, and the other way round
     // and the Playwright server in the container that runs the browser (lib/browser.mjs)
-    const wanted = ['E2E_HCLOUD_TOKEN', provider.variable, 'E2E_RUN_ID', BROWSER_WS];
+    const wanted = ['E2E_HCLOUD_TOKEN', provider.variable, 'E2E_RUN_ID', BROWSER_WS, BROWSER_WS_FILE];
     const absent = wanted.filter((k) => !get(k));
     if (absent.length) {
       err(`missing environment: ${absent.join(', ')}${absent.includes(provider.variable) ? ` (E2E_AI_PROVIDER is ${providerName})` : ''}`);
