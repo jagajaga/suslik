@@ -81,7 +81,7 @@ def _read(root: str, rel: str) -> list[str]:
 
 
 def compose_services(root: str = ROOT, rel: str = COMPOSE) -> dict[str, dict]:
-    """service -> {image, line, build: {context, dockerfile, args}} from a compose file.
+    """service -> {image, line, profiles, build: {context, dockerfile, args}} from a compose file.
 
     A line reader, not a YAML parser: the helpers that need this run where PyYAML is not
     installed (the installer, the scheduler image). It understands this file's shape — two
@@ -100,10 +100,10 @@ def compose_services(root: str = ROOT, rel: str = COMPOSE) -> dict[str, dict]:
             top, svc, section = text.split(":")[0], None, []
             m = re.match(r"(x-[\w-]+):\s*&(\w+)", text)
             if m:
-                svc = anchors.setdefault(m.group(2), {"build": None})
+                svc = anchors.setdefault(m.group(2), {"build": None, "profiles": []})
             continue
         if top == "services" and indent == 2 and text.endswith(":"):
-            svc = out.setdefault(text[:-1], {"build": None})
+            svc = out.setdefault(text[:-1], {"build": None, "profiles": []})
             section = []
             continue
         if svc is None:
@@ -116,6 +116,9 @@ def compose_services(root: str = ROOT, rel: str = COMPOSE) -> dict[str, dict]:
                 for k in ("image", "line"):
                     if k in anchors[value[1:]]:
                         svc.setdefault(k, anchors[value[1:]][k])
+                svc["profiles"] = svc["profiles"] or list(anchors[value[1:]]["profiles"])
+            elif key == "profiles":
+                svc["profiles"] = re.findall(r"[\w.-]+", value)
             elif key == "image":
                 svc["image"], svc["line"] = value, n
             elif key == "build":

@@ -21,6 +21,7 @@ def _load(name, rel):
 sb = _load("setup_boot", "scripts/setup_boot.py")
 status = _load("setup_status_t", "stack/setup/status.py")
 installer = _load("installer_t", "scripts/installer.py")
+pins_mod = _load("pins_t", "scripts/pins.py")
 
 CODE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST"[:52]
 ANTHROPIC = "sk-ant-api03-SECRETSECRETSECRET"
@@ -86,7 +87,7 @@ class World:
                             signin=signin or (lambda *a: self.signed.append(a[0]) or self.signed_at.append(len(self.fake.calls))),
                             chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
                             root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud),
-                            key_check=self.check_key)
+                            key_check=self.check_key, spawn=lambda fn: fn())
 
     def check_key(self, url, headers):
         self.key_checks.append((url, headers))
@@ -231,6 +232,67 @@ def test_install_order_and_the_proxy_leaves_before_the_stack_takes_the_ports(tmp
     rm_edge = w.fake.index("rm", "-f", "suslik-setup-edge", start=build)
     rm_status = w.fake.index("rm", "-f", "suslik-setup-status", start=build)
     assert installs[0] < build < rm_edge < installs[1] and build < rm_status < installs[1]
+
+
+def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_else():
+    refs = sb.prefetch_refs()
+    names = [r.split("@")[0] for r in refs]
+    assert all("@sha256:" in r for r in refs) and len(refs) == len(set(refs))
+    # the assistant's base image (about 1.2 GB), the graph database, the proxies and the status server
+    assert any(n.startswith("ghcr.io/openclaw/openclaw:") for n in names)
+    assert any(n.startswith(p) for n in names for p in ("memgraph/memgraph:",)) and any(n.startswith("caddy:") for n in names)
+    assert any(n.startswith("zepai/knowledge-graph-mcp:") for n in names)   # graphiti-mcp is built from it
+    assert any(n.startswith("node:") for n in names)                        # the Suslik server is built from it
+    # nothing of a module a set-up server does not run
+    assert not any(n.startswith(p) for n in names for p in ("couchdb:", "authelia/", "rclone/", "denoland/"))
+    run, other = set(), set()
+    for svc in pins_mod.compose_services().values():
+        ref = pins_mod.defaults(svc.get("image", ""))
+        if "@sha256:" in ref and not svc["build"]:
+            (run if not svc["profiles"] or set(svc["profiles"]) & set(sb.SETUP_PROFILES) else other).add(ref)
+    assert run <= set(refs)
+    # what only other modules run is left out (tailscale stays: the assistant's image copies its CLI)
+    assert not {r for r in other - run if not r.startswith("tailscale/")} & set(refs)
+
+
+def test_prefetch_starts_once_after_the_boot_containers_and_finishes_before_the_build(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    pulls = [i for i, c in enumerate(w.fake.calls) if c[:2] == ["docker", "pull"]]
+    assert len(pulls) == len(sb.prefetch_refs())
+    edge = w.fake.index("run", "suslik-setup-edge")
+    assert edge < min(pulls) and max(pulls) < w.fake.index("stack", "build")
+    w.boot.certificate()                       # a retried certificate step does not pull again
+    assert len([c for c in w.fake.calls if c[:2] == ["docker", "pull"]]) == len(pulls)
+    log = (w.private / "logs" / "prefetch.log").read_text()
+    assert "docker pull -q ghcr.io/openclaw/openclaw:" in log and "exit 0 after" in log
+    install = (w.private / "logs" / "install.log").read_text()     # each command says how long it took
+    assert install.count("exit 0 after ") == len([l for l in install.splitlines() if l.startswith("$ ")]) >= 4
+
+
+def test_an_unreadable_compose_file_only_means_nothing_is_pulled_ahead(tmp_path, monkeypatch):
+    w = World(tmp_path, cloud=ANSWERS)
+    def broken(root):
+        raise OSError("no such file")
+    monkeypatch.setattr(sb, "prefetch_refs", broken)
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+    assert not any(c[:2] == ["docker", "pull"] for c in w.fake.calls)
+    assert "nothing pulled ahead: OSError" in (w.private / "logs" / "prefetch.log").read_text()
+
+
+def test_a_failing_or_hanging_prefetch_never_stops_setup(tmp_path):
+    later = []
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.spawn = later.append                # never run: the pulls hang
+    w.fake.rules.append((lambda a: a[:2] == ["docker", "pull"], (1, "toomanyrequests")))
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True   # the install waited its bounded time, then built
+    assert w.fake.index("stack", "build") >= 0
+    assert w.t[0] - 1_000_000 >= sb.PREFETCH_WAIT
+    for pull in later:                         # and the pulls, failing, are only logged
+        pull()
+    assert "exit 1 after" in (w.private / "logs" / "prefetch.log").read_text()
 
 
 def test_compose_env_is_rendered_before_the_images_are_fetched(tmp_path):

@@ -24,6 +24,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -44,6 +45,10 @@ HEALTH_WAIT = 20 * 60
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
 STEPS = ("certificate", "install", "database", "assistant", "suslik")
+# The compose profiles a set-up server runs (scripts/stack: MODULES suslik, its public name, the
+# graph's embedder); services without a profile always run.
+SETUP_PROFILES = ("suslik", "public", "embedder")
+PREFETCH_WAIT = 15 * 60
 TAIL_LINES = 40
 NOT_PUBLIC = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")]
@@ -65,6 +70,7 @@ installer = _load("suslik_installer", "scripts/installer.py")
 stack_init = _load("suslik_stack_init", "scripts/stack-init.py")
 signin_mod = _load("suslik_subscription_signin", "scripts/subscription_signin.py")
 status_mod = _load("suslik_setup_status", "stack/setup/status.py")
+pins = _load("suslik_pins", "scripts/pins.py")
 SetupDir = status_mod.SetupDir
 run_signin = signin_mod.run_signin
 SigninRefused = signin_mod.SigninRefused
@@ -137,6 +143,27 @@ def redact(text: str, secrets: list[str]) -> str:
     def line(m: re.Match) -> str:
         return f"{m.group(1)}=[hidden]" if installer.SECRET_NAME.search(m.group(2)) else m.group(0)
     return re.sub(r"^(\s*(?:export\s+)?([A-Z][A-Z0-9_]*))=.*$", line, text, flags=re.M)
+
+
+def prefetch_refs(root: str = ROOT) -> list[str]:
+    """The pinned third-party images the install step needs: what the services of a set-up server run,
+    and what the stack's own images are built from. Pulled while the certificate step waits, so the
+    install starts with them on disk (the assistant's base image alone is about 1.2 GB compressed)."""
+    refs: list[str] = []
+    for svc in pins.compose_services(root).values():
+        if svc["profiles"] and not set(svc["profiles"]) & set(SETUP_PROFILES):
+            continue
+        build = svc.get("build")
+        if build is None:
+            refs.append(pins.defaults(svc.get("image", "")))
+        elif "$" not in build["context"]:
+            refs += [ref for ref, _ in pins.dockerfile_images(root, os.path.join(build["context"], build["dockerfile"]))]
+    pinned = [r for r in refs if re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}", r)]
+    return list(dict.fromkeys(pinned))
+
+
+def _spawn(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
 
 
 def certificate_ready(name: str, connect) -> bool:
@@ -214,7 +241,8 @@ class Owned:
 class Boot:
     def __init__(self, setup, code: str, run, connect, sleep, clock, signin=run_signin, *,
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
-                 post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None):
+                 post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
+                 spawn=None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -234,6 +262,8 @@ class Boot:
         self.root, self.data_root, self.cloud_answers = root, data_root, cloud_answers
         self.post = post or signin_mod.real_post
         self.key_check = key_check or real_key_check
+        self.spawn = spawn or _spawn
+        self.prefetching: list[threading.Event] | None = None   # one per image being pulled ahead
         self.public_name = ""
         self.server_name = ""
         self.external = False
@@ -269,14 +299,19 @@ class Boot:
         return os.path.join(d, step + ".log")
 
     def _log(self, text: str) -> None:
-        fd = os.open(self._log_path(self.step), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        self._log_to(self.step, text)
+
+    def _log_to(self, name: str, text: str) -> None:
+        fd = os.open(self._log_path(name), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(redact(text, self.secrets).rstrip("\n") + "\n")
 
     def command(self, argv: list[str], what: str, check: bool = True, input: str | None = None) -> tuple[int, str]:
+        started = self.clock()
         rc, out = self.run(argv, input=input) if input is not None else self.run(argv)
         self._log("$ " + " ".join(argv))
         self._log(out or "")
+        self._log(f"exit {rc} after {int(self.clock() - started)} s")
         if check and rc != 0:
             raise BootError(f"{what} failed (exit {rc})")
         return rc, out or ""
@@ -328,10 +363,12 @@ class Boot:
             if not self.public_name or not self._port.isdigit():
                 raise BootError("SUSLIK_TLS=external needs SUSLIK_PUBLIC_NAME and SUSLIK_HTTP_PORT")
             self._start_boot()
+            self.prefetch()
             self.server_name = self.public_name
             return
         self.public_name = cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(public_ipv4(self.run))
         self._start_boot()
+        self.prefetch()
         names = [n for n in (self.public_name, installer.fallback_name(self.public_name)) if n]
         found: list[str] = []
         def ok() -> bool:
@@ -339,6 +376,39 @@ class Boot:
             return bool(found)
         self.wait_for("the HTTPS certificate", ok, CERTIFICATE_WAIT)
         self.server_name = found[0]
+
+    def prefetch(self) -> None:
+        """Start pulling the images the install step needs, each in the background, once per run.
+        Best effort: a pull that fails here is only logged, and the install step fetches the image
+        itself."""
+        if self.prefetching is not None:
+            return
+        self.prefetching = []
+        try:
+            refs = prefetch_refs(self.root)
+        except (OSError, ValueError, KeyError) as e:
+            self._log_to("prefetch", f"nothing pulled ahead: {type(e).__name__}")
+            return
+        for ref in refs:
+            done = threading.Event()
+            self.prefetching.append(done)
+            def pull(ref=ref, done=done) -> None:
+                try:
+                    started = self.clock()
+                    rc, out = self.run(["docker", "pull", "-q", ref])
+                    self._log_to("prefetch", f"$ docker pull -q {ref}\n{(out or '').strip()}\nexit {rc} after {int(self.clock() - started)} s")
+                except Exception as e:      # a background pull never stops setup
+                    self._log_to("prefetch", f"docker pull {ref}: {type(e).__name__}")
+                finally:
+                    done.set()
+            self.spawn(pull)
+
+    def _prefetched(self) -> None:
+        """Wait (a bounded time) for the pulls started ahead: an image the build starts from while it
+        is still being pulled would be downloaded a second time."""
+        deadline = self.clock() + PREFETCH_WAIT
+        while any(not e.is_set() for e in self.prefetching or []) and self.clock() < deadline:
+            self.sleep(1)
 
     def _start_boot(self) -> None:
         """The boot status container (and, with our own certificate, the boot proxy)."""
@@ -443,6 +513,7 @@ class Boot:
             self.command([sys.executable, os.path.join(self.root, "scripts", "stack-init.py")],
                          "preparing the stack")
             settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+            self._prefetched()
             self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
                          "getting the images")
             self._stop_boot()

@@ -27,6 +27,7 @@ CHECKOUT=${SUSLIK_CHECKOUT:-/opt/suslik}
 ANSWERS=${SUSLIK_ANSWERS_FILE:-/etc/suslik/answers.env}
 OS_RELEASE=${SUSLIK_OS_RELEASE:-/etc/os-release}
 APT_DIR=${SUSLIK_APT_DIR:-/etc/apt}
+DOCKER_ETC=${SUSLIK_DOCKER_ETC:-/etc/docker}
 MEMINFO=${SUSLIK_MEMINFO:-/proc/meminfo}
 FSTAB=${SUSLIK_FSTAB:-/etc/fstab}
 SWAPFILE=${SUSLIK_SWAPFILE:-/suslik.swap}
@@ -222,8 +223,27 @@ step_docker() {
     printf 'deb [arch=%s signed-by=%s] https://download.docker.com/linux/%s %s stable\n' \
       "$arch" "$keyring" "$ID" "$VERSION_CODENAME" >"$APT_DIR/sources.list.d/docker.list"
   fi
+  docker_store
   act apt-get update
   act apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+}
+
+# A Docker installed here keeps its images in the classic overlay2 store, not the containerd store
+# Docker 29 picks for a new installation: that one compresses every layer the install step builds
+# (2.5 GB for the embedder alone) and keeps a compressed copy of every image beside the unpacked
+# one. Building the stack took 231 s instead of 263 s, and 233 s instead of 362 s (2 CPUs, the same
+# host at the same time), and the images take a third less disk. Written before the package starts
+# the daemon, and never over a configuration that is already there.
+docker_store() {
+  if [ -e "$DOCKER_ETC/daemon.json" ]; then
+    echo "Keeping $DOCKER_ETC/daemon.json"
+  elif [ -n "$DRY" ]; then
+    echo "would write $DOCKER_ETC/daemon.json: the classic image store"
+  else
+    install -m 0755 -d "$DOCKER_ETC"
+    printf '{\n  "features": {"containerd-snapshotter": false}\n}\n' >"$DOCKER_ETC/daemon.json"
+    chmod 644 "$DOCKER_ETC/daemon.json"
+  fi
 }
 
 # -- fetch ------------------------------------------------------------------------------------

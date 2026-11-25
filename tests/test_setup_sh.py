@@ -71,7 +71,8 @@ def env(tmp_path):
     e = {"PATH": f"{bindir}:/usr/bin:/bin", "STUB_LOG": str(log), "SUSLIK_DRY_RUN": "1",
          "SUSLIK_SETUP_STATE": str(tmp_path / "state"), "SUSLIK_CHECKOUT": str(tmp_path / "opt"),
          "SUSLIK_ANSWERS_FILE": str(tmp_path / "answers.env"), "SUSLIK_OS_RELEASE": str(osr),
-         "HOME": str(tmp_path), "SUSLIK_MEMINFO": str(tmp_path / "meminfo"), "SUSLIK_FSTAB": str(tmp_path / "fstab")}
+         "HOME": str(tmp_path), "SUSLIK_MEMINFO": str(tmp_path / "meminfo"), "SUSLIK_FSTAB": str(tmp_path / "fstab"),
+         "SUSLIK_DOCKER_ETC": str(tmp_path / "docker-etc")}
     (tmp_path / "meminfo").write_text("MemTotal:        3905000 kB\nSwapTotal:       1048572 kB\n")
     return type("E", (), {"script": path, "env": e, "state": tmp_path / "state", "log": log, "tmp": tmp_path})
 
@@ -245,6 +246,30 @@ def test_docker_key_with_the_pinned_fingerprint_is_installed(env):
     assert (env.tmp / "apt" / "sources.list.d" / "docker.list").read_text().startswith("deb [arch=amd64 signed-by=")
     assert (env.tmp / "apt" / "keyrings" / "docker.gpg").exists()
     assert "docker-ce docker-ce-cli containerd.io docker-compose-plugin" in env.log.read_text()
+
+
+def test_a_docker_installed_here_uses_the_classic_image_store(env):
+    import json
+    docker_run(env, gpg_out(FPR))
+    assert "docker done" in progress(env)
+    daemon = env.tmp / "docker-etc" / "daemon.json"
+    assert json.loads(daemon.read_text()) == {"features": {"containerd-snapshotter": False}}
+    assert oct(daemon.stat().st_mode & 0o777) == "0o644"
+
+
+def test_an_existing_docker_configuration_is_never_replaced(env):
+    (env.tmp / "docker-etc").mkdir()
+    (env.tmp / "docker-etc" / "daemon.json").write_text('{"log-driver": "local"}\n')
+    docker_run(env, gpg_out(FPR))
+    assert "docker done" in progress(env)
+    assert (env.tmp / "docker-etc" / "daemon.json").read_text() == '{"log-driver": "local"}\n'
+    assert "docker-ce" in env.log.read_text()
+
+
+def test_a_docker_that_is_already_there_is_left_alone(env):
+    r = run(env, CODE, extra={"SUSLIK_DRY_RUN": "", "SUSLIK_APT_DIR": str(env.tmp / "apt")})
+    assert "docker done" in progress(env), r.stderr
+    assert not (env.tmp / "docker-etc").exists()
 
 
 def test_docker_key_with_another_fingerprint_fails_the_step(env):

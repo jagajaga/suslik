@@ -137,3 +137,54 @@ test('sampleVm logs one line per sample, keeps the last ones in full and stops',
   assert.ok(lines.some((l) => /no answer over ssh \(exit 255\)/.test(l)));
   assert.ok(!lines.some((l) => l.includes('memgraph')), 'the log line is the first line only');
 });
+
+test('timings reads the steps, the install commands and the transcript shape, never a text', async (t) => {
+  const {timings, TIMINGS, TRANSCRIPT_SHAPE} = await import('../lib/linux-vm.mjs');
+  const calls = [];
+  const sshFn = async (ip, key, cmd, opts = {}) => {
+    calls.push({cmd, input: opts.input});
+    return {code: 0, stdout: cmd === TIMINGS ? '== setup steps\n1795000000 install done\n' : '== transcript\n'};
+  };
+  const text = await timings({ssh: sshFn, ip: '203.0.113.9', keyPath: '/k'});
+  assert.deepEqual(calls.map((c) => c.cmd), [TIMINGS, 'python3 -I -']);
+  assert.equal(calls[1].input, TRANSCRIPT_SHAPE);
+  assert.match(text, /install done/);
+
+  // the shape script itself, against a transcript that holds a secret in every text it has
+  const python = await new Promise((resolve) => execFile('python3', ['-c', 'import sqlite3'], (e) => resolve(!e)));
+  if (!python) return t.skip('no python3 with sqlite3 here');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'shape-'));
+  try {
+    const db = path.join(dir, 'agent.sqlite');
+    const secret = 'SECRET-TEXT-NEVER-LOGGED';
+    const events = [
+      {type: 'session'},
+      {type: 'message', message: {role: 'user', content: `pong ${secret}`}},
+      {type: 'message', message: {role: 'assistant', content: [{type: 'thinking', thinking: secret}, {type: 'toolCall', name: 'read', arguments: {path: secret}}], usage: {input: 1200, output: 30, cost: {total: 0.1}}, stopReason: 'toolUse'}},
+      {type: 'message', message: {role: 'toolResult', toolName: 'read', content: [{type: 'text', text: secret}]}},
+      {type: 'custom', customType: 'model-snapshot', data: {secret}},
+    ];
+    const sql = [
+      'create table transcript_events (session_id text, seq integer, event_json text, created_at integer);',
+      'create table trajectory_runtime_events (session_id text, seq integer, event_json text, created_at integer);',
+      ...events.map((e, i) => `insert into transcript_events values ('s1', ${i}, '${JSON.stringify(e).replaceAll("'", "''")}', ${1795000000000 + i * 1000});`),
+      `insert into trajectory_runtime_events values ('s1', 0, '{"type":"model.completed","prompt":"${secret}"}', 1795000005000);`,
+    ].join('\n');
+    await new Promise((resolve, reject) => {
+      const c = execFile('python3', ['-c', 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())', db], (e) => (e ? reject(e) : resolve()));
+      c.stdin.end(sql);
+    });
+    const script = TRANSCRIPT_SHAPE.replace('/opt/suslik/openclaw/agents/main/agent/openclaw-agent.sqlite', db);
+    const out = await new Promise((resolve, reject) => {
+      const c = execFile('python3', ['-I', '-'], (e, stdout) => (e ? reject(e) : resolve(stdout)));
+      c.stdin.end(script);
+    });
+    assert.ok(!out.includes(secret), out);
+    assert.match(out, /message assistant thinking,toolCall:read usage=\{"input":1200,"output":30\} stop=toolUse/);
+    assert.match(out, /message toolResult text tool=read/);
+    assert.match(out, /custom model-snapshot/);
+    assert.match(out, /model\.completed/);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});

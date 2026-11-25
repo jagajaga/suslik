@@ -125,6 +125,60 @@ export async function diagnose({ssh: sshFn = ssh, ip, keyPath}) {
   return r.stdout.trim() || `(no answer over ssh, exit ${r.code})`;
 }
 
+// When the Linux scenario passes: where its time went, for the person reading the run. When each
+// setup step started and ended, how long each command of the install step took, and the shape of
+// the assistant's first conversations: for every transcript event its time, type, role, the types
+// of its content blocks (with tool names) and its token counts. Never a text, an argument or a
+// tool's output: numbers, names and types only.
+export const TIMINGS = [
+  'echo "== setup steps (epoch seconds)"; cat /var/lib/suslik-setup/progress 2>/dev/null',
+  'for f in install prefetch; do echo "== $f"; grep -E "^(\\$ |exit -?[0-9]+ after )" /var/lib/suslik-setup.private/logs/$f.log 2>/dev/null | cut -c1-200; done',
+].join('; ');
+
+export const TRANSCRIPT_SHAPE = String.raw`
+import datetime, json, sqlite3
+DB = "/opt/suslik/openclaw/agents/main/agent/openclaw-agent.sqlite"
+def hms(ms):
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%H:%M:%S.%f")[:-3]
+con = sqlite3.connect("file:" + DB + "?mode=ro", uri=True)
+print("== the assistant's transcript (shape only)")
+rows = con.execute("select session_id, seq, event_json, created_at from transcript_events order by created_at, seq limit 300")
+for sid, seq, raw, at in rows:
+    out = [hms(at), sid[:8], str(seq)]
+    if raw is None:
+        print(" ".join(out + ["(compressed)"]))
+        continue
+    e = json.loads(raw)
+    out.append(str(e.get("type")))
+    if e.get("type") == "message":
+        m = e.get("message") or {}
+        out.append(str(m.get("role")))
+        blocks = m.get("content") if isinstance(m.get("content"), list) else []
+        out.append(",".join(str(b.get("type")) + (":" + str(b.get("name")) if b.get("name") else "") for b in blocks if isinstance(b, dict)))
+        if m.get("toolName"):
+            out.append("tool=" + str(m.get("toolName")))
+        usage = m.get("usage") if isinstance(m.get("usage"), dict) else {}
+        nums = {k: v for k, v in usage.items() if isinstance(v, (int, float))}
+        if nums:
+            out.append("usage=" + json.dumps(nums, separators=(",", ":")))
+        if m.get("stopReason"):
+            out.append("stop=" + str(m.get("stopReason")))
+    elif e.get("type") == "custom":
+        out.append(str(e.get("customType")))
+    elif e.get("type") == "thinking_level_change":
+        out.append(str(e.get("thinkingLevel")))
+    print(" ".join(out))
+print("== the assistant's runs")
+for sid, raw, at in con.execute("select session_id, event_json, created_at from trajectory_runtime_events order by created_at, seq limit 300"):
+    print(hms(at), sid[:8], json.loads(raw).get("type"))
+`;
+
+export async function timings({ssh: sshFn = ssh, ip, keyPath}) {
+  const a = await sshFn(ip, keyPath, TIMINGS, {timeoutMs: 60_000});
+  const b = await sshFn(ip, keyPath, 'python3 -I -', {input: TRANSCRIPT_SHAPE, timeoutMs: 60_000});
+  return [a.stdout.trim() || `(no timings, exit ${a.code})`, b.stdout.trim() || `(no transcript shape, exit ${b.code})`].join('\n');
+}
+
 // While setup runs: the VM's memory and load, and its biggest containers, every `everyMs`. Each
 // sample is one short line for the log; the last `keep` are kept in full for a failure.
 export const SAMPLE = [

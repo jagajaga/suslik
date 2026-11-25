@@ -28,7 +28,7 @@ import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
-import {createVm, diagnose, runSetupCommand, sampleVm, waitForSsh} from '../lib/linux-vm.mjs';
+import {createVm, diagnose, runSetupCommand, sampleVm, timings, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
@@ -412,6 +412,11 @@ async function scenarioLinux(X, {step, log, shot}) {
     }
     await during;
     const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot});
+    if (!X.dry) {
+      // where the time went: the setup steps, the install's commands, the assistant's first turns
+      const text = await timings({ip: vm.ipv4, keyPath}).catch((t) => `timings failed: ${t?.name ?? 'error'}`);
+      for (const line of text.split('\n')) log(`vm timings: ${line}`);
+    }
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
   } catch (e) {

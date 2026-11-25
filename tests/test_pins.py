@@ -63,6 +63,7 @@ def test_the_line_reader_agrees_with_a_yaml_parser():
     assert set(mine) == set(real)
     for name, svc in real.items():
         assert mine[name].get("image") == svc.get("image"), name
+        assert mine[name]["profiles"] == (svc.get("profiles") or []), name
         build = svc.get("build")
         assert bool(mine[name]["build"]) == bool(build), name
         if build:
