@@ -68,7 +68,7 @@ export async function main(argv, {env = process.env, fetch = globalThis.fetch, n
     for (const group of ['failed', 'remaining']) {
       for (const [kind, ids] of Object.entries(res[group])) {
         if (ids.length) {
-          stderr(`${group} ${kind}: ${ids.join(', ')}`);
+          stderr(`${group} ${kind}: ${ids.map((id) => (group === 'failed' && res.why?.[kind]?.[id] ? `${id} (${res.why[kind][id]})` : id)).join(', ')}`);
           bad = true;
         }
       }

@@ -175,7 +175,7 @@ test('a server whose labelling fails is deleted at once, not at the end of the r
   assert.equal(hetzner.state.servers.size, 0);
 });
 
-test('the Linux VM is the cheapest current x86 type, never ARM or deprecated', {skip, timeout: 120_000}, async () => {
+test('the Linux VM is the cheapest current x86 type orderable at the location, never ARM or deprecated', {skip, timeout: 120_000}, async () => {
   const {code, fakes, log} = await dry(['--scenarios', 'linux']);
   assert.equal(code, 0, log);
   const vm = fakes.hetzner.state.created.find((s) => s.name.startsWith('suslik-e2e-vm-'));

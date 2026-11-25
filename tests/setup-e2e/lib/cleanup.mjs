@@ -15,6 +15,8 @@ const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // listing (one request per kind, each at most REQUEST_TIMEOUT_MS) come on top; the budget test in
 // tests/test_workflows.py adds them up against the step timeouts.
 export const CLEANUP_BUDGET_MS = 360_000;
+// How long a resource whose delete failed may take to go by itself (a server's own primary IPs).
+export const SETTLE_MS = 150_000;
 
 export function selectDoomed(resources, {runId, runStartedAt, now, sweepAgeHours}) {
   const out = {};
@@ -49,11 +51,13 @@ const empty = (byKind) => KINDS.every((k) => byKind[k].length === 0);
 // polls for servers to disappear share one budget (`pollTimeoutMs`) across all passes, and all of
 // it shares `budgetMs` (CLEANUP_BUDGET_MS): no retry, poll or pass starts that would end past it.
 export async function cleanup(client, opts) {
-  const {sleep = defaultSleep, clock = Date.now, budgetMs = CLEANUP_BUDGET_MS, retries = 10, retryDelayMs = 6000, pollIntervalMs = 5000, pollTimeoutMs = 300_000, passes = 3} = opts;
+  const {sleep = defaultSleep, clock = Date.now, budgetMs = CLEANUP_BUDGET_MS, retries = 10, retryDelayMs = 6000, pollIntervalMs = 5000, pollTimeoutMs = 300_000, passes = 3,
+    settleMs = SETTLE_MS} = opts;
   const deadline = clock() + budgetMs;
   const fits = (ms) => clock() + ms <= deadline;
   await assertTestProject(client);
   const outcome = Object.fromEntries(KINDS.map((k) => [k, new Map()])); // id -> deleted (true) or failed (false)
+  const reasons = Object.fromEntries(KINDS.map((k) => [k, new Map()])); // id -> why its last delete failed (no value, ids only)
   let pollRounds = Math.ceil(pollTimeoutMs / pollIntervalMs);
 
   async function remove(kind, id) {
@@ -64,6 +68,7 @@ export async function cleanup(client, opts) {
         return true;
       } catch (e) {
         if (e instanceof HcloudError && e.status === 404) return true;
+        reasons[kind].set(id, e instanceof HcloudError ? `HTTP ${e.status} ${e.code}` : (e?.name ?? 'error'));
         if (!retryable(e) || attempt >= retries || !fits(retryDelayMs)) return false;
         await sleep(retryDelayMs);
       }
@@ -113,6 +118,18 @@ export async function cleanup(client, opts) {
     if (empty(remaining) || pass >= passes || !fits(0)) break;
     doomed = remaining;
   }
+  // Hetzner deletes a server's own primary IPs (auto_delete) a little after the server, and refuses
+  // to delete them itself meanwhile (2026-11-25: four IPs "failed", gone a minute later). What failed
+  // is given that time to go before it counts as left over.
+  const failedIds = () => KINDS.flatMap((k) => [...outcome[k]].filter(([, ok]) => !ok).map(([id]) => `${k}/${id}`));
+  const stillThere = () => failedIds().filter((key) => {
+    const [kind, id] = key.split('/');
+    return remaining[kind].includes(Number(id));
+  });
+  for (let rounds = Math.ceil(settleMs / pollIntervalMs); stillThere().length && rounds > 0 && fits(pollIntervalMs); rounds--) {
+    await sleep(pollIntervalMs);
+    remaining = selectDoomed(await listResources(client), opts);
+  }
   const deleted = {};
   const failed = {};
   for (const kind of KINDS) {
@@ -121,7 +138,8 @@ export async function cleanup(client, opts) {
     deleted[kind] = entries.filter(([, ok]) => ok).map(([id]) => id);
     failed[kind] = entries.filter(([, ok]) => !ok).map(([id]) => id);
   }
-  return {deleted, failed, remaining};
+  const why = Object.fromEntries(KINDS.map((k) => [k, Object.fromEntries(failed[k].map((id) => [id, reasons[k].get(id) ?? 'its server stayed']))]));
+  return {deleted, failed, remaining, why};
 }
 
 // Deletes one release and its tag. `gh(args) -> stdout`. A release that does not exist (a run that

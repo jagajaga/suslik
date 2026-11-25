@@ -58,8 +58,10 @@ test('the marker key is never selected', () => {
 // opts.throttled[id] = n answer 429 n times; opts.stuck = server ids that never disappear;
 // opts.onDelete(state, id) runs after each successful DELETE; opts.echoToken answers every request
 // 401 with the bearer token in the message (as a careless proxy would).
-function fakeHetzner({marker = true, resources = none(), locked = {}, throttled = {}, stuck = [], onDelete, echoToken = false} = {}) {
-  const state = {log: [], resources: structuredClone(resources), locked: {...locked}, throttled: {...throttled}, gone: new Set()};
+// opts.refused = ids whose DELETE answers 422 (not worth a retry); opts.autoGone[id] = n removes that
+// resource by itself after n more listings of its kind (a server's own primary IP, auto_delete).
+function fakeHetzner({marker = true, resources = none(), locked = {}, throttled = {}, stuck = [], onDelete, echoToken = false, refused = [], autoGone = {}} = {}) {
+  const state = {log: [], resources: structuredClone(resources), locked: {...locked}, throttled: {...throttled}, gone: new Set(), autoGone: {...autoGone}};
   if (marker) state.resources.ssh_keys.push({id: 999, name: MARKER_KEY_NAME, created: iso(9000), labels: {}});
   const json = (status, body) => new Response(JSON.stringify(body), {status});
   state.fetch = async (url, init = {}) => {
@@ -72,6 +74,11 @@ function fakeHetzner({marker = true, resources = none(), locked = {}, throttled 
     const kind = m[1];
     const id = m[2] && Number(m[2]);
     if (method === 'GET' && !id) {
+      for (const [gid, n] of Object.entries(state.autoGone)) {
+        if (!state.resources[kind].some((x) => x.id === Number(gid))) continue;
+        if (n <= 0) state.resources[kind] = state.resources[kind].filter((x) => x.id !== Number(gid));
+        else state.autoGone[gid] = n - 1;
+      }
       let items = state.resources[kind];
       const name = u.searchParams.get('name');
       if (name) items = items.filter((x) => x.name === name);
@@ -82,6 +89,7 @@ function fakeHetzner({marker = true, resources = none(), locked = {}, throttled 
       return there ? json(200, {server: there}) : json(404, {error: {code: 'not_found', message: 'gone'}});
     }
     if (method === 'DELETE') {
+      if (refused.includes(id)) return json(422, {error: {code: 'unprocessable', message: 'not now'}});
       if (state.locked[id] > 0) {
         state.locked[id]--;
         return json(423, {error: {code: 'locked', message: 'locked'}});
@@ -359,4 +367,22 @@ test('CLI: with --repo the release is dropped too', async () => {
   const r = await cli(['--run-id', 'r', '--run-started', STARTED.toISOString(), '--repo', 'o/r'], fake, undefined, {gh});
   assert.equal(r.code, 0);
   assert.equal(gh.calls.length, 2);
+});
+
+// Run 45526495556: a server's own primary IPs refused a delete and went by themselves a minute later.
+test('a resource that refuses its delete but goes by itself soon after counts as deleted', async () => {
+  const fake = fakeHetzner({resources: withRun(2, 'primary_ips'), refused: [1, 2], autoGone: {1: 3, 2: 5}});
+  const res = await cleanup(client(fake), {runId: 'r', runStartedAt: STARTED, now: NOW, ...fast});
+  assert.deepEqual(res.failed.primary_ips, []);
+  assert.deepEqual(res.deleted.primary_ips.sort(), [1, 2]);
+  assert.deepEqual(res.remaining.primary_ips, []);
+});
+
+test('a resource that refuses its delete and stays is failed, with the reason and no value', async () => {
+  const fake = fakeHetzner({resources: withRun(1, 'primary_ips'), refused: [1]});
+  let t = 0;
+  const res = await cleanup(client(fake), {runId: 'r', runStartedAt: STARTED, now: NOW, sleep: async (ms) => { t += ms; }, clock: () => t});
+  assert.deepEqual(res.failed.primary_ips, [1]);
+  assert.equal(res.why.primary_ips[1], 'HTTP 422 unprocessable');
+  assert.ok(t >= 150_000 && t <= 160_000, `waited ${t} ms for it to go`);
 });

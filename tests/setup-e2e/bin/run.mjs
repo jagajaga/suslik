@@ -83,7 +83,11 @@ async function preflight({client, location, timeoutMin, capEur}) {
   const gross = (t) => Number(t.prices?.find((p) => p.location === location)?.price_hourly?.gross);
   // The Linux VM runs on the cheapest x86 type that is not deprecated (setup.sh's own target).
   const current = (t) => !t.deprecated && !t.deprecation;
-  const usable = types.filter((t) => current(t) && t.architecture === 'x86' && t.memory >= 2 && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
+  // A price at a location does not mean the type can be ordered there: the type's own `locations`
+  // say where it can (an entry with a deprecation is going away). Run 45526495556 picked a type nbg1
+  // priced but refused ("unsupported location for server type").
+  const orderable = (t) => !Array.isArray(t.locations) || t.locations.some((l) => l.name === location && !l.deprecation && l.available !== false);
+  const usable = types.filter((t) => current(t) && orderable(t) && t.architecture === 'x86' && t.memory >= 2 && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
   if (!usable.length) throw new Error(`no current x86 server type with 2 GB or more is offered at ${location}`);
   const {pricing} = await client.get('/pricing');
   const ipv4 = Number(pricing?.primary_ips?.find((p) => p.type === 'ipv4')?.prices?.find((p) => p.location === location)?.price_hourly?.gross);
@@ -581,7 +585,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
         for (const group of ['failed', 'remaining']) {
           for (const [kind, ids] of Object.entries(res[group])) {
             if (ids.length) {
-              err(`cleanup: ${group} ${kind}: ${ids.length}`);
+              err(`cleanup: ${group} ${kind}: ${ids.map((id) => (group === 'failed' && res.why?.[kind]?.[id] ? `${id} (${res.why[kind][id]})` : id)).join(', ')}`);
               bad = true;
             }
           }
@@ -638,7 +642,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
       return 1;
     }
     mayHaveCreated = true;
-    out(`preflight ok (cap ${capEur} EUR, location ${location}, timeout ${timeoutMin} min, ${dry ? 'dry run against fakes' : 'live'})`);
+    out(`preflight ok (cap ${capEur} EUR, location ${location}, Linux VM ${X.pre.refType.name}, timeout ${timeoutMin} min, ${dry ? 'dry run against fakes' : 'live'})`);
 
     phase = 'assets';
     if (!dry && !o.pageUrl) {

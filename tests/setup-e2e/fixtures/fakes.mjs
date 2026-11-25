@@ -329,6 +329,9 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
     {id: 45, name: 'cax11', description: 'CAX11', cores: 2, memory: 4, disk: 40, architecture: 'arm', deprecated: false, deprecation: null, prices: cheap},
     {id: 46, name: 'cx21-old', description: 'old', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false,
       deprecation: {announced: '2026-01-01T00:00:00Z', unavailable_after: '2026-12-31T00:00:00Z'}, prices: cheap},
+    // cheaper and priced at nbg1, but orderable only at fsn1 (its own `locations`): never the VM at nbg1
+    {id: 47, name: 'cx-fsn-only', description: 'fsn1 only', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false, deprecation: null,
+      prices: cheap, locations: [{id: 1, name: 'fsn1', deprecation: null}]},
     // for the tests: too small for the product, and far over any sane cap
     {id: 90, name: 'cx-tiny', description: 'tiny', cores: 1, memory: 1, disk: 20, architecture: 'x86', deprecated: false, deprecation: null, prices},
     {id: 91, name: 'cx-huge', description: 'huge', cores: 64, memory: 256, disk: 800, architecture: 'x86', deprecated: false, deprecation: null,

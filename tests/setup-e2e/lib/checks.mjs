@@ -176,6 +176,20 @@ export async function pairDevices(serverUrl, pairCode, opts) {
   return tokens;
 }
 
+// What the chat holds when the bot did not answer, in shapes only (roles, states, lengths), never
+// a text: the sent message's delivery, then each later message.
+async function chatState(call, serverUrl, chatId, sentId, headers) {
+  try {
+    const res = await call(`${serverUrl}/api/v1/chats/${chatId}/messages?after=${encodeURIComponent(Number(sentId) - 1)}`, {headers});
+    const {messages = []} = await res.json();
+    const sent = messages.find((m) => m.id === sentId);
+    const later = messages.filter((m) => m.id !== sentId).map((m) => `${m.role}${m.streaming ? ' streaming' : ''} ${String(m.text ?? '').length} chars${m.deliveryError ? ` deliveryError ${m.deliveryError.status}` : ''}`);
+    return `sent message: ${sent ? `delivery ${sent.delivery ?? '?'}${sent.deliveryError ? ` error ${sent.deliveryError.status}` : ''}` : 'not found'}; after it: ${later.length ? later.join(', ') : 'nothing'}`;
+  } catch (e) {
+    return `chat state unreadable: ${e?.name ?? 'error'}`;
+  }
+}
+
 export async function botAnswers(serverUrl, token, opts = {}) {
   const {timeoutMs = 180_000, pollMs = 3000} = opts;
   const {call, fail, json, auth, readJson, secrets} = context('botAnswers', opts);
@@ -199,7 +213,7 @@ export async function botAnswers(serverUrl, token, opts = {}) {
     const {messages = []} = await readJson(res);
     if (messages.some((m) => m.deliveryError)) fail('a message in the chat has a deliveryError');
     if (messages.some((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '')) return;
-    if (Date.now() + pollMs > deadline) fail(`no finished answer from the bot within ${timeoutMs} ms`);
+    if (Date.now() + pollMs > deadline) fail(`no finished answer from the bot within ${timeoutMs} ms (${await chatState(call, serverUrl, chat.id, mine.id, auth(token))})`);
     await sleep(pollMs);
   }
 }

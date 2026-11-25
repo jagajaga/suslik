@@ -189,8 +189,13 @@ test('botAnswers fails on timeout when the bot is silent or never finishes', asy
     await withFake({misbehave: {[knob]: true}}, async (f) => {
       const {tokens} = await paired(f);
       const started = Date.now();
-      await assert.rejects(botAnswers(f.url, tokens.android, {pollMs: 20, timeoutMs: 200}), failsWith('botAnswers'));
+      const err = await botAnswers(f.url, tokens.android, {pollMs: 20, timeoutMs: 200}).then(() => null, (e) => e);
+      assert.equal(err?.check, 'botAnswers');
       assert.ok(Date.now() - started < 10_000); // the 200 ms timeout, not the 180 s default (loose: CI is loaded)
+      // what the chat held, in shapes only: the sent message's delivery and what came after it, never a text
+      assert.match(err.message, /sent message: delivery \w+; after it: /);
+      assert.ok(!err.message.includes('pong'));
+      if (knob === 'botStreaming') assert.match(err.message, /assistant streaming \d+ chars/);
     });
   }
 });
