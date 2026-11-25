@@ -154,3 +154,6 @@ setup/e2e/test-results/
 # linkedin-mcp: the owner's logged-in LinkedIn browser profile and the MCP bearer token
 openclaw/linkedin-mcp/session/
 openclaw/linkedin-mcp/token
+
+# linkedin-relogin.sh run state
+.linkedin-relogin.*
