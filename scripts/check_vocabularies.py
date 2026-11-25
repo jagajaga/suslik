@@ -148,6 +148,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/pins.py", "pinned_versions"): "service, module, package or step ids",
     ("scripts/render-openclaw.py", "EXEC_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/salience.py", "CATEGORY_WEIGHT"): "the product's own fact categories and their weights",
+    ("scripts/ai_models.py", "PROVIDERS"): "service, module, package or step ids",
+    ("scripts/ai_models.py", "usable"): "the fields of a provider API's request",
     ("scripts/setup_boot.py", "STEPS"): "service, module, package or step ids",
     ("scripts/setup_boot.py", "Boot.assistant.provider"): "service, module, package or step ids",
     ("scripts/stack-init.py", "SCOPES"): "service, module, package or step ids",

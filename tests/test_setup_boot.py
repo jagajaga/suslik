@@ -67,7 +67,8 @@ class Fake:
 
 
 class World:
-    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None, key_status=(200,)):
+    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None, key_status=(200,),
+                 models=None):
         self.tmp = tmp_path
         self.state = tmp_path / "state"
         self.state.mkdir()
@@ -80,6 +81,8 @@ class World:
             self.cloud.write_text(cloud)
         self.signed, self.signed_at = [], []
         self.key_checks, self.key_status = [], list(key_status)
+        # the provider's models: id -> the status of a request to it (listed ones only); None: no answer
+        self.models, self.model_calls = models, []
         self.chowned, self.links = [], []
         self.private = tmp_path / "state.private"
         self.setup = status.SetupDir(str(self.state))
@@ -87,7 +90,15 @@ class World:
                             signin=signin or (lambda *a: self.signed.append(a[0]) or self.signed_at.append(len(self.fake.calls))),
                             chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
                             root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud),
-                            key_check=self.check_key, spawn=lambda fn: fn())
+                            key_check=self.check_key, spawn=lambda fn: fn(), model_http=self.model_http)
+
+    def model_http(self, method, url, headers, body):
+        self.model_calls.append((method, url, headers, body))
+        models = self.models if self.models is not None else {m: 200 for p in installer.MODEL_PREFERENCES.values()
+                                                               for ids in p.values() for m in ids}
+        if method == "GET":
+            return (200, {"data": [{"id": m} for m in models]}) if isinstance(models, dict) else (models, None)
+        return models.get(body["model"], 404), None
 
     def check_key(self, url, headers):
         self.key_checks.append((url, headers))
@@ -787,3 +798,99 @@ def test_a_refused_key_is_asked_again_from_the_install(tmp_path):
     w.boot.run_from("certificate")
     assert asked == [1] and len(w.key_checks) == 2
     assert w.setup.status(0)["done"] is True
+
+
+# -- the models the key may use (bug: a pinned id OpenClaw upgraded to one the key's project may not use) --
+
+def _installed_answers(w):
+    seen = []
+    def peek(argv):
+        if "--answers" in argv:
+            seen.append(installer.parse_env(open(argv[argv.index("--answers") + 1]).read()))
+        return None
+    w.fake.rules.append((lambda a: True, peek))
+    return seen
+
+
+OPENAI_ANSWERS = ANSWERS.replace("AI_PROVIDER=anthropic-key", "AI_PROVIDER=openai-key").replace(
+    f"ANTHROPIC_API_KEY={ANTHROPIC}", "OPENAI_API_KEY=sk-proj-SECRETSECRETSECRET")
+
+
+def test_the_installer_gets_the_models_the_openai_key_may_use_with_a_fallback(tmp_path):
+    # the e2e's project: gpt-5.6-sol and -luna are listed but refused (403); gpt-5.5 and the minis answer
+    w = World(tmp_path, cloud=OPENAI_ANSWERS,
+              models={"gpt-5.6-sol": 403, "gpt-5.6-luna": 403, "gpt-5.5": 200, "gpt-5.4": 200, "gpt-5.4-mini": 200,
+                      "gpt-4o-mini": 200})
+    seen = _installed_answers(w)
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+    got = seen[0]
+    assert got["BOT_MODEL"] == "openai/gpt-5.5" and got["BOT_FALLBACK_MODELS"] == "openai/gpt-5.4"
+    assert got["BOT_UTILITY_MODEL"] == "openai/gpt-5.4-mini" and got["SUSLIK_NAMING_FALLBACK_MODEL"] == "gpt-5.4-mini"
+    tried = [b["model"] for m, _, _, b in w.model_calls if m == "POST"]
+    assert tried == ["gpt-5.6-sol", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]      # unlisted ones are not called
+    assert all(h == {"Authorization": "Bearer sk-proj-SECRETSECRETSECRET"} for _, _, h, _ in w.model_calls)
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "OpenAI model gpt-5.6-sol: HTTP 403" in log and "SECRETSECRET" not in log
+
+
+def test_an_anthropic_key_gets_its_models_and_the_naming_model(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, models={"claude-sonnet-5": 404, "claude-sonnet-5-5": 200,
+                                               "claude-opus-5": 200, "claude-haiku-5-5": 200})
+    seen = _installed_answers(w)
+    w.boot.run_from("certificate")
+    got = seen[0]
+    assert (got["BOT_MODEL"], got["BOT_FALLBACK_MODELS"], got["BOT_UTILITY_MODEL"], got["SUSLIK_NAMING_MODEL"]) == (
+        "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5", "anthropic/claude-haiku-5-5", "claude-haiku-5-5")
+    assert all(h == {"x-api-key": ANTHROPIC, "anthropic-version": "2023-06-01"} for _, _, h, _ in w.model_calls)
+
+
+def test_a_key_that_may_use_no_model_fails_the_assistant_step(tmp_path):
+    w = World(tmp_path, cloud=OPENAI_ANSWERS, models={"gpt-5.6-sol": 403, "gpt-5.5": 403, "gpt-6-sol": 200})
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is False and st["failed"]["step"] == "assistant"
+    assert st["failed"]["message"].startswith("The OpenAI API key cannot use any model the assistant runs on (gpt-5.6-sol")
+    assert "SECRETSECRET" not in json.dumps(st)
+    assert w.fake.index("setup-owner") == -1
+    assert "the OpenAI API key cannot use any model" in st["failed"]["log_tail"]
+
+
+def test_an_owner_bot_model_or_a_provider_that_does_not_answer_keeps_the_installer_s_model(tmp_path):
+    w = World(tmp_path, cloud=OPENAI_ANSWERS + "BOT_MODEL=openai/gpt-5.5\n")
+    seen = _installed_answers(w)
+    w.boot.run_from("certificate")
+    assert w.model_calls == [] and seen[0]["BOT_MODEL"] == "openai/gpt-5.5" and "BOT_FALLBACK_MODELS" not in seen[0]
+
+    (tmp_path / "v").mkdir()
+    v = World(tmp_path / "v", cloud=OPENAI_ANSWERS, models=0)        # no answer: setup goes on, the defaults stay
+    seen = _installed_answers(v)
+    v.boot.run_from("certificate")
+    assert v.setup.status(0)["done"] is True and "BOT_MODEL" not in seen[0]
+
+
+def test_a_subscription_chooses_no_model(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "claude-subscription"))
+    w.boot.run_from("certificate")
+    assert w.model_calls == []
+
+
+def test_a_key_that_may_use_no_model_is_asked_again_from_the_install(tmp_path):
+    w = World(tmp_path, cloud=OPENAI_ANSWERS, models={"gpt-5.6-sol": 403})
+    asked, retries = [], []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.action() == {"kind": "answers"} and not (w.state / "answers.env").exists():
+            asked.append(1)
+            w.models = {"gpt-5.5": 200}                 # another key, of a project that may use gpt-5.5
+            w.setup.save_answers(OPENAI_ANSWERS)
+        elif w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    seen = _installed_answers(w)
+    w.boot.run_from("certificate")
+    assert asked == [1] and w.setup.status(0)["done"] is True
+    assert seen[-1]["BOT_MODEL"] == "openai/gpt-5.5"

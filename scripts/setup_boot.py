@@ -242,7 +242,7 @@ class Boot:
     def __init__(self, setup, code: str, run, connect, sleep, clock, signin=run_signin, *,
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
-                 spawn=None):
+                 spawn=None, model_http=None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -262,6 +262,8 @@ class Boot:
         self.root, self.data_root, self.cloud_answers = root, data_root, cloud_answers
         self.post = post or signin_mod.real_post
         self.key_check = key_check or real_key_check
+        self.model_http = model_http or installer.ai_models.real_http
+        self.no_model: str = ""                       # why the key can use no model (the assistant step says it)
         self.spawn = spawn or _spawn
         self.prefetching: list[threading.Event] | None = None   # one per image being pulled ahead
         self.public_name = ""
@@ -499,6 +501,7 @@ class Boot:
                 # serves its twin as SUSLIK_FALLBACK_NAME.
                 self.public_name = merged["SUSLIK_PUBLIC_NAME"] = self.server_name
             self.external = merged.get("SUSLIK_TLS") == "external"
+            merged.update(self.choose_models(merged))
             install = os.path.join(self.root, "install")
             def write(start: str) -> None:
                 _write_private(answers_path, "".join(f"{k}={v}\n" for k, v in {**merged, "START": start}.items()))
@@ -523,6 +526,23 @@ class Boot:
             _remove(answers_path)
             _remove(self.cloud_answers)
 
+    def choose_models(self, answers: dict[str, str]) -> dict[str, str]:
+        """The models the API key can use (ai_models.choose), as settings for the installer, so the
+        assistant is configured with a model it may call and a fallback. An owner's BOT_MODEL wins.
+        A key that can use none is remembered: the assistant step fails with it."""
+        self.no_model = ""
+        provider = answers.get("AI_PROVIDER", "")
+        check = KEY_CHECKS.get(provider)
+        if check is None or answers.get("BOT_MODEL") or not answers.get(check[0]):
+            return {}
+        try:
+            chosen = installer.ai_models.choose(provider, answers[check[0]], installer.MODEL_PREFERENCES,
+                                                self.model_http, self._log)
+        except installer.ai_models.NoModel as e:
+            self.no_model = str(e)
+            return {}
+        return chosen or {}
+
     def database(self) -> None:
         self.wait_service("memgraph", True)
 
@@ -537,7 +557,8 @@ class Boot:
             self.signin(provider, self.setup, in_assistant, self.post, self.sleep, self.clock)
 
     def check_key(self) -> None:
-        """The provider must accept the API key the assistant uses. Refused (401/403): the step fails.
+        """The provider must accept the API key the assistant uses. Refused (401/403), or accepted but
+        allowed none of the assistant's models (choose_models at the install): the step fails.
         No answer, or any other answer, after a few tries: setup goes on (a provider outage is not the
         key's fault) and the log says so."""
         known = {**_read_env(os.path.join(self.root, "config", "instance.env")),
@@ -554,6 +575,9 @@ class Boot:
             status = self.key_check(url, headers(key))
             self._log(f"checking the {name} API key: {f'HTTP {status}' if status else 'no answer'}")
             if 200 <= status < 300:
+                if self.no_model:
+                    self._log(self.no_model)
+                    raise KeyRefused(self.no_model)
                 return
             if status in (401, 403):
                 raise KeyRefused(f"the {name} API key was refused (HTTP {status}): check it and enter it again")

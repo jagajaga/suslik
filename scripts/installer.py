@@ -39,6 +39,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import ai_models  # noqa: E402  (which models an API key can use; the orders are config/models.json)
 import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and the Dockerfiles)
 import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
 CONFIG = os.path.join(ROOT, "config")
@@ -320,10 +321,13 @@ def offered_providers() -> tuple[str, ...]:
     """The providers this version can set up (R17: ChatGPT's sign-in cannot be stored yet)."""
     return tuple(p for p in AI_PROVIDERS
                  if p != "chatgpt-subscription" or subscription_signin.CHATGPT_STORE_SUPPORTED)
-# One place for the assistant's model ids; checked against the pinned OpenClaw catalogue.
-OPENAI_BOT_MODEL = "openai/gpt-5.6"
+# The assistant's model before setup has asked the provider which ones the key can use (setup_boot.py
+# replaces it with ai_models.choose()'s): the first of config/models.json's order. Exact ids: OpenClaw
+# rewrites some ids to others (openai/gpt-5.6 to openai/gpt-5.6-sol) that a key may not be allowed.
+MODEL_PREFERENCES = ai_models.load_preferences()
+OPENAI_BOT_MODEL = "openai/" + MODEL_PREFERENCES["openai"]["chat"][0]
 CHATGPT_BOT_MODEL = "openai-codex/gpt-5.6"
-CLAUDE_BOT_MODEL = "anthropic/claude-sonnet-5"
+CLAUDE_BOT_MODEL = "anthropic/" + MODEL_PREFERENCES["anthropic"]["chat"][0]
 GRAPH_COPY = ("The graph's search runs on this machine; reading facts out of your notes needs an API key, "
               "which a Claude or ChatGPT subscription does not give.")
 
@@ -424,7 +428,7 @@ def llm_plan(secrets_set: set[str], settings: dict[str, str]) -> dict:
             out["errors"].append("BOT_LLM_BASE_URL needs BOT_MODEL=<provider>/<model id>")
     elif "ANTHROPIC_API_KEY" in secrets_set:
         if not model.startswith("anthropic/"):
-            out["settings"]["BOT_MODEL"] = "anthropic/claude-sonnet-5"
+            out["settings"]["BOT_MODEL"] = CLAUDE_BOT_MODEL
     elif "OPENAI_API_KEY" in secrets_set:
         if not model.startswith("openai/"):
             out["errors"].append("with only an OpenAI key, name the assistant's model: BOT_MODEL=openai/<model id>")

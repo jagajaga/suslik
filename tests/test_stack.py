@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The installable stack: template rendering, secret scoping, the gateway-config renderer, and
 the hardening rules stack/compose.yml must keep (docs/PACKAGING.md §7)."""
+import copy
 import importlib.util
 import json
 import os
@@ -269,6 +270,28 @@ def test_openclaw_custom_endpoints():
     assert "openai" in other["plugins"]["allow"] and other["plugins"]["entries"]["openai"] == {"enabled": True}
     with pytest.raises(SystemExit):
         oc.render(*_settings(TELEGRAM_OWNER_ID="7", BOT_MODEL="nomodel", BOT_LLM_BASE_URL="http://x/v1"))
+
+
+def test_openclaw_gets_the_chosen_models_exactly_with_a_fallback_and_a_utility_model():
+    # OpenClaw moves to `fallbacks` when the primary fails (a 403 for a model the key may not use
+    # included); without it the run ended with "next=none". The ids go in as setup chose them.
+    cfg = oc.render(*_settings(TELEGRAM_OWNER_ID="7", BOT_MODEL="openai/gpt-5.5",
+                               BOT_FALLBACK_MODELS="openai/gpt-5.4", BOT_UTILITY_MODEL="openai/gpt-5.4-mini"))
+    assert cfg["agents"]["defaults"]["model"] == {"primary": "openai/gpt-5.5", "fallbacks": ["openai/gpt-5.4"]}
+    assert cfg["agents"]["defaults"]["utilityModel"] == "openai/gpt-5.4-mini"
+    assert cfg["plugins"]["allow"].count("openai") == 1
+    plain = oc.render(*_settings(TELEGRAM_OWNER_ID="7"))
+    assert "fallbacks" not in plain["agents"]["defaults"]["model"] and "utilityModel" not in plain["agents"]["defaults"]
+    # --update writes them when set and leaves an owner's own alone when not
+    old = copy.deepcopy(plain)
+    assert set(oc.update(old, cfg, _settings()[1])) == {
+        "agents.defaults.model.primary", "agents.defaults.model.fallbacks", "agents.defaults.utilityModel",
+        "plugins.allow", "plugins.entries.openai"}
+    assert old["agents"]["defaults"]["model"]["fallbacks"] == ["openai/gpt-5.4"]
+    owner = copy.deepcopy(plain)
+    owner["agents"]["defaults"]["utilityModel"] = "anthropic/mine"
+    oc.update(owner, plain, _settings()[1])
+    assert owner["agents"]["defaults"]["utilityModel"] == "anthropic/mine"
 
 
 def test_update_touches_only_the_settings_derived_keys():

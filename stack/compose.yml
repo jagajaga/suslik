@@ -679,6 +679,9 @@ services:
       SECRETS_PANEL_URL: ""
       SUSLIK_GRAPH_STATE: ${GRAPH_STATE:-on}
       SUSLIK_AI_PROVIDER: ${AI_PROVIDER:-}
+      # the small model setup found the key may use (scripts/ai_models.py); empty: the server's default
+      SUSLIK_NAMING_MODEL: ${SUSLIK_NAMING_MODEL:-}
+      SUSLIK_NAMING_FALLBACK_MODEL: ${SUSLIK_NAMING_FALLBACK_MODEL:-}
       SUSLIK_AI_MONTHLY_LIMIT_USD: ${AI_MONTHLY_LIMIT_USD:-}
       SUSLIK_SPEND_LEDGERS: /proactive/llm-usage.jsonl
       SUSLIK_SETUP_PAIRED_FILE: /setup-paired/paired

@@ -66,6 +66,14 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
 
     agent = cfg["agents"]
     agent["defaults"]["model"]["primary"] = get("BOT_MODEL", agent["defaults"]["model"]["primary"])
+    # What OpenClaw switches to when the primary fails (a 403/404 for a model the key may not use
+    # included), and its model for titles and other short tasks: setup chooses both (ai_models.py).
+    # Unset: no fallback, and OpenClaw's own small model of the primary's provider.
+    fallbacks = get_list("BOT_FALLBACK_MODELS")
+    if fallbacks:
+        agent["defaults"]["model"]["fallbacks"] = fallbacks
+    if get("BOT_UTILITY_MODEL"):
+        agent["defaults"]["utilityModel"] = get("BOT_UTILITY_MODEL")
     agent["defaults"]["thinkingDefault"] = get("BOT_THINKING", agent["defaults"]["thinkingDefault"])
     identity = agent["entries"]["main"]["identity"]
     identity["name"] = get("BOT_IDENTITY_NAME", identity["name"])
@@ -82,10 +90,14 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
             "models": [{"id": model_id, "name": model_id, "reasoning": False, "input": ["text"],
                         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
                         "contextWindow": int(get("BOT_LLM_CONTEXT", "128000")), "maxTokens": 8192}]}
-    elif provider and provider not in cfg["plugins"]["allow"]:
-        # A bundled provider other than the template's (openai, deepseek, openrouter, ...).
-        cfg["plugins"]["allow"].append(provider)
-        cfg["plugins"]["entries"][provider] = {"enabled": True}
+    else:
+        # A bundled provider other than the template's (openai, deepseek, openrouter, ...), for the
+        # primary model, its fallbacks and the utility model alike.
+        refs = [agent["defaults"]["model"]["primary"], *fallbacks, get("BOT_UTILITY_MODEL")]
+        for name in dict.fromkeys(r.partition("/")[0] for r in refs if "/" in r):
+            if name not in cfg["plugins"]["allow"]:
+                cfg["plugins"]["allow"].append(name)
+                cfg["plugins"]["entries"][name] = {"enabled": True}
 
     gw = cfg["gateway"]
     # Only these addresses may vouch for a signed-in user. A whole subnet here lets any container
@@ -170,6 +182,9 @@ def _dig(d, path: str):
 def update(existing: dict, rendered: dict, get_list=settings.get_list) -> list[str]:
     """Copy the settings-derived keys of `rendered` into `existing`; returns the paths changed."""
     paths = list(OWNED_PATHS) + ["skills.entries.exit-node.enabled"]
+    # set by setup, else left to the owner (an unset setting does not remove what is there)
+    paths += [p for p in ("agents.defaults.model.fallbacks", "agents.defaults.utilityModel")
+              if _dig(rendered, p) is not _MISSING]
     paths += [f"skills.entries.{n}" for n in get_list("BOT_SKILLS") + get_list("BOT_SKILLS_OFF")]
     paths += [f"plugins.entries.{p}" for p in rendered["plugins"]["entries"]
               if p not in existing.get("plugins", {}).get("entries", {})]

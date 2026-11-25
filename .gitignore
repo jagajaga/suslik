@@ -104,6 +104,7 @@ data/calendar-settings.json
 # --- Packaging step 1 (2026-10-13): the instance's own settings and rule files ---
 # (examples are committed as *.example.*; see docs/PACKAGING.md)
 config/instance.env
+config/models.local.json
 config/rules/*.json
 !config/rules/*.example.json
 

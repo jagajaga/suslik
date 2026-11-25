@@ -187,7 +187,19 @@ afterwards (`meta`, `wizard`), so it is rendered only when absent;
 `--update FILE` copies only the settings-derived keys into an existing file (used after a
 change of `AUTH_MODE`, `STACK_NET`, the model or the modules). Further settings:
 `TELEGRAM_API_ROOT` (a self-hosted Bot API), `BOT_LLM_BASE_URL` with `BOT_MODEL=<provider>/<id>`
-(any OpenAI-compatible endpoint; key `BOT_LLM_API_KEY`).
+(any OpenAI-compatible endpoint; key `BOT_LLM_API_KEY`), `BOT_FALLBACK_MODELS` (the model's
+`fallbacks`: OpenClaw moves to them when the primary fails, a 403 or 404 included) and
+`BOT_UTILITY_MODEL` (titles and short tasks).
+
+**Which model setup picks.** With an Anthropic or OpenAI API key, `scripts/setup_boot.py` asks
+the provider which models the key sees (`GET /v1/models`) and sends a one-token request to the
+candidates of `config/models.json`, best first (a project can list a model it may not call), and
+writes the first that answers as `BOT_MODEL`, the next as `BOT_FALLBACK_MODELS` and the first
+title candidate that answers as `BOT_UTILITY_MODEL` and the Suslik server's naming model. The
+ids there are exact: OpenClaw rewrites some ids to others (`openai/gpt-5.6` becomes
+`openai/gpt-5.6-sol`), which a key may not be allowed. A key that may use none of them fails the
+assistant step. `config/models.local.json` (same shape, only what differs) changes an order on
+one machine; a `BOT_MODEL` in the answers skips the choice.
 
 **The gateway image** is built (`stack/gateway/Dockerfile`): upstream at a pinned version
 plus Debian's Chromium at the path the config names, and the tailscale CLI. No manual
