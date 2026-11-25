@@ -252,7 +252,7 @@ function runPage(gate) {
   function showLinux() {
     const s = scope();
     s.api.chooseLinux();
-    const next = button('Show the command', reveal, { testid: 'linux-continue', disabled: true });
+    const next = button('Continue', reveal, { testid: 'linux-continue', disabled: true });
     const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
     const ready = () => answersReady(ai, keys, false);
     const recheck = () => { next.disabled = !ready(); resend.disabled = !ready(); };

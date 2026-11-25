@@ -33,6 +33,7 @@ import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
+import { registerConnect } from './connect.js';
 import { registerCompression } from './compress.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
@@ -183,7 +184,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -747,6 +748,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Settings → Secrets (secrets.js): the web panel's keys, accounts, card and approvals through its internal API;
     // a change is signed on the device and checked here, by the panel's host, never applied by this server.
     registerSecrets(api, secrets);
+    // Settings ▸ Connections (connect.js): sign-ins and module switches through the stack's connector.
+    registerConnect(api, connect);
 
     // Read aloud with ElevenLabs (tts.js): audio streamed as it is made, cached per text and voice.
     if (tts) registerTts(api, tts);

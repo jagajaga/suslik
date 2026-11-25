@@ -171,6 +171,20 @@ export class Auth {
     this.db.prepare('UPDATE users SET totp_secret_enc = ?, totp_last_step = 0 WHERE id = ?').run(seal(key, secret), userId);
   }
 
+  /**
+   * The owner's current authenticator code, accepted once (the step it matched is used up, as at sign-in). Setting a
+   * device up for secret changes on a server without the web panel (connect.js LocalPanel) asks for it.
+   */
+  checkOwnerCode (code, userId = OWNER_ID) {
+    const u = this.user(userId);
+    const secret = this.totpSecret(userId);
+    if (!u || !secret) return false;
+    const step = matchTotp(secret, String(code ?? '').replace(/\s/g, ''), this.clock());
+    if (step < 0 || step <= u.totp_last_step) return false;
+    this.db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, userId);
+    return true;
+  }
+
   totpSecret (userId = OWNER_ID) {
     const u = this.user(userId);
     if (!u?.totp_secret_enc) return null;

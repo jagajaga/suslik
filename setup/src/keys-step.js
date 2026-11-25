@@ -5,20 +5,6 @@ import { KEY_GROUPS, KEYS_ADD_LATER, groupCount, keyTestId, keysModel } from './
 import { anchor } from './links.js';
 import { block, disclosure, field, message, para } from './ui.js';
 
-// A paragraph whose `backticked` parts are commands, set as code.
-function richPara(text, className) {
-  const p = para('', className);
-  text.split('`').forEach((part, i) => {
-    if (part === '') return;
-    if (i % 2 === 1) {
-      const code = document.createElement('code');
-      code.textContent = part;
-      p.append(code);
-    } else p.append(document.createTextNode(part));
-  });
-  return p;
-}
-
 export const KEYS_STEP_INTRO = 'Optional. Each key turns on one more thing the assistant can do; skip any of them. '
   + 'The keys go only to your new server, once it asks for them, never to your cloud provider.';
 
@@ -56,7 +42,7 @@ export function renderKeysStep(deps = {}) {
   }
 
   const groups = KEY_GROUPS.map((g) => {
-    const later = g.later.map((text) => richPara(text, 'key-later-line'));
+    const later = g.later.map((text) => para(text, 'key-later-line'));
     const d = disclosure(g.title, g.blurb, [
       ...g.keys.map(keyItem),
       later.length ? block('key-later', later) : null,
@@ -69,7 +55,7 @@ export function renderKeysStep(deps = {}) {
     title,
     para(KEYS_STEP_INTRO),
     block('key-groups', groups),
-    richPara(KEYS_ADD_LATER, 'key-add-later'),
+    para(KEYS_ADD_LATER, 'key-add-later'),
   ]);
   element.setAttribute('data-testid', 'more-features');
 

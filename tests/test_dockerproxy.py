@@ -208,3 +208,19 @@ def test_proxy_relays_a_hijacked_stream(running):
     out = call(running, b"POST /containers/mine/attach?stream=1 HTTP/1.1\r\nHost: d\r\nConnection: Upgrade\r\n"
                         b"Upgrade: tcp\r\nContent-Length: 0\r\n\r\n", more=b"hello")
     assert out.startswith(b"HTTP/1.1 101") and b"echo:hello" in out
+
+
+DIGEST = "sha256:" + "ab" * 32
+
+
+def test_an_image_pulled_by_digest_may_be_tagged_with_its_own_repository_only():
+    src = f"/images/ghcr.io/jagajaga/suslik-scheduler@{DIGEST}/tag"
+    assert decide("POST", src, None, {"repo": "ghcr.io/jagajaga/suslik-scheduler", "tag": "v1.2.3"}) == ""
+    # another repository's name: an image could pass for another (say, the scheduler)
+    assert decide("POST", src, None, {"repo": "ghcr.io/jagajaga/suslik-gateway", "tag": "v1"}) != ""
+    assert decide("POST", src, None, {"repo": "ghcr.io/jagajaga/suslik-scheduler"}) != ""
+    assert decide("POST", src, None, {"repo": "ghcr.io/jagajaga/suslik-scheduler", "tag": "x y"}) != ""
+    # a tag-named source can be anything already on the machine
+    assert decide("POST", "/images/evil:latest/tag", None, {"repo": "evil", "tag": "v2"}) != ""
+    assert decide("POST", "/images/ghcr.io/jagajaga/suslik-scheduler:v1/tag", None,
+                  {"repo": "ghcr.io/jagajaga/suslik-scheduler", "tag": "v2"}) != ""

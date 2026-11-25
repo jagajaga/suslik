@@ -40,10 +40,26 @@ once and copied into the assistant's `credentials/`. A changed key file restarts
 It follows `AI_PROVIDER`, `AI_MONTHLY_LIMIT_USD` and `GRAPH_STATE` from `config/instance.env`, and
 reads the assistant's spend ledgers to warn before the monthly limit.
 
+## Connections: what the apps do instead of a terminal
+
+A server made from the setup page is run from the apps. **Settings ▸ Connections** connects Gmail and
+Calendar (Google's consent in the browser), the WhatsApp backup (Google's sign-in in the app), the
+Telegram account (the QR code shown in the app), the Telegram bot (its BotFather token) and switches
+meeting notes and Tailscale on. **Settings ▸ Secrets** sets and changes the API keys (each change
+signed on the device, which is set up once with the authenticator code).
+
+Behind them is the connector, service `suslik-connect` (`scripts/connector.py`): the scheduler's image
+with the scheduler's powers (the checkout, the data directory, the Docker proxy). It does what
+`./install secret`, `./install module add` and `./install module login` do, without their questions:
+images are pulled by digest through the proxy, never built, and only the module's new services are
+started. Only the Suslik server reaches it, on a network of the two alone (`connect`), with the bearer
+`<data>/suslik/keys/connect.token`. The API: `suslik/docs/API.md`, "Connections". On a server with the
+web panel (`SECRETS_PANEL_URL`), Settings ▸ Secrets uses the panel as before.
+
 ## Meetings
 
-Meetings start off: they need an ElevenLabs key. `./install module add meetings` (with
-`ELEVENLABS_API_KEY` set) turns them on and the installer points the server at the meetings service
+Meetings start off: they need an ElevenLabs key. Settings ▸ Connections ▸ Meeting notes in the apps,
+or `./install module add meetings` (with `ELEVENLABS_API_KEY` set), turns them on and the installer points the server at the meetings service
 (`SUSLIK_MEETINGS_URL=http://meeting-sync:8000`); the setup shows an Inbox item until then.
 
 ## Subscription sign-in

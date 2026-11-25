@@ -24,6 +24,7 @@ import { Graphs } from './graphs.js';
 import { CircleNames } from './circle-names.js';
 import { SecureOps } from './secure.js';
 import { PanelClient, Secrets } from './secrets.js';
+import { Connect, ConnectClient, LocalPanel } from './connect.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
 import { FcmSender, PushService, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
@@ -101,9 +102,16 @@ const skills = exists(config.skillsDir) ? new Skills({ root: config.skillsDir })
 const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }) });
 const secure = new SecureOps({ dir: config.secureDir });
 // Settings → Secrets through the web panel (secrets.js); its tripwire notifications use `notify` below.
+// Settings ▸ Connections through the stack's connector (connect.js); without the web panel, Settings → Secrets uses it too.
+const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: config.connect.tokenFile });
+const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body) });
+const localPanel = !config.secretsPanel.url && connectClient.enabled;
 const secrets = new Secrets({
-  panel: new PanelClient({ url: config.secretsPanel.url, tokenFile: config.secretsPanel.tokenFile }),
-  panelUrl: config.secretsPanel.publicUrl, log, notify: (userId, body) => notify(userId, body),
+  panel: localPanel
+    ? new LocalPanel({ client: connectClient, auth, dataDir: config.dataDir, log })
+    : new PanelClient({ url: config.secretsPanel.url, tokenFile: config.secretsPanel.tokenFile }),
+  panelUrl: localPanel ? '' : config.secretsPanel.publicUrl, log, notify: (userId, body) => notify(userId, body),
+  forget: localPanel ? () => 'remove its device key in Settings → Secrets' : null,
 });
 // Live meeting assistant (src/live.js): the bot answers during a call; the transcript becomes a meeting in the meetings service.
 const msCall = config.meetings.url && config.meetings.token ? async (method, p, body) => {
@@ -122,7 +130,7 @@ const markPaired = () => {
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, workspace, tts, dossiers, secure, secrets, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });

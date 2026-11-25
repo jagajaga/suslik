@@ -3,7 +3,7 @@
 // What a first run leaves off, said once in the Inbox at start-up so nothing is half-working in silence.
 
 export const GRAPH_SMALL_MACHINE = 'This server has too little memory for the graph: its embedder needs 4 GB of memory or more.';
-export const GRAPH_NO_KEY = 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one on the server: ./install secret ANTHROPIC_API_KEY (or OPENAI_API_KEY).';
+export const GRAPH_NO_KEY = 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
 
 // The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on.
 export const FEATURE_NAMES = {
@@ -34,7 +34,7 @@ export function setupNotices ({ graphState = 'on', meetingsOn = true, featuresOf
   if (!meetingsOn) {
     out.push({
       title: 'Meetings are off',
-      body: 'Meetings need an ElevenLabs key to turn speech into text. Add it with ./install secret ELEVENLABS_API_KEY, then run ./install module add meetings.',
+      body: 'Meetings need an ElevenLabs key to turn speech into text. Add it in the app (Settings ▸ Secrets, ElevenLabs), then switch meeting notes on in Settings ▸ Connections.',
       kind: 'setup',
       priority: 'normal',
       dedupe: 'setup-meetings-off',
@@ -46,8 +46,8 @@ export function setupNotices ({ graphState = 'on', meetingsOn = true, featuresOf
     out.push({
       title: 'Some features are off',
       body: `Setup was not given their keys, so these stay off: ${features.join('; ')}. ` +
-        `Add a key on the server with ./install secret NAME (names: ${off.join(', ')}). Gmail and Calendar, ` +
-        'meetings and the chat imports also need their module: ./install module add gmail (or meetings, whatsapp, telegram).',
+        'Add a key in the app: Settings ▸ Secrets. Gmail and Calendar, meeting notes, WhatsApp and Telegram are then ' +
+        'connected in Settings ▸ Connections.',
       kind: 'setup',
       priority: 'normal',
       dedupe: 'setup-features-off',

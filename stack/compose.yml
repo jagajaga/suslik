@@ -677,6 +677,9 @@ services:
       GRAPH_TOOLS_URL: http://graph-tools:8000
       SUSLIK_VAULT_DIR: /vault
       SECRETS_PANEL_URL: ""
+      # Settings ▸ Connections, and Settings ▸ Secrets without the web panel (src/connect.js)
+      SUSLIK_CONNECT_URL: http://suslik-connect:8001
+      SUSLIK_CONNECT_TOKEN_FILE: /keys/connect.token
       SUSLIK_GRAPH_STATE: ${GRAPH_STATE:-on}
       # the setup page's optional keys setup was not given: one Inbox notice says which features are off
       SUSLIK_SETUP_FEATURES_OFF: ${SETUP_FEATURES_OFF:-}
@@ -711,6 +714,48 @@ services:
       suslik:
         ipv4_address: ${STACK_NET:-10.213.7}.106
       public:
+      connect:
+
+  # ── suslik: the connector, what ./install does for the apps (scripts/connector.py) ──────
+  # Settings ▸ Connections and Settings ▸ Secrets of a server nobody opens a terminal on: sets a
+  # key in secrets.env, switches a module on as `./install module add` would (images pulled through
+  # the Docker proxy, never built) and runs its sign-in. The same powers as the scheduler (the
+  # checkout, the data directory, the Docker proxy); reached only by the Suslik server, on its own
+  # network, with the bearer in DATA_DIR/suslik/keys/connect.token. docs/modules/suslik.md.
+  suslik-connect:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    profiles: ["suslik"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      MYBOT_ROOT: ${PROJECT_ROOT}
+      MYBOT_STATE_DIR: ${DATA_DIR}/home/.local/state/suslik
+      HOME: ${DATA_DIR}/home
+      DOCKER_HOST: tcp://docker-proxy:2375
+      TZ: ${OWNER_TZ:-UTC}
+      PYTHONUNBUFFERED: "1"
+    working_dir: ${PROJECT_ROOT}
+    volumes:
+      - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
+      - ${DATA_DIR}:${DATA_DIR}
+    cap_drop:
+      - ALL
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
+    networks:
+      - connect
+      - control
+      - egress
+    command: ["python3", "scripts/connector.py", "serve"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; p=os.path.join(os.environ['MYBOT_STATE_DIR'],'connect','heartbeat'); sys.exit(0 if time.time()-os.path.getmtime(p) < 120 else 1)"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:
@@ -1094,6 +1139,12 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.112/29
+  # The Suslik server <-> its connector (suslik-connect). No route out.
+  connect:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.120/29
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:

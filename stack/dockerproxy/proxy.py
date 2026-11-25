@@ -12,7 +12,7 @@ proxy holds the socket instead and lets through only:
     shares no host namespace, adds no capability, and bind-mounts only paths under the
     installation's own directories (PROXY_BIND_ROOTS) or this project's named volumes;
   * start/stop/kill/restart/wait/attach/resize/rename/remove/exec, for containers of this project;
-  * image pull; attaching this project's containers to this project's networks; creating
+  * image pull, and tagging an image pulled by digest with its own repository's name; attaching this project's containers to this project's networks; creating
     this project's plain local volumes.
 
 Everything else is answered 403 and logged (method and path only).
@@ -137,6 +137,9 @@ class Policy:
                 return ""
             if path == "/images/create":
                 return "" if query.get("fromImage") and not query.get("fromSrc") else "only pulls"
+            m = re.fullmatch(r"/images/(.+)/tag", path)
+            if m:
+                return tag_ok(m.group(1), query)
             m = re.fullmatch(r"/networks/([^/]+)/(connect|disconnect)", path)
             if m:
                 if not self.own(labels_of("networks", m.group(1))):
@@ -155,6 +158,21 @@ class Policy:
             if m:
                 return "" if own_container(m.group(1)) else "not a container of this project"
         return "not an allowed call"
+
+
+DIGEST_REF = re.compile(r"^([a-z0-9][a-z0-9._/:-]*)@sha256:[0-9a-f]{64}$")
+
+
+def tag_ok(source: str, query: dict) -> str:
+    """'' when an image pulled by digest is given a tag of its own repository (scripts/images_lock.py:
+    `<repo>@sha256:...` becomes `<repo>:<tag>`, how a release's pinned images get the names the stack
+    runs), else the reason. Never another repository's name, so no image can pass for another."""
+    m = DIGEST_REF.match(source)
+    if not m:
+        return "only an image pulled by digest can be tagged"
+    if query.get("repo") != m.group(1) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", query.get("tag") or ""):
+        return "a tag of another repository"
+    return ""
 
 
 def split_target(target: str) -> tuple[str, dict] | None:

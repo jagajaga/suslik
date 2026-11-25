@@ -15,7 +15,7 @@ test('graph off for want of a key gives one notice that says how to add one', ()
   assert.equal(n[0].kind, 'setup');
   assert.equal(n[0].priority, 'normal');
   assert.equal(n[0].title, 'Your knowledge graph is off');
-  assert.equal(n[0].body, 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one on the server: ./install secret ANTHROPIC_API_KEY (or OPENAI_API_KEY).');
+  assert.equal(n[0].body, 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).');
   assert.ok(!/searchable|embed/i.test(n[0].body));
 });
 
@@ -33,8 +33,8 @@ test('meetings off gives its notice', () => {
   assert.equal(n.length, 1);
   assert.equal(n[0].dedupe, 'setup-meetings-off');
   assert.equal(n[0].title, 'Meetings are off');
-  assert.ok(n[0].body.includes('ELEVENLABS_API_KEY'));
-  assert.ok(n[0].body.includes('./install module add meetings'));
+  assert.ok(n[0].body.includes('ElevenLabs'));
+  assert.ok(n[0].body.includes('Settings ▸ Connections'));
 });
 
 test('all on gives none', () => {
@@ -106,7 +106,7 @@ test('keys setup was not given give one notice naming the features and how to ad
   assert.equal(n[0].dedupe, 'setup-features-off');
   assert.equal(n[0].title, 'Some features are off');
   assert.ok(n[0].body.includes('meeting notes from Fireflies; Telegram contacts and media in the backup.'));
-  assert.ok(n[0].body.includes('./install secret NAME (names: FIREFLIES_API_KEY, TG_API_ID, TG_API_HASH)'));
+  assert.ok(n[0].body.includes('Add a key in the app: Settings ▸ Secrets.') && n[0].body.includes('Settings ▸ Connections'));
   assert.ok(!n[0].body.includes('NOT_A_KEY'));
   assert.deepEqual(setupNotices({ graphState: 'on', meetingsOn: true, featuresOff: [] }), []);
 });

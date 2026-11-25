@@ -44,10 +44,11 @@ test('every key says what it unlocks, where to get it and what stays off; its li
   assert.equal(fireflies.skip, "Skip it and meeting notes from Fireflies won't work.");
 });
 
-test('sign-ins a key cannot replace are lines, not fields', () => {
+test('sign-ins a key cannot replace are lines that point to the app, not fields', () => {
   const later = KEY_GROUPS.flatMap((g) => g.later).join('\n');
-  for (const what of ['./install module login gmail', './install module login whatsapp', './install module login telegram',
-    '@BotFather', './install module add tailnet']) assert.ok(later.includes(what), what);
+  for (const what of ['Settings ▸ Connections ▸ Gmail and Calendar', 'Settings ▸ Connections ▸ WhatsApp',
+    'Settings ▸ Connections ▸ Telegram account', 'Settings ▸ Connections ▸ Telegram bot', '@BotFather',
+    'Settings ▸ Connections ▸ Tailscale', 'Settings ▸ Connections ▸ Meeting notes']) assert.ok(later.includes(what), what);
   assert.ok(!KEY_NAMES.includes('TELEGRAM_BOT_TOKEN') && !KEY_NAMES.some((n) => n.startsWith('GOOGLE_REFRESH_TOKEN')));
 });
 
@@ -95,6 +96,6 @@ test('the done screen groups what the server says is off and shows how to add a 
     owner: { username: 'o', password: 'p', totp_uri: 'otpauth://totp/x?secret=AB' }, features_off: ['SERPAPI_KEY'] };
   const m = doneModel(result, 0);
   assert.deepEqual(m.featuresOff.map((g) => g.title), ['Flight search']);
-  assert.equal(doneAddLater(m.featuresOff), 'Add a key later on your server with `./install secret NAME`, for example `./install secret SERPAPI_KEY`.');
+  assert.equal(doneAddLater(m.featuresOff), 'Add or change a key later in the Suslik app: Settings ▸ Secrets. Accounts are connected there too: Settings ▸ Connections.');
   assert.deepEqual(doneModel({ ...result, features_off: [] }, 0).featuresOff, []);
 });

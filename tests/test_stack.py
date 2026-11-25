@@ -412,7 +412,8 @@ def test_only_the_socket_proxy_holds_the_docker_socket_and_only_the_operators_re
     assert proxy["networks"] == ["control"] and "ports" not in proxy and proxy["read_only"] is True
     assert proxy["cap_drop"] == ["ALL"] and "group_add" not in sched
     assert STACK["networks"]["control"]["internal"] is True
-    assert {n for n, s in SERVICES.items() if "control" in s.get("networks", [])} == {"scheduler", "docker-proxy", "selfadmin"}
+    assert {n for n, s in SERVICES.items() if "control" in s.get("networks", [])} == {"scheduler", "docker-proxy", "selfadmin",
+                                                                                   "suslik-connect"}
     assert sorted(sched["networks"]) == ["control", "egress"] and "ports" not in sched
     assert sched["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
     # every directory the proxy may allow as a bind source is one it can see, read-only
@@ -460,7 +461,8 @@ def test_no_service_reads_the_whole_secrets_file():
 
 def test_networks_are_split():
     nets = STACK["networks"]
-    assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik"}
+    assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
+                                                                              "connect"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -710,12 +712,20 @@ def test_the_embedder_starts_unless_the_machine_is_too_small(tmp_path):
 def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
     svc = SERVICES["suslik-gateway"]
     assert svc["profiles"] == ["suslik"] and "ports" not in svc
-    assert set(svc["networks"]) == {"suslik", "public"}
+    assert set(svc["networks"]) == {"suslik", "public", "connect"}
     assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.106"
     assert STACK["networks"]["suslik"]["internal"] is True
     assert not STACK["networks"]["public"].get("internal")
     members = {n for n, s in SERVICES.items() if "suslik" in s.get("networks", [])}
     assert members == {"suslik-gateway", "openclaw-gateway", "graph-tools", "meeting-sync"}
+    # its connector is on a network of the two alone: the assistant cannot reach it
+    assert {n for n, s in SERVICES.items() if "connect" in s.get("networks", [])} == {"suslik-gateway", "suslik-connect"}
+    assert STACK["networks"]["connect"]["internal"] is True
+    con = SERVICES["suslik-connect"]
+    assert con["profiles"] == ["suslik"] and "ports" not in con and con["cap_drop"] == ["ALL"]
+    assert con["command"] == ["python3", "scripts/connector.py", "serve"] and con["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert not any("docker.sock" in v for v in con["volumes"])
+    assert svc["environment"]["SUSLIK_CONNECT_URL"] == "http://suslik-connect:8001"
     for vol in svc["volumes"]:
         assert "secrets.env" not in vol and "docker.sock" not in vol
     assert "env_file" not in svc                                      # keys arrive as files in /keys
@@ -743,9 +753,12 @@ def test_gateway_keys_are_private_and_the_notify_token_is_shared(tmp_path):
     assert not (keys / "openai.key").exists() and not (keys / "other.key").exists()
     token = (keys / "bot-notify.token").read_text()
     assert len(token) == 64 and copy.read_text() == token
+    connect = (keys / "connect.token").read_text()         # the connector's bearer: made once, restarts nothing
+    assert len(connect) == 64 and connect != token
+    assert oct((keys / "connect.token").stat().st_mode & 0o777) == "0o600"
     assert oct(copy.stat().st_mode & 0o777) == "0o600"
     assert init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-x"}, str(copy)) == []
-    assert (keys / "bot-notify.token").read_text() == token
+    assert (keys / "bot-notify.token").read_text() == token and (keys / "connect.token").read_text() == connect
     assert init.write_suslik_keys(str(keys), {"ANTHROPIC_API_KEY": "sk-ant-y", "UPLOAD_TOKEN": "u"}, str(copy)) == [
         "anthropic.key", "meetings.token"]
     assert init.GATEWAY_KEYS == {"ANTHROPIC_API_KEY": "anthropic.key", "OPENAI_API_KEY": "openai.key",

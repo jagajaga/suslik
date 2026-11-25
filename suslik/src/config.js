@@ -186,6 +186,12 @@ export function loadConfig (env = process.env) {
     secureDir: env.SUSLIK_SECURE_DIR || path.join(dataDir, 'secure'),
     // Settings → Secrets (secrets.js): the web panel's internal JSON API (the bot's secrets-panel/app.py, port 8001)
     // and the token the host made for it. Empty URL = the section is off (501).
+    // Settings ▸ Connections, and Settings ▸ Secrets without the web panel (connect.js): the stack's connector
+    // (scripts/connector.py, service suslik-connect). Empty URL = off (501).
+    connect: {
+      url: env.SUSLIK_CONNECT_URL || '',
+      tokenFile: env.SUSLIK_CONNECT_TOKEN_FILE || '/keys/connect.token',
+    },
     secretsPanel: {
       url: env.SECRETS_PANEL_URL || '',
       tokenFile: env.SECRETS_PANEL_TOKEN_FILE || '/keys/secrets-panel.token',

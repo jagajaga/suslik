@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A stand-in for the setup page, for the harness's own tests: contract 8 test ids, the real
 // request shapes (Hetzner create, /setup/status polling, answers, sign-in, retry) and the real
-// page's order of steps (gate ready, token check, "Show the command", a confirmed delete), nothing else.
+// page's order of steps (gate ready, token check, "Continue", a confirmed delete), nothing else.
 // Knobs, set before load as window.__FAKE_OPTS: extraHost (a stylesheet from that URL), wsHost,
 // iframeHost, popupHost, redirectHost (an image), serviceWorker, worker, sharedWorker (script URLs),
 // rtc (a peer connection with a STUN server), frameRtc (the same, taken from a fresh same-origin

@@ -75,8 +75,9 @@ def scopes_for(only: list[str], actions: bool, triage: bool = False) -> list[str
     return out
 
 
-def consent_url(client_id: str, scopes: list[str], state: str, challenge: str, hint: str = "") -> str:
-    params = {"client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code",
+def consent_url(client_id: str, scopes: list[str], state: str, challenge: str, hint: str = "",
+                redirect: str = REDIRECT) -> str:
+    params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
               "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent",
               "state": state, "code_challenge": challenge, "code_challenge_method": "S256"}
     if hint:
@@ -103,9 +104,9 @@ def add_account(accounts: str, label: str, address: str) -> str:
     return ",".join(pairs + [f"{label}={address}"])
 
 
-def exchange(client_id: str, client_secret: str, code: str, verifier: str) -> dict:
+def exchange(client_id: str, client_secret: str, code: str, verifier: str, redirect: str = REDIRECT) -> dict:
     body = urllib.parse.urlencode({"code": code, "client_id": client_id, "client_secret": client_secret,
-                                   "redirect_uri": REDIRECT, "grant_type": "authorization_code",
+                                   "redirect_uri": redirect, "grant_type": "authorization_code",
                                    "code_verifier": verifier}).encode()
     try:
         with urllib.request.urlopen(urllib.request.Request(TOKEN, data=body), timeout=30) as r:

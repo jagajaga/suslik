@@ -1,0 +1,1092 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/connector.py: keys, module switches and sign-ins for the apps, without Docker."""
+import importlib.util
+import io
+import json
+import os
+import random
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("connector", os.path.join(ROOT, "scripts", "connector.py"))
+C = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(C)
+
+RID = "0123456789abcdef0123"
+
+
+class FakeProc:
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.written = []
+        self.killed = False
+
+    def read(self, timeout):
+        if not self.chunks:
+            return None
+        c = self.chunks[0]
+        if callable(c):
+            out = c(self)
+            if out is not None:
+                self.chunks.pop(0)
+                return out
+            time.sleep(0.01)
+            return ""
+        self.chunks.pop(0)
+        return c
+
+    def write(self, text):
+        self.written.append(text)
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=30):
+        return 0
+
+
+class FakeHost(C.Host):
+    def __init__(self, secrets=None, settings=None):
+        super().__init__("/srv/suslik")
+        self._secrets = dict(secrets or {})
+        self._settings = {"MODULES": "suslik", "COMPOSE_PROJECT_NAME": "bot", "DATA_DIR": "/data",
+                          "TELEGRAM_BACKUP_DIR": "/data/tg", "WHATSAPP_DATA_DIR": "/data/wa", **(settings or {})}
+        self.ran, self.inputs, self.fetched, self.made, self.files, self.replaced = [], [], [], [], set(), []
+        self.services_now = ["openclaw-gateway", "scheduler", "suslik-gateway", "suslik-connect"]
+        self.running_extra = []    # running besides services_now (what modules add is configured, not running)
+        self.answers = {}          # argv[1] or argv[0] -> (rc, out)
+        self.http_answers = []     # [(match, status, json)]
+        self.http_calls = []
+        self.probe_answers = []    # [(match in the unquoted url, (status, location))]
+        self.procs = []
+        self.t = 1_800_000_000.0
+        self.hold = None           # an Event the settings step waits for (to see a switch running)
+
+    def now(self):
+        return self.t
+
+    def run(self, argv, input=None, timeout=1800):
+        self.ran.append(list(argv))
+        self.inputs.append(input)
+        if self.hold is not None and any("stack-init.py" in a for a in argv):
+            self.hold.wait(5)
+        if argv[-4:] == ["ps", "--services", "--status", "running"]:
+            return 0, "\n".join(self.services_now + self.running_extra)
+        if argv[-2:] == ["config", "--services"]:
+            mods = self._settings["MODULES"].split(",")
+            extra = {"meetings": ["meeting-sync", "edge", "secrets-panel", "graph-ui"], "tailnet": ["ts-openclaw"],
+                     "gmail": ["google-actions"], "auth": []}
+            return 0, "\n".join(self.services_now + [s for m in mods for s in extra.get(m, [])])
+        for key in (argv[1] if len(argv) > 1 else "", argv[0]):
+            for k, v in self.answers.items():
+                if k in key:
+                    return v
+        return 0, ""
+
+    def spawn(self, argv, use_pty=False):
+        self.ran.append(list(argv))
+        return self.procs.pop(0)
+
+    def http(self, method, url, form=None, timeout=30, headers=None):
+        self.http_calls.append((method, url, form))
+        for match, status, body in self.http_answers:
+            if match in url:
+                return status(form, headers) if callable(status) else (status, body)
+        return 0, {}
+
+    def probe(self, url, timeout=20):
+        self.http_calls.append(("PROBE", url, None))
+        for match, answer in self.probe_answers:
+            if match in urllib.parse.unquote(url):
+                return answer
+        return 0, ""
+
+    def secrets(self):
+        return dict(self._secrets)
+
+    def set_secrets(self, values):
+        for k, v in values.items():
+            if v is None:
+                self._secrets.pop(k, None)
+            else:
+                self._secrets[k] = v
+
+    def settings(self):
+        return dict(self._settings)
+
+    def set_settings(self, values):
+        self._settings.update(values)
+
+    def exists(self, path):
+        return path in self.files
+
+    def makedirs(self, path):
+        self.made.append(path)
+
+    def remove(self, path):
+        self.files.discard(path)
+
+    def replace(self, src, dst):
+        self.replaced.append((src, dst))
+        self.files.discard(src)
+        self.files.add(dst)
+
+    def fetch_images(self, services):
+        self.fetched.append(list(services))
+
+
+def wait_for(fn, seconds=5):
+    end = time.time() + seconds
+    while time.time() < end:
+        if fn():
+            return True
+        time.sleep(0.01)
+    raise AssertionError("timed out")
+
+
+@pytest.fixture
+def host():
+    return FakeHost()
+
+
+@pytest.fixture
+def conn(host, tmp_path):
+    logs = []
+    c = C.Connector(host, state_dir=str(tmp_path), log=logs.append)
+    c.logs = logs
+    return c
+
+
+# -- keys --------------------------------------------------------------------------------------
+
+def test_the_state_says_set_and_last_four_never_a_value(host, conn):
+    host._secrets = {"SERPAPI_KEY": "serp-secret-value-1234", "TG_API_ID": "123"}
+    st = conn.state()
+    assert st["keys"]["SERPAPI_KEY"] == {"set": True, "last4": "1234"}
+    assert st["keys"]["TG_API_ID"] == {"set": True, "last4": None}        # too short to show any of it
+    assert st["keys"]["DEEPSEEK_API_KEY"] == {"set": False, "last4": None}
+    assert "serp-secret-value" not in json.dumps(st)
+    assert [k["key"] for k in st["catalog"]] == C.KEY_NAMES
+    google = next(k for k in st["catalog"] if k["key"] == "GOOGLE_OAUTH_CLIENT_ID")
+    assert google["pattern"] and "apps.googleusercontent.com" in google["hint"]
+
+
+def test_every_setup_page_key_can_be_set_here():
+    keys_js = open(os.path.join(ROOT, "setup", "src", "keys.js"), encoding="utf-8").read()
+    import re
+    names = set(re.findall(r"name: '([A-Z0-9_]+)'", keys_js))
+    assert names and names <= set(C.KEY_NAMES)
+
+
+def test_a_key_is_checked_saved_and_applied_without_its_value_in_any_log(host, conn):
+    host.answers["stack-init.py"] = (0, "secrets/gateway.env\nrestart: openclaw-gateway suslik-gateway")
+    out = conn.set_keys(RID, {"SERPAPI_KEY": "serp-secret-value-1234"}, by="app:Pixel")
+    assert out["ok"] and out["apply"]["state"] == "applying"
+    assert host._secrets["SERPAPI_KEY"] == "serp-secret-value-1234"
+    wait_for(lambda: conn.apply_state(RID)["state"] == "applied")
+    up = next(a for a in host.ran if "up" in a)
+    assert up[-2:] == ["openclaw-gateway", "suslik-gateway"] and "--force-recreate" in up
+    assert not any("serp-secret" in line for line in conn.logs)
+    with pytest.raises(C.Refused) as e:
+        conn.set_keys(RID, {"SERPAPI_KEY": "another-value-123456"})
+    assert e.value.code == "replayed"
+
+
+REFUSED = ("Error response from daemon: docker-proxy: POST /containers/create is not allowed here (bind mount outside "
+           "the installation's directories: /var/lib/suslik-setup/paired.d)")
+
+
+def test_a_restart_the_docker_proxy_refuses_is_reported_with_its_reason_and_logged(host, conn):
+    """setup-e2e run 45757511009: the proxy refused to recreate suslik-gateway, and the owner only read "did not
+    restart". The reason reaches the change's state, the output the log, and compose's half-made replacements
+    (created, never started; they block every later recreate by name) are removed."""
+    host.answers["stack-init.py"] = (0, "restart: openclaw-gateway graphiti-mcp suslik-gateway")
+    host.services_now += ["graphiti-mcp"]
+    host.answers["scripts/stack"] = (1, " Container bot-suslik-gateway-1 Recreate \n" + REFUSED + "\n")
+    host.answers["docker"] = (0, "1a2b3c4d5e6f_bot-openclaw-gateway-1\n0123456789ab_bot-graphiti-mcp-1\n"
+                                 "aaaaaaaaaaaa_bot-memgraph-1\nbot-suslik-gateway-1\nffffffffffff_other-suslik-gateway-1\n")
+    conn.set_keys(RID, {"ANTHROPIC_API_KEY": "sk-ant-api03-" + "x" * 40}, by="app:Pixel")
+    wait_for(lambda: conn.apply_state(RID)["state"] != "applying")
+    st = conn.apply_state(RID)
+    assert st["state"] == "failed"
+    assert st["message"].startswith("Saved, but the services did not restart: docker-proxy: POST /containers/create")
+    assert "/var/lib/suslik-setup/paired.d" in st["message"]
+    assert any("up openclaw-gateway graphiti-mcp suslik-gateway: exit 1" in l for l in conn.logs)
+    assert any("bind mount outside" in l for l in conn.logs)
+    assert any("applied: Saved, but the services did not restart" in l for l in conn.logs)
+    removed = [i for i, a in enumerate(host.ran) if a[:2] == ["docker", "rm"]]
+    assert len(removed) == 2                                         # before the recreate and after it failed
+    assert host.ran[removed[0]][2:] == ["1a2b3c4d5e6f_bot-openclaw-gateway-1", "0123456789ab_bot-graphiti-mcp-1"]
+    up = next(i for i, a in enumerate(host.ran) if "up" in a)
+    assert removed[0] < up < removed[1]
+    assert not any("sk-ant-api03" in l for l in conn.logs)
+
+
+def test_a_key_restarts_only_what_runs(host, conn):
+    """meeting-sync reads the Anthropic key, but while meeting notes are off it is configured, not running: a recreate
+    would start it (and the networks it needs)."""
+    host._settings["MODULES"] = "suslik,auth,meetings"            # configured: meeting-sync, edge, graph-ui, ...
+    host.answers["stack-init.py"] = (0, "restart: openclaw-gateway graph-ui meeting-sync suslik-gateway")
+    host.running_extra = ["graph-ui"]
+    conn.set_keys(RID, {"ANTHROPIC_API_KEY": "sk-ant-api03-" + "x" * 40})
+    wait_for(lambda: conn.apply_state(RID)["state"] == "applied")
+    up = next(a for a in host.ran if "up" in a)
+    assert up[up.index("--no-deps") + 1:] == ["openclaw-gateway", "graph-ui", "suslik-gateway"]
+    assert conn.apply_state(RID)["message"] == "Saved; restarted openclaw-gateway, graph-ui, suslik-gateway"
+
+
+def test_a_switch_whose_images_cannot_be_had_is_undone(host, conn):
+    def missing(services):
+        raise C.installer.Stop("This server has no image for meeting-sync")
+    host.fetch_images = missing
+    host._secrets = {"ANTHROPIC_API_KEY": "sk-ant-xxxxxxxxxxxx", "ELEVENLABS_API_KEY": "el-xxxxxxxxxxxx"}
+    conn.switch("meetings", True)
+    wait_for(lambda: conn.busy is None)
+    assert not conn.switched["meetings"]["ok"] and "no image for meeting-sync" in conn.switched["meetings"]["message"]
+    assert host._settings["MODULES"] == "suslik"
+    assert not any("up" in a for a in host.ran)
+
+
+@pytest.mark.parametrize("out,rc,said", [
+    (" Container x Recreate\n" + REFUSED + "\n", 1, REFUSED.split("daemon: ", 1)[1]),
+    ("service \"meeting-sync\" refers to undefined volume x\n", 15, 'service "meeting-sync" refers to undefined volume x'),
+    ("", 124, "timed out"),
+    ("something\n", 2, "exit status 2"),
+])
+def test_compose_errors_are_one_line(out, rc, said):
+    assert C.compose_error(out, rc) == said
+
+
+def test_up_never_starts_everything_or_this_service(host, conn):
+    assert conn.up([]) == "" and conn.up([C.SELF]) == ""
+    assert not any("up" in a for a in host.ran)
+
+
+class BuildHost(C.Host):
+    """The real Host.fetch_images on a server that builds its images, with Docker answered here."""
+
+    def __init__(self, have, root="/srv/suslik"):
+        super().__init__(root)
+        self.have, self.ran = set(have), []
+
+    def settings(self):
+        return {"IMAGE_SOURCE": "build"}
+
+    def run(self, argv, input=None, timeout=1800):
+        self.ran.append(list(argv))
+        if argv[-3:] == ["config", "--format", "json"]:
+            services = {
+                "meeting-sync": {"image": "mybot/meeting-sync:latest", "build": {"context": "."}},
+                "edge": {"image": "caddy:2.11.9@sha256:" + "0" * 64},
+                "graph-ui": {"image": "mybot/graph-ui:latest", "build": {"context": "."}}}
+            if ["--profile", "jobs"] == argv[1:3]:     # compose lists a service only with its profile
+                services["telegram-backup"] = {"image": "mybot/telegram-backup:latest", "build": {"context": "."}}
+            return 0, json.dumps({"services": services})
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return (0, "sha256:1") if argv[-1] in self.have else (1, "No such image")
+        return 0, ""
+
+
+def test_a_server_that_builds_its_images_never_builds_through_the_proxy():
+    h = BuildHost({"mybot/meeting-sync:latest", "mybot/graph-ui:latest"})
+    h.fetch_images(["meeting-sync", "edge", "graph-ui"])
+    assert [a for a in h.ran if a[0].endswith("scripts/stack") and "config" not in a] == [["/srv/suslik/scripts/stack", "pull", "edge"]]
+    h = BuildHost({"caddy:2.11.9@sha256:" + "0" * 64, "mybot/graph-ui:latest"})
+    with pytest.raises(C.installer.Stop) as e:
+        h.fetch_images(["meeting-sync", "edge", "graph-ui"])
+    assert "no image for meeting-sync" in str(e.value)
+    assert not any("build" in a for a in h.ran)
+
+
+def test_a_missing_image_of_a_run_on_demand_service_is_said_at_the_switch():
+    """telegram-backup runs on demand under the profile jobs, which no module names: `config` lists it only with that
+    profile. Without it the missing image passed the switch and the sign-in failed later without saying why
+    (setup-e2e run 45773963028: "Telegram did not sign in")."""
+    h = BuildHost({"mybot/meeting-sync:latest"}, root=ROOT)
+    with pytest.raises(C.installer.Stop) as e:
+        h.fetch_images(["telegram-backup"])
+    assert "no image for telegram-backup" in str(e.value)
+    config = [a for a in h.ran if "config" in a]
+    assert config == [[os.path.join(ROOT, "scripts", "stack"), "--profile", "jobs", "config", "--format", "json"]]
+    h = BuildHost({"mybot/telegram-backup:latest"}, root=ROOT)
+    h.fetch_images(["telegram-backup"])
+    assert not any("build" in a or "pull" in a for a in h.ran)
+
+
+@pytest.mark.parametrize("changes,code", [
+    ({"PATH": "x"}, "unknown_key"),
+    ({"SERPAPI_KEY": "has space"}, "bad_value"),
+    ({"SERPAPI_KEY": ""}, "bad_value"),
+    ({"WHATSAPP_DECRYPTION_KEY": "123"}, "bad_value"),
+    ({"TG_API_HASH": "NOTHEX"}, "bad_value"),
+    ({"GOOGLE_OAUTH_CLIENT_ID": "xoxp-123"}, "bad_value"),
+    ({"TELEGRAM_BOT_TOKEN": "123:short"}, "bad_value"),
+    ({"GOOGLE_REFRESH_TOKEN_HOME": "1//abc"}, "bad_request"),
+    ({}, "bad_request"),
+])
+def test_a_wrong_key_or_value_is_refused_and_nothing_is_written(host, conn, changes, code):
+    with pytest.raises(C.Refused) as e:
+        conn.set_keys(RID, changes)
+    assert e.value.code == code and host._secrets == {}
+    assert "has space" not in str(e.value)
+
+
+def test_a_key_can_be_cleared(host, conn):
+    host._secrets = {"SERPAPI_KEY": "serp-secret-value-1234"}
+    conn.set_keys(RID, {"SERPAPI_KEY": None})
+    assert "SERPAPI_KEY" not in host._secrets
+
+
+# -- modules -----------------------------------------------------------------------------------
+
+def test_switching_meetings_on_adds_what_it_needs_and_starts_only_the_new_services(host, conn):
+    host._secrets = {"ANTHROPIC_API_KEY": "sk-ant-xxxxxxxxxxxx", "ELEVENLABS_API_KEY": "el-xxxxxxxxxxxx"}
+    host.hold = threading.Event()
+    assert conn.switch("meetings", True) == {"started": True}
+    assert conn.state()["busy"]["id"] == "meetings"
+    with pytest.raises(C.Refused) as e:
+        conn.switch("tailnet", True)
+    assert e.value.code == "busy"
+    host.hold.set()
+    wait_for(lambda: conn.busy is None)
+    assert conn.switched["meetings"]["ok"], conn.switched
+    assert host._settings["MODULES"].split(",") == ["suslik", "auth", "meetings"]
+    assert host._settings["SUSLIK_MEETINGS_URL"] if "SUSLIK_MEETINGS_URL" in host._settings else True
+    assert len(host._secrets["UPLOAD_TOKEN"]) >= 32                 # made here, never asked for
+    up = next(a for a in host.ran if "up" in a)
+    assert "suslik-connect" not in up and {"meeting-sync", "suslik-gateway"} <= set(up)
+    assert ["docker", "restart", "bot-scheduler-1"] in host.ran
+    # the same again is nothing to do
+    assert conn.switch("meetings", True) == {"started": False}
+
+
+def test_a_switch_that_fails_is_undone_and_reported(host, conn):
+    host.answers["stack"] = (0, "")
+    host.answers["render-openclaw.py"] = (1, "boom")
+    conn.switch("tailnet", True)
+    wait_for(lambda: conn.busy is None)
+    assert not conn.switched["tailnet"]["ok"] and "nothing was switched" in conn.switched["tailnet"]["message"]
+    assert host._settings["MODULES"] == "suslik"
+
+
+def test_a_switch_that_would_publish_a_taken_port_is_undone_and_reported(conn):
+    """The settings write keeps the ports apart where it can (installer.port_settings); where it cannot, nothing
+    is switched and nothing is started."""
+    conn.host._settings.update({"AUTH_MODE": "domain", "EDGE_BIND": "0.0.0.0", "EDGE_HTTP_PORT": "80",
+                                "EDGE_HTTPS_PORT": "443", "SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io"})
+    conn.switch("telegram", True)
+    wait_for(lambda: conn.busy is None)
+    assert not conn.switched["telegram"]["ok"] and "would both publish port" in conn.switched["telegram"]["message"]
+    assert conn.host._settings["MODULES"] == "suslik"
+    assert not any("stack-init.py" in " ".join(a) or "up" in a for a in conn.host.ran)
+
+
+def test_switching_off_removes_its_services_but_not_one_others_need(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    with pytest.raises(C.Refused):
+        conn.switch("bot", False)                       # no module behind the bot
+    conn.switch("telegram", False)
+    wait_for(lambda: conn.busy is None)
+    assert host._settings["MODULES"] == "suslik,auth,media"
+
+
+# -- Google -----------------------------------------------------------------------------------
+
+class FakeGoogle:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.calls = []
+        real = C._load("gl", "scripts/google-link.py")
+        self.consent_url, self.scopes_for, self.add_account, self.email_of = (
+            real.consent_url, real.scopes_for, real.add_account, real.email_of)
+
+    def exchange(self, cid, secret, code, verifier, redirect):
+        self.calls.append((cid, secret, code, verifier, redirect))
+        if isinstance(self.tokens, BaseException):
+            raise self.tokens
+        return self.tokens
+
+
+def id_token(email):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps({"email": email}).encode()).decode().rstrip("=")
+    return f"x.{body}.y"
+
+
+def test_google_needs_its_client_and_a_loopback_address(host, conn):
+    with pytest.raises(C.Refused) as e:
+        conn.start_login("google", {"label": "home", "redirectUri": "http://127.0.0.1:43123/"})
+    assert e.value.code == "needs_keys" and e.value.extra["needs"] == ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": "1.apps.googleusercontent.com", "GOOGLE_OAUTH_CLIENT_SECRET": "s"}
+    for bad in ({"label": "Home", "redirectUri": "http://127.0.0.1:43123/"},
+                {"label": "home", "redirectUri": "https://evil.example/"},
+                {"label": "home", "redirectUri": "http://127.0.0.1.evil.example:43123/"},
+                {"label": "home", "redirectUri": "http://127.0.0.1:80/"}):
+        with pytest.raises(C.Refused):
+            conn.start_login("google", bad)
+
+
+def test_google_consent_then_code_links_the_account_and_switches_gmail_on(host, conn):
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": "1.apps.googleusercontent.com", "GOOGLE_OAUTH_CLIENT_SECRET": "sec"}
+    fake = FakeGoogle({"refresh_token": "1//refresh", "id_token": id_token("ann@gmail.com")})
+    conn._gl = fake
+    login = conn.start_login("google", {"label": "home", "redirectUri": "http://127.0.0.1:43123/"})
+    assert login["state"] == "open_url"
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert q["redirect_uri"] == ["http://127.0.0.1:43123/"] and q["code_challenge_method"] == ["S256"]
+    assert "sec" not in login["url"]
+    with pytest.raises(C.Refused) as e:
+        conn.give("google", {"state": "not-the-state", "code": "4/abcdefghijkl"})
+    assert e.value.code == "wrong_state"
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.login("google")["state"] == "done", conn.login("google")
+    assert conn.login("google")["message"] == "Connected: ann@gmail.com"
+    assert fake.calls[0][2:] == ("4/abcdefghijkl", fake.calls[0][3], "http://127.0.0.1:43123/")
+    assert host._secrets["GOOGLE_REFRESH_TOKEN_HOME"] == "1//refresh"
+    assert "gmail" in host._settings["MODULES"] and "calendar" in host._settings["MODULES"]
+    assert [(a["label"], a["email"]) for a in conn.state()["google"]["accounts"]] == [("home", "ann@gmail.com")]
+    with pytest.raises(C.Refused):                       # a state is used once
+        conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+
+
+def test_google_refusing_the_code_fails_the_sign_in(host, conn):
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": "1.apps.googleusercontent.com", "GOOGLE_OAUTH_CLIENT_SECRET": "sec"}
+    conn._gl = FakeGoogle(SystemExit("google-link: Google refused the code (HTTP 400) Bad Request"))
+    login = conn.start_login("google", {"label": "home", "redirectUri": "http://127.0.0.1:43123/"})
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)["state"][0]
+    conn.give("google", {"state": state, "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] == "failed")
+    assert "refused" in conn.login("google")["message"] and "GOOGLE_REFRESH_TOKEN_HOME" not in host._secrets
+
+
+# -- the guided Google setup ----------------------------------------------------------------------
+
+CALLBACK = "https://203-0-113-7.sslip.io/api/v1/connect/google/callback"
+CID = "123456789012-abcdefghijklmnop.apps.googleusercontent.com"
+G = "https://www.googleapis.com/auth/"
+
+
+def auth_error(name: str) -> str:
+    """Google's /signin/oauth/error?authError=…: a message whose first field is the error's name."""
+    import base64
+    raw = b"\x0a" + bytes([len(name)]) + name.encode() + b"\x12\x05Error"
+    return "https://accounts.google.com/signin/oauth/error?authError=" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def test_google_links_through_this_server_with_the_parts_asked_for(host, conn):
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": CID, "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-sec"}
+    host._settings["MODULES"] = "suslik,gmail,calendar"
+    fake = FakeGoogle({"refresh_token": "1//refresh", "id_token": id_token("bo@work.example"),
+                       "scope": f"openid email {G}gmail.readonly {G}gmail.compose {G}calendar.readonly",
+                       "refresh_token_expires_in": 604799})
+    conn._gl = fake
+    login = conn.start_login("google", {"label": "work", "redirectUri": CALLBACK, "parts": ["gmail", "calendar", "contacts"],
+                                        "actions": True})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert q["redirect_uri"] == [CALLBACK]
+    assert set(q["scope"][0].split()) == {"openid", "email", G + "gmail.readonly", G + "gmail.compose", G + "calendar.readonly",
+                                          G + "calendar.events", G + "contacts.readonly"}
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    done = conn.login("google")
+    assert done["state"] == "done", done
+    assert "7 days" in done["message"] and "Publish app" in done["message"], "an app in Testing is said at once"
+    assert fake.calls[0][4] == CALLBACK
+    a = conn.state()["google"]["accounts"][0]
+    # he unticked Contacts on Google's page: what was granted counts, not what was asked
+    assert (a["label"], a["parts"], a["actions"], a["triage"]) == ("work", ["gmail", "calendar"], True, False)
+    assert a["expiresAt"] == int(host.t) + 604799 and a["linkedAt"] == int(host.t)
+    # Cancel on Google's page: only the running sign-in's state ends it
+    login = conn.start_login("google", {"label": "home", "redirectUri": CALLBACK})
+    st = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)["state"][0]
+    with pytest.raises(C.Refused):
+        conn.give("google", {"state": "x" * 32, "error": "access_denied"})
+    assert conn.login("google")["state"] == "open_url"
+    assert conn.give("google", {"state": st, "error": "access_denied"})["state"] == "failed"
+    with pytest.raises(C.Refused):
+        conn.give("google", {"state": st, "code": "4/abcdefghijkl"})
+    for bad in ({"label": "w", "redirectUri": CALLBACK.replace("google/callback", "google/other")},
+                {"label": "w", "redirectUri": "https://evil.example/x/api/v1/connect/google/callback?x=1"},
+                {"label": "w", "redirectUri": CALLBACK, "parts": []},
+                {"label": "w", "redirectUri": CALLBACK, "parts": ["drive"]}):
+        with pytest.raises(C.Refused):
+            conn.start_login("google", bad)
+
+
+def test_an_account_linked_before_the_setup_kept_notes_has_unknown_parts(host, conn):
+    host._secrets = {"GOOGLE_REFRESH_TOKEN_HOME": "1//x"}
+    host._settings["GMAIL_ACCOUNTS"] = "home=ann@gmail.com"
+    a = conn.state()["google"]["accounts"][0]
+    assert (a["label"], a["email"], a["parts"], a["linkedAt"]) == ("home", "ann@gmail.com", None, 0)
+
+
+def test_the_client_is_saved_only_when_google_knows_the_pair(host, conn):
+    host.http_answers = [("oauth2.googleapis.com/token", 401, {"error": "invalid_client", "error_description": "The OAuth client was not found."})]
+    with pytest.raises(C.Refused) as e:
+        conn.set_client("a" * 16, {"clientId": CID, "clientSecret": "GOCSPX-sec", "callback": CALLBACK})
+    assert "does not know this client ID" in str(e.value)
+    host.http_answers = [("oauth2.googleapis.com/token", 401, {"error": "invalid_client", "error_description": "The provided client secret is invalid."})]
+    with pytest.raises(C.Refused) as e:
+        conn.set_client("b" * 16, {"clientId": CID, "clientSecret": "GOCSPX-sec", "callback": CALLBACK})
+    assert "not the client's secret" in str(e.value)
+    host.http_answers = []
+    with pytest.raises(C.Refused) as e:
+        conn.set_client("c" * 16, {"clientId": CID, "clientSecret": "GOCSPX-sec", "callback": CALLBACK})
+    assert e.value.code == "google_unreachable"
+    with pytest.raises(C.Refused) as e:
+        conn.set_client("d" * 16, {"clientId": "1//token", "clientSecret": "GOCSPX-sec"})
+    assert e.value.code == "bad_value"
+    assert "GOOGLE_OAUTH_CLIENT_ID" not in host._secrets
+
+    # the pair is right (Google only dislikes the made-up code); the callback is missing, the terminal address is there
+    host.http_answers = [("oauth2.googleapis.com/token", 400, {"error": "invalid_grant", "error_description": "Malformed auth code."})]
+    host.probe_answers = [(CALLBACK, (302, auth_error("redirect_uri_mismatch"))),
+                          ("http://localhost:8765/", (302, "https://accounts.google.com/v3/signin/identifier?x=1"))]
+    out = conn.set_client("e" * 16, {"clientId": CID, "clientSecret": "GOCSPX-sec", "callback": CALLBACK, "type": "web",
+                                     "path": "personal", "by": "app:Pixel"})
+    assert out["ok"] and "GOCSPX" not in json.dumps(out)
+    assert host._secrets["GOOGLE_OAUTH_CLIENT_ID"] == CID and host._secrets["GOOGLE_OAUTH_CLIENT_SECRET"] == "GOCSPX-sec"
+    sent = host.http_calls[-3][2]
+    assert sent["grant_type"] == "authorization_code" and sent["redirect_uri"] == CALLBACK
+    c = conn.state()["google"]["client"]
+    assert c == {"set": True, "project": "123456789012", "type": "web", "path": "personal", "checkedAt": int(host.t),
+                 "redirects": {CALLBACK: "missing", "http://localhost:8765/": "ok"}}
+    assert not any("GOCSPX" in line for line in conn.logs)
+    # added in the console: asked again
+    host.probe_answers[0] = (CALLBACK, (302, "https://accounts.google.com/v3/signin/identifier?x=2"))
+    assert conn.check_redirects(CALLBACK)["client"]["redirects"][CALLBACK] == "ok"
+    host.probe_answers[0] = (CALLBACK, (302, auth_error("invalid_client")))
+    assert conn.check_redirects(CALLBACK)["client"]["redirects"][CALLBACK] == "unknown", "only a mismatch means missing"
+    # another client set elsewhere (Settings ▸ Secrets): these notes are not about it
+    host._secrets["GOOGLE_OAUTH_CLIENT_ID"] = "999999999999-zzzzzzzzzzzzzzzz.apps.googleusercontent.com"
+    assert conn.state()["google"]["client"]["redirects"] == {} and conn.state()["google"]["client"]["path"] == ""
+
+
+def test_the_live_check_counts_per_account_and_says_what_to_fix(host, conn):
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": CID, "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-sec",
+                     "GOOGLE_REFRESH_TOKEN_HOME": "1//home", "GOOGLE_REFRESH_TOKEN_OLD": "1//old"}
+    host._settings["GMAIL_ACCOUNTS"] = "home=ann@gmail.com,old=ann@old.example"
+    conn._save_google_meta({"client": {"id": CID}, "accounts": {"home": {"parts": ["gmail", "calendar"], "linkedAt": 5}}})
+
+    def token(form, headers):
+        return (200, {"access_token": "ya29.home"}) if form["refresh_token"] == "1//home" else (400, {"error": "invalid_grant"})
+    disabled = {"error": {"code": 403, "message": "Google Calendar API has not been used in project 123456789012 before or it is disabled.",
+                          "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}]}}
+    host.http_answers = [("oauth2.googleapis.com/token", token, None),
+                         ("gmail.googleapis.com", 200, {"emailAddress": "ann@gmail.com", "messagesTotal": 12345}),
+                         ("calendar/v3", 403, disabled)]
+    check = conn.google_check()
+    assert check["ok"] is False and check["at"] == int(host.t)
+    home, old = check["accounts"]
+    assert home["token"]["ok"] and home["apis"]["gmail"] == {"state": "ok", "count": 12345}
+    assert home["apis"]["calendar"]["state"] == "disabled"
+    assert home["apis"]["calendar"]["fixUrl"] == ("https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com"
+                                                  "&project=123456789012")
+    assert home["apis"]["contacts"] == {"state": "skipped", "count": 0}, "not linked for Contacts: not asked"
+    assert not any("people.googleapis.com" in c[1] for c in host.http_calls)
+    assert old["token"]["ok"] is False and "link it again" in old["token"]["message"] and old["apis"] == {}
+    assert conn.state()["google"]["check"] == check, "kept: the apps show it without asking Google again"
+    bearer = [c for c in host.http_calls if "googleapis.com/gmail" in c[1]]
+    assert bearer and "ya29" not in json.dumps(conn.state()), "the access token is never kept or answered"
+    # all good
+    host._secrets.pop("GOOGLE_REFRESH_TOKEN_OLD")
+    host.http_answers[2] = ("calendar/v3", 200, {"items": [{"id": "a"}, {"id": "b"}]})
+    check = conn.google_check()
+    assert check["ok"] and check["accounts"][0]["apis"]["calendar"] == {"state": "ok", "count": 2}
+
+
+# -- Telegram QR -------------------------------------------------------------------------------
+
+def small_string(bits):
+    """go-qrcode's ToSmallString(false) (what tdl prints), with its 4-module quiet zone."""
+    n = len(bits) + 8
+    full = [[False] * n for _ in range(n)]
+    for y, row in enumerate(bits):
+        for x, b in enumerate(row):
+            full[y + 4][x + 4] = bool(b)
+    out = []
+    for y in range(0, n - 1, 2):
+        line = ""
+        for x in range(n):
+            top, bot = full[y][x], full[y + 1][x]
+            if top == bot:
+                line += " " if top else "█"
+            else:
+                line += "▄" if top else "▀"
+        out.append(line)
+    if n % 2:
+        out.append("".join(" " if b else "▀" for b in full[n - 1]))
+    return "\n".join(out) + "\n"
+
+
+def fake_qr(size=25, seed=1):
+    rnd = random.Random(seed)
+    m = [[rnd.random() < 0.5 for _ in range(size)] for _ in range(size)]
+    for oy, ox in ((0, 0), (0, size - 7), (size - 7, 0)):
+        for y in range(7):
+            for x in range(7):
+                m[oy + y][ox + x] = y in (0, 6) or x in (0, 6) or (2 <= y <= 4 and 2 <= x <= 4)
+        for i in range(-1, 8):                     # the separators
+            for y, x in ((oy - 1, ox + i), (oy + 7, ox + i), (oy + i, ox - 1), (oy + i, ox + 7)):
+                if 0 <= y < size and 0 <= x < size:
+                    m[y][x] = False
+    return m
+
+
+def as_rows(m):
+    return ["".join("1" if b else "0" for b in r) for r in m]
+
+
+def test_qr_codes_are_read_back_from_the_terminal_exactly():
+    a, b = fake_qr(25, 1), fake_qr(29, 2)
+    up = "\x1b[A" * 15
+    text = "\x1b[34mScan QR code with your Telegram app...\x1b[0m\r\n" + small_string(a).replace("\n", "\r\n") + up \
+        + small_string(b).replace("\n", "\r\n") + "\x1b[2K"
+    frames = C.qr_frames(text)
+    assert frames == [as_rows(a), as_rows(b)]
+    assert C.qr_frames("no code here\n" + "█" * 40 + "\n") == []
+
+
+def test_telegram_shows_each_new_code_asks_the_password_and_signs_in(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    a, b = fake_qr(25, 3), fake_qr(25, 4)
+    seen = []
+
+    def until_password(proc):
+        return "Enter 2FA Password: " if conn.login("telegram")["state"] == "qr" and len(seen) > 1 else None
+
+    def after_password(proc):
+        return "\r\nLogin successfully! ID: 42, Username: ann\r\n" if proc.written else None
+
+    def code(text, rows):
+        def f(proc):
+            seen.append(rows)
+            return text
+        return f
+
+    proc = FakeProc([code(small_string(a), as_rows(a)), lambda p: None if conn.login("telegram").get("qr", {}).get("rows") != as_rows(a) else small_string(b),
+                     until_password, after_password])
+    host.procs.append(proc)
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "qr")
+    assert conn.login("telegram")["qr"]["size"] == 25
+    wait_for(lambda: conn.login("telegram").get("qr", {}).get("rows") == as_rows(b) or conn.login("telegram")["state"] == "password")
+    seen.append("b")
+    wait_for(lambda: conn.login("telegram")["state"] == "password")
+    with pytest.raises(C.Refused):
+        conn.give("telegram", {"password": "a\nb"})
+    conn.give("telegram", {"password": "hunter2"})
+    wait_for(lambda: conn.login("telegram")["state"] == "done")
+    assert proc.written == ["hunter2\r"]
+    assert conn.login("telegram")["message"] == "Connected: @ann. Importing your chats now"
+    assert host._settings["TELEGRAM_BACKUP_USER"] == "@ann"
+    argv = next(a for a in host.ran if "bin/tdl" in a)
+    assert argv[-5:] == ["login", "-T", "qr", "--storage", "type=bolt,path=/data/tg/config/session-signin"]
+    assert host.replaced == [("/data/tg/config/session-signin/default", "/data/tg/config/session/default")]
+    assert not any("hunter2" in line for line in conn.logs)
+
+
+def test_a_sign_in_that_did_not_finish_never_shows_telegram_connected(host, conn):
+    """tdl writes its session file as soon as a sign-in starts (checked with tdl 0.20.3): it signs in to a store of
+    its own, and only a finished sign-in becomes the session the state reads (setup-e2e run 45782542075: during the
+    sign-in Telegram showed as connected and its history as imported)."""
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    staged = "/data/tg/config/session-signin/default"
+    host.files.add(staged)                                   # what an earlier, unfinished sign-in left
+    written = threading.Event()
+
+    def tdl_starts(proc):
+        host.files.add(staged)                               # tdl opens its store at once
+        written.set()
+        return small_string(fake_qr(25, 3))
+    proc = FakeProc([tdl_starts, lambda p: None])            # then waits for a confirmation that never comes
+    host.procs.append(proc)
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "qr")
+    assert written.is_set() and conn.state()["telegram"]["signedIn"] is False
+    conn.cancel_login("telegram")
+    assert conn.state()["telegram"]["signedIn"] is False and host.replaced == []
+    # a sign-in that fails keeps nothing either
+    host.procs.append(FakeProc(["Error: rpc error code 400: AUTH_RESTART"]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "failed")
+    assert conn.state()["telegram"]["signedIn"] is False and host.replaced == []
+
+
+def test_a_finished_sign_in_the_server_cannot_keep_fails(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+
+    def refuse(src, dst):
+        raise PermissionError(dst)
+    host.replace = refuse
+    host.procs.append(FakeProc(["Login successfully! ID: 42, Username: ann\r\n"]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "failed")
+    assert "could not keep the session" in conn.login("telegram")["message"]
+    assert "TELEGRAM_BACKUP_USER" not in host._settings and conn.state()["telegram"]["signedIn"] is False
+
+
+def test_telegram_switches_its_module_on_first(host, conn):
+    host.procs.append(FakeProc([]))
+    login = conn.start_login("telegram", {})
+    assert login["state"] == "starting" and "Switching on" in login["message"]
+    wait_for(lambda: conn.login("telegram")["state"] == "failed")      # the fake tool ends at once
+    assert "telegram" in host._settings["MODULES"] and "media" in host._settings["MODULES"]
+    assert "/data/tg/config" in host.made
+
+
+# -- the bot ----------------------------------------------------------------------------------
+
+TOKEN = "123456789:" + "A" * 35
+
+
+def test_a_bot_token_telegram_does_not_know_is_refused_and_not_saved(host, conn):
+    host.http_answers.append(("getMe", 401, {"ok": False}))
+    login = conn.start_login("bot", {"token": TOKEN})
+    assert login["state"] == "failed" and "does not know" in login["message"]
+    assert "TELEGRAM_BOT_TOKEN" not in host._secrets
+    with pytest.raises(C.Refused):
+        conn.start_login("bot", {"token": "not a token"})
+
+
+def test_the_bot_waits_for_the_owners_message_then_saves_and_restarts(host, conn):
+    host.http_answers += [("getMe", 200, {"ok": True, "result": {"username": "ann_helper_bot"}}),
+                          ("getUpdates", 200, {"ok": True, "result": [
+                              {"update_id": 7, "message": {"chat": {"id": -100, "type": "group"}}},
+                              {"update_id": 8, "message": {"chat": {"id": 4242, "type": "private"}}}]})]
+    login = conn.start_login("bot", {"token": TOKEN})
+    assert login["state"] in ("waiting", "done") and login["url"] == "https://t.me/ann_helper_bot"
+    wait_for(lambda: conn.login("bot")["state"] == "done")
+    assert host._secrets["TELEGRAM_BOT_TOKEN"] == TOKEN and host._settings["TELEGRAM_OWNER_ID"] == "4242"
+    assert any("openclaw-gateway" in a and "--force-recreate" in a for a in host.ran)
+    assert TOKEN not in json.dumps(conn.state()) and not any(TOKEN in line for line in conn.logs)
+
+
+# -- WhatsApp and Tailscale --------------------------------------------------------------------
+
+def test_whatsapp_needs_its_key_then_hands_the_token_to_the_importer(host, conn):
+    with pytest.raises(C.Refused) as e:
+        conn.start_login("whatsapp", {"email": "ann@gmail.com", "numbers": "15550100199"})
+    assert e.value.code == "needs_keys"
+    host._secrets["WHATSAPP_DECRYPTION_KEY"] = "1" * 64
+    with pytest.raises(C.Refused):
+        conn.start_login("whatsapp", {"email": "ann", "numbers": "15550100199"})
+    login = conn.start_login("whatsapp", {"email": "ann@gmail.com", "numbers": "15550100199"})
+    assert login["state"] in ("starting", "open_url")           # the module is switched on first
+    wait_for(lambda: conn.login("whatsapp")["state"] == "open_url")
+    assert "whatsapp" in host._settings["MODULES"] and host._settings["WHATSAPP_NUMBERS"] == "15550100199"
+    assert conn.login("whatsapp")["url"] == C.EMBEDDED_SETUP
+    host.answers["stack"] = (0, "master token written\nverified: master token successfully refreshes")
+    conn.give("whatsapp", {"token": "oauth2_4/0AbcDefGhiJklMnoPqrStu"})
+    wait_for(lambda: conn.login("whatsapp")["state"] == "done")
+    run = next(a for a in host.ran if "whatsapp-importer" in a)
+    assert run[-1] == "ann@gmail.com" and "oauth2_4/0AbcDefGhiJklMnoPqrStu" not in run       # on stdin only
+    assert "oauth2_4/0AbcDefGhiJklMnoPqrStu" in host.inputs
+
+
+def test_numbers_must_be_digits(host, conn):
+    host._secrets["WHATSAPP_DECRYPTION_KEY"] = "1" * 64
+    with pytest.raises(C.Refused):
+        conn.start_login("whatsapp", {"email": "ann@gmail.com", "numbers": "phone"})
+
+
+def test_tailscale_shows_its_sign_in_page_then_reports_the_tailnet(host, conn):
+    host._settings["MODULES"] = "suslik,tailnet"
+    host.answers["docker"] = (0, json.dumps({"BackendState": "Running"}))
+    host.procs.append(FakeProc(['{"AuthURL": "https://login.tailscale.com/a/abc123", "BackendState": "NeedsLogin"}\n',
+                                lambda p: '{"BackendState": "Running"}\n' if conn.login("tailnet")["state"] == "open_url" else None]))
+    conn.start_login("tailnet", {})
+    wait_for(lambda: conn.login("tailnet")["state"] == "done")
+    assert conn.state()["tailnet"]["state"] == "Running"
+
+
+def test_cancel_stops_a_sign_in(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    host.procs.append(FakeProc([lambda p: None] * 1))
+    conn.start_login("telegram", {})
+    assert conn.cancel_login("telegram")["state"] == "cancelled"
+
+
+# -- HTTP --------------------------------------------------------------------------------------
+
+def test_the_http_side_wants_the_bearer_and_answers_errors_as_json(host, conn):
+    from http.server import ThreadingHTTPServer
+    import urllib.request
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(method, path, body=None, token="t0ken"):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        assert call("GET", "/v1/state", token="wrong")[0] == 401
+        status, st = call("GET", "/v1/state")
+        assert status == 200 and "keys" in st
+        assert call("PUT", "/v1/modules/meetings", {"on": "yes"})[0] == 400
+        assert call("GET", "/v1/logins/telegram") == (404, {"error": "no sign-in ran", "code": "no_login"})
+        assert call("PUT", "/v1/keys", {"id": RID, "changes": {"PATH": "x"}})[1]["code"] == "unknown_key"
+        assert call("GET", "/nowhere")[0] == 404
+    finally:
+        srv.shutdown()
+
+
+# -- Telegram's login link --------------------------------------------------------------------
+
+QR_CASES = json.load(open(os.path.join(ROOT, "tests", "fixtures", "qr-login-links.json"), encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", QR_CASES, ids=lambda c: f"{c['level']}{len(c['rows'])}")
+def test_a_clean_qr_code_is_read_back_to_its_text(case):
+    version = (len(case["rows"]) - 17) // 4
+    assert C.qr_text(case["rows"]) == (case["text"] if version <= 10 else "")
+
+
+def test_a_qr_code_with_one_module_wrong_is_not_read():
+    rows = list(QR_CASES[0]["rows"])
+    y = 20
+    rows[y] = rows[y][:30] + ("0" if rows[y][30] == "1" else "1") + rows[y][31:]
+    assert C.qr_text(rows) == ""
+    assert C.qr_text(["0" * 21] * 21) == ""
+
+
+def test_telegram_gives_the_app_the_login_link_and_asks_for_the_cloud_password(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    case = QR_CASES[0]
+    m = [[b == "1" for b in r] for r in case["rows"]]
+    seen = threading.Event()
+    proc = FakeProc([small_string(m),
+                     lambda p: "\r\n? Enter 2FA Password: \x1b[6n" if seen.is_set() else None,
+                     lambda p: "\r\nLogin successfully! ID: 7, Username: ann\r\n" if len(p.written) == 2 else None])
+    host.procs.append(proc)
+    conn.start_login("telegram", {"method": "phone", "phone": "+447700900123"})    # nothing but the QR sign-in
+    assert next(a for a in host.ran if "bin/tdl" in a)[-4:-2] == ["-T", "qr"]
+    wait_for(lambda: conn.login("telegram")["state"] == "qr")
+    assert conn.login("telegram")["link"] == case["text"]
+    assert "Open the link in Telegram" in conn.login("telegram")["message"]
+    seen.set()                                           # he confirmed in Telegram; it asks for the password
+    wait_for(lambda: conn.login("telegram")["state"] == "password")
+    assert conn.login("telegram")["message"] == "Your Telegram account has a cloud password. Enter it here to finish signing in."
+    with pytest.raises(C.Refused):
+        conn.give("telegram", {"code": "12345"})                                   # no code is ever taken
+    conn.give("telegram", {"password": "hunter2"})
+    wait_for(lambda: conn.login("telegram")["state"] == "done")
+    assert proc.written == ["\x1b[1;1R", "hunter2\r"]                            # the cursor answer, then the password
+    assert not any("hunter2" in line or "token=" in line for line in conn.logs)
+
+
+@pytest.mark.parametrize("output,said", [
+    ("Error: 2fa auth: rpc error code 400: PASSWORD_HASH_INVALID", "That cloud password is not right"),
+    ("Error: qr auth: rpc error code 420: FLOOD_WAIT (300)", "wait 5 minutes"),
+    ("Error: rpc error code 420: FLOOD_WAIT (45)", "wait 45 seconds"),
+    ("Error: rpc error code 400: SOMETHING_NEW_HERE", "(something new here)"),
+    ("Error: context canceled", "Telegram did not sign in"),
+])
+def test_telegrams_own_error_is_said_plainly(host, conn, output, said):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    host.procs.append(FakeProc([output]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "failed")
+    assert said in conn.login("telegram")["message"]
+
+
+# -- the owner reads key labels, never variable names --------------------------------------------
+
+UPPER_SNAKE = __import__("re").compile(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b")
+
+
+def test_no_message_for_the_owner_names_a_variable():
+    """Every sentence the apps show as is (a refusal, a sign-in message, a format problem, Telegram's reason) says
+    what a key is called in the apps, not its name in secrets.env."""
+    import ast
+    tree = ast.parse(open(os.path.join(ROOT, "scripts", "connector.py"), encoding="utf-8").read())
+    texts = []
+
+    def text_of(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value for v in node.values if isinstance(v, ast.Constant))
+        if isinstance(node, ast.IfExp):
+            return text_of(node.body) + " " + text_of(node.orelse)
+        if isinstance(node, ast.BinOp):
+            return text_of(node.left) + text_of(node.right)
+        return ""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if name == "Refused" and len(node.args) >= 3:
+                texts.append(text_of(node.args[2]))
+            texts += [text_of(k.value) for k in node.keywords if k.arg == "message"]
+    texts += list(C.TELEGRAM_ERRORS.values()) + [k["label"] + " " + k["description"] + " " + k["hint"] for k in C.catalog()]
+    for key in C.KEY_NAMES:
+        texts.append(C.problem(key, "has space"))
+        texts.append(C.problem(key, "1.apps.googleusercontent.com"))
+        texts.append(C.telegram_failure("rpc error code 400: SOME_NEW_ERROR", False))
+    assert len(texts) > 60
+    bad = [t for t in texts if UPPER_SNAKE.search(t)]
+    assert bad == []
+
+
+@pytest.mark.parametrize("provider,required", [
+    ("anthropic-key", ["ANTHROPIC_API_KEY"]), ("openai-key", ["OPENAI_API_KEY"]), ("claude-subscription", []),
+])
+def test_the_catalog_requires_the_providers_key_only(host, conn, provider, required):
+    host._settings["AI_PROVIDER"] = provider
+    cat = conn.state()["catalog"]
+    assert [k["key"] for k in cat if k["required"]] == required
+    assert not next(k for k in cat if k["key"] == "TELEGRAM_BOT_TOKEN")["required"]
+
+
+# -- history imports: only when he says yes, then at once ---------------------------------------
+
+def test_a_sign_in_starts_the_first_import_at_once(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    host.procs.append(FakeProc(["\r\nLogin successfully! ID: 7, Username: ann\r\n"]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.state()["imports"].get("telegram", {}).get("state") == "done")
+    assert ["docker", "exec", "bot-scheduler-1", "python3", "stack/scheduler/scheduler.py", "--once", "telegram-backup"] in host.ran
+    assert conn.login("telegram")["message"] == "Connected: @ann. Importing your chats now"
+
+
+def test_the_whatsapp_key_is_taken_as_whatsapp_shows_it(host, conn):
+    shown = "1234 5678 9012 3456\n7890 1234 5678 9012\n3456-7890-1234-5678 9012 3456 7890 1234"
+    conn.set_keys(RID, {"WHATSAPP_DECRYPTION_KEY": shown})
+    assert host._secrets["WHATSAPP_DECRYPTION_KEY"] == "1234567890123456789012345678901234567890123456789012345678901234"
+
+
+def test_no_history_is_imported_before_he_opts_in():
+    """A set-up server runs neither import (their modules are off); the feeders, the memory import and the
+    scheduler's jobs follow the modules; only a sign-in the owner starts switches one on."""
+    import re as _re
+    boot = C._load("boot", "scripts/setup_boot.py")
+    for provider in ("anthropic-key", "openai-key", "claude-subscription"):
+        mods = boot.merge_answers({"AI_PROVIDER": provider}, "x.sslip.io", "https://p")["MODULES"].split(",")
+        assert not {"telegram", "whatsapp", "media"} & set(mods), provider
+    mi = C._load("mi", "scripts/memory_import.py")
+    assert mi.sources_on({"MODULES": "suslik,proactive"}) == []
+    assert set(mi.sources_on({"MODULES": "suslik,telegram,whatsapp"})) >= {"telegram", "whatsapp"}
+    jobs = open(os.path.join(ROOT, "config", "jobs.toml"), encoding="utf-8").read()
+    for block in _re.split(r"(?m)^(?=\[jobs\.)", jobs):
+        head = _re.match(r"\[jobs\.([a-z0-9-]+)\]", block)
+        if head and _re.search(r"telegram|whatsapp", head.group(1)):
+            assert _re.search(r'(?m)^module = "(telegram|whatsapp)"$', block), head.group(1)
+    assert set(C.Connector.IMPORT_JOBS.values()) <= set(_re.findall(r"(?m)^\[jobs\.([a-z0-9-]+)\]", jobs))
+
+
+def test_the_whole_google_setup_over_http_against_a_fake_google(host, conn, monkeypatch):
+    """The wizard's server half end to end: the connector's HTTP side with its real Google calls (token endpoint,
+    consent-page probe, the three APIs) sent to a fake Google on localhost."""
+    import http.server
+    seen = []
+
+    class FakeGoogleHttp(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            q = urllib.parse.parse_qs(u.query)
+            seen.append(("GET", u.path, self.headers.get("authorization")))
+            if u.path == "/auth":
+                self.send_response(302)
+                ok = q["redirect_uri"][0] in (CALLBACK, "http://localhost:8765/")
+                self.send_header("location", "https://accounts.google.com/v3/signin/identifier?x=1" if ok
+                                 else auth_error("redirect_uri_mismatch"))
+                self.end_headers()
+            elif self.headers.get("authorization") != "Bearer ya29.fresh":
+                self._json(401, {"error": {"code": 401}})
+            elif u.path == "/gmail":
+                self._json(200, {"messagesTotal": 1234})
+            elif u.path == "/calendar":
+                self._json(200, {"items": [{}, {}, {}]})
+            else:
+                self._json(200, {"totalPeople": 77})
+
+        def do_POST(self):
+            form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
+            seen.append(("POST", self.path, form.get("grant_type", [""])[0]))
+            if form["client_secret"][0] != "GOCSPX-fake":
+                return self._json(401, {"error": "invalid_client", "error_description": "The provided client secret is invalid."})
+            grant = form["grant_type"][0]
+            if grant == "authorization_code" and form["code"][0] == "4/real-code-from-google":
+                return self._json(200, {"refresh_token": "1//linked", "id_token": id_token("ann@gmail.com"), "access_token": "ya29.x",
+                                        "scope": f"openid email {G}gmail.readonly {G}calendar.readonly {G}contacts.readonly"})
+            if grant == "refresh_token" and form["refresh_token"][0] == "1//linked":
+                return self._json(200, {"access_token": "ya29.fresh"})
+            return self._json(400, {"error": "invalid_grant", "error_description": "Malformed auth code."})
+
+    google = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeGoogleHttp)
+    threading.Thread(target=google.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{google.server_address[1]}"
+    monkeypatch.setattr(C, "GOOGLE_TOKEN", base + "/token")
+    monkeypatch.setattr(C, "GOOGLE_AUTH", base + "/auth")
+    monkeypatch.setattr(C, "GOOGLE_APIS", (("gmail", "gmail.googleapis.com", base + "/gmail"),
+                                           ("calendar", "calendar-json.googleapis.com", base + "/calendar"),
+                                           ("contacts", "people.googleapis.com", base + "/people")))
+    gl = conn.google_link()
+    monkeypatch.setattr(gl, "TOKEN", base + "/token")
+    host.http = lambda *a, **k: C.Host.http(host, *a, **k)
+    host.probe = lambda *a, **k: C.Host.probe(host, *a, **k)
+    host._settings["MODULES"] = "suslik,gmail,calendar"
+    server = C.ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: TOKEN_FOR_E2E))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": f"Bearer {TOKEN_FOR_E2E}", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    try:
+        status, out = call("POST", "/v1/google/client", {"id": "f" * 16, "clientId": CID, "clientSecret": "GOCSPX-wrong", "callback": CALLBACK})
+        assert status == 400 and "not the client's secret" in out["error"]
+        status, out = call("POST", "/v1/google/client", {"id": "e" * 16, "clientId": CID, "clientSecret": "GOCSPX-fake",
+                                                         "callback": CALLBACK, "type": "web", "path": "personal"})
+        assert status == 200 and out["ok"], out
+        st = call("GET", "/v1/state")[1]["google"]
+        assert st["client"]["redirects"] == {CALLBACK: "ok", "http://localhost:8765/": "ok"} and st["client"]["path"] == "personal"
+        status, login = call("POST", "/v1/logins/google", {"label": "personal", "redirectUri": CALLBACK})
+        assert login["state"] == "open_url"
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)["state"][0]
+        # what the gateway's public callback does with Google's answer
+        status, _ = call("POST", "/v1/logins/google/input", {"state": state, "code": "4/real-code-from-google"})
+        assert status == 200
+        wait_for(lambda: call("GET", "/v1/logins/google")[1]["state"] in ("done", "failed"), 10)
+        assert call("GET", "/v1/logins/google")[1] == {"id": "google", "state": "done", "message": "Connected: ann@gmail.com",
+                                                      "at": int(host.t)}
+        status, check = call("POST", "/v1/google/check", {})
+        assert status == 200 and check["ok"], check
+        assert {p: v["count"] for p, v in check["accounts"][0]["apis"].items()} == {"gmail": 1234, "calendar": 3, "contacts": 77}
+        assert host._secrets["GOOGLE_REFRESH_TOKEN_PERSONAL"] == "1//linked"
+        state_text = json.dumps(call("GET", "/v1/state")[1])
+        assert "GOCSPX" not in state_text and "1//linked" not in state_text and "ya29" not in state_text
+    finally:
+        server.shutdown()
+        google.shutdown()
+
+
+TOKEN_FOR_E2E = "t" * 40

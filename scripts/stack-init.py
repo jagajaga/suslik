@@ -287,6 +287,16 @@ def write_suslik_keys(keys_dir: str, secrets: dict[str, str], notify_token_copy:
     if not token:
         token = pysecrets.token_hex(32)
         put(token_path, token)
+    # The bearer between the Suslik server and the connector (scripts/connector.py), made once. Both read
+    # it on every call, so making it restarts nothing (not in `changed`).
+    connect_path = os.path.join(keys_dir, "connect.token")
+    try:
+        with open(connect_path, encoding="utf-8") as f:
+            has_connect = bool(f.read().strip())
+    except FileNotFoundError:
+        has_connect = False
+    if not has_connect:
+        write_private(connect_path, pysecrets.token_hex(32))
     try:
         with open(notify_token_copy, encoding="utf-8") as f:
             copied = f.read()
@@ -401,18 +411,26 @@ def make_paired_dir(setup_dir: str, uid: int, gid: int) -> str:
     return path
 
 
+def helper_run(image: str, *argv: str) -> list[str]:
+    """`docker run` of a short-lived helper of this installation. The project label and
+    no-new-privileges let it through the stack's Docker proxy (stack/dockerproxy/proxy.py), so the
+    connector (scripts/connector.py), which switches modules on from the apps, can run this script too."""
+    project = settings.get("COMPOSE_PROJECT_NAME") or "mybot"
+    return ["docker", "run", "--rm", "-i", "--network", "none", "--label", f"com.docker.compose.project={project}",
+            "--security-opt", "no-new-privileges:true", image, *argv]
+
+
 def caddy_hash(password: str) -> str:
     """bcrypt via the Caddy image; the password goes in on stdin, never on a command line."""
-    r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", CADDY_IMAGE,
-                        "caddy", "hash-password"], input=password + "\n", capture_output=True,
+    r = subprocess.run(helper_run(CADDY_IMAGE, "caddy", "hash-password"), input=password + "\n", capture_output=True,
                        text=True, timeout=180, check=True)
     return r.stdout.strip().splitlines()[-1]
 
 
 def authelia_random_user() -> tuple[str, str]:
     """(password, argon2 digest) from the Authelia image's own generator."""
-    r = subprocess.run(["docker", "run", "--rm", "--network", "none", AUTHELIA_IMAGE, "authelia",
-                        "crypto", "hash", "generate", "argon2", "--random", "--random.length", "24"],
+    r = subprocess.run(helper_run(AUTHELIA_IMAGE, "authelia", "crypto", "hash", "generate", "argon2", "--random",
+                                  "--random.length", "24"),
                        capture_output=True, text=True, timeout=180, check=True)
     pw = re.search(r"Random Password: (\S+)", r.stdout)
     digest = re.search(r"Digest: (\S+)", r.stdout)
@@ -423,7 +441,7 @@ def authelia_random_user() -> tuple[str, str]:
 
 def rclone_obscure(value: str) -> str:
     """rclone's config-file encoding of a password (stdin in, never on a command line)."""
-    r = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", RCLONE_IMAGE, "obscure", "-"],
+    r = subprocess.run(helper_run(RCLONE_IMAGE, "obscure", "-"),
                        input=value, capture_output=True, text=True, timeout=300, check=True)
     return r.stdout.strip()
 

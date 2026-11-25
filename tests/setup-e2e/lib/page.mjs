@@ -278,7 +278,7 @@ export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
 }
 
 // `runCommand(command)` runs the shown command on the VM and returns the address setup.sh printed.
-// The command appears once the AI step is filled in and "Show the command" is pressed.
+// The command appears once the AI step is filled in and "Continue" is pressed.
 export async function driveLinux(page, a, secrets, {runCommand, shot = noShot} = {}) {
   await gateReady(page);
   await tid(page, 'path-linux').click();

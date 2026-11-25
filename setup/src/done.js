@@ -4,7 +4,7 @@
 // helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js and keys.js's
 // catalog.
 import { qrMatrix, qrSvg } from './qr.js';
-import { KEYS_ADD_LATER, featuresOff } from './keys.js';
+import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
@@ -66,10 +66,9 @@ export function doneModel(result, nowMs, provider = null) {
   };
 }
 
-// How to add one later, with a real name as the example.
+// Where to add them later: the app, never the server's terminal.
 export function doneAddLater(off) {
-  const first = off.length && off[0].keys.length ? off[0].keys[0] : 'NAME';
-  return KEYS_ADD_LATER + ', for example `./install secret ' + first + '`.';
+  return off.length ? KEYS_ADD_LATER + ` Accounts are connected there too: ${APP_CONNECTIONS}.` : KEYS_ADD_LATER;
 }
 
 function doneMake(tag) {
@@ -208,11 +207,7 @@ export function renderDone(model, deps) {
   if (model.featuresOff.length) {
     const off = doneEl('div', null, 'done-features-off', 'message info done-off');
     off.appendChild(doneEl('p', DONE_FEATURES_OFF_TEXT + model.featuresOff.map((g) => g.title).join(', ') + '.'));
-    const later = doneEl('p', null, 'done-add-later');
-    doneAddLater(model.featuresOff).split('`').forEach((part, i) => {
-      if (part) later.appendChild(i % 2 === 1 ? doneEl('code', part) : document.createTextNode(part));
-    });
-    off.appendChild(later);
+    off.appendChild(doneEl('p', doneAddLater(model.featuresOff), 'done-add-later'));
     finish.appendChild(off);
   }
 

@@ -9,11 +9,14 @@
 // it in its own request (POST /setup/keys) once the server asks, never in the cloud-init.
 //
 // Features that need a sign-in no key can replace (a phone login, a Google consent screen) are
-// `later` lines: what to run on the server once it is up, never a field. Text in backticks is a
-// command (keys-step.js sets it as code).
+// `later` lines: where in the Suslik app to connect them once the server is up, never a field and
+// never a command (the person may never have seen a terminal; test/no-commands.test.mjs).
 
-// The server's own way to add a key afterwards (scripts/installer.py cmd_secret).
-export const KEYS_ADD_LATER = 'Add a key later on your server with `./install secret NAME`';
+// Where the apps connect accounts and set keys (Settings ▸ Connections and Settings ▸ Secrets in
+// suslik-android and suslik-mac; the server side is suslik/src/connect.js).
+export const APP_CONNECTIONS = 'Settings ▸ Connections';
+export const APP_SECRETS = 'Settings ▸ Secrets';
+export const KEYS_ADD_LATER = `Add or change a key later in the Suslik app: ${APP_SECRETS}.`;
 
 export const KEY_GROUPS = [
   {
@@ -57,7 +60,7 @@ export const KEY_GROUPS = [
       },
     ],
     later: [
-      'Connect your Google account later, on the server: `./install module add gmail` (or calendar), then `./install module login gmail`. Google shows its consent screen there; a key cannot replace it.',
+      `Then connect your Google account in the Suslik app: ${APP_CONNECTIONS} ▸ Gmail and Calendar. Google asks for your consent in the browser; a key cannot replace it.`,
     ],
   },
   {
@@ -75,7 +78,7 @@ export const KEY_GROUPS = [
       },
     ],
     later: [
-      'Meetings also need the meetings module on the server: `./install module add meetings`.',
+      `Switch meeting notes on in the Suslik app: ${APP_CONNECTIONS} ▸ Meeting notes.`,
     ],
   },
   {
@@ -146,18 +149,18 @@ export const KEY_GROUPS = [
       },
     ],
     later: [
-      'WhatsApp needs a Google sign-in to download the backup: `./install module add whatsapp`, then `./install module login whatsapp`.',
-      'Telegram needs your phone to scan a QR code: `./install module add telegram`, then `./install module login telegram`.',
+      `WhatsApp needs a Google sign-in to download the backup: connect it in the Suslik app, ${APP_CONNECTIONS} ▸ WhatsApp.`,
+      `Telegram needs your phone to scan a QR code: the Suslik app shows it in ${APP_CONNECTIONS} ▸ Telegram account.`,
     ],
   },
   {
     id: 'later',
-    title: 'Connect later on the server',
+    title: 'Connect later in the app',
     blurb: 'Sign-ins that no key can replace',
     keys: [],
     later: [
-      'Telegram bot chat: make a bot with @BotFather, then run `./install` on the server; it finds your Telegram id when you message the bot.',
-      'Tailscale: `./install module add tailnet`, then sign in at the link it prints.',
+      `Telegram bot chat: make a bot with @BotFather, then paste its token in the Suslik app: ${APP_CONNECTIONS} ▸ Telegram bot, and send the bot a message.`,
+      `Tailscale: switch it on in the Suslik app, ${APP_CONNECTIONS} ▸ Tailscale, then sign in to Tailscale.`,
     ],
   },
 ];

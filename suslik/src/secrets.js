@@ -170,6 +170,8 @@ export function shapeOverview (v, devices) {
       ? { state: String(v.apply.state || ''), at: num(v.apply.at), keys: (v.apply.keys || []).map(String), message: String(v.apply.message || ''), source: String(v.apply.source || '') }
       : null,
     devices: devices.map((d) => ({ id: String(d.id), name: String(d.name || ''), enrolled: num(d.enrolled) })),
+    // a server without the web panel (connect.js LocalPanel) publishes its API keys only: show only those pages
+    ...(Array.isArray(v.only) ? { only: v.only.map(String).filter((x) => /^[a-z]{1,20}$/.test(x)) } : {}),
     stepUp: { windowSec: WINDOW_MS / 1000, unsigned: Object.keys(OPS).filter((op) => OPS[op].signed === false), enroll: 'totp' },
   };
 }
@@ -209,9 +211,11 @@ function shapeState (r) {
 }
 
 export class Secrets {
-  constructor ({ panel, panelUrl = '', now = () => Date.now(), waitMs = 15_000, pollMs = 300, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), notify = null, log = () => {}, limiter = null }) {
+  constructor ({ panel, panelUrl = '', forget = null, now = () => Date.now(), waitMs = 15_000, pollMs = 300, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), notify = null, log = () => {}, limiter = null }) {
     this.panel = panel;
     this.panelUrl = panelUrl;
+    // how the owner removes a device key he does not know: the host's shell with the web panel, the app without it
+    this.forget = forget || ((id) => `remove its key on the server: scripts/selfadmin devices forget ${id}`);
     this.now = now;
     this.waitMs = waitMs;
     this.pollMs = pollMs;
@@ -341,7 +345,7 @@ export class Secrets {
       const when = new Date(this.now()).toISOString().slice(0, 16).replace('T', ' ');
       await this.tell(device, `🔐 ${what}`,
         `${what} from ${device.name} (device ${device.id}, key ${keyId(b.key)}) at ${when} UTC${out.state === 'done' ? '' : ' (waiting for the server)'}.\n\n` +
-        `Not you? Sign that device out in Settings → Devices, then remove its key on the server: scripts/selfadmin devices forget ${keyId(b.key)}.`,
+        `Not you? Sign that device out in Settings → Devices, then ${this.forget(keyId(b.key))}.`,
         `secrets:${p.id}`);
     }
     return out;

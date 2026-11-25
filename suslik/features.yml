@@ -492,6 +492,31 @@ features:
     mac: done
     mac_notes: "the bar at the bottom: the host's message as it is, then staged / applying / applied / failed"
     android_notes: "a row on the root and the key pages: staged, applying (assistant restarts), applied or failed with the host message"
+  - id: connect.list
+    title: "Settings ▸ Connections: Gmail and Calendar, WhatsApp, Telegram account, Telegram bot, meeting notes and Tailscale, each with its state and what it still needs"
+    android: done
+    mac: done
+    notes: "GET /api/v1/connect (docs/API.md Connections); a missing key opens its Settings ▸ Secrets page; hidden on 501 not_enabled"
+  - id: connect.google
+    title: "Connect a Google account for Gmail and Calendar: consent in the system browser, the app catches the loopback redirect"
+    android: done
+    mac: done
+  - id: connect.whatsapp
+    title: "Connect the WhatsApp backup's Google account: Google's sign-in in an in-app view, the token goes to the server only"
+    android: done
+    mac: done
+  - id: connect.telegram
+    title: "Sign the Telegram backup in: the QR code shown in the app, the two-step password asked when needed"
+    android: done
+    mac: done
+  - id: connect.bot
+    title: "Telegram bot: paste the BotFather token, then message the bot once"
+    android: done
+    mac: done
+  - id: connect.modules
+    title: "Switch meeting notes and Tailscale on and off; Tailscale's sign-in in the system browser"
+    android: done
+    mac: done
   - id: notify.push
     title: "Notifications for new replies"
     android: done
