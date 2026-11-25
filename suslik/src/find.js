@@ -12,8 +12,8 @@
 //   docs_tri    FTS5 trigram over the short texts: substrings and partial words
 //   vocab       every word with its document count, and vocab_tri (trigram) to find spelling neighbours
 //
-// A query is parsed (find-text.js parseQuery), each word expanded (stem, prefix for the last word, transliteration
-// both ways through the words the index holds, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
+// A query is parsed (find-text.js parseQuery), each word expanded (stem, prefix for the last word, keyboard layout
+// swap, transliteration both ways through the words the index holds, typo neighbours in the vocabulary: 1 typo at 5–8 letters, 2 from 9), run through the
 // retrievers (words, trigrams; vectors later through addRetriever), fused with reciprocal rank fusion (k = 60) and
 // re-ranked: exact or prefix title ×3, type priors for short queries, frecency (POST /api/v1/find/opened), recency.
 
@@ -24,7 +24,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { displayTitle } from './chat-look.js';
 import { parseFrontmatter } from './notes.js';
-import { WORD, fold, words, stemAmong, stemFloor, indexText, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
+import { WORD, fold, words, stemAmong, stemFloor, indexText, swapLayout, latinOf, nameVariants, damerau, typoBudget, parseQuery, FIND_TYPES, TYPE_LABELS } from './find-text.js';
 
 const DAY = 86_400;
 const RRF_K = 60;
@@ -782,7 +782,7 @@ export class Find {
     return out.filter((c) => c.dist === out[0].dist).slice(0, 3);
   }
 
-  /** A query word's forms: itself, its stem, a prefix for the word being typed, transliteration, typos. */
+  /** A query word's forms: itself, its stem, a prefix for the word being typed, layout swap, transliteration, typos. */
   expand (t, { prefix = false } = {}) {
     const forms = [];
     const add = (w, why, pre = false) => { if (w && !forms.some((f) => f.w === w && f.prefix === pre)) forms.push({ w, why, prefix: pre }); };
@@ -791,6 +791,8 @@ export class Find {
     if (st !== t) add(st, 'stem', true);
     const nT = this.vocabN(t);
     const known = (w) => this.vocabN(w) > 0 || (prefix && w.length >= 3 && this.vocabPrefixed(w));
+    const sw = swapLayout(t);
+    if (sw && sw !== t && (this.vocabN(sw) > nT || (!nT && known(sw)))) { add(sw, 'layout', prefix); const s2 = this.stem(sw); if (s2 !== sw) add(s2, 'layout', true); }
     // Another script: a word's Latin spelling ("гриша" → "grisha"); a Latin word, the words whose Latin spelling it is.
     const lat = latinOf(t);
     // Spellings differ by a letter or two between scripts ("максим" is "maksim", the name is "Maxim"): for a word rare
