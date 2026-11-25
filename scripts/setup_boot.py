@@ -25,6 +25,8 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -70,6 +72,34 @@ SigninRefused = signin_mod.SigninRefused
 
 class BootError(Exception):
     """The first line is shown to the person setting up, so it never carries a secret."""
+
+
+class KeyRefused(BootError):
+    """The AI provider refused the key: a retry asks the page for the answers again (like SigninRefused)."""
+
+
+# An API key the assistant will think with is tried once before setup says it is done: a refused key
+# fails the assistant step instead of a server that never answers (the setup e2e's cloud-failure).
+# Listing the models costs nothing and needs only a valid key. (env name, shown name, URL, headers)
+KEY_CHECKS = {
+    "anthropic-key": ("ANTHROPIC_API_KEY", "Anthropic", "https://api.anthropic.com/v1/models",
+                      lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"}),
+    "openai-key": ("OPENAI_API_KEY", "OpenAI", "https://api.openai.com/v1/models",
+                   lambda k: {"Authorization": "Bearer " + k}),
+}
+KEY_TRIES = 6
+KEY_RETRY = 10
+
+
+def real_key_check(url: str, headers: dict[str, str]) -> int:
+    """The HTTP status of a GET (0: no answer). Never raises, never logs."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method="GET"), timeout=20) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (OSError, ValueError):
+        return 0
 
 
 # -- pure helpers ------------------------------------------------------------------------------
@@ -184,7 +214,7 @@ class Owned:
 class Boot:
     def __init__(self, setup, code: str, run, connect, sleep, clock, signin=run_signin, *,
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
-                 post=None, chown=None, uid: int | None = None, gid: int | None = None):
+                 post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -203,6 +233,7 @@ class Boot:
         self.sleep, self.clock, self.signin = sleep, clock, signin
         self.root, self.data_root, self.cloud_answers = root, data_root, cloud_answers
         self.post = post or signin_mod.real_post
+        self.key_check = key_check or real_key_check
         self.public_name = ""
         self.server_name = ""
         self.external = False
@@ -426,12 +457,38 @@ class Boot:
 
     def assistant(self) -> None:
         self.wait_service("openclaw-gateway", True)
+        self.check_key()
         provider = {"claude-subscription": "claude", "chatgpt-subscription": "chatgpt"}.get(
             (self.given or {}).get("AI_PROVIDER", ""))
         if provider:
             def in_assistant(argv, *, input=None):
                 return self.run([self.stack, "exec", "-T", "openclaw-gateway"] + list(argv), input=input)
             self.signin(provider, self.setup, in_assistant, self.post, self.sleep, self.clock)
+
+    def check_key(self) -> None:
+        """The provider must accept the API key the assistant uses. Refused (401/403): the step fails.
+        No answer, or any other answer, after a few tries: setup goes on (a provider outage is not the
+        key's fault) and the log says so."""
+        known = {**_read_env(os.path.join(self.root, "config", "instance.env")),
+                 **_read_env(os.path.join(self.root, "secrets.env")), **(self.given or {})}
+        check = KEY_CHECKS.get(known.get("AI_PROVIDER", ""))
+        if check is None:
+            return
+        env, name, url, headers = check
+        key = known.get(env, "")
+        if not key:
+            raise BootError(f"no {name} API key in the answers")
+        status = 0
+        for attempt in range(KEY_TRIES):
+            status = self.key_check(url, headers(key))
+            self._log(f"checking the {name} API key: {f'HTTP {status}' if status else 'no answer'}")
+            if 200 <= status < 300:
+                return
+            if status in (401, 403):
+                raise KeyRefused(f"the {name} API key was refused (HTTP {status}): check it and enter it again")
+            if attempt + 1 < KEY_TRIES:
+                self.sleep(KEY_RETRY)
+        self._log(f"could not check the {name} API key ({f'HTTP {status}' if status else 'no answer'}); going on")
 
     def _admin(self, sub: str) -> tuple[int, dict]:
         rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "suslik-admin", sub])
@@ -533,9 +590,10 @@ class Boot:
                 getattr(self, name)()
             except Exception as e:      # any step failure becomes a message on the page
                 self._fail(name, e)
-                # Answers the installer rejected, or a provider the sign-in refuses outright, fail the same
-                # way on every retry: the retry discards them and asks the page again, from the install (R17).
-                ask_again = self.answers_rejected or isinstance(e, SigninRefused)
+                # Answers the installer rejected, a provider the sign-in refuses outright, or an API key the
+                # provider refuses, fail the same way on every retry: the retry discards them and asks the
+                # page again, from the install (R17).
+                ask_again = self.answers_rejected or isinstance(e, (SigninRefused, KeyRefused))
                 if not self._wait_for_retry():
                     return
                 if ask_again:

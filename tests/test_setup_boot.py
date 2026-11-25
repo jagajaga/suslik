@@ -66,7 +66,7 @@ class Fake:
 
 
 class World:
-    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None):
+    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None, key_status=(200,)):
         self.tmp = tmp_path
         self.state = tmp_path / "state"
         self.state.mkdir()
@@ -78,13 +78,19 @@ class World:
         if cloud is not None:
             self.cloud.write_text(cloud)
         self.signed, self.signed_at = [], []
+        self.key_checks, self.key_status = [], list(key_status)
         self.chowned, self.links = [], []
         self.private = tmp_path / "state.private"
         self.setup = status.SetupDir(str(self.state))
         self.boot = sb.Boot(self.setup, CODE, self.fake, self.connect, self.sleep, lambda: self.t[0],
                             signin=signin or (lambda *a: self.signed.append(a[0]) or self.signed_at.append(len(self.fake.calls))),
                             chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
-                            root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud))
+                            root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud),
+                            key_check=self.check_key)
+
+    def check_key(self, url, headers):
+        self.key_checks.append((url, headers))
+        return self.key_status.pop(0) if len(self.key_status) > 1 else self.key_status[0]
 
     def connect(self, host, port, server_hostname):
         if server_hostname not in self.connected:
@@ -350,7 +356,7 @@ def test_main_writes_the_code_hash_and_deletes_the_code_file(tmp_path):
     cloud = tmp_path / "a.env"
     cloud.write_text(ANSWERS)
     sb.main(["--state", str(state), "--code-file", str(codefile)], run=fake, connect=lambda *a, **k: None,
-            sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"))
+            sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"), key_check=lambda url, headers: 200)
     import hashlib
     assert (state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
     assert not codefile.exists()
@@ -652,3 +658,70 @@ def test_a_request_openclaw_does_not_list_for_the_suslik_gateway_is_never_approv
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "suslik"
     assert "connection to the assistant" in st["failed"]["message"]
+# -- the AI key is tried before setup is done (the setup e2e's cloud-failure: an invalid key reached done) --
+
+def test_an_anthropic_key_is_checked_once_the_assistant_is_up(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+    assert w.key_checks == [("https://api.anthropic.com/v1/models", {"x-api-key": ANTHROPIC, "anthropic-version": "2023-06-01"})]
+
+
+def test_an_openai_key_is_checked_with_its_bearer(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS.replace("AI_PROVIDER=anthropic-key", "AI_PROVIDER=openai-key")
+              .replace(f"ANTHROPIC_API_KEY={ANTHROPIC}", "OPENAI_API_KEY=sk-proj-SECRETSECRETSECRET"))
+    w.boot.run_from("certificate")
+    assert w.key_checks == [("https://api.openai.com/v1/models", {"Authorization": "Bearer sk-proj-SECRETSECRETSECRET"})]
+
+
+def test_a_subscription_has_no_key_to_check(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "claude-subscription"))
+    w.boot.run_from("certificate")
+    assert w.key_checks == []
+
+
+@pytest.mark.parametrize("refused", [401, 403])
+def test_a_refused_key_fails_the_assistant_step_without_showing_it(tmp_path, refused):
+    w = World(tmp_path, cloud=ANSWERS, key_status=(refused,))
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is False and st["failed"]["step"] == "assistant"
+    assert st["failed"]["message"] == f"the Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert f"checking the Anthropic API key: HTTP {refused}" in st["failed"]["log_tail"]
+    assert ANTHROPIC not in json.dumps(st)
+    assert len(w.key_checks) == 1                                   # refused is final: no retries
+    assert w.fake.index("setup-owner") == -1                       # no owner, no pairing code
+
+
+def test_a_provider_that_does_not_answer_is_tried_again_then_setup_goes_on(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, key_status=(0, 503, 0, 0, 0, 0))
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+    assert len(w.key_checks) == sb.KEY_TRIES
+    log = (w.private / "logs" / "assistant.log").read_text()
+    assert "could not check the Anthropic API key (no answer); going on" in log and ANTHROPIC not in log
+
+
+def test_a_key_that_answers_on_a_later_try_passes(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, key_status=(0, 200))
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True and len(w.key_checks) == 2
+
+
+def test_a_refused_key_is_asked_again_from_the_install(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS, key_status=(401, 200))
+    asked, retries = [], []
+    original = w.sleep
+    def sleep(s):
+        original(s)
+        if w.setup.action() == {"kind": "answers"} and not (w.state / "answers.env").exists():
+            asked.append(1)
+            w.setup.save_answers(ANSWERS)
+        elif w.setup.has_failed_step() and not (w.state / "retry").exists() and w.setup.action() is None \
+                and len(retries) < 3:
+            retries.append(1)
+            w.setup.request_retry()
+    w.boot.sleep = sleep
+    w.boot.run_from("certificate")
+    assert asked == [1] and len(w.key_checks) == 2
+    assert w.setup.status(0)["done"] is True
