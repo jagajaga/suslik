@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Search Aviasales/Travelpayouts price cache."""
-import argparse, json, urllib.request, sys
+import argparse, json, os, time, urllib.request, sys
 
-AIRLINES = {
-    "TK":"Turkish Airlines","PC":"Pegasus","LX":"Swiss","U2":"easyJet",
-    "3F":"FlyOne Armenia","SU":"Aeroflot","S7":"S7","JU":"Air Serbia",
-    "FB":"Bulgaria Air","W6":"Wizz Air","BT":"airBaltic","AY":"Finnair",
-    "MS":"EgyptAir","QR":"Qatar","EK":"Emirates","FZ":"flydubai",
-    "KC":"Air Astana","HY":"Uzbekistan AW","J2":"AZAL","OS":"Austrian",
-    "KL":"KLM","AF":"Air France","LH":"Lufthansa","AT":"Royal Air Maroc",
-    "DE":"Condor","EW":"Eurowings","VY":"Vueling","IB":"Iberia",
-}
+# Airline names by IATA code from Travelpayouts' own reference data (every airline, kept up to date by
+# them), cached for a week; without it the code is shown.
+AIRLINES_URL = "https://api.travelpayouts.com/data/en/airlines.json"
+AIRLINES_CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "flight-search",
+                              "airlines.json")
+
+
+def airlines() -> dict:
+    try:
+        if time.time() - os.path.getmtime(AIRLINES_CACHE) < 7 * 86400:
+            with open(AIRLINES_CACHE, encoding="utf-8") as f:
+                return json.load(f)
+    except (OSError, ValueError):
+        pass
+    try:
+        with urllib.request.urlopen(AIRLINES_URL, timeout=15) as r:
+            names = {a["code"]: a.get("name") or a["code"] for a in json.load(r) if a.get("code")}
+        os.makedirs(os.path.dirname(AIRLINES_CACHE), exist_ok=True)
+        with open(AIRLINES_CACHE, "w", encoding="utf-8") as f:
+            json.dump(names, f)
+        return names
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+AIRLINES: dict = {}
 
 def fetch(url, token):
     req = urllib.request.Request(url, headers={"x-access-token": token})
@@ -23,6 +40,7 @@ def fmt_dur(minutes):
     return f"{minutes//60}ч{minutes%60:02d}м"
 
 def main():
+    AIRLINES.update(airlines())
     ap = argparse.ArgumentParser()
     ap.add_argument("--from", dest="origin", required=True)
     ap.add_argument("--to", dest="dest", required=True)

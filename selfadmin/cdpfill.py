@@ -167,15 +167,18 @@ const setValue = (el, v) => { el.focus(); const d = Object.getOwnPropertyDescrip
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
 const inputs = () => Array.from(document.querySelectorAll('input')).filter(visible);
 const pwFields = () => inputs().filter(i => i.type === 'password');
+// The WHATWG autofill tokens of a field (its `autocomplete`), and its shape: no names or labels are read.
+const autofill = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(Boolean);
+const numeric = (i) => i.inputMode === 'numeric' || i.type === 'tel' || i.type === 'number';
 const otpFields = () => { const all = inputs();
-  const single = all.filter(i => i.type !== 'password' && (i.autocomplete === 'one-time-code' ||
-     /(otp|totp|2fa|mfa|one.?time|verif|auth.?code|security.?code|^code$)/i.test((i.name || '') + ' ' + (i.id || '')) ));
+  const single = all.filter(i => i.type !== 'password' && (autofill(i).includes('one-time-code') ||
+     (numeric(i) && i.maxLength >= 4 && i.maxLength <= 8)));
   const boxes = all.filter(i => i.maxLength === 1 && /^(text|tel|number)$/.test(i.type));
   return boxes.length >= 6 ? boxes.slice(0, 6) : single.slice(0, 1); };
 const userField = (pw) => { const scope = (pw && pw.form) || document;
   const cands = Array.from(scope.querySelectorAll('input')).filter(visible).filter(i =>
     ['email', 'text', 'tel', ''].includes(i.type) && !otpFields().includes(i));
-  const named = cands.filter(i => i.autocomplete === 'username' || i.type === 'email' || /(user|email|login|account|ident)/i.test((i.name || '') + ' ' + (i.id || '')));
+  const named = cands.filter(i => i.type === 'email' || autofill(i).some(t => t === 'username' || t === 'email'));
   const before = (list) => pw ? list.filter(i => i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING) : list;
   return before(named).pop() || before(cands).pop() || null; };
 const submitOf = (field) => { const form = field.form;
@@ -407,101 +410,135 @@ def op_tabs(b: Browser, cmd: dict) -> dict:
 # which the browser routes to the focused frame. Values come from standard input and leave only
 # into the page; what comes back is which fields were found and whether each took its value.
 
-CUR_SIGNS = {"€": "EUR", "$": "USD", "£": "GBP", "₽": "RUB", "¥": "JPY", "₴": "UAH", "₺": "TRY", "zł": "PLN",
-             "kč": "CZK", "chf": "CHF", "eur": "EUR", "usd": "USD", "gbp": "GBP", "rub": "RUB", "euro": "EUR",
-             "euros": "EUR", "евро": "EUR", "руб": "RUB", "рублей": "RUB", "долларов": "USD", "dollars": "USD"}
-NUM = re.compile(r"(?<![\d])(\d{1,3}(?:[   .,]\d{3})+|\d+)(?:[.,](\d{1,2}))?(?![\d])")
-ISO = ("EUR", "USD", "GBP", "CHF", "RUB", "PLN", "CZK", "SEK", "NOK", "DKK")
+NUM = re.compile(r"(?<![\d])(\d{1,3}(?:[   .,]\d{3})+|\d+)(?:[.,](\d{1,2}))?(?![\d])")
+ISO = re.compile(r"(?<![A-Za-z])([A-Z]{3})(?![A-Za-z])")
 
 
-def currency_in(text: str) -> str:
-    t = (text or "").lower()
-    for sign, code in CUR_SIGNS.items():
-        if len(sign) == 1 and sign in t:
-            return code
-    for word in re.findall(r"[a-zа-яё]+", t):
-        if word in CUR_SIGNS:
-            return CUR_SIGNS[word]
-    m = re.search(r"\b([A-Z]{3})\b", text or "")
-    return m.group(1) if m and m.group(1) in ISO else ""
+def currency_in(text: str, symbols: dict | None = None) -> str:
+    """The ISO 4217 code a text names: a symbol the page's browser knows (CLDR through `Intl`, passed in as
+    {symbol: code}), else a three-letter code that is one of those codes. '' when none or unknown."""
+    t = text or ""
+    symbols = symbols or {}
+    for sym in sorted(symbols, key=len, reverse=True):
+        if sym and sym in t and not sym.isascii():
+            return symbols[sym]
+    codes = set(symbols.values())
+    for m in ISO.finditer(t):
+        if m.group(1) in codes or (not codes and m.group(1) in KNOWN_CODES):
+            return m.group(1)
+    for sym in sorted(symbols, key=len, reverse=True):
+        if sym and sym.isascii() and re.search(r"(?<![A-Za-z])" + re.escape(sym) + r"(?![A-Za-z])", t):
+            return symbols[sym]
+    return ""
 
 
-def parse_amount(text: str):
+# Codes a text may name when no browser is at hand (the host reading the owner's words): ISO 4217 codes
+# the payments here are made in. Codes are identifiers, not words.
+KNOWN_CODES = ("EUR", "USD", "GBP", "CHF", "RUB", "PLN", "CZK", "SEK", "NOK", "DKK", "JPY", "UAH", "TRY", "CAD",
+               "AUD", "RSD", "AMD", "GEL", "KZT", "AED")
+
+
+def parse_amount(text: str, symbols: dict | None = None):
     """('79.00', 'EUR') from '€79.00', '79,00 €', '1 234,56 EUR', 'EUR 79'; currency may be ''."""
     m = NUM.search(text or "")
     if not m:
         return None
-    whole = re.sub(r"[   .,]", "", m.group(1))
+    whole = re.sub(r"[   .,]", "", m.group(1))
     if len(whole) > 7:
         return None
-    return f"{int(whole)}.{(m.group(2) or '00').ljust(2, '0')}", currency_in(text)
+    return f"{int(whole)}.{(m.group(2) or '00').ljust(2, '0')}", currency_in(text, symbols)
 
 
+# Money on a page, without words: the page's own currency symbols from the browser's CLDR data (`Intl`, in
+# the page's language and in English), every ISO code, and the amounts printed next to them.
 PAYHELP = HELPERS + r"""
-const PAYWORDS = /\b(pay|pay now|place order|complete (order|purchase|payment)|buy now|confirm (and )?pay|submit order|subscribe)\b|оплатить|заплатить|payer|bezahlen|pagar/i;
-const EXPRESS = /shop ?pay|paypal|apple ?pay|google ?pay|g ?pay|klarna|amazon pay|\blink\b|express/i;
-const btnText = (b) => norm(b.innerText || b.value || b.getAttribute('aria-label') || '');
-const payButtons = (want) => Array.from(document.querySelectorAll('button, input[type=submit], [role=button]'))
-  .filter(b => { const r = b.getBoundingClientRect(), s = getComputedStyle(b);
-                 return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; })
-  .filter(b => want ? sameButton(btnText(b), want) : (PAYWORDS.test(btnText(b)) && !EXPRESS.test(btnText(b))));
+const SYMBOLS = (() => { const out = {}, seen = {};
+  const langs = [document.documentElement.lang, navigator.language, 'en'].filter(Boolean);
+  const codes = Intl.supportedValuesOf ? Intl.supportedValuesOf('currency') : [];
+  for (const display of ['symbol', 'narrowSymbol']) for (const lang of langs) for (const c of codes) {
+    let sym = ''; try { sym = (new Intl.NumberFormat(lang, {style: 'currency', currency: c, currencyDisplay: display})
+      .formatToParts(1).find(p => p.type === 'currency') || {}).value || ''; } catch (e) { continue; }
+    if (!sym || sym === c || /^[A-Za-z]$/.test(sym)) continue;     // a lone letter is not told from text
+    (seen[sym] = seen[sym] || new Set()).add(c);
+    if (!(sym in out)) out[sym] = c; }
+  for (const sym of Object.keys(out)) if (seen[sym].size > 1 && !langs.slice(0, 2).some(l => { try {
+      return (new Intl.NumberFormat(l, {style: 'currency', currency: out[sym]}).formatToParts(1).find(p => p.type === 'currency') || {}).value === sym;
+    } catch (e) { return false; } })) delete out[sym];
+  return out; })();
+const CODES = Intl.supportedValuesOf ? Intl.supportedValuesOf('currency') : [];
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const CUR = [...Object.keys(SYMBOLS), ...CODES].sort((a, b) => b.length - a.length).map(esc).join('|') || '\\p{Sc}';
+const MONEY = new RegExp('(?:\\p{Sc}|(?<![\\p{L}])(?:' + CUR + ')(?![\\p{L}]))\\s?\\d[\\d\\s.,]*\\d|\\d(?:[\\d\\s.,]*\\d)?\\s?(?:\\p{Sc}|(?<![\\p{L}])(?:' + CUR + ')(?![\\p{L}]))', 'u');
+const MONEY_G = new RegExp(MONEY.source, 'gu');
+const btnText = (b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+const shown = (b) => { const r = b.getBoundingClientRect(), s = getComputedStyle(b);
+  return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
+const allButtons = () => Array.from(document.querySelectorAll('button, input[type=submit], [role=button]')).filter(shown);
+// The pay button is the one the assistant named (its exact text, with or without the amount the page adds),
+// or else the only button that shows an amount; which amount it must show the host decides.
+const payButtons = (want) => want ? allButtons().filter(b => sameButton(btnText(b), want))
+  : allButtons().filter(b => MONEY.test(btnText(b)));
 // A button named without its amount still matches: "Pay now" finds "Pay now $285.98" (2026-11-14, Analogue).
-const noMoney = (s) => norm(s).replace(/(?:[€$£₽¥]|\b(?:eur|usd|gbp|chf|rub)\b)\s?\d[\d\s.,]*\d|\d(?:[\d\s.,]*\d)?\s?(?:[€$£₽¥]|\b(?:eur|usd|gbp|chf|rub|руб)\b)/gi, '').replace(/[\s·•:,–—-]+$/, '').trim();
+const noMoney = (s) => norm((s || '').replace(MONEY_G, '')).replace(/[\s·•:,–—-]+$/, '').trim();
 const sameButton = (have, want) => norm(have) === norm(want) || (noMoney(want) !== '' && noMoney(have) === noMoney(want));
-const MONEY = /(?:[€$£₽¥]|\b(?:EUR|USD|GBP|CHF|RUB)\b)\s?\d[\d\s.,]*\d|\d(?:[\d\s.,]*\d)?\s?(?:[€$£₽¥]|\b(?:EUR|USD|GBP|CHF|RUB|руб)\b)/i;
-const LABEL = /^(order total|grand total|total due|amount due|total to pay|you pay|due today|total|total ttc|итого|к оплате|всего|montant total|gesamtbetrag|summe)\b/i;
-const SUB = /sub-?total|sous-total|zwischensumme|промежуточ/i;
-const totals = () => { const out = [];
+const struck = (el) => { for (let e = el, n = 0; e && n < 4; e = e.parentElement, n++)
+  if ((getComputedStyle(e).textDecorationLine || '').includes('line-through') || ['S', 'DEL', 'STRIKE'].includes(e.tagName)) return true;
+  return false; };
+// Every amount the page shows (not inside a button), with the text around it so the host can tell
+// which one is the order total, and whether it is struck through (an old price).
+const amounts = () => { const out = [];
   for (const el of document.querySelectorAll('body *')) {
+    if (el.closest('button, [role=button], script, style, noscript')) continue;
     const own = Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
-    if (!own || own.length > 40 || !LABEL.test(own) || SUB.test(own)) continue;
-    const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue;
-    for (const scope of [el, el.parentElement, el.parentElement && el.parentElement.parentElement]) {
-      if (!scope) break;
-      const t = (scope.innerText || '').replace(/\s+/g, ' ').trim();
-      if (t.length > 120) break;
-      const m = t.match(MONEY); if (m) { out.push(m[0]); break; }
-    } }
+    if (!own || own.length > 60) continue;
+    const m = own.match(MONEY); if (!m) continue;
+    const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1 || !shown(el)) continue;
+    let ctx = own;
+    for (const scope of [el.parentElement, el.parentElement && el.parentElement.parentElement]) {
+      if (!scope) break; const t = (scope.innerText || '').replace(/\s+/g, ' ').trim();
+      if (t.length > 160) break; ctx = t; }
+    out.push({money: m[0], context: ctx, struck: struck(el)});
+    if (out.length >= 80) break; }
   return out; };
 """
 
 TOTAL = "function(origin, site, want) {" + PAYHELP + r"""
   const g = guard(origin, site); if (g) return {ok: false, why: g};
   const btns = payButtons(want);
-  const inButton = btns.length === 1 ? ((btns[0].innerText || btns[0].value || '').match(MONEY) || [''])[0] : '';
-  return {ok: true, url: location.href, labels: totals(), button: inButton, buttons: btns.length,
-          button_texts: btns.slice(0, 5).map(btnText)};
+  return {ok: true, url: location.href, amounts: amounts(), symbols: SYMBOLS,
+          buttons: btns.slice(0, 8).map(b => ({text: btnText(b), money: (btnText(b).match(MONEY) || [''])[0]})),
+          count: btns.length};
 }"""
 
-# Card fields in one frame. Stored in this isolated world (not the page's) for the next calls.
-FIND = r"""function() {
+# Card fields in one frame, by their WHATWG autofill tokens (`autocomplete`, the protocol browsers fill
+# cards by; every card form of Stripe, Adyen, Braintree, Shopify and Checkout.com sets them), or by the
+# host's hints for fields that have none. Stored in this isolated world (not the page's) for the next calls.
+FIND = r"""function(hints) {
   const vis = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     return !el.disabled && !el.readOnly && r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  const label = (el) => [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label'),
-    el.getAttribute('data-elements-stable-field-name'), el.labels && el.labels[0] && el.labels[0].innerText,
-    window.top !== window ? document.title : ''].filter(Boolean).join(' ').toLowerCase();
-  const kinds = [
-    ['number', /cc-number|card.?num|cardnumber|cc-?num|number.*card|card no|номер карты|numéro de carte|kartennummer|credit.?card|\bpan\b/],
-    ['exp_month', /cc-exp-month|exp.?month|expiry.?month|month/],
-    ['exp_year', /cc-exp-year|exp.?year|expiry.?year|year/],
-    ['exp', /cc-exp|expir|exp.?date|mm.?\/.?yy|valid.?thru|срок|ablauf|\bexp\b/],
-    ['cvc', /cc-csc|cvc|cvv|csc|security.?code|card.?code|\bcvn\b|код безопасности|cryptogram/],
-    ['name', /cc-name|name.?on.?card|card.?holder|cardholder|ccname|имя.*карт|titulaire/],
-    ['postal', /billing.*postal|postal-code|postal|zip|postcode/]];
+  const autofill = (el) => (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const TOKEN = {'cc-number': 'number', 'cc-exp-month': 'exp_month', 'cc-exp-year': 'exp_year', 'cc-exp': 'exp',
+                 'cc-csc': 'cvc', 'cc-name': 'name', 'postal-code': 'postal'};
   const els = Array.from(document.querySelectorAll('input, select')).filter(vis)
-    .filter(el => !['hidden', 'checkbox', 'radio', 'submit', 'button', 'password', 'email'].includes(el.type));
-  const found = [], used = new Set(), store = [];
-  for (const [kind, re] of kinds) {
-    const own = els.filter(el => !used.has(el) && re.test(label(el)));
-    const strict = own.filter(el => (el.autocomplete || '').includes(kind === 'number' ? 'cc-number' : kind === 'cvc' ? 'cc-csc' : kind === 'name' ? 'cc-name' : kind === 'exp' ? 'cc-exp' : kind === 'postal' ? 'postal' : '§'));
-    const el = (strict[0] || own[0]); if (!el) continue;
-    if ((kind === 'exp_month' || kind === 'exp_year') && !/exp|cc-/.test(label(el))) continue;
-    if (kind === 'postal' && !/billing/.test(label(el)) && !found.some(f => f.kind === 'number')) continue;
-    used.add(el); store.push(el);
-    found.push({kind, i: store.length - 1, tag: el.tagName.toLowerCase(), empty: !el.value, max: el.maxLength || 0});
-  }
+    .filter(el => !['hidden', 'checkbox', 'radio', 'submit', 'button', 'password', 'email', 'file', 'image', 'reset'].includes(el.type));
+  const desc = (el, n) => ({tag: el.tagName.toLowerCase(), type: el.type || '', name: el.name || '', id: el.id || '',
+    placeholder: el.placeholder || '', aria: el.getAttribute('aria-label') || '', autocomplete: el.getAttribute('autocomplete') || '',
+    label: ((el.labels && el.labels[0] && el.labels[0].innerText) || '').slice(0, 80), max: el.maxLength > 0 ? el.maxLength : 0,
+    inputmode: el.inputMode || '', n});
+  const print = (d) => [location.origin, d.tag, d.type, d.name, d.id, d.placeholder, d.aria, d.label, d.n].join('|');
+  const found = [], store = [], unknown = [], taken = new Set();
+  els.forEach((el, n) => {
+    const d = desc(el, n), fp = print(d);
+    const kind = autofill(el).map(t => TOKEN[t]).find(Boolean) || (hints || {})[fp] || '';
+    if (!kind) { unknown.push({...d, print: fp}); return; }
+    if (taken.has(kind)) return;
+    if (kind === 'postal' && !autofill(el).includes('billing') && !els.some(e => autofill(e).includes('cc-number'))
+        && !Object.values(hints || {}).includes('number')) return;
+    taken.add(kind); store.push(el);
+    found.push({kind, i: store.length - 1, tag: d.tag, empty: !el.value, max: d.max});
+  });
   globalThis.__mybotPay = store;
-  return {found, https: location.protocol === 'https:', origin: location.origin};
+  return {found, unknown: unknown.slice(0, 20), https: location.protocol === 'https:', origin: location.origin};
 }"""
 
 READVAL = r"""function(i, kind, want) {
@@ -529,16 +566,23 @@ FOCUSED = "function(i) { const el = (globalThis.__mybotPay || [])[i]; return !!e
 PAYBUTTON = "function(want) {" + PAYHELP + r"""
   const b = payButtons(want); if (b.length !== 1) return null; b[0].scrollIntoView({block: 'center'}); return b[0]; }"""
 
-OUTCOME = "function(beforeUrl) {" + PAYHELP + r"""
-  const text = (document.body && document.body.innerText || '');
-  const t = text.slice(0, 20000);
-  const frames = Array.from(document.querySelectorAll('iframe')).filter(f => { const r = f.getBoundingClientRect();
-    return r.width > 120 && r.height > 120 && /3ds|acs|challenge|authenticat|threeds|three-d|secure/i.test((f.src || '') + ' ' + (f.name || '') + ' ' + (f.title || '')); });
+# What the page did after the click, by structure only: a large frame from another origin that was not
+# there before (the bank's 3-D Secure challenge), a move to another page with no pay button left, or a
+# new alert. What the words on the page say the host reads itself (payments.read_outcome).
+FRAMES = r"""function() { return Array.from(document.querySelectorAll('iframe')).filter(f => { const r = f.getBoundingClientRect();
+    let o = ''; try { o = new URL(f.src, location.href).origin; } catch (e) {}
+    return r.width >= 250 && r.height >= 250 && o && o !== location.origin; })
+  .map(f => new URL(f.src, location.href).origin + new URL(f.src, location.href).pathname); }"""
+
+OUTCOME = "function(beforeUrl, beforeFrames, want) {" + PAYHELP + r"""
+  const t = (document.body && document.body.innerText || '').slice(0, 20000);
+  const frames = (""" + FRAMES + r""")().filter(f => !(beforeFrames || []).includes(f));
+  const alerts = Array.from(document.querySelectorAll('[role=alert], [aria-live=assertive]'))
+    .filter(e => shown(e) && (e.innerText || '').trim()).length;
   let state = 'unknown';
-  if (/declined|refused|refusée|insufficient funds|card (was|is) (declined|invalid)|payment (failed|was unsuccessful)|could not be processed|отклонен|ошибка оплаты/i.test(t)) state = 'declined';
-  else if (frames.length || /3-?d ?secure|authenticate (this |the |your )?(payment|purchase)|confirm (it|the payment|this payment)? ?(in|with) your bank|approve (it |the payment )?(in|on|with) your (bank|app)|verify (it'?s|it is) you|подтвердите (платеж|платёж|оплату)/i.test(t)) state = '3ds';
-  else if (/thank you|thanks for your (order|purchase)|order (is )?confirmed|order (number|#|no\.?)|payment (successful|received|complete)|your receipt|merci|спасибо|заказ (оформлен|принят|№)|vielen dank/i.test(t)
-           && (location.href !== beforeUrl || payButtons('').length === 0)) state = 'paid';
+  if (frames.length) state = '3ds';
+  else if (beforeUrl && location.href !== beforeUrl && payButtons(want).length === 0) state = 'moved';
+  else if (alerts) state = 'alert';
   return {state, url: location.href, page: t.slice(0, 8000)};
 }"""
 
@@ -546,8 +590,8 @@ OUTCOME = "function(beforeUrl) {" + PAYHELP + r"""
 class Frames:
     """The tab's frames with card fields: (session, context, field) for each field found."""
 
-    def __init__(self, b: Browser, s: str):
-        self.b, self.s, self.fields, self.oopif = b, s, [], {}
+    def __init__(self, b: Browser, s: str, hints: dict | None = None):
+        self.b, self.s, self.fields, self.oopif, self.hints, self.unknown = b, s, [], {}, hints or {}, []
 
     def _world(self, session: str, frame: str) -> int:
         return self.b.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": WORLD,
@@ -565,17 +609,18 @@ class Frames:
         frame = tree["frame"]
         try:
             ctx = self._world(session, frame["id"])
-            got = self.call(session, ctx, FIND) or {}
+            got = self.call(session, ctx, FIND, self.hints) or {}
         except (RuntimeError, TimeoutError):
             got = {}
-        for f in got.get("found", []):
-            if got.get("https"):                  # a card is typed into https frames only
+        if got.get("https"):                      # a card is typed into https frames only
+            for f in got.get("found", []):
                 self.fields.append({**f, "session": session, "ctx": ctx, "oopif": offset_of})
+            self.unknown += got.get("unknown", [])
         for child in tree.get("childFrames", []) or []:
             self._scan(session, child, offset_of)
 
     def scan(self) -> list[dict]:
-        self.fields = []
+        self.fields, self.unknown = [], []
         self._scan(self.s, self.b.call("Page.getFrameTree", session=self.s)["frameTree"], None)
         self.b.call("DOM.enable", session=self.s)
         self.b.call("DOM.getDocument", {"depth": 0}, session=self.s)
@@ -655,24 +700,56 @@ def _values(card: dict) -> dict:
             "postal": card.get("postal", "")}
 
 
+def page_amounts(r: dict) -> list[dict]:
+    """The amounts a TOTAL answer lists, parsed: [{amount, currency, context, struck}]."""
+    out = []
+    for c in r.get("amounts") or []:
+        got = parse_amount(c.get("money", ""), r.get("symbols"))
+        if got:
+            out.append({"amount": got[0], "currency": got[1], "money": c.get("money", ""),
+                        "context": str(c.get("context", ""))[:160], "struck": bool(c.get("struck"))})
+    return out
+
+
+def pick_total(r: dict, cmd: dict) -> dict:
+    """The page's total, by structure, never lower than anything it might charge: the largest amount in the
+    approved currency among the pay button's and every amount the page shows that is not struck through
+    (an old price). Totals include their parts, so a subtotal, an item or a shipping fee is never above it;
+    a larger offer on the page makes the check refuse (fail closed). {ok, total, amount, currency, button}."""
+    btns = r.get("buttons") or []
+    want = cmd.get("button", "")
+    if want and len(btns) != 1:
+        return {"ok": False, "why": "no_pay_button" if not btns else "several_pay_buttons",
+                "detail": ", ".join(b.get("text", "") for b in btns[:4])}
+    button = btns[0]["text"] if len(btns) == 1 else ""
+    found = [c for c in page_amounts(r) if not c["struck"]]
+    if len(btns) == 1 and btns[0].get("money"):
+        got = parse_amount(btns[0]["money"], r.get("symbols"))
+        if got:
+            found.append({"amount": got[0], "currency": got[1], "money": btns[0]["money"]})
+    cur = cmd.get("currency") or ""
+    mine = [c for c in found if not cur or c["currency"] in (cur, "")]
+    if not mine:
+        return {"ok": False, "why": "currency_differs" if found else "no_total", "total": found[0]["money"] if found else ""}
+    top = max(mine, key=lambda c: float(c["amount"]))
+    return {"ok": True, "total": top["money"], "amount": top["amount"], "currency": top["currency"], "button": button}
+
+
 def _total_check(b: Browser, s: str, cmd: dict) -> dict:
-    """The page's total (the largest amount labelled as total, or in the pay button) against the
-    approved amount; {ok, total} or {ok: False, why, total}."""
+    """The page's total against the approved amount; {ok, total, ...} or {ok: False, why, total}."""
     r = b.run(s, TOTAL, cmd["origin"], cmd["site"], cmd.get("button", "")) or {}
     if not r.get("ok"):
         return r
-    found = [x for x in [*r.get("labels", []), r.get("button", "")] if x and parse_amount(x)]
-    if not found:
-        return {"ok": False, "why": "no_total", "buttons": r.get("buttons", 0)}
-    top = max(found, key=lambda x: float(parse_amount(x)[0]))
-    amount, cur = parse_amount(top)
+    t = pick_total(r, cmd)
+    t.update(url=r.get("url", ""), buttons=r.get("buttons") or [])
+    if not t.get("ok"):
+        return t
     if cmd.get("amount") is not None:
-        if cur and cmd.get("currency") and cur != cmd["currency"]:
-            return {"ok": False, "why": "currency_differs", "total": top}
-        if float(amount) > float(cmd["amount"]) + 1e-9:
-            return {"ok": False, "why": "total_over", "total": top}
-    return {"ok": True, "total": top, "url": r.get("url", ""), "buttons": r.get("buttons", 0),
-            "button_texts": r.get("button_texts", [])}
+        if t["currency"] and cmd.get("currency") and t["currency"] != cmd["currency"]:
+            return {"ok": False, "why": "currency_differs", "total": t["total"]}
+        if float(t["amount"]) > float(cmd["amount"]) + 1e-9:
+            return {"ok": False, "why": "total_over", "total": t["total"]}
+    return t
 
 
 def _one_tab(b: Browser, cmd: dict):
@@ -695,9 +772,9 @@ def op_pay_total(b: Browser, cmd: dict) -> dict:
 SENSITIVE = ("number", "exp", "exp_month", "exp_year", "cvc")
 
 
-def _clear_card(b: Browser, s: str) -> None:
+def _clear_card(b: Browser, s: str, hints: dict | None = None) -> None:
     """Empty every card field still on the page (number, expiry, CVC): nothing typed stays behind."""
-    fr = Frames(b, s)
+    fr = Frames(b, s, hints)
     try:
         fields = fr.scan()
     except (RuntimeError, TimeoutError, OSError):
@@ -747,24 +824,26 @@ def op_pay_fill(b: Browser, cmd: dict) -> dict:
     tot = _total_check(b, s, cmd)
     if not tot.get("ok"):
         return tot
-    if tot.get("buttons", 0) != 1:
-        return {"ok": False, "why": "no_pay_button" if not tot.get("buttons") else "several_pay_buttons",
-                "detail": ", ".join(tot.get("button_texts", [])[:4])}
+    button = cmd.get("button") or tot.get("button", "")
+    if not button:
+        return {"ok": False, "why": "no_pay_button", "detail": ", ".join(x.get("text", "") for x in tot["buttons"][:4])}
+    cmd = {**cmd, "button": button}
     vals = _values(cmd["card"])
-    fr = Frames(b, s)
+    fr = Frames(b, s, cmd.get("hints"))
     fields = fr.scan()
     number = next((f for f in fields if f["kind"] == "number"), None)
     if not number:
-        return {"ok": False, "why": "no_card_fields", "detail": ",".join(sorted({f["kind"] for f in fields})) or "none"}
+        return {"ok": False, "why": "no_card_fields", "detail": ",".join(sorted({f["kind"] for f in fields})) or "none",
+                "unknown": fr.unknown[:20]}
     try:
         if not _type_field(b, s, fr, number, vals["number"]):
-            _clear_card(b, s)
+            _clear_card(b, s, cmd.get("hints"))
             return {"ok": False, "why": "fill_mismatch", "detail": "number"}
         fields = fr.scan()            # some forms show expiry and CVC only after a valid number
         kinds = {f["kind"] for f in fields}
         if "cvc" not in kinds or not ("exp" in kinds or {"exp_month", "exp_year"} <= kinds):
-            _clear_card(b, s)
-            return {"ok": False, "why": "no_card_fields", "detail": ",".join(sorted(kinds))}
+            _clear_card(b, s, cmd.get("hints"))
+            return {"ok": False, "why": "no_card_fields", "detail": ",".join(sorted(kinds)), "unknown": fr.unknown[:20]}
         for kind in ("exp_month", "exp_year", "exp", "cvc", "name", "postal"):
             f = next((x for x in fields if x["kind"] == kind), None)
             if not f or (kind == "exp" and {"exp_month", "exp_year"} <= kinds):
@@ -772,42 +851,42 @@ def op_pay_fill(b: Browser, cmd: dict) -> dict:
             if kind in ("name", "postal") and (not vals[kind] or not f.get("empty")):
                 continue
             if not _type_field(b, s, fr, f, vals[kind]):
-                _clear_card(b, s)
+                _clear_card(b, s, cmd.get("hints"))
                 return {"ok": False, "why": "fill_mismatch", "detail": kind}
         again = _total_check(b, s, cmd)                   # the total once more, just before the click
         g = b.run(s, "function(o, site) {" + HELPERS + "return guard(o, site); }", cmd["origin"], cmd["site"])
         if not again.get("ok") or g:
-            _clear_card(b, s)
+            _clear_card(b, s, cmd.get("hints"))
             return again if not again.get("ok") else {"ok": False, "why": g}
         ctx = fr._world(s, b.call("Page.getFrameTree", session=s)["frameTree"]["frame"]["id"])
         obj = fr.call(s, ctx, PAYBUTTON, cmd.get("button", ""), by_value=False)
         quads = b.call("DOM.getContentQuads", {"objectId": obj["objectId"]}, session=s).get("quads") \
             if obj.get("objectId") else None
         if not quads:
-            _clear_card(b, s)
+            _clear_card(b, s, cmd.get("hints"))
             return {"ok": False, "why": "no_pay_button"}
     except (RuntimeError, TimeoutError, OSError):
-        _clear_card(b, s)
+        _clear_card(b, s, cmd.get("hints"))
         raise
     q = quads[0]
+    frames_before = b.run(s, FRAMES) or []
     _click(b, s, sum(q[0::2]) / 4, sum(q[1::2]) / 4)
     out = {"state": "unknown"}
     end = time.time() + 30
     while time.time() < end:
         time.sleep(1.5)
         try:
-            out = b.run(s, OUTCOME, before) or out
+            out = b.run(s, OUTCOME, before, frames_before, cmd["button"]) or out
         except (RuntimeError, TimeoutError, OSError):
             continue
-        if out.get("state") in ("paid", "declined", "3ds"):
+        if out.get("state") in ("3ds", "moved"):
             break
-    if out.get("state") not in ("paid", "declined") and any(
-            t.get("type") == "iframe" and re.search(r"3ds|acs\b|challenge|authenticat|three-?d", t.get("url", ""), re.I)
-            for t in b.call("Target.getTargets")["targetInfos"]):
-        out["state"] = "3ds"
-    if out.get("state") == "declined":
-        _clear_card(b, s)
-    return {"ok": True, "state": out.get("state") if out.get("state") != "unknown" else "submitted",
+        if out.get("state") == "alert" and time.time() > end - 22:
+            break
+    if out.get("state") != "3ds" and origin_of(out.get("url", "") or before) == cmd["origin"]:
+        _clear_card(b, s, cmd.get("hints"))     # still on the checkout: nothing typed stays in a field
+    # Only the bank's frame is told by structure; whether it went through, the host reads in the page's words.
+    return {"ok": True, "state": "3ds" if out.get("state") == "3ds" else "submitted", "signal": out.get("state", ""),
             "url": out.get("url", ""), "page": out.get("page", ""), "total": again.get("total", "")}
 
 
@@ -816,8 +895,9 @@ def op_pay_check(b: Browser, cmd: dict) -> dict:
     if isinstance(got, dict):
         return got
     tab, s = got
-    out = b.run(s, OUTCOME, "") or {}
-    return {"ok": True, **out}
+    out = b.run(s, OUTCOME, "", [], "") or {}
+    return {"ok": True, "state": "3ds" if out.get("state") == "3ds" else "unknown", "url": out.get("url", ""),
+            "page": out.get("page", "")}
 
 
 OPS = {"login": op_login, "inspect": op_inspect, "click": op_click, "clear": op_clear, "tabs": op_tabs,

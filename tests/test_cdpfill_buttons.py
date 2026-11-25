@@ -25,14 +25,23 @@ CASES = [
     ("Pay with PayPal", "Pay", False),
     ("Pay now $285.98", "Pay", False),
     ("$285.98", "Pay now", False),
+    ("Bezahlen 79,00 €", "Bezahlen", True),
+    ("Pay CHF 79.00", "Pay", True),
+    ("Zapłać 79,00 zł", "Zapłać", True),
 ]
 
 
 def helpers() -> str:
+    """The page helpers that name money and compare buttons, in node: the currency symbols come from node's
+    own CLDR data (Intl), as in the browser; `document` is a stand-in with the page's language."""
     src = cdpfill.PAYHELP
+    start = src.index("const SYMBOLS =")
+    end = src.index("const btnText =")
     keep = [l for l in src.splitlines() if re.match(r"const (norm|noMoney|sameButton) =", l)]
     assert len(keep) == 3, keep
-    return "\n".join(keep)
+    return ("const document = {documentElement: {lang: 'en'}}; const navigator = {language: 'ru'};\n" +
+            "\n".join(l for l in keep if l.startswith("const norm")) + "\n" + src[start:end] + "\n" +
+            "\n".join(l for l in keep if not l.startswith("const norm")))
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")

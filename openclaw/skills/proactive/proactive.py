@@ -41,14 +41,12 @@ def status(cfg):
 
 def features(arg):
     a = arg.strip().lower()
-    alias = {"nudge": "nudges", "reconnect": "nudges", "brief": "brief", "morning": "brief",
-             "promise": "promises", "promises": "promises", "digest": "digest", "meetings": "digest",
-             "meeting": "digest", "nudges": "nudges"}
     if a == "all":
         return list(C.FEATURES)
-    if a not in alias:
+    hits = [f for f in C.FEATURES if f == a or (len(a) >= 3 and f.startswith(a))]   # "nudge" -> nudges
+    if len(hits) != 1:
         raise ValueError("unknown feature " + repr(arg) + " (brief, promises, nudges, digest, all)")
-    return [alias[a]]
+    return hits
 
 
 def main(argv):

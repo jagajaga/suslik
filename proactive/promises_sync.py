@@ -5,9 +5,9 @@
 Sources
   * recorded meetings (meeting-sync summary.json action_items) — one LLM call per meeting decides which
     items are real follow-ups, who owes whom, and a concrete due date when one was said;
-  * the owner's own recent Telegram / WhatsApp messages in private chats — a regex prefilter keeps only
-    messages that look like "I'll send…" / "пришлю…", then one LLM call per batch confirms them with the
-    surrounding messages as context (and drops ones already fulfilled a few messages later).
+  * the owner's own recent Telegram / WhatsApp messages in private chats (each one once: the checked set in
+    promises-state.json) — one LLM call per batch decides which are commitments, with the surrounding
+    messages as context (and drops ones already fulfilled a few messages later).
 
   promises_sync.py [--meetings-days 45] [--chat-days 2] [--no-chats] [--no-meetings] [--dry-run]
 --dry-run extracts and prints what would be stored, writing nothing to the DB.
@@ -24,24 +24,13 @@ import common as C
 import world as W
 
 # ---------------------------------------------------------------------------- prefilter (pure)
-PROMISE_RE = re.compile(
-    r"(?ix)"
-    # English first-person future / offers
-    r"\b(?:i['’]ll|i\s+will|i\s+shall|i['’]m\s+going\s+to|i\s+am\s+going\s+to|let\s+me(?!\s+know)|i\s+can\s+send"
-    r"|will\s+(?:send|share|intro|introduce|forward|check|follow\s+up|get\s+back|ping|write|call))\b"
-    # Russian 1st-person perfective futures commonly used for commitments
-    r"|(?<![а-яё])(?:пришлю|скину|скинем|отправлю|вышлю|перешлю|дошлю|закину|кину|напишу|позвоню|наберу"
-    r"|познакомлю|сведу|сделаю|подготовлю|посмотрю|проверю|узнаю|верну|переведу|оплачу|забронирую|организую"
-    r"|договорюсь|расскажу|покажу|поделюсь|пошарю|добавлю|займусь|разберусь|отвечу|подумаю\s+и\s+напишу"
-    r"|завтра\s+(?:скину|пришлю|напишу|сделаю))(?![а-яё])")
-NOT_PROMISE_RE = re.compile(r"(?i)\b(?:if\s+i\s+will|i\s+will\s+never)\b|не\s+(?:пришлю|скину|напишу|сделаю)")
-
-
 def looks_like_promise(text: str) -> bool:
+    """Could this message carry a commitment at all? Structure only (no word lists): it has words, is not a bare
+    link and is not a wall of text. Which ones are promises the model decides (judge_chats)."""
     t = (text or "").strip()
     if len(t) < 4 or len(t) > 1200 or t.startswith(("http://", "https://")):
         return False
-    return bool(PROMISE_RE.search(t)) and not NOT_PROMISE_RE.search(t)
+    return sum(ch.isalpha() for ch in t) >= 3
 
 
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -237,8 +226,9 @@ def chat_candidates(since: str, owner_names: set) -> list[dict]:
     reg = C.registry()
     me = C.owner()["id"]
     cands = []
+    bots = W.telegram_bots()
     for cid, chat in W.telegram_chats().items():
-        if cid in W.SERVICE_TG or cid == C.OWNER_TG_ID:
+        if cid in W.SERVICE_TG or cid == C.OWNER_TG_ID or cid in bots:
             continue
         msgs = W.recent_telegram(chat, since)
         if not any(m["sender"] in owner_names for m in msgs):

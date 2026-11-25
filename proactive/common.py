@@ -175,34 +175,17 @@ class LLMUnavailable(RuntimeError):
     pass
 
 
-def llm_json(purpose: str, system: str, user: str, schema: dict, max_tokens: int = 4000,
-             model: str | None = None) -> dict:
-    """One Messages API call with a JSON-schema output; usage + cost appended to llm-usage.jsonl.
+OPENAI_URL = (settings.get("OPENAI_BASE_URL") or "https://api.openai.com").rstrip("/") + "/v1/chat/completions"
+OPENAI_MODEL = settings.get("PROACTIVE_OPENAI_MODEL", "gpt-5.2")
+OPENAI_PRICES = {"gpt-5.2": (1.75, 14.0), "gpt-5-mini": (0.25, 2.0)}
 
-    Raises LLMUnavailable (no key, over the daily budget, API error) - callers degrade without it.
-    """
-    model = model or MODEL
-    budget = float(config().get("llm_daily_budget_usd") or 0)
-    if budget and spent_today() >= budget:
-        raise LLMUnavailable("daily LLM budget reached")
-    key = secret("ANTHROPIC_API_KEY")
-    if not key:
-        raise LLMUnavailable("ANTHROPIC_API_KEY missing")
-    body = {"model": model, "max_tokens": max_tokens, "system": system,
-            "messages": [{"role": "user", "content": user}],
-            "output_config": {"format": {"type": "json_schema", "schema": schema}}}
-    if model == "claude-sonnet-5":
-        body["thinking"] = {"type": "disabled"}      # short extraction/writing: no thinking spend
-    else:
-        body["output_config"]["effort"] = "low"      # models where thinking can't be disabled
-    req = urllib.request.Request(ANTHROPIC_URL, data=json.dumps(body).encode(), headers={
-        "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"})
-    resp = None
+
+def _post(url: str, body: dict, headers: dict) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json", **headers})
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
-                resp = json.load(r)
-            break
+                return json.load(r)
         except urllib.error.HTTPError as e:
             msg = e.read()[:300].decode("utf-8", "replace")
             if e.code in (429, 500, 502, 503, 529) and attempt < 2:
@@ -214,21 +197,79 @@ def llm_json(purpose: str, system: str, user: str, schema: dict, max_tokens: int
                 time.sleep(5)
                 continue
             raise LLMUnavailable(str(e)) from None
+    raise LLMUnavailable("no answer")
+
+
+def _anthropic(key: str, model: str, system: str, user: str, schema: dict, max_tokens: int):
+    body = {"model": model, "max_tokens": max_tokens, "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"format": {"type": "json_schema", "schema": schema}}}
+    if model == "claude-sonnet-5":
+        body["thinking"] = {"type": "disabled"}      # short extraction/writing: no thinking spend
+    else:
+        body["output_config"]["effort"] = "low"      # models where thinking can't be disabled
+    resp = _post(ANTHROPIC_URL, body, {"x-api-key": key, "anthropic-version": "2023-06-01"})
     usage = resp.get("usage") or {}
     pin, pout = PRICES.get(model, (4.0, 20.0))
-    usd = (usage.get("input_tokens", 0) * pin + usage.get("output_tokens", 0) * pout) / 1e6
-    STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "llm-usage.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "purpose": purpose,
-                            "model": model, "in": usage.get("input_tokens", 0),
-                            "out": usage.get("output_tokens", 0), "usd": round(usd, 5)}) + "\n")
     if resp.get("stop_reason") not in ("end_turn", "stop_sequence"):
         raise LLMUnavailable("stop_reason " + str(resp.get("stop_reason")))
     text = "".join(b.get("text", "") for b in resp.get("content") or [] if b.get("type") == "text")
-    try:
-        return json.loads(text)
-    except ValueError:
-        raise LLMUnavailable("non-JSON output") from None
+    return text, usage.get("input_tokens", 0), usage.get("output_tokens", 0), (pin, pout)
+
+
+def _openai(key: str, model: str, system: str, user: str, schema: dict, max_tokens: int):
+    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema, "strict": True}},
+            "max_completion_tokens": max_tokens + 4000, "reasoning_effort": "low"}
+    resp = _post(OPENAI_URL, body, {"authorization": "Bearer " + key})
+    usage = resp.get("usage") or {}
+    ch = (resp.get("choices") or [{}])[0]
+    if ch.get("finish_reason") != "stop" or (ch.get("message") or {}).get("refusal"):
+        raise LLMUnavailable("finish_reason " + str(ch.get("finish_reason")))
+    return ((ch.get("message") or {}).get("content") or "", usage.get("prompt_tokens", 0),
+            usage.get("completion_tokens", 0), OPENAI_PRICES.get(model, (2.0, 15.0)))
+
+
+def providers() -> list[tuple[str, str]]:
+    """[(provider, key)] in the order they are asked: AI_PROVIDER first when set, else Anthropic, then OpenAI."""
+    have = {"anthropic": secret("ANTHROPIC_API_KEY"), "openai": secret("OPENAI_API_KEY")}
+    first = (settings.get("AI_PROVIDER") or "").strip().lower()
+    order = ([first] if first in have else []) + [p for p in ("anthropic", "openai") if p != first]
+    return [(p, have[p]) for p in order if have[p]]
+
+
+def llm_json(purpose: str, system: str, user: str, schema: dict, max_tokens: int = 4000,
+             model: str | None = None) -> dict:
+    """One JSON-schema call (Anthropic Messages or OpenAI Chat Completions, whichever has a key; the other
+    when the first refuses); usage + cost appended to llm-usage.jsonl.
+
+    Raises LLMUnavailable (no key, over the daily budget, API error) - callers degrade without it.
+    """
+    budget = float(config().get("llm_daily_budget_usd") or 0)
+    if budget and spent_today() >= budget:
+        raise LLMUnavailable("daily LLM budget reached")
+    keys = providers()
+    if not keys:
+        raise LLMUnavailable("no ANTHROPIC_API_KEY or OPENAI_API_KEY")
+    why = ""
+    for name, key in keys:
+        m = (model or MODEL) if name == "anthropic" else OPENAI_MODEL
+        try:
+            text, tin, tout, (pin, pout) = (_anthropic if name == "anthropic" else _openai)(
+                key, m, system, user, schema, max_tokens)
+        except LLMUnavailable as e:
+            why = name + ": " + str(e)
+            continue
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(STATE / "llm-usage.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "purpose": purpose,
+                                "model": m, "in": tin, "out": tout,
+                                "usd": round((tin * pin + tout * pout) / 1e6, 5)}) + "\n")
+        try:
+            return json.loads(text)
+        except ValueError:
+            why = name + ": non-JSON output"
+    raise LLMUnavailable(why)
 
 
 # --------------------------------------------------------------------------- Telegram

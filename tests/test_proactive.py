@@ -26,19 +26,17 @@ import world as W  # noqa: E402
 
 
 # ---------------------------------------------------------------- promise prefilter
+# Structure only: which messages are promises the model decides (judge_chats), in any language.
 @pytest.mark.parametrize("text", [
     "Пришлю вечером", "Завтра скину презентацию", "Я тебе напишу сразу как узнаю!", "Познакомлю вас в пятницу",
     "I'll send you item 1 tomorrow", "I will intro you to Mark", "Let me check and get back to you",
-    "will share the doc", "Отправлю договор до пятницы", "Ok, I’ll ping him"])
-def test_prefilter_keeps_commitment_shaped_messages(text):
+    "will share the doc", "Отправлю договор до пятницы", "Ok, I’ll ping him", "Хорошо, куплю!", "Сделаем"])
+def test_prefilter_keeps_every_message_with_words(text):
     assert P.looks_like_promise(text)
 
 
-@pytest.mark.parametrize("text", [
-    "Let me know if you want today", "Пришлешь что-то?", "Thanks!", "https://example.com/i-will-send",
-    "ok", "Я не пришлю это", "Скинул вчера", "if I will be there, sure", "Прислал файл", "",
-    "Раскину пасьянс"])
-def test_prefilter_drops_non_commitments(text):
+@pytest.mark.parametrize("text", ["https://example.com/i-will-send", "ok", "", "👍👍", "12:30", "x" * 1300])
+def test_prefilter_drops_links_walls_and_messages_without_words(text):
     assert not P.looks_like_promise(text)
 
 
@@ -171,15 +169,30 @@ def test_meetings_count_as_active_months():
     assert [p for p, _ in N.select(st, TODAY, set(), {})] == ["p_m"]
 
 
-def test_excluded_bots_addresses_and_recent_nudges_are_skipped():
+def test_excluded_addresses_and_recent_nudges_are_skipped():
     st = N.Stats()
-    for pid in ("p_owner", "p_bot", "p_addr", "p_recent", "p_ok"):
+    for pid in ("p_owner", "p_addr", "p_recent", "p_ok"):
         history(st, pid, REGULAR)
-    st.labels["p_bot"].add("Deploy Bot")
     st.labels["p_addr"].add("someone@lumen.example")
     picks = N.select(st, TODAY, {"p_owner"}, {"p_recent": "2026-09-27"})
     assert [p for p, _ in picks] == ["p_ok"]
     assert [p for p, _ in N.select(st, TODAY, {"p_owner"}, {"p_recent": "2026-07-01"})] == ["p_ok", "p_recent"]
+
+
+def _tg(tmp, cid, msgs):
+    d = tmp / f"{cid}__chat"
+    d.mkdir(parents=True)
+    (d / "2026-11-01.json").write_text(__import__("json").dumps({"id": int(cid), "messages": [{"raw": m} for m in msgs]}))
+
+
+def test_a_bot_is_told_by_its_reply_markup_not_its_name(tmp_path):
+    """Only a bot can attach buttons to a message it sends (Telegram's protocol); a name says nothing."""
+    keyboard = {"Out": False, "FromID": None, "ViaBotID": 0, "FwdFrom": None, "ReplyMarkup": {"Rows": [1]}}
+    _tg(tmp_path, "111", [{"Out": True, "Message": "/start"}, keyboard])                       # a bot
+    _tg(tmp_path, "222", [{"Out": False, "FromID": None, "Message": "hi", "ReplyMarkup": None}])  # a person named "... Bot"
+    _tg(tmp_path, "333", [{**keyboard, "ViaBotID": 42}])                                       # a person sending an inline-bot result
+    _tg(tmp_path, "444", [{**keyboard, "FwdFrom": {"FromID": {"UserID": 9}, "Date": 1}}])     # a person forwarding a bot's message
+    assert W.telegram_bots(tmp_path) == {"111"}
 
 
 def test_at_most_k_and_strongest_first():

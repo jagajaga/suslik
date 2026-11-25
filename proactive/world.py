@@ -14,7 +14,40 @@ import common as C
 MSG_HEAD = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+?)\*\*\s*$")
 HEAD_ANY = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+?)\*\*", re.M)
 SERVICE_TG = {"777000", "454000", "42777"}
-BOTLIKE = re.compile(r"(?:^|[\s_])bot$|_bot\b|^bot[\s_]|telegram|notification|no-?reply", re.I)
+
+
+def telegram_bots(root: Path | None = None) -> set[str]:
+    """Private chats whose other side is a bot, by Telegram's protocol rather than its name: only a bot can
+    attach a reply markup (buttons, a keyboard) to a message it sends. Read from the backup's raw messages
+    (TELEGRAM_BACKUP_DIR/data/messages/<chat id>__<name>/*.json): an incoming message of the chat itself
+    (not forwarded, not sent through an inline bot) that carries one."""
+    base = root or Path(C.settings.get("TELEGRAM_BACKUP_DIR") or "/nonexistent") / "data" / "messages"
+    out: set[str] = set()
+    if not base.is_dir():
+        return out
+    for d in base.iterdir():
+        cid = d.name.split("__", 1)[0]
+        if not cid.isdigit() or cid in out:
+            continue
+        for f in sorted(d.glob("*.json")):
+            try:
+                blob = f.read_bytes()
+                if b"ReplyMarkup" not in blob:
+                    continue
+                msgs = json.loads(blob).get("messages") or []
+            except (OSError, ValueError, AttributeError):
+                continue
+            if any(_from_bot(m.get("raw")) for m in msgs if isinstance(m, dict)):
+                out.add(cid)
+                break
+    return out
+
+
+def _from_bot(raw) -> bool:
+    if not isinstance(raw, dict) or raw.get("Out") or not raw.get("ReplyMarkup"):
+        return False
+    fwd = raw.get("FwdFrom") or {}
+    return not raw.get("FromID") and not raw.get("ViaBotID") and not (fwd.get("FromID") or fwd.get("FromName") or fwd.get("Date"))
 
 
 # --------------------------------------------------------------------------- calendar

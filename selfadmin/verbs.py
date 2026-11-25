@@ -201,9 +201,33 @@ LOGIN_VERBS = ("logins.sites", "login", "purchase.confirm")
 
 NEEDS_APPROVAL = ("low", "high")
 # Anything a chat client would turn into a link. The reason is shown to the owner beside the
-# host's own approval link; it must not be able to offer another one.
-LINK = re.compile(r"\S*(?:://|www\.)\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|me|ru|app|dev|xyz|link|site|info|ai|co|"
-                  r"top|online|page|example|sh|cc|ly|gg|to)\b\S*", re.I)
+# host's own approval link; it must not be able to offer another one. A scheme or a leading
+# "www.", or a dotted name whose last label is a top-level domain of the public suffix list
+# (any of them, not a chosen few); without the list, every dotted name (fail closed).
+_SCHEMED = re.compile(r"\S*(?:://|www\.)\S*", re.I)
+_DOTTED = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.([\w-]{2,63})\b\S*", re.I)
+
+
+def _tlds() -> frozenset | None:
+    from . import domains
+    try:
+        psl = domains.suffixes()
+    except domains.Refused:
+        return None
+    return frozenset(r.rsplit(".", 1)[-1] for r in psl.rules | psl.wild)
+
+
+class _Links:
+    """`LINK.sub(repl, text)`: every link-like part of `text` replaced."""
+
+    def sub(self, repl: str, text: str) -> str:
+        text = _SCHEMED.sub(repl, text)
+        tlds = _tlds()
+        return _DOTTED.sub(lambda m: repl if tlds is None or m.group(1).lower() in tlds
+                           or m.group(1).lower().startswith("xn--") else m.group(0), text)
+
+
+LINK = _Links()
 
 
 class Invalid(ValueError):

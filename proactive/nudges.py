@@ -95,8 +95,8 @@ def select(stats: Stats, today: date, exclude: set, recently: dict, k: int = 3) 
         if when and (today - date.fromisoformat(when)).days < RENUDGE_DAYS:
             continue
         labels = stats.labels.get(pid, ())
-        if any(W.BOTLIKE.search(lbl or "") for lbl in labels) or any("@" in (lbl or "") for lbl in labels):
-            continue                              # bots/services, and people known only by an address
+        if any("@" in (lbl or "") for lbl in labels):
+            continue                              # people known only by an address
         c = candidate(months, stats.last.get(pid, ""), today)
         if c:
             out.append((c[0], pid, c))
@@ -109,9 +109,10 @@ def gather(facts: X.Facts) -> Stats:
     st = Stats()
     reg = C.registry()
     me = facts.owner["id"]
+    bots = W.telegram_bots()
     for cid, chat in facts.chats.items():
-        if cid in W.SERVICE_TG or cid == C.OWNER_TG_ID:
-            continue
+        if cid in W.SERVICE_TG or cid == C.OWNER_TG_ID or cid in bots:
+            continue                              # Telegram's own accounts, the owner, bots and services
         pid = reg.by_identifier("tg", cid)
         if not pid or pid == me:
             continue
