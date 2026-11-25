@@ -197,8 +197,8 @@ cmd_compose() {
   # Which profile sets to check. Every way `compose config` fails across profiles is a relation
   # between two profiles at most: a service in one profile needs (depends_on, a shared network or
   # volume, a variable) something only another profile brings. So every profile alone, every pair,
-  # every "all but one", none and all catch any such break; for 14 profiles that is ~120 sets
-  # instead of 2^14 = 16384, which no longer fit the job's 15 minutes. COMPOSE_ALL=1 checks every
+  # every "all but one", none and all catch any such break; for 13 profiles that is 106 sets
+  # instead of 2^13 = 8192, which no longer fit the job's 15 minutes. COMPOSE_ALL=1 checks every
   # combination (slow; for a release or when changing how profiles relate).
   combos() {
     local i j m all=$(((1 << n) - 1))

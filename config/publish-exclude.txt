@@ -47,6 +47,7 @@
 
 # Documents: only the ones written for a reader who is not the owner
 -docs/
++docs/ARCHITECTURE.md
 +docs/INSTALL.md
 +docs/SECURITY.md
 +docs/PACKAGING.md

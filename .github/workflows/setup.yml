@@ -2,12 +2,12 @@
 # WebAssembly module is built, and the page is built and tested on every change under setup/.
 # test.yml calls this for pull requests and pushes to main; by hand it runs too.
 # Every step is a command that also runs on a laptop: `make setup-page` (scripts/dev setup-page).
-# Runs on the owner's CI box (label suslik-linux, runners without sudo) like every job here, under the
-# owner guard (scripts/check_workflows.py). Tools
-# are installed into $HOME or the runner's tool cache: elan, wasi-sdk (wasm/build.sh), Node
-# (setup-node); zbarimg comes from the box or, without root, from unpacked packages
-# (scripts/ci-zbar.sh). The one job that uses Docker (the box's daemon is shared) is browsers: it runs the suite in the
-# pinned Playwright image, which has the browsers' system libraries.
+# Runs on the project's CI build server (label suslik-linux, runners without sudo) like every job here,
+# under the owner guard (scripts/check_workflows.py). Each job keeps its tools in its own RUNNER_TEMP,
+# never in the runners' shared home: elan, the zbar packages (scripts/ci-zbar.sh); Node comes from
+# setup-node, wasi-sdk from the workspace cache (wasm/build.sh). The one job that uses Docker (the
+# server's daemon is shared) is browsers: it runs the suite in the pinned Playwright image, which has
+# the browsers' system libraries.
 name: setup
 
 on:

@@ -1,7 +1,9 @@
 # Installing
 
-From an empty Linux machine to an assistant that answers you on Telegram. Design and
-reasons: [PACKAGING.md](PACKAGING.md). Risks: [SECURITY.md](SECURITY.md).
+From an empty Linux machine to an assistant that answers you in the Suslik apps and, if you
+want, on Telegram. This is the installer by hand; the setup page does the same unattended
+([ARCHITECTURE.md](ARCHITECTURE.md#setup-flow)). Design and reasons: [PACKAGING.md](PACKAGING.md).
+Risks: [SECURITY.md](SECURITY.md).
 
 ## 1. What you need
 
@@ -10,8 +12,8 @@ reasons: [PACKAGING.md](PACKAGING.md). Risks: [SECURITY.md](SECURITY.md).
 | Machine | Linux x86-64. 4 GB RAM and 20 GB free disk are comfortable for the core; 2 GB starts (the installer then leaves the assistant's browser out and sets the graph database small) |
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
-| Telegram | a bot token: message @BotFather, `/newbot`, copy the token |
-| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph needs an Anthropic or OpenAI key to read facts out of notes, and 4 GB of memory for its embedder, which runs on this machine; a subscription with neither key leaves it off (the README says which key does what) |
+| Telegram (optional) | a bot token: message @BotFather, `/newbot`, copy the token. Without one you use the Suslik apps only |
+| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph needs an Anthropic or OpenAI key to read facts out of notes, and about 3.8 GB of memory (a 4 GB machine) for its embedder, which runs on this machine; a subscription with neither key leaves it off (the README says which key does what) |
 
 ```
 git clone <repository> suslik && cd suslik
@@ -35,8 +37,8 @@ It asks:
 | Your name as it appears on your own messages | from this it derives the five name lists the importers use to recognise you (graph forms, nicknames, mail display names, aliases, mention words), in Latin and Cyrillic, and shows each for editing |
 | Nicknames (optional) | added to the lists |
 | Time zone | detected; job schedules and quiet hours use it |
-| Bot token | typed hidden |
-| Your numeric Telegram id | leave empty and it waits for you to message the bot, then shows the sender's id |
+| Telegram bot token (optional) | typed hidden; empty for no Telegram |
+| Your numeric Telegram id | only with a bot token: leave empty and it waits for you to message the bot, then shows the sender's id |
 | Anthropic key, OpenAI key | typed hidden; either may be empty (see above) |
 | Start the web panel? | module `auth` in local mode; yes by default |
 
@@ -45,7 +47,8 @@ and per-service secret files, renders the gateway and proxy config, builds five 
 pulls the rest, starts the stack, waits until every service reports healthy, and prints
 what to do next.
 
-**Send your bot a message.** It answers only the id you gave.
+**Talk to it.** With Telegram, send your bot a message; it answers only the id you gave. For the
+Suslik apps, add the `suslik` module and pair an app ([modules/suslik.md](modules/suslik.md)).
 
 If the web panel is on: `http://127.0.0.1:8080/secure/bot/admin/` on the server, or from
 your laptop through `ssh -L 8080:127.0.0.1:8080 <server>`. The login is in

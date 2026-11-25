@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Build the setup assets of a release, once (contract §6), by hand:
+# Build the setup assets of a release, once (contract §6), by hand. For example:
 #
 #   gh workflow run release-draft.yml -R jagajaga/suslik -f version=0.9.0-setup.1 -f prerelease=true
 #

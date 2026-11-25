@@ -25,7 +25,7 @@ Services:
 | File | What it does |
 | --- | --- |
 | `telegram-bot.py` | Control bot (`telegram-bot.service`): `/chats`, `/status`, `/run`. Answers only the owner. |
-| `../restore-app/app.py` | Web form (`restore-app.service`, uvicorn on 127.0.0.1:8090) where a friend logs in so their side of a dialog with the owner's old account can be restored. Starts `restore-worker.sh`. |
+| `restore-app/app.py` (next to `bin/`) | Web form (`restore-app.service`, uvicorn on 127.0.0.1:8090) where a friend logs in so their side of a dialog with the owner's old account can be restored. Starts `restore-worker.sh`. |
 | `restore-worker.sh` | Exports that dialog, downloads its media with `getmedia`, renders `<slug>-Restored.md`, uploads media, pushes the note to the vault, deletes the friend's session. |
 
 Manual tools:

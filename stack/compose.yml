@@ -7,7 +7,8 @@
 # Profiles (= modules)   services
 #   (none: core)         openclaw-gateway, memgraph, graphiti-mcp, graphiti-proxy, graph-tools,
 #                        graph-tools-proxy, scheduler, docker-proxy
-#   auth                 edge (Caddy), secrets-panel, graph-ui; with AUTH_MODE=domain also authelia
+#   auth                 edge (Caddy), secrets-panel, graph-ui
+#   authelia             authelia (the login portal); scripts/stack adds it with AUTH_MODE=domain
 #   selfadmin            selfadmin (the assistant's requests to change itself; docs/SELF_ADMIN.md)
 #   sync                 couchdb, bridge (Obsidian LiveSync <-> the vault directory)
 #   media                media-proxy
@@ -15,6 +16,9 @@
 #   suslik               suslik-gateway (the Suslik apps' server; on its own internal network, joined by
 #                        openclaw-gateway, graph-tools and meeting-sync); the public name's proxy is
 #                        a separate profile
+#   public               public-edge (Caddy: <ip>.sslip.io over HTTPS for the Suslik server and
+#                        /setup/*), setup-status; scripts/stack adds it with `suslik` when
+#                        SUSLIK_PUBLIC_NAME is set
 #   tailnet              ts-openclaw (browser egress through a Tailscale exit node)
 #   google               google-actions (calendar events and mail drafts for the assistant);
 #                        scripts/stack adds it when `gmail` or `calendar` is in MODULES

@@ -11,9 +11,10 @@ pip install --require-hashes -r requirements-dev.txt
 
 make lint          # pins, ruff, shellcheck, actionlint
 make test          # unit tests (pytest; node --test when node is installed)
-make compose       # docker compose config for every combination of module profiles
+make compose       # docker compose config for each profile, each pair, all but one (COMPOSE_ALL=1: every combination)
 make ci            # the three above: what a pull request must pass
 
+python3 scripts/docs_check.py [--write]   # the docs match the code (part of make test; --write regenerates its tables)
 make guard         # only the guard tests: public-tree export with gitleaks, pins, licences
 make test-clean    # the unit tests on the committed tree in clean python 3.11 and 3.12 containers
 make go            # the Go tools: modules verify, offline build is reproducible
@@ -40,12 +41,28 @@ and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your mac
 | `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |
 | `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |
-| `release.yml` | the GitHub release with a changelog | a tag `vX.Y.Z` |
+| `release-draft.yml` | builds every asset of a release once (the gate, the setup page, the server tarball, `setup.sh`, `SHA256SUMS`) and publishes a pre-release or leaves a draft | by hand |
+| `release.yml` | the release notes from the commit subjects; never touches assets | a tag `vX.Y.Z` |
+| `setup-e2e.yml` | the setup page for real, in a dedicated cloud test project (`tests/setup-e2e/`) | on a schedule and by hand, from `main`, in the `setup-e2e` environment |
+| `setup-e2e-sweep.yml` | deletes whatever a killed `setup-e2e` run left in the test project | every 2 h |
+| `dependabot-licences.yml` | regenerates `THIRD_PARTY_LICENSES.md` on a Dependabot pull request | Dependabot pull requests |
+| `cla.yml` | the contributor licence check (dormant until switched on) | pull requests |
+
+### Runners
+
+While the repository is private, no job runs on GitHub-hosted runners: every job runs on
+self-hosted runners on the project's CI build server (label `suslik-linux`), and only for this
+repository's own branches, never for a fork's pull request (`scripts/check_workflows.py`). The
+runners share one user and one Docker daemon, so each job names its containers by run, prunes
+nothing, and keeps its buildx builder, virtualenv, pip cache, Playwright browsers, elan and zbar in
+its own `RUNNER_TEMP`, never in the shared home; `tests/test_workflows.py` and
+`tests/test_ci_containers.py` fail when a workflow does otherwise. The install test pulls Docker
+Hub images through a pull-through mirror kept in the job's cache.
 
 ### Tests
 
 `pytest` runs against an invented installation (`tests/fixtures/instance.env`, "Alex
-Example") and never reads `config/instance.env`. Tests marked `live` need the author's own
+Example") and never reads `config/instance.env`. Tests marked `live` need a real
 graph and are deselected by `pytest.ini`. A few tests skip themselves when what they compare
 with is not there (a real `config/instance.env`, a scratch Memgraph named by
 `PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
@@ -98,6 +115,12 @@ Dependabot pull request, `.github/workflows/dependabot-licences.yml` does that b
 commits the regenerated file to the branch and starts `test.yml` for that commit, planned like
 the pull request. A new dependency still needs its licence added to the script's table by hand.
 
+Dependabot groups the minor and patch updates of ordinary dependencies; majors come one pull
+request each. Majors of `neo4j` (the Bolt client the code uses to reach Memgraph) and `mcp` are
+ignored, and the images stay on Python 3.12 until onnxruntime (the meetings server's speech models)
+ships wheels for 3.15; patches still come. Node is 24 for the gateway (`suslik/Dockerfile`) and in
+the workflows.
+
 `make lock` regenerates the hashed `requirements*.txt` files; it keeps the versions already
 locked unless the `.in` file asks for something else (`DEV_LOCK_UPGRADE=1 make lock` takes
 the newest of everything).
@@ -126,11 +149,16 @@ a `build:` section is built, scanned and published without a change to the workf
 ## A release
 
 1. `make ci && make e2e-full` on the commit.
-2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` writes the release notes from the commit subjects since the previous tag,
-   grouped by type, so write subjects as `type(scope): what changed`
-   (`feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `ci`, `chore`).
-   `python3 scripts/changelog.py vX.Y.Z` prints the same text beforehand.
+2. `gh workflow run release-draft.yml -f version=X.Y.Z -f prerelease=false` builds every asset
+   once (the gate and the setup page, `suslik-X.Y.Z.tar.gz`, `setup.sh`, `SHA256SUMS`) into a
+   draft release `vX.Y.Z`. With `prerelease=true` it publishes a pre-release instead (the setup
+   pre-releases are `v0.9.0-setup.N`).
+3. Publishing the draft (`gh release edit vX.Y.Z --draft=false`) uploads nothing, so the bytes
+   reviewed are the bytes published. The tag starts `release.yml`, which writes the release notes
+   from the commit subjects since the previous tag, grouped by type, so write subjects as
+   `type(scope): what changed` (`feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `ci`, `chore`).
+   `python3 scripts/changelog.py vX.Y.Z` prints the same text beforehand. The tag also starts
+   `images.yml` and the full install test.
 
 ## The public tree
 

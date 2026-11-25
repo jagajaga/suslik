@@ -1,14 +1,16 @@
 # Suslik architecture
 
-Suslik is a private Android messenger for one person (the owner) and his AI bot
-"Суслик" (an OpenClaw agent). It reuses the Telegram X user interface but talks only
-to this gateway; there is no Telegram network, account or phone number anywhere.
+The Suslik apps (Android and Mac) are a private messenger between one person (the owner) and
+their AI assistant, an OpenClaw agent. They talk only to this gateway; there is no Telegram
+network, account or phone number in the apps (the Android app reuses Telegram X's interface,
+nothing more). This page is the gateway's design; how the whole system fits together, setup and
+CI included: [the repository's ARCHITECTURE.md](../../docs/ARCHITECTURE.md).
 
 ```
  Android app (me.jagajaga.suslik)          public host (example: suslik.example.com)
  ┌───────────────────────────┐  HTTPS   ┌──────────────┐   ┌────────────────────┐   ┌──────────────────────┐
  │ Telegram X UI (kept)      │  + WS    │ system Caddy │──▶│ auth-gateway Caddy │──▶│ suslik-gateway       │
- │ TdApi object model        │────────▶ │ TLS, /secure*│   │ /secure/suslik-app │   │ (this repo, Node 24) │
+ │ TdApi object model        │────────▶ │ TLS, /secure*│   │ /secure/suslik-app │   │ (suslik/, Node 24)   │
  │ SusEngine = pure-Java     │          └──────────────┘   └────────────────────┘   │ SQLite, uploads      │
  │ "TDLib" (no native TDLib) │                                                      └─────────┬────────────┘
  └───────────────────────────┘                                                                │ WS, protocol v4
@@ -20,6 +22,12 @@ to this gateway; there is no Telegram network, account or phone number anywhere.
 ```
 
 ## Public endpoint
+
+**In the stack** (module `suslik`, `stack/compose.yml`): the service `public-edge` (Caddy, profile `public`)
+terminates HTTPS for the server's name (`<ip>.sslip.io` from the setup page, or `SUSLIK_PUBLIC_NAME`) and proxies
+to `suslik-gateway` on the `public` network, with `SUSLIK_BASE_PATH` empty and `SUSLIK_TRUSTED_PROXIES=public-edge`.
+The diagram above and the rest of this section are the other way to run it, `suslik/deploy/` next to an existing
+Caddy and Authelia.
 
 `https://<public host>/secure/suslik-app/` (`SUSLIK_PUBLIC_ORIGIN` + `SUSLIK_BASE_PATH`, set in the untracked
 `deploy/.env`, template `deploy/.env.example`) — in the reference deployment the system Caddy forwards `/secure*`
@@ -45,7 +53,7 @@ Caddy change was needed.
   `0.0.0.0` so OpenClaw reaches it on the docker network — the port is never published nor proxied and every call
   needs the bot secret). Outside docker, keep the loopback default or bind it to the one interface the bot uses.
 
-## Gateway (this repo)
+## Gateway (`suslik/`)
 
 | Module | Role |
 |---|---|
@@ -120,7 +128,12 @@ removes its devices, uploads, chats and their OpenClaw sessions including transc
 `$SUSLIK_HOME/keys` (TOTP sealing key, CI publish token; generated on first
 start, mode 600). Nothing secret lives in the compose file or the repo.
 
-## App (the suslik-android repository)
+## Apps
+
+The Mac app (`jagajaga/suslik-mac`) is native SwiftUI over the same API (`docs/API.md`); its client is
+`SuslikKit`'s `GatewayClient`, with a demo backend for `--demo`. The Android app is below.
+
+### Android (the suslik-android repository)
 
 The Telegram X code base is kept; `org.drinkless.tdlib.Client` is reimplemented in Java
 (`tdlib/…/Client.java` delegates to `sus/…/SusProvider`), so the UI keeps speaking TdApi:
@@ -131,7 +144,9 @@ The Telegram X code base is kept; `org.drinkless.tdlib.Client` is reimplemented 
   `updateFile` for upload/download progress). Telegram-only features answer "unsupported"
   quietly.
 - `GatewayBackend` = REST + one WebSocket; `FakeBackend` = offline demo (server "demo").
-- Login: `SusLoginController` (server, password, TOTP) replaces the phone login.
+- Sign-in: `SusLoginController` replaces the phone login: a pairing link (`https://<server>/pair?code=…`
+  or `suslik://pair?…`, from the setup page's QR code or `./install module login suslik`), passkeys, or
+  server, password and authenticator code. There is no field to type a pairing code.
 - New chat: the compose button creates a session and opens it.
 - Media: photos, videos, voice notes (recorded by Telegram X's recorder), audio and any
   document are uploaded resumably and shown with Telegram X's own media viewer; incoming
@@ -139,11 +154,16 @@ The Telegram X code base is kept; `org.drinkless.tdlib.Client` is reimplemented 
 - Self-update: `SusUpdater` checks `/app/version.json` every 6 h, downloads, verifies the
   SHA-256 and opens the system installer. CI publishes each tested build.
 - Native code: TDLib, OpenSSL, WebRTC/tgcalls are gone; FFmpeg/libvpx (cached prebuilt on
-  CI), opus/ogg, webp, rlottie, libyuv stay for media. Built only on GitHub Actions.
+  CI), opus/ogg, webp, rlottie, libyuv stay for media. Built only by CI, on the project's self-hosted
+  Linux build server.
 
 ## CI
 
-- suslik-gateway: unit + HTTP tests (fake OpenClaw), container build.
-- suslik-android: engine unit tests, signed APK (`latest` flavor, arm64 + x86_64), emulator
-  run against the deployed gateway with the test account (sign in, new chat, "ping", streamed
-  reply; screenshots + logcat as artifacts), then publish for in-app update.
+All on self-hosted runners; no GitHub-hosted ones while the repositories are private.
+
+- The gateway and the meetings server: the `suslik` workflow of this repository
+  (`.github/workflows/suslik.yml`: feature registry, node tests with a fake OpenClaw, image build; the
+  meetings server's Python tests), called by `test.yml`, whose **CI verdict** is the one required check.
+- suslik-android: engine unit tests, guards, a signed APK, a launch smoke test on an x86_64 emulator,
+  then publish for in-app update; on the same Linux build server.
+- suslik-mac: tests, bundle and publish (Sparkle) on the project's Mac builder.
