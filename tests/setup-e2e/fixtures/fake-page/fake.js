@@ -87,10 +87,26 @@
   };
   $('provider-hetzner').onclick = () => {};
 
+  // ---- the AI choice: the real page's two key choices, the Anthropic key first; one key field each,
+  // and the answers carry AI_PROVIDER and only that choice's key (setup/src/answers.js)
+  let aiChoice = 'anthropic-key';
+  const KEY_FIELD = {'anthropic-key': ['ai-anthropic-key', 'ANTHROPIC_API_KEY'], 'openai-key': ['ai-openai-key', 'OPENAI_API_KEY']};
+  for (const choice of Object.keys(KEY_FIELD)) {
+    $(`ai-choice-${choice}`).onclick = () => {
+      aiChoice = choice;
+      for (const [c, [field]] of Object.entries(KEY_FIELD)) {
+        $(`ai-choice-${c}`).setAttribute('aria-pressed', String(c === choice));
+        show($(field), c === choice);
+        if (c !== choice) $(field).value = '';
+      }
+    };
+  }
+
   const answersText = () => [
     `OWNER_NAME=${$('owner-name').value}`, `OWNER_TZ=${$('owner-tz').value}`,
+    `AI_PROVIDER=${aiChoice}`,
     `AI_MONTHLY_LIMIT_USD=${$('ai-monthly-limit').value}`,
-    `ANTHROPIC_API_KEY=${$('ai-anthropic-key').value}`,
+    `${KEY_FIELD[aiChoice][1]}=${$(KEY_FIELD[aiChoice][0]).value}`,
   ].join('\n') + '\n';
 
   // ---- cloud

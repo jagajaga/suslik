@@ -10,7 +10,7 @@ import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {main, summaryTable} from '../bin/run.mjs';
+import {main, summaryTable, aiProviderName, AI_PROVIDERS, DEFAULT_AI_PROVIDER} from '../bin/run.mjs';
 import {startFakeHetzner} from '../fixtures/fakes.mjs';
 import {cleanup} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
@@ -59,6 +59,88 @@ test('dry run of all three scenarios passes against the fakes', {skip, timeout: 
     assert.ok(labelled, `server ${s.id} was never labelled`);
   }
   assert.equal(fakes.hetzner.state.servers.size, 0);
+});
+
+// E2E_AI_PROVIDER (the workflow's input of that name): what the page is told to choose and the one key
+// it is given reach the answers of every server the run sets up, the cloud's cloud-init and the
+// Linux server's posted answers alike. The failure scenario always gets the invalid Anthropic key.
+const answersOf = (fakes) => {
+  // the servers the page made (the Linux VM is the harness's own)
+  const cloud = fakes.hetzner.state.created.filter((s) => s.labels?.suslik === 'setup').map((s) => s.user_data ?? '');
+  const linux = fakes.servers.map((s) => s.state.answers).filter((a) => a !== null);
+  return {cloud, linux};
+};
+for (const [name, want, other] of [['openai', 'OPENAI_API_KEY=sk-e2e-dry-openai-', 'ANTHROPIC_API_KEY='], ['anthropic', 'ANTHROPIC_API_KEY=sk-ant-e2e-dry-key-', 'OPENAI_API_KEY=']]) {
+  test(`E2E_AI_PROVIDER=${name}: every server is set up with ${AI_PROVIDERS[name].choice} and only its key`, {skip, timeout: 120_000}, async () => {
+    const {code, log, fakes} = await dry([], {env: {E2E_AI_PROVIDER: name}});
+    assert.equal(code, 0, log);
+    assert.match(log, new RegExp(`AI ${AI_PROVIDERS[name].choice}`));
+    const {cloud, linux} = answersOf(fakes);
+    assert.equal(cloud.length, 2, 'the cloud and the failure scenario each made one server');
+    assert.equal(linux.length, 1, 'the Linux server got its answers from the page');
+    const failure = cloud.filter((u) => u.includes('ANTHROPIC_API_KEY=sk-ant-e2e-invalid-key-'));
+    assert.equal(failure.length, 1, 'the failure scenario sets up with the invalid Anthropic key');
+    for (const text of [...cloud.filter((u) => !failure.includes(u)), ...linux]) {
+      assert.ok(text.includes(`AI_PROVIDER=${AI_PROVIDERS[name].choice}\n`), text);
+      assert.ok(text.includes(want), text);
+      assert.ok(!text.includes(other), text);
+    }
+  });
+}
+
+test('E2E_AI_PROVIDER: unset or blank means openai, case and spaces aside; anything else is refused', () => {
+  assert.equal(DEFAULT_AI_PROVIDER, 'openai');
+  for (const v of [undefined, '', '  ', 'openai', ' OpenAI ']) assert.equal(aiProviderName(v), 'openai', String(v));
+  assert.equal(aiProviderName('anthropic'), 'anthropic');
+  for (const v of ['claude', 'openai-key', 'gpt']) assert.equal(aiProviderName(v), null, v);
+  assert.deepEqual(Object.fromEntries(Object.entries(AI_PROVIDERS).map(([k, p]) => [k, p.variable])),
+    {openai: 'E2E_OPENAI_API_KEY', anthropic: 'E2E_ANTHROPIC_API_KEY'});
+});
+
+// Only the chosen provider's key is required, and a missing one is named before anything is created.
+async function realRunEnv(env) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'run-provider-'));
+  for (const f of ['setup/build.mjs', 'scripts/release-assets.sh']) {
+    await mkdir(path.dirname(path.join(dir, f)), {recursive: true});
+    await writeFile(path.join(dir, f), '');
+  }
+  const lines = [];
+  let fetched = 0;
+  const summaryFile = path.join(dir, 'summary.json');
+  const code = await main(['--scenarios', 'linux', '--source', 'ref', '--summary', summaryFile], {
+    env, repoRoot: dir, stdout: (l) => lines.push(l), stderr: (l) => lines.push(l),
+    fetch: async () => { fetched++; throw new Error('network'); },
+  });
+  const summary = JSON.parse(await readFile(summaryFile, 'utf8'));
+  await rm(dir, {recursive: true, force: true});
+  return {code, log: lines.join('\n'), summary, fetched};
+}
+
+test('E2E_AI_PROVIDER requires only its own key and names it when missing', async () => {
+  const common = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-3'};
+  for (const [provider, given, missing] of [
+    [undefined, {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
+    ['openai', {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
+    ['anthropic', {E2E_OPENAI_API_KEY: 'fake-openai-key'}, 'E2E_ANTHROPIC_API_KEY'],
+  ]) {
+    const r = await realRunEnv({...common, ...given, ...(provider ? {E2E_AI_PROVIDER: provider} : {})});
+    assert.equal(r.code, 2, r.log);
+    assert.equal(r.summary.aborted, 'environment');
+    assert.match(r.log, new RegExp(`missing environment: ${missing} \\(E2E_AI_PROVIDER is ${provider ?? 'openai'}\\)`));
+    assert.ok(!r.log.includes('fake-'), 'no key value is printed');
+    assert.equal(r.fetched, 0);
+  }
+  // the other provider's key is not needed: with only the chosen one the run gets past the check
+  for (const [provider, given] of [['openai', {E2E_OPENAI_API_KEY: 'fake-openai-key'}], ['anthropic', {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}]]) {
+    const r = await realRunEnv({...common, ...given, E2E_AI_PROVIDER: provider});
+    assert.doesNotMatch(r.log, /missing environment/, r.log);
+    assert.notEqual(r.summary.aborted, 'environment');
+  }
+  const bad = await realRunEnv({...common, E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_AI_PROVIDER: 'claude'});
+  assert.equal(bad.code, 2);
+  assert.equal(bad.summary.aborted, 'usage');
+  assert.match(bad.log, /E2E_AI_PROVIDER must be one of openai, anthropic/);
+  assert.equal(bad.fetched, 0);
 });
 
 test('preflight aborts before any POST when the cap is exceeded, and says so in the summary', {skip}, async () => {

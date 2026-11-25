@@ -3,7 +3,8 @@
 //   node bin/run.mjs --scenarios cloud,linux,cloud-failure --source ref|release [--release-tag vX]
 //        [--page-dir DIR | --page-url URL] [--dry] [--summary FILE]
 // --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build.
-// Env: E2E_HCLOUD_TOKEN, E2E_ANTHROPIC_API_KEY, E2E_OPENAI_API_KEY, E2E_FETCH_TOKEN, E2E_RUN_ID,
+// Env: E2E_HCLOUD_TOKEN, E2E_AI_PROVIDER (openai, the default, or anthropic), E2E_OPENAI_API_KEY or
+// E2E_ANTHROPIC_API_KEY (only the chosen provider's is required), E2E_FETCH_TOKEN, E2E_RUN_ID,
 // E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (unset: one of ROTATION, by day), E2E_TIMEOUT_MIN (60),
 // E2E_LINUX_MIN_GB (4);
 // empty counts as unset.
@@ -48,6 +49,22 @@ export const ROTATION = ['fsn1', 'hel1', 'nbg1'];
 export const rotatingLocation = (nowMs) => ROTATION[Math.floor(nowMs / 86_400_000) % ROTATION.length];
 // Well formed (the page checks the shape: sk-ant- and 20 more), so only Anthropic can refuse it.
 const INVALID_ANTHROPIC_KEY = 'sk-ant-e2e-invalid-key-000000000000000000000000';
+
+// E2E_AI_PROVIDER: the assistant's chat provider on the servers the run sets up, as the Mac e2e picks
+// it (suslik-mac LocalSetupCheck.swift). The page's AI choice, the answer it fills in and the secret
+// that holds its key. OpenAI is only the chat provider (and so the graph's extraction model,
+// scripts/installer.py graph_defaults); the graph's embedder is voyage-4-nano either way.
+export const AI_PROVIDERS = {
+  openai: {choice: 'openai-key', variable: 'E2E_OPENAI_API_KEY', field: 'openaiKey'},
+  anthropic: {choice: 'anthropic-key', variable: 'E2E_ANTHROPIC_API_KEY', field: 'anthropicKey'},
+};
+export const DEFAULT_AI_PROVIDER = 'openai';
+// E2E_AI_PROVIDER's provider name, the default when unset or blank; null for any other value.
+export function aiProviderName(value) {
+  const v = String(value ?? '').trim().toLowerCase();
+  const name = v || DEFAULT_AI_PROVIDER;
+  return Object.hasOwn(AI_PROVIDERS, name) ? name : null;
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class Usage extends Error {}
@@ -270,11 +287,14 @@ async function fakeLearnsCode(page, server) {
   });
 }
 
-async function startServerFake(X, {graph, failed}) {
+async function startServerFake(X, {graph, failed, asksAnswers = false}) {
   const {startFakeServer} = await import('../fixtures/fakes.mjs');
   const s = await startFakeServer({setupCode: 'pending', result: {graph}});
   s.state.failed = failed ?? null;
+  // a Linux server asks the page for its answers (scripts/setup_boot.py); a cloud server has them in cloud-init
+  if (asksAnswers) s.state.action = {kind: 'answers'};
   X.closers.push(s.close);
+  X.dry.servers.push(s); // for the harness's own tests (onDry): what the page answered it
   return s;
 }
 
@@ -363,10 +383,10 @@ async function scenarioCloud(X, {step, log, shot}) {
 }
 
 async function scenarioLinux(X, {step, log, shot}) {
-  // Anthropic key only: the graph extracts with Claude (scripts/installer.py graph_defaults), so it
-  // is on unless the VM is below the embedder's memory (off-small-machine).
+  // One key, the chat provider's: the graph extracts with that provider (scripts/installer.py
+  // graph_defaults), so it is on unless the VM is below the embedder's memory (off-small-machine).
   const expectGraph = X.pre.refType.memory >= 4 ? 'on' : 'off-small-machine';
-  const server = X.dry ? await startServerFake(X, {graph: expectGraph}) : null;
+  const server = X.dry ? await startServerFake(X, {graph: expectGraph, asksAnswers: true}) : null;
   const keyDir = await mkdtemp(path.join(X.tmp, 'key-'));
   const keyPath = path.join(keyDir, 'id_ed25519');
   let publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE2eDryRunKeyNotUsedAnywhere e2e-dry';
@@ -448,7 +468,9 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   const {openaiKey, ...noOpenai} = X.answers.cloud;
   const labelled = labelCreated(X, created);
   labelled.catch(() => {});
-  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, {...noOpenai, anthropicKey: INVALID_ANTHROPIC_KEY}, X.secrets, {shot: (l) => shot(page, l)})), labelled);
+  // whatever E2E_AI_PROVIDER is: an Anthropic key that Anthropic refuses, so the run needs no second real key
+  const invalid = {...noOpenai, aiChoice: 'anthropic-key', anthropicKey: INVALID_ANTHROPIC_KEY};
+  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, invalid, X.secrets, {shot: (l) => shot(page, l)})), labelled);
   const onChange = (states) => shot(page, progressLabel(states));
   const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
   await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
@@ -535,6 +557,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   }
   const get = (k, d) => (env[k] === undefined || env[k] === '' ? d : env[k]);
   const dry = o.dry;
+  const providerName = aiProviderName(env.E2E_AI_PROVIDER);
 
   // The summary, once, whichever way the run ends.
   const results = {};
@@ -553,6 +576,15 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     }
   };
 
+  // E2E_AI_PROVIDER: a value the run does not know is bad usage, before anything else is looked at
+  if (!providerName) {
+    err(`usage: E2E_AI_PROVIDER must be one of ${Object.keys(AI_PROVIDERS).join(', ')} (unset means ${DEFAULT_AI_PROVIDER})`);
+    aborted = 'usage';
+    await writeSummary();
+    return 2;
+  }
+  const provider = AI_PROVIDERS[providerName];
+
   // What this run needs from Plans 1 and 2 must exist before a single server can be created.
   if (!dry) {
     const need = [];
@@ -565,10 +597,11 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
       await writeSummary();
       return 1;
     }
-    const wanted = ['HCLOUD_TOKEN', 'ANTHROPIC_API_KEY', 'RUN_ID'].map((n) => `E2E_${n}`);
+    // only the chosen provider's key: a run on OpenAI needs no Anthropic key, and the other way round
+    const wanted = ['E2E_HCLOUD_TOKEN', provider.variable, 'E2E_RUN_ID'];
     const absent = wanted.filter((k) => !get(k));
     if (absent.length) {
-      err(`missing environment: ${absent.join(', ')}`);
+      err(`missing environment: ${absent.join(', ')}${absent.includes(provider.variable) ? ` (E2E_AI_PROVIDER is ${providerName})` : ''}`);
       aborted = 'environment';
       await writeSummary();
       return 2;
@@ -582,7 +615,8 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const values = dry
     // well formed, so the real page (a dry run with --page-dir) takes them too
     ? {hcloud: 'e2e-dry-hcloud-token', anthropic: 'sk-ant-e2e-dry-key-00000000000000000000', openai: 'sk-e2e-dry-openai-00000000000000000000', fetch: 'e2e-dry-fetch-token'}
-    : {hcloud: get('E2E_HCLOUD_TOKEN'), anthropic: get('E2E_ANTHROPIC_API_KEY'), openai: get('E2E_OPENAI_API_KEY', ''), fetch: get('E2E_FETCH_TOKEN', '')};
+    : {hcloud: get('E2E_HCLOUD_TOKEN'), anthropic: get('E2E_ANTHROPIC_API_KEY', ''), openai: get('E2E_OPENAI_API_KEY', ''), fetch: get('E2E_FETCH_TOKEN', '')};
+  // both keys are registered (and masked), whichever one the run uses
   secrets.add('hcloud-token', values.hcloud);
   secrets.add('anthropic-key', values.anthropic);
   secrets.add('openai-key', values.openai);
@@ -591,7 +625,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const persona = {ownerName: 'Ada Example', ownerTz: 'Europe/Berlin', monthlyLimit: '5'};
   secrets.add('owner-name', persona.ownerName);
   const prerelease = !!values.fetch;
-  const base = {...persona, anthropicKey: values.anthropic, ...(prerelease ? {fetchToken: values.fetch} : {})};
+  const base = {...persona, aiChoice: provider.choice, [provider.field]: values[providerName], ...(prerelease ? {fetchToken: values.fetch} : {})};
 
   const startedAt = new Date(Date.now() - 1000);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'setup-e2e-'));
@@ -599,17 +633,17 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const shots = createShots({dir: get('E2E_SHOTS_DIR', dry ? path.join(tmp, 'shots') : null), secrets, log: out});
   const X = {
     dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null, shots,
-    answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai, region: location}, linux: {...base}},
+    answers: {cloud: {...base, hcloudToken: values.hcloud, region: location}, linux: {...base}},
   };
   let client;
   if (dry) {
     const {startFakeHetzner} = await import('../fixtures/fakes.mjs');
     const hetzner = await startFakeHetzner();
     closers.push(hetzner.close);
-    X.dry = {hetzner};
+    X.dry = {hetzner, servers: []};
     if (o.pageDir) X.pageDir = o.pageDir; // the real page, built elsewhere, against the fakes
     client = createClient({token: values.hcloud, base: hetzner.url});
-    onDry?.({hetzner, shots});
+    onDry?.({hetzner, shots, servers: X.dry.servers});
   } else {
     client = createClient({token: values.hcloud, fetch});
   }
@@ -686,7 +720,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
       return 1;
     }
     mayHaveCreated = true;
-    out(`preflight ok (cap ${capEur} EUR, location ${location}, Linux VM ${X.pre.refType.name}, timeout ${timeoutMin} min, ${dry ? 'dry run against fakes' : 'live'})`);
+    out(`preflight ok (cap ${capEur} EUR, location ${location}, Linux VM ${X.pre.refType.name}, timeout ${timeoutMin} min, AI ${provider.choice}, ${dry ? 'dry run against fakes' : 'live'})`);
 
     phase = 'assets';
     if (!dry && !o.pageUrl) {

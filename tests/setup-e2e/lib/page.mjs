@@ -182,11 +182,20 @@ async function gateReady(page) {
   await page.locator('html[data-gate="ready"]').waitFor({state: 'attached', timeout: 60_000});
 }
 
-// The AI step with the Anthropic key (the page's default choice; it has no OpenAI field). The
-// pre-release token field exists only on the cloud path (src/prerelease.js; the Linux command
-// reads SUSLIK_FETCH_TOKEN from the shell instead).
+// The AI step: the run's AI choice (`a.aiChoice`, bin/run.mjs E2E_AI_PROVIDER; the page's own
+// default, the Anthropic key, when unset) and that choice's one key field. The pre-release token
+// field exists only on the cloud path (src/prerelease.js; the Linux command reads
+// SUSLIK_FETCH_TOKEN from the shell instead).
+export const AI_KEY_FIELDS = {
+  'anthropic-key': {testid: 'ai-anthropic-key', field: 'anthropicKey', secret: 'anthropic-key'},
+  'openai-key': {testid: 'ai-openai-key', field: 'openaiKey', secret: 'openai-key'},
+};
 async function fillYou(page, a, secrets, {cloud}) {
-  await setField(page, 'ai-anthropic-key', a.anthropicKey, secrets, 'anthropic-key');
+  const choice = a.aiChoice ?? 'anthropic-key';
+  const key = AI_KEY_FIELDS[choice];
+  if (!key) throw new Error(`unknown AI choice: ${choice}`);
+  await tid(page, `ai-choice-${choice}`).click();
+  await setField(page, key.testid, a[key.field], secrets, key.secret);
   await setField(page, 'ai-monthly-limit', a.monthlyLimit, secrets);
   await setField(page, 'owner-name', a.ownerName, secrets);
   await setField(page, 'owner-tz', a.ownerTz, secrets);

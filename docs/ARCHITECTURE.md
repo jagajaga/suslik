@@ -225,8 +225,11 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
   project (the harness refuses any project without the marker key `suslik-e2e-project-marker`),
   through the `setup-e2e` environment, which only `main` can use; `setup-e2e-sweep.yml` deletes
   leftovers every two hours. A real run keeps no trace, video or screenshot, and secrets are masked
-  in its log. The harness is in `tests/setup-e2e/`. The Mac app's local setup has its own end-to-end
-  run on the Mac builder.
+  in its log. The input `E2E_AI_PROVIDER` picks the assistant's chat provider on the servers it sets
+  up: `openai` (the default, scheduled runs included; the key `E2E_OPENAI_API_KEY`) or `anthropic`
+  (`E2E_ANTHROPIC_API_KEY`). Only the chosen provider's key is required; the graph's embedder is
+  voyage-4-nano either way. The harness is in `tests/setup-e2e/`. The Mac app's local setup has its
+  own end-to-end run on the Mac builder, with the same provider switch.
 - **Dependencies.** Dependabot groups minor and patch updates; a bump's licence file is regenerated
   by `dependabot-licences.yml`. Majors of `neo4j` (the Bolt client) and `mcp` are ignored. The
   images stay on Python 3.12 until onnxruntime ships wheels for 3.15; Node stays on 24.

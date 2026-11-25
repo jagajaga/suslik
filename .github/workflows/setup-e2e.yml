@@ -9,6 +9,12 @@
 # it from this commit, after re-checking every proof of the gate and building gate.wasm exactly as
 # release-draft.yml does (tests/test_workflows.py keeps those steps equal).
 #
+# E2E_AI_PROVIDER picks the assistant's chat provider on the servers the run sets up, as the Mac
+# app's local-setup e2e does: openai (the default, also for scheduled runs; the secret
+# E2E_OPENAI_API_KEY) or anthropic (E2E_ANTHROPIC_API_KEY). Only the chosen provider's key is
+# required, and the run stops at once, naming it, when it is not set. OpenAI is the chat provider
+# only: the graph's embedder is voyage-4-nano either way.
+#
 # The one thing of a run that is uploaded: its screenshots (tests/setup-e2e/lib/shots.mjs), with
 # every secret, key, code and the server's address blacked out, kept 7 days. Never a trace, a video,
 # a log of the page or a DOM dump.
@@ -35,6 +41,11 @@ on:
         type: choice
         options: [built, live]
         default: built
+      E2E_AI_PROVIDER:
+        description: "Chat provider for the e2e (openai: E2E_OPENAI_API_KEY, anthropic: E2E_ANTHROPIC_API_KEY)"
+        type: choice
+        options: [openai, anthropic]
+        default: openai
 
 permissions:
   contents: read
@@ -64,12 +75,35 @@ jobs:
     defaults:
       run:
         working-directory: tests/setup-e2e
+    env:
+      # a scheduled run has no inputs: openai
+      E2E_AI_PROVIDER: ${{ inputs.E2E_AI_PROVIDER || 'openai' }}
     steps:
       # First, before anything can create a server: the cleanup step lists by this time and run id.
       - name: Record the start time
         working-directory: .
         timeout-minutes: 1
         run: echo "E2E_RUN_STARTED=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
+      # Before anything is built: the chosen provider's key, named when it is missing (bin/run.mjs
+      # checks it again). Only whether it is set is looked at, never its value.
+      - name: The chosen AI provider's key is set
+        working-directory: .
+        timeout-minutes: 1
+        env:
+          E2E_ANTHROPIC_API_KEY: ${{ secrets.E2E_ANTHROPIC_API_KEY }}
+          E2E_OPENAI_API_KEY: ${{ secrets.E2E_OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          case "$E2E_AI_PROVIDER" in
+            openai) var=E2E_OPENAI_API_KEY ;;
+            anthropic) var=E2E_ANTHROPIC_API_KEY ;;
+            *) echo "::error::E2E_AI_PROVIDER must be openai or anthropic"; exit 2 ;;
+          esac
+          if [ -z "${!var:-}" ]; then
+            echo "::error::E2E_AI_PROVIDER is $E2E_AI_PROVIDER, but the secret $var is not set"
+            exit 2
+          fi
+          echo "chat provider: $E2E_AI_PROVIDER (key from $var)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
