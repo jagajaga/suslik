@@ -246,7 +246,7 @@ Every workflow, generated from its header comment and triggers:
 |---|---|---|
 | `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
-| `images.yml` | push, schedule, workflow_dispatch | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only when asked — publish it. |
+| `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, schedule, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
 | `pages.yml` | release, workflow_dispatch | Publish the audited setup page of a release at https://jagajaga.github.io/suslik/ (contract §6). |
 | `release-draft.yml` | workflow_dispatch | Build the setup assets of a release, once (contract §6), by hand. |

@@ -11,7 +11,11 @@
 #                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN, and the
 #                     page names setup.sh by its API asset URL, known only once it is uploaded);
 #   prerelease=false  leaves the DRAFT, to be audited and then published (`gh release edit vV --draft=false`),
-#                     its page naming the public download URL.
+#                     its page naming the public download URL. A full release also ships its images:
+#                     the `images` job (images.yml) builds, scans and pushes every image of the stack
+#                     by digest, and images.lock (the digests) goes into the tarball and beside it, so
+#                     a server pulls exactly those (scripts/images_lock.py); the packages stay private
+#                     until release day makes them public (scripts/release/flip.py).
 # A run that fails once the draft exists deletes that draft.
 # When the tree has the page, the run first re-checks every proof of the gate (setup/gate) and builds
 # gate.wasm and connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and
@@ -53,10 +57,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A full release only: every image, built from scratch, scanned, pushed by digest (no tag moves,
+  # so an earlier release's images are never touched). A pre-release servers build, as before.
+  images:
+    name: the images of a full release
+    # a caller runs no step itself: images.yml's own self-hosted jobs carry the guard (scripts/check_workflows.py)
+    if: ${{ !inputs.prerelease && github.repository_owner == 'jagajaga' }}
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write        # push the images by digest (images.yml's build job)
+      id-token: write        # sign their attestations
+      attestations: write
+    with:
+      release: v${{ inputs.version }}
+
   assets:
     name: build the assets, create the release
+    needs: images
     runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && (needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.prerelease))
     timeout-minutes: 60
     permissions:
       contents: write   # create the release and its tag, and attach the assets
@@ -96,10 +116,28 @@ jobs:
           set -euo pipefail
           gl="$(scripts/dev gitleaks)"
           dirname "$gl" >> "$GITHUB_PATH"
+      # A full release: the digests the images job pushed, one file per image.
+      - name: The images' digests
+        if: env.PRERELEASE != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: images.lock
+        if: env.PRERELEASE != 'true'
+        run: |
+          set -euo pipefail
+          # every image this commit builds, each by digest, one registry and namespace (else it fails)
+          python3 scripts/images_lock.py make "$RUNNER_TEMP/digests" > "$RUNNER_TEMP/images.lock"
+          grep -v '^#' "$RUNNER_TEMP/images.lock" | grep -c . | sed 's/^/images pinned: /' >> "$GITHUB_STEP_SUMMARY"
+          echo "IMAGES_LOCK=$RUNNER_TEMP/images.lock" >> "$GITHUB_ENV"
       - name: Build setup.sh, the tarball and SHA256SUMS
         run: |
           set -euo pipefail
           rm -rf dist
+          # a full release must pin its images; a pre-release never does
+          if [ "$PRERELEASE" != true ]; then [ -s "${IMAGES_LOCK:-}" ] || { echo "a full release needs images.lock" >&2; exit 1; }; fi
           SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist
       # The gate, as setup.yml's gate job builds it: only the toolchains are cached, never .lake, so
       # every run re-checks every proof. Skipped when this commit has no page (see the next step).
@@ -215,6 +253,7 @@ jobs:
           set -euo pipefail
           files=(dist/SHA256SUMS)
           [ ! -f dist/suslik-setup.html ] || files+=(dist/suslik-setup.html)
+          [ ! -f dist/images.lock ] || files+=(dist/images.lock)
           gh release upload "v$VERSION" "${files[@]}"
       # The bytes on the release are the bytes built and checked here, and nothing else is attached.
       - name: The draft holds exactly what SHA256SUMS lists

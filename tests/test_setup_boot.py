@@ -894,3 +894,112 @@ def test_a_key_that_may_use_no_model_is_asked_again_from_the_install(tmp_path):
     w.boot.run_from("certificate")
     assert asked == [1] and w.setup.status(0)["done"] is True
     assert seen[-1]["BOT_MODEL"] == "openai/gpt-5.5"
+
+
+# ---- a full release pins its images by digest (images.lock): pulled, never built, unless a pull fails
+
+LOCK_NAMES = [i["name"] for i in pins_mod.build_matrix(ROOT)]
+
+
+def _release_root(tmp_path, lock=True):
+    """A release checkout: this tree's scripts and compose file, VERSION, images.lock, and a fake
+    installer run that writes the IMAGE_* answers into config/instance.env as the real one does."""
+    root = tmp_path / "suslik"
+    root.mkdir()
+    for name in ("scripts", "stack", "install"):
+        (root / name).symlink_to(os.path.join(ROOT, name))
+    (root / "config").mkdir()
+    (root / "VERSION").write_text("1.2.3\n")
+    if lock:
+        (root / "images.lock").write_text("".join(
+            f"{n} ghcr.io/jagajaga/suslik/{n}@sha256:{format(i + 1, 'x').rjust(64, '0')}\n" for i, n in enumerate(LOCK_NAMES)))
+    return root
+
+
+def _release_world(tmp_path, lock=True, answers=ANSWERS):
+    root = _release_root(tmp_path, lock)
+    w = World(tmp_path, cloud=answers)
+    w.boot.root, w.boot.stack = str(root), str(root / "scripts" / "stack")
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    w.boot.step = "install"
+    w.answers_seen = []
+
+    def installer_run(argv):
+        if "--answers" in argv:
+            text = open(argv[argv.index("--answers") + 1]).read()
+            w.answers_seen.append(text)
+            (root / "config" / "instance.env").write_text(
+                "".join(l + "\n" for l in text.splitlines() if l.startswith("IMAGE_")))
+        if argv[-2:] == ["config", "--services"]:
+            return 0, "openclaw-gateway\ngraphiti-mcp\ngraph-tools\nmemgraph\nscheduler\nsuslik-gateway\nembedder\n"
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return 1, "No such image"
+        return None
+    w.fake.rules.append((lambda a: True, installer_run))
+    return w, root
+
+
+def test_a_release_with_images_lock_pulls_its_images_by_digest_and_builds_nothing(tmp_path):
+    w, root = _release_world(tmp_path)
+    w.boot.install()
+    assert "IMAGE_SOURCE=pull\n" in w.answers_seen[0] and "IMAGE_NAMESPACE=jagajaga/suslik\n" in w.answers_seen[0]
+    assert "IMAGE_REGISTRY=ghcr.io\n" in w.answers_seen[0] and "IMAGE_TAG" not in w.answers_seen[0]
+    pulls = [c[-1] for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+    assert pulls and all(p.startswith("ghcr.io/jagajaga/suslik/") and "@sha256:" in p for p in pulls)
+    assert {p.split("@")[0].rsplit("/", 1)[1] for p in pulls} == {"openclaw", "graphiti-memgraph", "graph-tools", "scheduler",
+                                                                  "suslik-gateway", "embedder"}
+    assert ["docker", "tag", pulls[0], pulls[0].split("@")[0] + ":v1.2.3"] in w.fake.calls
+    assert not [c for c in w.fake.calls if c[0].endswith("scripts/stack") and c[1:2] in (["build"], ["pull"])]   # no build, no pull by tag
+    installs = [i for i, a in enumerate(w.fake.calls) if "--answers" in a]
+    assert installs[0] < w.fake.calls.index(["docker", "pull", "-q", pulls[0]]) < installs[1]
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "images: pulled ghcr.io/jagajaga/suslik/openclaw@sha256:" in log and "images: pulled every image after" in log
+    assert "FALLBACK" not in log
+
+
+def test_a_pull_that_fails_builds_that_image_and_the_install_log_says_so(tmp_path, capsys):
+    w, root = _release_world(tmp_path)
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
+                            (1, "Error response from daemon: unauthorized")))
+    w.boot.install()
+    builds = [c for c in w.fake.calls if c[1:2] == ["build"]]
+    assert builds == [[str(root / "scripts" / "stack"), "build", "graph-tools"]]
+    log = (w.private / "logs" / "install.log").read_text()
+    line = next(l for l in log.splitlines() if "FALLBACK TO BUILDING graph-tools" in l)
+    assert "unauthorized" in line and "ghcr.io/jagajaga/suslik/graph-tools@sha256:" in line
+    assert "images: built graph-tools, pulled the rest" in log
+    assert "FALLBACK TO BUILDING graph-tools" in capsys.readouterr().out       # the journal too
+
+
+def test_a_build_after_a_failed_pull_that_fails_too_fails_the_step_with_the_fallback_in_its_tail(tmp_path):
+    w, root = _release_world(tmp_path)
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/openclaw@" in a[-1], (1, "denied")))
+    w.fake.rules.insert(0, (lambda a: a[1:2] == ["build"], (1, "no space left on device")))
+    w.boot.run_from("install")
+    failed = w.setup.status(0)
+    assert failed["failed"]["step"] == "install" and "getting the images failed" in failed["failed"]["message"].lower()
+    assert "FALLBACK TO BUILDING openclaw" in failed["failed"]["log_tail"]
+
+
+def test_without_images_lock_the_stack_is_built_as_before(tmp_path):
+    w, root = _release_world(tmp_path, lock=False)
+    w.boot.install()
+    assert "IMAGE_SOURCE" not in w.answers_seen[0]
+    assert w.fake.index("stack", "build") >= 0 and not [c for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+
+
+def test_answers_that_choose_the_image_source_win_over_the_lock(tmp_path):
+    w, root = _release_world(tmp_path, answers=ANSWERS + "IMAGE_SOURCE=build\n")
+    w.boot.install()
+    assert "IMAGE_NAMESPACE" not in w.answers_seen[0]
+    assert w.fake.index("stack", "build") >= 0 and not [c for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+
+
+def test_prefetch_pulls_the_locked_images_instead_of_what_they_are_built_from(tmp_path):
+    root = _release_root(tmp_path)
+    refs = sb.prefetch_refs(str(root))
+    names = [r.split("@")[0] for r in refs]
+    assert "ghcr.io/jagajaga/suslik/openclaw" in names and "ghcr.io/jagajaga/suslik/suslik-gateway" in names
+    assert not any(n.startswith(("ghcr.io/openclaw/openclaw:", "zepai/", "node:")) for n in names)   # no build bases
+    assert any(n.startswith("memgraph/memgraph:") for n in names)             # third-party images as before
+    assert not any("/whatsapp-importer" in n or "/backup" in n for n in names)   # nor what setup does not run

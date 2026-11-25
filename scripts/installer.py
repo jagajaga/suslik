@@ -41,6 +41,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import ai_models  # noqa: E402  (which models an API key can use; the orders are config/models.json)
 import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and the Dockerfiles)
+import images_lock  # noqa: E402  (a release's own images, pinned by digest)
 import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
 CONFIG = os.path.join(ROOT, "config")
 INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
@@ -1030,6 +1031,21 @@ def fetch_images(settings: dict[str, str], *services: str) -> None:
     """The stack's own images: built from this checkout, or pulled when IMAGE_SOURCE=pull
     (scripts/stack turns the setting into image names)."""
     if settings.get("IMAGE_SOURCE", "build") == "pull":
+        lock = images_lock.read(ROOT)
+        if images_lock.applies(lock, settings):
+            # A release pins its images by digest (images.lock): pull those, never a tag; build what
+            # cannot be pulled (scripts/images_lock.py). setup_boot.py has usually fetched them already.
+            if not services:
+                say(f"\nPulling the release's images from {lock.prefix} by digest...")
+            def run_quiet(argv: list[str]) -> tuple[int, str]:
+                r = run(argv, check=False, quiet=True, timeout=3600)
+                return r.returncode, r.stdout or ""
+            try:
+                images_lock.fetch(lock, ROOT, os.path.join(ROOT, "scripts", "stack"), run_quiet,
+                                  lambda t: say("  " + t.splitlines()[0]), services)
+            except RuntimeError as e:
+                raise Stop(str(e)) from None
+            return
         if not services:
             say(f"\nPulling images from {settings.get('IMAGE_REGISTRY') or 'ghcr.io'}/{settings.get('IMAGE_NAMESPACE', '')} "
                 "(the first time this downloads several GB)...")

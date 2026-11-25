@@ -75,10 +75,14 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
     assert wf["permissions"] == {"contents": "read"}, name
     writers = {job: {k for k, v in spec.get("permissions", {}).items() if v == "write"}
                for job, spec in wf["jobs"].items() if spec.get("permissions")}
-    assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"}},
+    assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"},
+                                      # only names the release's pushed digests vX.Y.Z and latest
+                                      "tags": {"packages"}},
                        "release.yml": {"release": {"contents"}},
-                       # contents: write to create the release (and its tag) and attach the assets
-                       "release-draft.yml": {"assets": {"contents"}},
+                       # contents: write to create the release (and its tag) and attach the assets;
+                       # images: what images.yml's build job needs, which it calls for a full release
+                       "release-draft.yml": {"assets": {"contents"},
+                                             "images": {"packages", "id-token", "attestations"}},
                        # pages and id-token: write only for the deploy-pages step
                        "pages.yml": {"deploy": {"pages", "id-token"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
@@ -98,35 +102,63 @@ def test_no_pull_request_text_is_pasted_into_a_shell(name):
     assert "pull_request_target" not in _text(name) or name == "cla.yml"
 
 
-def test_images_are_pushed_only_for_a_release_tag_with_the_variable_set():
+def test_images_are_pushed_only_by_digest_for_a_full_release():
     wf, text = _load("images.yml"), _text("images.yml")
     plan = next(s for _j, s in _steps(wf) if s.get("id") == "plan")
-    # the one place that decides: both conditions, and anything else means false
-    assert '[ "$GITHUB_REF_TYPE" = tag ] && [ "${PUBLISH_IMAGES:-}" = true ]' in plan["run"]
-    assert plan["env"] == {"PUBLISH_IMAGES": "${{ vars.PUBLISH_IMAGES }}"}
+    # the one place that decides: a full release named by the caller (release-draft.yml), nothing else
+    assert '[[ "${RELEASE:-}" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then publish=true; else publish=false; fi' in plan["run"]
+    assert plan["env"] == {"RELEASE": "${{ inputs.release }}"}
+    assert wf["on"]["workflow_call"]["inputs"]["release"]["required"] is True
     assert wf["jobs"]["build"]["env"]["PUBLISH"] == "${{ needs.plan.outputs.publish }}"
     builds = [s for _j, s in _steps(wf) if "docker/build-push-action" in s.get("uses", "")]
     assert len(builds) == 2
     scan, multi = builds
     assert scan["with"].get("push") is None and scan["with"]["load"] is True and scan["with"]["platforms"] == "linux/amd64"
-    assert multi["with"]["push"] == "${{ env.PUBLISH == 'true' }}"
+    # by digest, never a tag: a release cannot move an earlier release's images
+    assert multi["with"].get("push") is None and multi["with"].get("tags") is None
+    assert multi["with"]["outputs"] == ("${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,"
+                                        "name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}")
     assert multi["with"]["platforms"] == "linux/amd64,linux/arm64"
-    # everything that talks to the registry or signs is behind the same switch
-    for _job, step in _steps(wf):
-        if re.search(r"login-action|attest-", step.get("uses", "")):
+    # everything in the build that talks to the registry, signs or records a digest is behind the same switch
+    for _job, step in [(j, s) for j, s in _steps(wf) if j == "build"]:
+        if re.search(r"login-action|attest-", step.get("uses", "")) or "digest" in step.get("name", "").lower():
             assert step.get("if") == "env.PUBLISH == 'true'", step.get("name")
-    assert text.count("push: ") == 1 and "docker push" not in text
+    assert "push: " not in text and "docker push" not in text
     # the scan comes before the push, and the gate is the repository's own script
     order = [s.get("name", s.get("uses", "")) for _j, s in _steps(wf)]
     assert order.index("Scan with Trivy") < order.index("Build (linux/amd64 + linux/arm64); push only when publishing")
     assert "scripts/ci-scan-gate.py" in text and "sbom: " in text and "provenance: " in text
+    # names (vX.Y.Z, latest) only on a full release's tag, once published, and only for the locked digests
+    tags = wf["jobs"]["tags"]
+    assert tags["if"].endswith("&& github.ref_type == 'tag' && !contains(github.ref_name, '-') && vars.PUBLISH_IMAGES == 'true'")
+    run = "\n".join(s.get("run", "") for s in tags["steps"])
+    assert "sha256sum -c" in run and "images_lock.py check" in run and "imagetools create" in run
+    assert not [s for s in tags["steps"] if "build-push-action" in s.get("uses", "")]
+
+
+def test_a_full_release_pins_its_images_and_a_pre_release_does_not():
+    wf, text = _load("release-draft.yml"), _text("release-draft.yml")
+    images = wf["jobs"]["images"]
+    assert images["uses"] == "./.github/workflows/images.yml" and images["with"] == {"release": "v${{ inputs.version }}"}
+    assert "!inputs.prerelease" in images["if"] and "secrets" not in images
+    assets = wf["jobs"]["assets"]
+    assert assets["needs"] == "images"
+    assert "(needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.prerelease))" in assets["if"]
+    steps = {s.get("name"): s for s in assets["steps"]}
+    assert steps["images.lock"]["if"] == "env.PRERELEASE != 'true'"
+    assert 'scripts/images_lock.py make "$RUNNER_TEMP/digests"' in steps["images.lock"]["run"]
+    assert 'a full release needs images.lock' in steps["Build setup.sh, the tarball and SHA256SUMS"]["run"]
+    assert "[ ! -f dist/images.lock ] || files+=(dist/images.lock)" in text
 
 
 def test_no_other_workflow_can_push_an_image_or_write_packages():
     for name in NAMES:
         if name != "images.yml":
             text = _text(name)
-            assert "packages:" not in text and "login-action" not in text and "docker push" not in text, name
+            assert "login-action" not in text and "docker push" not in text and "imagetools" not in text, name
+            # release-draft.yml grants it only to the job that calls images.yml
+            jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
+            assert jobs == ({"images"} if name == "release-draft.yml" else set()), name
 
 
 def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():

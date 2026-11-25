@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/release-assets.sh VERSION OUTDIR: the server tarball, setup.sh and SHA256SUMS (contract §6)."""
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 
@@ -129,3 +131,45 @@ def test_refuses_when_gitleaks_finds_a_secret(fixture_tree, tmp_path, gl_dir):
     assert r.returncode != 0
     assert key not in r.stdout + r.stderr
 
+
+
+# ---- a full release pins its images by digest: images.lock in the tarball (setup.sh pins the tarball) and beside it
+
+def _lock_tree(fixture_tree):
+    """The export with what `images_lock.py check --root` reads: the script, pins.py and the compose file."""
+    for f in ("images_lock.py", "pins.py"):
+        shutil.copy(os.path.join(ROOT, "scripts", f), fixture_tree / "scripts" / f)
+    (fixture_tree / "stack").symlink_to(os.path.join(ROOT, "stack"))
+    names = subprocess.run(["python3", os.path.join(ROOT, "scripts", "pins.py"), "images"], capture_output=True,
+                           text=True, check=True).stdout
+    return [i["name"] for i in json.loads(names)]
+
+
+def test_images_lock_goes_into_the_tarball_and_sha256sums(fixture_tree, tmp_path, gl_dir):
+    names = _lock_tree(fixture_tree)
+    lock = tmp_path / "images.lock"
+    lock.write_text("".join(f"{n} ghcr.io/someone/suslik/{n}@sha256:{format(i + 1, 'x').rjust(64, '0')}\n"
+                            for i, n in enumerate(names)))
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, extra={"IMAGES_LOCK": str(lock)})
+    assert r.returncode == 0, r.stderr
+    assert sorted(os.listdir(out)) == sorted(["SHA256SUMS", f"suslik-{V}.tar.gz", "setup.sh", "images.lock"])
+    assert f"{sha(out / 'images.lock')}  images.lock" in (out / "SHA256SUMS").read_text()
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        assert tar.extractfile(f"suslik-{V}/images.lock").read() == lock.read_bytes()
+    assert f"TARBALL_SHA256='{sha(out / f'suslik-{V}.tar.gz')}'" in (out / "setup.sh").read_text()
+
+
+def test_a_lock_that_misses_an_image_is_refused(fixture_tree, tmp_path, gl_dir):
+    names = _lock_tree(fixture_tree)
+    lock = tmp_path / "images.lock"
+    lock.write_text("".join(f"{n} ghcr.io/someone/suslik/{n}@sha256:{'a' * 64}\n" for n in names[1:]))
+    r = run(fixture_tree, tmp_path / "out", gl_dir, extra={"IMAGES_LOCK": str(lock)})
+    assert r.returncode != 0 and f"missing: {names[0]}" in r.stderr and not (tmp_path / "out").exists()
+
+
+def test_without_images_lock_there_is_none(fixture_tree, tmp_path, gl_dir):
+    out = tmp_path / "out"
+    assert run(fixture_tree, out, gl_dir).returncode == 0
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        assert f"suslik-{V}/images.lock" not in tar.getnames()

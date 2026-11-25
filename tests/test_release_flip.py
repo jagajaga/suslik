@@ -187,3 +187,152 @@ def test_no_workflow_runs_the_flip():
         with open(os.path.join(wf, name), encoding="utf-8") as f:
             code = [line for line in f if not line.lstrip().startswith("#")]     # comments may name it
         assert not [line for line in code if "flip.py" in line], name
+
+
+# ---- --release: the release's images become what servers pull (packages public, anonymous pull, PUBLISH_IMAGES)
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+
+import pytest  # noqa: E402
+
+RELEASE = "v1.2.3"
+IMAGES = {"embedder": "sha256:" + "1" * 64, "openclaw": "sha256:" + "2" * 64}
+
+
+class Registry(http.server.BaseHTTPRequestHandler):
+    """ghcr.io as a stranger sees it: /token hands anyone a pull token, a manifest needs that token;
+    `public` is the set of images it serves (a private package answers 401 to a stranger)."""
+    public: set = set()
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.seen.append(("GET", self.path, self.headers.get("Authorization")))
+        if self.path.startswith("/token?"):
+            body = json.dumps({"token": "anon"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_HEAD(self):
+        self.seen.append(("HEAD", self.path, self.headers.get("Authorization")))
+        repo, _, digest = self.path[len("/v2/"):].partition("/manifests/")
+        name = repo.rsplit("/", 1)[-1]
+        if self.headers.get("Authorization") != "Bearer anon" or name not in self.public:
+            self.send_response(401)
+        elif IMAGES.get(name) != digest:
+            self.send_response(404)
+        else:
+            self.send_response(200)
+            self.send_header("Docker-Content-Digest", digest)
+        self.end_headers()
+
+
+@pytest.fixture
+def registry():
+    Registry.public, Registry.seen = set(IMAGES), []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def image_routes(tmp_path, visibility="public", variable=None, **over):
+    repo, owner = REPOS[0], REPOS[0].split("/")[0]
+    lock = tmp_path / "images.lock"
+    lock.write_text("# pinned\n" + "".join(f"{n} ghcr.io/{repo}/{n}@{d}\n" for n, d in IMAGES.items()))
+    r = routes()
+    r[f"GET repos/{repo}/releases"] = {"json": [{"tag_name": RELEASE, "draft": True,
+                                                 "assets": [{"id": 7, "name": "images.lock"}]}]}
+    r[f"GET repos/{repo}/releases/assets/7"] = {"file": str(lock)}
+    for n in IMAGES:
+        r[f"GET users/{owner}/packages/container/{repo.split('/')[1]}%2F{n}"] = {"json": {"visibility": visibility}}
+    if variable is not None:
+        r[f"GET repos/{repo}/actions/variables/PUBLISH_IMAGES"] = {"json": {"name": "PUBLISH_IMAGES", "value": variable}}
+    r.update(over)
+    return r
+
+
+def flip_images(tmp_path, registry, *args, **kw):
+    return flip(tmp_path, "--release", RELEASE, "--images-repo", REPOS[0], *args,
+                env={"FLIP_REGISTRY_URL": registry}, **kw)
+
+
+def test_without_release_the_images_are_left_alone(tmp_path):
+    r, calls = flip(tmp_path, "--yes")
+    assert r.returncode == 0, r.stderr
+    assert "images: not part of this run" in r.stdout
+    assert not [c for c in calls if "PUBLISH_IMAGES" in c["path"] or "variables" in c["path"]]
+
+
+def test_the_dry_run_shows_the_image_steps_and_changes_nothing(tmp_path, registry):
+    r, calls = flip_images(tmp_path, registry, gh_routes=image_routes(tmp_path, visibility="private"))
+    assert r.returncode == 0, r.stderr
+    assert f"images: {RELEASE} pins 2 in ghcr.io/{REPOS[0]}; packages embedder private, openclaw private; PUBLISH_IMAGES unset" in r.stdout
+    out = r.stdout.splitlines()
+    pkg, pull, var = (next(i for i, l in enumerate(out) if s in l)
+                      for s in ("images public:", "anonymous pull:", "images published: POST"))
+    assert out.index(f"  {REPOS[1]}: actions on: PUT repos/{REPOS[1]}/actions/permissions "
+                     + json.dumps({"enabled": True, "allowed_actions": "selected"})) < pkg < pull < var
+    assert writes(calls) == [] and Registry.seen == []
+
+
+def test_the_images_are_published_after_the_flip_and_an_anonymous_pull(tmp_path, registry):
+    r, calls = flip_images(tmp_path, registry, "--yes", gh_routes=image_routes(tmp_path))
+    assert r.returncode == 0, r.stderr
+    var = index(calls, "POST", f"repos/{REPOS[0]}/actions/variables", name="PUBLISH_IMAGES", value="true")
+    assert var == len(calls) - 1                                            # the very last call
+    assert index(calls, "PUT", f"repos/{REPOS[1]}/actions/permissions", enabled=True) < var
+    heads = [s for s in Registry.seen if s[0] == "HEAD"]
+    assert sorted(h[1] for h in heads) == sorted(f"/v2/{REPOS[0]}/{n}/manifests/{d}" for n, d in IMAGES.items())
+    assert all(a is None for m, _, a in Registry.seen if m == "GET")       # no credentials for the token
+    assert f"{REPOS[0]}: 2 images pull anonymously by digest" in r.stdout
+
+
+def test_an_existing_variable_is_patched(tmp_path, registry):
+    r, calls = flip_images(tmp_path, registry, "--yes", gh_routes=image_routes(tmp_path, variable="false"))
+    assert r.returncode == 0, r.stderr
+    index(calls, "PATCH", f"repos/{REPOS[0]}/actions/variables/PUBLISH_IMAGES", value="true")
+
+
+def test_private_packages_stop_it_before_the_variable_and_images_only_finishes(tmp_path, registry):
+    audits = ledger(tmp_path)
+    r, calls = flip_images(tmp_path, registry, "--yes", gh_routes=image_routes(tmp_path, visibility="private"),
+                           ledger_dir=audits)
+    assert r.returncode == 1
+    assert "app/embedder is private: make it public at https://github.com/users/example/packages/container/app%2Fembedder/settings" in r.stderr
+    assert "--images-only" in r.stderr and "Actions stay disabled" not in r.stderr
+    assert not [c for c in writes(calls) if "variables" in c["path"]]
+    index(calls, "PUT", f"repos/{REPOS[1]}/actions/permissions", enabled=True)       # the flip itself is done
+    r, calls = flip_images(tmp_path, registry, "--yes", "--images-only", gh_routes=image_routes(tmp_path),
+                           ledger_dir=audits)
+    assert r.returncode == 0, r.stderr
+    assert [(c["method"], c["path"]) for c in writes(calls)] == [("POST", f"repos/{REPOS[0]}/actions/variables")]
+
+
+def test_a_failed_anonymous_pull_leaves_the_variable_unset(tmp_path, registry):
+    Registry.public = {"embedder"}                    # GitHub says public, the registry still refuses a stranger
+    r, calls = flip_images(tmp_path, registry, "--yes", "--images-only", gh_routes=image_routes(tmp_path))
+    assert r.returncode == 1 and "an anonymous pull fails: openclaw: manifest sha256:222222222222: HTTP 401" in r.stderr
+    assert writes(calls) == []
+
+
+def test_a_release_without_images_lock_refuses(tmp_path, registry):
+    rt = image_routes(tmp_path)
+    rt[f"GET repos/{REPOS[0]}/releases"]["json"][0]["assets"] = []
+    r, calls = flip_images(tmp_path, registry, "--yes", gh_routes=rt)
+    assert r.returncode == 1 and "has no images.lock" in r.stderr and writes(calls) == []
+
+
+@pytest.mark.parametrize("args", [["--release", "v1.2.3-rc.1"], ["--images-only"],
+                                  ["--release", RELEASE, "--images-repo", "other/repo"]])
+def test_image_arguments_that_make_no_sense_are_refused(tmp_path, args):
+    r, calls = flip(tmp_path, *args)
+    assert r.returncode == 2 and calls == []

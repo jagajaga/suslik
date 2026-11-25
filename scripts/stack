@@ -23,12 +23,13 @@ if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else C
 
 # Where the stack's own images come from. Build: the local names, whatever else is set.
 # Pull: the registry's names; the tag is IMAGE_TAG, else the release tag this checkout is
-# at, else `latest`.
+# at (a git tag, or v<VERSION> in a release tarball), else `latest`.
 if [ "${IMAGE_SOURCE:-build}" = pull ]; then
   [ -n "${IMAGE_NAMESPACE:-}" ] || {
     echo "stack: IMAGE_SOURCE=pull needs IMAGE_NAMESPACE (owner/repository of the published images)" >&2; exit 1; }
   IMAGE_PREFIX="${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE}"
-  [ -n "${IMAGE_TAG:-}" ] || IMAGE_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || echo latest)"
+  [ -n "${IMAGE_TAG:-}" ] || IMAGE_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null \
+    || { [ ! -e "$ROOT/.git" ] && [ -s "$ROOT/VERSION" ] && printf 'v%s\n' "$(head -n 1 "$ROOT/VERSION")"; } || echo latest)"
 elif [ "${IMAGE_SOURCE:-build}" = build ]; then
   IMAGE_PREFIX=mybot IMAGE_TAG=latest
 else

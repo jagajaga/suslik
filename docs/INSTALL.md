@@ -142,8 +142,13 @@ from the checkout: `IMAGE_SOURCE=build`, the default. Once images are published 
 release, `IMAGE_SOURCE=pull` with `IMAGE_NAMESPACE=<owner>/<repository>` (and optionally
 `IMAGE_REGISTRY`, `IMAGE_TAG`) makes `./install` pull them instead — no compiler, no
 Chromium download from Debian, a few minutes instead of fifteen. `IMAGE_TAG` defaults to the
-release tag the checkout is at, else `latest`. Both settings can go into the answers file.
-No images are published yet, so `pull` has nothing to pull until the project says otherwise.
+release tag the checkout is at (or `v<VERSION>` in a release tarball), else `latest`. Both
+settings can go into the answers file.
+A full release's tarball carries `images.lock`: every one of those images by digest. Setup
+(`setup.sh`) then chooses `pull` by itself and pulls exactly those digests, never a tag; an image
+whose pull fails is built from the checkout instead, and the setup log says
+`images: FALLBACK TO BUILDING <name>: <why>`. A pre-release, or an `IMAGE_SOURCE` in your answers,
+builds as described above. Until release day the images are private, so a pull fails and setup builds.
 With `pull`, a change you make to the source of one of those images (`graph-tools/`, the
 panels) is not built into it; go back to `build` to run your own changes. Keep the checkout
 on a release tag, so the scripts it mounts into the containers and the images match.

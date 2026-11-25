@@ -868,3 +868,25 @@ def test_root_services_without_capabilities_keep_their_data_out_of_the_hand_over
             if isinstance(vol, str) and vol.startswith("${DATA_DIR") and not vol.endswith(":ro"):
                 sub = vol.split(":", 1)[0].split("}", 1)[1].strip("/").split("/")[0]
                 assert sub in ins.ROOT_OWNED_DATA, (name, vol)
+
+
+def test_a_release_tarball_without_git_pulls_the_tag_of_its_version(tmp_path):
+    """A server set up by setup.sh runs from the release tarball: no .git, a VERSION file. The tag of
+    the stack's own images is then v<VERSION> (images.lock's digests are tagged with it)."""
+    import shutil
+    import subprocess
+    tree = tmp_path / "suslik-1.2.3"
+    (tree / "scripts").mkdir(parents=True)
+    shutil.copy(os.path.join(ROOT, "scripts", "stack"), tree / "scripts" / "stack")
+    shutil.copytree(os.path.join(ROOT, "config"), tree / "config")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "MYBOT_INSTANCE_ENV": str(tmp_path / "instance.env")}
+    (tmp_path / "instance.env").write_text("STACK_LAYOUT=hardened\nIMAGE_SOURCE=pull\nIMAGE_NAMESPACE=a/b\n")
+
+    def name():
+        r = subprocess.run([str(tree / "scripts" / "stack"), "image-name", "x"], capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout.strip()
+    assert name() == (0, "ghcr.io/a/b/x:latest")                 # no VERSION: latest, as before
+    (tree / "VERSION").write_text("1.2.3\n")
+    assert name() == (0, "ghcr.io/a/b/x:v1.2.3")
+    (tree / ".git").mkdir()                                       # a checkout: its tag, never VERSION
+    assert name() == (0, "ghcr.io/a/b/x:latest")

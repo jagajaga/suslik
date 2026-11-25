@@ -71,6 +71,7 @@ stack_init = _load("suslik_stack_init", "scripts/stack-init.py")
 signin_mod = _load("suslik_subscription_signin", "scripts/subscription_signin.py")
 status_mod = _load("suslik_setup_status", "stack/setup/status.py")
 pins = _load("suslik_pins", "scripts/pins.py")
+images_lock = installer.images_lock
 SetupDir = status_mod.SetupDir
 run_signin = signin_mod.run_signin
 SigninRefused = signin_mod.SigninRefused
@@ -145,16 +146,30 @@ def redact(text: str, secrets: list[str]) -> str:
     return re.sub(r"^(\s*(?:export\s+)?([A-Z][A-Z0-9_]*))=.*$", line, text, flags=re.M)
 
 
+def read_lock(root: str = ROOT):
+    """The release's images.lock (scripts/images_lock.py), or None: none, or one that does not parse
+    (then the stack is built, as without one)."""
+    try:
+        return images_lock.read(root)
+    except (OSError, ValueError):
+        return None
+
+
 def prefetch_refs(root: str = ROOT) -> list[str]:
-    """The pinned third-party images the install step needs: what the services of a set-up server run,
-    and what the stack's own images are built from. Pulled while the certificate step waits, so the
-    install starts with them on disk (the assistant's base image alone is about 1.2 GB compressed)."""
+    """The pinned images the install step needs: what the services of a set-up server run, and the
+    stack's own images, by digest when the release pins them (images.lock), else what they are built
+    from. Pulled while the certificate step waits, so the install starts with them on disk (the
+    assistant's base image alone is about 1.2 GB compressed)."""
     refs: list[str] = []
-    for svc in pins.compose_services(root).values():
+    lock = read_lock(root)
+    mine = images_lock.own_images(root)
+    for service, svc in pins.compose_services(root).items():
         if svc["profiles"] and not set(svc["profiles"]) & set(SETUP_PROFILES):
             continue
         build = svc.get("build")
-        if build is None:
+        if lock and mine.get(service) in lock.images:
+            refs.append(lock.ref(mine[service]))
+        elif build is None:
             refs.append(pins.defaults(svc.get("image", "")))
         elif "$" not in build["context"]:
             refs += [ref for ref, _ in pins.dockerfile_images(root, os.path.join(build["context"], build["dockerfile"]))]
@@ -502,6 +517,9 @@ class Boot:
                 self.public_name = merged["SUSLIK_PUBLIC_NAME"] = self.server_name
             self.external = merged.get("SUSLIK_TLS") == "external"
             merged.update(self.choose_models(merged))
+            lock = read_lock(self.root)
+            if lock and not given.get("IMAGE_SOURCE"):
+                merged.update(images_lock.settings(lock))     # the release's own images, by digest
             install = os.path.join(self.root, "install")
             def write(start: str) -> None:
                 _write_private(answers_path, "".join(f"{k}={v}\n" for k, v in {**merged, "START": start}.items()))
@@ -517,14 +535,33 @@ class Boot:
                          "preparing the stack")
             settings = _read_env(os.path.join(self.root, "config", "instance.env"))
             self._prefetched()
-            self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
-                         "getting the images")
+            if images_lock.applies(lock, settings):
+                self._fetch_locked(lock)
+            else:
+                self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
+                             "getting the images")
             self._stop_boot()
             write("yes")
             self.command([install, "--answers", answers_path], "starting the stack")
         finally:
             _remove(answers_path)
             _remove(self.cloud_answers)
+
+    def _fetch_locked(self, lock) -> None:
+        """The release's own images by digest; one that will not pull is built, and the install log says
+        so on a line of its own (the page shows that log's tail when the step fails)."""
+        started = self.clock()
+        self._log(f"images: pulling the release's images from {lock.prefix} by digest (images.lock)")
+        def log(text: str) -> None:
+            self._log(text)
+            if "FALLBACK" in text:
+                print(f"setup: {text}", flush=True)      # the journal too: a server that built is slower
+        try:
+            built = images_lock.fetch(lock, self.root, self.stack, self.run, log, clock=self.clock)
+        except RuntimeError as e:
+            raise BootError(f"getting the images failed: {e}") from None
+        self._log(f"images: {'pulled every image' if not built else 'built ' + ', '.join(built) + ', pulled the rest'}"
+                  f" after {int(self.clock() - started)} s")
 
     def choose_models(self, answers: dict[str, str]) -> dict[str, str]:
         """The models the API key can use (ai_models.choose), as settings for the installer, so the

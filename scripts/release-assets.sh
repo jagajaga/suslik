@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build the release assets: the server tarball, setup.sh and SHA256SUMS (contract §6).
 #
-#   SETUP_PAGE_ORIGIN=https://… [REPO=owner/name] scripts/release-assets.sh VERSION OUTDIR
+#   SETUP_PAGE_ORIGIN=https://… [REPO=owner/name] [IMAGES_LOCK=FILE] scripts/release-assets.sh VERSION OUTDIR
 #
+# IMAGES_LOCK (a full release: the digests release-draft.yml pushed) goes into the tarball as
+# images.lock, so a server pulls the stack's own images by digest (scripts/images_lock.py), and
+# beside it as an asset listed in SHA256SUMS. Without it a server builds them, as before.
 # VERSION has no leading v. The tarball holds the public tree (scripts/publish-export.sh, with its
 # gitleaks scan) under suslik-VERSION/, sorted, owner 0:0, mtime = this commit's time, gzip -n, so
 # a rebuild gives the same bytes. Prints only file names and hashes.
@@ -12,7 +15,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "release-assets: $*" >&2; exit 1; }
 
 VERSION="${1:-}"; OUT="${2:-}"
-[ -n "$VERSION" ] && [ -n "$OUT" ] || { sed -n '3,9p' "$0"; exit 2; }
+[ -n "$VERSION" ] && [ -n "$OUT" ] || { sed -n '3,12p' "$0"; exit 2; }
 [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || die "VERSION must look like 1.2.3 (no leading v)"
 ORIGIN="${SETUP_PAGE_ORIGIN:-}"
 [[ "$ORIGIN" =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]] || die "SETUP_PAGE_ORIGIN must be https://host[:port] (got '${ORIGIN}')"
@@ -42,6 +45,12 @@ if [ -n "$(find "$tree" -iname '*firebase-adminsdk*.json' -print -quit)" ]; then
   die "the export contains a Firebase key (*firebase-adminsdk*.json); no Firebase key may ship (contract §9)"
 fi
 [ -f "$tree/scripts/setup.sh.in" ] || die "scripts/setup.sh.in is not in the export"
+[ ! -e "$tree/images.lock" ] || die "the export has its own images.lock; only IMAGES_LOCK may name the images"
+if [ -n "${IMAGES_LOCK:-}" ]; then
+  # exactly the images this tree builds, each by digest, all in one registry and namespace
+  python3 "$tree/scripts/images_lock.py" check "$IMAGES_LOCK" --root "$tree" >&2 || die "IMAGES_LOCK is not a lock for this tree"
+  install -m 0644 "$IMAGES_LOCK" "$tree/images.lock"
+fi
 
 # setup.sh: fill the placeholders, then refuse any that is left.
 mkdir -p "$tmp/out"
@@ -64,9 +73,11 @@ if left:
 open(sys.argv[2], "w", encoding="utf-8").write(text)
 PY
 chmod 755 "$tmp/out/setup.sh"
-(cd "$tmp/out" && sha256sum "suslik-$VERSION.tar.gz" setup.sh > SHA256SUMS)
+assets=("suslik-$VERSION.tar.gz" setup.sh)
+if [ -f "$tree/images.lock" ]; then cp "$tree/images.lock" "$tmp/out/images.lock"; assets+=(images.lock); fi
+(cd "$tmp/out" && sha256sum "${assets[@]}" > SHA256SUMS)
 
 mkdir -p "$OUT"
-cp "$tmp/out/suslik-$VERSION.tar.gz" "$tmp/out/setup.sh" "$tmp/out/SHA256SUMS" "$OUT/"
+for a in "${assets[@]}" SHA256SUMS; do cp "$tmp/out/$a" "$OUT/"; done
 chmod 755 "$OUT/setup.sh"
 cat "$OUT/SHA256SUMS"

@@ -4,8 +4,8 @@
 # or replaces assets (release-draft.yml builds them once) and edits only the notes of a release that
 # exists, keeping its draft state and pre-release flag. A tag made by release-draft.yml's GITHUB_TOKEN
 # starts no workflow, so for a pre-release made there this one (and images, install) does not run.
-# The same tag starts images.yml (build, scan; publish only if PUBLISH_IMAGES is "true") and
-# install.yml (the full install test).
+# The same tag starts images.yml (build and scan; with PUBLISH_IMAGES "true", it names the images
+# release-draft.yml pushed by digest vX.Y.Z and latest) and install.yml (the full install test).
 name: release
 
 on:
