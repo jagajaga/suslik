@@ -95,6 +95,9 @@ def scenarios : List (List Bytes) :=
     -- a subscription takes no monthly limit: refused, then sent once the limit is emptied
   , evs (ready .hetzner b!"claude-subscription" ++ [.setAnswer .monthlyLimit b!"20", create,
       .setAnswer .monthlyLimit [], create])
+    -- the import cap: a share with an API key is refused, then dollars are sent
+  , evs (ready .hetzner b!"anthropic-key" ++ [.setAnswer .importCap b!"20%", create,
+      .setAnswer .importCap b!"5/day", create])
     -- secrets the wire refuses (R13): not stored, so the create still lacks them
   , evs [.chooseCloud .hetzner] ++
       [ secret .cloudToken [], secret .cloudToken b!"tok en", secret .cloudToken b!"tok\"",

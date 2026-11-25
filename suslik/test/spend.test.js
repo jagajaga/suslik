@@ -11,7 +11,7 @@ import { SpendWatch, costOfEvent, monthOf, spendNotice } from '../src/spend.js';
 const NOV = Date.parse('2026-11-24T12:00:00Z');
 const DEC = Date.parse('2026-12-02T12:00:00Z');
 
-function setup ({ limitUsd = 100, provider = 'anthropic-key', ledgers = [], now = NOV } = {}) {
+function setup ({ limitUsd = 100, provider = 'anthropic-key', ledgers = [], now = NOV, importWindows = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-'));
   const agent = path.join(dir, 'openclaw-agent.sqlite');
   const a = new DatabaseSync(agent);
@@ -22,11 +22,16 @@ function setup ({ limitUsd = 100, provider = 'anthropic-key', ledgers = [], now 
     fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
     return f;
   });
+  let importLedger = '';
+  if (importWindows) {
+    importLedger = path.join(dir, 'ledger.json');
+    fs.writeFileSync(importLedger, JSON.stringify({ windows: importWindows }));
+  }
   const sent = [];
   const t = { now };
   const watch = new SpendWatch({
     db: openDb(':memory:'),
-    config: { spend: { limitUsd, provider, ledgerFiles, everyMs: 900_000 }, sources: { assistantMemory: agent } },
+    config: { spend: { limitUsd, provider, ledgerFiles, importLedger, everyMs: 900_000 }, sources: { assistantMemory: agent } },
     notify: async (userId, body) => { sent.push({ userId, body }); },
     clock: () => t.now,
   });
@@ -46,6 +51,12 @@ test('the ledger files add their usd for this month', async () => {
   const r = await watch.tick();
   assert.equal(r.spentUsd, 103);
   assert.equal(r.level, 'reached');
+});
+
+test('the memory import counts toward the month, its other windows do not', async () => {
+  const { watch } = setup({ importWindows: { 'month:2026-11': { spent: 12.5, reserved: 3 }, 'day:2026-11-24': { spent: 4, reserved: 0 }, 'month:2026-10': { spent: 50 } } });
+  const plain = setup();
+  assert.equal((await watch.tick()).spentUsd, (await plain.watch.tick()).spentUsd + 12.5);
 });
 
 test('each level notifies once per month', async () => {

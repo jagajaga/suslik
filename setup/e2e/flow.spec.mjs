@@ -83,7 +83,7 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
   expect(body.labels).toEqual({ suslik: 'setup' });
   const cc = readCloudConfig(body.user_data);
   expect(lines(cc.answers)).toEqual(lines([
-    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"',
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"', 'MEMORY_IMPORT_CAP="5/day"',
     `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
   ].join('\n')));
   expect(cc.runcmd).toContain("curl -fsSL 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
@@ -357,7 +357,7 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   expect(posts).toHaveLength(2);
   const second = readCloudConfig(JSON.parse(posts[1].body).user_data).answers;
   expect(lines(second)).toEqual(lines([
-    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="claude-subscription"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
+    `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="claude-subscription"', 'MEMORY_IMPORT_CAP="20%"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
   ].join('\n')));
 });
 
@@ -395,6 +395,7 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
   expect(posted[0].headers['content-type']).toBe('text/plain');
   expect(lines(posted[0].body)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
+    'MEMORY_IMPORT_CAP="5/day"',
   ].join('\n')));
   expect(posted[0].body).not.toContain(code);
 });
@@ -453,7 +454,9 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('ai-subscriptions').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.")).toBeVisible();
   await page.getByTestId('ai-choice-claude-subscription').click();
-  await expect(page.getByText('Memory graph stays off without an Anthropic or OpenAI API key.')).toBeVisible();
+  // the import runs on the subscription: its share is offered, and the optional key says what it is for
+  await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Lets the assistant save what you tell it to your memory as you chat.', { exact: false })).toBeVisible();
   await page.getByTestId('owner-name').fill(NAME);
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-server').fill('203.0.113.10');
@@ -481,7 +484,7 @@ test('other provider shows a cloud-init text with the answers', async ({ page, m
   const cc = readCloudConfig(text);
   expect(lines(cc.answers)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
-    `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
+    'MEMORY_IMPORT_CAP="5/day"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
   ].join('\n')));
   const code = codeOf(cc.runcmd);
   expect(code).toMatch(CODE_RE);

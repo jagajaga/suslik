@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AI_CHOICES, AI_GRAPH_OFF_LINE, AI_WARNING, aiModel, aiVisibleChoices, defaultTimeZone, valueOk } from '../src/ai.js';
+import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
 
 const KEY_A = 'sk-ant-' + 'a'.repeat(30), KEY_O = 'sk-' + 'b'.repeat(30);
 const good = { name: 'Zoe', tz: 'Europe/Berlin' };
@@ -30,19 +30,38 @@ test('no choice is told it needs an OpenAI key for the graph; the retired senten
   }
 });
 
-test('claude subscription offers an optional OpenAI key and says the graph stays off without one', () => {
-  assert.equal(AI_GRAPH_OFF_LINE, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+test('claude subscription offers an optional OpenAI key and says exactly what it is for', () => {
+  assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (optional)');
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /save what you tell it to your memory as you chat/);
+  assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_OPENAI_OPTIONAL_NOTE, /embed/i);    // embeddings are local
   const m = aiModel('claude-subscription', {});
   assert.equal(m.asksOpenaiOptional, true);
   assert.deepEqual(m.needs, []);
-  assert.equal(m.graphOffLine, AI_GRAPH_OFF_LINE);
-  assert.equal(aiModel('claude-subscription', { ...good, openaiKey: KEY_O }).graphOffLine, null);
+  assert.equal('graphOffLine' in m, false);                     // the import runs on the subscription: the graph is on
   assert.equal(aiModel('claude-subscription', { ...good, openaiKey: KEY_O }).ready, true);
   assert.equal(aiModel('claude-subscription', { ...good, openaiKey: 'nope' }).ready, false);
-  for (const c of ['anthropic-key', 'openai-key']) {
-    assert.equal(aiModel(c, {}).asksOpenaiOptional, false);
-    assert.equal(aiModel(c, {}).graphOffLine, null);
+  for (const c of ['anthropic-key', 'openai-key']) assert.equal(aiModel(c, {}).asksOpenaiOptional, false);
+});
+
+test('the memory import says what it reads, with what, and its cap: dollars for a key, a share for a subscription', () => {
+  const a = importModel('anthropic-key', {});
+  assert.equal(a.cap, '5/day');
+  assert.match(a.intro, /reads their whole history into your memory with Claude\. That costs tokens, so it stops at the cap/);
+  assert.match(a.note, /about 100 conversation-days a day/);
+  assert.equal(importModel('openai-key', { importUsd: '40', importPeriod: 'month' }).cap, '40/month');
+  assert.match(importModel('openai-key', { importUsd: '40', importPeriod: 'month' }).note, /about 130 conversation-days a day/);
+  assert.match(importModel('anthropic-key', { monthlyLimit: '50' }).note, /never takes more than 80% of your \$50 monthly limit/);
+  const s = importModel('claude-subscription', {});
+  assert.equal(s.cap, '20%');
+  assert.match(s.intro, /with your Claude subscription\. That uses your plan's weekly limit/);
+  assert.equal(importModel('claude-subscription', { importShare: '35' }).cap, '35%');
+  assert.equal(importModel('claude-subscription', { importShare: '99' }).cap, '20%');   // only the offered shares
+  assert.equal(importModel('chatgpt-subscription', {}), null);
+  for (const bad of ['0', '05', '1.5', '1234567', 'five']) {
+    assert.equal(importModel('anthropic-key', { importUsd: bad }).cap, null, bad);
+    assert.ok(aiModel('anthropic-key', { importUsd: bad }).errors.importUsd, bad);
   }
+  assert.equal(importModel('anthropic-key', { importUsd: '' }).cap, '5/day');           // empty: the default
 });
 
 test('openai-key does not ask a second key', () => {

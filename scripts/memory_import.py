@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The memory import: the graph feeders reading the owner's whole history (Telegram, WhatsApp, mail) into the
+graph with the AI the owner chose, under the cap the owner chose at setup (contract §1 MEMORY_IMPORT_CAP).
+
+The cap (config/instance.env):
+    MEMORY_IMPORT_CAP=5/day | 40/month    whole US dollars per local day or per calendar month (UTC, the month the
+                                          gateway's spend watch counts); API-key providers
+    MEMORY_IMPORT_CAP=20%                 the import's share of a Claude subscription's weekly limit; the installer
+                                          turns it into SUBSCRIPTION_FEEDER_SHARE_7D (graphiti-feeder/subscription_cap.py
+                                          enforces it, as on the first host)
+    empty                                 no cap of its own: an API key falls back to DEFAULT_CAP, a subscription to 20%
+With AI_MONTHLY_LIMIT_USD set, the import never takes more of a month than MONTHLY_SHARE of that limit less what the
+assistant already spent this month (the gateway's spend watch, read from its database), so the assistant keeps
+answering.
+
+Every feeder wrapper takes its pass's budget here first and settles it after (a shared ledger under a lock, like
+scripts/feeder_budget.py, over every window that applies at once):
+
+    memory_import.py reserve --source telegram --want-episodes 60     prints the episodes granted (0 = capped)
+    memory_import.py settle  --source telegram --reserved 60 --episodes 17
+    memory_import.py backlog --source telegram --episodes 12000 --in-graph 30000
+                                                                       what a dry run counted: still to send, and
+                                                                       already in the graph (the bar's "done")
+    memory_import.py status [--write]                                  the JSON GET /api/v1/memory-import serves
+
+On a subscription, or with no feeder module on, `reserve` grants what was asked (the subscription cap stops the
+feeders by itself). Files: data/memory-import/{ledger,progress,status}.json. Stdlib only: the wrappers run it on
+the host or in the scheduler's container.
+"""
+from __future__ import annotations
+
+import argparse
+import calendar
+import datetime as dt
+import fcntl
+import json
+import math
+import os
+import re
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIR = ROOT / "data" / "memory-import"
+SUBCAP_STATE = ROOT / "data" / "graph-subcap" / "state.json"
+
+CAP_RE = re.compile(r"^(?:([1-9][0-9]{0,5})/(day|month)|([1-9][0-9]?)%)$")
+DEFAULT_CAP = {"usd": 5, "period": "day"}
+DEFAULT_SHARE = 0.20
+MONTHLY_SHARE = 0.8              # of AI_MONTHLY_LIMIT_USD at most, less the assistant's own spend
+MIN_GRANT_USD = 0.02
+# What one episode (a chat's day, a mail correspondent's thread) costs to extract, by the graph's model: graphiti
+# makes about 7 model calls per episode (measured on the first host). DeepSeek's 0.02 is measured
+# (whatsapp_feeder.py); the others are estimates from its token counts at each provider's list price.
+# FEEDER_COST_PER_EPISODE overrides.
+COST_PER_EPISODE = {"deepseek-v4-flash": 0.02, "gpt-4o-mini": 0.01, "claude-haiku-5-5": 0.05}
+DEFAULT_COST_PER_EPISODE = 0.02
+# How many episodes the feeders get through in a day when nothing caps them (3 lanes at 1-2 a minute, for the
+# hours a daily run lasts). FEEDER_EPISODES_PER_DAY overrides.
+EPISODES_PER_DAY = 2000
+# A subscription's rate (episodes per week) is measured, never assumed: plans differ by 20x. The import's own share
+# of the week must have moved this much (two of its 0.01 steps), and 20 episodes been sent, before it says a time.
+MIN_MEASURED_SHARE = 0.02
+# The sources the apps list, with the module that turns each on and its job (config/jobs.toml).
+SOURCES = {"telegram": ("telegram", "telegram-incremental"), "whatsapp": ("whatsapp", "whatsapp-graph"),
+           "gmail": ("gmail", "gmail-incremental")}
+
+
+# ----------------------------------------------------------------------------- settings
+
+def settings(env=None) -> dict[str, str]:
+    """config/instance.env, the environment winning (config/instance_settings.py's rule)."""
+    sys.path.insert(0, str(ROOT / "config"))
+    import instance_settings
+    out = dict(instance_settings.load())
+    for k, v in (os.environ if env is None else env).items():
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
+            out[k] = v
+    return out
+
+
+def parse_cap(text: str) -> dict | None:
+    """'5/day' -> {'usd': 5, 'period': 'day'}; '20%' -> {'share': 0.2}; anything else -> None."""
+    m = CAP_RE.match((text or "").strip())
+    if not m:
+        return None
+    if m.group(3):
+        return {"share": int(m.group(3)) / 100}
+    return {"usd": int(m.group(1)), "period": m.group(2)}
+
+
+def subscription(s: dict[str, str]) -> bool:
+    return s.get("GRAPH_LLM_PROVIDER", "") == "claude-subscription"
+
+
+# The cap the owner sets in the apps (Memory ▸ Your cap), written by the Suslik server; it wins over the setup's
+# MEMORY_IMPORT_CAP and is read at every pass. Next to the subscription cap's state, which reads it too.
+OWNER_CAP = ROOT / "data" / "graph-subcap" / "owner-cap.json"
+
+
+def owner_cap(path: Path | None = None) -> dict | None:
+    p = Path(os.environ.get("MEMORY_IMPORT_OWNER_CAP") or path or OWNER_CAP)
+    try:
+        return parse_cap(str(json.loads(p.read_text(encoding="utf-8")).get("cap") or ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def cap_of(s: dict[str, str]) -> dict:
+    """The cap in force: the owner's (the app's, else the setup's), else the default for the kind of AI."""
+    cap = owner_cap() or parse_cap(s.get("MEMORY_IMPORT_CAP", ""))
+    if subscription(s):
+        share = cap["share"] if cap and "share" in cap else _float(s.get("SUBSCRIPTION_FEEDER_SHARE_7D"), DEFAULT_SHARE)
+        return {"share": round(share, 4)}
+    return cap if cap and "usd" in cap else dict(DEFAULT_CAP)
+
+
+def per_episode(s: dict[str, str]) -> float:
+    given = _float(s.get("FEEDER_COST_PER_EPISODE"), 0.0)
+    if given > 0:
+        return given
+    return COST_PER_EPISODE.get(s.get("GRAPH_LLM_MODEL", ""), DEFAULT_COST_PER_EPISODE)
+
+
+def sources_on(s: dict[str, str]) -> list[str]:
+    modules = {m.strip() for m in s.get("MODULES", "").split(",") if m.strip()}
+    return [src for src, (module, _) in SOURCES.items() if module in modules]
+
+
+def _float(v, default: float) -> float:
+    try:
+        f = float(v)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+# ----------------------------------------------------------------------------- windows and the ledger
+
+def windows(s: dict[str, str], now: float, assistant_usd: float = 0.0) -> list[tuple[str, float, str]]:
+    """[(window id, USD cap, why)] the next pass must fit in: the owner's cap ('cap') and, with a monthly limit,
+    what of it the import may take ('monthly-limit'). Days are local, months UTC. Empty on a subscription."""
+    if subscription(s):
+        return []
+    cap = cap_of(s)
+    local, utc = dt.datetime.fromtimestamp(now), dt.datetime.fromtimestamp(now, dt.timezone.utc)
+    out = []
+    if cap["period"] == "day":
+        out.append((f"day:{local:%Y-%m-%d}", float(cap["usd"]), "cap"))
+    else:
+        out.append((f"month:{utc:%Y-%m}", float(cap["usd"]), "cap"))
+    limit = _float(s.get("AI_MONTHLY_LIMIT_USD"), 0.0)
+    if limit > 0:
+        out.append((f"month:{utc:%Y-%m}", max(0.0, round(MONTHLY_SHARE * limit - assistant_usd, 4)), "monthly-limit"))
+    return out
+
+
+def window_end(window: str) -> float:
+    """When a window ends (unix seconds): local midnight for a day, the 1st of the next month (UTC) for a month."""
+    kind, _, ident = window.partition(":")
+    if kind == "day":
+        d = dt.datetime.strptime(ident, "%Y-%m-%d") + dt.timedelta(days=1)
+        return d.timestamp()
+    y, m = (int(x) for x in ident.split("-"))
+    y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return dt.datetime(y, m, 1, tzinfo=dt.timezone.utc).timestamp()
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_json(path: Path, d: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(d, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def _locked(d: Path):
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / ".lock", "a+") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def _ledger_windows(ledger: dict, keep: set[str]) -> dict:
+    """The ledger's windows still in use (a new day starts from zero; old ones are dropped)."""
+    w = ledger.get("windows") if isinstance(ledger.get("windows"), dict) else {}
+    return {k: {"spent": _float(v.get("spent"), 0.0), "reserved": max(0.0, _float(v.get("reserved"), 0.0))}
+            for k, v in w.items() if k in keep and isinstance(v, dict)}
+
+
+def reserve(d: Path, wins: list[tuple[str, float, str]], want_usd: float) -> tuple[float, str | None]:
+    """Grant up to want_usd of what every window leaves; (0, why) when one is used up. Spent + reserved never
+    passes any window's cap, whatever the feeders do at once."""
+    if not wins:
+        return want_usd, None
+    with _locked(d):
+        ledger = _load_json(d / "ledger.json")
+        ws = _ledger_windows(ledger, {w for w, _, _ in wins})
+        grant, why = want_usd, None
+        for w, cap, reason in wins:
+            e = ws.get(w, {"spent": 0.0, "reserved": 0.0})
+            left = round(cap - e["spent"] - e["reserved"], 4)
+            if left < grant:
+                grant, why = left, reason
+        grant = round(grant, 4)
+        if grant < MIN_GRANT_USD:
+            return 0.0, why
+        for w, _, _ in wins:
+            e = ws.setdefault(w, {"spent": 0.0, "reserved": 0.0})
+            e["reserved"] = round(e["reserved"] + grant, 4)
+        _save_json(d / "ledger.json", {"windows": ws})
+        return grant, None
+
+
+def settle(d: Path, wins: list[tuple[str, float, str]], reserved_usd: float, spent_usd: float | None) -> None:
+    """Release a reservation and book what the pass spent (None: unknown, the whole reservation counts)."""
+    if not wins:
+        return
+    with _locked(d):
+        ledger = _load_json(d / "ledger.json")
+        ws = _ledger_windows(ledger, {w for w, _, _ in wins})
+        for w, _, _ in wins:
+            e = ws.setdefault(w, {"spent": 0.0, "reserved": 0.0})
+            e["reserved"] = round(max(0.0, e["reserved"] - reserved_usd), 4)
+            e["spent"] = round(e["spent"] + (reserved_usd if spent_usd is None else spent_usd), 4)
+        _save_json(d / "ledger.json", {"windows": ws})
+
+
+def spent_in(d: Path, window: str) -> float:
+    e = (_load_json(d / "ledger.json").get("windows") or {}).get(window) or {}
+    return _float(e.get("spent"), 0.0) if isinstance(e, dict) else 0.0
+
+
+def assistant_month_usd(s: dict[str, str], now: float) -> float:
+    """What the assistant spent this month (UTC), as the gateway's spend watch counted it; 0 when unknown."""
+    db = Path(s.get("DATA_DIR", "")) / "suslik" / "data" / "suslik.sqlite"
+    if not s.get("DATA_DIR") or not db.exists():
+        return 0.0
+    month = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y-%m")
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute("SELECT value FROM spend_state WHERE key = ?", (f"usd:{month}",)).fetchone()
+        finally:
+            con.close()
+        return _float(row[0], 0.0) if row else 0.0
+    except sqlite3.Error:
+        return 0.0
+
+
+# ----------------------------------------------------------------------------- progress
+
+def record(d: Path, source: str, *, done: int = 0, left: int | None = None, in_graph: int | None = None,
+           now: float | None = None) -> dict:
+    """Add episodes sent, or set what a dry run counted: `left` to send and `in_graph`, what the feeder's own
+    watermarks say is in the graph already (the whole history, not only this import's sends). A count sets both,
+    so total = done + left is the source's whole history; sends between counts move `left` into `done`. A count
+    without `in_graph` (a feeder that does not report it) keeps `done`."""
+    now = time.time() if now is None else now
+    with _locked(d):
+        p = _load_json(d / "progress.json")
+        e = p.get(source) if isinstance(p.get(source), dict) else {}
+        e = {"done": int(e.get("done", 0)), "left": e.get("left"), "counted": e.get("counted"), "sent": e.get("sent"),
+             "in_graph": bool(e.get("in_graph"))}
+        if done:
+            e["done"] += done
+            e["sent"] = now
+            if isinstance(e["left"], int):
+                e["left"] = max(0, e["left"] - done)
+        if left is not None:
+            e["left"], e["counted"] = max(0, int(left)), now
+        if in_graph is not None:
+            e["done"], e["in_graph"] = max(0, int(in_graph)), True
+        p[source] = e
+        _save_json(d / "progress.json", p)
+        return e
+
+
+def next_run(s: dict[str, str], after: float) -> float:
+    """The first time an import job of a source that is on runs at or after `after` (local wall clock); `after`
+    itself when none is scheduled or the jobs manifest cannot be read."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import jobs
+        manifest = jobs.load()
+    except Exception:                    # noqa: BLE001 - an estimate only
+        return after
+    names = [SOURCES[src][1] for src in sources_on(s)]
+    cals = [c for n in names if n in manifest for c in manifest[n].calendars]
+    if not cals:
+        return after
+    t = dt.datetime.fromtimestamp(math.ceil(after / 60) * 60)
+    for _ in range(8 * 24 * 60):
+        if any(c.matches(t) for c in cals):
+            return t.timestamp()
+        t += dt.timedelta(minutes=1)
+    return after
+
+
+def subscription_rate(st: dict) -> float | None:
+    """Episodes a whole week of the subscription holds, measured from this window's import; None before enough."""
+    share, eps = _float(st.get("share"), 0.0), int(st.get("episodes") or 0)
+    if share < MIN_MEASURED_SHARE or eps < 20:
+        return None
+    return eps / share
+
+
+def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, assistant_usd: float = 0.0) -> dict:
+    """What GET /api/v1/memory-import answers (suslik/docs/API.md)."""
+    on = sources_on(s)
+    graph_off = s.get("GRAPH_STATE", "on").startswith("off")
+    progress = _load_json(d / "progress.json")
+    sub = subscription(s)
+    cap = cap_of(s)
+    rows, total, done, left, counted = [], 0, 0, 0, False
+    for src in on:
+        e = progress.get(src) if isinstance(progress.get(src), dict) else {}
+        n_done = int(e.get("done", 0))
+        n_left = e.get("left") if isinstance(e.get("left"), int) else None
+        if n_left is None:
+            continue
+        counted = True
+        rows.append({"id": src, "total": n_done + n_left, "done": n_done})
+        total, done, left = total + n_done + n_left, done + n_done, left + n_left
+    per_ep = per_episode(s)
+    throughput = _float(s.get("FEEDER_EPISODES_PER_DAY"), EPISODES_PER_DAY) or EPISODES_PER_DAY
+    paused_until, paused_reason, spent, seconds, usd = None, None, None, None, None
+    if sub:
+        st = subcap or {}
+        sys.path.insert(0, str(ROOT / "graphiti-feeder"))
+        import subscription_cap
+        cfg = subscription_cap.Config({"SUBSCRIPTION_FEEDER_SHARE_7D": str(cap["share"]),
+                                       "SUBSCRIPTION_HARD_STOP": s.get("SUBSCRIPTION_HARD_STOP", "")})
+        p = subscription_cap.pause_of(st, cfg, now) if st else None
+        if p:
+            paused_until, paused_reason = next_run(s, p[1] or now), "subscription"
+        if st.get("window") and now < _float(st.get("window"), 0.0):
+            spent = {"share": round(_float(st.get("share"), 0.0), 4)}
+        week = subscription_rate(st)
+        if week and left:
+            per_day = min(throughput, week * cap["share"] / 7)
+            seconds = int(left / per_day * 86400)
+    else:
+        wins = windows(s, now, assistant_usd)
+        for w, c, why in wins:
+            if c - spent_in(d, w) < MIN_GRANT_USD and left:
+                until = next_run(s, window_end(w))
+                if paused_until is None or until > paused_until:
+                    paused_until, paused_reason = until, why
+        spent = {"usd": round(spent_in(d, wins[0][0]), 2), "period": cap["period"]}
+        usd = round(left * per_ep, 2) if counted else None
+        if left:
+            per_day = cap["usd"] / per_ep / (1 if cap["period"] == "day" else 30.44)
+            limit = _float(s.get("AI_MONTHLY_LIMIT_USD"), 0.0)
+            if limit > 0:
+                per_day = min(per_day, MONTHLY_SHARE * limit / per_ep / 30.44)
+            per_day = min(per_day, throughput)
+            seconds = int(left / per_day * 86400) if per_day > 0 else None
+    if graph_off:
+        state = "off"
+    elif not counted:
+        state = "waiting"
+    elif left == 0:
+        state, paused_until, paused_reason, seconds = "done", None, None, 0
+    elif paused_until:
+        state = "paused"
+    else:
+        state = "importing"
+    return {
+        "state": state,
+        "ai": ("subscription" if sub else "api-key") if (s.get("AI_PROVIDER") or s.get("GRAPH_LLM_PROVIDER")) else None,
+        "cap": cap,
+        "sources": rows,
+        "episodes": {"total": total, "done": done, "left": left},
+        "estimate": {"seconds": seconds, "usd": usd},
+        "spent": spent,
+        "paused_until": int(paused_until) if paused_until else None,
+        "paused_reason": paused_reason,
+        "updated": int(now),
+    }
+
+
+def write_status(s: dict[str, str], d: Path, now: float) -> dict:
+    sub = subscription_cap_state() if subscription(s) else None
+    out = status(s, d, now, sub, assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0)
+    _save_json(d / "status.json", out)
+    return out
+
+
+def subscription_cap_state() -> dict:
+    return _load_json(Path(os.environ.get("SUBSCRIPTION_CAP_STATE") or SUBCAP_STATE))
+
+
+# ----------------------------------------------------------------------------- CLI
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="memory_import.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("reserve", help="print the episodes this pass may send (0 = capped; the reason on stderr)")
+    r.add_argument("--source", required=True)
+    r.add_argument("--want-episodes", type=int, required=True)
+    st = sub.add_parser("settle", help="book a pass: what it sent, and release its reservation")
+    st.add_argument("--source", required=True)
+    st.add_argument("--reserved", type=int, required=True, help="episodes `reserve` granted")
+    st.add_argument("--episodes", default="", help="episodes the pass sent; empty = unknown (the grant counts)")
+    b = sub.add_parser("backlog", help="what a dry run counted as still to send")
+    b.add_argument("--source", required=True)
+    b.add_argument("--episodes", type=int, required=True)
+    b.add_argument("--in-graph", type=int, default=None, help="episodes the dry run says are in the graph already")
+    s_ = sub.add_parser("status", help="print the status (and --write it for the gateway)")
+    s_.add_argument("--write", action="store_true")
+    a = ap.parse_args(argv)
+    s, now, d = settings(), time.time(), Path(os.environ.get("MEMORY_IMPORT_DIR") or DIR)
+    if a.cmd == "reserve":
+        per = per_episode(s)
+        wins = windows(s, now, assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0)
+        if not wins:                     # a subscription (its own cap stops the feeders): nothing to count here
+            print("all")
+            return 0
+        grant, why = reserve(d, wins, a.want_episodes * per)
+        eps = int(grant / per + 1e-9)
+        if grant - eps * per > 1e-6:     # whole episodes only: give back the rest of the grant
+            settle(d, wins, round(grant - eps * per, 4), 0.0)
+        if eps == 0:
+            print(f"memory import: {'your monthly AI limit' if why == 'monthly-limit' else 'your import cap'} "
+                  "is reached for now", file=sys.stderr)
+            write_status(s, d, now)
+        print(eps)
+    elif a.cmd == "settle":
+        per = per_episode(s)
+        sent = int(a.episodes) if a.episodes.strip() else None
+        settle(d, windows(s, now), a.reserved * per, None if sent is None else sent * per)
+        if sent is not None:
+            record(d, a.source, done=sent, now=now)
+        write_status(s, d, now)
+    elif a.cmd == "backlog":
+        record(d, a.source, left=a.episodes, in_graph=a.in_graph, now=now)
+        write_status(s, d, now)
+    else:
+        out = write_status(s, d, now) if a.write else status(
+            s, d, now, subscription_cap_state() if subscription(s) else None)
+        print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

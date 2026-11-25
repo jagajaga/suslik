@@ -116,6 +116,8 @@ def renderAnswers (ps : List Part) : Option Bytes := Part.renderList σ ps
 -- Linux: no SETUP_PAGE_ORIGIN, no fetch token
 #guard renderAnswers (linuxAnswersFile ((.monthlyLimit, b!"20") :: pub b!"openai-key") false)
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"openai-key\"\nAI_MONTHLY_LIMIT_USD=\"20\"\nOPENAI_API_KEY=\"sk-oa\"\n")
+#guard renderAnswers (linuxAnswersFile ((.importCap, b!"40/month") :: pub b!"openai-key") false)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"openai-key\"\nMEMORY_IMPORT_CAP=\"40/month\"\nOPENAI_API_KEY=\"sk-oa\"\n")
 -- what the installer reads back from the rendered file
 #guard (renderAnswers (answersFile (pub b!"anthropic-key") false true)).map parseEnvModel
   = some [ (b!"OWNER_NAME", zoe), (b!"OWNER_TZ", b!"Europe/Berlin")

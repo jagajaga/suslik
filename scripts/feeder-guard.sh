@@ -27,6 +27,14 @@
 #                                     share of the week and the 0.95 hard stop (feeder_cap_paused) are the only
 #                                     limits. (2026-11-25: the $40 guard, still charging $0.02/episode, stopped
 #                                     the WhatsApp lanes at a 0.09 share.)
+#   import_reserve SOURCE WANT        how many episodes this pass may send under the owner's memory-import cap
+#                                     (MEMORY_IMPORT_CAP and AI_MONTHLY_LIMIT_USD, scripts/memory_import.py), in
+#                                     $IMPORT_GRANT: "all" when no dollar cap applies (a subscription, which its own
+#                                     cap stops, or no cap at all), 0 when the cap is reached for now. Pass the number
+#                                     on as --max-episodes; "all" adds nothing.
+#   import_settle SOURCE OUT GRANT    book a pass: the episodes its output's `done:` line says it sent (the whole
+#                                     grant when it has none; OUT "-" = no pass ran, nothing sent) go to the import's
+#                                     ledger and progress (GET /api/v1/memory-import).
 #
 # Paths are relative to the repo dir (the wrappers cd there). FEEDER_PROC (default /proc) is for tests.
 
@@ -104,4 +112,20 @@ feeder_dollar_capped() {
   local p="${1:-${GRAPH_LLM_PROVIDER:-openai}}"
   p=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
   [ "$p" != "claude-subscription" ]
+}
+
+IMPORT_GRANT=""
+
+import_reserve() {
+  IMPORT_GRANT=$(python3 scripts/memory_import.py reserve --source "$1" --want-episodes "$2" 2>>"${LOG:-/dev/null}") \
+    || IMPORT_GRANT=all                  # a broken ledger is not a reason to stop the feeders
+  case "$IMPORT_GRANT" in all|0|[1-9]|[1-9]*[0-9]) ;; *) IMPORT_GRANT=all ;; esac
+}
+
+import_settle() {
+  local sent granted="$3"
+  [ "$2" = - ] && sent=0 || sent=$(sed -nE 's/^done: ([0-9]+) episode\(s\) ingested.*/\1/p; s/^aborted: stopped after ([0-9]+) ingested.*/\1/p' "$2" 2>/dev/null | tail -1)
+  [ "$granted" = all ] && granted=0
+  python3 scripts/memory_import.py settle --source "$1" --reserved "${granted:-0}" --episodes "${sent:-}" \
+    >/dev/null 2>>"${LOG:-/dev/null}" || true
 }

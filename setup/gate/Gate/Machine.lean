@@ -201,6 +201,35 @@ def limitOk : Bytes → Bool
   | [] => true
   | c :: rest => 49 ≤ c && c ≤ 57 && lenLe 6 rest && allBytes isDigit rest
 
+/-- The digits of a whole number `[1-9][0-9]{0,max}`. -/
+def wholeOk (max : Nat) : Bytes → Bool
+  | [] => false
+  | c :: rest => 49 ≤ c && c ≤ 57 && lenLe max rest && allBytes isDigit rest
+
+/-- Splits `v` at its first `b`: the part before and the part after. -/
+def splitAt (b : UInt8) : Bytes → Option (Bytes × Bytes)
+  | [] => none
+  | c :: rest =>
+    if c = b then some ([], rest)
+    else match splitAt b rest with
+      | some (x, y) => some (c :: x, y)
+      | none => none
+
+/-- `MEMORY_IMPORT_CAP` (contract §1): empty, dollars `[1-9][0-9]{0,5}/(day|month)`, or a share of the
+week `[1-9][0-9]?%`. -/
+def importCapDollars (v : Bytes) : Bool :=
+  match splitAt 47 v with
+  | some (n, per) => wholeOk 5 n && (Bytes.beq per b!"day" || Bytes.beq per b!"month")
+  | none => false
+
+def importCapShare (v : Bytes) : Bool :=
+  match splitAt 37 v with
+  | some (n, rest) => wholeOk 1 n && Bytes.beq rest []
+  | none => false
+
+def importCapOk (v : Bytes) : Bool :=
+  Bytes.beq v [] || importCapDollars v || importCapShare v
+
 def isOriginHostByte (c : UInt8) : Bool := isLower c || isDigit c || c = 46 || c = 45
 
 /-- The rest of `[a-z0-9.-]+(:[0-9]+)?` after its first byte. -/
@@ -230,6 +259,7 @@ def answerOk (k : AnswerKey) (v : Bytes) : Bool :=
     | .monthlyLimit => limitOk v
     | .setupPageOrigin => originOk v
     | .setupKeys => Bytes.beq v b!"yes"
+    | .importCap => importCapOk v
 
 def allAnswersOk : List (AnswerKey × Bytes) → Bool
   | [] => true
@@ -261,6 +291,17 @@ def limitFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
 only when some will come. -/
 def setupKeysFit (s : State) : Bool :=
   if present .setupKeys s.answers then anyFeature s.haveSecret else !anyFeature s.haveSecret
+/-- `MEMORY_IMPORT_CAP` fits `AI_PROVIDER` (contract §1): dollars with a key provider, a share of the
+week with Claude's subscription; empty with any. -/
+def importCapFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
+  match lookupAnswer .importCap pub with
+  | some v@(_ :: _) =>
+    match lookupAnswer .aiProvider pub with
+    | some prov =>
+      if importCapShare v then Bytes.beq prov b!"claude-subscription"
+      else Bytes.beq prov b!"anthropic-key" || Bytes.beq prov b!"openai-key"
+    | none => false
+  | _ => true
 
 /-- Every answer given passes contract §1, the required ones are there, and so are the AI
 secrets they name. -/
@@ -268,6 +309,7 @@ def answersReady (s : State) : Bool :=
   allAnswersOk s.answers && present .ownerName s.answers && present .ownerTz s.answers
     && present .aiProvider s.answers && aiSecretsOk s && limitFitsProvider s.answers
     && setupKeysFit s
+    && importCapFitsProvider s.answers
 
 /-! ## Sending -/
 

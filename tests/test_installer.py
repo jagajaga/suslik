@@ -618,6 +618,7 @@ NO_ANTHROPIC = {"ANTHROPIC_API_KEY": ""}
 CLAUDE_EXTRACTS = {"GRAPH_LLM_PROVIDER": "anthropic", "GRAPH_LLM_MODEL": "claude-haiku-5-5",
                    "GRAPH_LLM_BASE_URL": "https://api.anthropic.com",
                    "GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5"}
+SUBSCRIPTION_IMPORTS = {"GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_LLM_MODEL": "claude-haiku-5-5"}
 OPENAI_EXTRACTS = {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "gpt-4o-mini",
                    "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
                    "GRAPH_MCP_LLM_PROVIDER": "openai", "GRAPH_MCP_LLM_MODEL": "gpt-4o-mini"}
@@ -670,16 +671,37 @@ def test_gather_chatgpt_subscription_without_an_openai_key_turns_the_graph_off(t
     assert settings["GRAPH_STATE"] == "on" and _has(settings, OPENAI_EXTRACTS)
 
 
-def test_gather_claude_subscription_alone_cannot_extract(tmp_path, monkeypatch):
-    # graphiti's Anthropic client sends no OAuth beta header or Claude Code system block: no subscription-token path
+def test_gather_claude_subscription_imports_on_the_subscription(tmp_path, monkeypatch):
+    # the feeders extract on the subscription under its weekly share (subscription_llm.py); graphiti-mcp, which
+    # takes an API key only, gets OpenAI's when there is one
     settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC})
-    assert settings["GRAPH_STATE"] == "off-no-openai-key"
-    assert any(GRAPH_COPY in n and "OPENAI_API_KEY" in n for n in notes)
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, SUBSCRIPTION_IMPORTS)
+    assert settings["GRAPH_MCP_LLM_PROVIDER"] == "openai"
+    assert any("memory import" in n and "./install secret OPENAI_API_KEY" in n for n in notes)
+    settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC,
+                                                            "OPENAI_API_KEY": "sk-x"})
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, SUBSCRIPTION_IMPORTS) and not notes
+    assert settings["GRAPH_MCP_LLM_PROVIDER"] == "openai"
     settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription"})
     assert settings["GRAPH_STATE"] == "on" and _has(settings, CLAUDE_EXTRACTS)       # with an API key it extracts
+
+
+def test_the_import_cap_is_dollars_on_a_key_and_a_share_on_a_subscription(tmp_path, monkeypatch):
+    settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", "MEMORY_IMPORT_CAP": "40/month"})
+    assert settings["MEMORY_IMPORT_CAP"] == "40/month" and "SUBSCRIPTION_FEEDER_SHARE_7D" not in settings
     settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC,
-                                                        "OPENAI_API_KEY": "sk-x"})
-    assert settings["GRAPH_STATE"] == "on" and _has(settings, OPENAI_EXTRACTS)
+                                                        "MEMORY_IMPORT_CAP": "35%"})
+    assert settings["SUBSCRIPTION_FEEDER_SHARE_7D"] == "0.35"
+    for provider, cap in (("anthropic-key", "20%"), ("claude-subscription", "5/day"), ("openai-key", "5/week"),
+                          ("anthropic-key", "0/day"), ("anthropic-key", "5.5/day")):
+        assert ins.import_cap_errors(cap, provider), (provider, cap)
+        assert ins.validate_settings({"OWNER_NAME": "A", "OWNER_TZ": "UTC", "PROJECT_ROOT": "/a", "VAULT_HOST_DIR": "/b",
+                                      "DATA_DIR": "/c", "AI_PROVIDER": provider, "MEMORY_IMPORT_CAP": cap})
+    assert not ins.import_cap_errors("", "anthropic-key") and not ins.import_cap_errors("5/day", "openai-key")
+
+
+def test_a_new_install_feeds_telegram_in_day_key_mode():
+    assert ins.fresh_settings("/opt/bot", "/srv/bot", 1000, 1000, "998")["FEEDER_WATERMARK_MODE"] == "daykey"
 
 
 def test_gather_keeps_the_extraction_of_an_existing_install(tmp_path, monkeypatch):

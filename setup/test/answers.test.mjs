@@ -25,7 +25,15 @@ test('events use kind, setAnswer for answers and setSecret for keys', () => {
     { kind: 'setAnswer', key: 'aiProvider', value: 'anthropic-key' },
     { kind: 'setSecret', key: 'anthropicKey', value: KEY_A },
     { kind: 'setAnswer', key: 'monthlyLimit', value: '50' },
+    { kind: 'setAnswer', key: 'importCap', value: '5/day' },
   ]);
+});
+
+test('the import cap goes as the page showed it: dollars for a key, a share for a subscription, none for ChatGPT', () => {
+  const cap = (form) => find(answerEvents({ ...base, ...form }), 'importCap')?.value;
+  assert.equal(cap({ choice: 'anthropic-key', importUsd: '12', importPeriod: 'month' }), '12/month');
+  assert.equal(cap({ choice: 'claude-subscription', importShare: '35' }), '35%');
+  assert.throws(() => answerEvents({ ...base, choice: 'anthropic-key', importUsd: '1.5' }), /importUsd/);
 });
 
 test('only what the provider needs is sent', () => {

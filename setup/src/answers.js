@@ -12,7 +12,7 @@ function pageOrigin() {
 }
 
 // The events that carry the form into the gate (contract §1: the page sends only these).
-// form: { choice, name, tz, anthropicKey, openaiKey, monthlyLimit, cloud, prerelease, downloadToken (pre-release builds) }.
+// form: { choice, name, tz, anthropicKey, openaiKey, monthlyLimit, importUsd, importPeriod, importShare, cloud, prerelease, downloadToken (pre-release builds) }.
 // cloud is true only for the cloud path, the one that writes SETUP_PAGE_ORIGIN into cloud-init.
 const ANSWERS_ORIGIN_RE = new RegExp('^https://[a-z0-9.-]+(:\\d+)?$');
 
@@ -28,6 +28,8 @@ export function answerEvents(form) {
   // OPENAI_API_KEY: required for openai-key, optional for Claude's subscription, never asked with an Anthropic key.
   if (form.openaiKey && (form.choice === 'openai-key' || model.asksOpenaiOptional)) events.push({ kind: 'setSecret', key: 'openaiKey', value: form.openaiKey });
   if (model.asksLimit && form.monthlyLimit) events.push({ kind: 'setAnswer', key: 'monthlyLimit', value: form.monthlyLimit });
+  // MEMORY_IMPORT_CAP: always sent where the import has a cap, so the server keeps what the page showed
+  if (model.memoryImport?.cap) events.push({ kind: 'setAnswer', key: 'importCap', value: model.memoryImport.cap });
   if (form.cloud) {
     const origin = form.origin ?? pageOrigin();
     // Only an https origin can be SETUP_PAGE_ORIGIN; a page opened from disk ("null") or served

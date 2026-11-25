@@ -685,6 +685,8 @@ services:
       SUSLIK_NAMING_MODEL: ${SUSLIK_NAMING_MODEL:-}
       SUSLIK_NAMING_FALLBACK_MODEL: ${SUSLIK_NAMING_FALLBACK_MODEL:-}
       SUSLIK_AI_MONTHLY_LIMIT_USD: ${AI_MONTHLY_LIMIT_USD:-}
+      # the memory import's status for the apps (scripts/memory_import.py writes it; GET /api/v1/memory-import)
+      SUSLIK_MEMORY_IMPORT_DIR: /memory-import
       SUSLIK_SPEND_LEDGERS: /proactive/llm-usage.jsonl
       SUSLIK_SETUP_PAIRED_FILE: /setup-paired/paired
       # Uploads land in the assistant's inbound media (it reads them at the agent path); its media and
@@ -704,6 +706,7 @@ services:
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/agents/main/agent:/oc-agent
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/proactive:/proactive:ro
+      - ./data/memory-import:/memory-import:ro
     networks:
       suslik:
         ipv4_address: ${STACK_NET:-10.213.7}.106

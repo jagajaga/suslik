@@ -104,8 +104,13 @@ for containers the scheduler starts).
 - **State.** `GRAPH_STATE` (`config/instance.env`, set by the installer, passed to the gateway as
   `graph_state`) is `on`, `off-no-openai-key` (no key the extraction model can use) or
   `off-small-machine` (below about 3.8 GB of memory: the embedder is left out and the graph is off;
-  the rest runs). Extraction needs an Anthropic or an OpenAI API key; a Claude subscription alone
-  cannot extract.
+  the rest runs). graphiti-mcp (what the assistant saves while chatting) extracts with an Anthropic or an
+  OpenAI API key only; the importers' feeders also extract on a Claude subscription, under its weekly share
+  (`graphiti-feeder/subscription_cap.py`), so a subscription install has the graph on.
+- **The memory import.** Connecting Telegram, WhatsApp or mail starts reading their whole history into the
+  graph, under the owner's cap (`MEMORY_IMPORT_CAP`: dollars a day or a month, or a share of the week;
+  `scripts/memory_import.py`). The `memory-import` job counts what is left with the feeders' dry runs; the
+  apps show it from `GET /api/v1/memory-import`.
 - **Thresholds** tuned for voyage-4-nano's cosines: near-duplicate detection 0.94
   (`graphiti-feeder/fastpath.py`), fact merge 0.90 (`graphiti-feeder/consolidate.py`),
   cross-language topic merge 0.97 (`graph-tools/evidence.py`).

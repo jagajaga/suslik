@@ -30,6 +30,7 @@ import { registerTts } from './tts.js';
 import { SecureError, registerSecure } from './secure.js';
 import { registerMacUpdates } from './mac-updates.js';
 import { registerGraphs } from './graphs.js';
+import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
 import { registerCompression } from './compress.js';
@@ -182,7 +183,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -800,6 +801,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     });
     // Graphs (src/graphs.js): the owner's network, people, meetings, pulse and the graph's health and problems.
     registerGraphs(api, graphs, { graphState: config.setup.graphState });
+    // The memory import (src/memory-import.js): what is left to read into the graph, at what cost, and any pause.
+    registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

@@ -123,6 +123,7 @@ export function loadConfig (env = process.env) {
       limitUsd: Number(env.SUSLIK_AI_MONTHLY_LIMIT_USD) || 0,
       provider: env.SUSLIK_AI_PROVIDER || '',
       ledgerFiles: (env.SUSLIK_SPEND_LEDGERS || '').split(',').filter(Boolean),
+      importLedger: env.SUSLIK_MEMORY_IMPORT_DIR ? path.join(env.SUSLIK_MEMORY_IMPORT_DIR, 'ledger.json') : '',
       everyMs: 15 * 60_000,
     },
     setup: {
@@ -131,6 +132,8 @@ export function loadConfig (env = process.env) {
       /** The setup page's optional keys it was not given (scripts/setup_boot.py SETUP_FEATURES_OFF). */
       featuresOff: String(env.SUSLIK_SETUP_FEATURES_OFF || '').split(',').filter((k) => /^[A-Z][A-Z0-9_]*$/.test(k)),
     },
+    /** The host's memory-import status (scripts/memory_import.py writes status.json there); empty: none to show. */
+    memoryImportDir: env.SUSLIK_MEMORY_IMPORT_DIR || '',
     /**
      * Live meeting assistant (src/live.js): questions during a call and its meeting record go to the bot (OpenClaw, on
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.

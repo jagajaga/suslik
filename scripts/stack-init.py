@@ -508,7 +508,9 @@ def main(argv: list[str]) -> int:
               # user (the container runs as it) instead of being created by Docker as root
               os.path.join(get("DATA_DIR"), "memgraph", "data"), os.path.join(get("DATA_DIR"), "memgraph", "log"),
               os.path.join(ROOT, "graph-ui", "data"), os.path.join(ROOT, "openclaw", "people-registry"),
-              os.path.join(ROOT, "openclaw", "workspace")):
+              os.path.join(ROOT, "openclaw", "workspace"),
+              # the memory import's books, which the scheduler's jobs write and the gateway reads
+              os.path.join(ROOT, "data", "memory-import")):
         os.makedirs(d, exist_ok=True)
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:

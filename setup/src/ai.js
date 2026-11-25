@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI step and the owner fields: what is asked, what is refused. Pure; rendering is elsewhere.
 export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.";
-export const AI_GRAPH_OFF_LINE = 'Memory graph stays off without an Anthropic or OpenAI API key.';
+// Claude's subscription: the import of chats and mail runs on it; graphiti's own extraction (what the assistant
+// saves to memory while you chat) takes an API key only, so that is the one thing the optional OpenAI key is for.
+export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';
+export const AI_OPENAI_OPTIONAL_NOTE = 'Lets the assistant save what you tell it to your memory as you chat. Without it, your memory still fills from your chats and mail, on your subscription.';
 export const AI_LIMIT_NOTE = "Set the same limit in the provider's console; Suslik warns you before it is reached.";
 export const AI_CHOICES = [
   { id: 'anthropic-key', label: 'Anthropic API key', subscription: false },
@@ -45,6 +48,50 @@ const AI_TZ_RE = new RegExp('^[A-Za-z0-9_+/-]{1,64}$');
 const AI_ANTHROPIC_KEY_RE = new RegExp('^sk-ant-[A-Za-z0-9_-]{20,}$');
 const AI_OPENAI_KEY_RE = new RegExp('^sk-[A-Za-z0-9_-]{20,}$');
 const AI_LIMIT_RE = new RegExp('^[1-9][0-9]{0,6}$');
+const IMPORT_USD_RE = new RegExp('^[1-9][0-9]{0,5}$');
+
+// The memory import (contract §1 MEMORY_IMPORT_CAP): once Telegram, WhatsApp or mail is connected, the server reads
+// their whole history into the memory graph with the chosen AI. Its cap: dollars a day or a month for an API key,
+// a share of the week for Claude's subscription (scripts/memory_import.py).
+export const IMPORT_DEFAULT_USD = '5';
+export const IMPORT_DEFAULT_PERIOD = 'day';
+export const IMPORT_SHARES = ['10', '20', '35', '50'];
+export const IMPORT_DEFAULT_SHARE = '20';
+// What one conversation-day costs to read in, by the model the server extracts with (scripts/memory_import.py
+// COST_PER_EPISODE): Claude Haiku with an Anthropic key, gpt-4o-mini with an OpenAI key.
+export const IMPORT_COST_PER_DAY_OF_CHAT = { 'anthropic-key': 0.05, 'openai-key': 0.01 };
+const IMPORT_AI_NAMES = { 'anthropic-key': 'Claude', 'openai-key': 'OpenAI', 'claude-subscription': 'your Claude subscription' };
+
+/** The import's copy and answer for a choice; null where the import has no cap of its own (ChatGPT's). */
+export function importModel(choice, fields = {}) {
+  const by = IMPORT_AI_NAMES[choice];
+  if (!by) return null;
+  const intro = `Once you connect Telegram, WhatsApp or mail, your server reads their whole history into your memory with ${by}. `;
+  if (choice === 'claude-subscription') {
+    const share = IMPORT_SHARES.includes(str(fields.importShare)) ? str(fields.importShare) : IMPORT_DEFAULT_SHARE;
+    return {
+      kind: 'share', share, cap: share + '%', error: null,
+      intro: intro + 'That uses your plan\'s weekly limit, so the import takes at most the share you pick here and goes on when the week resets.',
+      note: `The assistant keeps the other ${100 - Number(share)}% of the week. Your apps show what is left and when the import is done.`,
+    };
+  }
+  const period = str(fields.importPeriod) === 'month' ? 'month' : IMPORT_DEFAULT_PERIOD;
+  const usd = str(fields.importUsd);
+  const error = usd !== '' && !IMPORT_USD_RE.test(usd) ? 'Enter whole US dollars, for example 5.' : null;
+  const amount = usd === '' ? IMPORT_DEFAULT_USD : usd;
+  const daysInPeriod = period === 'month' ? 30 : 1;
+  const dollars = Number(amount);
+  const perDay = error ? 0 : dollars / IMPORT_COST_PER_DAY_OF_CHAT[choice] / daysInPeriod;
+  const days = perDay >= 10 ? Math.round(perDay / 10) * 10 : Math.max(1, Math.round(perDay));
+  const limit = str(fields.monthlyLimit);
+  return {
+    kind: 'usd', usd: amount, period, cap: error ? null : `${amount}/${period}`, error,
+    intro: intro + `That costs tokens, so it stops at the cap you set here and goes on the next ${period}.`,
+    note: (error ? '' : `At $${amount} a ${period} that is about ${days.toLocaleString('en-US')} conversation-days a day. `)
+      + (AI_LIMIT_RE.test(limit) ? `It never takes more than 80% of your $${limit} monthly limit. ` : '')
+      + 'Your apps show what is left, how long it takes and what it costs.',
+  };
+}
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
@@ -57,6 +104,7 @@ export function aiModel(choice, fields = {}) {
   const keyChoice = !info.subscription;
   const needs = choice === 'anthropic-key' ? ['anthropicKey'] : choice === 'openai-key' ? ['openaiKey'] : [];
   // The memory graph's model runs on the server: only Claude's subscription has no key of its own, so it may take an optional OpenAI key.
+  // (it is for what the assistant saves while chatting: AI_OPENAI_OPTIONAL_NOTE)
   const askOpenaiOptional = choice === 'claude-subscription';
   const name = str(fields.name), tz = str(fields.tz);
   const anthropicKey = str(fields.anthropicKey), openaiKey = str(fields.openaiKey), monthlyLimit = str(fields.monthlyLimit);
@@ -67,6 +115,8 @@ export function aiModel(choice, fields = {}) {
   if (anthropicKey !== '' && !AI_ANTHROPIC_KEY_RE.test(anthropicKey)) errors.anthropicKey = "That doesn't look like an Anthropic API key (it starts with sk-ant-).";
   if (openaiKey !== '' && !AI_OPENAI_KEY_RE.test(openaiKey)) errors.openaiKey = "That doesn't look like an OpenAI API key (it starts with sk-).";
   if (keyChoice && monthlyLimit !== '' && !AI_LIMIT_RE.test(monthlyLimit)) errors.monthlyLimit = 'Enter whole US dollars, for example 50.';
+  const memoryImport = importModel(choice, fields);
+  if (memoryImport?.error) errors.importUsd = memoryImport.error;
   const missing = [];
   if (name.trim() === '') missing.push('name');
   if (tz === '') missing.push('tz');
@@ -77,7 +127,7 @@ export function aiModel(choice, fields = {}) {
     needs,
     askOpenaiForGraph: false,
     asksOpenaiOptional: askOpenaiOptional,
-    graphOffLine: askOpenaiOptional && openaiKey === '' ? AI_GRAPH_OFF_LINE : null,
+    memoryImport,
     warning: info.subscription ? AI_WARNING : null,
     asksLimit: keyChoice,
     limitLink: AI_LIMIT_LINKS[choice] ?? null,

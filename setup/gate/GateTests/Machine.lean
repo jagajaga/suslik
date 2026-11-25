@@ -102,6 +102,20 @@ def refuses (e : Event) : Bool :=
 #guard !refuses (.setAnswer .monthlyLimit b!"1234567")
 #guard !refuses (.setAnswer .monthlyLimit [])
 #guard !refuses (.setAnswer .setupPageOrigin b!"https://localhost:8443")
+-- MEMORY_IMPORT_CAP: dollars a day or a month, or a share of the week
+#guard !refuses (.setAnswer .importCap b!"5/day")
+#guard !refuses (.setAnswer .importCap b!"123456/month")
+#guard importCapOk b!"20%" && importCapOk b!"9%"
+#guard !refuses (.setAnswer .importCap [])
+#guard refuses (.setAnswer .importCap b!"0/day")
+#guard refuses (.setAnswer .importCap b!"1234567/day")
+#guard refuses (.setAnswer .importCap b!"5/week")
+#guard refuses (.setAnswer .importCap b!"5/day/")
+#guard refuses (.setAnswer .importCap b!"/day")
+#guard !importCapOk b!"100%"
+#guard !importCapOk b!"0%"
+#guard !importCapOk b!"20%%"
+#guard refuses (.setAnswer .importCap b!"5")
 -- OWNER_NAME, OWNER_TZ and AI_PROVIDER are required; SETUP_PAGE_ORIGIN and the limit are not
 def without (k : AnswerKey) : List Event :=
   (ready .hetzner).filter (fun | .setAnswer k' _ => k' != k | _ => true)
@@ -131,6 +145,13 @@ def readyWithout (k : SecretKind) (ai : Bytes) : List Event :=
 #guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .monthlyLimit b!"20", create])).isEmpty
 #guard (posts (readyWithout .anthropicKey b!"chatgpt-subscription" ++ [.setAnswer .monthlyLimit b!"20", create])).isEmpty
 #guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .monthlyLimit [], create])).length = 1
+-- MEMORY_IMPORT_CAP fits AI_PROVIDER: dollars with a key, a share with Claude's subscription
+#guard (posts (ready .hetzner b!"anthropic-key" ++ [.setAnswer .importCap b!"5/day", create])).length = 1
+#guard (posts (ready .hetzner b!"anthropic-key" ++ [.setAnswer .importCap b!"20%", create])).isEmpty
+#guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .importCap b!"20%", create])).length = 1
+#guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .importCap b!"5/day", create])).isEmpty
+#guard (posts (readyWithout .anthropicKey b!"chatgpt-subscription" ++ [.setAnswer .importCap b!"20%", create])).isEmpty
+#guard (posts (readyWithout .anthropicKey b!"claude-subscription" ++ [.setAnswer .importCap [], create])).length = 1
 -- the order the answers come in does not matter
 #guard (posts ([.setAnswer .monthlyLimit b!"20"] ++ readyWithout .anthropicKey b!"claude-subscription" ++ [create])).isEmpty
 #guard (posts (readyWithout .cloudToken b!"anthropic-key" ++ [create])).isEmpty

@@ -44,8 +44,8 @@ export function spendNotice ({ level, spentUsd, limitUsd, provider, month }) {
   return {
     title: reached ? `AI spending: you reached your $${limit} monthly limit` : `AI spending: $${spent} of your $${limit} monthly limit`,
     body: reached
-      ? `The assistant has used about $${spent} this month, which is your $${limit} limit at ${name}. It stops answering until you raise the limit or the month ends.`
-      : `The assistant has used about $${spent} of the $${limit} monthly limit you set at ${name}. When the limit is reached the assistant stops answering; raise it there to keep it going.`,
+      ? `The assistant and the memory import have used about $${spent} this month, which is your $${limit} limit at ${name}. It stops answering until you raise the limit or the month ends.`
+      : `The assistant and the memory import have used about $${spent} of the $${limit} monthly limit you set at ${name}. When the limit is reached the assistant stops answering; raise it there to keep it going.`,
     kind: 'spend',
     priority: reached ? 'high' : 'normal',
     dedupe: `spend-${level}-${month}`,
@@ -125,12 +125,23 @@ export class SpendWatch {
     return sum;
   }
 
+  /** What the memory import spent this month (scripts/memory_import.py books it under "month:YYYY-MM" when a monthly limit is set). */
+  #importUsd (month) {
+    const file = this.config.spend.importLedger;
+    if (!file) return 0;
+    try {
+      const usd = JSON.parse(fs.readFileSync(file, 'utf8'))?.windows?.[`month:${month}`]?.spent;
+      return typeof usd === 'number' && Number.isFinite(usd) && usd > 0 ? usd : 0;
+    } catch { return 0; }
+  }
+
   async tick () {
     if (!this.enabled) return null;
     const now = this.clock();
     const month = monthOf(now);
     try { this.#scanAgent(now); } catch (e) { this.log(`spend: agent database: ${e.message}`); }
-    const spentUsd = this.#get(`usd:${month}`) + this.#ledgerUsd(month);
+    // The assistant's own (agent rows: the spend_state the memory import reads back) plus proactive's and the import's.
+    const spentUsd = this.#get(`usd:${month}`) + this.#ledgerUsd(month) + this.#importUsd(month);
     const ratio = spentUsd / this.limitUsd;
     const level = ratio >= 1 ? 'reached' : ratio >= 0.8 ? 'warn' : 'none';
     if (level !== 'none' && !this.#get(`said:${level}:${month}`)) {

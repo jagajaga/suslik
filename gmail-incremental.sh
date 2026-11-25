@@ -16,6 +16,7 @@ set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
 . config/instance_settings.sh || exit 1
+. scripts/feeder-guard.sh || exit 1
 
 G="${DATA_DIR:?set DATA_DIR in config/instance.env}/gmail"
 LOG="$G/incremental.log"
@@ -29,6 +30,7 @@ WINDOW="${GMAIL_SYNC_WINDOW:-newer_than:4d}"
 # shard i owns its own day-key watermark file gmail-feeder-state-shard-i.json.
 # Changing N reassigns correspondents and desyncs every watermark -> keep at 8.
 N="${GMAIL_FEED_SHARDS:-8}"
+PASS_EPISODES="${GMAIL_PASS_EPISODES:-100}"   # a shard's share of the memory-import cap (only when a dollar cap applies)
 # Extraction model for NEW content — matches the backfill/shards: DeepSeek via its
 # OpenAI-compatible API (embeddings: the stack's embedder). Cheap, no Anthropic cap.
 LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
@@ -51,17 +53,25 @@ done
 # 2) Feed the new mail into the graph. Day-key watermark -> only days not already
 #    in the graph are ingested; fully resumable. N disjoint shards, run to completion.
 echo "[$(date '+%F %T')] feed -> graph ($N shards)" >> "$LOG"
-pids=()
+pids=() grants=()
 for i in $(seq 0 $((N-1))); do
+  # each shard's share of the memory-import cap (API keys only; "all" otherwise: feeder-guard.sh import_reserve)
+  import_reserve gmail "$PASS_EPISODES"
+  grants[i]=$IMPORT_GRANT
+  [ "$IMPORT_GRANT" != 0 ] || { echo "[$(date '+%F %T')]   shard $i: the memory-import cap is reached" >> "$LOG"; continue; }
+  max=(); [ "$IMPORT_GRANT" = all ] || max=(--max-episodes "$IMPORT_GRANT")
   timeout 5400 docker-compose --profile feeder run --rm --no-deps \
     "${LLM_ENV[@]}" \
     -e GMAIL_STATE_FILE=/state/gmail-feeder-state-shard-${i}.json \
-    gmail-feeder --all-accounts --shard ${i}/${N} \
+    gmail-feeder --all-accounts --shard ${i}/${N} ${max[@]+"${max[@]}"} \
     >"$G/feed-shard-${i}.log" 2>&1 </dev/null &
   pids+=($!)
   sleep 2   # stagger sink inits so N schema-create calls don't hit the graph at once
 done
-wait "${pids[@]}"
+[ "${#pids[@]}" = 0 ] || wait "${pids[@]}"
+for i in $(seq 0 $((N-1))); do
+  [ "${grants[i]}" = 0 ] || import_settle gmail "$G/feed-shard-${i}.log" "${grants[i]}"
+done
 
 # Reap any container a killed `timeout` may have orphaned.
 docker ps -q --filter name=gmail-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true

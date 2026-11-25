@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The done screen. The pure model (links, countdown, texts) is separate from the DOM
 // rendering so the model is tested without a document. renderDone takes the shared UI
-// helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js, ai.js's
-// constant and keys.js's catalog.
+// helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js and keys.js's
+// catalog.
 import { qrMatrix, qrSvg } from './qr.js';
-import { AI_GRAPH_OFF_LINE } from './ai.js';
 import { KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
@@ -13,7 +12,7 @@ export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
-export const DONE_GRAPH_OFF_TEXT = AI_GRAPH_OFF_LINE;
+export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
 export const DONE_FEATURES_OFF_TEXT = 'These stay off until you add their keys: ';
 export const DONE_EXPIRED_TEXT =

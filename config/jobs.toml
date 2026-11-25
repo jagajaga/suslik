@@ -95,6 +95,16 @@ run = ["./maps-graph-incremental.sh"]
 runner = "host"
 systemd = "maps-graph"
 
+# The memory import's status for the apps (GET /api/v1/memory-import): what is still to send from each source
+# that is on (its feeder's dry run, once a day), what was sent, and whether the owner's cap pauses it.
+# scripts/memory_import.py; the feeders book their passes there themselves.
+[jobs.memory-import]
+module = "core"
+every = "15m"
+run = ["scripts/memory-import.sh"]
+timeout = "3h"
+catch_up = true
+
 # ── backup ───────────────────────────────────────────────────────────────────────────
 # On the first host a systemd timer running on the host itself. Under the scheduler the same
 # script starts restic, rclone and the restore test's Memgraph as this stack's own containers.

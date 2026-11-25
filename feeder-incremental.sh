@@ -12,6 +12,9 @@
 # free memory first (scripts/feeder-guard.sh). TG_LANES=1 is the old one-feeder run.
 # Log: incremental.log (each pass's output as a block, plus "lane N pass P rc=..." lines);
 # the pass now running: /tmp/feeder-tg.*/laneN.out.
+# Cost: on an API key every pass first takes its budget from the owner's memory-import cap (MEMORY_IMPORT_CAP,
+# AI_MONTHLY_LIMIT_USD: scripts/memory_import.py via feeder-guard.sh's import_reserve); a lane stops once it is
+# reached, and the next run goes on. On the Claude subscription the subscription cap stops the lanes instead.
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
@@ -30,12 +33,14 @@ INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-${GRAPH_LLM_PROVIDER:-openai}}"   # claude
 INC_LLM_MODEL="${INC_LLM_MODEL:-${GRAPH_LLM_MODEL:-deepseek-v4-flash}}"
 INC_LLM_BASE_URL="${INC_LLM_BASE_URL:-${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}}"
 LANES="${TG_LANES:-3}"
-PASS_S="${TG_PASS_S:-7200}"      # a pass is capped at 2 h; it stops by itself between days 10 min before
+PASS_S="${TG_PASS_S:-7200}"
+PASS_EPISODES="${TG_PASS_EPISODES:-100}"   # a pass's share of the memory-import cap (only when a dollar cap applies)      # a pass is capped at 2 h; it stops by itself between days 10 min before
 PROJECT=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)
 PROJECT="${PROJECT:-$(basename "$PWD")}"
 
-# Only run once day-key is actually deployed (the marker is written by deploy-daykey.sh).
-[ -f .daykey-deployed ] || { log "day-key not deployed yet; skipping"; exit 0; }
+# Only run once day-key is actually deployed: the marker written by deploy-daykey.sh on the first host, or a
+# new install, whose graph starts in day-key mode (the installer writes FEEDER_WATERMARK_MODE=daykey).
+[ -f .daykey-deployed ] || [ "${FEEDER_WATERMARK_MODE:-}" = daykey ] || { log "day-key not deployed yet; skipping"; exit 0; }
 
 exec 9>./.incremental.lock
 flock -n 9 || { log "previous incremental still running; skipping"; exit 0; }
@@ -60,19 +65,27 @@ lane() {
   local i=$1 pass rc done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$1"
   for pass in $(seq 1 12); do
     if feeder_cap_paused "$INC_LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
-    feeder_wait_resources 3600 || { log "lane $i: host busy for 1 h ($FEEDER_RESOURCES_WHY); the next run resumes"; break; }
-    feeder_slot_acquire 21600 || { log "lane $i: no feeder slot free for 6 h; the next run resumes"; break; }
+    import_reserve telegram "$PASS_EPISODES"
+    [ "$IMPORT_GRANT" != 0 ] || { log "lane $i stop: the memory-import cap is reached (resumes when it allows)"; break; }
+    max=(); [ "$IMPORT_GRANT" = all ] || max=(--max-episodes "$IMPORT_GRANT")
+    if ! feeder_wait_resources 3600; then
+      log "lane $i: host busy for 1 h ($FEEDER_RESOURCES_WHY); the next run resumes"; import_settle telegram - "$IMPORT_GRANT"; break
+    fi
+    if ! feeder_slot_acquire 21600; then
+      log "lane $i: no feeder slot free for 6 h; the next run resumes"; import_settle telegram - "$IMPORT_GRANT"; break
+    fi
     docker rm -f "$cname" >/dev/null 2>&1 || true
     timeout "$PASS_S" docker-compose --profile "$INC_PROFILE" run --rm --no-deps --name "$cname" \
       -e FEEDER_LLM_PROVIDER="$INC_LLM_PROVIDER" -e FEEDER_LLM_MODEL="$INC_LLM_MODEL" \
       -e FEEDER_LLM_BASE_URL="$INC_LLM_BASE_URL" \
       -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) \
-      "$INC_SERVICE" --all >"$out" 2>&1 </dev/null
+      "$INC_SERVICE" --all ${max[@]+"${max[@]}"} >"$out" 2>&1 </dev/null
     rc=$?
     docker stop -t 5 "$cname" >/dev/null 2>&1 || true     # after a time-out the container outlives its client
     feeder_slot_release
     ( flock 7; cat "$out" >> "$LOG" ) 7>./.incremental-log.lock
+    import_settle telegram "$out" "$IMPORT_GRANT"
     done_line=$(grep -E '^(done|aborted):' "$out" | tail -1)
     log "lane $i pass $pass rc=$rc: $done_line"
     if [ "$rc" = 0 ] && printf '%s' "$done_line" | grep -qE '^done: 0 episode' \

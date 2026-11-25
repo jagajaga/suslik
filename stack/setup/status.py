@@ -25,7 +25,7 @@ LOG_LINES = 40
 LOG_BYTES = 65536
 MAX_BODY = 8192
 ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_MONTHLY_LIMIT_USD",
-               "SETUP_KEYS")
+               "SETUP_KEYS", "MEMORY_IMPORT_CAP")
 # The page's optional "More features" keys (setup/src/keys.js, the gate's FeatureKey.envName; a test keeps
 # them equal). They come in their own POST /setup/keys, only while the action is `keys`.
 FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",

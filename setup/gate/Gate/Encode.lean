@@ -90,6 +90,7 @@ inductive AnswerKey
   /-- `SETUP_KEYS=yes`: the page sends "More features" keys to the server once it asks for
   them (`POST /setup/keys`); `answersReady` requires it exactly when a feature key is given. -/
   | setupKeys
+  | importCap
   deriving DecidableEq
 
 def AnswerKey.name : AnswerKey → Bytes
@@ -99,6 +100,7 @@ def AnswerKey.name : AnswerKey → Bytes
   | .monthlyLimit => b!"AI_MONTHLY_LIMIT_USD"
   | .setupPageOrigin => b!"SETUP_PAGE_ORIGIN"
   | .setupKeys => b!"SETUP_KEYS"
+  | .importCap => b!"MEMORY_IMPORT_CAP"
 
 /-- Whether `v` may be sent as the answer `k`. -/
 def answerValueOk : AnswerKey → Bytes → Bool
@@ -155,21 +157,21 @@ def answerEntries (keys : List AnswerKey) (pub : List (AnswerKey × Bytes))
       (if withFetch then [.fetchToken] else [])))
 
 /-- The cloud-init answers file (contract §1): `OWNER_NAME`, `OWNER_TZ`, `AI_PROVIDER`,
-`AI_MONTHLY_LIMIT_USD`, `SETUP_PAGE_ORIGIN` as given in `pub` (absent ones left out), then
+`AI_MONTHLY_LIMIT_USD`, `MEMORY_IMPORT_CAP`, `SETUP_PAGE_ORIGIN` as given in `pub` (absent ones left out), then
 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` as secrets by `AI_PROVIDER` (`aiKeys`), then
 `SUSLIK_FETCH_TOKEN` (a secret) when `withFetch`. Nothing else: no `SETUP_CODE` (contract §2), and
 `MODULES`, `START`, `SUSLIK_PUBLIC_NAME` and the rest are the server's to fill in. The values in
 `pub` are expected to have passed `answerValueOk`. -/
 def answersFile (pub : List (AnswerKey × Bytes)) (withOpenai withFetch : Bool) : List Part :=
   envParts (answerEntries
-    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .setupPageOrigin, .setupKeys] pub withOpenai
-    withFetch)
+    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .importCap, .setupPageOrigin, .setupKeys] pub
+    withOpenai withFetch)
 
 /-- The answers a Linux server is sent by `POST /setup/answers` (contract §3): the same file
 without `SETUP_PAGE_ORIGIN` and `SUSLIK_FETCH_TOKEN`. -/
 def linuxAnswersFile (pub : List (AnswerKey × Bytes)) (withOpenai : Bool) : List Part :=
-  envParts (answerEntries [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .setupKeys] pub withOpenai
-    false)
+  envParts (answerEntries [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .importCap, .setupKeys] pub
+    withOpenai false)
 
 /-! ## The "More features" keys -/
 

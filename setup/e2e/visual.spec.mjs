@@ -80,6 +80,24 @@ const STATES = {
     await page.getByTestId('ai-subscriptions').click();
     await expect(page.getByText('Subscription sign-in is not an officially supported way')).toBeVisible();
   },
+  // The memory import's cap: dollars on an API key (with a monthly limit), a share of the week on a subscription.
+  importkey: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    await page.getByTestId('ai-monthly-limit').fill('50');
+    await page.getByTestId('ai-import-period').selectOption('month');
+    await page.getByTestId('ai-import-usd').fill('40');
+    await expect(page.getByTestId('ai-import-note')).toContainText('$40 a month');
+  },
+  importsub: async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await page.getByTestId('ai-subscriptions').click();
+    await page.getByTestId('ai-choice-claude-subscription').click();
+    await page.getByTestId('ai-import-share-20').waitFor();
+    await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
+  },
   progress: async (page) => {
     await created(page, [FAILED]);
     await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });

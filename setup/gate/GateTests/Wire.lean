@@ -57,7 +57,6 @@ def everyInput : List Input :=
 #guard decodeInput [1, 1, 0] |>.isNone
 #guard decodeInput [3, 7, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [4, 8, 0, 0, 0, 0] |>.isNone
-#guard decodeInput [4, 6, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 15, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 26, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 1, 2, 0, 0, 0, 97] |>.isNone

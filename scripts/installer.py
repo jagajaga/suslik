@@ -242,6 +242,8 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
         # the new install has
         # a new vault is small; the sync module's safety floor is for an established one
         "RECONCILE_MIN_FS_FILES": "1",
+        # a new graph starts in day-key mode (feeder.py): every day not yet in the graph is sent, whenever it arrives
+        "FEEDER_WATERMARK_MODE": "daykey",
     }
 
 
@@ -278,6 +280,7 @@ def validate_settings(s: dict[str, str]) -> list[str]:
         errors.append("bad value for AI_PROVIDER: " + subscription_signin.CHATGPT_UNAVAILABLE)
     if s.get("AI_MONTHLY_LIMIT_USD", "") and not re.fullmatch(r"[1-9]\d{0,6}", s["AI_MONTHLY_LIMIT_USD"]):
         errors.append("AI_MONTHLY_LIMIT_USD must be a whole number of dollars, 1 or more (or empty for no limit)")
+    errors += import_cap_errors(s.get("MEMORY_IMPORT_CAP", ""), s.get("AI_PROVIDER", ""))
     name = s.get("SUSLIK_PUBLIC_NAME", "")
     if name:
         if not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}", name):
@@ -320,6 +323,34 @@ def csv(value: str) -> list[str]:
 
 
 AI_PROVIDERS = ("anthropic-key", "openai-key", "claude-subscription", "chatgpt-subscription")
+# Contract §1 MEMORY_IMPORT_CAP: dollars a day or a month for an API key, a share of the week for Claude's
+# subscription (scripts/memory_import.py reads it; the subscription's goes to SUBSCRIPTION_FEEDER_SHARE_7D).
+IMPORT_CAP_USD_RE = re.compile(r"[1-9]\d{0,5}/(day|month)")
+IMPORT_CAP_SHARE_RE = re.compile(r"[1-9]\d?%")
+
+
+def import_cap_errors(cap: str, provider: str) -> list[str]:
+    if not cap:
+        return []
+    if IMPORT_CAP_USD_RE.fullmatch(cap):
+        if provider in ("claude-subscription", "chatgpt-subscription"):
+            return ["MEMORY_IMPORT_CAP in dollars is for an API key; on a subscription give a share such as 20%"]
+        return []
+    if IMPORT_CAP_SHARE_RE.fullmatch(cap):
+        if provider != "claude-subscription":
+            return ["MEMORY_IMPORT_CAP as a share of the week is for a Claude subscription; with an API key give "
+                    "dollars such as 5/day or 40/month"]
+        return []
+    return ["MEMORY_IMPORT_CAP must be whole dollars a day or a month (5/day, 40/month) or, on a Claude "
+            "subscription, a share of the week (20%)"]
+
+
+def import_cap_settings(cap: str) -> dict[str, str]:
+    """What MEMORY_IMPORT_CAP sets besides itself: a subscription's share for its cap."""
+    if IMPORT_CAP_SHARE_RE.fullmatch(cap or ""):
+        return {"SUBSCRIPTION_FEEDER_SHARE_7D": f"{int(cap[:-1]) / 100:.2f}"}
+    return {}
+
 
 
 def offered_providers() -> tuple[str, ...]:
@@ -343,6 +374,9 @@ def no_key_note(key: str) -> str:
 
 
 NO_OPENAI_NOTE = no_key_note("OPENAI_API_KEY")
+SUBSCRIPTION_GRAPH_NOTE = ("the memory import reads your chats and mail into the graph on your Claude subscription; "
+                           "what the assistant saves to memory while you chat needs an API key ({key}), and waits "
+                           "for one: ./install secret {key}")
 # The graph embeds only with the stack's own embedder (embedder/: voyage-4-nano, 1024 dimensions, on the
 # CPU). These settings chose another embedder once; a value left in config/instance.env is refused.
 EMBEDDING_SETTINGS = ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_BASE_URL")
@@ -382,6 +416,15 @@ EXTRACTION_SETTINGS = {
 }
 
 
+# The importers' extraction on a Claude subscription (graphiti-feeder/subscription_llm.py).
+SUBSCRIPTION_IMPORT = {"GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_LLM_MODEL": GRAPH_ANTHROPIC_MODEL,
+                       "GRAPH_LLM_BASE_URL": "https://api.anthropic.com"}
+
+
+def imports_on_subscription(settings: dict[str, str]) -> bool:
+    return settings.get("GRAPH_LLM_PROVIDER", "") == "claude-subscription"
+
+
 def extraction_provider(settings: dict[str, str]) -> str:
     """Who extracts for graphiti-mcp: anthropic when the settings say so, else OpenAI (the server's default)."""
     return "anthropic" if settings.get("GRAPH_MCP_LLM_PROVIDER") == "anthropic" else "openai"
@@ -396,6 +439,8 @@ def graph_keys(settings: dict[str, str]) -> list[str]:
 def graph_notes(secrets_set: set[str], settings: dict[str, str], copy: bool) -> list[str]:
     """Why the graph is off for want of its extraction key, if it is."""
     missing = [k for k in graph_keys(settings) if k not in secrets_set]
+    if imports_on_subscription(settings):
+        return [SUBSCRIPTION_GRAPH_NOTE.format(key=k) for k in missing]
     return [f"{no_key_note(k)}. {GRAPH_COPY}" if copy else no_key_note(k) for k in missing]
 
 
@@ -405,6 +450,12 @@ def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str]) 
     Extraction follows the AI provider: Anthropic key -> Claude, OpenAI key -> OpenAI; a subscription
     provider uses an API key of the same family if one was given, and a ChatGPT subscription only OpenAI's."""
     has_openai, has_claude = "OPENAI_API_KEY" in secrets_set, "ANTHROPIC_API_KEY" in secrets_set
+    if provider == "claude-subscription" and not has_claude:
+        # The memory import runs on the subscription, under its share of the week (MEMORY_IMPORT_CAP,
+        # graphiti-feeder/subscription_cap.py). graphiti-mcp (what the assistant saves while chatting) takes an
+        # API key only: OpenAI's when there is one.
+        out = {**EXTRACTION_SETTINGS["openai"], **SUBSCRIPTION_IMPORT}
+        return {k: v for k, v in out.items() if k not in given}
     if provider == "openai-key" or provider == "chatgpt-subscription":
         who = "openai" if has_openai else ""
     elif provider == "anthropic-key" or provider == "claude-subscription":
@@ -420,6 +471,8 @@ def graph_state(secrets_set: set[str], settings: dict[str, str] | None = None, r
     'off-no-openai-key' (the published name, whichever extraction key is missing)."""
     if ram_mb is not None and ram_mb < LOCAL_EMBEDDER_MIN_RAM_MB:
         return "off-small-machine"
+    if imports_on_subscription(settings or {}):
+        return "on"                      # the import extracts on the Claude subscription; search is local
     return "on" if all(k in secrets_set for k in graph_keys(settings or {})) else "off-no-openai-key"
 
 
@@ -942,6 +995,15 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
                       current.get("AI_MONTHLY_LIMIT_USD", ""),
                       check=lambda v: None if re.fullmatch(r"[1-9]\d{0,6}", v) else "a whole number of dollars, 1 or more")
     settings["AI_PROVIDER"], settings["AI_MONTHLY_LIMIT_USD"] = provider, limit
+    cap = asker.ask("MEMORY_IMPORT_CAP", "Memory import cap: dollars a day or a month for an API key (5/day, 40/month), "
+                    "a share of the week for a Claude subscription (20%); empty: 5/day or 20%",
+                    current.get("MEMORY_IMPORT_CAP", ""),
+                    check=lambda v: "; ".join(import_cap_errors(v, provider)) or None,
+                    help_text="  Once you connect Telegram, WhatsApp or mail, the server reads their whole history into\n"
+                              "  your memory with this AI. That costs tokens; the import stops at this cap and goes on\n"
+                              "  in the next day, month or week.")
+    settings["MEMORY_IMPORT_CAP"] = cap
+    settings.update(import_cap_settings(cap))
 
     say("\n— Modules —")
     wanted = csv(asker.answers["MODULES"]) if "MODULES" in asker.answers else None
