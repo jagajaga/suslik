@@ -80,7 +80,7 @@ def test_what_the_bot_used_while_the_feeders_were_idle_is_not_theirs(tmp_path):
     assert c.state()["share"] == pytest.approx(0.02)
 
 
-def test_a_falling_reading_charges_nothing(tmp_path):
+def test_a_falling_reading_charges_nothing_and_coming_back_is_not_new_use(tmp_path):
     clock = Clock()
     c, _ = cap(tmp_path, clock)
     c.record(hdr(0.30))
@@ -88,7 +88,46 @@ def test_a_falling_reading_charges_nothing(tmp_path):
     c.record(hdr(0.29))
     clock.t += 10
     c.record(hdr(0.30))
+    assert c.state()["share"] == 0
+    clock.t += 10
+    c.record(hdr(0.31))
     assert c.state()["share"] == pytest.approx(0.01)
+
+
+def test_a_flickering_reading_does_not_inflate_the_share(tmp_path):
+    """Live, 2026-11-25 evening: the reading went 0.01, 0.02, 0.01, 0.02, ... answer after answer, and every
+    upward flick was counted (share 0.17 with the week at 0.02). Only a new high counts."""
+    clock = Clock()
+    c, _ = cap(tmp_path, clock)
+    c.record(hdr(0.00))
+    for i in range(200):
+        clock.t += 2
+        c.record(hdr(0.01 if i % 2 else 0.02))
+    st = c.state()
+    assert st["share"] == pytest.approx(0.02) and st["peak_total"] == 0.02
+    assert st["share"] <= st["peak_total"] - st["baseline"] + 1e-9
+    # The bot takes the week to 0.10 while the feeders are idle; then they flicker around it again.
+    clock.t += 3600
+    c.record(hdr(0.10))
+    for i in range(200):
+        clock.t += 2
+        c.record(hdr(0.09 if i % 2 else 0.10))
+    st = c.state()
+    assert st["share"] == pytest.approx(0.02) and st["peak_total"] == 0.10
+
+
+def test_the_share_never_exceeds_the_weeks_rise(tmp_path):
+    """An inflated share left by older code is cut back to the rise of the week since its baseline."""
+    clock = Clock()
+    c, _ = cap(tmp_path, clock)
+    c.record(hdr(0.00))
+    st = c.state()
+    st.update(share=0.17, peak_total=0.02)
+    c._write(st)
+    clock.t += 2
+    c.record(hdr(0.01))
+    assert c.state()["share"] == pytest.approx(0.02)
+    c.check()                                            # 0.02 of 0.20: not paused
 
 
 def test_rounded_readings_add_up_to_the_true_use_over_many_calls(tmp_path):
@@ -353,7 +392,7 @@ def test_in_flight_calls_of_one_process_are_bounded(tmp_path):
 def _record_many(path, n, start):
     c = C.Cap(C.Config({"SUBSCRIPTION_CAP_STATE": path}), clock=lambda: start, log=lambda m: None)
     for i in range(n):
-        c.record(hdr(0.50 + 0.01 * (i % 2)))
+        c.record(hdr(0.50 + 0.01 * i))      # the week rises as they go
         c.episode_done()
 
 

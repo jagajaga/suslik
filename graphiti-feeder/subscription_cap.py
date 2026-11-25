@@ -12,12 +12,14 @@ answers carry only the weekly window (probe 2026-11-25; no 5-hour headers):
                                                              allowed; only `rejected` (or another limited
                                                              status) means the subscription is limiting
 
-Attribution. One call moves the utilization by far less than its 0.01 step, so a call's own cost cannot be read.
-Every feeder response (any process, any lane) is written to one shared state; the rise of the utilization from
-the previous feeder response to this one is charged to the feeders, but only while they are active (the two
-responses less than SUBSCRIPTION_ACTIVE_GAP_S apart). Across a longer gap the reading is re-based, uncharged, so
-what the bot used while the feeders were idle is not theirs. Summed over a burst the charges telescope to the
-rise across the burst, so the rounding does not add up. It errs toward the feeders using less: whatever the bot
+Attribution. One call moves the utilization by far less than its 0.01 step, so a call's own cost cannot be read,
+and the reading flickers between neighbouring steps from one answer to the next. Every feeder response (any
+process, any lane) is written to one shared state, which keeps the window's highest reading (peak_total). A
+reading above that high-water mark is new use: the rise over the old mark is charged to the feeders, but only
+while they are active (this response less than SUBSCRIPTION_ACTIVE_GAP_S after the previous feeder response).
+A rise seen after a longer gap only moves the mark, uncharged, so what the bot used while the feeders were idle
+is not theirs. The charges add up to at most the rise of the mark, and the share never exceeds
+peak_total - baseline. It errs toward the feeders using less: whatever the bot
 uses during a burst is charged to the feeders too (and the first call after a gap goes uncharged, which is a
 fraction of one step).
 
@@ -145,14 +147,22 @@ def apply_response(st: dict, headers, cfg: Config, now: float) -> dict:
         st.update(window=reset, baseline=util, share=0.0, last_util=util, last_t=now, started=now,
                   episodes=0, calls=1, charged_calls=0, peak_total=util)
     else:
+        # High-water mark: the reading flickers between neighbouring 0.01 steps from one answer to the next
+        # (2026-11-25 evening: 0.01, 0.02, 0.01, 0.02, ...), so only a rise above the window's highest reading so
+        # far is new use; charged to the feeders only while they are active.
         gap = now - _float(st.get("last_t"), 0.0)
-        rise = util - _float(st.get("last_util"), util)
-        if gap <= cfg.active_gap and rise > 0:
-            st["share"] = round(_float(st.get("share"), 0.0) + rise, 4)
-            st["charged_calls"] = int(st.get("charged_calls", 0)) + 1
+        peak = _float(st.get("peak_total"), max(_float(st.get("last_util"), util), _float(st.get("baseline"), util)))
+        if util > peak:
+            if gap <= cfg.active_gap:
+                st["share"] = round(_float(st.get("share"), 0.0) + (util - peak), 4)
+                st["charged_calls"] = int(st.get("charged_calls", 0)) + 1
+            peak = util
+        st["peak_total"] = peak
         st["last_util"], st["last_t"] = util, now
     st["total"] = util
-    st["peak_total"] = max(_float(st.get("peak_total"), 0.0), util)
+    # The feeders never used more of the week than the week rose since its baseline.
+    ceiling = round(max(0.0, _float(st.get("peak_total"), util) - _float(st.get("baseline"), 0.0)), 4)
+    st["share"] = min(_float(st.get("share"), 0.0), ceiling)
     return st
 
 
@@ -251,7 +261,7 @@ class Cap:
             self.log(f"subscription cap: weekly window until {fmt_time(st.get('window'))}, baseline "
                      f"{st.get('baseline')}")
             self._event(kind="window", window=st.get("window"), baseline=st.get("baseline"))
-        elif st.get("total") != old.get("total") or st.get("share") != old.get("share"):
+        elif st.get("peak_total") != old.get("peak_total") or st.get("share") != old.get("share"):
             self._event(kind="util", total=st.get("total"), share=st.get("share"), calls=st.get("calls"),
                         episodes=st.get("episodes"))
         return st
