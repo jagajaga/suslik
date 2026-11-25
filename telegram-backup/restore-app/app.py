@@ -129,6 +129,12 @@ def page_done(name):
 <p>{hi} Переписка сейчас восстанавливается на сервере.
 <b>Можете закрыть вкладку</b> — процесс продолжится. Ваша сессия будет автоматически удалена после завершения.</p>""")
 
+# What tdl prints, which is all this form reads: its prompts ("Enter your phone number:", "Enter Code:",
+# "Enter 2FA Password:", "Login successfully") and, on a refusal, Telegram's RPC error code
+# (PHONE_NUMBER_INVALID, PHONE_CODE_EXPIRED, FLOOD_WAIT_…, PASSWORD_HASH_INVALID): an upper-case
+# identifier with underscores, never a sentence to read.
+RPC_ERROR = r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b"
+
 # ---------- routes ----------
 @app.get("/")
 def root(): return RedirectResponse("/restore-telegram")
@@ -151,8 +157,7 @@ def begin(passcode: str = Form(...), name: str = Form(""), phone: str = Form(...
         if drive(child, [u"phone number"], 30) != 0:
             raise RuntimeError("no phone prompt")
         child.send(phone.replace(" ", "") + "\r")          # \r = Enter for the survey TUI
-        i = drive(child, [u"Enter code|[Cc]ode:",
-                          u"INVALID|invalid|FLOOD|PHONE_NUMBER|too many"], 60)
+        i = drive(child, [u"[Cc]ode:", RPC_ERROR], 60)
     except Exception as ex:
         log("begin exc:", repr(ex)); i = -99
     log("begin phone-result idx:", i)
@@ -212,7 +217,7 @@ def code(token: str = Form(...), code: str = Form(...)):
     if not s: return form_start("Сессия истекла — начните заново.")
     child, name, sess_dir = s["child"], s["name"], s["dir"]; s["ts"] = time.time()
     child.send(code.strip() + "\r")
-    i = drive(child, [u"[Pp]assword|2FA|two-step", u"INVALID|invalid|expired|PHONE_CODE|wrong"], 45)
+    i = drive(child, [u"[Pp]assword:", RPC_ERROR], 45)
     log("code-result idx:", i)
     if i == 1 + 1:  # EOF -> login succeeded (no 2FA)
         return _finish(token, name, child, sess_dir)
@@ -226,8 +231,7 @@ def twofa(token: str = Form(...), password: str = Form(...)):
     if not s: return form_start("Сессия истекла — начните заново.")
     child, name, sess_dir = s["child"], s["name"], s["dir"]; s["ts"] = time.time()
     child.send(password + "\r")
-    i = drive(child, [u"Login successfully",
-                      u"PASSWORD_HASH_INVALID|password invalid|invalid password|two-step"], 60)
+    i = drive(child, [u"Login successfully", RPC_ERROR], 60)
     log(f"twofa idx={i}")
     if i in (0, 2):  # "Login successfully" OR EOF -> logged in
         return _finish(token, name, child, sess_dir)

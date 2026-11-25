@@ -3,7 +3,11 @@
 """Convert human-readable Telegram text-log export(s) into build-vault's intermediate
 format. Handles the format:
   # Conversation with <Name> (@user <id>)
-  [DD.MM.YYYY, HH:MM:SS] <Sender> (@user <id>): <text / <прикреплено:..> / <ссылка:..> / <событие:..>>
+  [DD.MM.YYYY, HH:MM:SS] <Sender> (@user <id>): <text, with inline markers "<label: payload>">
+The marker labels are words in the exporter's language; what a label means is learned from the
+payloads it carries in the same input (telegram-cloud-* = an attachment, Type.* = an event, anything
+an address = a link), so no label word is spelled out here. A label never seen with one of these
+is left as it is.
 Multiple input files (same chat across a migration) are merged + de-duplicated.
 Media are cloud-IDs only (no files) -> rendered as clean inline markers in the text.
 Outputs <work>/messages/export.json and <work>/senders.json (id->name).
@@ -39,24 +43,52 @@ def doc_marker(m):
         return mk
     return f"{mk} {fn}"
 
-def convert_markers(text):
-    text = re.sub(r'<прикреплено: telegram-cloud-photo[^>]*>', '🖼 photo', text)
-    text = re.sub(r'<прикреплено: telegram-cloud-document-\d+-\d+ ([^>]+)>', doc_marker, text)
-    text = re.sub(r'<прикреплено: telegram-cloud-document-\d+-\d+>', '📎 attachment', text)
-    text = re.sub(r'<прикреплено:[^>]*>', '📎 attachment', text)
-    text = re.sub(r'<ссылка: ([^>]+)>', r'\1', text)
-    text = re.sub(r'<событие: Type\.phoneCall[^>]*>', '📞 Call', text)
-    text = re.sub(r'<событие: Type\.joinedByLink[^>]*>', '👋 joined', text)
-    text = re.sub(r'<событие: Type\.pinnedMessageUpdated[^>]*>', '📌 pinned a message', text)
-    text = re.sub(r'<событие: Type\.(\w+)[^>]*>', r'• \1', text)
-    text = re.sub(r'<событие:[^>]*>', '• event', text)
-    return text
+# "<label: payload>": one word of the exporter's language, then what it refers to.
+MARK = re.compile(r'<([^\W\d_]+): ?([^>]*)>')
+ROLE_OF_PAYLOAD = (("attach", re.compile(r'telegram-cloud-')), ("event", re.compile(r'Type\.')),
+                   ("link", re.compile(r'[a-z][\w+.-]*://|www\.|[\w-]+(?:\.[\w-]+)+(?:/|$)', re.I)))
 
-def parse_file(path, self_id, msgs, senders):
+
+def learn_roles(texts):
+    """label word -> 'attach' | 'event' | 'link', from the payloads each label carries."""
+    seen = {}
+    for t in texts:
+        for label, payload in MARK.findall(t):
+            for role, rx in ROLE_OF_PAYLOAD:
+                if rx.match(payload.strip()):
+                    seen.setdefault(label, set()).add(role)
+                    break
+    return {label: next(iter(r)) for label, r in seen.items() if len(r) == 1}
+
+
+def convert_markers(text, roles):
+    def one(m):
+        label, payload = m.group(1), m.group(2).strip()
+        role = roles.get(label)
+        if role is None:
+            return m.group(0)
+        if role == "attach":
+            if payload.startswith("telegram-cloud-photo"):
+                return "🖼 photo"
+            d = re.match(r'telegram-cloud-document-\d+-\d+ (.+)$', payload)
+            if d:
+                return doc_marker(d)
+            return "📎 attachment"
+        if role == "event":
+            e = re.match(r'Type\.(\w+)', payload)
+            if not e:
+                return "• event"
+            return {"phoneCall": "📞 Call", "joinedByLink": "👋 joined",
+                    "pinnedMessageUpdated": "📌 pinned a message"}.get(e.group(1), "• " + e.group(1))
+        return payload
+    return MARK.sub(one, text)
+
+
+def parse_file(path, self_id, msgs, senders, roles):
     cur = None
     def flush():
         if cur is not None:
-            cur["text"] = convert_markers(cur["_raw_text"].rstrip("\n"))
+            cur["text"] = convert_markers(cur["_raw_text"].rstrip("\n"), roles)
             del cur["_raw_text"]
             msgs.append(cur)
     with open(path, encoding="utf-8") as f:
@@ -91,8 +123,13 @@ def main():
     a = ap.parse_args()
     os.makedirs(os.path.join(a.work,"messages"), exist_ok=True)
     msgs, senders = [], {}
+    texts = []
     for p in a.inputs:
-        parse_file(p, a.self_id, msgs, senders)
+        with open(p, encoding="utf-8") as f:
+            texts.append(f.read())
+    roles = learn_roles(texts)
+    for p in a.inputs:
+        parse_file(p, a.self_id, msgs, senders, roles)
     # merge-dedup by (date, sender, text); assign sequential ids after sorting by date
     seen=set(); uniq=[]
     for m in sorted(msgs, key=lambda x: x["date"]):
@@ -105,4 +142,5 @@ def main():
     json.dump(senders, open(os.path.join(a.work,"senders.json"),"w"), ensure_ascii=False)
     print(f"converted {len(uniq)} msgs ({len(msgs)-len(uniq)} dup dropped), {len(senders)} senders -> {a.work}")
 
-main()
+if __name__ == "__main__":
+    main()

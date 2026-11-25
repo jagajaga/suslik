@@ -456,30 +456,92 @@ _WA_IOS = re.compile(rf"^(\u200e?)\[({_WA_DATE}),? ({_WA_TIME})\] (.*)$")
 _WA_ANDROID = re.compile(rf"^(\u200e?)({_WA_DATE}),? ({_WA_TIME}) - (.*)$")
 _WA_ATTACHED = re.compile(r"<attached: ([^>]+)>")
 _WA_FILE_ATTACHED = re.compile(r"^(.+?) \(file attached\)$")
-_WA_OMITTED = re.compile(r"^(?:<Media omitted>|(image|video|audio|sticker|GIF|document|Contact card) omitted)$", re.I)
-_WA_OMITTED_LABEL = {"image": "🖼 Photo", "video": "🎬 Video", "audio": "🎵 Audio", "sticker": "🩷 Sticker",
-                     "gif": "🎞 GIF", "document": "📎 Media", "contact card": "👤 Contact"}
-_WA_EDITED = re.compile(r"\s*\u200e?<This message was edited>$")
-# Lines WhatsApp wrote itself. Android gives them no "Name: " part; iOS marks them with U+200E.
-_WA_SYSTEM_TEXT = re.compile(
-    r"^(Messages and calls are end-to-end encrypted\b.*|This message was deleted\.?|"
-    r"You deleted this message\.?|Missed (voice|video) call.*|null)$", re.I)
-_WA_SYSTEM_SENDER = re.compile(
-    r" (added|removed|left|joined|created group|changed the subject|changed the group|changed this group|"
-    r"changed their phone number|was added|were added|reset this group)\b", re.I)
-_WA_NAME = (re.compile(r"^WhatsApp Chat with (.+)$", re.I), re.compile(r"^WhatsApp Chat - (.+)$", re.I),
-            re.compile(r"^.*WhatsApp.*? (?:with|con|mit|avec|com|met|с) (.+)$", re.I))
+# A body WhatsApp put in angle brackets in the phone's language ("<Media omitted>"): a placeholder.
+_WA_PLACEHOLDER = re.compile(r"^<[^<>:/]+>$")
+_WA_EDITED = re.compile(r"(?<=\S)\s*\u200e<[^<>:]+>$")  # iOS: a marked "<...>" note after the text (edited)
+_QUOTES_OPEN = "\"“„«"
+_QUOTES_CLOSE = "\"”“»"
 
 
-def wa_chat_name(path: Path) -> str:
-    """Chat name from the export's file name ('WhatsApp Chat with <name>.txt', 'WhatsApp Chat -
-    <name>.zip'); for a bare '_chat.txt' from the folder that holds it. '' when it says nothing."""
-    for stem in ([path.stem] if path.stem != "_chat" else []) + [path.parent.name]:
-        for rx in _WA_NAME:
-            m = rx.match(stem.strip())
-            if m:
-                return m.group(1).strip()
+def _unbalanced_quote(s: str) -> bool:
+    """A sender part with an opening quote it does not close: the quoted group subject of a system
+    line ('X changed the subject to "A: B"') was cut at its own ': '. A name never is."""
+    straight = s.count('"')
+    curly_open = sum(s.count(c) for c in _QUOTES_OPEN if c != '"')
+    curly_close = sum(s.count(c) for c in _QUOTES_CLOSE if c not in ('"', "“"))
+    return straight % 2 == 1 or curly_open > curly_close
+
+
+def wa_media_notices(entries: list) -> set:
+    """The bodies of iOS 'media omitted' lines of this export, told apart from WhatsApp's other
+    notices without reading them: WhatsApp writes them as '<kind> <same word>' ("image omitted",
+    "audio omitted"), so among the distinct marked notices they are the ones that share their last
+    word while their first words differ ("Missed voice call"/"Missed video call" share both)."""
+    notices = set()
+    for _date, _time, rest, marked, _n in entries:
+        sender, sep, text = rest.partition(": ")
+        if sep and text.startswith("\u200e") and "\n" not in text:
+            body = text.replace("\u200e", "").strip()
+            if body and not _WA_ATTACHED.search(body):
+                notices.add(body)
+    by_last: dict = defaultdict(set)
+    for b in notices:
+        words = b.split()
+        if len(words) >= 2:
+            by_last[words[-1].casefold()].add(b)
+    out = set()
+    for group in by_last.values():
+        firsts = [g.split()[0].casefold() for g in group]
+        if len(group) >= 2 and len(set(firsts)) == len(firsts):
+            out |= group
+    return out
+
+
+def wa_chat_name(path: Path, names=(), siblings=()) -> str:
+    """The chat's name. WhatsApp writes it into the export's file name ('WhatsApp Chat with
+    <name>.txt', 'WhatsApp Chat - <name>.zip', in the phone's language), so it is the end of the
+    file name (or of the folder of a bare '_chat.txt'):
+      * the longest of `names` (the export's senders, the sender of its first notice) it ends with;
+      * else what is left after the part every sibling export's name shares ("WhatsApp Chat with ");
+      * else what follows the template's connecting word or dash (_wa_after_template);
+    '' when none says."""
+    stems = ([path.stem] if path.stem != "_chat" else []) + [path.parent.name]
+    for stem in stems:
+        hits = [n for n in names if n and stem.strip().endswith(n)
+                and (len(stem.strip()) == len(n) or not stem.strip()[-len(n) - 1].isalnum())]
+        if hits:
+            return max(hits, key=len)
+    others = {_wa_stem(Path(s)) for s in siblings} - {""}
+    own = _wa_stem(path)
+    if own and len(others) >= 2 and own in others:
+        prefix = os.path.commonprefix(sorted(others))
+        cut = len(prefix) - len(prefix.split()[-1]) if prefix and not prefix[-1].isspace() else len(prefix)
+        if "WhatsApp" in prefix[:cut] and own[cut:].strip():
+            return own[cut:].strip(" -")
+    for stem in stems:
+        name = _wa_after_template(stem.strip())
+        if name:
+            return name
     return ""
+
+
+def _wa_after_template(stem: str) -> str:
+    """The name in one export's file name, from the shape of WhatsApp's template alone: after the
+    word holding "WhatsApp", past its " - " or up to its first lower-case connecting word
+    ("WhatsApp Chat with <name>", "WhatsApp Chat - <name>", "Чат WhatsApp с <name>")."""
+    words = stem.split(" ")
+    at = next((i for i, w in enumerate(words) if "WhatsApp" in w), None)
+    if at is None:
+        return ""
+    for i in range(at + 1, len(words) - 1):
+        w = words[i]
+        if w in ("-", "\u2013", "\u2014") or (w[:1].islower() and w.isalpha()):
+            return " ".join(words[i + 1:]).strip()
+    return ""
+
+
+def _wa_stem(p: Path) -> str:
+    return (p.stem if p.stem != "_chat" else p.parent.name).strip()
 
 
 def wa_read(path: Path) -> str:
@@ -547,10 +609,11 @@ def wa_datetime(date: str, time: str, order: str, tz) -> datetime | None:
         return None
 
 
-def wa_message(rest: str, marked: bool, media_label) -> tuple | None:
-    """(sender, text, label) of one entry, or None for a line WhatsApp wrote itself."""
+def wa_message(rest: str, marked: bool, media_label, media_notices=frozenset()) -> tuple | None:
+    """(sender, text, label) of one entry, or None for a line WhatsApp wrote itself. Told by its
+    shape: no "Name: " part (Android), the U+200E mark (iOS), a cut quoted subject."""
     sender, sep, text = rest.partition(": ")
-    if not sep or _WA_SYSTEM_SENDER.search(sender) or "\n" in sender:
+    if not sep or "\n" in sender or _unbalanced_quote(sender):
         return None                                    # no "Name: " part = a system line
     sender = sender.replace("\u200e", "").strip()
     wa_wrote = marked or text.startswith("\u200e")     # iOS: an attachment placeholder or a notice
@@ -559,16 +622,15 @@ def wa_message(rest: str, marked: bool, media_label) -> tuple | None:
     first, _, tail = text.partition("\n")
     att = _WA_ATTACHED.search(text)
     fa = _WA_FILE_ATTACHED.match(first)
-    om = _WA_OMITTED.match(first)
     if att:
         fn = att.group(1).strip()
         text = (text[:att.start()] + text[att.end():]).strip()
     elif fa:
         fn, text = fa.group(1).strip(), tail.strip()
-    elif om:
+    elif first in media_notices or (not wa_wrote and _WA_PLACEHOLDER.match(first)):
         fn, text = "", tail.strip()
-        label = _WA_OMITTED_LABEL.get((om.group(1) or "").lower(), "📎 Media")
-    elif wa_wrote or _WA_SYSTEM_TEXT.match(text):
+        label = "📎 Media"
+    elif wa_wrote or text == "null":                   # "null": Android's view-once media
         return None
     else:
         fn = ""
@@ -581,18 +643,22 @@ def wa_message(rest: str, marked: bool, media_label) -> tuple | None:
 
 
 def wa_chat(path: Path, *, owner_name: str, me_names: set, tz, media_label, slugify, chat_name: str = "",
-            chat_id: str = "", kind: str = "auto", date_order: str = "auto", allow_no_owner: bool = False) -> Chat:
+            chat_id: str = "", kind: str = "auto", date_order: str = "auto", allow_no_owner: bool = False,
+            siblings=()) -> Chat:
     entries = wa_lines(wa_read(path))
     order = date_order if date_order != "auto" else wa_date_order([e[0] for e in entries])
+    notices = wa_media_notices(entries)
     rows = []
     for date, time, rest, marked, n in entries:
-        got = wa_message(rest, marked, media_label)
+        got = wa_message(rest, marked, media_label, notices)
         ts = wa_datetime(date, time, order, tz) if got else None
         if got and ts:
             rows.append((ts, n) + got)
     if not rows:
         raise UserError(f"{path}: no messages parsed")
-    named = chat_name or wa_chat_name(path)
+    first = entries[0][2].partition(": ") if entries else ("", "", "")
+    notice_sender = first[0].replace("\u200e", "").strip() if first[1] and first[2].startswith("\u200e") else ""
+    named = chat_name or wa_chat_name(path, {r[2] for r in rows} | ({notice_sender} - {""}), siblings)
     name = named or (path.parent.name if path.stem == "_chat" else path.stem)
     if not named:
         print(f"  note: no chat name in the file name {path.name!r}; using {name!r} — "
@@ -639,7 +705,7 @@ def load_whatsapp(inputs: list, a, owner_name: str, tz) -> list:
     return [wa_chat(f, owner_name=owner_name, me_names={n.casefold() for n in me}, tz=tz,
                     media_label=W.media_label, slugify=W.slugify, chat_name=a.chat_name or "",
                     chat_id=a.chat_id or "", kind=a.kind, date_order=a.date_order,
-                    allow_no_owner=a.allow_no_owner) for f in files]
+                    allow_no_owner=a.allow_no_owner, siblings=files) for f in files]
 
 
 # ============================================================================ CLI

@@ -549,14 +549,21 @@ scripts/import-export.py whatsapp ~/Downloads/"WhatsApp Chat with Bella Fictiona
 scripts/import-export.py whatsapp ~/Downloads/"WhatsApp Chat with Bella Fictional.txt"
 ```
 
-- The chat name comes from the file name; pass `--chat-name` if you renamed the file.
+- The chat name comes from the file name, in any language: the part of it that is a sender's
+  name, else what follows the part all exports passed together share ("WhatsApp Chat with "),
+  else what follows the template's dash or connecting word. Pass `--chat-name` if you renamed
+  the file.
 - Export times are your phone's local time: `--tz Europe/London` (default `OWNER_TZ`).
 - Day/month order is detected from the dates; if the export does not say, the import stops and
   asks for `--date-order dmy` or `mdy`.
 - In a 1:1 chat you are whoever is not the partner. In a group pass `--me "<your name as the
   export shows it>"` unless it equals `OWNER_NAME` or `OWNER_FIRST_NAME`.
-- English exports: lines WhatsApp wrote itself ("Messages and calls are end-to-end encrypted",
-  "X added Y", deleted messages) are left out. In other languages some of them stay as text.
+- Lines WhatsApp wrote itself are left out by their shape, in any language: no "Name: " part
+  (Android), the invisible mark iPhone exports put on them, a quoted group subject cut at its own
+  ": ". A body WhatsApp put in angle brackets ("<Media omitted>") and iPhone's "image omitted"
+  kind of line become `📎 Media`; an iPhone export with one kind of omitted media only cannot
+  tell that line from its other notices, and drops it. An Android export writes a deleted
+  message like any message, so "This message was deleted" stays as text.
 
 **Then.**
 

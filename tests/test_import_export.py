@@ -167,14 +167,17 @@ def test_whatsapp_android_export_round_trips_through_the_feeder_parser(vault):
         (utc(2023, 12, 31, 21, 16), OWNER, "Yes, details: https://example.com/lake"),   # "Alex" = the owner
         (utc(2024, 1, 1, 8, 0), BELLA, "The view"),                      # caption of the attached photo
         # 08:01 "<Media omitted>" (owner): label only -> the feeder has no text to keep
+        # 08:02 Android writes a deleted message like any other text: nothing in its shape says
+        # otherwise, so it is kept (reading the words would need a list of them in every language)
+        (utc(2024, 1, 1, 8, 2), BELLA, "This message was deleted"),
         (utc(2024, 1, 1, 8, 3), BELLA, "ok"),
         (utc(2024, 1, 1, 8, 3), BELLA, "ok"),
     ]
     text = note.read_text(encoding="utf-8")
-    assert "end-to-end encrypted" not in text and "deleted" not in text  # WhatsApp's own lines
+    assert "end-to-end encrypted" not in text                            # WhatsApp's own line
     assert "**2024-01-01 08:00 · Bella Fictional**  \n🖼 Photo _(missing)_\n\nThe view\n" in text
     assert "**2024-01-01 08:01 · Alex Example**  \n📎 Media _(missing)_\n" in text
-    assert "tags: [whatsapp]" in text and "> WhatsApp · private · 6 messages · oldest first" in text
+    assert "tags: [whatsapp]" in text and "> WhatsApp · private · 7 messages · oldest first" in text
 
 
 def test_whatsapp_ios_group_zip_round_trips_through_the_feeder_parser(vault, tmp_path):
@@ -192,14 +195,13 @@ def test_whatsapp_ios_group_zip_round_trips_through_the_feeder_parser(vault, tmp
         (utc(2023, 12, 31, 22, 16), OWNER, "Yes"),
         (utc(2024, 1, 1, 0, 5), BELLA, "midnight note"),                 # 12:05 AM
         (utc(2024, 1, 1, 9, 1), "Carl Madeup", "The view"),              # "<This message was edited>" removed
-        # 09:00 photo: label only. The feeder drops "🖼 Photo" lines but not "🎵 Audio" ones
-        # (docs/VAULT_FORMAT.md, "Media lines"), so the owner's omitted audio stays as text:
-        (utc(2024, 1, 1, 9, 2), OWNER, "🎵 Audio _(missing)_"),
+        # 09:00 photo: label only. 09:02 "audio omitted" is the export's only marked notice, so
+        # nothing tells it from a deleted-message notice: it is dropped (wa_media_notices).
     ]
     text = note.read_text(encoding="utf-8")
-    assert "> WhatsApp · group · 6 messages · oldest first" in text
+    assert "> WhatsApp · group · 5 messages · oldest first" in text
     assert "**2024-01-01 09:00 · Carl Madeup**  \n🖼 Photo _(missing)_\n" in text
-    assert "**2024-01-01 09:02 · Alex Example**  \n🎵 Audio _(missing)_\n" in text
+    assert "09:02" not in text
     assert "added Carl" not in text and "encrypted" not in text and "was edited" not in text
     assert [p.suffix for p in (vault / "WhatsApp").rglob("*") if p.is_file()] == [".md"]   # no media in the vault
 
@@ -247,8 +249,34 @@ def test_whatsapp_chat_name_comes_from_the_file_name_or_is_reported_as_guessed(v
     assert ie.wa_chat_name(Path("x/WhatsApp Chat - Lake House Crew.zip")) == "Lake House Crew"
     assert ie.wa_chat_name(Path("x/WhatsApp Chat - Lake House Crew/_chat.txt")) == "Lake House Crew"
     assert ie.wa_chat_name(Path("x/export/_chat.txt")) == ""
+    # the template in another language: by its shape, by a sender, by what sibling exports share
+    assert ie.wa_chat_name(Path("x/Чат WhatsApp с Белла.txt")) == "Белла"
+    assert ie.wa_chat_name(Path("x/WhatsApp Chat mit Lake House Crew.txt")) == "Lake House Crew"
+    assert ie.wa_chat_name(Path("x/Foo Bar Bella Fictional.txt"), names={"Bella Fictional", "Alex"}) == "Bella Fictional"
+    sib = [Path("x/WhatsApp ZZ QQ Lake House Crew.txt"), Path("x/WhatsApp ZZ QQ Bella.txt")]
+    assert ie.wa_chat_name(sib[0], siblings=sib) == "Lake House Crew"
     assert run("whatsapp", FIX / "whatsapp-ios-group", "--vault", vault, "--dry-run") == 0
     assert "--chat-name" in capsys.readouterr().err
+
+
+def test_whatsapp_system_lines_are_told_by_their_shape():
+    label = lambda *_: "📎 x"
+    # Android: no "Name: " part, or a quoted subject cut at its own ": "
+    assert ie.wa_message("Bella added Carl", False, label) is None
+    assert ie.wa_message('Bella changed the subject to "Trip: day one"', False, label) is None
+    assert ie.wa_message('Ivan "Vanya" Petrov: hi', False, label) == ('Ivan "Vanya" Petrov', "hi", "")
+    # a whole body in angle brackets is Android's placeholder, in whatever language
+    assert ie.wa_message("Bella: <Медиафайлы пропущены>", False, label) == ("Bella", "", "📎 Media")
+    assert ie.wa_message("Bella: null", False, label) is None               # view-once media
+    # iOS: marked notices; media ones share their last word, their first words differ
+    entries = ie.wa_lines("\n".join([
+        "[1/1/24, 9:00:00 AM] Bella: \u200eimage omitted", "[1/1/24, 9:01:00 AM] Bella: \u200esticker omitted",
+        "[1/1/24, 9:02:00 AM] Bella: \u200eMissed voice call", "[1/1/24, 9:03:00 AM] Bella: \u200eMissed video call",
+        "[1/1/24, 9:04:00 AM] Bella: \u200eThis message was deleted."]))
+    notices = ie.wa_media_notices(entries)
+    assert notices == {"image omitted", "sticker omitted"}
+    got = [ie.wa_message(e[2], e[3], label, notices) for e in entries]
+    assert got == [("Bella", "", "📎 Media"), ("Bella", "", "📎 Media"), None, None, None]
 
 
 def test_whatsapp_unknown_owner_stops_with_the_senders_listed(vault, tmp_path, capsys):
@@ -284,7 +312,7 @@ def test_rerun_changes_nothing(vault, argv, capsys):
 
 @pytest.mark.parametrize("source, first, later, folder, expect", [
     ("telegram", FIX / "telegram-json-chat", FIX / "telegram-json-chat-later", "Telegram", 9),
-    ("whatsapp", ANDROID, FIX / "whatsapp-android-later" / ANDROID.name, "WhatsApp", 7),
+    ("whatsapp", ANDROID, FIX / "whatsapp-android-later" / ANDROID.name, "WhatsApp", 8),
 ])
 def test_overlapping_later_export_adds_only_what_is_new(vault, source, first, later, folder, expect):
     assert run(source, first, "--vault", vault) == 0
