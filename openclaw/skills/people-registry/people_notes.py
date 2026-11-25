@@ -37,7 +37,7 @@ from pathlib import Path
 
 import people_match as M
 import people_names as N
-from people_registry import Registry, norm_identifier
+from people_registry import SPELLING_SOURCE, Registry, norm_identifier
 
 START, END = "<!-- people:start -->", "<!-- people:end -->"
 FOLDER = "People"
@@ -451,8 +451,10 @@ class Info:
     def __init__(self, reg: Registry, pid: str, world: World, unique_keys: set):
         p = reg.person(pid)
         self.pid, self.name, self.owner = pid, p["display_name"], bool(p["is_owner"])
-        aliases = [r[0] for r in reg.db.execute("SELECT text FROM alias WHERE person_id=? ORDER BY text", (pid,))]
-        self.aliases = [a for a in aliases if a != self.name]
+        rows = reg.db.execute("SELECT text, source FROM alias WHERE person_id=? ORDER BY text", (pid,)).fetchall()
+        aliases = [r[0] for r in rows]
+        # learned spellings resolve the name everywhere but are not names to list in the note
+        self.aliases = [r[0] for r in rows if r[0] != self.name and r[1] != SPELLING_SOURCE]
         self.telegram = ids_of(reg, pid, "tg")
         self.emails = ids_of(reg, pid, "email")
         self.phones = [phone_view(v) for v in ids_of(reg, pid, "phone")]

@@ -96,6 +96,7 @@ Installed from the base image's Debian release, unmodified; each image's
 | `libpangoft2-1.0-0` | LGPL-2.0-or-later | suslik/meetings/server |
 | `perl` | GPL-1.0-or-later OR Artistic-1.0-Perl | telegram-backup |
 | `python3` | PSF-2.0 | stack/sync/bridge |
+| `python3-pip` | MIT | stack/gateway |
 | `rsync` | GPL-3.0-or-later | stack/scheduler, telegram-backup |
 | `tzdata` | public domain | stack/scheduler |
 | `unzip` | Info-ZIP | telegram-backup |
@@ -110,7 +111,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `annotated-doc` | 0.0.4, 0.0.7 | MIT | embedder, telegram-backup |
 | `annotated-types` | 0.7.0, 0.8.0 | MIT | embedder, graph-tools, telegram-backup |
 | `anthropic` | 1.12.1, <1, ==0.84.0 | MIT | graphiti-feeder, graphiti/memgraph, suslik/meetings/server |
-| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graphiti/memgraph, suslik/meetings/server |
+| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
 | `anyio` | 4.16.0 | MIT | embedder, graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
 | `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graphiti/memgraph, stack/scheduler |

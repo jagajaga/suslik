@@ -150,7 +150,28 @@ def test_link_rules(world):
     assert ix.desired("Илья Бобриков", "meetings") == (None, None)        # duplicate records: skipped
     assert ix.desired("Илья Бобриков", "tg_333") == (ids["ilya"], "own")  # …but it is THEIR chat
     assert ix.desired("Alex Example", "tg_111") == (ids["me"], "name")
-    assert "bobrikov ilia" in ix.ambiguous_keys
+    assert "bobrikov ilya" in ix.ambiguous_keys
+
+
+def test_a_key_change_keeps_every_link_once(world):
+    import link_people
+    import people_names as N
+    import people_registry as PR
+    reg, ids, path = world
+    nodes = [{"uuid": "a", "name": "Nikolay Petroff", "g": "meetings", "pid": ids["nik"], "rule": "name"},
+             {"uuid": "b", "name": "Ilya Bobrikov", "g": "meetings", "pid": ids["ilya"], "rule": "name"}]
+    reg.db.execute("DELETE FROM meta WHERE k='links_remembered'")       # as before the key changed
+    before = path.read_bytes()
+    _, ix = link_people.prepare(PR, N, str(path), nodes, write=False)   # dry run: an in-memory copy
+    assert ix.desired("Nikolay Petroff", "meetings") == (ids["nik"], "name")
+    assert path.read_bytes() == before
+    _, ix = link_people.prepare(PR, N, str(path), nodes, write=True)
+    assert ix.desired("Nikolay Petroff", "meetings") == (ids["nik"], "name")
+    assert ix.desired("Ilya Bobrikov", "meetings") == (None, None)       # shared by two people: not taken
+    reg.remove_alias(ids["nik"], "Nikolay Petroff")                       # the owner removes it on purpose
+    _, ix = link_people.prepare(PR, N, str(path), nodes, write=True)
+    assert ix.desired("Nikolay Petroff", "meetings") == (None, None)      # remembered once, not brought back
+    assert link_people.unlinked_names(nodes, ix) == ["Nikolay Petroff"]
 
 
 def test_plan_is_idempotent_and_removes_stale_links(world):

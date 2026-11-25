@@ -141,7 +141,7 @@ DEBIAN = {
     "fonts-dejavu-core": "Bitstream-Vera (DejaVu changes: public domain)", "fonts-liberation": "OFL-1.1",
     "fonts-noto-core": "OFL-1.1", "git": "GPL-2.0-only", "libharfbuzz-subset0": "MIT",
     "libpango-1.0-0": "LGPL-2.0-or-later", "libpangoft2-1.0-0": "LGPL-2.0-or-later",
-    "jq": "MIT", "perl": "GPL-1.0-or-later OR Artistic-1.0-Perl", "python3": "PSF-2.0",
+    "jq": "MIT", "perl": "GPL-1.0-or-later OR Artistic-1.0-Perl", "python3": "PSF-2.0", "python3-pip": "MIT",
     "rsync": "GPL-3.0-or-later", "tzdata": "public domain", "unzip": "Info-ZIP",
     "util-linux": "GPL-2.0-or-later and others",
 }

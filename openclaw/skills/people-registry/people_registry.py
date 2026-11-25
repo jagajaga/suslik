@@ -41,7 +41,15 @@ CREATE TABLE IF NOT EXISTS candidate (
 CREATE TABLE IF NOT EXISTS question (
   id INTEGER PRIMARY KEY AUTOINCREMENT, members TEXT NOT NULL, cids TEXT NOT NULL, asked_at REAL, answered_at REAL, answer TEXT);
 CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, op TEXT, payload TEXT);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS spelling_verdict (
+  name_norm TEXT NOT NULL, alias_norm TEXT NOT NULL, same INTEGER NOT NULL, judge TEXT, at REAL,
+  PRIMARY KEY (name_norm, alias_norm));
 """
+
+# Alias source of a spelling the registry learned (a link already made, or a judged spelling variant).
+# Such aliases make the name resolve; they are not shown as the person's names in their note.
+SPELLING_SOURCE = "spelling"
 
 KINDS = ("tg", "email", "phone", "voice", "wa", "gcontact")  # gcontact = <account>/<resourceName>
 
@@ -74,6 +82,22 @@ class Registry:
         self.db = sqlite3.connect(str(self.path), timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._renorm()
+
+    def _renorm(self) -> None:
+        """Stored alias norms follow the current people_names.key (recomputed once when it changes)."""
+        row = self.db.execute("SELECT v FROM meta WHERE k='norm_scheme'").fetchone()
+        if row and row["v"] == N.NORM_SCHEME:
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self.db.execute("SELECT rowid, text FROM alias").fetchall()
+            self.db.executemany("UPDATE alias SET norm=? WHERE rowid=?", [(N.key(r["text"]), r["rowid"]) for r in rows])
+            self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('norm_scheme', ?)", (N.NORM_SCHEME,))
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
 
     # ------------------------------------------------------------------ basics
     def _log(self, op: str, **payload) -> None:
@@ -107,6 +131,9 @@ class Registry:
         if text and "@" not in text and N.tokens(text):  # an email is an identifier, not a name
             self.db.execute("INSERT OR IGNORE INTO alias(person_id, text, norm, source) VALUES (?,?,?,?)",
                             (self.resolve(pid), text, N.key(text), source))
+            if source != SPELLING_SOURCE:  # a learned spelling someone now names them by is a name of theirs
+                self.db.execute("UPDATE alias SET source=? WHERE person_id=? AND text=? AND source=?",
+                                (source, self.resolve(pid), text, SPELLING_SOURCE))
 
     def remove_alias(self, pid: str, text: str) -> None:
         """Forget a name (the display name always stays an alias)."""
@@ -220,6 +247,114 @@ class Registry:
         self.db.execute("UPDATE person SET display_name=?, updated_at=? WHERE id=?", (name.strip(), time.time(), pid))
         self.add_alias(pid, name, "user")
         self._log("rename", person=pid, name=name)
+
+    # ------------------------------------------------------------------ learned spellings
+    def _holders(self, norm: str) -> set[str]:
+        return {self.resolve(r["person_id"]) for r in self.db.execute(
+            "SELECT a.person_id FROM alias a JOIN person p ON p.id=a.person_id WHERE p.status='active' AND a.norm=?", (norm,))}
+
+    def remember_spellings(self, pairs) -> int:
+        """Keep (name, person id) pairs a resolver already linked as that person's spelling aliases, so the
+        link survives a change of key() and other stages resolve the same spelling. Only full names (2+
+        words), only active people, never a name another person already goes by. Returns how many were added."""
+        added = 0
+        for name, pid in pairs:
+            pid = self.resolve(pid)
+            k = N.key(name or "")
+            if len(k.split()) < 2 or not pid:
+                continue
+            p = self.person(pid)
+            if p is None or p["status"] != "active":
+                continue
+            holders = self._holders(k)
+            if holders and holders != {pid}:
+                continue
+            if holders == {pid}:
+                continue                       # already resolves to them
+            self.db.execute("INSERT OR IGNORE INTO alias(person_id, text, norm, source) VALUES (?,?,?,?)",
+                            (pid, name.strip(), k, SPELLING_SOURCE))
+            added += 1
+        return added
+
+    def remember_links_once(self, pairs) -> int | None:
+        """remember_spellings for the links a resolver made under an older key scheme, once per scheme
+        (people_names.NORM_SCHEME): the links survive the change of key, and afterwards a link removed on
+        purpose (an alias the owner deleted) is not brought back. Names the owner removed are skipped.
+        Returns how many were added, or None when this scheme's links were already remembered."""
+        row = self.db.execute("SELECT v FROM meta WHERE k='links_remembered'").fetchone()
+        if row and row["v"] == N.NORM_SCHEME:
+            return None
+        removed = set()
+        for r in self.db.execute("SELECT payload FROM event WHERE op='unalias'"):
+            p = json.loads(r["payload"])
+            removed.add((self.resolve(p.get("person")), N.key(p.get("text") or "")))
+        added = self.remember_spellings((n, p) for n, p in pairs if (self.resolve(p), N.key(n or "")) not in removed)
+        self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('links_remembered', ?)", (N.NORM_SCHEME,))
+        return added
+
+    def spelling_candidates(self, names, max_edits: int = 4, min_ratio: float = 0.6) -> list[dict]:
+        """Full names (2-3 words) no active person goes by, each with the full-name aliases it could be a
+        spelling of: same number of words, one word identical or every first letter the same, at most
+        `max_edits` letter edits in all and every word at least `min_ratio` similar (difflib).
+        On a real registry this keeps nearly all the names the old phonetic folds resolved,
+        in about 800 pairs over 58k graph names. Pairs already judged are left out.
+        Returns [{"name", "alias", "person_id"}]."""
+        import difflib
+        import itertools
+        aliases = []
+        for r in self.db.execute("SELECT a.person_id, a.text FROM alias a JOIN person p ON p.id=a.person_id "
+                                 "WHERE p.status='active'"):
+            t = [N.fold(x) for x in N.tokens(r["text"])]
+            if 2 <= len(t) <= 3:
+                aliases.append((self.resolve(r["person_id"]), r["text"], t))
+        held = {" ".join(sorted(t)) for _, _, t in aliases}
+        by_word, by_initials = {}, {}
+        for i, (_, _, t) in enumerate(aliases):
+            for w in t:
+                by_word.setdefault((len(t), w), set()).add(i)
+            by_initials.setdefault(tuple(sorted(w[0] for w in t)), set()).add(i)
+        judged = {(r["name_norm"], r["alias_norm"]) for r in self.db.execute("SELECT name_norm, alias_norm FROM spelling_verdict")}
+
+        def close(q, c):
+            for perm in itertools.permutations(c):
+                if sum(N.edits(a, b) for a, b in zip(q, perm)) <= max_edits and \
+                        all(difflib.SequenceMatcher(None, a, b).ratio() >= min_ratio for a, b in zip(q, perm)):
+                    return True
+            return False
+
+        out, seen = [], set()
+        for name in names:
+            q = [N.fold(x) for x in N.tokens(name or "")]
+            qk = " ".join(sorted(q))
+            if not 2 <= len(q) <= 3 or qk in held or qk in seen:
+                continue
+            seen.add(qk)
+            idx = set(by_initials.get(tuple(sorted(w[0] for w in q)), ()))
+            for w in q:
+                idx |= by_word.get((len(q), w), set())
+            for i in sorted(idx):
+                pid, text, t = aliases[i]
+                if len(t) == len(q) and (qk, N.key(text)) not in judged and close(q, t):
+                    out.append({"name": name, "alias": text, "person_id": pid})
+        return out
+
+    def learn_spellings(self, verdicts, judge: str = "") -> int:
+        """Record judged candidates ({"name", "alias", "person_id", "same": True/False}; None = no verdict,
+        asked again next time) and add each name judged the same as exactly one person's alias as that
+        person's spelling alias. Returns how many aliases were added."""
+        now = time.time()
+        same_as: dict[str, set[str]] = {}
+        names: dict[str, str] = {}
+        for v in verdicts:
+            if v.get("same") is None:
+                continue
+            nk, ak = N.key(v["name"]), N.key(v["alias"])
+            self.db.execute("INSERT OR REPLACE INTO spelling_verdict(name_norm, alias_norm, same, judge, at) VALUES (?,?,?,?,?)",
+                            (nk, ak, int(bool(v["same"])), judge, now))
+            if v["same"]:
+                same_as.setdefault(nk, set()).add(self.resolve(v["person_id"]))
+                names[nk] = v["name"]
+        return self.remember_spellings((names[k], next(iter(p))) for k, p in same_as.items() if len(p) == 1)
 
     # ------------------------------------------------------------------ queries
     def find(self, query: str, limit: int = 8) -> list[sqlite3.Row]:

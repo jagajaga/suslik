@@ -1,0 +1,3 @@
+# What the assistant's skills import on the image's python3: the people registry transliterates
+# names with anyascii (docs/LANGUAGE_PACK.md). `make lock` writes requirements.txt.
+anyascii==0.3.3

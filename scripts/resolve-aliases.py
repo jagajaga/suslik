@@ -16,10 +16,10 @@ import re
 import sys
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
-# Marks of a label that is not a person's name; this installation's own chat-title words come from
-# config/rules/chat_titles.json (label_words).
-_LABEL_RE = re.compile("|".join([r'[#"@0-9]'] + list(settings.rules("chat_titles").get("label_words", []))
-                                + [r'канал|NFT|bot|Bot']))
+# Marks of a label that is not a person's name: a character no name is written with (a digit, or
+# anything but letters, spaces, hyphens and apostrophes: # @ " | & emoji ...), and words from this
+# installation's own chat titles (config/rules/chat_titles.json, label_words).
+_LABEL_RE = re.compile("|".join([r"[^\w\s'’-]|\d"] + list(settings.rules("chat_titles").get("label_words", []))))
 STORE = os.environ.get("TG_STORE") or os.path.join(settings.get("TELEGRAM_BACKUP_DIR"), "data/messages")
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "aliases.json")
 

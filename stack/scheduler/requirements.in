@@ -1,0 +1,5 @@
+# The job scripts run on this image's python: the people registry and the name scripts
+# transliterate names with anyascii, scripts/maps_timeline.py names countries with Babel (CLDR)
+# (docs/LANGUAGE_PACK.md). `make lock` writes requirements.txt.
+anyascii==0.3.3
+babel==2.19.0

@@ -45,22 +45,22 @@ MAX_MSGS = 120          # larger sample — surname cues may be sparse
 MAX_CHARS = 8000        # bigger budget to catch formal/payment lines
 CONCURRENCY = 2
 
-# A title that names a group, not a person. Generic marks are here (RU + EN); words from this
-# installation's own group titles come from config/rules/chat_titles.json (group_title_words).
+# A title that names a group, not a person: words from this installation's own group titles
+# (config/rules/chat_titles.json, group_title_words) and marks no personal name carries (#, quotes,
+# a pipe, a year). Whether a chat is 1:1 is decided by its messages (is_private_one_to_one).
 GROUP_RE = re.compile("|".join(list(settings.rules("chat_titles").get("group_title_words", []))
-                               + [r'канал|чат|group|Group|NFT|#|"|\||\d{4}']))
+                               + [r'#|"|\||\d{4}']))
 
 # ─── Surname-cue regex patterns ───────────────────────────────────────────────
 # Two consecutive capitalized CyrillicASCII tokens  (e.g. "Иван Петров", "Ivan Sidorov")
 _DOUBLE_CAP_RU = re.compile(r'[А-ЯЁ][а-яё]{2,}\s+[А-ЯЁ][а-яё]{2,}')
 _DOUBLE_CAP_EN = re.compile(r'[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}')
-# Signature / sign-off markers
-_SIG_RU = re.compile(r'[Сс] уважением|[Сс] приветом|[Сс]пасибо,|[Цц]вет[ы]?,|[Бб]лагодарю,')
 _DASH_CAP = re.compile(r'(?:^|—\s*|—\s*)([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)+)', re.M)
-# Self-intro
-_SELF_INTRO = re.compile(r'меня зовут|я [А-ЯЁA-Z]|это [А-ЯЁA-Z]|I am [A-Z]|my name is', re.I)
-# Payment / IBAN lines (name often appears on the line AFTER an IBAN)
-_IBAN = re.compile(r'IBAN|FR\d{2}|GB\d{2}|DE\d{2}|BE\d{2}|NL\d{2}|account|счёт|счет', re.I)
+# Bank details: the shape ISO 13616 gives every IBAN (country, check digits, 11-30 more letters/digits)
+# — the beneficiary's name is usually on the same or the next line
+_IBAN = re.compile(r'\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}\b')
+# An email address (a pasted signature or contact card carries the full name next to it)
+_EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.]+')
 # Vocative comma-set (existing vocative cue)
 _VOCATIVE = re.compile(r'[А-ЯЁ][а-яё]{2,},|[A-Z][a-z]{2,},')
 
@@ -72,14 +72,12 @@ def _fullname_score(text: str) -> int:
         s += 4
     if _DOUBLE_CAP_EN.search(text):
         s += 4
-    if _SIG_RU.search(text):
-        s += 3
     if _DASH_CAP.search(text):
-        s += 3
-    if _SELF_INTRO.search(text):
         s += 3
     if _IBAN.search(text):
         s += 3   # IBAN lines often precede or accompany beneficiary name
+    if _EMAIL.search(text):
+        s += 3
     if _VOCATIVE.search(text):
         s += 1   # keep some vocative lines for context
     # general capitalized word (existing vocative bias)
@@ -147,8 +145,8 @@ def read_transcript(path: str) -> str:
     """Compact two-speaker transcript.
 
     Sampling is biased toward lines that are most likely to contain full names:
-    IBAN/payment lines, signature lines, double-capitalized tokens, and self-intros
-    rank highest. Vocative lines are included but at lower priority.
+    double-capitalized tokens, dash-signed names, IBAN-shaped bank details and email
+    addresses rank highest. Vocative lines are included but at lower priority.
     Chronological order is restored after selection.
     """
     msgs: list[tuple[str, str]] = []

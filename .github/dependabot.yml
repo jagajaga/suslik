@@ -85,6 +85,8 @@ updates:
       - /graph-ui
       - /whatsapp-importer
       - /telegram-backup
+      - /stack/gateway
+      - /stack/scheduler
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(deps)" }
     groups:

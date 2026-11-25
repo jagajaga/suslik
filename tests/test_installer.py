@@ -13,28 +13,24 @@ spec.loader.exec_module(ins)
 
 # ----------------------------------------------------------------------------- names
 
-def test_transliteration_both_ways():
-    assert ins.transliterate("Юлия") == "Yuliya" and ins.transliterate("щука") == "shchuka"
-    assert ins.transliterate("Alex") == "Алекс" and ins.transliterate("Zhanna") == "Жанна"
-    assert ins.transliterate("123") == "" and ins.transliterate("") == ""
-
-
 def test_identity_from_a_latin_name():
-    got = ins.derive_identity("Alex Example", ["lex"])
+    got = ins.derive_identity("Alex Example", ["lex"], "Алекс Пример")
     assert got["OWNER_NAME"] == "Alex Example" and got["OWNER_FIRST_NAME"] == "Alex"
-    assert got["OWNER_GRAPH_FORMS"].split(",")[:4] == ["alex example", "алекс ексампле", "alex", "example"]
-    assert set(got["OWNER_NICKNAMES"].split(",")) == {"alex", "example", "алекс", "ексампле", "lex", "лекс"}
+    assert got["OWNER_GRAPH_FORMS"].split(",")[:4] == ["alex example", "алекс пример", "alex", "example"]
+    assert set(got["OWNER_NICKNAMES"].split(",")) == {"alex", "example", "алекс", "пример", "lex"}
     assert got["OWNER_EMAIL_NAMES"].split(",")[:1] == ["alex example"] and "alex" in got["OWNER_EMAIL_NAMES"].split(",")
     assert got["OWNER_ALIASES"].split(",")[:2] == ["Alex", "Example"] and "lex" in got["OWNER_ALIASES"].split(",")
-    assert got["OWNER_MENTION_WORDS"] == "Alex,Example,Алекс,Ексампле"
+    assert got["OWNER_MENTION_WORDS"] == "Alex,Example,Алекс,Пример"
     assert all(v == v.lower() for k, v in got.items() if k in ("OWNER_GRAPH_FORMS", "OWNER_NICKNAMES", "OWNER_EMAIL_NAMES"))
 
 
-def test_identity_from_a_cyrillic_name_and_a_single_word():
+def test_identity_never_guesses_the_other_alphabet():
     got = ins.derive_identity("Жанна Пример")
-    assert got["OWNER_GRAPH_FORMS"] == "жанна пример,zhanna primer,жанна,пример,zhanna,primer"
-    assert got["OWNER_MENTION_WORDS"] == "Жанна,Пример,Zhanna,Primer"
-    one = ins.derive_identity("Sam", with_other_script=False)
+    assert got["OWNER_GRAPH_FORMS"] == "жанна пример,жанна,пример"
+    assert got["OWNER_MENTION_WORDS"] == "Жанна,Пример"
+    both = ins.derive_identity("Жанна Пример", other_name="Zhanna Primer")
+    assert both["OWNER_GRAPH_FORMS"] == "жанна пример,zhanna primer,жанна,пример,zhanna,primer"
+    one = ins.derive_identity("Sam")
     assert one["OWNER_GRAPH_FORMS"] == "sam" and one["OWNER_ALIASES"] == "Sam"
 
 

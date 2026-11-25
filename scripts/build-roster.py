@@ -21,10 +21,10 @@ STORE = os.environ.get("TG_STORE") or os.path.join(settings.get("TELEGRAM_BACKUP
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "graphiti-feeder", "roster.json")
 
 
-# Marks of a label that is not a person's name. The generic ones are here; words from this
-# installation's own chat titles come from config/rules/chat_titles.json (label_words).
-_LABEL_RE = re.compile("|".join([r'[#"@0-9]'] + list(settings.rules("chat_titles").get("label_words", []))
-                                + [r'канал|NFT|bot|Bot|VC|HR|🎬|"']))
+# Marks of a label that is not a person's name: a character no name is written with (a digit, or
+# anything but letters, spaces, hyphens and apostrophes: # @ " | & emoji ...), and words from this
+# installation's own chat titles (config/rules/chat_titles.json, label_words).
+_LABEL_RE = re.compile("|".join([r"[^\w\s'’-]|\d"] + list(settings.rules("chat_titles").get("label_words", []))))
 
 
 def tokens(name: str) -> list[str]:

@@ -32,4 +32,14 @@ RUN if [ "$WITH_BROWSER" = 1 ]; then \
    && chown -R node:node /home/node/.cache \
    && /home/node/.cache/chromium/chrome-linux/chrome --version; \
     fi
+# The skills' Python dependencies (stack/gateway/requirements.in) for the image's own python3, from
+# the hashed lock. Debian's pip installs them and is removed again (hence --break-system-packages:
+# Debian marks its python as managed by apt).
+COPY requirements.txt /tmp/requirements.txt
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-pip \
+ && python3 -m pip install --no-cache-dir --require-hashes --break-system-packages -r /tmp/requirements.txt \
+ && apt-get purge -y --auto-remove python3-pip \
+ && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
+ && python3 -c "import anyascii"
 USER node

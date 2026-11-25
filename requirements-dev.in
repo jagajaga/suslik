@@ -1,6 +1,6 @@
 # What the tests and the linters need (docs/DEVELOPMENT.md). The code under test is
-# stdlib-only apart from the Bolt driver (the `neo4j` package; it talks to Memgraph), at the
-# version the images install.
+# stdlib-only apart from the Bolt driver (the `neo4j` package; it talks to Memgraph) and the
+# transliteration library (`anyascii`, names in any script), at the versions the images install.
 anyascii==0.3.3
 babel==2.19.0          # CLDR names (scripts/maps_timeline.py), at the version the images install
 neo4j==5.28.8

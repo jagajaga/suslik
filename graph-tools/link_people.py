@@ -14,12 +14,15 @@ Graphiti keeps unknown node properties when it re-saves a node (they ride in `at
 entities arrive unlinked — so run this after the feeders (link-people.timer).
 
   python link_people.py --dry-run            # read-only: counts + examples, writes nothing
-  python link_people.py                      # apply
+  python link_people.py --unlinked-names     # read-only: names no one resolves (input of people_spelling.py)
+  python link_people.py                      # apply (also re-keys the registry's names after a change of
+                                             # people_names.key, remembering the spellings it had linked)
 """
 from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import sys
 from collections import Counter, defaultdict
 
@@ -121,17 +124,54 @@ def apply(session, changes: list[dict]) -> int:
     return done
 
 
+def open_registry(PR, db_path: str, write: bool):
+    """The registry for this run. write=False: an in-memory copy, so a dry run writes nothing (the
+    copy still gets the stored names re-keyed and the links remembered, as a real run would)."""
+    if write:
+        return PR.Registry(db_path)
+    src = PL.open_ro(db_path)
+    mem = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    src.backup(mem)
+    src.close()
+    mem.row_factory = sqlite3.Row
+    reg = PR.Registry.__new__(PR.Registry)
+    reg.path, reg.db = db_path, mem
+    mem.executescript(PR.SCHEMA)
+    reg._renorm()
+    return reg
+
+
+def prepare(PR, N, db_path: str, nodes: list[dict], write: bool):
+    """(registry, index) with the spellings already linked remembered (once per key scheme:
+    Registry.remember_links_once), so a change of people_names.key keeps every link."""
+    reg = open_registry(PR, db_path, write)
+    kept = reg.remember_links_once((n["name"], n["pid"]) for n in nodes if n.get("pid") and n.get("name"))
+    if kept:
+        print(f"remembered {kept} linked spellings as registry aliases", file=sys.stderr)
+    return reg, PL.LinkIndex.from_db(reg.db, N, reg.resolve)
+
+
+def unlinked_names(nodes: list[dict], index: PL.LinkIndex) -> list[str]:
+    """2-3 word entity names no registry person goes by: what people_spelling.py may learn."""
+    out = {}
+    for n in nodes:
+        name = (n.get("name") or "").strip()
+        k = index.key(name)
+        if 2 <= len(k.split()) <= 3 and k not in index.ambiguous_keys and k not in index.name_owner \
+                and index.desired(name, n.get("g")) == (None, None):
+            out.setdefault(k, name)
+    return sorted(out.values())
+
+
 def run(driver, db_path: str, dry_run: bool, examples: int = 8, out=sys.stdout) -> list[dict]:
     from neo4j import READ_ACCESS, WRITE_ACCESS
     PR, N = PL._import_registry()
-    db = PL.open_ro(db_path)
-    reg = PR.Registry.__new__(PR.Registry)
-    reg.db = db
-    index = PL.LinkIndex.from_db(db, N, reg.resolve)
-    names = {r["id"]: r["display_name"] for r in db.execute("SELECT id, display_name FROM person")}
-    anchored = {reg.resolve(r[0]) for r in db.execute("SELECT person_id FROM identifier WHERE kind IN ('tg','email')")}
     with driver.session(default_access_mode=READ_ACCESS) as s:
         nodes = list(fetch_nodes(s))
+    reg, index = prepare(PR, N, db_path, nodes, write=not dry_run)
+    db = reg.db
+    names = {r["id"]: r["display_name"] for r in db.execute("SELECT id, display_name FROM person")}
+    anchored = {reg.resolve(r[0]) for r in db.execute("SELECT person_id FROM identifier WHERE kind IN ('tg','email')")}
     changes = PL.plan_links(nodes, index)
     print(report(nodes, changes, index, names, examples, anchored), file=out)
     if dry_run:
@@ -149,16 +189,26 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="read-only: report what would change")
     ap.add_argument("--db", default=PL.default_db_path())
     ap.add_argument("--examples", type=int, default=8)
+    ap.add_argument("--unlinked-names", action="store_true",
+                    help="read-only: print the 2-3 word entity names no one resolves, one per line")
     a = ap.parse_args(argv)
     if not os.path.exists(a.db):
         # A new installation: nobody has been imported yet, so there is nothing to link.
-        print(f"no people registry at {a.db} yet; nothing to link.")
+        print(f"no people registry at {a.db} yet; nothing to link.", file=sys.stderr if a.unlinked_names else sys.stdout)
         return 0
     from neo4j import GraphDatabase
     driver = GraphDatabase.driver(os.environ.get("NEO4J_URI", "bolt://memgraph:7687"),
                                   auth=(os.environ.get("NEO4J_USER", "neo4j"), os.environ.get("NEO4J_PASSWORD", "")))
     try:
-        run(driver, a.db, a.dry_run, a.examples)
+        if a.unlinked_names:
+            from neo4j import READ_ACCESS
+            PR, N = PL._import_registry()
+            with driver.session(default_access_mode=READ_ACCESS) as s:
+                nodes = list(fetch_nodes(s))
+            _, index = prepare(PR, N, a.db, nodes, write=False)
+            print("\n".join(unlinked_names(nodes, index)))
+        else:
+            run(driver, a.db, a.dry_run, a.examples)
     finally:
         driver.close()
 

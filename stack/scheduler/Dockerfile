@@ -8,8 +8,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq rsync util-linux tzdata \
  && rm -rf /var/lib/apt/lists/*
-# Babel, for CLDR's country names (scripts/maps_timeline.py runs here).
-RUN pip install --no-cache-dir "babel==2.19.0"
+# The job scripts' own Python dependencies, from the hashed lock (stack/scheduler/requirements.in):
+# anyascii (names) and Babel (CLDR's country names; scripts/maps_timeline.py runs here).
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 # The job scripts say `docker-compose ...`; here that means "this installation's stack".

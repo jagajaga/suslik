@@ -2,24 +2,59 @@
 """Suggest merges between people that share no identifier (those already merged automatically).
 
 Rules, strongest first (a first name alone never suggests anything):
-  full_name   same folded full name (2+ words, any script/order)              0.95
-  alias_full  one person's full alias equals the other's full name           0.90
-  family      same surname + first names of one family (Саша ~ Александр)    0.80
-  skeleton    same consonant skeleton of the full name (Alexander/Aleksandr) 0.75
+  full_name   same folded full name (2+ words, any script/order)                        0.95
+  alias_full  one person's full alias equals the other's full name                     0.90
+  given_name  same surname + first names this registry already knows as one person's   0.80
+              names (some person goes by both: learned from the aliases, not a list)
+  spelling    the same full name up to a couple of letters (Samborsky / Samborskiy)    0.75
 """
+import difflib
+import itertools
 import json
 import time
 from collections import defaultdict
 
 import people_names as N
 
-RULE_SCORE = {"full_name": 0.95, "alias_full": 0.90, "family": 0.80, "skeleton": 0.75}
+RULE_SCORE = {"full_name": 0.95, "alias_full": 0.90, "given_name": 0.80, "spelling": 0.75}
 MAX_GROUP = 6          # people shown in one question
 REASK_DAYS = 7         # an unanswered question comes back after a week
+GIVEN_SUPPORT = 2      # people who go by both first names before the pair counts as one name
+SPELLING_EDITS = 2     # letter edits over the whole full name for the spelling rule
+SPELLING_RATIO = 0.75  # and each word at least this similar
 
 
 def _full(names: list[str]) -> list[str]:
     return [n for n in names if len(N.tokens(n)) >= 2]
+
+
+def given_pairs(names: dict[str, list[str]]) -> set[tuple[str, str]]:
+    """First names that belong together, learned from the registry: pairs of folded words that are
+    both a one-word alias or the first word of a full alias of the same person, in GIVEN_SUPPORT people."""
+    support: dict[tuple[str, str], int] = defaultdict(int)
+    for ns in names.values():
+        given = set()
+        for n in ns:
+            t = N.tokens(n)
+            if len(t) == 1:
+                given.add(N.fold(t[0]))
+            elif t:
+                given.update({N.fold(t[0]), N.fold(t[-1])} if len(t) == 2 else {N.fold(t[0])})
+        for a, b in itertools.combinations(sorted(g for g in given if g), 2):
+            support[(a, b)] += 1
+    return {p for p, n in support.items() if n >= GIVEN_SUPPORT}
+
+
+def same_spelling(a: str, b: str) -> bool:
+    """Two full names that differ by at most SPELLING_EDITS letters (words matched in any order)."""
+    ta, tb = [N.fold(t) for t in N.tokens(a)], [N.fold(t) for t in N.tokens(b)]
+    if len(ta) != len(tb) or len(ta) < 2 or sorted(ta) == sorted(tb):
+        return False
+    for perm in itertools.permutations(tb):
+        if sum(N.edits(x, y) for x, y in zip(ta, perm)) <= SPELLING_EDITS and \
+                all(difflib.SequenceMatcher(None, x, y).ratio() >= SPELLING_RATIO for x, y in zip(ta, perm)):
+            return True
+    return False
 
 
 def suggest(reg, now: float | None = None) -> int:
@@ -29,13 +64,13 @@ def suggest(reg, now: float | None = None) -> int:
     for r in reg.db.execute("SELECT person_id, text FROM alias"):
         if r["person_id"] in people:
             names[r["person_id"]].append(r["text"])
-    by_key, by_skel, by_last = defaultdict(set), defaultdict(set), defaultdict(set)
+    given = given_pairs(names)
+    by_key, by_last, by_initials = defaultdict(set), defaultdict(set), defaultdict(set)
     for pid, ns in names.items():
         for n in _full(ns):
             t = N.tokens(n)
             by_key[N.key(n)].add(pid)
-            if len(N.key(n).replace(" ", "")) >= 8:
-                by_skel[N.skeleton(n)].add(pid)
+            by_initials[tuple(sorted(N.fold(w)[:1] for w in t))].add((pid, n))
             for surname in (t[-1], t[0]):
                 by_last[N.fold(surname)].add((pid, n))
     pairs: dict[tuple[str, str], tuple[str, str]] = {}
@@ -56,10 +91,14 @@ def suggest(reg, now: float | None = None) -> int:
             for other in by_key.get(N.key(n), ()):
                 if n not in names[other]:
                     add(pid, other, "alias_full", n)
-    for skel, pids in by_skel.items():
-        for a in pids:
-            for b in pids:
-                add(a, b, "skeleton", skel)
+    for entries in by_initials.values():
+        entries = sorted(entries)
+        if len(entries) > 400:
+            continue  # bound the work; such a block is checked by its surnames below
+        for i, (a, na) in enumerate(entries):
+            for b, nb in entries[i + 1:]:
+                if a != b and same_spelling(na, nb):
+                    add(a, b, "spelling", f"{na} ~ {nb}")
     for surname, entries in by_last.items():
         entries = list(entries)
         if len(entries) > 40:
@@ -69,8 +108,11 @@ def suggest(reg, now: float | None = None) -> int:
                 ta, tb = N.tokens(na), N.tokens(nb)
                 fa = ta[0] if N.fold(ta[-1]) == surname else ta[-1]
                 fb = tb[0] if N.fold(tb[-1]) == surname else tb[-1]
-                if N.same_first(fa, fb):
-                    add(a, b, "family", f"{na} ~ {nb}")
+                fa, fb = N.fold(fa), N.fold(fb)
+                if fa == fb or tuple(sorted((fa, fb))) in given:
+                    add(a, b, "given_name", f"{na} ~ {nb}")
+                elif a != b and same_spelling(na, nb):
+                    add(a, b, "spelling", f"{na} ~ {nb}")
     added = 0
     now = now or time.time()
     for (a, b), (rule, why) in pairs.items():

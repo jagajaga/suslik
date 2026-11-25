@@ -34,8 +34,7 @@ def test_graph_tools_take_the_own_chat_and_writing_folders_from_the_rules():
 @pytest.mark.parametrize("script", ["infer-aliases.py", "infer-fullnames.py"])
 def test_group_titles_generic_marks_and_instance_words(script):
     rx = load(script).GROUP_RE
-    for title in ("Клуб любителей", "Monday Standup", "наш чат", "канал новостей", "Dev group", "NFT drop",
-                  "team #1", 'the "crew"', "a | b", "trip 2024"):
+    for title in ("Клуб любителей", "Monday Standup", "team #1", 'the "crew"', "a | b", "trip 2024"):
         assert rx.search(title), title
     for title in ("Иван Петров", "Anna", "Standing", "Алекс Клубов".replace("Клуб", "Кулб")):
         assert not rx.search(title), title
@@ -47,7 +46,8 @@ def test_label_words_lower_the_score_of_a_display_name(script):
     score = getattr(mod, "score", None) or mod.score_name
     mod = type("M", (), {"score": staticmethod(score)})
     assert mod.score("Иван Петров") > mod.score("Иван Клуб")          # an instance label word
-    assert mod.score("Иван Петров") > mod.score("Иван bot")           # a generic mark
+    assert mod.score("Иван Петров") > mod.score("Иван | bot")         # a mark no name is written with
+    assert mod.score("Иван Петров") > mod.score("Иван 🎬")
     assert mod.score("Иван Петров") > mod.score("Иван 2")
     assert mod.score("Иван Петров") == mod.score("Пётр Иванов")
 
@@ -75,9 +75,8 @@ def test_a_new_installation_has_neutral_values(tmp_path):
     assert r.returncode == 0, r.stderr[-1500:]
     skip, diary, ns, group, label_roster, label_aliases, group_full = json.loads(r.stdout.strip().splitlines()[-1])
     assert skip == [] and ns == [] and diary == ["Diary", "Daily"]
-    assert group == group_full == 'канал|чат|group|Group|NFT|#|"|\\||\\d{4}'
-    assert label_roster == '[#"@0-9]|канал|NFT|bot|Bot|VC|HR|🎬|"'
-    assert label_aliases == '[#"@0-9]|канал|NFT|bot|Bot'
+    assert group == group_full == '#|"|\\||\\d{4}'
+    assert label_roster == label_aliases == "[^\\w\\s'’-]|\\d"
 
 
 def test_environment_still_overrides_for_one_run(tmp_path):

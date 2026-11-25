@@ -51,7 +51,8 @@ GUARD_TESTS=(tests/test_publish_export.py tests/test_audit_scan.py
 LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IMAGE"
        "graph-ui/requirements.in:$PY312_IMAGE" "whatsapp-importer/requirements.in:$PY312_IMAGE"
        "telegram-backup/requirements.in:$PY312_IMAGE" "requirements-reuse.in:$PY312_IMAGE"
-       "embedder/requirements.in:$PY312_IMAGE")
+       "embedder/requirements.in:$PY312_IMAGE" "stack/scheduler/requirements.in:$PY312_IMAGE"
+       "stack/gateway/requirements.in:$PY311_IMAGE")
 
 PYTHON="${PYTHON:-python3}"
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi

@@ -61,42 +61,6 @@ class Stop(Exception):
 # ============================================================================ pure pieces
 
 # -- names --------------------------------------------------------------------------------
-_CYR = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z",
-        "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
-        "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh",
-        "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
-        "і": "i", "ї": "yi", "є": "ye", "ґ": "g"}
-_LAT = [("shch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"), ("yu", "ю"),
-        ("ya", "я"), ("yo", "ё"), ("ck", "к"), ("ph", "ф"), ("th", "т"), ("ee", "и"), ("oo", "у"),
-        ("a", "а"), ("b", "б"), ("c", "к"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"),
-        ("h", "х"), ("i", "и"), ("j", "дж"), ("k", "к"), ("l", "л"), ("m", "м"), ("n", "н"),
-        ("o", "о"), ("p", "п"), ("q", "к"), ("r", "р"), ("s", "с"), ("t", "т"), ("u", "у"),
-        ("v", "в"), ("w", "в"), ("x", "кс"), ("y", "и"), ("z", "з")]
-
-
-def is_cyrillic(text: str) -> bool:
-    return any("а" <= ch.lower() <= "я" or ch.lower() in "ёіїєґ" for ch in text)
-
-
-def transliterate(word: str) -> str:
-    """The same word in the other script (Cyrillic <-> Latin); "" when it has neither.
-    A starting point the owner edits: Latin -> Cyrillic in particular is a guess."""
-    low = word.lower()
-    if is_cyrillic(low):
-        out = "".join(_CYR.get(ch, ch) for ch in low)
-    elif re.search(r"[a-z]", low):
-        out, i = "", 0
-        while i < len(low):
-            for src, dst in _LAT:
-                if low.startswith(src, i):
-                    out, i = out + dst, i + len(src)
-                    break
-            else:
-                out, i = out + low[i], i + 1
-    else:
-        return ""
-    return out.capitalize() if word[:1].isupper() else out
-
 
 def _unique(items) -> list[str]:
     seen, out = set(), []
@@ -109,33 +73,35 @@ def _unique(items) -> list[str]:
 
 
 def derive_identity(display_name: str, nicknames: list[str] | None = None,
-                    with_other_script: bool = True) -> dict[str, str]:
+                    other_name: str = "") -> dict[str, str]:
     """The seven name settings from one display name ("Alex Example").
 
     The five lists are different sets on purpose (docs/PACKAGING.md §3); this fills each
-    with the forms that follow from the name, in both scripts, plus the nicknames given."""
+    with the forms that follow from the name, the same name as people write it in another
+    alphabet when the owner gives it (other_name: "Алекс Пример"; it is never guessed), and
+    the nicknames given."""
     words = [w for w in re.split(r"\s+", display_name.strip()) if w]
     if not words:
         raise Stop("the owner's name is empty")
-    if FORBIDDEN & set(display_name) or "," in display_name or "=" in display_name:
-        raise Stop("the name may not contain \" $ \\ ` , or =")
+    for text in [display_name, other_name, *(nicknames or [])]:
+        if FORBIDDEN & set(text) or "," in text or "=" in text:
+            raise Stop("the name may not contain \" $ \\ ` , or =")
     first = words[0]
     full = " ".join(words)
     parts = _unique(words)
-    other_words = [transliterate(w) for w in words] if with_other_script else []
-    other_full = " ".join(other_words) if other_words and all(other_words) else ""
-    other_parts = _unique(w for w in other_words if w)
+    other_words = [w for w in re.split(r"\s+", (other_name or "").strip()) if w]
+    other_full = " ".join(other_words)
+    other_parts = _unique(other_words)
     nick = _unique(nicknames or [])
-    nick_other = _unique(t for t in (transliterate(n) for n in nick) if t) if with_other_script else []
     long_enough = lambda ws: [w for w in ws if len(w) >= 2]                      # noqa: E731
     lower = lambda ws: [w.lower() for w in ws]                                   # noqa: E731
     return {
         "OWNER_NAME": full,
         "OWNER_FIRST_NAME": first,
         "OWNER_GRAPH_FORMS": ",".join(_unique(lower([full, other_full] + parts + other_parts))),
-        "OWNER_NICKNAMES": ",".join(_unique(lower(long_enough(parts + other_parts) + nick + nick_other))),
+        "OWNER_NICKNAMES": ",".join(_unique(lower(long_enough(parts + other_parts) + nick))),
         "OWNER_EMAIL_NAMES": ",".join(_unique(lower([full, other_full, first] + other_parts[:1]))),
-        "OWNER_ALIASES": ",".join(_unique(long_enough(parts + other_parts) + nick + nick_other)),
+        "OWNER_ALIASES": ",".join(_unique(long_enough(parts + other_parts) + nick)),
         "OWNER_MENTION_WORDS": ",".join(_unique(long_enough(parts + other_parts))),
     }
 
@@ -246,7 +212,7 @@ def split_answers(answers: dict[str, str]) -> tuple[dict, dict, dict]:
 
 
 # SETUP_CODE is here so that a file carrying one has it dropped: clients never send it (and it is never stored).
-OPTION_KEYS = ("DATA_ROOT", "OWNER_EXTRA_NICKNAMES", "START", "WAIT_SECONDS", "SKIP_CHECKS", "SETUP_CODE")
+OPTION_KEYS = ("DATA_ROOT", "OWNER_NAME_OTHER_SCRIPT", "OWNER_EXTRA_NICKNAMES", "START", "WAIT_SECONDS", "SKIP_CHECKS", "SETUP_CODE")
 
 # -- what a fresh install starts from -------------------------------------------------------
 def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: str) -> dict[str, str]:
@@ -905,8 +871,11 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     if not name:
         raise Stop("OWNER_NAME is needed")
     if first_run or name != current.get("OWNER_NAME"):
-        nicks = csv(asker.ask("OWNER_EXTRA_NICKNAMES", "Nicknames people call you, comma-separated (optional)", ""))
-        identity = derive_identity(name, nicks)
+        other = asker.ask("OWNER_NAME_OTHER_SCRIPT", "The same name as people write it in another alphabet, "
+                          "if they do (optional, e.g. Алекс Пример)", "")
+        nicks = csv(asker.ask("OWNER_EXTRA_NICKNAMES", "Nicknames people call you, in any alphabet, "
+                              "comma-separated (optional)", ""))
+        identity = derive_identity(name, nicks, other)
         settings.update(identity)
         if asker.interactive:
             say("  Derived name forms (edit config/instance.env later to tune them):")
