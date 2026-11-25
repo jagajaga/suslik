@@ -388,30 +388,56 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     page = _step(wf, "Build the page")["run"]
     assert "[ ! -f setup/build.mjs ]" in page and "::notice::" in page and "GITHUB_STEP_SUMMARY" in page
     assert re.search(r'if \[ "\$PRERELEASE" = true \]; then.*?exit 0.*?fi\s+echo "a public release must carry the page.*?exit 1', page, re.S)
-    assert '--release "v$VERSION"' in page
-    assert '--setup-url "https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh"' in page
-    assert "--out dist/suslik-setup.html" in page and "--prerelease" in page
+    assert '--release "v$VERSION"' in page and '--setup-url "$setup_url"' in page
+    # the public page names the public download URL; a pre-release's names setup.sh by the API asset
+    # URL of the draft (the one a token can download from while the repositories are private)
+    assert 'setup_url="https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh"' in page
+    assert re.search(r'if \[ "\$PRERELEASE" = true \]; then\s+flags\+=\(--prerelease\)\s+.*?setup_url="\$\(gh release view "v\$VERSION" --json assets '
+                     r'--jq \'\.assets\[\] \| select\(\.name == "setup\.sh"\) \| \.apiUrl\'\)"', page, re.S)
+    assert "^https://api\\.github\\.com/repos/jagajaga/suslik/releases/assets/[0-9]+$" in page
+    assert "--out dist/suslik-setup.html" in page
     assert "sha256sum suslik-setup.html >> SHA256SUMS" in page
     assert "sha256sum -c SHA256SUMS" in _step(wf, "Verify SHA256SUMS")["run"]
-    create = _step(wf, "Create the release")["run"]
-    assert "flags=(--draft)" in create and "flags=(--prerelease)" in create          # false: draft; true: published pre-release
-    assert re.search(r'\[ "\$PRERELEASE" != true \] \|\| flags=\(--prerelease\)', create)
-    assert '--target "$GITHUB_SHA"' in create and '--title "v$VERSION"' in create and "--notes-file notes.md" in create
-    assert "dist/*" in create and "--draft=false" not in create
+    assert "sha256sum -c SHA256SUMS" in _step(wf, "Verify SHA256SUMS of the tarball and setup.sh")["run"]
+    # a draft first, in both modes, with only the tarball and setup.sh: nothing is public yet
+    create = _step(wf, "Create the release as a draft, with the tarball and setup.sh")["run"]
+    assert 'gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md' in create
+    assert '"dist/suslik-$VERSION.tar.gz" dist/setup.sh' in create and "--prerelease" not in create and "--draft=false" not in create
+    upload = _step(wf, "Upload the page and SHA256SUMS to the draft")["run"]
+    assert 'gh release upload "v$VERSION" "${files[@]}"' in upload and "--clobber" not in upload
+    held = _step(wf, "The draft holds exactly what SHA256SUMS lists")["run"]
+    assert 'gh release download "v$VERSION" --dir "$got"' in held and "sha256sum -c SHA256SUMS" in held and "diff <(" in held
+    # only a pre-release is published here; a draft is left for a person (publishing it uploads nothing)
+    publish = _step(wf, "Publish the pre-release")
+    assert publish["if"] == "env.PRERELEASE == 'true'"
+    assert 'gh release edit "v$VERSION" --draft=false --prerelease' in publish["run"]
+    assert sum("--draft=false" in s.get("run", "") for s in job["steps"]) == 1
     assert "scripts/changelog.py" in _step(wf, "Notes")["run"]
+    # a failed run deletes its draft, and only a draft
+    drop = _step(wf, "Delete the unfinished draft")
+    assert drop["if"] == "failure() && steps.draft.outputs.made == 'true'" and '--json isDraft --jq .isDraft' in drop["run"] and '= true ]' in drop["run"]
+    made = _step(wf, "Create the release as a draft, with the tarball and setup.sh")
+    assert made["id"] == "draft" and made["run"].index('echo "made=true" >> "$GITHUB_OUTPUT"') < made["run"].index("gh release create")
+    assert 'gh release delete "v$VERSION" --yes' in drop["run"] and "--cleanup-tag" not in drop["run"]
     names = [s.get("name", s.get("uses", "")) for s in job["steps"]]
-    assert names.index("Verify SHA256SUMS") < names.index("Create the release")
+    order = ["Build setup.sh, the tarball and SHA256SUMS", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
+             "Create the release as a draft, with the tarball and setup.sh", "Build the page", "Verify SHA256SUMS",
+             "Upload the page and SHA256SUMS to the draft", "The draft holds exactly what SHA256SUMS lists",
+             "Publish the pre-release", "Delete the unfinished draft"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
     assert names.index("Check the version, refuse an existing release or tag") == 1 and "actions/checkout" in names[0]
     assert text.startswith("# SPDX" "-License-Identifier: AGPL-3.0-only\n")
     # the checks fail closed: strict shell, and only a 404 means "no such tag"
     assert check.startswith("set -euo pipefail") and "elif ! grep -q 'HTTP 404'" in check
     assert '[ ! -f setup/build.mjs ]' in check and '"$PRERELEASE" != true' in check
     for name in ("Pinned gitleaks (the export's secret scan needs it)", "Build setup.sh, the tarball and SHA256SUMS",
-                 "Build the page", "Verify SHA256SUMS", "Notes", "Create the release"):
+                 "Build the page", "Verify SHA256SUMS", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
+                 "Create the release as a draft, with the tarball and setup.sh", "Upload the page and SHA256SUMS to the draft",
+                 "The draft holds exactly what SHA256SUMS lists", "Publish the pre-release", "Delete the unfinished draft"):
         assert _step(wf, name)["run"].lstrip().startswith("set -euo pipefail"), name
     assert 'gl="$(scripts/dev gitleaks)"' in _step(wf, "Pinned gitleaks (the export's secret scan needs it)")["run"]
     assert "rm -rf dist" in build and "diff <(awk" in _step(wf, "Verify SHA256SUMS")["run"]
-    assert '[ "$tagged" = "$GITHUB_SHA" ]' in create
+    assert '[ "$tagged" = "$GITHUB_SHA" ]' in publish["run"]
 
 
 def test_the_release_draft_builds_a_freshly_proven_gate_before_the_page():

@@ -4,19 +4,23 @@
 #   gh workflow run release-draft.yml -R jagajaga/suslik -f version=0.9.0-setup.1 -f prerelease=true
 #
 # `version` has no leading v. The run builds suslik-<version>.tar.gz, setup.sh and SHA256SUMS
-# (scripts/release-assets.sh) and, when the tree has it, suslik-setup.html (setup/build.mjs), checks
-# SHA256SUMS, and creates the release v<version> at the dispatched commit with all of them:
-#   prerelease=true   a published pre-release (testers and the Mac app download the assets; the
-#                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN);
-#   prerelease=false  a DRAFT, to be audited and then published (`gh release edit vV --draft=false`).
+# (scripts/release-assets.sh), creates the release v<version> at the dispatched commit as a draft
+# with the tarball and setup.sh, builds suslik-setup.html (setup/build.mjs) when the tree has it,
+# adds it and SHA256SUMS, checks that the draft holds exactly what SHA256SUMS lists, and then:
+#   prerelease=true   publishes it as a pre-release (testers and the Mac app download the assets; the
+#                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN, and the
+#                     page names setup.sh by its API asset URL, known only once it is uploaded);
+#   prerelease=false  leaves the DRAFT, to be audited and then published (`gh release edit vV --draft=false`),
+#                     its page naming the public download URL.
+# A run that fails once the draft exists deletes that draft.
 # When the tree has the page, the run first re-checks every proof of the gate (setup/gate) and builds
 # gate.wasm and connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and
 # never .lake, so the released page always comes from a freshly proven gate.
 # Publishing uploads nothing, so the bytes audited are the bytes published. A public release must
 # carry the page: without setup/build.mjs only a pre-release proceeds, with a notice.
 #
-# The tag is created by `gh release create` with this workflow's GITHUB_TOKEN, and GitHub starts no
-# workflow for an event caused by that token: release.yml, images.yml and install.yml do NOT run on
+# The tag of a pre-release is made by publishing its draft with this workflow's GITHUB_TOKEN, and
+# GitHub starts no workflow for an event caused by that token: release.yml, images.yml and install.yml do NOT run on
 # the tag of a pre-release made here. A draft has no tag until someone publishes it; published by a
 # person, the tag push starts them, and release.yml then only rewrites the notes (it never uploads or
 # replaces assets and keeps the draft state and the pre-release flag of a release that exists).
@@ -151,6 +155,28 @@ jobs:
         run: |
           set -euo pipefail
           lake exe gate-csp | diff - .lake/build/connect-src.txt
+      - name: Notes
+        run: |
+          set -euo pipefail
+          # the tag does not exist yet: a local one at this commit gives the changelog its range (never pushed)
+          git tag "v$VERSION" "$GITHUB_SHA"
+          python3 scripts/changelog.py "v$VERSION" --repo "$GITHUB_REPOSITORY" | tee notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify SHA256SUMS of the tarball and setup.sh
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+      # A draft first, in both modes: the page of a pre-release names setup.sh by its API asset URL
+      # (the one URL a token can download from while the repositories are private), which exists only
+      # once setup.sh is uploaded. Nothing is public until the last step.
+      - name: Create the release as a draft, with the tarball and setup.sh
+        id: draft
+        run: |
+          set -euo pipefail
+          # said first: a create that fails half way can still leave a draft to delete
+          echo "made=true" >> "$GITHUB_OUTPUT"
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md \
+            "dist/suslik-$VERSION.tar.gz" dist/setup.sh
       - name: Build the page
         run: |
           set -euo pipefail
@@ -164,10 +190,17 @@ jobs:
             exit 1
           fi
           flags=()
-          [ "$PRERELEASE" != true ] || flags+=(--prerelease)
+          setup_url="https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh"
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease)
+            # the draft's setup.sh, by the API URL that serves it to a token (contract §6)
+            setup_url="$(gh release view "v$VERSION" --json assets --jq '.assets[] | select(.name == "setup.sh") | .apiUrl')"
+            [[ "$setup_url" =~ ^https://api\.github\.com/repos/jagajaga/suslik/releases/assets/[0-9]+$ ]] \
+              || { echo "the draft's setup.sh has no API asset URL (got '$setup_url')" >&2; exit 1; }
+          fi
           node setup/build.mjs --release "v$VERSION" --commit "$GITHUB_SHA" \
             --setup-sha256 "$(sha256sum dist/setup.sh | cut -d' ' -f1)" \
-            --setup-url "https://github.com/jagajaga/suslik/releases/download/v$VERSION/setup.sh" \
+            --setup-url "$setup_url" \
             --out dist/suslik-setup.html "${flags[@]}"
           (cd dist && sha256sum suslik-setup.html >> SHA256SUMS)
       - name: Verify SHA256SUMS
@@ -177,21 +210,38 @@ jobs:
           sha256sum -c SHA256SUMS
           # nothing in dist but what SHA256SUMS lists (and the list itself)
           diff <(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | sort) <(find . -mindepth 1 ! -name SHA256SUMS -printf '%P\n' | sort)
-      - name: Notes
+      - name: Upload the page and SHA256SUMS to the draft
         run: |
           set -euo pipefail
-          # the tag does not exist yet: a local one at this commit gives the changelog its range (never pushed)
-          git tag "v$VERSION" "$GITHUB_SHA"
-          python3 scripts/changelog.py "v$VERSION" --repo "$GITHUB_REPOSITORY" | tee notes.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Create the release
+          files=(dist/SHA256SUMS)
+          [ ! -f dist/suslik-setup.html ] || files+=(dist/suslik-setup.html)
+          gh release upload "v$VERSION" "${files[@]}"
+      # The bytes on the release are the bytes built and checked here, and nothing else is attached.
+      - name: The draft holds exactly what SHA256SUMS lists
         run: |
           set -euo pipefail
-          flags=(--draft)
-          [ "$PRERELEASE" != true ] || flags=(--prerelease)
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md "${flags[@]}" dist/*
-          if [ "$PRERELEASE" = true ]; then
-            # the published tag must be the commit the assets were built from
-            tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
-            [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
-          fi
+          got="$(mktemp -d)"
+          gh release download "v$VERSION" --dir "$got"
+          (cd "$got" && sha256sum -c SHA256SUMS)
+          diff <( (awk '{print $2}' dist/SHA256SUMS | sed 's/^\*//'; echo SHA256SUMS) | sort) <(find "$got" -mindepth 1 -printf '%P\n' | sort)
           ls -l dist >> "$GITHUB_STEP_SUMMARY"
+      # prerelease=false stops here: a draft, audited and then published by a person, which uploads
+      # nothing. prerelease=true publishes it now.
+      - name: Publish the pre-release
+        if: env.PRERELEASE == 'true'
+        run: |
+          set -euo pipefail
+          gh release edit "v$VERSION" --draft=false --prerelease
+          # the published tag must be the commit the assets were built from
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
+      # A run that fails after it made its draft leaves no half release behind (the version check of the
+      # next run would refuse it). Only this run's draft: never a release that existed before (the
+      # version check fails on one, and that failure must not delete it), never a published one.
+      - name: Delete the unfinished draft
+        if: failure() && steps.draft.outputs.made == 'true'
+        run: |
+          set -euo pipefail
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "v$VERSION" --yes
+          fi

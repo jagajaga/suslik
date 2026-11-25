@@ -109,10 +109,12 @@ function runPage(gate) {
     return ai.model().ready && (!(info.prerelease && cloud) || downloadToken !== '');
   }
 
-  function tokenField() {
+  // `onChange` runs on every keystroke: the token is one of the answers Create waits for, so
+  // typing it last must unlock Create too.
+  function tokenField(onChange) {
     const hooks = info.prerelease ? prereleaseHooks() : null;
     if (hooks === null) return null;
-    return hooks.renderToken({ field, emit: (ev) => { downloadToken = ev.value; gate.send(ev); } });
+    return hooks.renderToken({ field, emit: (ev) => { downloadToken = ev.value; gate.send(ev); onChange(); } });
   }
 
   function choose(path) {
@@ -200,16 +202,14 @@ function runPage(gate) {
     const s = scope();
     const onAnswers = [];
     let ready = false;
-    const ai = renderAiStep({
-      cloud: true,
-      onChange: () => {
-        const now = answersReady(ai, true);
-        if (now === ready) return;
-        ready = now;
-        for (const cb of onAnswers) cb();
-      },
-    });
-    const aiPart = block('ai-part', [ai.element, tokenField()]);
+    const recheck = () => {
+      const now = answersReady(ai, true);
+      if (now === ready) return;
+      ready = now;
+      for (const cb of onAnswers) cb();
+    };
+    const ai = renderAiStep({ cloud: true, onChange: recheck });
+    const aiPart = block('ai-part', [ai.element, tokenField(recheck)]);
     const back = backLink();
     const trouble = block('address-trouble', []);
     addressTrouble(s, trouble);
