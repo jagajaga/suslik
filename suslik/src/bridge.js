@@ -314,7 +314,7 @@ const cutShort = (shown, full) => {
   return a.length >= 24 && a.length < b.length && b.startsWith(a);
 };
 const RECENT_SEC = 600;
-const stripWarn = (t) => String(t || '').replace(/^\s*⚠️\s*/u, '');
+const stripWarn = (t) => String(t || '').replace(/^\s*\u26A0\uFE0F?\s*/u, '');
 
 /** Transcript rows that are the agent's own bookkeeping, not conversation. */
 export function isInternalRow (role, text) {
@@ -1085,7 +1085,7 @@ export class Bridge extends EventEmitter {
         if (p.state === 'error') {
           // OpenClaw usually commits the provider's refusal as a transcript row too (owner's chat, 2026-11-07: every
           // refusal shown twice, plain and with ⚠️). Show the error once: not when this run already shows that text.
-          const why = p.errorMessage || 'The bot failed to answer';
+          const why = stripWarn(p.errorMessage) || 'The bot failed to answer';
           const shownErr = this.store.db.prepare('SELECT text FROM messages WHERE chat_id = ? AND run_id = ? AND role = \'assistant\'').all(chat.id, p.runId)
             .some((m) => sameText(stripWarn(m.text), why));
           if (!shownErr) {
