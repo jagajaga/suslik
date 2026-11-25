@@ -364,12 +364,17 @@ class TelegramSenders:
     only when they change."""
 
     _SENDER = re.compile(r"^\*\*\d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.+?)\*\*\s*$", re.M)
+    # a message that is a bot command in Telegram's own syntax: "/start", "/help@some_bot"
+    _COMMAND = re.compile(r"^/[A-Za-z0-9_]{1,32}(?:@\w+)?(?:\s|$)")
 
-    def __init__(self, vault_dir: str | None, app: str = "Telegram"):
-        """`app`: the vault folder and the notes' header word (Telegram, WhatsApp: the same note format)."""
+    def __init__(self, vault_dir: str | None, app: str = "Telegram", owner: str | None = None):
+        """`app`: the vault folder and the notes' header word (Telegram, WhatsApp: the same note format);
+        `owner`: the name that signs the owner's own messages (OWNER_NAME)."""
         self.root = os.path.join(vault_dir, app) if vault_dir else ""
+        self.owner = owner
         self._HEAD = re.compile(r"^> " + re.escape(app) + r" · group\b", re.M)
         self._PRIVATE = re.compile(r"^> " + re.escape(app) + r" · private\b", re.M)
+        self._CHANNEL = re.compile(r"^> " + re.escape(app) + r" · channel\b", re.M)
         self.files: dict[str, tuple[float, str | None, set]] = {}   # path -> (mtime, chat id, senders)
         self.titles: dict[str, str] = {}                              # chat id -> the note's title
         self.lock = threading.Lock()
@@ -379,7 +384,9 @@ class TelegramSenders:
         return {cid: c["writers"] for cid, c in self.chats().items() if c["kind"] == "group"}
 
     def chats(self) -> dict[str, dict]:
-        """chat id -> {kind: group|private, writers: {names}, days: {YYYY-MM-DD}} for every chat note."""
+        """chat id -> {kind: group|private|channel, writers: {names}, days: {YYYY-MM-DD},
+        talk: {owner, other, commands}} for every chat note (talk: messages the owner and the others
+        wrote, and how many of the owner's were bot commands)."""
         out: dict[str, dict] = {}
         if not self.root or not os.path.isdir(self.root):
             return out
@@ -399,11 +406,14 @@ class TelegramSenders:
                     if not hit or hit[0] != m:
                         hit = (m, *self._read(path))
                         self.files[path] = hit
-                    _, cid, kind, writers, days = hit
+                    _, cid, kind, writers, days, talk = hit
                     if cid:
-                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set()})
+                        c = out.setdefault(cid, {"kind": kind, "writers": set(), "days": set(),
+                                                 "talk": {"owner": 0, "other": 0, "commands": 0}})
                         c["writers"] |= writers
                         c["days"] |= days
+                        for k, v in talk.items():
+                            c["talk"][k] += v
             for gone in set(self.files) - seen:
                 self.files.pop(gone, None)
         return out
@@ -411,21 +421,94 @@ class TelegramSenders:
     _DAY = re.compile(r"^\*\*(\d{4}-\d{2}-\d{2}) \d{2}:\d{2} · ", re.M)
 
     def _read(self, path: str):
+        none = (None, None, set(), set(), {})
         try:
             with open(path, encoding="utf-8") as fh:
                 head = fh.read(1500)
                 cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
-                kind = "group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head) else None
+                kind = ("group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head)
+                        else "channel" if self._CHANNEL.search(head) else None)
                 if not cid or not kind:
-                    return None, None, set(), set()
+                    return none
                 text = head + fh.read()
         except OSError:
-            return None, None, set(), set()
+            return none
         alias = re.search(r'^aliases:\s*\["([^"]+)"', head, re.M)
         if alias:
             self.titles[cid.group(1).lstrip("-")] = alias.group(1).strip()
+        talk = {"owner": 0, "other": 0, "commands": 0}
+        parts = self._SENDER.split(text)
+        for i in range(1, len(parts) - 1, 2):
+            sender, body = parts[i].strip(), parts[i + 1].strip()
+            if self.owner and sender == self.owner:
+                talk["owner"] += 1
+                if self._COMMAND.match(body):
+                    talk["commands"] += 1
+            else:
+                talk["other"] += 1
         return (cid.group(1).lstrip("-"), kind, {n.strip() for n in self._SENDER.findall(text) if n.strip()},
-                set(self._DAY.findall(text)))
+                set(self._DAY.findall(text)), talk)
+
+
+def _common_labels(names: list[str]) -> tuple[str, ...]:
+    """The 'Word:' labels the feeder starts episode names with ("Meeting: Lunch with Ian", and an older
+    one in another language), found in the names themselves: a head up to the first colon that starts
+    a tenth of them or more (three at least)."""
+    heads = Counter(m.group(0) for m in (re.match(r"^\s*[^\W\d_]+\s*:", n) for n in names) if m)
+    floor = max(3, len(names) // 10)
+    return tuple(h for h, n in heads.items() if n >= floor)
+
+
+class MailThreads:
+    """domain -> the share of pairs of its addresses that were in one mail thread together, from the
+    vault's Gmail thread notes (their `participant_emails`). Re-read at most hourly."""
+
+    TTL = 3600.0
+    _EMAILS = re.compile(r"^participant_emails:\s*\[(.*?)\]", re.M)
+
+    def __init__(self, vault_dir: str):
+        self.root = os.path.join(vault_dir, "Gmail")
+        self.at = 0.0
+        self.share: dict[str, float] = {}
+        self.lock = threading.Lock()
+
+    def pairs(self) -> dict[str, float]:
+        with self.lock:
+            if self.at and time.monotonic() - self.at < self.TTL:
+                return self.share
+            people: dict[str, set] = defaultdict(set)
+            tied: dict[str, set] = defaultdict(set)
+            for dirpath, _, files in os.walk(self.root):
+                for f in files:
+                    if not f.endswith(".md"):
+                        continue
+                    try:
+                        with open(os.path.join(dirpath, f), encoding="utf-8", errors="replace") as fh:
+                            m = self._EMAILS.search(fh.read(3000))
+                    except OSError:
+                        continue
+                    if not m:
+                        continue
+                    by: dict[str, set] = defaultdict(set)
+                    for e in m.group(1).split(","):
+                        e = e.strip().strip("\"'").lower()
+                        if "@" in e:
+                            by[e.rsplit("@", 1)[1]].add(e)
+                    for d, es in by.items():
+                        people[d] |= es
+                        ordered = sorted(es)
+                        tied[d] |= {(a, b) for i, a in enumerate(ordered) for b in ordered[i + 1:]}
+            self.share = {d: len(tied[d]) / (len(ps) * (len(ps) - 1) // 2) for d, ps in people.items() if len(ps) >= 2}
+            self.at = time.monotonic()
+            return self.share
+
+
+def _owner_name() -> str | None:
+    try:
+        import instance_settings as settings
+        return settings.get("OWNER_NAME") or None
+    except Exception:
+        return None
 
 
 def place(eng, ns: str, titles: TelegramTitles | None = None) -> dict:
@@ -499,8 +582,10 @@ class Graphs:
         self.eng = eng
         self.vault_dir = vault_dir
         self.titles = TelegramTitles(vault_dir)
-        self.senders = TelegramSenders(vault_dir)
-        self.wa_senders = TelegramSenders(vault_dir, "WhatsApp")
+        owner = _owner_name()
+        self.mail_threads = MailThreads(vault_dir) if vault_dir else None
+        self.senders = TelegramSenders(vault_dir, owner=owner)
+        self.wa_senders = TelegramSenders(vault_dir, "WhatsApp", owner=owner)
         self.wa_meta_file = os.environ.get("GRAPHS_WHATSAPP_META", "/bot-data/whatsapp-graph/meta.json")
         self.maps_status_file = os.environ.get("GRAPHS_MAPS_STATUS", "/bot-data/maps-graph/status.json")
         self.groups_file = groups_file if groups_file is not None else os.environ.get(
@@ -665,8 +750,11 @@ class Graphs:
                                    listed=cid in listed)
         # meetings: who took part, who was named
         meetings: dict = {}
+        labels = _common_labels([r["name"] or "" for r in rows])
         for r in rows:
-            name = re.sub(r"^\s*(?:meeting|встреча)\s*:\s*", "", r["name"] or "", flags=re.I)
+            name = r["name"] or ""
+            head = next((h for h in labels if name.startswith(h)), "")
+            name = name[len(head):].strip() if head else name
             mtime = re.search(r"\((\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\)\s*$", name)
             name = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*$", "", name)
             att = {keep(self._pid_for(n, "meetings")) for n in _ev.meeting_people(r["head"])} - {None}
@@ -694,12 +782,16 @@ class Graphs:
             rows = pl.reg.db.execute("SELECT value, person_id FROM identifier WHERE kind = 'email'").fetchall()
         for r in rows:
             dom = (r["value"] or "").rsplit("@", 1)[-1].lower().strip()
-            if not dom or "." not in dom or dom in _ev.PUBLIC_DOMAINS:
+            if not dom or "." not in dom:
                 continue
             pid = keep(r["person_id"])
             if pid and (pid in known or pid == owner):
                 orgs.setdefault(dom, _ev.Org(dom, _ev.org_name(dom))).members.add(pid)
-        orgs = {d: o for d, o in orgs.items() if len(o.members - {owner}) >= 3}
+        # a workplace's people work together; a webmail domain's do not (evidence.ORG_THREADS)
+        threads = self.mail_threads.pairs() if self.mail_threads else {}
+        orgs = {d: o for d, o in orgs.items() if len(o.members - {owner}) >= 3
+                and (threads.get(d, 0.0) >= _ev.ORG_THREADS
+                     or _ev.org_cohesion(o.members - {owner}, cx.neighbours) >= _ev.ORG_COHESION)}
         return _ev.Contexts(owner, own, groups, meetings, orgs, names)
 
     def _place_fn(self):
@@ -864,7 +956,7 @@ class Graphs:
         today = self.now().date()
 
         def real(p):
-            return p and p != owner and p not in net["skip"] and not junk_reason(self.eng._pname(p))
+            return p and p != owner and p not in net["skip"] and not self.is_junk(p)
 
         units = self._units(net, cx, real, today)
         close = {p: cx.score(owner, p) for u in units for p in u.members}
@@ -987,7 +1079,7 @@ class Graphs:
         pg = net["g"]
         plf = self._place_fn()
         exclude = set(net["skip"]) | ({owner} - {None})
-        nb = sorted((q for q in cx.neighbours(p.id) - exclude if not junk_reason(self.eng._pname(q))),
+        nb = sorted((q for q in cx.neighbours(p.id) - exclude if not self.is_junk(q)),
                     key=lambda q: (-cx.score(p.id, q), q))
         if not nb:
             out = self.path(p.id, "", limit)
@@ -1071,7 +1163,7 @@ class Graphs:
         exclude = set(net["skip"]) | ({owner} - {None}) | {ps.id, pt.id}
         both = (cx.neighbours(ps.id) & cx.neighbours(pt.id)) - exclude
         mutual = sorted(((m, min(cx.score(ps.id, m), cx.score(m, pt.id))) for m in both
-                         if not junk_reason(self.eng._pname(m))), key=lambda t: (-t[1], t[0]))
+                         if not self.is_junk(m)), key=lambda t: (-t[1], t[0]))
         mtop = max((w for _, w in mutual), default=1.0) or 1.0
         for m, w in mutual[: min(room, 24)]:
             with_them = ev(m, pt.id)
@@ -1097,7 +1189,7 @@ class Graphs:
         # named together with both, not contacts: listed apart, never drawn
         named = ((pg.neighbours(ps.id) & pg.neighbours(pt.id)) | (self._named_with(cx, pt.id) & self._named_with(cx, ps.id))) \
             - exclude - {m for m, _ in mutual} - set(chain or [])
-        named = sorted((m for m in named if not junk_reason(self.eng._pname(m))),
+        named = sorted((m for m in named if not self.is_junk(m)),
                        key=lambda m: (-min(pg.weight(ps.id, m), pg.weight(m, pt.id)), m))
         also = []
         for m in named[:12]:
@@ -1256,8 +1348,11 @@ class Graphs:
         top = max((count[k] for k in shared), default=1) or 1
         g = Graph("meetings", f"Meetings of the last {days} days")
         n_people = n_topics = 0
+        labels = _common_labels([r["name"] or "" for r in rows])
         for r in rows:
-            name = re.sub(r"^\s*(?:meeting|встреча)\s*:\s*", "", r["name"] or "", flags=re.I)
+            name = r["name"] or ""
+            head = next((h for h in labels if name.startswith(h)), "")
+            name = name[len(head):].strip() if head else name
             name = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*$", "", name)
             day = iso_day(r["at"])
             rid = self.recording_id(r["name"] or "")
@@ -1288,9 +1383,6 @@ class Graphs:
             truncated={"total": total, "shown": len(rows)},
             threads=threads, loose=loose)
 
-    _ORG_WORDS = re.compile(r"\b(foundation|university|labs?|inc|ltd|bank|capital|ventures|fund|group|summit|conference|"
-                            r"protocol|network|school|institute|college|club|company|corp|council|team|project)\b", re.I)
-
     def _first_names(self) -> set:
         """Single-word names the registry knows people by (Мира, Robin): a topic that is one of these is
         someone nobody linked, not a subject."""
@@ -1310,15 +1402,38 @@ class Graphs:
             return out
         return self._cached("first_names", 3600.0, build)
 
-    _ADDRESS = re.compile(r"\b\d{5}\b|\d+\s+\w+.*\b(road|street|st|ave|avenue|blvd|drive|way|lane)\b|\b(улица|проспект|ул\.)",
-                          re.I)
+    def _given_names(self) -> set:
+        """The first word of every full name the registry knows (Jordan of 'Jordan Rivera'), and its
+        single-word names: what people are called, learned from the registry, not a list of names."""
+        def build():
+            pl = self.eng._people()
+            out = set(self._first_names())
+            try:
+                with pl._lock:
+                    pl._fresh()
+                    for r in pl.reg.db.execute("SELECT a.text FROM alias a JOIN person p ON p.id = a.person_id "
+                                               "WHERE p.status = 'active'"):
+                        toks = (r["text"] or "").split()
+                        if 2 <= len(toks) <= 3 and toks[0][:1].isupper() and toks[0].isalpha():
+                            out.add(toks[0].casefold())
+            except Exception:
+                pass
+            return out
+        return self._cached("given_names", 3600.0, build)
 
-    @classmethod
-    def _person_like(cls, name: str) -> bool:
-        """'Jordan Rivera', 'Иван Петров': a name nobody linked, not a subject (they belong in avatars)."""
+    # A postal address by its shape, in any language: a postal code ("75001 Paris", "CA 94022"), three
+    # comma-separated parts with a number ("1 Example Ave, Springfield, CA"), or a house number by a comma
+    # ("ул. Примерная, 12", "Rue X 12, Paris").
+    _ADDRESS = re.compile(r"\b\d{5,6}\b|^(?=.*\d).*,.*,|\d\s*,\s|,\s+\d")
+
+    def _person_like(self, name: str) -> bool:
+        """'Jordan Rivera', 'Иван Петров': a name nobody linked, not a subject (they belong in avatars):
+        two or three capitalised words, the first of them a name the registry knows people by.
+        'Example Foundation' is not one (no one is called Example)."""
         toks = name.split()
-        return 2 <= len(toks) <= 3 and all(re.fullmatch(r"[A-ZА-ЯЁ][a-zа-яё'\-]+", t) for t in toks) \
-            and not cls._ORG_WORDS.search(name)
+        if not (2 <= len(toks) <= 3 and all(re.fullmatch(r"[^\W\d_][^\W\d_'\-]*", t) and t[:1].isupper() for t in toks)):
+            return False
+        return toks[0].casefold() in self._given_names()
 
     def _threads(self, since) -> tuple[list[dict], list[dict]]:
         """The meetings since `since` as storylines (evidence.threads), topics merged across languages
@@ -1513,34 +1628,48 @@ class Graphs:
         rank = {"high": 0, "medium": 1, "low": 2}
         return sorted(out, key=lambda i: (rank[i["severity"]], -i.get("score", 0), i["id"]))
 
-    def _junk(self, net) -> list[dict]:
-        """Registry 'people' that are services, bots, lists or nameless: by their name, or because the
-        summary of their own chat calls them a bot. Only the ones in the network (they pollute graphs)."""
-        pl = self.eng._people()
-        g = net["g"]
-        people = [p for p in (pl.person(x) for x in g.nodes) if p is not None and not p.owner]
-        found: dict[str, str] = {}
-        for p in people:
+    def junk_of(self, pid) -> str | None:
+        """Why this registry "person" is not one, or None: by the shape of its name (junk_reason), or by
+        their own 1:1 chat (chat_junk_reason). Remembered for as long as the network is."""
+        if not pid:
+            return None
+        memo = self._cached("junk", self.NETWORK_TTL, dict)
+        if pid in memo:
+            return memo[pid]
+        why = None
+        try:
+            p = self.eng._people().person(pid)
+        except Exception:
+            p = None
+        if p is not None and not getattr(p, "owner", False):
             why = junk_reason(p.name)
-            if why:
-                found[p.id] = why
-        own = [{"pid": p.id, "ns": ns, "names": sorted({p.name, *p.aliases})} for p in people
-               if p.id not in found for ns in p.namespaces if ns.startswith("tg_")]
-        if own:
-            with self.eng.driver.session() as s:
-                rows = [r.data() for r in s.run(
-                    "UNWIND $own AS o MATCH (n:Entity {group_id: o.ns}) WHERE n.name IN o.names "
-                    "RETURN o.pid AS pid, n.summary AS summary", own=own)]
-            for r in rows:
-                if r["pid"] not in found and BOT_SUMMARY.search((r["summary"] or "")[:200]):
-                    found[r["pid"]] = "their own chat describes them as a bot"
+            if not why:
+                chats = self._cached("junk_chats", self.NETWORK_TTL, self.senders.chats)
+                for uid in getattr(p, "tg", ()):
+                    if str(uid) == TELEGRAM_SERVICE_ID:
+                        why = "Telegram's service account"
+                        break
+                    why = chat_junk_reason(chats.get(str(uid).lstrip("-")))
+                    if why:
+                        break
+        memo[pid] = why
+        return why
+
+    def is_junk(self, pid) -> bool:
+        return self.junk_of(pid) is not None
+
+    def _junk(self, net) -> list[dict]:
+        """Registry 'people' that are services, bots, channels or nameless (junk_of). Only the ones
+        in the network (they pollute graphs)."""
+        found = {p: self.junk_of(p) for p in net["g"].nodes if self.is_junk(p)}
+        g = net["g"]
         out = []
         for pid, why in found.items():
             name = self.eng._pname(pid)
             ties = len(g.adj.get(pid, ()))
             out.append(issue(
                 "junk_person", pid, "high" if ties >= 5 else "medium",
-                (f"«{name}» may be a bot, not a person" if why.startswith("their own chat") else f"«{name}» is listed as a person"),
+                (f"«{name}» may be a bot, not a person" if why.startswith("a bot") else f"«{name}» is listed as a person"),
                 f"{why}; linked to {ties} people in your network",
                 subject={"type": "person", "id": pid, "name": name, "link": person_link(pid)}, score=ties,
                 actions=[act_open(pid), act_rename(pid, name),
@@ -1668,27 +1797,46 @@ def _day_label(day: str) -> str:
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})", day or "")
     if not m:
         return ""
-    return f"{int(m.group(3))} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(m.group(2)) - 1]}"
+    return f"{int(m.group(3))} {date(2000, int(m.group(2)), 1).strftime('%b')}"   # the C locale's month
 
 
 # ── issues: words and actions ───────────────────────────────────────────────────────────────────
 
+# A registry "person" that is not one, told by the SHAPE of its name only (no words): an address with
+# no name, a question, no letters at all. Bots, services and channels are told by their chats instead
+# (Graphs.junk_of): no list of service-like words.
 _JUNK = [
-    (re.compile(r"^\s*telegram\s*$", re.I), "Telegram's service account"),
-    (re.compile(r"(backup|sync|notification|newsletter|no-?reply|support\b|\bnews\b)", re.I), "named like a service"),
-    (re.compile(r"(\bbot\b|\bбот\b)", re.I), "named like a bot"),
-    (re.compile(r"(channel|канал\b|\bgroup\b|группа)", re.I), "named like a channel or group"),
     (re.compile(r"^[^@\s]+@[^@\s]+\.\w+$"), "no name, only an email address"),
     (re.compile(r"\?"), "named like a question"),
     (re.compile(r"^[\W\d_]+$"), "no letters in the name"),
 ]
-BOT_SUMMARY = re.compile(r"(\bbot\b|\bбот\b|telegram[- ]bot|бот в telegram)", re.I)
+# Telegram's own service account (login codes, notices): a fixed user id of Telegram's API, not a person.
+TELEGRAM_SERVICE_ID = "777000"
+# What a chat says about whoever is on its other side (TelegramSenders.chats()["talk"]):
+JUNK_ONE_WAY = 20            # they wrote this many messages and the owner never one: a service or a feed
+JUNK_COMMANDS = 0.2          # this share of the owner's messages are bot commands (/start …): a bot
 
 
 def junk_reason(name: str) -> str | None:
     for rx, why in _JUNK:
         if rx.search(name or ""):
             return why
+    return None
+
+
+def chat_junk_reason(chat: dict | None) -> str | None:
+    """Why a 1:1 chat's other side is not a person, from what the chat shows: a channel, a bot the owner
+    talks to in commands, or an account that only ever wrote to him."""
+    if not chat:
+        return None
+    if chat.get("kind") == "channel":
+        return "a channel, not a person"
+    talk = chat.get("talk") or {}
+    owner, other, commands = talk.get("owner", 0), talk.get("other", 0), talk.get("commands", 0)
+    if owner and commands and commands / owner >= JUNK_COMMANDS:
+        return "a bot: the owner writes to it in bot commands"
+    if not owner and other >= JUNK_ONE_WAY:
+        return "a service: only they write, the owner never answered"
     return None
 
 

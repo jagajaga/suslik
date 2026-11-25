@@ -73,6 +73,7 @@ All keys are documented in `config/instance.example.env`. The identity block:
 | `TELEGRAM_OWNER_ID`, `TELEGRAM_EXPORT_SELF_ID` | the account the bot answers; the account id inside old exports |
 | `GMAIL_ACCOUNTS`, `GOOGLE_PRIMARY_ACCOUNT` | `label=address` in sync order; the label upper-cased is the secret suffix |
 | `OWNER_TZ`, `BOT_NAME` | fallback time zone; the assistant's name in host notifications |
+| `OWNER_LANGUAGES` | the languages the owner writes in (ISO 639-1, default `en`): whose locale data reads dates |
 
 The five name lists stay separate on purpose: they are different sets in practice (a mishearing that
 is safe to filter out of nickname suggestions would wrongly hide a real contact if it were a

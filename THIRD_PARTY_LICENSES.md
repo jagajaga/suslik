@@ -111,10 +111,10 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `annotated-doc` | 0.0.4, 0.0.7 | MIT | embedder, telegram-backup |
 | `annotated-types` | 0.7.0, 0.8.0 | MIT | embedder, graph-tools, telegram-backup |
 | `anthropic` | 1.12.1, <1, ==0.84.0 | MIT | graphiti-feeder, graphiti/memgraph, suslik/meetings/server |
-| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
+| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graph-tools, graph-ui, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
 | `anyio` | 4.16.0 | MIT | embedder, graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
-| `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graphiti/memgraph, stack/scheduler |
+| `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graph-tools, graphiti/memgraph, stack/scheduler |
 | `bleach` | 6.4.0 | Apache-2.0 | whatsapp-importer |
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |

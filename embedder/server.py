@@ -132,11 +132,48 @@ def count_tokens(model, texts: list[str]) -> int:
         return 0
 
 
-def embed(model, lock, texts: list[str], input_type: str, dims: int) -> tuple[list[list[float]], int]:
-    with lock:                              # one encode at a time: torch already uses every core
-        raw = model.encode(texts, prompt_name=input_type, batch_size=ENCODE_BATCH)
-        tokens = count_tokens(model, texts)
-    rows = raw.tolist() if hasattr(raw, "tolist") else raw
+class Turns:
+    """One encode at a time (torch already uses every core), a chunk of ENCODE_BATCH texts per turn,
+    and a waiting query goes before a waiting document chunk: a question someone is waiting for
+    (graph-tools' ask, a search) waits at most one chunk of a feeder's 256-text batch, not all of it.
+    Measured on the live host under a feeder backfill (2026-11-25): one query took 7-8 s behind
+    document batches."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._busy = False
+        self._queries = 0
+
+    def acquire(self, query: bool) -> None:
+        with self._cond:
+            if query:
+                self._queries += 1
+            try:
+                while self._busy or (not query and self._queries):
+                    self._cond.wait()
+            finally:
+                if query:
+                    self._queries -= 1
+            self._busy = True
+
+    def release(self) -> None:
+        with self._cond:
+            self._busy = False
+            self._cond.notify_all()
+
+
+def embed(model, turns, texts: list[str], input_type: str, dims: int) -> tuple[list[list[float]], int]:
+    rows: list = []
+    tokens = 0
+    for i in range(0, len(texts), ENCODE_BATCH):
+        chunk = texts[i:i + ENCODE_BATCH]
+        turns.acquire(input_type == "query")
+        try:
+            raw = model.encode(chunk, prompt_name=input_type, batch_size=ENCODE_BATCH)
+            tokens += count_tokens(model, chunk)
+        finally:
+            turns.release()
+        rows += raw.tolist() if hasattr(raw, "tolist") else list(raw)
     return [unit(row, dims) for row in rows], tokens
 
 
@@ -220,7 +257,7 @@ def make_server(address, model=None, default_dimensions: int = DEFAULT_DIMENSION
     srv = ThreadingHTTPServer(address, Handler)
     srv.daemon_threads = True
     srv.model = model
-    srv.lock = threading.Lock()
+    srv.lock = Turns()
     srv.default_dimensions = default_dimensions
     return srv
 

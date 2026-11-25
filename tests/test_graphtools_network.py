@@ -299,7 +299,7 @@ def test_scope_resolves_group_names_and_asks_when_ambiguous():
     assert e._scope_namespaces("northwind pog") == (["tgchat_1"], None)
     nss, msg = e._scope_namespaces("Northwind")
     assert nss == [] and "tgchat_1" in msg and "tgchat_2" in msg
-    assert e._scope_namespaces("встречи") == (["meetings"], None)
+    assert e._scope_namespaces("meetings") == e._scope_namespaces("Meeting") == (["meetings"], None)   # its id
     assert "people_for" in e._scope_namespaces("cycling")[1]
 
 

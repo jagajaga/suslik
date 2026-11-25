@@ -1217,12 +1217,10 @@ class Engine:
         out.append("\n_circles(person) shows one person's circle; connection(person) the facts behind a tie._")
         return "\n".join(out)
 
-    _MEETING_SCOPES = {"meetings", "meeting", "встречи", "встреча"}
-
     def _scope_namespaces(self, scope: str) -> tuple[list[str], str | None]:
         """(namespaces, message): a group chat by name (roster), a namespace id, or 'meetings'."""
         s = scope.strip()
-        if s.lower() in self._MEETING_SCOPES:
+        if s.lower().rstrip("s") == "meeting":          # the meetings namespace, by its id
             return ["meetings"], None
         if re.match(r"^(tg|tgchat|gmail|notes)_\S+$", s) or s in ("main",):
             return [s], None
@@ -1370,17 +1368,20 @@ class Engine:
         return "\n".join(out)
 
     # ── graph_view: the same network as a picture for the Suslik chat (graph_view.py) ─────────────
-    _VIEW_MODES = {"person": "person", "network": "person", "neighbourhood": "person", "neighborhood": "person",
-                   "connection": "connection", "path": "connection", "how": "connection",
-                   "circles": "circles", "circle": "circles",
-                   "meeting": "meeting", "meetings": "meeting"}
+    VIEW_MODES = ("person", "connection", "circles", "meeting")
+
+    @classmethod
+    def _view_mode(cls, mode: str | None) -> str | None:
+        """One of VIEW_MODES, also in the other number ('meetings', 'circle')."""
+        m = (mode or "person").strip().lower()
+        return next((v for v in cls.VIEW_MODES if m == v or m.rstrip("s") == v.rstrip("s")), None)
 
     def graph_view(self, mode: str = "person", subject: str | None = None, source: str | None = None,
                    limit: int = _gv.DEFAULT_NODES, lang: str = "en") -> dict:
         """{ok, summary, widget: {title, html, height} | None, graph}: a picture of one part of the
         owner's network. Reads only the cached person graph, except the meeting mode (two queries)."""
         self.reload_if_changed()
-        m = self._VIEW_MODES.get((mode or "person").strip().lower())
+        m = self._view_mode(mode)
         if m is None:
             return _gv.result(None, f"graph_view: mode must be one of person, connection, circles, meeting (got '{mode}').")
         subject = (subject or "").strip()

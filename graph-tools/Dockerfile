@@ -7,7 +7,7 @@ WORKDIR /app
 # is not listed (requirements.in -> requirements.txt with `make lock`).
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
-COPY engine.py network.py evidence.py graph_view.py graph_view.html graphs_api.py server.py context_reflex.py vault_search.py people_link.py link_people.py ask.py ./
+COPY engine.py network.py evidence.py graph_view.py graph_view.html graphs_api.py server.py context_reflex.py vault_search.py people_link.py link_people.py ask.py lexicon.py ./
 
 ENV PORT=8000 \
     PYTHONUNBUFFERED=1 \
