@@ -374,6 +374,32 @@ def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
     assert cleanup["if"] == "always()" and cleanup["run"].startswith("exec node bin/cleanup.mjs ")
 
 
+# Chromium of the real run lives in the Playwright image, on Docker's bridge network: on the CI box
+# Docker adds and removes host interfaces all the time, and a host Chromium failed requests with
+# net::ERR_NETWORK_CHANGED (run 45667015926). The harness on the host connects to its server
+# (tests/setup-e2e/lib/browser.mjs); the container is removed whatever happened, and only by name.
+def test_the_setup_e2e_browser_runs_in_the_playwright_image_and_is_always_removed():
+    wf, text = _load("setup-e2e.yml"), _text("setup-e2e.yml")
+    assert wf["env"]["PLAYWRIGHT_IMAGE"] == _load("setup.yml")["env"]["PLAYWRIGHT_IMAGE"]
+    steps = wf["jobs"]["e2e"]["steps"]
+    names = [s.get("name") for s in steps]
+    start, run = _step(wf, "Start Chromium in the Playwright image"), _step(wf, "Run the scenarios")
+    remove = _step(wf, "Remove the browser's container")
+    name = 'name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
+    assert name in start["run"] and name in remove["run"]
+    # the server is the job's own npm ci'd Playwright (the client's version), published on the loopback only
+    assert '-v "$PWD/node_modules:/pw/node_modules:ro"' in start["run"] and "node /pw/node_modules/playwright/cli.js run-server" in start["run"]
+    assert "-p 127.0.0.1::3000" in start["run"] and "--network" not in start["run"]
+    assert '--user "$(id -u):$(id -g)"' in start["run"] and '"$PLAYWRIGHT_IMAGE"' in start["run"] and "--rm" in start["run"]
+    assert 'echo "E2E_BROWSER_WS=ws://127.0.0.1:$port/" >> "$GITHUB_ENV"' in start["run"]
+    assert GATE_STEPS[-1] in names and names.index(GATE_STEPS[-1]) < names.index(start["name"]) == names.index(run["name"]) - 1
+    # no Chromium on the host, and none the run could fall back to
+    assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text
+    assert remove["if"] == "always()" and 'docker rm -f "$name"' in remove["run"] and "docker system prune" not in text and "container prune" not in text
+    assert names.index(remove["name"]) > names.index(run["name"])
+    assert names.index(remove["name"]) < names.index("The test project afterwards (nothing but the marker key)")
+
+
 def _js_ms(rel, name):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
         m = re.search(rf"^export const {name} = ([0-9_]+);", f.read(), re.M)

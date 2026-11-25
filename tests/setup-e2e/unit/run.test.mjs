@@ -116,8 +116,26 @@ async function realRunEnv(env) {
   return {code, log: lines.join('\n'), summary, fetched};
 }
 
+// A real run drives Chromium in the Playwright container (lib/browser.mjs): without the server's
+// endpoint, or with one that is not on the host's loopback, it stops before any request.
+test('a real run needs the Playwright server of the container, on the loopback', async () => {
+  const keys = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-4', E2E_OPENAI_API_KEY: 'fake-openai-key'};
+  const none = await realRunEnv(keys);
+  assert.equal(none.code, 2, none.log);
+  assert.equal(none.summary.aborted, 'environment');
+  assert.match(none.log, /missing environment: E2E_BROWSER_WS/);
+  assert.equal(none.fetched, 0);
+  for (const ws of ['ws://10.0.0.5:3000/', 'http://127.0.0.1:3000/', 'ws://127.0.0.1/', 'not a url']) {
+    const r = await realRunEnv({...keys, E2E_BROWSER_WS: ws});
+    assert.equal(r.code, 2, ws);
+    assert.equal(r.summary.aborted, 'environment', ws);
+    assert.match(r.log, /E2E_BROWSER_WS/, ws);
+    assert.equal(r.fetched, 0, ws);
+  }
+});
+
 test('E2E_AI_PROVIDER requires only its own key and names it when missing', async () => {
-  const common = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-3'};
+  const common = {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_RUN_ID: 'r-3', E2E_BROWSER_WS: 'ws://127.0.0.1:9/'};
   for (const [provider, given, missing] of [
     [undefined, {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
     ['openai', {E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key'}, 'E2E_OPENAI_API_KEY'],
@@ -350,7 +368,7 @@ test('a run that fails building its assets writes the summary and does not fail 
   const fetch = (url, init) => globalThis.fetch(String(url).replace('https://api.hetzner.cloud/v1', hetzner.url), init);
   try {
     const code = await main(['--scenarios', 'cloud', '--source', 'ref', '--summary', summaryFile], {
-      env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-2'},
+      env: {E2E_HCLOUD_TOKEN: 'fake-hcloud-token', E2E_ANTHROPIC_API_KEY: 'fake-anthropic-key', E2E_OPENAI_API_KEY: 'fake-openai-key', E2E_RUN_ID: 'r-2', E2E_BROWSER_WS: 'ws://127.0.0.1:9/'},
       repoRoot: dir, exec, fetch, stdout: (l) => lines.push(l), stderr: (l) => lines.push(l),
     });
     const log = lines.join('\n');

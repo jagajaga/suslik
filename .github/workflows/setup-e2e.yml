@@ -52,6 +52,7 @@ permissions:
 
 env:
   # The same values as setup.yml's (tests/test_workflows.py checks they are equal).
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
   ELAN_VERSION: v4.4.0
   ELAN_INIT_SHA256: a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53
   SUSLIK_WASI_SDK_CACHE: ${{ github.workspace }}/.cache/suslik-wasi-sdk
@@ -114,12 +115,6 @@ jobs:
           cache-dependency-path: tests/setup-e2e/package-lock.json
       - run: npm ci
         timeout-minutes: 5
-      # Chromium in this job's own runner.temp, never ~/.cache/ms-playwright: the box's runners share
-      # one HOME, and another job unpacking there rewrote a starting Chromium's files (2026-11-24).
-      - run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
       # source=ref builds the assets with scripts/release-assets.sh, whose export scan refuses to run
       # without gitleaks (PUBLISH_REQUIRE_GITLEAKS=1); the run hands its children only PATH of the
       # environment (lib/env.mjs), so the pinned one goes on PATH, as in release-draft.yml.
@@ -194,6 +189,33 @@ jobs:
         run: |
           set -euo pipefail
           lake exe gate-csp | diff - .lake/build/connect-src.txt
+      # Chromium runs in the Playwright image, not on the host: Docker on the CI box adds and removes
+      # bridge interfaces about ten times a minute, and a host Chromium failed requests in flight with
+      # net::ERR_NETWORK_CHANGED (run 45667015926, the page's POST /v1/servers). In the container, on
+      # Docker's bridge network, it sees only its own eth0. Only the browser is there: a Playwright
+      # server from this job's own node_modules (npm ci, so server and client are the same version;
+      # the image is that version's, pinned by digest), as the runner's uid, published on the host's
+      # loopback only. Each connection gets a browser of its own. bin/run.mjs connects to it
+      # (lib/browser.mjs); the harness, its secrets, the page it serves, screenshots and cleanup stay
+      # here. Started just before the run, removed by the always() step below.
+      - name: Start Chromium in the Playwright image
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker run -d --rm --init --ipc=host --memory=4g --name "$name" \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/node_modules:/pw/node_modules:ro" -p 127.0.0.1::3000 \
+            "$PLAYWRIGHT_IMAGE" node /pw/node_modules/playwright/cli.js run-server --port 3000 --host 0.0.0.0 >/dev/null
+          for _ in $(seq 60); do
+            if docker logs "$name" 2>&1 | grep -q '^Listening on '; then break; fi
+            sleep 1
+          done
+          docker logs "$name" 2>&1 | grep -q '^Listening on ' \
+            || { docker logs "$name" 2>&1 | tail -20; echo "::error::the Playwright server did not start"; exit 1; }
+          port="$(docker port "$name" 3000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)"
+          [ -n "$port" ] || { echo "::error::the Playwright server is not published on 127.0.0.1"; exit 1; }
+          echo "E2E_BROWSER_WS=ws://127.0.0.1:$port/" >> "$GITHUB_ENV"
+          echo "browser container $name: image $(docker inspect -f '{{.Config.Image}}' "$name"), network $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name"), interfaces: $(docker exec "$name" ls /sys/class/net | tr '\n' ' ')"
       # 75 min, so that the cleanup below still has its 10 inside the job's 90.
       - name: Run the scenarios
         timeout-minutes: 75
@@ -213,7 +235,6 @@ jobs:
           IN_PAGE: ${{ inputs.page }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
           E2E_SHOTS_DIR: ${{ runner.temp }}/e2e-shots
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           # A scheduled run has no inputs: the defaults apply.
           args=(--scenarios "${IN_SCENARIOS:-cloud,linux,cloud-failure}" --source "${IN_SOURCE:-ref}")
@@ -235,6 +256,19 @@ jobs:
           RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           REPO: ${{ github.repository }}
         run: exec node bin/cleanup.mjs --run-id "$RUN_ID" --run-started "$E2E_RUN_STARTED" --repo "$REPO"
+      # The browser's container, however the run ended (cancelled included): stopped and removed,
+      # and checked gone. Only this run's, by name: the box's Docker daemon is shared, nothing is pruned.
+      - name: Remove the browser's container
+        if: always()
+        timeout-minutes: 2
+        run: |
+          name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          if [ -n "$(docker ps -aq --filter "name=^/${name}\$")" ]; then
+            echo "::error::the browser's container $name is still there"
+            exit 1
+          fi
+          echo "no container $name is left"
       # Then what the whole project holds: nothing but the marker key, or the run fails and lists the
       # leftovers (ids, names, labels; the sweep deletes them). Deletes nothing itself.
       - name: The test project afterwards (nothing but the marker key)
