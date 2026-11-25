@@ -245,6 +245,7 @@ Every workflow, generated from its header comment and triggers:
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `images.yml` | push, schedule, workflow_dispatch | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only when asked — publish it. |
 | `install.yml` | workflow_call, push, schedule, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
+| `pages.yml` | release, workflow_dispatch | Publish the audited setup page of a release at https://jagajaga.github.io/suslik/ (contract §6). |
 | `release-draft.yml` | workflow_dispatch | Build the setup assets of a release, once (contract §6), by hand. |
 | `release.yml` | push | A release: push a tag `vX.Y.Z` and this writes the GitHub release — a changelog from the conventional commit subjects since the previous tag (scripts/changelog.py) and a link to the install guide of … |
 | `setup-e2e-sweep.yml` | schedule, workflow_dispatch | Backstop for setup-e2e: deletes whatever is left in the dedicated test project (servers, keys) and every `v*-e2e.*` pre-release older than the limit, in case a run was killed before its own cleanup. |

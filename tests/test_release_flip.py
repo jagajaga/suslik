@@ -185,4 +185,5 @@ def test_no_workflow_runs_the_flip():
     wf = os.path.join(ROOT, ".github", "workflows")
     for name in os.listdir(wf):
         with open(os.path.join(wf, name), encoding="utf-8") as f:
-            assert "flip.py" not in f.read(), name
+            code = [line for line in f if not line.lstrip().startswith("#")]     # comments may name it
+        assert not [line for line in code if "flip.py" in line], name

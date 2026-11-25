@@ -37,8 +37,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_eleven_workflows_exist():
-    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_twelve_workflows_exist():
+    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "pages.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -79,6 +79,8 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        "release.yml": {"release": {"contents"}},
                        # contents: write to create the release (and its tag) and attach the assets
                        "release-draft.yml": {"assets": {"contents"}},
+                       # pages and id-token: write only for the deploy-pages step
+                       "pages.yml": {"deploy": {"pages", "id-token"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
                        "setup-e2e-sweep.yml": {"sweep": {"contents"}},
@@ -613,3 +615,19 @@ def test_no_workflow_caches_into_the_shared_home():
                         if path.startswith(("~", "$HOME", "${{ env.HOME")):
                             bad.append(f"{name}: {path}")
     assert not bad, bad
+
+
+def test_the_pages_deploy_publishes_the_release_s_own_page_and_only_once_public():
+    # contract §6: the page served is the audited release asset, never a rebuild
+    wf, text = _load("pages.yml"), _text("pages.yml")
+    assert set(wf["on"]) == {"release", "workflow_dispatch"} and wf["on"]["release"]["types"] == ["published"]
+    for job in wf["jobs"].values():
+        assert job["if"].endswith(" && github.event.repository.private == false")   # inactive while private
+    uses = [step.get("uses", "") for _, step in _steps(wf)]
+    assert [u.split("@")[0] for u in uses if u] == ["actions/upload-pages-artifact", "actions/deploy-pages"]
+    assert "actions/checkout" not in text and "setup/build.mjs" not in text and "npm" not in text
+    script = wf["jobs"]["page"]["steps"][0]["run"]
+    assert "gh release download \"$TAG\" -p suslik-setup.html -p SHA256SUMS" in script
+    assert script.index("grep -Eq") < script.index("sha256sum -c --ignore-missing --strict SHA256SUMS") < script.index("index.html")
+    assert '[ "$state" = "false false" ]' in script                # no draft, no pre-release
+    assert wf["jobs"]["deploy"]["needs"] == "page" and wf["jobs"]["deploy"]["environment"]["name"] == "github-pages"
