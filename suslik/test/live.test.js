@@ -14,7 +14,7 @@ import { openDb, Store } from '../src/db.js';
 import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
-import { LiveSessions, LiveError, parseFrame, clock, transcriptLines, quotesFor, parseSummary, meetingBody, FRAMES, MAX_FRAME } from '../src/live.js';
+import { LiveSessions, LiveError, parseFrame, clock, transcriptLines, quotesFor, parseSummary, meetingBody, FRAMES, MAX_FRAME, QUICK, CATCH_UP_SECONDS, catchUpWindow, askMessage } from '../src/live.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
@@ -559,4 +559,129 @@ test('sessions stored before rooms existed read as calls, and rooms start on the
   const live = new LiveSessions({ db, oc: null });
   assert.equal(live.view(live.row('old')).mode, 'call');
   assert.equal((await live.start(1, { id: 'n', mode: 'room' })).mode, 'room');
+});
+
+// ---- quick actions (owner, 2026-11-24: Fireflies' Live Assist buttons: suggest questions, catch up, summary, action items)
+
+test('quick actions: live.ask names one of the four actions; its question (the label) may be left out', () => {
+  assert.deepEqual(Object.keys(QUICK), ['questions', 'catchup', 'summary', 'actions']);
+  for (const action of Object.keys(QUICK)) {
+    assert.equal(parseFrame(JSON.stringify({ type: 'live.ask', id: 'q', session: 'S1', action })).action, action);
+    assert.equal(parseFrame(JSON.stringify({ type: 'live.ask', id: 'q', session: 'S1', action, question: 'Итоги на сейчас', via: 'typed' })).question, 'Итоги на сейчас');
+  }
+  const bad = (f, re) => assert.throws(() => parseFrame(JSON.stringify(f)), (e) => e instanceof LiveError && !e.fatal && e.status === 400 && re.test(e.message));
+  bad({ type: 'live.ask', id: 'q', session: 'S1', action: 'translate' }, /bad action/);
+  bad({ type: 'live.ask', id: 'q', session: 'S1', action: 'toString' }, /bad action/);
+  bad({ type: 'live.ask', id: 'q', session: 'S1', action: 'summary', question: '' }, /bad question/);
+  bad({ type: 'live.ask', id: 'q', session: 'S1' }, /question is required/);
+});
+
+test('catch up: the last minute by the transcript clock, from the latest end back 60 s', () => {
+  assert.equal(CATCH_UP_SECONDS, 60);
+  const at = (seq, speaker, t0, t1) => ({ seq, speaker, t0, t1, text: `line ${seq}` });
+  const segs = [
+    at(1, 'them', 2, 20),
+    at(2, 'me', 25, 39.9), // ended just before the window
+    at(3, 'them', 30, 40), // ends exactly where the window opens: not in it
+    at(4, 'them', 35, 41), // still being said when the window opens: in it
+    at(5, 'me', 60, 70),
+    at(6, 'them', 72, 100), // the latest end (them's recognizer runs late): the window is 40–100
+    at(7, 'me', 85, 90),
+  ];
+  const w = catchUpWindow(segs);
+  assert.deepEqual([w.from, w.to], [40, 100]);
+  assert.deepEqual(w.segments.map((x) => x.seq), [4, 5, 6, 7]);
+  // A call shorter than a minute: all of it.
+  assert.deepEqual(catchUpWindow(segs.slice(0, 2)).segments.map((x) => x.seq), [1, 2]);
+  assert.equal(catchUpWindow(segs.slice(0, 2)).from, 0);
+  // Long silence: still the last minute of talk, not an empty window.
+  const late = catchUpWindow([at(1, 'them', 10, 20), at(2, 'me', 600, 605)]);
+  assert.deepEqual([late.from, late.to, late.segments.map((x) => x.seq)], [545, 605, [2]]);
+  // A single moment with no length is kept; nothing said: nothing.
+  assert.deepEqual(catchUpWindow([at(1, 'me', 0, 0)]).segments.map((x) => x.seq), [1]);
+  assert.deepEqual(catchUpWindow([]), { from: 0, to: 0, segments: [] });
+});
+
+test('quick actions: each one routes to its own ask, in the language of its label; a question stays a question', () => {
+  const segs = [
+    { seq: 1, speaker: 'them', t0: 5, t1: 12, text: 'The pilot is forty thousand.' },
+    { seq: 2, speaker: 'me', t0: 70, t1: 75, text: 'Who signs the contract?' },
+    { seq: 3, speaker: 'them', t0: 80, t1: 90, text: 'Ann will send the draft by Friday.' },
+  ];
+  const base = { at: '01:30', news: transcriptLines(segs, 'Alex'), ownerName: 'Alex', segments: segs };
+  const marks = { questions: /suggest questions\. Give Alex 3–5 sharp questions/, catchup: /catch up\. .*last minute of the call, 00:30–01:30/, summary: /summary so far\. Summarize the call/, actions: /action items\. Who owes what so far/ };
+  for (const [action, re] of Object.entries(marks)) {
+    const m = askMessage({ ...base, action, question: QUICK[action].label });
+    assert.match(m, re, action);
+    for (const [other, re2] of Object.entries(marks)) if (other !== action) assert.doesNotMatch(m, re2, `${action} also asks ${other}`);
+    assert.doesNotMatch(m, /His question/);
+    assert.match(m, /^\[live call, now at 01:30\]\nNew transcript since you last looked:\n\[00:05\] Them: The pilot/); // the news as for any ask
+  }
+  // Catch up spells out the last minute only (the news above it is the whole new transcript).
+  const catchup = askMessage({ ...base, action: 'catchup', question: QUICK.catchup.label }).split('Quick action:')[1];
+  assert.match(catchup, /\[01:10\] Me \(Alex\): Who signs the contract\?\n\[01:20\] Them: Ann will send the draft by Friday\./);
+  assert.doesNotMatch(catchup, /forty thousand/);
+  assert.match(catchup, /2–3 short lines/);
+  // Language: the label's (Russian buttons → Russian answers); questions to ask: the call's own language.
+  assert.match(askMessage({ ...base, action: 'summary', question: 'Итоги на сейчас' }), /"Решения:".*In Russian;/);
+  assert.match(askMessage({ ...base, action: 'summary', question: 'Summarize so far' }), /"Decisions:".*In English;/);
+  assert.match(askMessage({ ...base, action: 'actions', question: 'Задачи' }), /In Russian;/);
+  assert.match(askMessage({ ...base, action: 'catchup', question: 'Что я пропустил (последняя минута)' }), /In Russian;/);
+  assert.match(askMessage({ ...base, action: 'questions', question: 'Подсказать вопросы' }), /in the language the call is held in/);
+  // Rooms are meetings.
+  assert.match(askMessage({ ...base, mode: 'room', action: 'catchup', question: 'Catch up' }), /last minute of the meeting/);
+  // A typed or spoken question is untouched by all this.
+  assert.match(askMessage({ ...base, question: 'Who is Ann?', via: 'voice' }), /\n\nHis question \(spoken\): Who is Ann\?$/);
+  assert.doesNotMatch(askMessage({ ...base, question: 'Who is Ann?' }), /Quick action/);
+});
+
+test('quick actions over the socket: streamed into the usual answer card, the last minute cut on the server, joined devices see the label', async (t) => {
+  const s = await setup(t);
+  bot(s.oc, (p) => (/Reply with just: ready/.test(p.message) ? 'ready' : /Quick action: catch up/.test(p.message) ? '• Ann will send the draft by Friday [02:20].\n• Alex asked who signs [02:10].' : '• Pilot is $40k [00:05].'));
+  const phone = s.connect();
+  await phone.open;
+  phone.send({ type: 'live.join', id: 'j' });
+  await phone.next((f) => f.type === 'live.joined');
+  const c = s.connect();
+  await c.open;
+  const session = await started(c);
+  // Nothing said yet: Catch up answers at once, without the bot.
+  await sleep(30);
+  const before = s.oc.calls.filter((x) => x.method === 'chat.send').length;
+  c.send({ type: 'live.ask', id: 'c0', session: session.id, action: 'catchup', question: 'Что я пропустил (последняя минута)' });
+  const empty = await c.next((f) => f.type === 'live.answer' && f.id === 'c0' && f.state === 'done');
+  assert.deepEqual([empty.text, empty.quotes], ['Пока ничего не сказано.', []]);
+  assert.equal(s.oc.calls.filter((x) => x.method === 'chat.send').length, before);
+
+  const lines = [[1, 'them', 5, 12, 'The pilot is forty thousand for three months.'], [2, 'me', 40, 45, 'And support?'], [3, 'them', 70, 79, 'Support is included.'],
+    [4, 'me', 130, 135, 'Who signs the contract?'], [5, 'them', 140, 150, 'Ann will send the draft by Friday.']];
+  for (const [seq, speaker, t0, t1, text] of lines) c.send({ type: 'live.segment', session: session.id, seq, speaker, t0, t1, text });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 5);
+
+  c.send({ type: 'live.ask', id: 'c1', session: session.id, action: 'catchup', question: 'Catch up (last 1 min)', via: 'typed' });
+  assert.equal((await c.next((f) => f.type === 'live.answer' && f.id === 'c1' && f.state === 'thinking')).id, 'c1');
+  assert.equal((await c.next((f) => f.type === 'live.answer' && f.id === 'c1' && f.state === 'delta')).text, '• Ann');
+  const done = await c.next((f) => f.type === 'live.answer' && f.id === 'c1' && f.state === 'done');
+  assert.deepEqual(done.quotes.map((q) => [q.t, q.speaker]), [[140, 'them'], [130, 'me']]);
+  const msg = s.oc.calls.filter((x) => x.method === 'chat.send').at(-1).params.message;
+  const minute = msg.split('Quick action:')[1];
+  assert.match(minute, /01:30–02:30/);
+  assert.match(minute, /\[02:10\] Me \(Alex\): Who signs the contract\?\n\[02:20\] Them: Ann will send/);
+  assert.doesNotMatch(minute, /forty thousand|And support|Support is included/);
+  assert.match(msg.split('Quick action:')[0], /\[00:05\] Them: The pilot is forty thousand/); // the bot still gets everything new
+  // The phone sees which button it was, under its label.
+  const q = await phone.next((f) => f.type === 'live.question' && f.id === 'c1');
+  assert.deepEqual([q.question, q.action, q.via], ['Catch up (last 1 min)', 'catchup', 'typed']);
+
+  // No label sent: the gateway's own; a device joining later gets the action too.
+  c.send({ type: 'live.ask', id: 's1', session: session.id, action: 'summary' });
+  await c.next((f) => f.type === 'live.answer' && f.id === 's1' && f.state === 'done');
+  assert.match(s.oc.calls.filter((x) => x.method === 'chat.send').at(-1).params.message, /Quick action: summary so far\. .*"Decisions:"/);
+  const late = s.connect();
+  await late.open;
+  late.send({ type: 'live.join', id: 'j2' });
+  const j = await late.next((f) => f.type === 'live.joined' && f.id === 'j2');
+  assert.deepEqual(j.answers.map((a) => [a.id, a.question, a.action || null]), [['c0', 'Что я пропустил (последняя минута)', 'catchup'], ['c1', 'Catch up (last 1 min)', 'catchup'], ['s1', 'Summarize so far', 'summary']]);
+  // Quick actions are asks: the same limits.
+  assert.equal(s.live.asksMinute.hits.get(1).length, 3);
 });

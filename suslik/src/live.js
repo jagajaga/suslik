@@ -79,6 +79,61 @@ const event = (v) => v && typeof v === 'object' && !Array.isArray(v)
   && (v.location == null || str(300)(v.location))
   && (v.attendees == null || (Array.isArray(v.attendees) && v.attendees.length <= 50 && v.attendees.every(person)));
 
+/** How far back "Catch up" looks, in seconds of the call's own transcript clock. */
+export const CATCH_UP_SECONDS = 60;
+
+/**
+ * The quick actions (owner, 2026-11-24, after Fireflies' Live Assist: four buttons at the top of the live panel). Each is
+ * a predefined ask on the call's bot session: same model, same streamed answer card with quotes. `label` is the card's
+ * question when the app sends none (the apps send theirs, in the language they show); `ask` is what the bot is told.
+ * Every answer is a few "• " lines, so the cards read the same on the Mac and the phone.
+ */
+export const QUICK = {
+  questions: {
+    label: 'Suggest questions',
+    ask: ({ owner, lang }) => `Quick action: suggest questions. Give ${owner} 3–5 sharp questions he could ask next, given the conversation so far and what you know about the invited people (the context above, his notes and the graph: one quick lookup at most, only if it makes a question much sharper). Specific to what was said: numbers, names, open points, what was dodged or left vague; nothing already answered, nothing generic. One question per line, each starting with "• "; after one that follows up a moment, cite it as [mm:ss]. Write the questions in the language the call is held in (he will say them aloud); no intro.`,
+  },
+  catchup: {
+    label: 'Catch up (last 1 min)',
+    ask: ({ lang, window, lines }) => `Quick action: catch up. He looked away; this is what was said in the last minute of the ${window.mode}, ${clock(window.from)}–${clock(window.to)} by the transcript:\n${lines}\n\nRetell only this minute in 2–3 short lines, each starting with "• ": who said what, numbers, names and asks kept exact, each line with its [mm:ss]. In ${lang}; no intro, no tools.`,
+  },
+  summary: {
+    label: 'Summarize so far',
+    ask: ({ lang, mode }) => `Quick action: summary so far. Summarize the ${mode} from the start until now: 3–5 short lines, each starting with "• ", most important first, with their [mm:ss]; then one line "${lang === 'Russian' ? 'Решения:' : 'Decisions:'}" with the decisions made so far (or "${lang === 'Russian' ? 'пока нет' : 'none yet'}"). In ${lang}; no intro, no tools.`,
+  },
+  actions: {
+    label: 'Action items',
+    ask: ({ owner, lang }) => `Quick action: action items. Who owes what so far: one line per item, each starting with "• ": who — what — by when (only if a date or time was said), with its [mm:ss]. Count promises ("I'll send…"), requests that were agreed to and follow-ups. Name people when the transcript or the invited list settles who they are, else "${owner}" / "them". If there are none yet, say so in one line. In ${lang}; no intro, no tools.`,
+  },
+};
+
+/** The language of a label or question: Russian when it has Cyrillic letters. */
+const answerLanguage = (text) => (/[а-яё]/i.test(text || '') ? 'Russian' : 'English');
+
+/**
+ * "Catch up": the last minute of the call by the transcript's own clock: from the end of the latest segment back
+ * CATCH_UP_SECONDS. A segment still being said when the window opens counts; one that ended before it does not.
+ * Segments keep their order (by t0).
+ */
+export function catchUpWindow (segments, seconds = CATCH_UP_SECONDS) {
+  const to = segments.reduce((m, x) => Math.max(m, x.t1), 0);
+  const from = Math.max(0, to - seconds);
+  return { from, to, segments: segments.filter((x) => x.t1 > from || x.t1 === to) };
+}
+
+/**
+ * The turn the bot gets for an ask: what is new in the transcript, then his question or the quick action's ask
+ * (for "Catch up" with the last minute's lines spelled out).
+ */
+export function askMessage ({ primer = '', mode = 'call', at, news, question, via = 'typed', action = null, segments = [], ownerName = 'Me' }) {
+  const kind = mode === 'room' ? 'meeting' : 'call';
+  const head = `${primer}[live ${kind}, now at ${at}]\nNew transcript since you last looked:\n${news || '(nothing new)'}\n\n`;
+  const quick = action && Object.hasOwn(QUICK, action) ? QUICK[action] : null;
+  if (!quick) return `${head}His question (${via === 'voice' ? 'spoken' : 'typed'}): ${question}`;
+  const window = action === 'catchup' ? { ...catchUpWindow(segments), mode: kind } : null;
+  return head + quick.ask({ owner: ownerName, lang: answerLanguage(question), mode: kind, window, lines: window ? transcriptLines(window.segments, ownerName) : '' });
+}
+
 /** What each frame may carry; nothing else is accepted. */
 export const FRAMES = {
   'live.start': { id, lang: opt(lang), app: opt(str(60)), event: opt(event), mode: opt(oneOf('call', 'room')) },
@@ -87,7 +142,8 @@ export const FRAMES = {
   'live.segment': { session: id, seq: (v) => Number.isInteger(v) && v >= 1 && v <= 1_000_000, speaker: oneOf('me', 'them', 'room'),
     t0: num(0, 86_400), t1: num(0, 86_400), text: str(MAX_SEGMENT_TEXT, 1), lang: opt(lang) },
   'live.lang': { session: id, lang },
-  'live.ask': { id, session: id, question: str(MAX_QUESTION, 1), via: opt(oneOf('typed', 'voice')) },
+  // A quick action (a button in the panel) names its action; its question is the button's label as shown on the card.
+  'live.ask': { id, session: id, question: opt(str(MAX_QUESTION, 1)), via: opt(oneOf('typed', 'voice')), action: opt((v) => Object.hasOwn(QUICK, v)) },
   'live.end': { id, session: id, discard: opt((v) => typeof v === 'boolean') },
 };
 
@@ -118,6 +174,7 @@ export function parseFrame (raw, isBinary = false) {
     }
   }
   if (f.type === 'live.segment' && f.t1 < f.t0) throw new LiveError(400, 'live.segment: t1 before t0');
+  if (f.type === 'live.ask' && f.question == null && f.action == null) throw new LiveError(400, 'live.ask: question is required');
   return f;
 }
 
@@ -521,8 +578,11 @@ export class LiveSessions {
     if (wait) throw new LiveError(429, 'Too many questions: wait a little', { retryAfterMs: wait });
     // The asking socket gets the answer as before; the owner's other joined devices see the question and the same answer.
     const via = f.via || 'typed';
-    this.remember(s.id, { id: f.id, question: f.question, via, state: 'thinking', at: this.now() });
-    this.publish(userId, { type: 'live.question', id: f.id, session: s.id, question: f.question, via }, from);
+    const action = f.action || null;
+    const question = f.question || QUICK[action].label;
+    const tag = action ? { action } : {};
+    this.remember(s.id, { id: f.id, question, via, ...tag, state: 'thinking', at: this.now() });
+    this.publish(userId, { type: 'live.question', id: f.id, session: s.id, question, via, ...tag }, from);
     const emit = (fr) => {
       reply(fr);
       this.remember(s.id, { id: f.id, state: fr.state, ...(fr.text != null ? { text: fr.text } : {}), ...(fr.quotes ? { quotes: fr.quotes } : {}), ...(fr.error ? { error: fr.error } : {}) });
@@ -530,12 +590,17 @@ export class LiveSessions {
     };
     emit({ type: 'live.answer', id: f.id, state: 'thinking' });
     try {
+      // Catch up with nothing said yet: nothing for the bot to retell.
+      if (action === 'catchup' && !this.segments(s.id).length) {
+        emit({ type: 'live.answer', id: f.id, state: 'done', text: /[а-яё]/i.test(question) ? 'Пока ничего не сказано.' : 'Nothing has been said yet.', quotes: [] });
+        return;
+      }
       const text = await this.turn(s.id, async () => {
         await this.ensureBot(s.id);
         const primer = this.row(s.id).primed ? '' : `${PRIMER_RULES(this.ownerName, s.mode)}\n\n${this.contextBlock(this.row(s.id))}\n\n`;
         const news = this.news(s.id);
         const at = clock(this.db.prepare('SELECT MAX(t1) AS t FROM live_segments WHERE session_id = ?').get(s.id)?.t || 0);
-        const msg = `${primer}[live ${s.mode === 'room' ? 'meeting' : 'call'}, now at ${at}]\nNew transcript since you last looked:\n${news.text || '(nothing new)'}\n\nHis question (${f.via === 'voice' ? 'spoken' : 'typed'}): ${f.question}`;
+        const msg = askMessage({ primer, mode: s.mode, at, news: news.text, question, via, action, segments: action === 'catchup' ? this.segments(s.id) : [], ownerName: this.ownerName });
         let last = '';
         const answer = await this.runBot(s.id, msg, {
           timeoutMs: this.turnTimeoutMs,

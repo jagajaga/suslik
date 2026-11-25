@@ -575,6 +575,12 @@ features:
     mac: missing
     notes: "gateway live.join; questions asked on the phone are answered on the phone"
     deferred: "the Mac runs the call itself; it does not show the phone's questions yet (it would send live.join)"
+  - id: live.quick
+    title: "Quick actions during a live meeting: suggest questions, catch up on the last minute, summary so far, action items"
+    android: done
+    mac: done
+    notes: "one tap sends a predefined ask (gateway live.ask with action); the last minute is cut from the transcript's timestamps on the server; the answer streams into the usual answer card with quotes"
+    android_notes: "in the room and while following the Mac's call"
   - id: local_mcp.host
     title: "Local tools: run MCP servers on this computer (stdio or local HTTP), add/edit/remove, import from Claude Desktop, status, tools and logs"
     android: n/a
