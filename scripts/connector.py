@@ -196,6 +196,44 @@ def _finders(rows: list[list[int]]) -> bool:
     return all(rows[y][x:x + 7] == ring for y, x in ((0, 0), (0, n - 7), (n - 7, 0)))
 
 
+# -- Telegram's answers -------------------------------------------------------------------------
+
+def telegram_phone(value) -> str:
+    """The number as Telegram takes it (+ and digits), or '' when it cannot be one."""
+    digits = re.sub(r"[\s().-]", "", str(value or ""))
+    digits = "+" + digits[2:] if digits.startswith("00") else digits
+    return digits if re.fullmatch(r"\+?[1-9][0-9]{6,14}", digits) else ""
+
+
+# Telegram's error names (core.telegram.org/api/errors), as the sign-in can meet them, in the owner's words.
+TELEGRAM_ERRORS = {
+    "PHONE_CODE_INVALID": "That code is not right. Start again: Telegram sends a new code",
+    "PHONE_CODE_EXPIRED": "That code has expired. Start again: Telegram sends a new code",
+    "PHONE_NUMBER_INVALID": "Telegram does not know this phone number; type it with the country code",
+    "PHONE_NUMBER_BANNED": "Telegram has banned this phone number",
+    "PHONE_NUMBER_UNOCCUPIED": "There is no Telegram account with this phone number",
+    "PASSWORD_HASH_INVALID": "That two-step password is not right; start again",
+    "AUTH_RESTART": "Telegram asks to start the sign-in again",
+}
+
+
+def telegram_failure(clean: str, asked_password: bool) -> str:
+    """Why tdl's sign-in ended, from Telegram's own error in its output (never the output itself)."""
+    m = re.search(r"\bFLOOD_WAIT(?:_|\s*\(|: )(\d+)", clean) or re.search(r"FLOOD_WAIT.*?(\d+)\s*s", clean)
+    if m or "FLOOD_WAIT" in clean:
+        seconds = int(m.group(1)) if m else 0
+        wait = f"{max(1, round(seconds / 60))} minute{'s' if round(seconds / 60) > 1 else ''}" if seconds >= 60 else \
+            (f"{seconds} seconds" if seconds else "a while")
+        return f"Telegram asks to wait {wait} before trying again (too many tries)"
+    for name, text in TELEGRAM_ERRORS.items():
+        if name in clean:
+            return text
+    m = re.search(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b", clean[-2000:])
+    if m:
+        return f"Telegram did not sign in ({m.group(1)}); start again"
+    return "That password is not right; start again" if asked_password else "Telegram did not sign in; start again"
+
+
 # -- the machine -------------------------------------------------------------------------------
 
 class Proc:
@@ -590,6 +628,14 @@ class Connector:
                 raise Refused(400, "bad_request", "A bot token looks like 123456789:AAE…, from @BotFather")
             return self._bot_start(token)
         if conn == "telegram":
+            method = str(body.get("method") or "qr")
+            if method == "phone":
+                phone = telegram_phone(body.get("phone"))
+                if not phone:
+                    raise Refused(400, "bad_request", "Type your phone number with the country code, like +44 7700 900123")
+                return self._with_module(conn, lambda: self._thread(conn, lambda ev: self._telegram_run(ev, phone)))
+            if method != "qr":
+                raise Refused(400, "bad_request", "method is qr or phone")
             return self._with_module(conn, lambda: self._thread(conn, self._telegram_run))
         if conn == "tailnet":
             return self._with_module(conn, lambda: self._thread(conn, self._tailnet_run))
@@ -653,6 +699,14 @@ class Connector:
             threading.Thread(target=self._guard, args=(conn, lambda ev: self._whatsapp_token_in(token), threading.Event()),
                              daemon=True).start()
             return self.login(conn)
+        if conn == "telegram" and "code" in body:
+            if current != "code":
+                raise Refused(409, "wrong_state", "The Telegram sign-in is not asking for a code")
+            code = re.sub(r"\D", "", str(body.get("code") or ""))   # pasted with spaces or dashes: the digits
+            if not 5 <= len(code) <= 8:
+                raise Refused(400, "bad_request", "The code is the 5 or 6 digits Telegram sent")
+            self.inputs[conn] = {"code": code}
+            return self._set_login(conn, state="waiting", message="Checking the code…")
         if conn == "telegram":
             if current != "password":
                 raise Refused(409, "wrong_state", "The Telegram sign-in is not asking for a password")
@@ -746,23 +800,35 @@ class Connector:
             self._set_login("whatsapp", state="failed", message="Google did not accept this sign-in; sign in again (the token works only for a few minutes)")
 
     # telegram account
-    def _telegram_argv(self) -> list[str]:
+    def _telegram_argv(self, method: str = "qr") -> list[str]:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
-        return [self._stack(), "run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr",
+        return [self._stack(), "run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "code" if method == "phone" else "qr",
                 "--storage", f"type=bolt,path={home}/config/session"]
 
-    def _telegram_run(self, ev: threading.Event) -> None:
+    def _telegram_run(self, ev: threading.Event, phone: str = "") -> None:
+        """tdl's own sign-in in a terminal: a QR code to scan, or (phone) the number, the code Telegram sends to
+        the Telegram app or by SMS; then the two-step password when the account has one."""
         self._set_login("telegram", state="starting", message="Asking Telegram for a code…")
-        proc = self.host.spawn(self._telegram_argv(), use_pty=True)
-        buf, started, shown, asked = "", self.host.now(), None, False
+        proc = self.host.spawn(self._telegram_argv("phone" if phone else "qr"), use_pty=True)
+        buf, started, shown, asked, sent_phone, asked_code = "", self.host.now(), None, False, False, False
+        typed, quiet_since = [], time.monotonic()      # what to type once the prompt has settled
         try:
             while not ev.is_set():
                 if self.host.now() - started > LOGIN_TIMEOUT_S:
-                    self._set_login("telegram", state="failed", message="Nobody scanned the code in 15 minutes; start again")
+                    self._set_login("telegram", state="failed", message="The sign-in waited 15 minutes; start again")
                     return
-                chunk = proc.read(0.5)
+                chunk = proc.read(0.3)
                 if chunk is None:
                     break
+                if chunk:
+                    quiet_since = time.monotonic()
+                elif typed and time.monotonic() - quiet_since > 0.8:
+                    # a prompt takes keys only after it has set its terminal up: type into a quiet one
+                    proc.write(typed.pop(0) + "\r")
+                    quiet_since = time.monotonic()
+                for _ in range(chunk.count("\x1b[6n")):
+                    # tdl's prompts (survey) ask the terminal where the cursor is and wait for the answer
+                    proc.write("\x1b[1;1R")
                 buf = (buf + chunk)[-200_000:]
                 clean = ANSI.sub("", buf)
                 m = re.search(r"Login successfully! ID: (\d+), Username: (\S*)", clean)
@@ -772,12 +838,21 @@ class Connector:
                         self.host.set_settings({"TELEGRAM_BACKUP_USER": user})
                     self._set_login("telegram", state="done", message="Connected" + (f": {user}" if user else ""))
                     return
+                if phone and not sent_phone and "phone number" in clean:
+                    sent_phone = True
+                    typed.append(phone)
+                    continue
+                if phone and not asked_code and "Enter Code" in clean:
+                    asked_code = True
+                    self._set_login("telegram", state="code", message="Telegram sent a login code to your Telegram app "
+                                    "(or by SMS when you have no Telegram app signed in): type it here")
+                    continue
                 if not asked and "2FA Password" in clean:
                     asked = True
                     self._set_login("telegram", state="password", hint="",
                                     message="Your account has a two-step password: type it")
                     continue
-                if not asked:
+                if not asked and not phone:
                     frames = qr_frames(buf)
                     if frames and frames[-1] != shown:
                         shown = frames[-1]
@@ -786,7 +861,7 @@ class Connector:
                                         message="In Telegram: Settings ▸ Devices ▸ Link Desktop Device, then scan this")
                 given = self.inputs.pop("telegram", None)
                 if given:
-                    proc.write(given["password"] + "\r")
+                    typed.append(given.get("code") or given.get("password") or "")
                     given = None
             if ev.is_set():
                 return
@@ -794,10 +869,8 @@ class Connector:
             clean = ANSI.sub("", buf)
             if rc == 0 and "Login successfully" in clean:
                 self._set_login("telegram", state="done", message="Connected")
-            elif asked:
-                self._set_login("telegram", state="failed", message="That password is not right; start again")
             else:
-                self._set_login("telegram", state="failed", message="Telegram did not sign in; start again")
+                self._set_login("telegram", state="failed", message=telegram_failure(clean, asked))
         finally:
             proc.kill()
             self.inputs.pop("telegram", None)

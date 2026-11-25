@@ -21,16 +21,16 @@ const SPEC = {
   google: {
     title: 'Gmail and Calendar', blurb: 'Your mail and calendar, read through your own Google app', kind: 'signin', module: 'gmail',
     needs: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'], needsText: 'Needs your Google OAuth client (Settings ▸ Secrets)',
-    start: ['label', 'redirectUri'], input: ['state', 'code'],
+    start: ['label', 'redirectUri'], input: [['state', 'code']],
   },
   whatsapp: {
     title: 'WhatsApp', blurb: 'Your WhatsApp chats as notes, from the backup in Google Drive', kind: 'signin', module: 'whatsapp',
     needs: ['WHATSAPP_DECRYPTION_KEY'], needsText: "Needs your backup's 64-digit key (Settings ▸ Secrets)",
-    start: ['email', 'numbers'], input: ['token'],
+    start: ['email', 'numbers'], input: [['token']],
   },
   telegram: {
     title: 'Telegram account', blurb: 'A daily backup of your Telegram chats into your notes', kind: 'signin', module: 'telegram',
-    needs: [], start: [], input: ['password'],
+    needs: [], start: ['method', 'phone'], input: [['code'], ['password']],
   },
   bot: { title: 'Telegram bot', blurb: 'Talk to the assistant in Telegram too', kind: 'token', module: null, needs: [], start: ['token'], input: null },
   meetings: {
@@ -45,7 +45,7 @@ const TITLE = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].title]));
 const MODULE = Object.fromEntries(CONNECTIONS.filter((id) => SPEC[id].module).map((id) => [id, SPEC[id].module]));
 const NEEDS = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needs]));
 const NEEDS_TEXT = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needsText || '']));
-const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting', 'done', 'failed', 'cancelled']);
+const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'code', 'password', 'waiting', 'done', 'failed', 'cancelled']);
 const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
 
@@ -244,8 +244,8 @@ export class Connect {
   }
 
   /** What a sign-in waits for: Google's code, the WhatsApp token, the Telegram password. Passed once, never logged. */
-  async give (id, body) {
-    const fields = SPEC[id]?.input;
+  async give (id, body, what) {
+    const fields = SPEC[id]?.input?.find((f) => f.includes(what));
     if (!fields) throw new ConnectError(404, 'unknown', 'No such sign-in');
     const b = body && typeof body === 'object' ? body : {};
     const out = {};
@@ -440,7 +440,8 @@ export function registerConnect (api, connect) {
   api.post('/api/v1/connect/:id/login', { bodyLimit: 16 * 1024 }, run((req) => connect.startLogin(req.params.id, req.body)));
   api.get('/api/v1/connect/:id/login', run((req) => connect.login(req.params.id)));
   api.delete('/api/v1/connect/:id/login', run((req) => connect.cancel(req.params.id)));
-  api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body)));
-  api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body)));
-  api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body)));
+  api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body, 'code')));
+  api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body, 'token')));
+  api.post('/api/v1/connect/telegram/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'code')));
+  api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'password')));
 }
