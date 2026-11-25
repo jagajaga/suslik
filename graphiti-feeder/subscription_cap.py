@@ -8,7 +8,9 @@ answers carry only the weekly window (probe 2026-11-25; no 5-hour headers):
 
     anthropic-ratelimit-unified-7d-utilization   0.64        fraction of the week's limit, in 0.01 steps
     anthropic-ratelimit-unified-7d-reset         1795629600  unix seconds, when the window starts again
-    anthropic-ratelimit-unified-status           allowed     anything else: the subscription is limiting
+    anthropic-ratelimit-unified-status           allowed     `allowed_warning` from about 0.75 of the week is still
+                                                             allowed; only `rejected` (or another limited
+                                                             status) means the subscription is limiting
 
 Attribution. One call moves the utilization by far less than its 0.01 step, so a call's own cost cannot be read.
 Every feeder response (any process, any lane) is written to one shared state; the rise of the utilization from
@@ -22,7 +24,8 @@ fraction of one step).
 Pauses (each until the weekly reset, logged once with the utilization and the resume time):
   * the feeders' share >= SUBSCRIPTION_FEEDER_SHARE_7D;
   * the total weekly utilization >= SUBSCRIPTION_HARD_STOP (0.95): the owner must never be locked out;
-  * the unified status is not `allowed`;
+  * the unified status is a rejection (`rejected`, `limited`...), never `allowed_warning`: the owner (2026-11-25)
+    gives the feeders their 0.20 whatever the warning says; the hard stop is the only other exception;
   * a 429: until the reset it names (else retry-after, else SUBSCRIPTION_429_BACKOFF_S); never retried sooner.
 A new window (another 7d-reset) starts a fresh share with its own baseline.
 
@@ -50,6 +53,9 @@ H_STATUS = "anthropic-ratelimit-unified-status"
 H_UNIFIED_RESET = "anthropic-ratelimit-unified-reset"
 
 DEFAULT_STATE = "/subcap/state.json"
+# The statuses that still allow calls. The subscription says `allowed_warning` from about 0.75 of the week; that
+# is not a limit, so the feeders go on (the owner, 2026-11-25). Any other value pauses only when it is a rejection.
+ALLOWED_STATUSES = frozenset({"allowed", "allowed_warning"})
 WINDOW_SLACK_S = 3600          # a 7d-reset that moved by more than this is another window
 
 
@@ -92,6 +98,17 @@ def read_state(path) -> dict:
         return {}
 
 
+def is_rejected(status) -> bool:
+    """Whether the unified status says the subscription refuses calls now: `rejected`, or another limited
+    status. `allowed` and `allowed_warning` never are; neither is a missing or unknown non-limiting status."""
+    if not status:
+        return False
+    s = str(status).strip().lower()
+    if s in ALLOWED_STATUSES:
+        return False
+    return s.startswith("rejected") or "limit" in s
+
+
 def pause_of(st: dict, cfg: Config, now: float, share: bool = True) -> tuple[str, float | None] | None:
     """(reason, until) when the feeders must wait now, else None. Pure: decided from the state alone.
     share=False leaves out the feeders' share (checked before each call: an episode that started under the cap
@@ -101,7 +118,7 @@ def pause_of(st: dict, cfg: Config, now: float, share: bool = True) -> tuple[str
         return ("the subscription answered 429", st["backoff_until"])
     if window is None or now >= window:
         return None                    # no reading yet, or the window has reset: the next answer re-bases
-    if st.get("status") not in (None, "allowed"):
+    if is_rejected(st.get("status")):
         return (f"the subscription's status is {st['status']!r}", st.get("unified_reset") or window)
     if _float(st.get("total"), 0.0) >= cfg.hard_stop:
         return (f"the week is at {st['total']:.2f} of its limit (hard stop {cfg.hard_stop:.2f})", window)

@@ -7,7 +7,8 @@ What must hold for the owner:
   the weekly utilization between their own answers while they are active, never what the bot used while they
   were idle; under the cap they go on, at it they stop until the weekly reset, and a new week starts a fresh share;
 - whatever their share, they stop at SUBSCRIPTION_HARD_STOP (0.95) of the week or when the subscription's status
-  is not `allowed`, so the owner is never locked out;
+  is a rejection, so the owner is never locked out; `allowed_warning` (reported from about 0.75 of the week) is
+  not a rejection, so they still get their 0.20;
 - a 429 stops every feeder until the reset it names: no call is made before it (no retry storm);
 - every process and lane shares one state;
 - a paused feeder stops between days with nothing lost, and its lanes start no new pass.
@@ -183,13 +184,53 @@ def test_hard_stop_whatever_the_feeders_share(tmp_path):
         assert "hard stop" in e.value.reason and e.value.until == WEEK_END
 
 
-def test_a_status_other_than_allowed_stops_them(tmp_path):
+@pytest.mark.parametrize("status", ["rejected", "limited"])
+def test_a_rejected_status_stops_them(tmp_path, status):
     clock = Clock()
     c, _ = cap(tmp_path, clock)
-    c.record(hdr(0.40, status="allowed_warning", **{C.H_UNIFIED_RESET: str(WEEK_END - 3600)}))
+    c.record(hdr(0.40, status=status, **{C.H_UNIFIED_RESET: str(WEEK_END - 3600)}))
+    for share in (True, False):
+        with pytest.raises(C.CapPaused) as e:
+            c.check(share=share)
+        assert e.value.until == WEEK_END - 3600 and status in e.value.reason
+
+
+def test_allowed_warning_is_allowed_up_to_their_share(tmp_path):
+    """The subscription says allowed_warning from about 0.75 of the week. The owner: the feeders get their 0.20
+    whatever anyone else used; only the share, the hard stop, a rejection or a 429 stops them."""
+    clock = Clock()
+    c, _ = cap(tmp_path, clock)
+    warn = {C.H_UNIFIED_RESET: str(WEEK_END - 3600)}
+    c.record(hdr(0.75, status="allowed_warning", **warn))  # the bot took the week to 0.75
+    for util in (0.80, 0.85, 0.90, 0.94):                  # the feeders' own 0.19, all under the warning
+        clock.t += 60
+        c.record(hdr(util, status="allowed_warning", **warn))
+        c.check()
+        c.check(share=False)
+    assert c.state()["share"] == pytest.approx(0.19)
+    clock.t += 60
+    c.record(hdr(0.95, status="allowed_warning", **warn))
     with pytest.raises(C.CapPaused) as e:
         c.check(share=False)
-    assert e.value.until == WEEK_END - 3600
+    assert "hard stop" in e.value.reason
+
+
+def test_allowed_warning_does_not_pause_with_a_small_share(tmp_path):
+    clock = Clock()
+    c, _ = cap(tmp_path, clock)
+    c.record(hdr(0.76, status="allowed_warning"))
+    c.check()
+    st = c.state()
+    line, paused = C.status_line(st, c.cfg, clock.t)
+    assert not paused and "paused" not in line
+
+
+@pytest.mark.parametrize("status,rejected", [
+    ("allowed", False), ("allowed_warning", False), (None, False), ("", False),
+    ("rejected", True), ("REJECTED", True), ("limited", True), ("rate_limited", True),
+])
+def test_is_rejected(status, rejected):
+    assert C.is_rejected(status) is rejected
 
 
 def test_a_429_backs_off_until_the_reset_it_names(tmp_path):

@@ -7,9 +7,9 @@ beta header and the Claude Code identity as the first system block (claude_subsc
 the same module the meetings server uses, mounted read-only at /feeder-lib), and each answer's rate-limit headers
 go to the shared cap (subscription_cap.Cap).
 
-Before each call: no call while the cap holds a 429 back-off, a hard stop or a status other than `allowed`
-(raised as graphiti's RateLimitError, which graphiti does not retry); the feeders' share is checked before each
-episode instead (GraphitiCoreSink.add), so an episode never stops half-way for it. At most
+Before each call: no call while the cap holds a 429 back-off, a hard stop or a rejected status (`allowed_warning`
+is not one) (raised as graphiti's RateLimitError, which graphiti does not retry); the feeders' share is checked
+before each episode instead (GraphitiCoreSink.add), so an episode never stops half-way for it. At most
 SUBSCRIPTION_MAX_INFLIGHT calls of one process are in flight. The SDK does not retry (max_retries=0): a 429 is
 recorded and the feeder stops until the reset it names, never a retry storm.
 """
