@@ -183,7 +183,12 @@ class Cap:
     @contextmanager
     def _locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(self.path) + ".lock", "a+") as lk:
+        lock = str(self.path) + ".lock"
+        try:
+            lk = open(lock, "a+")
+        except PermissionError:        # the feeders (root) made it; a host script (the owner) may still lock it
+            lk = open(lock, "r")
+        with lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             try:
                 yield

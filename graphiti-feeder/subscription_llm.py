@@ -28,13 +28,21 @@ DEFAULT_DB = "/oc-state/openclaw.sqlite"
 
 def shared():
     """claude_subscription, from /feeder-lib in a feeder container or the meetings server's tree in a checkout."""
+    if "claude_subscription" in sys.modules:
+        return sys.modules["claude_subscription"]
+    import importlib.util
     here = Path(__file__).resolve().parent
     for d in (os.environ.get("SUBSCRIPTION_LIB_DIR") or "/feeder-lib",
               str(here.parent / "suslik" / "meetings" / "server" / "app")):
-        if os.path.isfile(os.path.join(d, "claude_subscription.py")):
-            if d not in sys.path:
-                sys.path.insert(0, d)
-            break
+        path = os.path.join(d, "claude_subscription.py")
+        if os.path.isfile(path):
+            # loaded by its path: the meetings server's directory is not put on sys.path, where its other modules
+            # (people.py, ...) would shadow the host's
+            spec = importlib.util.spec_from_file_location("claude_subscription", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["claude_subscription"] = mod
+            spec.loader.exec_module(mod)
+            return mod
     import claude_subscription
     return claude_subscription
 
@@ -172,3 +180,59 @@ def complete_sync(prompt: str, env, model: str, max_tokens: int = 2000) -> str:
     cap.record(raw.headers)
     msg = raw.parse()
     return next((b.text for b in msg.content if b.type == "text"), "")
+
+
+# ------------------------- host scripts (standard library only) -------------------------
+# scripts/salience.py and openclaw/skills/people-registry/people_spelling.py run on the host with python3 alone
+# (no anthropic SDK). With GRAPH_LLM_PROVIDER=claude-subscription they ask here, on the same token, the same request
+# shape and the same cap as the feeders: their calls count toward the feeders' share, and they stop with them.
+
+MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+SUBSCRIPTION_PROVIDER = "claude-subscription"
+
+
+def host_env(root, env=None, openclaw_dir: str | None = None) -> dict:
+    """The environment for a host script in the checkout at `root`: the cap's state where the feeders' mount
+    (./data/graph-subcap) puts it, and OpenClaw's database under OPENCLAW_CONFIG_DIR (default ./openclaw), unless
+    the environment names them."""
+    env = dict(os.environ if env is None else env)
+    root = Path(root)
+    env.setdefault("SUBSCRIPTION_CAP_STATE", str(root / "data" / "graph-subcap" / "state.json"))
+    oc = Path(openclaw_dir or env.get("OPENCLAW_CONFIG_DIR") or root / "openclaw")
+    env.setdefault("OPENCLAW_DB", str((oc if oc.is_absolute() else root / oc) / "state" / "openclaw.sqlite"))
+    return env
+
+
+def messages_sync(body: dict, env, *, timeout: float = 300.0, urlopen=None, tokens=None, cap=None) -> dict:
+    """One Messages call on the subscription for a host script; the answer's JSON. Under the feeders' cap: refused
+    (subscription_cap.CapPaused, nothing sent) while the feeders are paused, their share included; the answer's
+    rate-limit headers are charged like a feeder's; a 429 pauses every feeder until the reset it names."""
+    import json
+    import urllib.error
+    import urllib.request
+    urlopen = urlopen or urllib.request.urlopen
+    cap = cap or subscription_cap.Cap(subscription_cap.Config(env))
+    cap.check()
+    token = (tokens or token_store(env)).token()
+    if not token:
+        raise RuntimeError("no Claude subscription token in OpenClaw's state (profile anthropic:manual)")
+    sub = shared()
+    req = urllib.request.Request(MESSAGES_URL, json.dumps(sub.subscription_request(body)).encode(), {
+        "Authorization": "Bearer " + token, "anthropic-version": "2023-06-01",
+        "anthropic-beta": sub.OAUTH_BETA, "content-type": "application/json"}, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            cap.record(r.headers)
+            return json.load(r)
+    except urllib.error.HTTPError as exc:
+        headers = exc.headers or {}
+        if exc.code == 429:
+            cap.record_429(headers)
+        elif headers.get(subscription_cap.H_STATUS):
+            cap.record(headers)
+        raise
+
+
+def text_of(answer: dict) -> str:
+    """The text blocks of a Messages answer, joined."""
+    return "".join(b.get("text", "") for b in answer.get("content") or [] if b.get("type") == "text")

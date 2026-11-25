@@ -35,6 +35,7 @@ CATEGORY_WEIGHT = {
 # (counted over life_event, relationship, health, decision, logistics, link_share and the rest as fact), against 0.65
 # for the hand-written category descriptions it replaced, embedded as prototypes; 0.65 over all ten categories.
 BATCH = 40
+SUBSCRIPTION = "claude-subscription"
 PROMPT = ("Classify each numbered fact from a personal memory graph into exactly one of these categories: {cats}. "
           "Use \"fact\" when none fits. Reply with JSON only, one entry per fact number: {{\"1\": \"<category>\", ...}}.")
 
@@ -55,10 +56,16 @@ def _secret(name: str) -> str:
 
 
 def llm_config() -> dict:
-    """The graph pipeline's model (GRAPH_LLM_PROVIDER / GRAPH_LLM_MODEL / GRAPH_LLM_BASE_URL), as the feeders use it."""
+    """The graph pipeline's model (GRAPH_LLM_PROVIDER / GRAPH_LLM_MODEL / GRAPH_LLM_BASE_URL), as the feeders use it.
+    claude-subscription asks through the feeders' client and counts toward their weekly share."""
     provider = (os.environ.get("GRAPH_LLM_PROVIDER") or settings.get("GRAPH_LLM_PROVIDER") or "openai").lower()
     model = os.environ.get("GRAPH_LLM_MODEL") or settings.get("GRAPH_LLM_MODEL") or ""
     base = os.environ.get("GRAPH_LLM_BASE_URL") if "GRAPH_LLM_BASE_URL" in os.environ else settings.get("GRAPH_LLM_BASE_URL", "")
+    if provider == SUBSCRIPTION:
+        # the owner's Claude subscription, through the feeders' client and under their cap (their 0.20 share)
+        root = os.environ.get("BOT_ROOT") or settings.get("PROJECT_ROOT") or os.path.dirname(HERE)
+        return {"provider": SUBSCRIPTION, "model": model, "key": "", "root": root,
+                "openclaw_dir": settings.get("OPENCLAW_CONFIG_DIR", "")}
     if provider == "anthropic":
         return {"provider": "anthropic", "model": model, "key": _secret("ANTHROPIC_API_KEY"),
                 "url": "https://api.anthropic.com/v1/messages"}
@@ -67,13 +74,30 @@ def llm_config() -> dict:
             "url": (base.rstrip("/") if base else "https://api.openai.com/v1") + "/chat/completions"}
 
 
+def subscription_llm(root: str):
+    """graphiti-feeder/subscription_llm.py: the feeders' subscription client and cap, standard library only."""
+    d = os.path.join(root, "graphiti-feeder")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import subscription_llm as sl
+    return sl
+
+
 def ask_llm(facts: list[str], cfg: dict | None = None) -> dict:
-    """The model's answer for one batch: {"1": "<category>", ...}. Raises on any failure."""
+    """The model's answer for one batch: {"1": "<category>", ...}. Raises on any failure (on the subscription,
+    subscription_cap.CapPaused while the feeders are paused)."""
     cfg = cfg or llm_config()
-    if not cfg["key"] or not cfg["model"]:
+    if not cfg["model"] or not (cfg["key"] or cfg["provider"] == SUBSCRIPTION):
         raise ValueError("no model or key configured for GRAPH_LLM_PROVIDER")
     system = PROMPT.format(cats=", ".join(CATEGORY_WEIGHT))
     items = "\n".join(f"{i + 1}. {' '.join(str(t).split())}" for i, t in enumerate(facts))
+    if cfg["provider"] == SUBSCRIPTION:
+        sl = cfg.get("client") or subscription_llm(cfg["root"])
+        text = sl.text_of(sl.messages_sync(
+            {"model": cfg["model"], "max_tokens": 4096, "system": system,
+             "messages": [{"role": "user", "content": items}]},
+            sl.host_env(cfg["root"], openclaw_dir=cfg.get("openclaw_dir") or None)))
+        return json.loads(text[text.find("{"):text.rfind("}") + 1])
     if cfg["provider"] == "anthropic":
         body = {"model": cfg["model"], "max_tokens": 4096, "system": system, "messages": [{"role": "user", "content": items}]}
         headers = {"x-api-key": cfg["key"], "anthropic-version": "2023-06-01", "content-type": "application/json"}
