@@ -16,7 +16,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KEY_GROUPS, KEYS_ADD_LATER, featuresOff } from '../src/keys.js';
-import { doneAddLater, doneModel } from '../src/done.js';
+import { DONE_HISTORY_TEXT, doneAddLater, doneModel } from '../src/done.js';
 import { setupNotices, FEATURE_NAMES } from '../../suslik/src/setup-notices.js';
 
 const here = import.meta.dirname;
@@ -104,8 +104,15 @@ test('the detector finds commands by their shape and lets prose through', () => 
 test('no string in the setup page is a shell command (but the Linux path\'s install command)', () => {
   const dir = join(repo, 'setup/src');
   const found = [];
-  for (const f of readdirSync(dir).filter((n) => n.endsWith('.js') && !EXEMPT.has(n))) {
-    for (const s of literals(readFileSync(join(dir, f), 'utf8'))) {
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.js') && !EXEMPT.has(n) && !n.startsWith('zz-probe-'))) {
+    let src;
+    try {
+      src = readFileSync(join(dir, f), 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') continue;   // another test's probe file, gone again (check-network's zz-probe-*)
+      throw e;
+    }
+    for (const s of literals(src)) {
       const hit = shellCommand(s);
       if (hit) found.push(`${f}: ${JSON.stringify(s.slice(0, 120))} (${hit})`);
     }
@@ -123,7 +130,8 @@ test('the "More features" step and the done screen, as built, point to the app',
   const m = doneModel(result, 0, 'hetzner');
   texts.push(...deepStrings(featuresOff(names)), doneAddLater(m.featuresOff), doneAddLater([]), m.graphOffText);
   for (const t of texts) assert.equal(shellCommand(t), '', t);
-  assert.ok(KEY_GROUPS.flatMap((g) => g.later).every((l) => /Suslik app/.test(l)), 'every sign-in line says where in the app');
+  for (const g of KEY_GROUPS.filter((x) => x.later.length)) assert.ok(g.later.some((l) => /Suslik app/.test(l)), `${g.id} says where in the app`);
+  texts.push(DONE_HISTORY_TEXT);
 });
 
 test('the one-time Inbox notices point to the app', () => {

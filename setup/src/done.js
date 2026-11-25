@@ -14,6 +14,8 @@ export const DONE_TOKEN_CONSOLES = {
 };
 export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
+// The history imports are the owner's choice, made in the app where the sign-ins happen (Settings ▸ Connections).
+export const DONE_HISTORY_TEXT = `Want your Telegram or WhatsApp chats in Suslik's memory? Turn the import on in the app: ${APP_CONNECTIONS}. Nothing is imported until you do.`;
 export const DONE_FEATURES_OFF_TEXT = 'These stay off until you add their keys: ';
 export const DONE_EXPIRED_TEXT =
   'This pairing code has expired. Sign in on your phone with the username and password below and the code from your authenticator app.';
@@ -165,6 +167,7 @@ export function renderDone(model, deps) {
   pair.setAttribute('data-testid', 'done-pair-link');
   onMac.appendChild(pair);
   appsSection.appendChild(onMac);
+  appsSection.appendChild(doneEl('p', DONE_HISTORY_TEXT, 'done-history'));
   body.appendChild(appsSection);
 
   // The owner's sign-in, shown once.

@@ -149,8 +149,9 @@ export const KEY_GROUPS = [
       },
     ],
     later: [
-      `WhatsApp needs a Google sign-in to download the backup: connect it in the Suslik app, ${APP_CONNECTIONS} ▸ WhatsApp.`,
-      `Telegram needs your phone to scan a QR code: the Suslik app shows it in ${APP_CONNECTIONS} ▸ Telegram account.`,
+      `Both imports are optional; nothing is imported until you turn one on in the Suslik app (${APP_CONNECTIONS}).`,
+      "Telegram: import your Telegram chats into Suslik's memory. Suslik signs in as one more device on your account; you can remove it anytime in Telegram ▸ Settings ▸ Devices.",
+      "WhatsApp: import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-digit key and a Google sign-in; nothing is sent to WhatsApp.",
     ],
   },
   {

@@ -46,8 +46,8 @@ test('every key says what it unlocks, where to get it and what stays off; its li
 
 test('sign-ins a key cannot replace are lines that point to the app, not fields', () => {
   const later = KEY_GROUPS.flatMap((g) => g.later).join('\n');
-  for (const what of ['Settings ▸ Connections ▸ Gmail and Calendar', 'Settings ▸ Connections ▸ WhatsApp',
-    'Settings ▸ Connections ▸ Telegram account', 'Settings ▸ Connections ▸ Telegram bot', '@BotFather',
+  for (const what of ['Settings ▸ Connections ▸ Gmail and Calendar', 'nothing is imported until you turn one on',
+    'one more device on your account', 'nothing is sent to WhatsApp', 'Settings ▸ Connections ▸ Telegram bot', '@BotFather',
     'Settings ▸ Connections ▸ Tailscale', 'Settings ▸ Connections ▸ Meeting notes']) assert.ok(later.includes(what), what);
   assert.ok(!KEY_NAMES.includes('TELEGRAM_BOT_TOKEN') && !KEY_NAMES.some((n) => n.startsWith('GOOGLE_REFRESH_TOKEN')));
 });

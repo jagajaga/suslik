@@ -24,13 +24,15 @@ const SPEC = {
     start: ['label', 'redirectUri'], input: [['state', 'code']],
   },
   whatsapp: {
-    title: 'WhatsApp', blurb: 'Your WhatsApp chats as notes, from the backup in Google Drive', kind: 'signin', module: 'whatsapp',
+    title: 'WhatsApp', kind: 'signin', module: 'whatsapp',
+    blurb: "Import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-digit key and a Google sign-in; nothing is sent to WhatsApp.",
     needs: ['WHATSAPP_DECRYPTION_KEY'], needsText: "Needs your backup's 64-digit key (Settings ▸ Secrets)",
     start: ['email', 'numbers'], input: [['token']],
   },
   telegram: {
-    title: 'Telegram account', blurb: 'A daily backup of your Telegram chats into your notes', kind: 'signin', module: 'telegram',
-    needs: [], start: ['method', 'phone'], input: [['code'], ['password']],
+    title: 'Telegram account', kind: 'signin', module: 'telegram',
+    blurb: "Import your Telegram chats into Suslik's memory. Suslik signs in as one more device on your account; you can remove it anytime in Telegram ▸ Settings ▸ Devices.",
+    needs: [], start: [], input: [['password']],
   },
   bot: { title: 'Telegram bot', blurb: 'Talk to the assistant in Telegram too', kind: 'token', module: null, needs: [], start: ['token'], input: null },
   meetings: {
@@ -45,9 +47,14 @@ const TITLE = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].title]));
 const MODULE = Object.fromEntries(CONNECTIONS.filter((id) => SPEC[id].module).map((id) => [id, SPEC[id].module]));
 const NEEDS = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needs]));
 const NEEDS_TEXT = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needsText || '']));
-const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'code', 'password', 'waiting', 'done', 'failed', 'cancelled']);
+const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting', 'done', 'failed', 'cancelled']);
 const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
+// Telegram's login link (the QR code's text): opened on the device Telegram runs on, it asks to log the server in
+const TG_LOGIN = /^tg:\/\/login\?token=[A-Za-z0-9_=-]{8,512}$/;
+const HISTORY_STATES = new Set(['importing', 'done', 'failed']);
+const FINAL = new Set(['done', 'failed', 'cancelled']);
+const historyOf = (state, message, at = 0) => ({ state, message: String(message || ''), at: Number(at) || 0 });
 
 /** The connector's internal API (scripts/connector.py). */
 export class ConnectClient {
@@ -108,6 +115,7 @@ export function shapeLogin (l) {
     out.qr = { size: l.qr.rows.length, rows: l.qr.rows };
     out.expires = num(l.expires);
   }
+  if (l.state === 'qr' && typeof l.link === 'string' && TG_LOGIN.test(l.link)) out.link = l.link;
   if (l.state === 'password') out.hint = String(l.hint || '');
   return out;
 }
@@ -171,7 +179,17 @@ export function connections (st) {
       detail = id === 'bot' && st.bot?.token ? 'Token saved; send your bot a message to finish' : 'Off';
     }
     const label = (k) => labels[k] || 'key';
-    return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login };
+    let history = null;
+    if (id === 'telegram' || id === 'whatsapp') {
+      // the history import: off until he opts in (by signing in), then connecting, importing, done
+      const imp = st.imports?.[id];
+      const running = login && LOGIN_STATES.has(login.state) && !FINAL.has(login.state);
+      if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at);
+      else if (connected) history = historyOf('done', 'Imported; new messages follow every day');
+      else if (busy?.id === id || running) history = historyOf('connecting', '');
+      else history = historyOf('off', 'Not imported: nothing is, until you turn it on');
+    }
+    return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, history, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login };
   });
 }
 
@@ -196,6 +214,10 @@ export class Connect {
       const s = st.switched?.[c.id];
       if (s?.ok && c.module) await this.tell(c.id, 'switch', num(s.at), `${c.title} switched ${c.module.on ? 'on' : 'off'}`);
       if (c.login?.state === 'done') await this.tell(c.id, 'login', c.login.at, `${c.title} connected`);
+      if (c.history?.state === 'done' && c.history.at) {
+        await this.tell(c.id, 'import', c.history.at, c.id === 'telegram' ? 'Your Telegram history is imported' : 'Your WhatsApp history is imported',
+          'New messages follow every day. Settings ▸ Memory import shows how much of it is in your memory yet.');
+      }
     }
     const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? { id: st.busy.id, message: String(st.busy.message || ''), at: num(st.busy.at) } : null;
     return { connections: list, busy };
@@ -259,7 +281,7 @@ export class Connect {
     return shapeLogin(await this.client.call('POST', `/v1/logins/${id}/input`, out));
   }
 
-  async tell (id, kind, at, title) {
+  async tell (id, kind, at, title, text = '') {
     if (!this.notify || !at) return;
     const k = `${id}:${kind}`;
     if (this.told.has(k) && this.told.get(k) >= at) return;
@@ -268,7 +290,7 @@ export class Connect {
     // the first sight after a restart is not news unless it is recent
     if (first && Date.now() / 1000 - at > 600) return;
     try {
-      await this.notify(1, { title, body: `${title} from the Suslik app (Settings ▸ Connections).`, kind: 'security', priority: 'normal', dedupeKey: `connect:${k}:${at}` });
+      await this.notify(1, { title, body: text || `${title} from the Suslik app (Settings ▸ Connections).`, kind: kind === 'import' ? 'setup' : 'security', priority: 'normal', dedupeKey: `connect:${k}:${at}` });
     } catch (e) {
       this.log(`connect: notification failed: ${e.message}`);
     }
@@ -445,6 +467,5 @@ export function registerConnect (api, connect) {
   api.delete('/api/v1/connect/:id/login', run((req) => connect.cancel(req.params.id)));
   api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body, 'code')));
   api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body, 'token')));
-  api.post('/api/v1/connect/telegram/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'code')));
   api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'password')));
 }

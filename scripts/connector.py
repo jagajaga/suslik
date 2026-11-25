@@ -209,23 +209,134 @@ def _finders(rows: list[list[int]]) -> bool:
     return all(rows[y][x:x + 7] == ring for y, x in ((0, 0), (0, n - 7), (n - 7, 0)))
 
 
+# -- reading a QR code back --------------------------------------------------------------------
+# The Telegram app on the same phone cannot scan its own screen: it opens the login link instead. tdl only draws
+# the link as a QR code, so it is read back here from the modules (a clean drawing: no damage to correct, so the
+# error correction only proves the reading right). Versions 1-10 at levels L and M, byte mode: what tdl draws for
+# a tg://login link (go-qrcode, Medium). ISO/IEC 18004 tables: (EC codewords per block, [(blocks, data codewords)]).
+QR_BLOCKS = {
+    "L": {1: (7, [(1, 19)]), 2: (10, [(1, 34)]), 3: (15, [(1, 55)]), 4: (20, [(1, 80)]), 5: (26, [(1, 108)]),
+          6: (18, [(2, 68)]), 7: (20, [(2, 78)]), 8: (24, [(2, 97)]), 9: (30, [(2, 116)]), 10: (18, [(2, 68), (2, 69)])},
+    "M": {1: (10, [(1, 16)]), 2: (16, [(1, 28)]), 3: (26, [(1, 44)]), 4: (18, [(2, 32)]), 5: (24, [(2, 43)]),
+          6: (16, [(4, 27)]), 7: (18, [(4, 31)]), 8: (22, [(2, 38), (2, 39)]), 9: (22, [(3, 36), (2, 37)]),
+          10: (26, [(4, 43), (1, 44)])},
+}
+QR_MASKS = [lambda i, j: (i + j) % 2 == 0, lambda i, j: i % 2 == 0, lambda i, j: j % 3 == 0,
+            lambda i, j: (i + j) % 3 == 0, lambda i, j: (i // 2 + j // 3) % 2 == 0,
+            lambda i, j: (i * j) % 2 + (i * j) % 3 == 0, lambda i, j: ((i * j) % 2 + (i * j) % 3) % 2 == 0,
+            lambda i, j: ((i + j) % 2 + (i * j) % 3) % 2 == 0]
+_EXP, _LOG = [0] * 512, [0] * 256
+_x = 1
+for _i in range(255):
+    _EXP[_i], _LOG[_x] = _x, _i
+    _x = (_x << 1) ^ (0x11D if _x & 0x80 else 0)
+for _i in range(255, 512):
+    _EXP[_i] = _EXP[_i - 255]
+
+
+def _rs_clean(block: list[int], ec: int) -> bool:
+    """True when the block is a Reed-Solomon codeword: every syndrome at alpha^0..alpha^(ec-1) is zero."""
+    for k in range(ec):
+        acc = 0
+        for c in block:
+            acc = (_EXP[_LOG[acc] + k] if acc else 0) ^ c
+        if acc:
+            return False
+    return True
+
+
+QR_ALIGN = {2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42],
+            9: [6, 26, 46], 10: [6, 28, 50]}
+
+
+def _function_modules(n: int, version: int) -> list[list[bool]]:
+    f = [[False] * n for _ in range(n)]
+    for ys, xs in ((range(0, 9), range(0, 9)), (range(0, 9), range(n - 8, n)), (range(n - 8, n), range(0, 9))):
+        for y in ys:                                            # finders, separators, format areas
+            for x in xs:
+                f[y][x] = True
+    for i in range(n):
+        f[6][i] = f[i][6] = True                                # timing
+    pos = QR_ALIGN.get(version, [])
+    for cy in pos:
+        for cx in pos:
+            if (cy, cx) in ((6, 6), (6, pos[-1]), (pos[-1], 6)):
+                continue
+            for y in range(cy - 2, cy + 3):
+                for x in range(cx - 2, cx + 3):
+                    f[y][x] = True
+    if version >= 7:                                            # version information
+        for a in range(6):
+            for b in range(n - 11, n - 8):
+                f[a][b] = f[b][a] = True
+    return f
+
+
+def qr_text(rows: list[str]) -> str:
+    """The text a clean QR code holds (byte mode), '' when it cannot be read with certainty."""
+    n = len(rows)
+    version = (n - 17) // 4
+    if n < 21 or (n - 17) % 4 or version > 10 or any(len(r) != n for r in rows):
+        return ""
+    bits = [[r[x] == "1" for x in range(n)] for r in rows]
+    func = _function_modules(n, version)
+    order = []
+    x, up = n - 1, True
+    while x > 0:
+        if x == 6:
+            x -= 1
+        for y in (range(n - 1, -1, -1) if up else range(n)):
+            for c in (x, x - 1):
+                if not func[y][c]:
+                    order.append((y, c))
+        x -= 2
+        up = not up
+    for level, table in QR_BLOCKS.items():
+        ec, groups = table[version]
+        sizes = [d for count, d in groups for _ in range(count)]
+        total = sum(sizes) + ec * len(sizes)
+        for mask in QR_MASKS:
+            stream = [bits[y][c] ^ mask(y, c) for y, c in order]
+            words = [int("".join("1" if b else "0" for b in stream[k:k + 8]), 2) for k in range(0, total * 8, 8)]
+            if len(words) < total:
+                continue
+            blocks = [[] for _ in sizes]
+            k = 0
+            for i in range(max(sizes)):
+                for b, size in enumerate(sizes):
+                    if i < size:
+                        blocks[b].append(words[k])
+                        k += 1
+            for i in range(ec):
+                for b in range(len(sizes)):
+                    blocks[b].append(words[k])
+                    k += 1
+            if not all(_rs_clean(b, ec) for b in blocks):
+                continue
+            data = "".join(f"{w:08b}" for b, size in zip(blocks, sizes) for w in b[:size])
+            if data[:4] != "0100":
+                return ""
+            width = 8 if version < 10 else 16
+            count = int(data[4:4 + width], 2)
+            body = data[4 + width:4 + width + 8 * count]
+            if len(body) < 8 * count:
+                return ""
+            try:
+                return bytes(int(body[i:i + 8], 2) for i in range(0, len(body), 8)).decode("utf-8")
+            except UnicodeDecodeError:
+                return ""
+    return ""
+
+
+LOGIN_LINK = re.compile(r"^tg://login\?token=[A-Za-z0-9_=-]{8,512}$")
+
+
 # -- Telegram's answers -------------------------------------------------------------------------
-
-def telegram_phone(value) -> str:
-    """The number as Telegram takes it (+ and digits), or '' when it cannot be one."""
-    digits = re.sub(r"[\s().-]", "", str(value or ""))
-    digits = "+" + digits[2:] if digits.startswith("00") else digits
-    return digits if re.fullmatch(r"\+?[1-9][0-9]{6,14}", digits) else ""
-
 
 # Telegram's error names (core.telegram.org/api/errors), as the sign-in can meet them, in the owner's words.
 TELEGRAM_ERRORS = {
-    "PHONE_CODE_INVALID": "That code is not right. Start again: Telegram sends a new code",
-    "PHONE_CODE_EXPIRED": "That code has expired. Start again: Telegram sends a new code",
-    "PHONE_NUMBER_INVALID": "Telegram does not know this phone number; type it with the country code",
-    "PHONE_NUMBER_BANNED": "Telegram has banned this phone number",
-    "PHONE_NUMBER_UNOCCUPIED": "There is no Telegram account with this phone number",
-    "PASSWORD_HASH_INVALID": "That two-step password is not right; start again",
+    "PASSWORD_HASH_INVALID": "That cloud password is not right; start again",
+    "AUTH_TOKEN_EXPIRED": "The login link expired before it was confirmed; start again",
     "AUTH_RESTART": "Telegram asks to start the sign-in again",
 }
 
@@ -244,7 +355,7 @@ def telegram_failure(clean: str, asked_password: bool) -> str:
     m = re.search(r"\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b", clean[-2000:])
     if m:
         return f"Telegram did not sign in ({m.group(1).replace('_', ' ').lower()}); start again"
-    return "That password is not right; start again" if asked_password else "Telegram did not sign in; start again"
+    return "That cloud password is not right; start again" if asked_password else "Telegram did not sign in; start again"
 
 
 # -- the machine -------------------------------------------------------------------------------
@@ -376,6 +487,7 @@ class Connector:
         self.inputs: dict[str, dict] = {}         # conn -> what the running sign-in waits for (never returned)
         self.cancel: dict[str, threading.Event] = {}
         self.google_pending: dict[str, dict] = {}  # state -> {label, verifier, redirect, at}
+        self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
         self.state_dir = state_dir
         self._tailnet: tuple[float, str] = (0.0, "")
 
@@ -443,6 +555,7 @@ class Connector:
             "keys": keys, "catalog": catalog(settings),
             "modules": csv(settings.get("MODULES", "")),
             "busy": busy, "switched": switched, "logins": logins,
+            "imports": {k: dict(v) for k, v in self.imports.items()},
             "google": {"accounts": self._google_accounts()},
             "whatsapp": {"email": settings.get("WHATSAPP_BACKUP_EMAIL", ""), "signedIn": bool(token) and self.host.exists(token)},
             "telegram": {"signedIn": bool(session) and self.host.exists(session), "user": settings.get("TELEGRAM_BACKUP_USER", "")},
@@ -455,6 +568,8 @@ class Connector:
     def set_keys(self, rid: str, changes: dict, by: str = "") -> dict:
         if not ID_RE.match(str(rid)) or not isinstance(changes, dict) or not changes or len(changes) > 4:
             raise Refused(400, "bad_request", "bad request")
+        changes = {k: (re.sub(r"\D", "", v) if isinstance(v, str) and k.startswith("WHATSAPP_DECRYPTION_KEY") else v)
+                   for k, v in changes.items()}    # the 64 digits as WhatsApp shows them: in groups, maybe on lines
         for key, value in changes.items():
             if key not in KEY_NAMES and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):
                 raise Refused(400, "unknown_key", "no such key on this server")
@@ -641,14 +756,6 @@ class Connector:
                 raise Refused(400, "bad_request", "A bot token looks like 123456789:AAE…, from @BotFather")
             return self._bot_start(token)
         if conn == "telegram":
-            method = str(body.get("method") or "qr")
-            if method == "phone":
-                phone = telegram_phone(body.get("phone"))
-                if not phone:
-                    raise Refused(400, "bad_request", "Type your phone number with the country code, like +44 7700 900123")
-                return self._with_module(conn, lambda: self._thread(conn, lambda ev: self._telegram_run(ev, phone)))
-            if method != "qr":
-                raise Refused(400, "bad_request", "method is qr or phone")
             return self._with_module(conn, lambda: self._thread(conn, self._telegram_run))
         if conn == "tailnet":
             return self._with_module(conn, lambda: self._thread(conn, self._tailnet_run))
@@ -712,14 +819,6 @@ class Connector:
             threading.Thread(target=self._guard, args=(conn, lambda ev: self._whatsapp_token_in(token), threading.Event()),
                              daemon=True).start()
             return self.login(conn)
-        if conn == "telegram" and "code" in body:
-            if current != "code":
-                raise Refused(409, "wrong_state", "The Telegram sign-in is not asking for a code")
-            code = re.sub(r"\D", "", str(body.get("code") or ""))   # pasted with spaces or dashes: the digits
-            if not 5 <= len(code) <= 8:
-                raise Refused(400, "bad_request", "The code is the 5 or 6 digits Telegram sent")
-            self.inputs[conn] = {"code": code}
-            return self._set_login(conn, state="waiting", message="Checking the code…")
         if conn == "telegram":
             if current != "password":
                 raise Refused(409, "wrong_state", "The Telegram sign-in is not asking for a password")
@@ -801,6 +900,26 @@ class Connector:
             except Refused as e:
                 done(False, str(e))
 
+    # the first import, at once: the user said yes by signing in (nothing imports before; the modules are off)
+    IMPORT_JOBS = {"telegram": "telegram-backup", "whatsapp": "whatsapp-import"}
+
+    def start_import(self, conn: str) -> None:
+        """Run the source's import job now instead of at its daily time; later runs follow the schedule."""
+        job = self.IMPORT_JOBS[conn]
+        with self.lock:
+            self.imports[conn] = {"state": "importing", "at": int(self.host.now()),
+                                  "message": "Importing your history; this can take a while the first time"}
+
+        def run() -> None:
+            rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3",
+                                   "stack/scheduler/scheduler.py", "--once", job], timeout=12 * 3600)
+            self.log(f"first import {conn}: exit {rc}")
+            with self.lock:
+                self.imports[conn] = {"state": "done" if rc == 0 else "failed", "at": int(self.host.now()),
+                                      "message": "Your history is imported; new messages follow every day" if rc == 0 else
+                                      "The first import stopped; it tries again at its daily time"}
+        threading.Thread(target=run, daemon=True).start()
+
     # whatsapp
     def _whatsapp_token_in(self, token: str) -> None:
         email = self.host.settings().get("WHATSAPP_BACKUP_EMAIL", "")
@@ -808,22 +927,23 @@ class Connector:
                                  "/work/whatsapp-importer/remint_token.py", email], input=token, timeout=300)
         del token
         if rc == 0 and "verified" in out:
-            self._set_login("whatsapp", state="done", message=f"Connected: {email}. The first import runs tonight")
+            self._set_login("whatsapp", state="done", message=f"Connected: {email}. Importing your chats now")
+            self.start_import("whatsapp")
         else:
             self._set_login("whatsapp", state="failed", message="Google did not accept this sign-in; sign in again (the token works only for a few minutes)")
 
     # telegram account
-    def _telegram_argv(self, method: str = "qr") -> list[str]:
+    def _telegram_argv(self) -> list[str]:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
-        return [self._stack(), "run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "code" if method == "phone" else "qr",
+        return [self._stack(), "run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr",
                 "--storage", f"type=bolt,path={home}/config/session"]
 
-    def _telegram_run(self, ev: threading.Event, phone: str = "") -> None:
-        """tdl's own sign-in in a terminal: a QR code to scan, or (phone) the number, the code Telegram sends to
-        the Telegram app or by SMS; then the two-step password when the account has one."""
+    def _telegram_run(self, ev: threading.Event) -> None:
+        """tdl's own sign-in in a terminal: Telegram's login link, drawn as a QR code (read back here, so the app
+        on the device Telegram runs on can open the link itself), then the cloud password when the account has one."""
         self._set_login("telegram", state="starting", message="Asking Telegram for a code…")
-        proc = self.host.spawn(self._telegram_argv("phone" if phone else "qr"), use_pty=True)
-        buf, started, shown, asked, sent_phone, asked_code = "", self.host.now(), None, False, False, False
+        proc = self.host.spawn(self._telegram_argv(), use_pty=True)
+        buf, started, shown, asked = "", self.host.now(), None, False
         typed, quiet_since = [], time.monotonic()      # what to type once the prompt has settled
         try:
             while not ev.is_set():
@@ -849,29 +969,25 @@ class Connector:
                     user = "@" + m.group(2) if m.group(2) else ""
                     if user:
                         self.host.set_settings({"TELEGRAM_BACKUP_USER": user})
-                    self._set_login("telegram", state="done", message="Connected" + (f": {user}" if user else ""))
+                    self._set_login("telegram", state="done", message="Connected" + (f": {user}" if user else "")
+                                    + ". Importing your chats now")
+                    self.start_import("telegram")
                     return
-                if phone and not sent_phone and "phone number" in clean:
-                    sent_phone = True
-                    typed.append(phone)
-                    continue
-                if phone and not asked_code and "Enter Code" in clean:
-                    asked_code = True
-                    self._set_login("telegram", state="code", message="Telegram sent a login code to your Telegram app "
-                                    "(or by SMS when you have no Telegram app signed in): type it here")
-                    continue
                 if not asked and "2FA Password" in clean:
                     asked = True
                     self._set_login("telegram", state="password", hint="",
-                                    message="Your account has a two-step password: type it")
+                                    message="Your Telegram account has a cloud password. Enter it here to finish signing in.")
                     continue
-                if not asked and not phone:
+                if not asked:
                     frames = qr_frames(buf)
                     if frames and frames[-1] != shown:
                         shown = frames[-1]
+                        link = qr_text(shown)
                         self._set_login("telegram", state="qr", qr={"size": len(shown), "rows": shown},
+                                        **({"link": link} if LOGIN_LINK.match(link) else {}),
                                         expires=int(self.host.now()) + 30,
-                                        message="In Telegram: Settings ▸ Devices ▸ Link Desktop Device, then scan this")
+                                        message="Open the link in Telegram and confirm the new device, or scan the code "
+                                        "from another device: Telegram ▸ Settings ▸ Devices ▸ Link Desktop Device")
                 given = self.inputs.pop("telegram", None)
                 if given:
                     typed.append(given.get("code") or given.get("password") or "")
@@ -881,7 +997,8 @@ class Connector:
             rc = proc.wait(30)
             clean = ANSI.sub("", buf)
             if rc == 0 and "Login successfully" in clean:
-                self._set_login("telegram", state="done", message="Connected")
+                self._set_login("telegram", state="done", message="Connected. Importing your chats now")
+                self.start_import("telegram")
             else:
                 self._set_login("telegram", state="failed", message=telegram_failure(clean, asked))
         finally:
