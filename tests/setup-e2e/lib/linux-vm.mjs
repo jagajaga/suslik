@@ -124,3 +124,34 @@ export async function diagnose({ssh: sshFn = ssh, ip, keyPath}) {
   const r = await sshFn(ip, keyPath, DIAGNOSTICS, {timeoutMs: 90_000});
   return r.stdout.trim() || `(no answer over ssh, exit ${r.code})`;
 }
+
+// While setup runs: the VM's memory and load, and its biggest containers, every `everyMs`. Each
+// sample is one short line for the log; the last `keep` are kept in full for a failure.
+export const SAMPLE = [
+  'free -m | awk \'NR==2{printf "mem used %s of %s MB, available %s; ", $3, $2, $7} NR==3{printf "swap used %s of %s MB; ", $3, $2}\'',
+  'printf "load %s\\n" "$(cut -d" " -f1-3 /proc/loadavg)"',
+  'docker stats --no-stream --format "{{.MemUsage}}\\t{{.Name}}" 2>/dev/null | sort -h -r | head -n 6',
+].join('; ');
+
+export function sampleVm({ssh: sshFn = ssh, ip, keyPath, everyMs = 30_000, keep = 6, log = () => {}}) {
+  const samples = [];
+  let stopped = false;
+  let timer = null;
+  const tick = async () => {
+    const r = await sshFn(ip, keyPath, SAMPLE, {timeoutMs: 20_000});
+    const at = new Date().toISOString().slice(11, 19);
+    const text = r.code === 0 ? r.stdout.trim() : `no answer over ssh (exit ${r.code})`;
+    samples.push(`${at} ${text}`);
+    if (samples.length > keep) samples.shift();
+    log(`vm ${at} ${text.split('\n')[0]}`);
+    if (!stopped) timer = setTimeout(tick, everyMs);
+  };
+  timer = setTimeout(tick, 0);
+  return {
+    samples,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}

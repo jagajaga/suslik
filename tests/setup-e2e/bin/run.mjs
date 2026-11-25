@@ -4,7 +4,8 @@
 //        [--page-dir DIR | --page-url URL] [--dry] [--summary FILE]
 // --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build.
 // Env: E2E_HCLOUD_TOKEN, E2E_ANTHROPIC_API_KEY, E2E_OPENAI_API_KEY, E2E_FETCH_TOKEN, E2E_RUN_ID,
-// E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (nbg1), E2E_TIMEOUT_MIN (60); empty counts as unset.
+// E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (nbg1), E2E_TIMEOUT_MIN (60), E2E_LINUX_MIN_GB (4);
+// empty counts as unset.
 // Exit 0 only if every scenario passed and nothing is left in the test project; 2 on bad usage.
 // Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
 // timings, never a value. It is written on every exit after the arguments parse: a run that stops
@@ -26,7 +27,7 @@ import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
-import {createVm, diagnose, runSetupCommand, waitForSsh} from '../lib/linux-vm.mjs';
+import {createVm, diagnose, runSetupCommand, sampleVm, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
 import {createShots, ShotLeak} from '../lib/shots.mjs';
@@ -77,18 +78,20 @@ function parseArgs(argv) {
 
 // Before anything is created: the project must be the test project, and the worst case the run
 // could cost (three servers, the whole timeout plus an hour of slack) must fit the cap.
-async function preflight({client, location, timeoutMin, capEur}) {
+async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4}) {
   await assertTestProject(client);
   const types = await client.listAll('/server_types', 'server_types');
   const gross = (t) => Number(t.prices?.find((p) => p.location === location)?.price_hourly?.gross);
-  // The Linux VM runs on the cheapest x86 type that is not deprecated (setup.sh's own target).
+  // The Linux VM runs on the cheapest current x86 type with E2E_LINUX_MIN_GB (4) of memory or more.
   const current = (t) => !t.deprecated && !t.deprecation;
   // A price at a location does not mean the type can be ordered there: the type's own `locations`
   // say where it can (an entry with a deprecation is going away). Run 45526495556 picked a type nbg1
   // priced but refused ("unsupported location for server type").
   const orderable = (t) => !Array.isArray(t.locations) || t.locations.some((l) => l.name === location && !l.deprecation && l.available !== false);
-  const usable = types.filter((t) => current(t) && orderable(t) && t.architecture === 'x86' && t.memory >= 2 && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
-  if (!usable.length) throw new Error(`no current x86 server type with 2 GB or more is offered at ${location}`);
+  // 4 GB, the page's recommended (and preselected) size: two 2 GB VMs (cpx12) stopped answering
+  // during the assistant step, ssh included (runs 45533359144 and 45540036931).
+  const usable = types.filter((t) => current(t) && orderable(t) && t.architecture === 'x86' && t.memory >= linuxMinGb && Number.isFinite(gross(t))).sort((a, b) => gross(a) - gross(b));
+  if (!usable.length) throw new Error(`no current x86 server type with ${linuxMinGb} GB or more is offered at ${location}`);
   const {pricing} = await client.get('/pricing');
   const ipv4 = Number(pricing?.primary_ips?.find((p) => p.type === 'ipv4')?.prices?.find((p) => p.location === location)?.price_hourly?.gross);
   const hours = Math.ceil(timeoutMin / 60) + 1;
@@ -355,8 +358,10 @@ async function scenarioLinux(X, {step, log, shot}) {
   const vm = await step('create-vm', () => createVm(X.client, {runId: X.runId, sshPublicKey: publicKey, location: X.location, serverType: X.pre.refType.name}));
   X.vms.push(vm.id);
   hideAddress(X, vm.ipv4);
+  let sampler = null;
   try {
     if (!X.dry) await step('wait-for-ssh', () => waitForSsh(vm.ipv4, keyPath));
+    sampler = X.dry ? null : sampleVm({ip: vm.ipv4, keyPath, log});
     const simulatedSetup = `#!/bin/sh\n# simulated setup.sh for the dry run ${X.runId}\n`;
     const simulatedSha = createHash('sha256').update(simulatedSetup).digest('hex');
     const opened = await step('open-page', () => openFor(X, server, {checksum: simulatedSha}));
@@ -393,11 +398,14 @@ async function scenarioLinux(X, {step, log, shot}) {
   } catch (e) {
     // the one server of the run we can look into: what it looked like, before it goes
     if (!X.dry) {
+      sampler?.stop();
+      for (const sample of sampler?.samples ?? []) for (const line of sample.split('\n')) log(`vm sample: ${line}`);
       const text = await diagnose({ip: vm.ipv4, keyPath}).catch((d) => `diagnostics failed: ${d?.name ?? 'error'}`);
       for (const line of text.split('\n')) log(`vm: ${line}`);
     }
     throw e;
   } finally {
+    sampler?.stop();
     await X.client.del(`/servers/${vm.id}`).catch(() => {});
     await rm(keyDir, {recursive: true, force: true});
   }
@@ -644,7 +652,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
 
   try {
     try {
-      X.pre = await preflight({client, location, timeoutMin, capEur});
+      X.pre = await preflight({client, location, timeoutMin, capEur, linuxMinGb: Number(get('E2E_LINUX_MIN_GB', '4'))});
     } catch (e) {
       err(`preflight: ${e.name}: ${e.message}`);
       aborted ??= phase;

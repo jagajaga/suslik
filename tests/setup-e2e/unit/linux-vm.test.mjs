@@ -114,3 +114,26 @@ test('a failing first download fails the pipe despite the copy', async () => {
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+test('sampleVm logs one line per sample, keeps the last ones in full and stops', async () => {
+  const {sampleVm, SAMPLE} = await import('../lib/linux-vm.mjs');
+  let n = 0;
+  const calls = [];
+  const sshFn = async (ip, key, cmd) => {
+    calls.push(cmd);
+    n++;
+    return n === 3 ? {code: 255, stdout: ''} : {code: 0, stdout: `mem used ${n} of 3800 MB, available 9; load 1 1 1\n10MiB / 3GiB\tmemgraph\n`};
+  };
+  const lines = [];
+  const s = sampleVm({ssh: sshFn, ip: '203.0.113.9', keyPath: '/k', everyMs: 5, keep: 2, log: (l) => lines.push(l)});
+  await new Promise((r) => setTimeout(r, 60));
+  s.stop();
+  const after = calls.length;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(calls.length, after, 'it kept sampling after stop()');
+  assert.ok(calls.every((c) => c === SAMPLE));
+  assert.equal(s.samples.length, 2);
+  assert.match(lines[0], /^vm \d\d:\d\d:\d\d mem used 1 of 3800 MB/);
+  assert.ok(lines.some((l) => /no answer over ssh \(exit 255\)/.test(l)));
+  assert.ok(!lines.some((l) => l.includes('memgraph')), 'the log line is the first line only');
+});
