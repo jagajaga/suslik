@@ -352,6 +352,75 @@ def test_the_setup_e2e_run_has_the_pinned_gitleaks_on_path_before_it_builds_the_
     assert "env" not in steps[gl]
 
 
+GATE_STEPS = ("Cache the Lean toolchain", "Install elan (pinned, checked by sha256)", "Put elan on the path",
+              "Cache wasi-sdk (wasm/build.sh checks its sha256 either way)", "lake build (every theorem is checked here)",
+              "lake build GateTests", "Theorems rest on no axiom but propext, Classical.choice, Quot.sound",
+              "The run-time Lean stays in its subset", "wasm/build.sh (gate.wasm and connect-src.txt)",
+              "The page's connect-src is the one Lean writes")
+
+
+# A page built for the run (source=ref, and every scheduled run) needs gate.wasm: setup-e2e re-checks
+# and builds the gate with release-draft.yml's own steps, so the two cannot drift apart; a run of
+# source=release tests the release's own page and builds nothing.
+def test_the_setup_e2e_run_builds_the_gate_as_the_release_does_before_it_builds_a_page():
+    wf, draft, setup = _load("setup-e2e.yml"), _load("release-draft.yml"), _load("setup.yml")
+    for key in ("ELAN_VERSION", "ELAN_INIT_SHA256", "SUSLIK_WASI_SDK_CACHE"):
+        assert wf["env"][key] == setup["env"][key], key
+    steps = wf["jobs"]["e2e"]["steps"]
+    names = [s.get("name") for s in steps]
+    run_at = names.index("Run the scenarios")
+    for name in GATE_STEPS:
+        mine, theirs = _step(wf, name), _step(draft, name)
+        assert names.index(name) < run_at, name
+        assert mine["if"].startswith("inputs.source != 'release'"), name
+        for key in ("uses", "with", "id"):
+            assert mine.get(key) == theirs.get(key), (name, key)
+        if "run" in theirs:
+            assert mine["run"].strip().removeprefix("set -euo pipefail").strip() == theirs["run"].strip().removeprefix("set -euo pipefail").strip(), name
+            # the job's default directory is tests/setup-e2e: every gate command says where it runs
+            assert mine.get("working-directory") == theirs.get("working-directory", "."), name
+    assert names.index("Pinned gitleaks (the export's secret scan needs it)") < names.index(GATE_STEPS[0])
+    install = _step(wf, "Install elan (pinned, checked by sha256)")
+    assert "steps.elan-cache.outputs.cache-hit != 'true'" in install["if"] and 'ELAN_HOME="$RUNNER_TEMP/elan"' in install["run"]
+    # every command has its own limit, and they all fit the job's: however slow the gate's build, the
+    # cleanup at the end still has its time before the job is killed
+    commands = [s for s in steps if "run" in s]
+    assert all(s.get("timeout-minutes") for s in commands), [s.get("name") for s in commands if not s.get("timeout-minutes")]
+    assert sum(s["timeout-minutes"] for s in commands) <= wf["jobs"]["e2e"]["timeout-minutes"]
+
+
+# The run's screenshots are its one upload: masked (tests/setup-e2e/lib/shots.mjs), short-lived, never a
+# trace or a video. The harness takes them nowhere else.
+def test_the_setup_e2e_run_uploads_only_its_masked_screenshots_for_a_week():
+    wf, text = _load("setup-e2e.yml"), _text("setup-e2e.yml")
+    steps = wf["jobs"]["e2e"]["steps"]
+    uploads = [s for s in steps if "upload-artifact" in str(s.get("uses", ""))]
+    assert len(uploads) == 1 and text.count("upload-artifact") == 1
+    up = uploads[0]
+    shots = _step(wf, "Run the scenarios")["env"]["E2E_SHOTS_DIR"]
+    assert shots == "${{ runner.temp }}/e2e-shots"
+    assert up["with"]["path"].rstrip("/") == shots and 0 < up["with"]["retention-days"] <= 7
+    assert up["if"] == "always()" and steps.index(up) > steps.index(_step(wf, "Delete everything this run made"))
+    # after the cleanup, whatever happened: the whole project holds nothing but the marker key
+    inv = _step(wf, "The test project afterwards (nothing but the marker key)")
+    assert inv["if"] == "always()" and inv["run"] == "exec node bin/inventory.mjs"
+    assert steps.index(_step(wf, "Delete everything this run made")) < steps.index(inv) < steps.index(up)
+    assert set(up["with"]) == {"name", "path", "if-no-files-found", "retention-days"}
+    harness = os.path.join(ROOT, "tests", "setup-e2e")
+    for sub in ("bin", "lib"):
+        for f in os.listdir(os.path.join(harness, sub)):
+            with open(os.path.join(harness, sub, f), encoding="utf-8") as fh:
+                code = fh.read()
+            assert not re.search(r"recordVideo|recordHar|tracing\.start|\btrace\s*:", code), f
+            calls = re.findall(r"\.screenshot\(([^)]*)\)", code)
+            if f == "shots.mjs":
+                assert calls and all("mask:" in c and "path" not in c for c in calls), calls
+            elif f == "page.mjs":
+                assert calls == [""], calls          # the QR, decoded in memory, never written
+            else:
+                assert not calls, f
+
+
 def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
     wf = _load("setup-e2e-sweep.yml")
     assert wf["on"]["schedule"] == [{"cron": "17 */2 * * *"}]

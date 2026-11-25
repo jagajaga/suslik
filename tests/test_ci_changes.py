@@ -88,6 +88,12 @@ def test_the_setup_ci_scripts_run_setup():
         assert ran(plan(f)) == {"setup"}, f
 
 
+# setup.yml's page job drives the page with the e2e harness: a change to the harness runs it too.
+def test_the_setup_e2e_harness_runs_setup():
+    assert "setup" in ran(plan("tests/setup-e2e/lib/page.mjs"))
+    assert "setup" in ran(plan("tests/setup-e2e/fixtures/fake-page/fake.js"))
+
+
 def test_the_gate_readme_runs_setup_because_the_proof_check_reads_it():
     assert ran(plan("setup/gate/README.md")) == {"setup"}
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The setup bytes a run tests: for source=ref the assets built from this commit, published as a
-// throwaway pre-release; for source=release the published ones. Plus building the page for them.
+// throwaway pre-release, with the page built here for them; for source=release the release's own page.
 // `exec(cmd, args, {env}) -> stdout` is injectable. Every child gets a minimal environment
 // (lib/env.mjs): `gh` its token, nothing else any E2E_ key.
 import {execFile} from 'node:child_process';
@@ -37,10 +37,47 @@ export async function prepareRef({version, runId, repo, repoRoot, outDir, exec =
   return {tag, setupSha256: await sha256File(path.join(outDir, 'setup.sh')), setupUrl: await setupUrlFor({exec, repo, tag, prerelease, env})};
 }
 
-// source=release: the published setup.sh, hashed here.
-export async function describeRelease({tag, repo, outDir, exec = defaultExec, prerelease, sha256File = defaultSha256, env = process.env}) {
-  await exec('gh', ['release', 'download', tag, '--repo', repo, '--pattern', 'setup.sh', '--dir', outDir, '--clobber'], {env: ghEnv(env)});
-  return {tag, setupSha256: await sha256File(path.join(outDir, 'setup.sh')), setupUrl: await setupUrlFor({exec, repo, tag, prerelease, env})};
+// source=release: the release's own page, exactly the bytes users get, never rebuilt. The page,
+// setup.sh and SHA256SUMS are downloaded and each file is checked against SHA256SUMS; the page must
+// carry the hash of that setup.sh (the one it tells a server to run).
+export const RELEASE_PAGE = 'suslik-setup.html';
+
+export function parseSums(text) {
+  const sums = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const m = /^([0-9a-f]{64}) [ *]([^\s/]+)$/.exec(line.trimEnd());
+    if (!m) throw new Error(`SHA256SUMS has a line that is not "<sha256>  <name>": ${line.slice(0, 80)}`);
+    if (sums.has(m[2])) throw new Error(`SHA256SUMS lists ${m[2]} twice`);
+    sums.set(m[2], m[1]);
+  }
+  return sums;
+}
+
+export async function fetchReleasePage({tag, repo, outDir, exec = defaultExec, sha256File = defaultSha256, env = process.env}) {
+  const names = ['SHA256SUMS', 'setup.sh', RELEASE_PAGE];
+  await exec('gh', ['release', 'download', tag, '--repo', repo, ...names.flatMap((n) => ['--pattern', n]), '--dir', outDir, '--clobber'], {env: ghEnv(env)});
+  let sums;
+  try {
+    sums = parseSums(await readFile(path.join(outDir, 'SHA256SUMS'), 'utf8'));
+  } catch (e) {
+    throw new Error(`release ${tag}: ${e.code === 'ENOENT' ? 'has no SHA256SUMS' : e.message}`);
+  }
+  const hashes = {};
+  for (const name of names.slice(1)) {
+    if (!sums.has(name)) throw new Error(`release ${tag}: SHA256SUMS does not list ${name}`);
+    let actual;
+    try {
+      actual = await sha256File(path.join(outDir, name));
+    } catch (e) {
+      throw new Error(`release ${tag}: ${e.code === 'ENOENT' ? `has no ${name}` : e.message}`);
+    }
+    if (actual !== sums.get(name)) throw new Error(`release ${tag}: ${name} does not match SHA256SUMS`);
+    hashes[name] = actual;
+  }
+  const pageFile = path.join(outDir, RELEASE_PAGE);
+  if (!(await readFile(pageFile, 'utf8')).includes(hashes['setup.sh'])) throw new Error(`release ${tag}: ${RELEASE_PAGE} does not carry the SHA-256 of its setup.sh`);
+  return {tag, setupSha256: hashes['setup.sh'], pageFile};
 }
 
 export async function buildPage({exec = defaultExec, repoRoot, tag, setupSha256, setupUrl, out, prerelease, env = process.env}) {

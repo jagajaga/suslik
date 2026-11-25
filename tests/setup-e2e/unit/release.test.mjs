@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareRef, buildPage} from '../lib/release.mjs';
+import {createHash} from 'node:crypto';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {prepareRef, buildPage, fetchReleasePage, parseSums} from '../lib/release.mjs';
 
 function recorder() {
   const calls = [];
@@ -66,4 +70,54 @@ test('buildPage passes the contract flags, --prerelease only when asked', async 
   await buildPage({exec, repoRoot: '/repo', tag: 'v1.0.0', setupSha256: 'd'.repeat(64), setupUrl: 'https://u/setup.sh', out: '/p/index.html', prerelease: false});
   assert.match(calls[0], /setup\/build\.mjs --release v1\.0\.0 --setup-sha256 d{64} --setup-url https:\/\/u\/setup\.sh --out \/p\/index\.html --prerelease$/);
   assert.doesNotMatch(calls[1], /--prerelease/);
+});
+
+// source=release: the release's own page, checked against its SHA256SUMS, never rebuilt.
+const sha = (t) => createHash('sha256').update(t).digest('hex');
+async function released(files, {sums} = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'release-page-'));
+  const calls = [];
+  const exec = async (cmd, args, opts) => {
+    calls.push({cmd, args, opts});
+    for (const [name, body] of Object.entries(files)) await writeFile(path.join(dir, name), body);
+    if (sums !== null) await writeFile(path.join(dir, 'SHA256SUMS'), sums ?? Object.entries(files).map(([n, b]) => `${sha(b)}  ${n}`).join('\n') + '\n');
+    return '';
+  };
+  try {
+    return {result: await fetchReleasePage({tag: 'v1.0.0-setup.1', repo: 'o/r', outDir: dir, exec, env: {PATH: '/bin', GH_TOKEN: 'gh-fake', E2E_HCLOUD_TOKEN: 'x'}}).catch((e) => e), calls};
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+}
+const SETUP = '#!/bin/sh\necho setup\n';
+const PAGE = `<html>setup.sh ${sha(SETUP)}</html>`;
+
+test('fetchReleasePage takes the release page whose bytes and setup.sh match SHA256SUMS', async () => {
+  const {result, calls} = await released({'setup.sh': SETUP, 'suslik-setup.html': PAGE});
+  assert.equal(result.setupSha256, sha(SETUP));
+  assert.equal(path.basename(result.pageFile), 'suslik-setup.html');
+  assert.deepEqual(calls[0].args.slice(0, 5), ['release', 'download', 'v1.0.0-setup.1', '--repo', 'o/r']);
+  for (const n of ['SHA256SUMS', 'setup.sh', 'suslik-setup.html']) assert.ok(calls[0].args.join(' ').includes(`--pattern ${n}`), n);
+  assert.deepEqual(Object.keys(calls[0].opts.env).sort(), ['GH_TOKEN', 'PATH']);
+});
+
+test('fetchReleasePage refuses a page or setup.sh that does not match, or is not listed', async () => {
+  const good = `${sha(SETUP)}  setup.sh\n${sha(PAGE)}  suslik-setup.html\n`;
+  assert.match((await released({'setup.sh': SETUP, 'suslik-setup.html': PAGE + ' '}, {sums: good})).result.message, /suslik-setup\.html does not match SHA256SUMS/);
+  assert.match((await released({'setup.sh': SETUP + ' ', 'suslik-setup.html': PAGE}, {sums: good})).result.message, /setup\.sh does not match SHA256SUMS/);
+  assert.match((await released({'setup.sh': SETUP}, {sums: `${sha(SETUP)}  setup.sh\n`})).result.message, /does not list suslik-setup\.html/);
+  assert.match((await released({'setup.sh': SETUP, 'suslik-setup.html': PAGE}, {sums: null})).result.message, /has no SHA256SUMS/);
+  assert.match((await released({'setup.sh': SETUP}, {sums: good})).result.message, /has no suslik-setup\.html/);
+});
+
+test('fetchReleasePage refuses a page that does not carry its setup.sh hash', async () => {
+  const {result} = await released({'setup.sh': SETUP, 'suslik-setup.html': '<html>other</html>'});
+  assert.match(result.message, /does not carry the SHA-256 of its setup\.sh/);
+});
+
+test('parseSums reads sha256sum output and refuses anything else', () => {
+  assert.deepEqual([...parseSums(`${'a'.repeat(64)}  x.tar.gz\n${'b'.repeat(64)} *setup.sh\n`)], [['x.tar.gz', 'a'.repeat(64)], ['setup.sh', 'b'.repeat(64)]]);
+  assert.throws(() => parseSums('nope  x\n'), /not "<sha256>  <name>"/);
+  assert.throws(() => parseSums(`${'a'.repeat(64)}  ../x\n`), /not/);
+  assert.throws(() => parseSums(`${'a'.repeat(64)}  x\n${'b'.repeat(64)}  x\n`), /twice/);
 });

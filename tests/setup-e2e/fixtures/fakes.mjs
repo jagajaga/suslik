@@ -334,6 +334,8 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
     {id: 91, name: 'cx-huge', description: 'huge', cores: 64, memory: 256, disk: 800, architecture: 'x86', deprecated: false, deprecation: null,
       prices: prices.map((p) => ({...p, price_hourly: {net: '4.0000', gross: '4.7600'}}))}];
 
+  const locations = [{id: 1, name: 'fsn1', description: 'Falkenstein DC Park 1', country: 'DE', city: 'Falkenstein'},
+    {id: 2, name: 'nbg1', description: 'Nuremberg DC Park 1', country: 'DE', city: 'Nuremberg'}];
   const err = (res, status, code, message) => send(res, status, {error: {code, message}});
   const page = (items, key, query) => {
     const per = Number(query.get('per_page') ?? 25);
@@ -365,6 +367,7 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
       if (!/^Bearer \S+/.test(req.headers.authorization ?? '')) return err(res, 401, 'unauthorized', 'no token');
 
       if (path === '/server_types' && req.method === 'GET') return send(res, 200, page(serverTypes, 'server_types', u.searchParams));
+      if (path === '/locations' && req.method === 'GET') return send(res, 200, page(locations, 'locations', u.searchParams));
       if (path === '/pricing' && req.method === 'GET') {
         return send(res, 200, {pricing: {currency: 'EUR', vat_rate: '19.00', primary_ips: [{type: 'ipv4', prices: [{location: 'fsn1', price_hourly: {net: '0.0010', gross: '0.0012'}}, {location: 'nbg1', price_hourly: {net: '0.0010', gross: '0.0012'}}]}]}});
       }

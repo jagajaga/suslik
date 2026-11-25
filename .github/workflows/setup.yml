@@ -101,11 +101,11 @@ jobs:
           retention-days: 14
 
   page:
-    name: page (network lint, tests, build)
+    name: page (network lint, tests, build, the e2e harness on it)
     needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
       # workspace, which actions/checkout cannot delete; every job of this repository on the box
@@ -149,6 +149,38 @@ jobs:
           path: setup/dist/suslik-setup.html
           if-no-files-found: error
           retention-days: 14
+      # The real end-to-end harness (tests/setup-e2e, setup-e2e.yml) drives this page through its
+      # test ids; it must not drift from the page between its rare real runs. So every change drives
+      # a pre-release build of the page (the one with the token field) through all three scenarios,
+      # against the harness's fakes: no network, no key. Chromium lives in this job's runner.temp.
+      - name: Install the setup-e2e harness
+        working-directory: tests/setup-e2e
+        timeout-minutes: 5
+        run: npm ci
+      - name: Restore the Playwright browser cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
+      - name: Install Chromium for the harness
+        working-directory: tests/setup-e2e
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
+      - name: The e2e harness drives a pre-release build of this page
+        timeout-minutes: 8
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          set -euo pipefail
+          page="$RUNNER_TEMP/harness-page"
+          mkdir -p "$page"
+          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0-harness --prerelease \
+            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+            --setup-url https://api.github.com/repos/jagajaga/suslik/releases/assets/1 --out "$page/index.html"
+          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure \
+            --page-dir "$page" --summary "$RUNNER_TEMP/harness-summary.json"
 
   # Playwright against the built page (setup/e2e, with its own package.json), in the three engines.
   browsers:

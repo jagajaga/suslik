@@ -47,7 +47,7 @@ const STUB_TYPES = {document: 'text/html', stylesheet: 'text/css', script: 'text
 // too (about:blank and srcdoc frames, nested ones, popups opened without a URL), so a script cannot
 // fetch an unstubbed RTCPeerConnection from a fresh frame; and any child frame at all is forbidden,
 // since the page has none (setup/check-network.mjs refuses frame tags). The real page needs none of
-// these channels (contract 6).
+// these channels (contract 6). The real page then locks the same names down itself.
 export const FORBIDDEN = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport', 'SharedWorker'];
 
 export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp = false} = {}) {
@@ -92,8 +92,10 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
         report(name);
         throw new DOMException(`${name} is not allowed on the setup page`, 'SecurityError');
       };
+      // Configurable: the real page's own lock-down (setup/src/gate-host.js) replaces each of these
+      // with its blocker for good, and refuses to run when it cannot; a fixed stub here made it refuse.
       try {
-        Object.defineProperty(window, name, {value: stub, writable: false, configurable: false});
+        Object.defineProperty(window, name, {value: stub, writable: true, configurable: true});
       } catch {
         report(name); // cannot be replaced: fail closed all the same
       }
@@ -161,38 +163,79 @@ async function setField(page, id, value, secrets, secretName) {
   else await el.fill(value);
 }
 
-async function fillYou(page, a, secrets) {
+// The page refuses to run until its gate is loaded and its own network lock-down holds
+// (setup/src/main.js): `html[data-gate=ready]`.
+async function gateReady(page) {
+  await page.locator('html[data-gate="ready"]').waitFor({state: 'attached', timeout: 60_000});
+}
+
+// The AI step with the Anthropic key (the page's default choice; it has no OpenAI field). The
+// pre-release token field exists only on the cloud path (src/prerelease.js; the Linux command
+// reads SUSLIK_FETCH_TOKEN from the shell instead).
+async function fillYou(page, a, secrets, {cloud}) {
   await setField(page, 'ai-anthropic-key', a.anthropicKey, secrets, 'anthropic-key');
-  if (a.openaiKey) await setField(page, 'ai-openai-key', a.openaiKey, secrets, 'openai-key');
   await setField(page, 'ai-monthly-limit', a.monthlyLimit, secrets);
   await setField(page, 'owner-name', a.ownerName, secrets);
   await setField(page, 'owner-tz', a.ownerTz, secrets);
-  if (a.fetchToken) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
+  if (cloud && a.fetchToken) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
 }
 
-export async function driveCloud(page, a, secrets) {
+// The address the progress card shows, read the moment it appears: the card goes once setup is
+// done, which against the fakes can be at once.
+async function shownAddress(page) {
+  const el = tid(page, 'server-address');
+  await el.waitFor({state: 'visible', timeout: 120_000});
+  return ((await el.textContent()) ?? '').trim();
+}
+
+// `shot(label)` (lib/shots.mjs) is called at each form, once it is filled in.
+const noShot = async () => {};
+
+// Hetzner: the token is checked first; only then the region, size and AI step appear.
+export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
+  await gateReady(page);
   await tid(page, 'path-cloud').click();
   await tid(page, 'provider-hetzner').click();
   await setField(page, 'cloud-token', a.hcloudToken, secrets, 'hcloud-token');
-  await fillYou(page, a, secrets);
+  await shot('cloud-token');
+  await tid(page, 'cloud-check').click();
+  await tid(page, 'cloud-region').waitFor({state: 'visible', timeout: 60_000});
+  await fillYou(page, a, secrets, {cloud: true});
+  await shot('cloud-ready');
   await tid(page, 'cloud-create').click();
-  await tid(page, 'server-address').waitFor({state: 'visible'});
+  const shown = await shownAddress(page);
+  await shot('server-created');
+  return {shownAddress: shown};
 }
 
 // `runCommand(command)` runs the shown command on the VM and returns the address setup.sh printed.
-export async function driveLinux(page, a, secrets, {runCommand} = {}) {
+// The command appears once the AI step is filled in and "Show the command" is pressed.
+export async function driveLinux(page, a, secrets, {runCommand, shot = noShot} = {}) {
+  await gateReady(page);
   await tid(page, 'path-linux').click();
-  await fillYou(page, a, secrets);
-  const command = ((await tid(page, 'linux-command').textContent()) ?? '').trim();
+  await fillYou(page, a, secrets, {cloud: false});
+  await shot('ai-and-you');
+  await tid(page, 'linux-continue').click();
+  await tid(page, 'linux-command').waitFor({state: 'visible'});
+  const command = ((await tid(page, 'linux-command').innerText()) ?? '').trim();
   const checksum = ((await tid(page, 'linux-checksum').textContent()) ?? '').trim();
   const setupCode = command.split(/\s+/).at(-1);
   secrets.add('setup-code', setupCode);
+  await shot('linux-command');
+  let shown = null;
   if (runCommand) {
     const address = await runCommand(command);
     await tid(page, 'linux-server').fill(address);
-    await tid(page, 'server-address').waitFor({state: 'visible'});
+    shown = await shownAddress(page);
+    await shot('linux-server');
   }
-  return {command, checksum, setupCode};
+  return {command, checksum, setupCode, shownAddress: shown};
+}
+
+// The failure panel's "Delete server" asks first; the confirmation is a button "Delete <name>".
+export async function deleteFromFailure(page) {
+  await tid(page, 'failure-delete-server').click();
+  await page.getByRole('button', {name: /^Delete suslik-[a-z0-9]{4}$/}).click();
 }
 
 async function stepStates(page) {
@@ -200,9 +243,11 @@ async function stepStates(page) {
     els.map((e) => `${e.getAttribute('data-testid').slice('progress-step-'.length)}=${e.getAttribute('data-state') ?? 'pending'}`));
 }
 
-export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs = 250, log = console.log} = {}) {
+// `onChange(states)` runs whenever a progress step changes state (the progress screenshots).
+export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs = 250, log = console.log, onChange} = {}) {
   const start = Date.now();
   let lastLog = 0;
+  let last = null;
   for (;;) {
     if (await tid(page, 'done').isVisible()) return 'done';
     if (await tid(page, 'failure').isVisible()) {
@@ -210,6 +255,13 @@ export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs
         failedStep: ((await tid(page, 'failure-step').textContent()) ?? '').trim(),
         logTail: (await tid(page, 'failure-log').textContent()) ?? '',
       };
+    }
+    if (onChange) {
+      const states = (await stepStates(page)).join(' ');
+      if (states && states !== last) {
+        last = states;
+        await onChange(states);
+      }
     }
     const now = Date.now();
     if (now - lastLog >= logEveryMs) {

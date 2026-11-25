@@ -19,24 +19,28 @@
   <button data-testid="provider-digitalocean">DigitalOcean</button>
   <button data-testid="provider-other">Other</button>
   <input data-testid="cloud-token" type="password" placeholder="API token">
-  <input data-testid="cloud-region" value="fsn1">
-  <input data-testid="cloud-size" value="cx22">
-  <button data-testid="cloud-create">Create server</button>
-</section>
-
-<section id="linux" hidden>
-  <pre data-testid="linux-command"></pre>
-  <code data-testid="linux-checksum"></code>
-  <input data-testid="linux-server" placeholder="https://...">
+  <button data-testid="cloud-check">Check token</button>
 </section>
 
 <section id="you" hidden>
   <input data-testid="ai-anthropic-key" type="password">
-  <input data-testid="ai-openai-key" type="password">
   <input data-testid="ai-monthly-limit">
   <input data-testid="owner-name">
   <input data-testid="owner-tz">
+</section>
+
+<section id="cloud-ready" hidden>
+  <input data-testid="cloud-region" value="fsn1">
+  <input data-testid="cloud-size" value="cx22">
   <input data-testid="prerelease-fetch-token" type="password">
+  <button data-testid="cloud-create">Create server</button>
+</section>
+
+<button data-testid="linux-continue" hidden>Show the command</button>
+<section id="linux" hidden>
+  <pre data-testid="linux-command"></pre>
+  <code data-testid="linux-checksum"></code>
+  <input data-testid="linux-server" placeholder="https://...">
 </section>
 
 <p data-testid="server-address" hidden></p>
@@ -53,13 +57,16 @@
   <b data-testid="failure-step"></b>
   <pre data-testid="failure-log"></pre>
   <button data-testid="failure-retry">Try again</button>
-  <button data-testid="failure-delete-server">Delete the server</button>
+  <button data-testid="failure-delete-server">Delete server</button>
+  <button id="failure-confirm" hidden></button>
 </section>
 
 <section data-testid="done" hidden>
   <span data-testid="done-server-url"></span>
   <a data-testid="done-pair-link" href="#">Open in Suslik</a>
   <svg data-testid="done-qr" xmlns="http://www.w3.org/2000/svg"></svg>
+  <p>Username <code data-testid="done-owner-username"></code> Password <code data-testid="done-owner-password"></code></p>
+  <p data-testid="done-totp-text">Authenticator code: <code></code></p>
   <p data-testid="done-graph-off" hidden>The knowledge graph is off.</p>
 </section>
 <script src="fake.js"></script>

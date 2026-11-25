@@ -34,7 +34,8 @@ request, not the last push). A file counts as:
     go        telegram-backup/tools/
     code      everything else
 
-The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check).
+The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check)
+and under tests/setup-e2e/ (its page job drives the page with that harness).
 The unit tests run on both Pythons when any `code` file changed, otherwise on the newest only
 (the tests that read docs, suslik/ and the Go tools still run once). Stdlib only.
 """
@@ -57,7 +58,7 @@ SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD v
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
             "scripts/dev", "Makefile",
             ".github/workflows/setup.yml"}
-SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh")
+SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/")
 # What the from-scratch install exercises directly; the rest of the tree is covered by the install
 # test on every push to main and nightly.
 INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-", "scripts/publish-export.sh",

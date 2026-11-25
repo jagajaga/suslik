@@ -111,7 +111,8 @@ test('the linux command matches the published form', {skip}, () => withRun({}, a
   assert.match(checksum, /^[0-9a-f]{64}$/);
   assert.equal(setupCode, server.state.setupCode);
   assert.equal(await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9}), 'done');
-  assert.equal(await page.getByTestId('server-address').textContent(), SERVER_URL);
+  // the real page shows the IP address it reads from the pasted one
+  assert.equal(await page.getByTestId('server-address').textContent(), '203.0.113.7');
 }));
 
 test('the linux page answers the answers action', {skip}, () => withRun({}, async ({page, server}) => {
@@ -157,8 +158,8 @@ test('every typed secret is registered before it is typed', {skip}, () => withRu
     l.fill = (v, o) => { events.push(['fill', v]); return fill(v, o); };
     return l;
   };
-  await driveCloud(page, {...answers, openaiKey: 'sk-openai-test-abcdef123456', fetchToken: 'ghp_testtoken1234567890'}, secrets);
-  for (const v of [answers.hcloudToken, answers.anthropicKey, 'sk-openai-test-abcdef123456', 'ghp_testtoken1234567890']) {
+  await driveCloud(page, {...answers, fetchToken: 'ghp_testtoken1234567890'}, secrets);
+  for (const v of [answers.hcloudToken, answers.anthropicKey, 'ghp_testtoken1234567890']) {
     const a = events.findIndex((e) => e[0] === 'add' && e[1] === v);
     const f = events.findIndex((e) => e[0] === 'fill' && e[1] === v);
     assert.ok(a >= 0 && f >= 0 && a < f, `secret not registered before typing: ${a} ${f}`);

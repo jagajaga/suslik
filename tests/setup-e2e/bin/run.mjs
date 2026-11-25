@@ -9,10 +9,12 @@
 // Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
 // timings, never a value. It is written on every exit after the arguments parse: a run that stops
 // early (missing files or environment, preflight, building the assets, a signal) names the phase
-// in `aborted`, and the scenarios it never finished are `not-run` or `interrupted`. No trace, video or screenshot of the browser is ever made.
+// in `aborted`, and the scenarios it never finished are `not-run` or `interrupted`. No trace or video
+// of the browser is ever made; screenshots only through lib/shots.mjs, every secret blacked out, into
+// E2E_SHOTS_DIR (a dry run: a temporary directory; a real run without it takes none).
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
-import {appendFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,16 +25,18 @@ import {worstCaseEur, enforceCap} from '../lib/cost.mjs';
 import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
-import {openPage, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
+import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
 import {createVm, runSetupCommand, waitForSsh} from '../lib/linux-vm.mjs';
-import {prepareRef, describeRelease, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
+import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {baseEnv, ghEnv} from '../lib/env.mjs';
+import {createShots, ShotLeak} from '../lib/shots.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '../../..');
 const FAKE_PAGE_DIR = path.resolve(HERE, '../fixtures/fake-page');
 const ALL = ['cloud', 'linux', 'cloud-failure'];
-const INVALID_ANTHROPIC_KEY = 'sk-ant-e2e-invalid-key';
+// Well formed (the page checks the shape: sk-ant- and 20 more), so only Anthropic can refuse it.
+const INVALID_ANTHROPIC_KEY = 'sk-ant-e2e-invalid-key-000000000000000000000000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class Usage extends Error {}
@@ -96,11 +100,14 @@ const tid = (page, id) => page.getByTestId(id);
 const hostOf = (url) => new URL(url).hostname;
 const dashed = (ip) => ip.replaceAll('.', '-');
 
-async function addressOf(page) {
-  const text = ((await tid(page, 'server-address').textContent()) ?? '').trim();
-  const m = text.match(/https:\/\/\S+/);
-  if (!m) throw new ScenarioFailed('server-address', 'the page shows no https address for the new server');
-  return m[0].replace(/[.,;]+$/, '');
+// The page shows the server's IP address (or, the fake page, its URL); the page reaches it as
+// https://<a-b-c-d>.sslip.io.
+function addressFrom(text) {
+  const url = text.match(/https:\/\/\S+/);
+  if (url) return url[0].replace(/[.,;]+$/, '');
+  const ip = text.match(/^(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (!ip) throw new ScenarioFailed('server-address', 'the page shows no address for the new server');
+  return `https://${dashed(ip[1])}.sslip.io`;
 }
 
 // The setup code travels in a header of the page's own status requests: that is where a cloud run
@@ -138,6 +145,53 @@ function assertDestinations(destinations, allowed, check = 'destinations') {
   if (bad.length) throw new ScenarioFailed(check, `the browser contacted hosts outside the allowed set: ${bad.join(', ')}`);
 }
 
+// ---------------------------------------------------------------- screenshots
+
+// A screenshot that would show a secret fails the scenario; any other trouble taking one is only
+// logged (a screenshot is for people to look at, not a check of the product).
+function shooter(X, name, log) {
+  const shot = async (page, label) => {
+    shot.lastPage = page;
+    try {
+      await X.shots.take(page, name, label);
+    } catch (e) {
+      if (e instanceof ShotLeak) throw new ScenarioFailed('screenshot-mask', e.message);
+      log(`screenshot ${label}: ${e?.name ?? 'Error'}: ${String(e?.message ?? e).split('\n')[0]}`);
+    }
+  };
+  shot.lastPage = null;
+  return shot;
+}
+
+// The server's own pairing page (the QR's link), in a context of its own: a GET shows it and pairs
+// nothing (contract 5; the landing-page check has just read it the same way).
+async function shotLanding(X, url, shot) {
+  if (!X.shots.dir) return;
+  const context = await X.browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}); // the phone that scanned the QR
+  try {
+    const page = await context.newPage();
+    await page.goto(url, {timeout: 60_000});
+    await shot(page, 'pairing-landing');
+  } catch (e) {
+    X.out(`screenshot pairing-landing: ${e?.name ?? 'Error'}`);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// `a=done b=running c=pending` -> `progress-b`: the step that is running (or the last one done).
+const progressLabel = (states) => {
+  const pairs = states.split(' ').map((p) => p.split('='));
+  const at = pairs.find(([, st]) => st === 'running') ?? pairs.filter(([, st]) => st === 'done').at(-1) ?? pairs[0];
+  return `progress-${String(at?.[0] ?? 'start').replace(/[^a-z0-9-]/gi, '')}-${String(at?.[1] ?? '').replace(/[^a-z0-9-]/gi, '')}`;
+};
+
+const hideAddress = (X, ip) => {
+  if (typeof ip !== 'string') return;
+  X.shots.hide(ip);
+  X.shots.hide(dashed(ip));
+};
+
 // ---------------------------------------------------------------- the scenarios
 
 // `X` is the run context built in main(): browser, client, secrets, log, answers, timeouts, dry fakes.
@@ -145,7 +199,7 @@ function assertDestinations(destinations, allowed, check = 'destinations') {
 async function openFor(X, server, defaults = {}) {
   const init = X.dry ? {pollMs: 50, ...defaults, ...X.knobs.pageInit} : undefined;
   const opts = X.dry
-    ? {dir: FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
+    ? {dir: X.pageDir ?? FAKE_PAGE_DIR, init, reroute: {'api.hetzner.cloud': X.dry.hetzner.url, '*.sslip.io': server.url, '*.nip.io': server.url}}
     : {dir: X.pageDir, liveUrl: X.pageUrl};
   const opened = await openPage(X.browser, opts);
   opened.getCode = () => within(opened.codeP, X.timeoutMs, 'setup-code');
@@ -183,6 +237,20 @@ function abortable(work, labelled) {
   return Promise.race([work, labelled.then(() => new Promise(() => {}))]);
 }
 
+// The fake page says its setup code; the real page (a dry run with --page-dir) only sends it, so the
+// fake server takes the first one it is sent.
+async function fakeLearnsCode(page, server) {
+  const said = await page.evaluate(() => window.__setupCode);
+  if (said) {
+    server.state.setupCode = said;
+    return;
+  }
+  page.context().on('request', (req) => {
+    const c = req.headers()['x-setup-code'];
+    if (c && server.state.setupCode === 'pending') server.state.setupCode = c;
+  });
+}
+
 async function startServerFake(X, {graph, failed}) {
   const {startFakeServer} = await import('../fixtures/fakes.mjs');
   const s = await startFakeServer({setupCode: 'pending', result: {graph}});
@@ -204,7 +272,7 @@ export function registerResult(secrets, result) {
 
 // The checks every finished setup must pass, in the order contract 5 needs: the landing page pairs
 // once, so the result is read twice first and the status goes 410 only after the pairings.
-async function finishedChecks(X, {page, statusResult, code, expectGraph, log, step}) {
+async function finishedChecks(X, {page, statusResult, code, expectGraph, log, step, shot}) {
   // The page's own done:true answer holds what the done screen shows: registered before anything
   // reads that screen, so even a driver error quoting the element is redacted.
   const shown = await step('status-result', () => within(statusResult, 30_000, 'status-result'));
@@ -212,6 +280,8 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   const d = await step('read-done', () => readDone(page));
   const result = await step('result-rereadable', () => checks.resultRereadable(d.serverUrl, code, {secrets: X.secrets}));
   registerResult(X.secrets, result);
+  X.shots.hide(hostOf(d.serverUrl));
+  await shot(page, 'done');
   const qr = `${result.server_url}/pair?code=${result.pair_code}`;
   const appLink = `suslik://pair?server=${encodeURIComponent(result.server_url)}&code=${result.pair_code}`;
   if (d.serverUrl !== result.server_url) throw new ScenarioFailed('done-server-url', 'the done screen shows another server address than the result');
@@ -220,6 +290,7 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   if (d.graphOffShown !== (expectGraph !== 'on')) throw new ScenarioFailed('done-graph-off', `the graph-off notice is ${d.graphOffShown ? 'shown' : 'missing'}`);
   const o = {secrets: X.secrets};
   await step('landing-page', () => checks.landingPage(d.serverUrl, result.pair_code, o));
+  await shotLanding(X, qr, shot);
   const tokens = await step('pair-devices', () => checks.pairDevices(d.serverUrl, result.pair_code, o));
   await step('status-gone', () => checks.statusGone(d.serverUrl, code, o));
   await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
@@ -236,30 +307,39 @@ async function duringChecks(X, {page, base, code, plain, step}) {
   await step('not-on-http', () => checks.statusNotOnHttp(new URL(base).host, code, {secrets: X.secrets, ...(plain ? {url: plain} : {})}));
 }
 
-async function scenarioCloud(X, {step, log}) {
+async function scenarioCloud(X, {step, log, shot}) {
   const server = X.dry ? await startServerFake(X, {graph: 'on'}) : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations, statusResult} = opened;
   opened.codeP = captureSetupCode(page.context(), X.secrets);
-  if (server) server.state.setupCode = await page.evaluate(() => window.__setupCode);
+  created.then(({ipv4}) => hideAddress(X, ipv4));
+  if (server) await fakeLearnsCode(page, server);
+  await shot(page, 'start');
   const labelled = labelCreated(X, created);
   labelled.catch(() => {});
-  await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets)), labelled);
+  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets, {shot: (l) => shot(page, l)})), labelled);
   const code = await abortable(opened.getCode(), labelled);
-  const address = await addressOf(page);
+  const address = addressFrom(shownAddress);
   const during = duringChecks(X, {page, base: server ? server.url : address, code, plain: server ? `${server.url}/plain/setup/status` : null, step});
   during.catch(() => {});
-  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  const onChange = (states) => shot(page, progressLabel(states));
+  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
   await during;
   await labelled;
-  if (outcome !== 'done') throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
-  const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step});
+  if (outcome !== 'done') {
+    await shot(page, 'failure');
+    throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+  }
+  const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot});
   const host = hostOf(address);
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
 }
 
-async function scenarioLinux(X, {step, log}) {
-  const server = X.dry ? await startServerFake(X, {graph: 'off'}) : null;
+async function scenarioLinux(X, {step, log, shot}) {
+  // Anthropic key only: the graph extracts with Claude (scripts/installer.py graph_defaults), so it
+  // is on unless the VM is below the embedder's memory (off-small-machine).
+  const expectGraph = X.pre.refType.memory >= 4 ? 'on' : 'off-small-machine';
+  const server = X.dry ? await startServerFake(X, {graph: expectGraph}) : null;
   const keyDir = await mkdtemp(path.join(X.tmp, 'key-'));
   const keyPath = path.join(keyDir, 'id_ed25519');
   let publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE2eDryRunKeyNotUsedAnywhere e2e-dry';
@@ -269,32 +349,40 @@ async function scenarioLinux(X, {step, log}) {
   }
   const vm = await step('create-vm', () => createVm(X.client, {runId: X.runId, sshPublicKey: publicKey, location: X.location, serverType: X.pre.refType.name}));
   X.vms.push(vm.id);
+  hideAddress(X, vm.ipv4);
   try {
     if (!X.dry) await step('wait-for-ssh', () => waitForSsh(vm.ipv4, keyPath));
     const simulatedSetup = `#!/bin/sh\n# simulated setup.sh for the dry run ${X.runId}\n`;
     const simulatedSha = createHash('sha256').update(simulatedSetup).digest('hex');
     const opened = await step('open-page', () => openFor(X, server, {checksum: simulatedSha}));
     const {page, destinations, statusResult} = opened;
+    await shot(page, 'start');
     let ranSha = null;
     const runCommand = async (command) => {
       if (X.dry) {
         server.state.setupCode = command.trim().split(/\s+/).at(-1);
-        ranSha = simulatedSha;
+        // the real page (--page-dir) has its own checksum baked in: nothing ran, so this check is
+        // only meaningful against the fake page
+        ranSha = X.pageDir ? ((await tid(page, 'linux-checksum').textContent()) ?? '').trim() : simulatedSha;
         return `https://${dashed(vm.ipv4)}.sslip.io`;
       }
       const r = await runSetupCommand({ip: vm.ipv4, keyPath, command, fetchToken: X.answers.linux.fetchToken});
       ranSha = r.setupSha256;
       return r.address;
     };
-    const driven = await step('drive-linux', () => driveLinux(page, X.answers.linux, X.secrets, {runCommand}));
+    const driven = await step('drive-linux', () => driveLinux(page, X.answers.linux, X.secrets, {runCommand, shot: (l) => shot(page, l)}));
     if (driven.checksum !== ranSha) throw new ScenarioFailed('linux-checksum', 'the checksum on the page is not the SHA-256 of the setup.sh that ran');
-    const address = await addressOf(page);
+    const address = addressFrom(driven.shownAddress);
     const during = duringChecks(X, {page, base: server ? server.url : address, code: driven.setupCode, plain: server ? `${server.url}/plain/setup/status` : null, step});
     during.catch(() => {});
-    const outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})}));
+    const onChange = (states) => shot(page, progressLabel(states));
+    const outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})}));
     await during;
-    if (outcome !== 'done') throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
-    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph: 'off-no-openai-key', log, step});
+    if (outcome !== 'done') {
+      await shot(page, 'failure');
+      throw new ScenarioFailed('setup-failed', `setup failed at step ${outcome.failedStep}`);
+    }
+    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot});
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
   } finally {
@@ -303,24 +391,28 @@ async function scenarioLinux(X, {step, log}) {
   }
 }
 
-async function scenarioCloudFailure(X, {step, log}) {
+async function scenarioCloudFailure(X, {step, log, shot}) {
   const server = X.dry
     ? await startServerFake(X, {graph: 'on', failed: X.knobs.failureReachesDone ? null : {step: 'assistant', message: 'the Anthropic key was refused', log_tail: 'assistant: key rejected (invalid x-api-key)'}})
     : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations} = opened;
   opened.codeP = captureSetupCode(page.context(), X.secrets);
-  if (server) server.state.setupCode = await page.evaluate(() => window.__setupCode);
+  created.then(({ipv4}) => hideAddress(X, ipv4));
+  if (server) await fakeLearnsCode(page, server);
+  await shot(page, 'start');
   const {openaiKey, ...noOpenai} = X.answers.cloud;
   const labelled = labelCreated(X, created);
   labelled.catch(() => {});
-  await abortable(step('create-server', () => driveCloud(page, {...noOpenai, anthropicKey: INVALID_ANTHROPIC_KEY}, X.secrets)), labelled);
-  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, {...noOpenai, anthropicKey: INVALID_ANTHROPIC_KEY}, X.secrets, {shot: (l) => shot(page, l)})), labelled);
+  const onChange = (states) => shot(page, progressLabel(states));
+  const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
   if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
   if (!outcome.failedStep || !outcome.logTail.trim()) throw new ScenarioFailed('failure-panel', 'the failure panel has no step or no log tail');
   const id = await labelled;
   await step('delete-server', async () => {
-    await tid(page, 'failure-delete-server').click();
+    await deleteFromFailure(page);
     const deadline = Date.now() + 120_000;
     for (;;) {
       try {
@@ -333,7 +425,8 @@ async function scenarioCloudFailure(X, {step, log}) {
       await sleep(X.dry ? 50 : 3000);
     }
   });
-  const host = hostOf(await addressOf(page));
+  await shot(page, 'failure-server-deleted');
+  const host = hostOf(addressFrom(shownAddress));
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io')]));
 }
 
@@ -343,6 +436,7 @@ async function runScenario(X, name) {
   const started = Date.now();
   const steps = {};
   const log = (m) => X.out(`[${name}] ${m}`);
+  let shot = null;
   const step = async (n, fn) => {
     const t = Date.now();
     log(`step ${n}`);
@@ -356,11 +450,14 @@ async function runScenario(X, name) {
     }
   };
   try {
-    await SCENARIOS[name](X, {step, log});
+    shot = shooter(X, name, log);
+    await SCENARIOS[name](X, {step, log, shot});
     log('PASS');
     return {status: 'pass', failedCheck: null, steps, ms: Date.now() - started};
   } catch (e) {
     log(`FAIL ${String(e?.stack ?? e).split('\n').slice(0, 8).join(' | ')}`);
+    // where it stopped, for the person reading the run (masked like every other)
+    if (shot?.lastPage && !shot.lastPage.isClosed()) await shot(shot.lastPage, 'at-failure').catch(() => {});
     return {status: 'fail', failedCheck: String(e?.check ?? 'scenario'), steps, ms: Date.now() - started};
   }
 }
@@ -411,8 +508,8 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   // What this run needs from Plans 1 and 2 must exist before a single server can be created.
   if (!dry) {
     const need = [];
-    if (!o.pageUrl) need.push('setup/build.mjs');
-    if (o.source === 'ref') need.push('scripts/release-assets.sh');
+    // source=release tests the release's own page: nothing is built here
+    if (o.source === 'ref') need.push('setup/build.mjs', 'scripts/release-assets.sh');
     const missing = need.filter((f) => !existsSync(path.join(repoRoot, f)));
     if (missing.length) {
       err(`this run needs Plan 1/2: ${missing.join(' and ')} not found`);
@@ -420,7 +517,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
       await writeSummary();
       return 1;
     }
-    const wanted = ['HCLOUD_TOKEN', 'ANTHROPIC_API_KEY', 'RUN_ID', ...(o.scenarios.includes('cloud') ? ['OPENAI_API_KEY'] : [])].map((n) => `E2E_${n}`);
+    const wanted = ['HCLOUD_TOKEN', 'ANTHROPIC_API_KEY', 'RUN_ID'].map((n) => `E2E_${n}`);
     const absent = wanted.filter((k) => !get(k));
     if (absent.length) {
       err(`missing environment: ${absent.join(', ')}`);
@@ -435,7 +532,8 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const timeoutMin = Number(get('E2E_TIMEOUT_MIN', '60'));
   const capEur = Number(get('E2E_COST_CAP_EUR', '0.50'));
   const values = dry
-    ? {hcloud: 'e2e-dry-hcloud-token', anthropic: 'sk-ant-e2e-dry-key-000000', openai: 'sk-e2e-dry-openai-000000', fetch: ''}
+    // well formed, so the real page (a dry run with --page-dir) takes them too
+    ? {hcloud: 'e2e-dry-hcloud-token', anthropic: 'sk-ant-e2e-dry-key-00000000000000000000', openai: 'sk-e2e-dry-openai-00000000000000000000', fetch: 'e2e-dry-fetch-token'}
     : {hcloud: get('E2E_HCLOUD_TOKEN'), anthropic: get('E2E_ANTHROPIC_API_KEY'), openai: get('E2E_OPENAI_API_KEY', ''), fetch: get('E2E_FETCH_TOKEN', '')};
   secrets.add('hcloud-token', values.hcloud);
   secrets.add('anthropic-key', values.anthropic);
@@ -450,8 +548,9 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const startedAt = new Date(Date.now() - 1000);
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'setup-e2e-'));
   const closers = [];
+  const shots = createShots({dir: get('E2E_SHOTS_DIR', dry ? path.join(tmp, 'shots') : null), secrets, log: out});
   const X = {
-    dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null,
+    dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null, shots,
     answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai}, linux: {...base}},
   };
   let client;
@@ -460,8 +559,9 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     const hetzner = await startFakeHetzner();
     closers.push(hetzner.close);
     X.dry = {hetzner};
+    if (o.pageDir) X.pageDir = o.pageDir; // the real page, built elsewhere, against the fakes
     client = createClient({token: values.hcloud, base: hetzner.url});
-    onDry?.({hetzner});
+    onDry?.({hetzner, shots});
   } else {
     client = createClient({token: values.hcloud, fetch});
   }
@@ -544,18 +644,21 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
     if (!dry && !o.pageUrl) {
       const assets = path.join(tmp, 'assets');
       await mkdir(assets, {recursive: true});
-      let bytes;
+      X.pageDir = o.pageDir ?? path.join(tmp, 'page');
+      await mkdir(X.pageDir, {recursive: true});
+      const index = path.join(X.pageDir, 'index.html');
       if (o.source === 'ref') {
         const version = JSON.parse(await readFile(path.join(repoRoot, 'suslik/package.json'), 'utf8')).version;
         tag = `v${version}-e2e.${runId}`; // set first: a crash inside prepareRef still drops the pre-release
-        bytes = await prepareRef({version, runId, repo, repoRoot, outDir: assets, exec, prerelease, env});
+        const bytes = await prepareRef({version, runId, repo, repoRoot, outDir: assets, exec, prerelease, env});
+        await buildPage({exec, repoRoot, tag: bytes.tag, setupSha256: bytes.setupSha256, setupUrl: bytes.setupUrl, out: index, prerelease, env});
       } else {
+        // the exact suslik-setup.html users download, checked against the release's SHA256SUMS
         const rel = o.releaseTag || JSON.parse(await gh(['release', 'view', '--repo', repo, '--json', 'tagName'])).tagName;
-        bytes = await describeRelease({tag: rel, repo, outDir: assets, exec, prerelease, env});
+        const {pageFile, setupSha256} = await fetchReleasePage({tag: rel, repo, outDir: assets, exec, env});
+        await copyFile(pageFile, index);
+        out(`testing ${rel}: suslik-setup.html and setup.sh (${setupSha256}) match its SHA256SUMS`);
       }
-      X.pageDir = o.pageDir ?? path.join(tmp, 'page');
-      await mkdir(X.pageDir, {recursive: true});
-      await buildPage({exec, repoRoot, tag: bytes.tag, setupSha256: bytes.setupSha256, setupUrl: bytes.setupUrl, out: path.join(X.pageDir, 'index.html'), prerelease, env});
     } else if (!dry) {
       X.pageUrl = o.pageUrl;
     }

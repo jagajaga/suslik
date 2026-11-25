@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A stand-in for the setup page, for the harness's own tests: contract 8 test ids, the real
-// request shapes (Hetzner create, /setup/status polling, answers, sign-in, retry), nothing else.
+// request shapes (Hetzner create, /setup/status polling, answers, sign-in, retry) and the real
+// page's order of steps (gate ready, token check, "Show the command", a confirmed delete), nothing else.
 // Knobs, set before load as window.__FAKE_OPTS: extraHost (a stylesheet from that URL), wsHost,
 // iframeHost, popupHost, redirectHost (an image), serviceWorker, worker, sharedWorker (script URLs),
 // rtc (a peer connection with a STUN server), frameRtc (the same, taken from a fresh same-origin
@@ -67,16 +68,19 @@
   const VERSION = '0.0.0-fake';
   const CHECKSUM = opts.checksum ?? '0123456789abcdef'.repeat(4);
   let serverId = null;
+  let serverName = '';
   let token = '';
   let base = '';
 
   if (opts.size) $('cloud-size').value = opts.size;
 
-  // ---- paths
-  $('path-cloud').onclick = () => { show(section('cloud'), true); show(section('you'), true); };
-  $('path-linux').onclick = () => {
+  // ---- paths (the real page marks <html data-gate="ready"> once its gate runs)
+  document.documentElement.setAttribute('data-gate', 'ready');
+  $('path-cloud').onclick = () => { show(section('cloud'), true); };
+  $('cloud-check').onclick = () => { show(section('you'), true); show(section('cloud-ready'), true); };
+  $('path-linux').onclick = () => { show(section('you'), true); show($('linux-continue'), true); };
+  $('linux-continue').onclick = () => {
     show(section('linux'), true);
-    show(section('you'), true);
     $('linux-command').textContent =
       `curl -fsSL https://github.com/jagajaga/suslik/releases/download/v${VERSION}/setup.sh | sudo sh -s -- ${setupCode}`;
     $('linux-checksum').textContent = CHECKSUM;
@@ -87,7 +91,6 @@
     `OWNER_NAME=${$('owner-name').value}`, `OWNER_TZ=${$('owner-tz').value}`,
     `AI_MONTHLY_LIMIT_USD=${$('ai-monthly-limit').value}`,
     `ANTHROPIC_API_KEY=${$('ai-anthropic-key').value}`,
-    ...($('ai-openai-key').value ? [`OPENAI_API_KEY=${$('ai-openai-key').value}`] : []),
   ].join('\n') + '\n';
 
   // ---- cloud
@@ -102,12 +105,19 @@
     });
     const {server} = await res.json();
     serverId = server.id;
+    serverName = name;
     base = `https://${server.public_net.ipv4.ip.replaceAll('.', '-')}.sslip.io`;
-    announce(base);
+    announce(server.public_net.ipv4.ip);
     poll();
   };
-  $('failure-delete-server').onclick = async () => {
+  // the real page asks first: "Delete <name>"
+  $('failure-delete-server').onclick = () => {
     if (serverId === null) return;
+    const confirm = document.getElementById('failure-confirm');
+    confirm.textContent = `Delete ${serverName}`;
+    show(confirm, true);
+  };
+  document.getElementById('failure-confirm').onclick = async () => {
     await fetch(`https://api.hetzner.cloud/v1/servers/${serverId}`, {method: 'DELETE', headers: {authorization: `Bearer ${token}`}});
   };
 
@@ -116,7 +126,9 @@
     const v = $('linux-server').value.trim();
     if (!/^https:\/\/[^/\s]+$/.test(v) || v === base) return;
     base = v;
-    announce(base);
+    // the real page shows the IP address it reads from the pasted one
+    const ip = /^https:\/\/(\d+-\d+-\d+-\d+)\.(?:sslip|nip)\.io$/.exec(v);
+    announce(ip ? ip[1].replaceAll('-', '.') : base);
     poll();
   };
 
@@ -185,6 +197,9 @@
     $('done-pair-link').href = `suslik://pair?server=${encodeURIComponent(r.server_url)}&code=${r.pair_code}`;
     drawQr($('done-qr'), `${r.server_url}/pair?code=${r.pair_code}`);
     show($('done-graph-off'), r.graph !== 'on');
+    $('done-owner-username').textContent = r.owner.username;
+    $('done-owner-password').textContent = r.owner.password;
+    $('done-totp-text').querySelector('code').textContent = new URL(r.owner.totp_uri).searchParams.get('secret');
   }
 
   // ---- QR: byte mode, error correction L, versions 1 to 5 (one block), mask 0.

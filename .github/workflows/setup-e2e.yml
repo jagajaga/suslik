@@ -2,7 +2,16 @@
 # The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the
 # whole flow headless, and deletes everything, however the run ends (the last step runs `if: always()`).
 # Not per pull request: it holds real keys, so it only runs on a schedule or on demand, from main,
-# through the `setup-e2e` environment. Nothing of a real run is uploaded (no artifact, trace or video).
+# through the `setup-e2e` environment.
+#
+# The page under test: source=release takes the release's own suslik-setup.html, checked against its
+# SHA256SUMS (the bytes users download, never rebuilt here); source=ref (and a scheduled run) builds
+# it from this commit, after re-checking every proof of the gate and building gate.wasm exactly as
+# release-draft.yml does (tests/test_workflows.py keeps those steps equal).
+#
+# The one thing of a run that is uploaded: its screenshots (tests/setup-e2e/lib/shots.mjs), with
+# every secret, key, code and the server's address blacked out, kept 7 days. Never a trace, a video,
+# a log of the page or a DOM dump.
 name: setup-e2e
 
 on:
@@ -30,6 +39,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The same values as setup.yml's (tests/test_workflows.py checks they are equal).
+  ELAN_VERSION: v4.4.0
+  ELAN_INIT_SHA256: a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53
+  SUSLIK_WASI_SDK_CACHE: ${{ github.workspace }}/.cache/suslik-wasi-sdk
+
 concurrency:
   group: setup-e2e
   cancel-in-progress: false
@@ -41,7 +56,9 @@ jobs:
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'schedule' || vars.E2E_ENABLED == 'true')
     runs-on: [self-hosted, suslik-linux]
     environment: setup-e2e
-    timeout-minutes: 90
+    # every step's own limit, added up (tests/test_workflows.py): a slow gate build can never eat the
+    # cleanup's time at the end
+    timeout-minutes: 180
     permissions:
       contents: write   # only to publish and delete this run's `-e2e.` pre-release
     defaults:
@@ -51,6 +68,7 @@ jobs:
       # First, before anything can create a server: the cleanup step lists by this time and run id.
       - name: Record the start time
         working-directory: .
+        timeout-minutes: 1
         run: echo "E2E_RUN_STARTED=$(date -u +%FT%TZ)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,8 +80,12 @@ jobs:
           cache-dependency-path: tests/setup-e2e/package-lock.json
       - run: npm ci
         timeout-minutes: 5
+      # Chromium in this job's own runner.temp, never ~/.cache/ms-playwright: the box's runners share
+      # one HOME, and another job unpacking there rewrote a starting Chromium's files (2026-11-24).
       - run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
         timeout-minutes: 5
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
       # source=ref builds the assets with scripts/release-assets.sh, whose export scan refuses to run
       # without gitleaks (PUBLISH_REQUIRE_GITLEAKS=1); the run hands its children only PATH of the
       # environment (lib/env.mjs), so the pinned one goes on PATH, as in release-draft.yml.
@@ -74,6 +96,70 @@ jobs:
           set -euo pipefail
           gl="$(scripts/dev gitleaks)"
           dirname "$gl" >> "$GITHUB_PATH"
+      # The gate, as release-draft.yml builds it before its page (only for a page built here, not for
+      # source=release): only the toolchains are cached, never .lake, so every proof is re-checked.
+      # The toolchain lives in this job's own temp directory: the CI box's runners share one home.
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        if: inputs.source != 'release'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
+      - name: Install elan (pinned, checked by sha256)
+        if: inputs.source != 'release' && steps.elan-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
+          echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
+          ELAN_HOME="$RUNNER_TEMP/elan" sh elan-init.sh -y --no-modify-path --default-toolchain none
+      - name: Put elan on the path
+        if: inputs.source != 'release'
+        working-directory: .
+        timeout-minutes: 1
+        run: |
+          echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
+      - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        if: inputs.source != 'release'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
+          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
+      - name: lake build (every theorem is checked here)
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 15
+        run: lake build
+      - name: lake build GateTests
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 10
+        run: lake build GateTests
+      - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 5
+        run: scripts/check-axioms.sh
+      - name: The run-time Lean stays in its subset
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 5
+        run: scripts/check-subset.sh
+      - name: wasm/build.sh (gate.wasm and connect-src.txt)
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 10
+        run: wasm/build.sh
+      - name: The page's connect-src is the one Lean writes
+        if: inputs.source != 'release'
+        working-directory: setup/gate
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          lake exe gate-csp | diff - .lake/build/connect-src.txt
       # 75 min, so that the cleanup below still has its 10 inside the job's 90.
       - name: Run the scenarios
         timeout-minutes: 75
@@ -92,6 +178,8 @@ jobs:
           IN_RELEASE_TAG: ${{ inputs.release_tag }}
           IN_PAGE: ${{ inputs.page }}
           RUNNER_TEMP_DIR: ${{ runner.temp }}
+          E2E_SHOTS_DIR: ${{ runner.temp }}/e2e-shots
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           # A scheduled run has no inputs: the defaults apply.
           args=(--scenarios "${IN_SCENARIOS:-cloud,linux,cloud-failure}" --source "${IN_SOURCE:-ref}")
@@ -113,3 +201,20 @@ jobs:
           RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           REPO: ${{ github.repository }}
         run: exec node bin/cleanup.mjs --run-id "$RUN_ID" --run-started "$E2E_RUN_STARTED" --repo "$REPO"
+      # Then what the whole project holds: nothing but the marker key, or the run fails and lists the
+      # leftovers (ids, names, labels; the sweep deletes them). Deletes nothing itself.
+      - name: The test project afterwards (nothing but the marker key)
+        if: always()
+        timeout-minutes: 3
+        env:
+          E2E_HCLOUD_TOKEN: ${{ secrets.E2E_HCLOUD_TOKEN }}
+        run: exec node bin/inventory.mjs
+      # The masked screenshots only (see the top of this file), after the cleanup, whatever happened.
+      - name: Upload the screenshots (secrets blacked out)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-e2e-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-shots/
+          if-no-files-found: ignore
+          retention-days: 7

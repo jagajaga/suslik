@@ -129,6 +129,33 @@ test('summary.json and the log hold no registered secret or persona value', {ski
   for (const s of Object.values(summary.scenarios)) assert.deepEqual(Object.keys(s).sort(), ['failedCheck', 'ms', 'status', 'steps']);
 });
 
+// The screenshots (lib/shots.mjs): every state of every scenario, and none shows a registered value
+// as text outside a mask, nor any element that holds a secret by its nature unmasked.
+test('a dry run screenshots every state, and no screenshot shows a registered secret', {skip, timeout: 120_000}, async () => {
+  const secrets = new Secrets();
+  const values = [];
+  const add = secrets.add.bind(secrets);
+  secrets.add = (name, value) => {
+    if (typeof value === 'string' && value.length >= 6) values.push({name, value});
+    return add(name, value);
+  };
+  let shots;
+  const {code, log} = await dry([], {secrets, onDry: (f) => { shots = f.shots; }});
+  assert.equal(code, 0, log);
+  const labels = (scenario) => shots.record.filter((r) => r.scenario === scenario).map((r) => r.label);
+  assert.deepEqual(labels('cloud'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'done', 'pairing-landing']);
+  assert.deepEqual(labels('linux'), ['start', 'ai-and-you', 'linux-command', 'linux-server', 'done', 'pairing-landing']);
+  assert.deepEqual(labels('cloud-failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted']);
+  const names = new Set(values.map((v) => v.name));
+  for (const n of ['setup-code', 'pair-code', 'owner-password', 'owner-totp-secret', 'hcloud-token', 'anthropic-key', 'fetch-token']) assert.ok(names.has(n), n);
+  for (const r of shots.record) {
+    for (const {name, value} of values) assert.ok(!r.shown.includes(value), `${r.scenario}/${r.label} shows the ${name}`);
+    assert.ok(!/203\.0\.113\.|203-0-113-/.test(r.shown), `${r.scenario}/${r.label} shows the server's address`);
+  }
+  const done = shots.record.find((r) => r.scenario === 'cloud' && r.label === 'done');
+  for (const id of ['done-server-url', 'done-qr', 'done-owner-password', 'done-totp-text']) assert.ok(done.known.includes(id), `${id} is not masked on done`);
+});
+
 test('a forbidden channel on the page fails the destinations check', {skip, timeout: 120_000}, async () => {
   const {code, summary, log} = await dry(['--scenarios', 'cloud'], {dryKnobs: {pageInit: {rtc: true}}});
   assert.notEqual(code, 0);
