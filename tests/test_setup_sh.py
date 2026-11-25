@@ -113,7 +113,9 @@ def test_progress_lines_for_boot_docker_fetch(env):
     assert (env.state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
     assert oct((env.state / "code.sha256").stat().st_mode & 0o777) == "0o600"
     assert oct(env.state.stat().st_mode & 0o777) == "0o700"
-    assert "Paste this address into the setup page: https://203-0-113-7.sslip.io" in r.stdout
+    m = re.search(r"Paste this address into the setup page: https://([a-z2-7]{6})-203-0-113-7\.sslip\.io\n", r.stdout)
+    assert m, r.stdout
+    assert (env.tmp / "name-prefix").read_text() == m.group(1) + "\n"
     assert "journalctl -u suslik-setup -f" in r.stdout
     assert f"--state {env.state} --code-file" in r.stdout and "setup_boot.py" in r.stdout
     assert not [p for p in env.state.iterdir() if p.name.startswith("code.") and p.name != "code.sha256"]
@@ -362,3 +364,47 @@ def test_swap_or_8_gb_means_no_swap_file(env, mem_kb, swap_kb):
     assert r.returncode == 0, r.stderr
     assert "suslik.swap" not in r.stdout and "swap file" not in r.stdout
 
+
+
+# -- the install's name prefix: <prefix>-<dashed ip>.sslip.io (run 45667015926) ----------------------
+
+def printed_prefix(r):
+    m = re.search(r"setup page: https://([a-z0-9]+)-203-0-113-7\.sslip\.io\n", r.stdout)
+    assert m, r.stdout + r.stderr
+    return m.group(1)
+
+
+def test_the_prefix_is_made_once_and_kept_for_the_next_run(env):
+    first = printed_prefix(run(env, CODE))
+    assert re.fullmatch(r"[a-z2-7]{6}", first)
+    assert oct((env.tmp / "name-prefix").stat().st_mode & 0o777) == "0o644"
+    # setup run again on this machine (a new code from the page): the same name, no new certificate
+    assert printed_prefix(run(env, CODE)) == first
+    (env.tmp / "name-prefix").unlink()
+    assert printed_prefix(run(env, CODE)) != first
+
+
+def test_the_pages_prefix_from_the_answers_wins_and_is_kept(env):
+    (env.tmp / "name-prefix").write_text("abcd23\n")
+    (env.tmp / "answers.env").write_text('OWNER_NAME=x\nSUSLIK_NAME_PREFIX="k7m2qx"\n')
+    assert printed_prefix(run(env, CODE)) == "k7m2qx"
+    assert (env.tmp / "name-prefix").read_text() == "k7m2qx\n"
+    # the answers file is gone after the install: the kept one is used
+    (env.tmp / "answers.env").unlink()
+    assert printed_prefix(run(env, CODE)) == "k7m2qx"
+
+
+@pytest.mark.parametrize("bad", ["abc", "ABCDEF", "k7m2-qx", "a" * 17, "k7m2qx;id"])
+def test_a_bad_prefix_is_never_used(env, bad):
+    (env.tmp / "answers.env").write_text(f"SUSLIK_NAME_PREFIX={bad}\n")
+    (env.tmp / "name-prefix").write_text(bad + "\n")
+    got = printed_prefix(run(env, CODE))
+    assert got != bad and re.fullmatch(r"[a-z2-7]{6}", got)
+
+
+def test_no_public_address_still_names_the_prefix(env, tmp_path):
+    (tmp_path / "bin" / "ip").write_text("#!/bin/sh\nexit 1\n")
+    (env.tmp / "name-prefix").write_text("k7m2qx\n")
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert "setup page as https://k7m2qx-<its IPv4 address with dashes>.sslip.io" in r.stdout

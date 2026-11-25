@@ -13,6 +13,9 @@ const PROGRESS_POLL_KEEP_MS = 60000;
 // long, doubling up to a minute.
 const PROGRESS_ANSWERS_RETRY_MS = 3000;
 const PROGRESS_ANSWERS_RETRY_MAX_MS = 60000;
+// What the page saw, for a failure panel the server could not fill (it stopped answering): at
+// most this many lines, the newest last.
+const PROGRESS_JOURNAL_LINES = 40;
 
 export const PROGRESS_LABELS = {
   boot: 'Booting',
@@ -37,6 +40,8 @@ export const PROGRESS_TEXT = {
   slow: 'This is taking longer than usual.',
   deleted: 'Deleted. Nothing more is billed for it.',
   waiting: 'Waiting for the server to answer',
+  // the failure panel's chip for the same wait: short enough to stay one line on a phone
+  waitingStep: 'Waiting for an answer',
   reconnecting: 'Reconnecting…',
   deleting: 'Deleting…',
   sendingAnswers: 'Sending your answers…',
@@ -111,7 +116,48 @@ function progressFresh(input, now) {
     rows: [],
     slow: null,
     pollEveryMs: PROGRESS_POLL_WAITING_MS,
+    // The page's own log: what it saw happen, each line once with how often (progressJournal).
+    journal: [],
+    seenStates: {},
+    // The newest log tail a status carried (a failed step's), kept after a retry.
+    lastLogTail: '',
   };
+}
+
+// A line for the page's own log. The same line again (the same outcome of another poll) only
+// counts up, so 20 minutes of unanswered polls stay one line.
+function progressJournal(m, now, text) {
+  const last = m.journal.at(-1);
+  if (last && last.text === text) {
+    last.count += 1;
+    last.last = now;
+    return;
+  }
+  m.journal.push({ at: now, last: now, count: 1, text });
+  if (m.journal.length > PROGRESS_JOURNAL_LINES) m.journal.splice(0, m.journal.length - PROGRESS_JOURNAL_LINES);
+}
+
+// Minutes and seconds since the progress started: the page's log needs no clock or time zone.
+function progressClock(m, at) {
+  const elapsed = at - m.startedAt;
+  const secs = Math.max(0, Math.floor(elapsed / 1000));
+  const mins = Math.floor(secs / 60);
+  return '+' + mins + ':' + String(secs % 60).padStart(2, '0');
+}
+
+export function progressJournalText(m) {
+  return m.journal.map((l) => progressClock(m, l.at) + ' ' + l.text
+    + (l.count > 1 ? ' (' + l.count + ' times, the last at ' + progressClock(m, l.last) + ')' : '')).join('\n');
+}
+
+// The step a server that went silent stalled in: the last one its last status showed running, or
+// the first one not done; before any answer, the page's own row (waiting for the first answer).
+function progressStalledStep(m) {
+  if (!m.answered) return 'waiting';
+  const running = m.steps.filter((s) => s.state === 'running').at(-1);
+  if (running) return String(running.id);
+  const notDone = m.steps.find((s) => (s.state || 'pending') !== 'done');
+  return notDone ? String(notDone.id) : null;
 }
 
 function progressConsole(m) {
@@ -141,11 +187,14 @@ function progressStop(m, kind, message) {
   const cloud = m.mode === 'cloud';
   // A cloud server that stopped answering or refuses the setup code is still billed: offer to delete it.
   const billed = cloud && (kind === 'unanswered' || kind === 'refused');
+  // A server that went silent says nothing more: the panel names where it stalled and shows the
+  // last log the page has, the server's own (a failed step's tail) or else the page's.
+  const silent = kind === 'unanswered';
   m.failure = {
     kind,
-    step: null,
+    step: silent ? progressStalledStep(m) : null,
     message,
-    logTail: '',
+    logTail: silent ? (m.lastLogTail || progressJournalText(m)) : '',
     actions: !billed ? [] : kind === 'unanswered' ? ['delete', 'keep'] : ['delete'],
     hint: null,
     serverName: m.server ? m.server.name : null,
@@ -168,6 +217,16 @@ function progressApplyStatus(m, body, now) {
     }
     else delete m.runningSince[id];
   }
+  for (const s of m.steps) {
+    const id = s.id;
+    const state = s.state || 'pending';
+    const seen = m.seenStates[id];
+    if (seen !== state && !(state === 'pending' && seen === undefined)) {
+      progressJournal(m, now, (PROGRESS_LABELS[id] || String(id)) + ': ' + state);
+    }
+    m.seenStates[id] = state;
+  }
+  if (body.failed && body.failed.log_tail) m.lastLogTail = String(body.failed.log_tail);
   m.failure = body.failed ? progressStepFailure(m, body.failed) : null;
   if (body.done === true && body.result) {
     if (!m.done) m.doneEntered = true;
@@ -236,18 +295,26 @@ export function progressModel(prev, input, now) {
   } else if (input.type === 'server') {
     m.server = { id: input.id, name: input.name, host: input.host || '' };
     if (m.serverKnownAt === null) m.serverKnownAt = now;
+    if (m.server.host) progressJournal(m, now, (m.server.name ? 'Server ' + m.server.name + ' at ' : 'Server at ') + m.server.host);
   } else if (frozen) {
     // terminal: later answers change nothing
   } else if (input.type === 'retrying') {
+    progressJournal(m, now, 'Trying the failed step again');
     m.failure = null;
     m.keeping = false;
     if (m.answered) m.lastAnswerAt = now;
   } else if (input.type === 'status') {
     if (input.http === 403) progressStop(m, 'refused', PROGRESS_TEXT.refused);
     else if (input.http === 410) progressStop(m, 'finished', PROGRESS_TEXT.finished);
-    else if (input.http === 200 && input.body && typeof input.body === 'object') progressApplyStatus(m, input.body, now);
-    else if (m.answered) m.reconnecting = true;
+    else if (input.http === 200 && input.body && typeof input.body === 'object') {
+      if (!m.answered) progressJournal(m, now, 'The server answered');
+      progressApplyStatus(m, input.body, now);
+    } else {
+      progressJournal(m, now, input.http ? 'The server\'s address answered HTTP ' + input.http : 'No answer from the server');
+      if (m.answered) m.reconnecting = true;
+    }
   } else if (input.type === 'netError') {
+    progressJournal(m, now, 'No answer from the server');
     if (m.answered) m.reconnecting = true;
   }
   return progressModelFinish(m, now);
@@ -477,9 +544,11 @@ export function renderProgress(model, deps) {
     let log = null;
     if (f) {
       const box = progressEl(doc, 'div', null, 'failure', 'failure');
+      box.setAttribute('data-kind', f.kind);
       if (f.step) {
         const stepId = f.step;
-        const chip = progressEl(doc, 'strong', PROGRESS_LABELS[stepId] || String(stepId), 'failure-step', 'chip');
+        const label = PROGRESS_LABELS[stepId] || (stepId === 'waiting' ? PROGRESS_TEXT.waitingStep : String(stepId));
+        const chip = progressEl(doc, 'strong', label, 'failure-step', 'chip');
         chip.setAttribute('data-step', f.step);
         box.append(chip);
       }

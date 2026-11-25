@@ -407,3 +407,87 @@ test('the keys action sends the keys, in both modes, at most every few seconds w
     assert.ok(!v.ids().texts.includes('Sending your extra keys to your server…'));
   }
 });
+
+// A server that goes silent cannot say what went wrong: the panel names where it stalled and shows
+// the last log the page has (run 45667015926: only "has not answered for 20 minutes").
+test('a server that never answered: the panel names the wait and shows what the page saw', () => {
+  let m = progressModel(start(), server, T0);
+  for (let i = 1; i <= 240; i++) m = progressModel(m, { type: 'status', http: 0, body: null }, T0 + i * 5000);
+  m = progressModel(m, { type: 'tick' }, T0 + 20 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+  assert.equal(m.failure.message, 'The server has not answered for 20 minutes.');
+  assert.equal(m.failure.step, 'waiting');
+  assert.equal(m.failure.logTail, [
+    '+0:00 Server suslik-203-0-113-7 at 203.0.113.7',
+    '+0:05 No answer from the server (240 times, the last at +20:00)',
+  ].join('\n'));
+});
+
+test('a server that went silent mid-setup: the step its last status showed running, and the page log', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'status', http: 0, body: null }, T0 + MIN);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'running']) }), T0 + 2 * MIN);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'running']) }), T0 + 3 * MIN);
+  m = progressModel(m, { type: 'status', http: 502, body: null }, T0 + 4 * MIN);
+  m = progressModel(m, { type: 'status', http: 0, body: null }, T0 + 5 * MIN);
+  m = progressModel(m, { type: 'tick' }, T0 + 23 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+  assert.equal(m.failure.step, 'install');
+  assert.equal(m.failure.logTail, [
+    '+0:00 Server suslik-203-0-113-7 at 203.0.113.7',
+    '+1:00 No answer from the server',
+    '+2:00 The server answered',
+    '+2:00 Booting: done', '+2:00 Installing Docker: done', '+2:00 Fetching Suslik: done', '+2:00 Secure address: running',
+    '+3:00 Secure address: done', '+3:00 Installing: running',
+    "+4:00 The server's address answered HTTP 502",
+    '+5:00 No answer from the server',
+  ].join('\n'));
+  // the page's log keeps its newest lines only
+  let n = progressModel(start(), server, T0);
+  for (let i = 0; i < 60; i++) n = progressModel(n, { type: 'status', http: i % 2 ? 0 : 502, body: null }, T0 + i * 1000);
+  assert.equal(n.journal.length, 40);
+  assert.equal(n.journal.at(-1).text, 'No answer from the server');
+});
+
+test('no step running: the first not done; a failed step\'s log tail wins over the page log', () => {
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'x', log_tail: 'compose: out of memory' } }), T0 + MIN);
+  m = progressModel(m, { type: 'retrying' }, T0 + 2 * MIN);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done']) }), T0 + 3 * MIN);
+  m = progressModel(m, { type: 'tick' }, T0 + 23 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+  assert.equal(m.failure.step, 'install');
+  assert.equal(m.failure.logTail, 'compose: out of memory');
+});
+
+test('the silent-server panel carries failure-step and failure-log (fake DOM)', () => {
+  class El {
+    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.textContent = ''; this.value = ''; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    append(...k) { this.children.push(...k); }
+    replaceChildren(...k) { this.children = k; }
+    walk(f) { f(this); this.children.forEach((c) => c.walk(f)); }
+  }
+  let t = T0;
+  let push;
+  const view = renderProgress(null, {
+    document: { createElement: (x) => new El(x) }, mode: 'cloud', provider: 'hetzner', now: () => t,
+    api: { tick() {}, retry() {}, deleteServer() {}, sendSigninCode() {}, serverShown() {} },
+    ui: { button(label, fn) { const b = new El('button'); b.textContent = label; b.fn = fn; return b; } },
+    links: { safeLink: (u) => u, anchor: (x, u) => { const a = new El('a'); a.textContent = x; a.url = u; return a; } },
+    clearResume() {}, subscribe(cb) { push = cb; return () => {}; }, onDone() {},
+  });
+  const ids = () => { const out = {}; view.element.walk((e) => { if (e.attrs['data-testid']) out[e.attrs['data-testid']] = e; }); return out; };
+  push({ kind: 'serverKnown', id: '1', name: 'suslik-ab12', host: '203.0.113.7' });
+  t = T0 + 5000;
+  push({ kind: 'status', status: 0, body: new Uint8Array() });
+  t = T0 + 20 * MIN;
+  push({ kind: 'status', status: 0, body: new Uint8Array() });
+  assert.equal(ids().failure.attrs['data-kind'], 'unanswered');
+  assert.equal(ids()['failure-step'].textContent, 'Waiting for an answer');
+  assert.equal(ids()['failure-step'].attrs['data-step'], 'waiting');
+  assert.equal(ids()['failure-log'].textContent, '+0:00 Server suslik-ab12 at 203.0.113.7\n+0:05 No answer from the server (2 times, the last at +20:00)');
+  assert.ok(ids()['failure-delete-server']);
+  view.dispose();
+});

@@ -46,7 +46,7 @@ export function registerSecretKey(name, wireCode) {
 }
 
 const ANSWER_KEYS = {
-  ownerName: 1, ownerTz: 2, aiProvider: 3, monthlyLimit: 4, setupPageOrigin: 5, importCap: 6, setupKeys: 7,
+  ownerName: 1, ownerTz: 2, aiProvider: 3, monthlyLimit: 4, setupPageOrigin: 5, importCap: 6, setupKeys: 7, namePrefix: 8,
 };
 const METHODS = { 1: 'GET', 2: 'POST', 3: 'DELETE' };
 const OPS = {

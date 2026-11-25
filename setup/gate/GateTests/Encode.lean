@@ -78,7 +78,7 @@ def σ : Secrets := ⟨fun
   | .feature _ => none⟩
 
 def statusReq : Request :=
-  ⟨7, .get, .server ⟨203, 0, 113, 7⟩ .sslip, b!"/setup/status",
+  ⟨7, .get, .server [] ⟨203, 0, 113, 7⟩ .sslip, b!"/setup/status",
    [(b!"X-Setup-Code", [.secret .setupCode])], []⟩
 
 #guard statusReq.url = b!"https://203-0-113-7.sslip.io/setup/status"
@@ -86,6 +86,14 @@ def statusReq : Request :=
 #guard statusReq.secrets == [.setupCode]
 #guard (render σ statusReq).map (·.headers) = some [(b!"X-Setup-Code", b!"CODE")]
 #guard (render σ statusReq).map (·.url) = some b!"https://203-0-113-7.sslip.io/setup/status"
+-- with the install's name prefix
+def prefixedReq : Request := { statusReq with dest := .server b!"k7m2qx" ⟨203, 0, 113, 7⟩ .nip }
+#guard prefixedReq.url = b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"
+#guard hostOf prefixedReq.url = some prefixedReq.dest.host
+#guard cspAllows connectSrc b!"https" prefixedReq.dest.host
+-- a prefix byte outside [a-z0-9] is dropped, so every destination is a well-formed host
+#guard (Dest.server b!"K7/m2:@q" ⟨203, 0, 113, 7⟩ .sslip).host = b!"7m2q-203-0-113-7.sslip.io"
+#guard (Dest.server b!"/:@" ⟨203, 0, 113, 7⟩ .sslip).host = b!"203-0-113-7.sslip.io"
 -- an unset secret: nothing is rendered
 #guard (render σ { statusReq with body := [.jsonStr [.secret .signinCode]] }).isNone
 #guard Part.renderList σ [.lit b!"{\"code\": \"", .jsonStr [.lit b!"a\"", .secret .setupCode], .lit b!"\"}"]
@@ -118,6 +126,11 @@ def renderAnswers (ps : List Part) : Option Bytes := Part.renderList σ ps
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"openai-key\"\nAI_MONTHLY_LIMIT_USD=\"20\"\nOPENAI_API_KEY=\"sk-oa\"\n")
 #guard renderAnswers (linuxAnswersFile ((.importCap, b!"40/month") :: pub b!"openai-key") false)
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"openai-key\"\nMEMORY_IMPORT_CAP=\"40/month\"\nOPENAI_API_KEY=\"sk-oa\"\n")
+-- the name prefix: in the cloud-init's file, never in the Linux one
+#guard renderAnswers (answersFile ((.namePrefix, b!"k7m2qx") :: pub b!"claude-subscription") false false)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"claude-subscription\"\nSETUP_PAGE_ORIGIN=\"https://example.github.io\"\nSUSLIK_NAME_PREFIX=\"k7m2qx\"\n")
+#guard renderAnswers (linuxAnswersFile ((.namePrefix, b!"k7m2qx") :: pub b!"claude-subscription") false)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"claude-subscription\"\n")
 -- what the installer reads back from the rendered file
 #guard (renderAnswers (answersFile (pub b!"anthropic-key") false true)).map parseEnvModel
   = some [ (b!"OWNER_NAME", zoe), (b!"OWNER_TZ", b!"Europe/Berlin")

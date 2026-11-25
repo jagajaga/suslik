@@ -23,6 +23,14 @@ export function newSetupCode() {
   return base32(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+// The install's name prefix (contract §1, SUSLIK_NAME_PREFIX): six lower-case base32 characters,
+// so the server's name <prefix>-<dashed-ip>.sslip.io, and its certificate, are its own even when
+// the provider hands out an address an earlier server had.
+export function newNamePrefix(fill) {
+  const rng = fill ?? ((a) => crypto.getRandomValues(a));
+  return base32(rng(new Uint8Array(4))).slice(0, 6).toLowerCase();
+}
+
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 // RFC 4648 base64 to bytes; padding and whitespace are skipped (the page's #gate-wasm block).

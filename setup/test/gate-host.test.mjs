@@ -44,7 +44,10 @@ function fakeFetch() {
 }
 
 // Events that bring the gate to one pending Hetzner `create` (vector 0 up to its response).
-const toCreate = vectors[0].events.slice(0, 10).map((h) => decodeEventForTest(hexToBytes(h)));
+const vector0 = vectors[0].events.map((h) => decodeEventForTest(hexToBytes(h)));
+// The create's answer follows the create itself.
+const answerAt = vector0.findIndex((e) => e !== null && e.kind === 'create') + 1;
+const toCreate = vector0.slice(0, answerAt);
 
 async function gateAtCreate() {
   const f = fakeFetch();
@@ -121,10 +124,10 @@ test('host refuses response events from page code', async () => {
 
 test('the answer to a request goes back to the gate', async () => {
   const { calls, out } = await gateAtCreate();
-  const answer = decodeEventForTest(hexToBytes(vectors[0].events[10]));
+  const answer = vector0[answerAt];
   calls[0].resolve(new Response(answer.body, { status: answer.status }));
   await settle();
-  assert.deepEqual(out, decodeOutput(hexToBytes(vectors[0].outputs[10])));
+  assert.deepEqual(out, decodeOutput(hexToBytes(vectors[0].outputs[answerAt])));
 });
 
 test('redirects are errors', async () => {

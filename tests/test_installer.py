@@ -843,6 +843,12 @@ def test_fallback_name():
     assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "203-0-113-7.nip.io"})["SUSLIK_FALLBACK_NAME"] == \
         "203-0-113-7.sslip.io"
     assert ins.fallback_name("") == ""
+    # the install's name prefix (setup_boot.sslip_name) stays in the twin
+    assert ins.fallback_name("k7m2qx-203-0-113-7.sslip.io") == "k7m2qx-203-0-113-7.nip.io"
+    assert ins.fallback_name("k7m2qx-203-0-113-7.nip.io") == "k7m2qx-203-0-113-7.sslip.io"
+    for other in ("k7m-203-0-113-7.sslip.io", "a.k7m2qx-203-0-113-7.sslip.io", "k7m2qx-203-0-113.sslip.io",
+                  "K7M2QX-203-0-113-7.sslip.io", "k7m2qx-203-0-113-7.sslip.io.evil.example"):
+        assert ins.fallback_name(other) == "", other
 
 
 def test_public_settings_follow_the_name_and_tls_mode():

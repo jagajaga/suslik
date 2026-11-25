@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import re
 import stat
 
 import pytest
@@ -67,9 +68,15 @@ class Fake:
 
 
 class World:
-    def __init__(self, tmp_path, names=("203-0-113-7.sslip.io",), cloud=None, signin=None, key_status=(200,),
-                 models=None):
+    def __init__(self, tmp_path, names=("k7m2qx-203-0-113-7.sslip.io",), cloud=None, signin=None, key_status=(200,),
+                 models=None, prefix="k7m2qx"):
         self.tmp = tmp_path
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        # setup.sh keeps the install's name prefix here before it hands over (a Linux run has no answers yet)
+        prefix_file = tmp_path / "etc" / "name-prefix"
+        if prefix is not None:
+            prefix_file.parent.mkdir(parents=True, exist_ok=True)
+            prefix_file.write_text(prefix + "\n")
         self.state = tmp_path / "state"
         self.state.mkdir()
         self.fake = Fake()
@@ -90,6 +97,7 @@ class World:
                             signin=signin or (lambda *a: self.signed.append(a[0]) or self.signed_at.append(len(self.fake.calls))),
                             chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
                             root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud),
+                            prefix_file=str(prefix_file),
                             key_check=self.check_key, spawn=lambda fn: fn(), model_http=self.model_http)
 
     def model_http(self, method, url, headers, body):
@@ -115,10 +123,13 @@ class World:
 
 
 ANSWERS = f"OWNER_NAME=Sam\nOWNER_TZ=Europe/Berlin\nAI_PROVIDER=anthropic-key\nANTHROPIC_API_KEY={ANTHROPIC}\n"
+# A cloud-init's answers: the page's name prefix with them (contract §1).
+CLOUD_ANSWERS = ANSWERS + "SUSLIK_NAME_PREFIX=k7m2qx\n"
 
 
 def test_sslip_name_and_private_addresses():
     assert sb.sslip_name("203.0.113.7") == "203-0-113-7.sslip.io"
+    assert sb.sslip_name("203.0.113.7", "k7m2qx") == "k7m2qx-203-0-113-7.sslip.io"
     for src in ("10.0.0.5", "192.168.1.2", "172.16.0.9", "100.64.1.1", "127.0.0.1", "169.254.3.3"):
         with pytest.raises(sb.BootError, match="public IPv4"):
             sb.public_ipv4(lambda argv, input=None, s=src: (0, f"1.1.1.1 via x dev eth0 src {s} uid 0\n"))
@@ -163,17 +174,18 @@ def test_the_public_python_is_only_what_compose_pins(tmp_path):
 
 
 def test_certificate_serves_status_through_the_boot_edge(tmp_path):
-    w = World(tmp_path, cloud=ANSWERS)
+    w = World(tmp_path, cloud=CLOUD_ANSWERS, prefix="abcd23")
     w.boot.certificate()
     cf = (w.private / "edge" / "Caddyfile").read_text()
-    assert "203-0-113-7.sslip.io" in cf and "respond 503" in cf and "suslik-gateway" not in cf
+    assert "k7m2qx-203-0-113-7.sslip.io, k7m2qx-203-0-113-7.nip.io" in cf and "respond 503" in cf
+    assert "suslik-gateway" not in cf
     status_run = next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
     for want in ("--read-only", "--network", "suslik-setup", "setup-status", "1234:1235"):
         assert want in status_run
     assert "SETUP_PAGE_ORIGIN=https://jagajaga.github.io" in status_run
     edge = next(c for c in w.fake.calls if "suslik-setup-edge" in c and "run" in c)
     assert "80:80" in edge and "443:443" in edge
-    assert w.boot.server_name == "203-0-113-7.sslip.io"
+    assert w.boot.server_name == "k7m2qx-203-0-113-7.sslip.io"
 
 
 def test_external_tls_serves_status_on_loopback(tmp_path):
@@ -187,16 +199,16 @@ def test_external_tls_serves_status_on_loopback(tmp_path):
 
 
 def test_server_url_is_the_name_that_has_a_certificate(tmp_path):
-    w = World(tmp_path, cloud=ANSWERS, names=("203-0-113-7.nip.io",))
+    w = World(tmp_path, cloud=ANSWERS, names=("k7m2qx-203-0-113-7.nip.io",))
     w.boot.run_from("certificate")
-    assert w.setup.status(0)["result"]["server_url"] == "https://203-0-113-7.nip.io"
+    assert w.setup.status(0)["result"]["server_url"] == "https://k7m2qx-203-0-113-7.nip.io"
 
 
-@pytest.mark.parametrize("cloud", [ANSWERS, ANSWERS + "SUSLIK_PUBLIC_NAME=203-0-113-7.sslip.io\n"])
+@pytest.mark.parametrize("cloud", [ANSWERS, CLOUD_ANSWERS, ANSWERS + "SUSLIK_PUBLIC_NAME=k7m2qx-203-0-113-7.sslip.io\n"])
 def test_the_name_with_a_certificate_becomes_the_public_name_for_the_install(tmp_path, cloud):
     """The gateway's origin (pair page buttons, pair response, ./install module login suslik) is
     https://SUSLIK_PUBLIC_NAME: it must be the name that got the certificate, not its twin (R18)."""
-    w = World(tmp_path, cloud=cloud, names=("203-0-113-7.nip.io",))
+    w = World(tmp_path, cloud=cloud, names=("k7m2qx-203-0-113-7.nip.io",))
     seen = []
     def peek(argv):
         if "--answers" in argv:
@@ -204,9 +216,11 @@ def test_the_name_with_a_certificate_becomes_the_public_name_for_the_install(tmp
         return None
     w.fake.rules.append((lambda a: True, peek))
     w.boot.run_from("certificate")
-    assert seen and all(a["SUSLIK_PUBLIC_NAME"] == "203-0-113-7.nip.io" for a in seen)
-    assert installer.public_settings(seen[-1])["SUSLIK_FALLBACK_NAME"] == "203-0-113-7.sslip.io"
-    assert w.setup.status(0)["result"]["server_url"] == "https://203-0-113-7.nip.io"
+    assert seen and all(a["SUSLIK_PUBLIC_NAME"] == "k7m2qx-203-0-113-7.nip.io" for a in seen)
+    # the prefix is in the name, not a setting of its own
+    assert all("SUSLIK_NAME_PREFIX" not in a for a in seen)
+    assert installer.public_settings(seen[-1])["SUSLIK_FALLBACK_NAME"] == "k7m2qx-203-0-113-7.sslip.io"
+    assert w.setup.status(0)["result"]["server_url"] == "https://k7m2qx-203-0-113-7.nip.io"
 
 
 def test_no_certificate_in_ten_minutes_fails_the_step(tmp_path):
@@ -366,7 +380,7 @@ def test_result_has_the_contract_fields(tmp_path, monkeypatch):
     assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph", "features_off"}
     assert set(r["owner"]) == {"username", "password", "totp_uri"}
     assert r["graph"] in ("on", "off-no-openai-key")
-    assert r["server_url"] == "https://203-0-113-7.sslip.io"
+    assert r["server_url"] == "https://k7m2qx-203-0-113-7.sslip.io"
     assert w.setup.status(0)["done"] is True
 
 
@@ -429,7 +443,8 @@ def test_main_writes_the_code_hash_and_deletes_the_code_file(tmp_path):
     cloud = tmp_path / "a.env"
     cloud.write_text(ANSWERS)
     sb.main(["--state", str(state), "--code-file", str(codefile)], run=fake, connect=lambda *a, **k: None,
-            sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"), key_check=lambda url, headers: 200)
+            sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"), key_check=lambda url, headers: 200,
+            prefix_file=str(tmp_path / "name-prefix"))
     import hashlib
     assert (state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
     assert not codefile.exists()
@@ -542,7 +557,7 @@ def test_a_provider_the_sign_in_refuses_is_asked_again_from_the_install(tmp_path
 
 def test_a_failure_not_caused_by_the_answers_keeps_them(tmp_path):
     w = World(tmp_path, cloud=ANSWERS)
-    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    w.boot.server_name = w.boot.public_name = "k7m2qx-203-0-113-7.sslip.io"
     fails = {"n": 0}
     def once(argv):
         if "build" in argv and fails["n"] == 0:
@@ -1072,3 +1087,49 @@ def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
 def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
     for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(status.FEATURE_KEYS):
         assert installer.is_secret(name), name
+
+
+# -- the install's name prefix (run 45667015926: Let's Encrypt's 5 certificates a week for one exact name
+# were used up by servers that got the same address) ------------------------------------------------
+
+def test_name_prefix_comes_from_the_answers_and_is_kept(tmp_path):
+    path = str(tmp_path / "etc" / "name-prefix")
+    assert sb.name_prefix({"SUSLIK_NAME_PREFIX": "k7m2qx"}, path) == "k7m2qx"
+    assert open(path).read() == "k7m2qx\n"
+    assert oct(os.stat(path).st_mode & 0o777) == "0o644"
+    # a later run without answers (setup run again on this machine) keeps it
+    assert sb.name_prefix({}, path) == "k7m2qx"
+    # the page's prefix wins: it polls the name the cloud-init made
+    assert sb.name_prefix({"SUSLIK_NAME_PREFIX": "abcd23"}, path) == "abcd23"
+    assert sb.name_prefix({}, path) == "abcd23"
+
+
+def test_name_prefix_is_made_once_when_there_is_none(tmp_path):
+    path = str(tmp_path / "name-prefix")
+    made = sb.name_prefix({}, path)
+    assert re.fullmatch(r"[a-z2-7]{6}", made)
+    assert sb.name_prefix({}, path) == made
+    assert len({sb.new_name_prefix() for _ in range(50)}) > 45
+    # a bad prefix in the answers or the file is never used
+    for bad in ("", "abc", "ABCDEF", "k7m2-qx", "a" * 17, "k7m2qx\nX=1"):
+        (tmp_path / "bad").write_text(bad)
+        got = sb.name_prefix({"SUSLIK_NAME_PREFIX": bad}, str(tmp_path / "bad"))
+        assert got != bad and re.fullmatch(r"[a-z2-7]{6}", got)
+
+
+def test_a_second_run_on_the_same_machine_keeps_the_name(tmp_path):
+    """setup run again (after a failure, with a new code) asks for the same name: no new certificate."""
+    names = []
+    for run in range(2):
+        cloud = ANSWERS if run else CLOUD_ANSWERS
+        w = World(tmp_path / str(run), cloud=cloud, names=("k7m2qx-203-0-113-7.sslip.io",), prefix=None)
+        w.boot.prefix_file = str(tmp_path / "etc" / "name-prefix")
+        w.boot.certificate()
+        names.append(w.boot.server_name)
+    assert names == ["k7m2qx-203-0-113-7.sslip.io"] * 2
+
+
+def test_the_merged_answers_drop_the_prefix():
+    m = sb.merge_answers({"OWNER_NAME": "Sam", "SUSLIK_NAME_PREFIX": "k7m2qx"}, "k7m2qx-203-0-113-7.sslip.io",
+                         "https://page.example")
+    assert "SUSLIK_NAME_PREFIX" not in m and m["SUSLIK_PUBLIC_NAME"] == "k7m2qx-203-0-113-7.sslip.io"

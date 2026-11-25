@@ -30,6 +30,13 @@ them rests on an axiom other than `propext`, `Classical.choice` and `Quot.sound`
 - `cloud_init_note_local`: for Other provider, `renderCloudInit` sends no request and changes nothing; its cloud-init note, secrets filled in, goes back only to the page, and neither the cloud token nor the sign-in code can change a byte of it (see below).
 - `output_roundtrip`: `decodeOutput` reads back exactly the items `encodeOutput` wrote (when every length fits its `u32`).
 
+A server destination is `<prefix>-<dashed-ip>.sslip.io` or its nip.io twin (`Dest.server`): the
+install's name prefix, from the `SUSLIK_NAME_PREFIX` answer (Cloud, and the cloud-init for another
+provider) or the typed address (Linux), keeps its certificate name its own on a reused address.
+The wildcard services resolve such a name to the address in it whatever the prefix, so
+`step_dest_allowed` constrains the address; every destination's host, any prefix included, is
+well formed (`url_host`) and allowed by `connect-src` (`gate_dest_in_csp`).
+
 ## The WebAssembly module
 
 `wasm/build.sh` builds `.lake/build/gate.wasm` and writes `.lake/build/connect-src.txt` (the
@@ -108,7 +115,7 @@ What this defends against, and what it does not:
 The theorems hold of the Lean model and of the bytes `stepBytes` returns. They do not cover:
 
 - the browser: its CSP (`connect-src`) and its WebAssembly enforcement. `connect-src` limits the
-  page to the two provider APIs and to any IP under `*.sslip.io` and `*.nip.io`; which key goes to
+  page to the two provider APIs and to any name under `*.sslip.io` and `*.nip.io`; which key goes to
   which of those is the gate's decision, not the browser's;
 - Lean's compiler, which turns the proved functions into C;
 - wasi-sdk's clang and wasm-ld (pinned by sha256 in `wasm/TOOLCHAIN`), which turn that C into

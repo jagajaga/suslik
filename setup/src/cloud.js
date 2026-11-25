@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Cloud card: pick Hetzner, DigitalOcean or another provider, check a token, pick a region and
 // a size, create the server. Everything that touches the network goes through the injected gate api.
-import { newSetupCode } from './base32.js';
+import { newNamePrefix, newSetupCode } from './base32.js';
 import { defaultSize, doCatalog, hetznerCatalog, parseBody, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
 import { block, button, card, codeBlock, field, message, para, selectField, setOptions } from './ui.js';
@@ -76,7 +76,7 @@ export function createRejected(status) {
 
 // What the gate must be told again after a reload so Resume and Delete reach the right provider.
 export function resumeContext(known) {
-  return { provider: known.provider, setupCode: known.setupCode };
+  return { provider: known.provider, setupCode: known.setupCode, namePrefix: known.namePrefix ?? null };
 }
 
 // The card's phases and what moves between them. Unknown events leave the phase alone.
@@ -123,6 +123,7 @@ export function renderCloud(deps) {
   const forget = deps.clearResume ?? clearResume;
   const makeName = deps.newName ?? newServerName;
   const makeCode = deps.newCode ?? newSetupCode;
+  const makePrefix = deps.newPrefix ?? newNamePrefix;
   // A fresh gate (main.js: reset plus the release). Every send below starts from one, so the
   // gate's provider is the one on screen and nothing typed earlier rides along.
   const resetGate = deps.resetGate ?? (() => {});
@@ -183,6 +184,9 @@ export function renderCloud(deps) {
     resetGate();
     api.chooseCloud(provider);
     if (server !== null && server.setupCode) api.setSecret('setupCode', server.setupCode);
+    // The server's name is <prefix>-<dashed-ip>.sslip.io: the gate polls the name the
+    // cloud-init gave the server.
+    if (server !== null && server.namePrefix) api.setAnswer('namePrefix', server.namePrefix);
   }
 
   function sendToken(next) {
@@ -373,7 +377,7 @@ export function renderCloud(deps) {
   function create() {
     if (size === '' || region === '' || !answersReady() || phase !== 'ready') return;
     // One name and one setup code per server that may exist: a record still held is reused.
-    const record = server ?? { provider, serverId: null, serverName: makeName(), setupCode: makeCode(), createdAt: new Date().toISOString() };
+    const record = server ?? { provider, serverId: null, serverName: makeName(), setupCode: makeCode(), namePrefix: makePrefix(), createdAt: new Date().toISOString() };
     store(record);
     server = record;
     holds(true);
@@ -415,6 +419,9 @@ export function renderCloud(deps) {
         api.chooseLinux();
         api.setSecret('setupCode', makeCode());
         if (api.sendAnswers) api.sendAnswers();
+        // The server made from this cloud-init is <prefix>-<ip>: the IP address typed below
+        // is polled under this prefix.
+        api.setAnswer('namePrefix', makePrefix());
         const refused = attempt(() => api.renderCloudInit());
         if (refused !== null) fail(refusalCopy(refused));
       }, { testid: 'cloud-init-show', disabled: !answersReady() }));
@@ -567,6 +574,7 @@ export function renderCloud(deps) {
     const ctx = resumeContext(known);
     api.chooseCloud(ctx.provider);
     if (ctx.setupCode) api.setSecret('setupCode', ctx.setupCode);
+    if (ctx.namePrefix) api.setAnswer('namePrefix', ctx.namePrefix);
     holds(true);
   }
   if (deps.onAnswersChange) deps.onAnswersChange(answersChanged);

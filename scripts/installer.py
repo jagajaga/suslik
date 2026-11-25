@@ -303,8 +303,9 @@ def validate_settings(s: dict[str, str]) -> list[str]:
 
 
 def fallback_name(name: str) -> str:
-    """a-b-c-d.sslip.io <-> a-b-c-d.nip.io (the same address under the other wildcard service); else ''."""
-    m = re.fullmatch(r"([0-9]+(?:-[0-9]+){3})\.(sslip|nip)\.io", name)
+    """<prefix>-a-b-c-d.sslip.io <-> <prefix>-a-b-c-d.nip.io (the same address under the other wildcard
+    service; the install's name prefix is optional); else ''."""
+    m = re.fullmatch(r"((?:[a-z0-9]{4,16}-)?[0-9]+(?:-[0-9]+){3})\.(sslip|nip)\.io", name)
     return f"{m.group(1)}.{'nip' if m.group(2) == 'sslip' else 'sslip'}.io" if m else ""
 
 

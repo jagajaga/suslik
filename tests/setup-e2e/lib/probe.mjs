@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // From outside, what a new server answers when setup goes wrong and it cannot be looked into (the
-// cloud server has no key of ours): a TLS handshake for each of its two names (<ip>.sslip.io and
-// its fallback <ip>.nip.io) and a plain HTTP request. Only outcomes: who issued the certificate,
+// cloud server has no key of ours): a TLS handshake for each of its two names
+// (<prefix>-<ip>.sslip.io and its fallback <prefix>-<ip>.nip.io) and a plain HTTP request. Only outcomes: who issued the certificate,
 // an error code, a status. Run 45551631078: a cloud server whose HTTPS failed with "internal
 // error" for 20 minutes, which is what Caddy answers when it holds no certificate for the name.
 import http from 'node:http';
 import tls from 'node:tls';
 
-const dashedOf = (address) => /^https:\/\/(\d+-\d+-\d+-\d+)\.(?:sslip|nip)\.io/.exec(address)?.[1] ?? null;
+// The server's first label (<prefix>-<a-b-c-d>, the prefix optional) and its dashed address.
+const nameOf = (address) => {
+  const m = /^https:\/\/((?:[a-z0-9]{4,16}-)?(\d+-\d+-\d+-\d+))\.(?:sslip|nip)\.io/.exec(address);
+  return m ? {label: m[1], dashed: m[2]} : null;
+};
 
 function handshake(ip, servername, timeoutMs) {
   return new Promise((resolve) => {
@@ -36,12 +40,12 @@ function plain(ip, timeoutMs) {
 }
 
 export async function probeServer(address, {timeoutMs = 10_000} = {}) {
-  const dashed = dashedOf(address);
-  if (!dashed) return ['probe: no address to probe'];
-  const ip = dashed.replaceAll('-', '.');
+  const name = nameOf(address);
+  if (!name) return ['probe: no address to probe'];
+  const ip = name.dashed.replaceAll('-', '.');
   return [
-    `probe: https, name <ip>.sslip.io: ${await handshake(ip, `${dashed}.sslip.io`, timeoutMs)}`,
-    `probe: https, name <ip>.nip.io: ${await handshake(ip, `${dashed}.nip.io`, timeoutMs)}`,
+    `probe: https, name <name>.sslip.io: ${await handshake(ip, `${name.label}.sslip.io`, timeoutMs)}`,
+    `probe: https, name <name>.nip.io: ${await handshake(ip, `${name.label}.nip.io`, timeoutMs)}`,
     `probe: http port 80: ${await plain(ip, timeoutMs)}`,
   ];
 }

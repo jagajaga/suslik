@@ -26,22 +26,24 @@ address, with the facts each property needs. One lemma per event function shows 
 
 def Dest.isServer : Dest → Bool
   | .provider _ => false
-  | .server _ _ => true
+  | .server _ _ _ => true
 
-/-- Property 1: the destinations the gate may contact in state `s`. -/
+/-- Property 1: the destinations the gate may contact in state `s`. A server destination is
+its address: the name prefix and the wildcard service are free, as the services resolve every
+such name to the address in it. -/
 def MayContact (s : State) : Dest → Prop
   | .provider p => s.mode = .cloud p
-  | .server ip _ => ∃ srv, s.server = some srv ∧ srv.ip = some ip
+  | .server _ ip _ => ∃ srv, s.server = some srv ∧ srv.ip = some ip
 
 /-- Property 2: where each secret may go, in mode `m`. -/
 def SecretKind.AllowedTo (m : Mode) : SecretKind → Dest → Prop
   | .cloudToken,   d => ∃ p, d = .provider p
   | .fetchToken,   d => ∃ p, d = .provider p
-  | .signinCode,   d => ∃ ip dom, d = .server ip dom
-  | .anthropicKey, d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ ip dom, d = .server ip dom)
-  | .openaiKey,    d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ ip dom, d = .server ip dom)
+  | .signinCode,   d => ∃ pre ip dom, d = .server pre ip dom
+  | .anthropicKey, d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ pre ip dom, d = .server pre ip dom)
+  | .openaiKey,    d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ pre ip dom, d = .server pre ip dom)
   | .setupCode,    _ => True
-  | .feature _,    d => ∃ ip dom, d = .server ip dom
+  | .feature _,    d => ∃ pre ip dom, d = .server pre ip dom
 
 /-! ## Secrets in parts
 
@@ -76,11 +78,12 @@ theorem request_secrets {k : SecretKind} (p : Provider) (id : UInt32) (c : Call)
     simp_all [Provider.request, Request.secrets, headerSecrets, authHeader, createBody,
       Part.secretsList, Part.secrets]
 
-theorem serverRequest_dest (ip d id) (c : ServerCall) : (serverRequest ip d id c).dest = .server ip d := by
+theorem serverRequest_dest (pre ip d id) (c : ServerCall) :
+    (serverRequest pre ip d id c).dest = .server pre ip d := by
   cases c <;> rfl
 
-theorem serverRequest_secrets {k : SecretKind} (ip d id) (c : ServerCall)
-    (h : k ∈ (serverRequest ip d id c).secrets) :
+theorem serverRequest_secrets {k : SecretKind} (pre ip d id) (c : ServerCall)
+    (h : k ∈ (serverRequest pre ip d id c).secrets) :
     k = .setupCode ∨ k = .signinCode ∨ (∃ f, c = .answers f ∧ k ∈ Part.secretsList f)
       ∨ ∃ f, c = .keys f ∧ k ∈ Part.secretsList f := by
   cases c <;>
@@ -88,7 +91,8 @@ theorem serverRequest_secrets {k : SecretKind} (ip d id) (c : ServerCall)
       Part.secretsList, Part.secrets]
   all_goals rcases h with h | h <;> simp [h]
 
-theorem serverRequest_path (ip d id) (c : ServerCall) : PathOk (serverRequest ip d id c).path := by
+theorem serverRequest_path (pre ip d id) (c : ServerCall) :
+    PathOk (serverRequest pre ip d id c).path := by
   cases c <;> rfl
 
 theorem pathOk_append (pre rest : Bytes) (hp : PathOk pre) (hr : ∀ x ∈ rest, isPathByte x = true) :
@@ -146,13 +150,13 @@ inductive Sent (s s' : State) : Request → Prop
         k ≠ .signinCode ∧ ∀ x, k ≠ .feature x)
       (hcreate : ∀ a, c = .create a → s.createIssued = false ∧ s'.createIssued = true) :
       Sent s s' (p.request id c)
-  | server (ip : IPv4) (d : ServerDomain) (id : UInt32) (c : ServerCall) (srv : ServerRef)
+  | server (pre : Bytes) (ip : IPv4) (d : ServerDomain) (id : UInt32) (c : ServerCall) (srv : ServerRef)
       (hshown : s.serverShown = true) (hsrv : s.server = some srv) (hip : srv.ip = some ip)
       (hsame : s'.server = s.server)
       (hans : ∀ f, c = .answers f →
         s'.mode = .linux ∧ ∀ k ∈ Part.secretsList f, k = .anthropicKey ∨ k = .openaiKey)
       (hkeys : ∀ f, c = .keys f → ∀ k ∈ Part.secretsList f, ∃ x, k = .feature x) :
-      Sent s s' (serverRequest ip d id c)
+      Sent s s' (serverRequest pre ip d id c)
 
 def AllSent (s : State) (o : Out) : Prop := ∀ r ∈ o.2.1, Sent s o.1 r
 
@@ -162,8 +166,8 @@ theorem Sent.mono {s t u : State} {r : Request} (h : Sent s t r) (hm : u.mode = 
   | provider p id c hm₀ hm' hok hsec hcreate =>
     exact .provider p id c hm₀ (hm.trans hm') hok hsec
       (fun a ha => ⟨(hcreate a ha).1, hc.trans (hcreate a ha).2⟩)
-  | server ip d id c srv hshown hsrv hip hsame hans hkeys =>
-    exact .server ip d id c srv hshown hsrv hip (hs.trans hsame)
+  | server pre ip d id c srv hshown hsrv hip hsame hans hkeys =>
+    exact .server pre ip d id c srv hshown hsrv hip (hs.trans hsame)
       (fun f hf => ⟨hm.trans (hans f hf).1, (hans f hf).2⟩) hkeys
 
 theorem allSent_nil (s t : State) (ns : List Note) : AllSent s (t, [], ns) := by
@@ -216,7 +220,7 @@ theorem sendServer_sent (s : State) (ip : IPv4) (c : ServerCall) (u : State)
   intro r hr
   simp only [sendServer, List.mem_singleton] at hr
   subst hr
-  exact .server ip _ _ c srv hshown hsrv hsip hu hans hkeys
+  exact .server _ ip _ _ c srv hshown hsrv hsip hu hans hkeys
 
 /-! ## Per event -/
 
@@ -435,14 +439,14 @@ theorem step_dest_allowed (h : step s e = (s', rs, ns)) : ∀ r ∈ rs, MayConta
   intro r hr
   cases sent_of_step h r hr with
   | provider p id c _ hm' => rw [request_dest]; exact hm'
-  | server ip d id c srv _ hsrv hip hsame =>
+  | server pre ip d id c srv _ hsrv hip hsame =>
     rw [serverRequest_dest]; exact ⟨srv, hsame.trans hsrv, hip⟩
 
 theorem step_paths_ok (h : step s e = (s', rs, ns)) : ∀ r ∈ rs, PathOk r.path := by
   intro r hr
   cases sent_of_step h r hr with
   | provider p id c _ _ hok => exact request_path p id c hok
-  | server ip d id c => exact serverRequest_path ip d id c
+  | server pre ip d id c => exact serverRequest_path pre ip d id c
 
 theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = true := by
   rw [csp_iff_allowlist]
@@ -451,16 +455,16 @@ theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = tr
     cases p
     · exact ⟨⟨providerHost .hetzner, false⟩, by simp [allowlist], by rfl⟩
     · exact ⟨⟨providerHost .digitalocean, false⟩, by simp [allowlist], by rfl⟩
-  | server ip dom =>
+  | server pre ip dom =>
     have hm : ∀ r : HostRule, r.wildcard = true → r.host = serverSuffix dom →
-        r.matches (Dest.server ip dom).host = true := by
+        r.matches (Dest.server pre ip dom).host = true := by
       intro r hw hh
-      have : Bytes.stripSuffix (Lst.append b!"." r.host) (Dest.server ip dom).host
-          = some ip.dashed := by
+      have : Bytes.stripSuffix (Lst.append b!"." r.host) (Dest.server pre ip dom).host
+          = some (prefixLabel pre ++ ip.dashed) := by
         rw [Bytes.stripSuffix_eq_some, hh]; simp [Dest.host]
       simp only [HostRule.matches, hw, ↓reduceIte, this]
-      cases hd : ip.dashed with
-      | nil => exact absurd hd (dashed_ne_nil ip)
+      cases hd : prefixLabel pre ++ ip.dashed with
+      | nil => exact absurd hd (serverLabel_ok pre ip).1
       | cons => rfl
     cases dom
     · exact ⟨_, by simp [allowlist], hm ⟨serverSuffix .sslip, true⟩ rfl rfl⟩
@@ -482,17 +486,17 @@ theorem step_secrets_placed (h : step s e = (s', rs, ns)) :
     rcases request_secrets p id c hk with rfl | ⟨a, rfl, ha⟩
     · exact ⟨by decide, fun x => by simp⟩
     · exact hsec a rfl k ha
-  | server ip d id c srv _ _ _ _ hans hkeys =>
+  | server pre ip d id c srv _ _ _ _ hans hkeys =>
     rw [serverRequest_dest]
-    rcases serverRequest_secrets ip d id c hk with rfl | rfl | ⟨f, rfl, hf⟩ | ⟨f, rfl, hf⟩
+    rcases serverRequest_secrets pre ip d id c hk with rfl | rfl | ⟨f, rfl, hf⟩ | ⟨f, rfl, hf⟩
     · trivial
-    · exact ⟨ip, d, rfl⟩
+    · exact ⟨pre, ip, d, rfl⟩
     · obtain ⟨hl, hks⟩ := hans f rfl
       rcases hks k hf with rfl | rfl
-      · exact .inr ⟨hl, ip, d, rfl⟩
-      · exact .inr ⟨hl, ip, d, rfl⟩
+      · exact .inr ⟨hl, pre, ip, d, rfl⟩
+      · exact .inr ⟨hl, pre, ip, d, rfl⟩
     · obtain ⟨x, rfl⟩ := hkeys f rfl k hf
-      exact ⟨ip, d, rfl⟩
+      exact ⟨pre, ip, d, rfl⟩
 
 /-! ## Property 3 -/
 
@@ -501,7 +505,7 @@ theorem server_shown_before_request (h : step s e = (s', rs, ns)) :
   intro r hr hd
   cases sent_of_step h r hr with
   | provider p id c => rw [request_dest] at hd; cases hd
-  | server ip d id c srv hshown _ _ hsame => exact ⟨hshown, hsame⟩
+  | server pre ip d id c srv hshown _ _ hsame => exact ⟨hshown, hsame⟩
 
 theorem at_most_one_create (hc : s.createIssued = true) :
     ∀ r ∈ (step s e).2.1, r.method ≠ .post ∨ r.dest.isServer := by
@@ -512,7 +516,7 @@ theorem at_most_one_create (hc : s.createIssued = true) :
     obtain ⟨a, rfl⟩ := request_post p id _ hp
     rw [(hcreate a rfl).1] at hc
     cases hc
-  | server ip d id c => rw [serverRequest_dest]; exact .inr rfl
+  | server pre ip d id c => rw [serverRequest_dest]; exact .inr rfl
 
 theorem create_sets_flag (h : step s e = (s', rs, ns)) (r : Request) (hr : r ∈ rs)
     (hp : r.method = .post) (hd : ¬ r.dest.isServer) : s'.createIssued = true := by
@@ -520,14 +524,19 @@ theorem create_sets_flag (h : step s e = (s', rs, ns)) (r : Request) (hr : r ∈
   | provider p id c _ _ _ _ hcreate =>
     obtain ⟨a, rfl⟩ := request_post p id _ hp
     exact (hcreate a rfl).2
-  | server ip d id c => rw [serverRequest_dest] at hd; exact absurd rfl hd
+  | server pre ip d id c => rw [serverRequest_dest] at hd; exact absurd rfl hd
 
 /-! ## The mode and the server change only where the event says -/
 
-theorem setServer_state (t : State) (srv : ServerRef) (d : ServerDomain) :
-    (setServer t srv d).1.mode = t.mode ∧
-      ((setServer t srv d).1.server = t.server ∨ (setServer t srv d).1.server = some srv) := by
-  unfold setServer; split <;> simp
+theorem setServer_state (t : State) (srv : ServerRef) (pre : Bytes) (d : ServerDomain) :
+    (setServer t srv pre d).1.mode = t.mode ∧
+      ((setServer t srv pre d).1.server = t.server ∨ (setServer t srv pre d).1.server = some srv) := by
+  unfold setServer
+  split
+  · split
+    · exact ⟨rfl, .inl rfl⟩
+    · exact ⟨rfl, .inl rfl⟩
+  · exact ⟨rfl, .inr rfl⟩
 
 /-- The mode and the server after an event other than a choice of mode, the user's typed
 address, and a response. -/
@@ -570,7 +579,7 @@ theorem onServerResponse_server (t : State) (p : Provider) (op : Op) (st : UInt1
   split
   · split
     · rename_i srv hsrv
-      rcases (setServer_state t srv .sslip).2 with h | h
+      rcases (setServer_state t srv _ .sslip).2 with h | h
       · exact .inl h
       · exact .inr (h.trans hsrv.symm)
     · exact .inl rfl
@@ -618,7 +627,9 @@ theorem onSetLinuxServer_state (s : State) (text : Bytes) :
   · rename_i hm
     split
     · split
-      · exact ⟨(setServer_state _ _ _).1, .inr hm⟩
+      · split
+        · exact ⟨(setServer_state _ _ _ _).1, .inr hm⟩
+        · exact ⟨rfl, .inl rfl⟩
       · exact ⟨rfl, .inl rfl⟩
     · exact ⟨rfl, .inl rfl⟩
   · exact ⟨rfl, .inl rfl⟩

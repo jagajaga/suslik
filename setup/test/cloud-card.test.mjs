@@ -39,7 +39,7 @@ function setup(known, extra = {}, refuse = {}) {
   const root = renderCloud({
     api, buildInfo: { release: 'v1.0.0' }, onLinux() {}, onCreated: (s) => created.push(s),
     loadResume: () => record, saveResume: (r) => { record = r; }, clearResume: () => { record = null; },
-    newName: () => 'suslik-ab12', newCode: () => 'C'.repeat(52), answersReady: () => true,
+    newName: () => 'suslik-ab12', newCode: () => 'C'.repeat(52), newPrefix: () => 'k7m2qx', answersReady: () => true,
     resetGate: () => calls.push(['reset']), later: (f, ms) => { const x = { f, ms }; timers.push(x); return () => { const i = timers.indexOf(x); if (i >= 0) timers.splice(i, 1); }; },
     onServerMaybe: (v) => maybe.push(v), ...extra,
   });
@@ -160,7 +160,28 @@ test('Create rebuilds the gate: provider, the checked token, the setup code, the
   const at = t.calls.length;
   t.root.find('cloud-create').fire('click');
   assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
+    ['setAnswer', 'namePrefix', 'k7m2qx'],
     ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers'], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
+  // the record keeps the prefix the cloud-init carries, for a reload to poll the same name
+  assert.equal(t.record().namePrefix, 'k7m2qx');
+});
+
+test('a reload restores the name prefix with the setup code, and again before Resume', () => {
+  const t = setup({ ...saved, namePrefix: 'abcd23' });
+  assert.deepEqual(t.calls, [['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', saved.setupCode],
+    ['setAnswer', 'namePrefix', 'abcd23']]);
+  typeToken(t, 'hz-token');
+  t.root.find('cloud-resume').fire('click');
+  assert.deepEqual(t.calls.slice(3), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', saved.setupCode],
+    ['setAnswer', 'namePrefix', 'abcd23'], ['setSecret', 'cloudToken', 'hz-token'], ['resume', '77', 'suslik-zz99']]);
+});
+
+test('Other provider: the cloud-init carries a fresh name prefix', () => {
+  const t = setup(null, { aiStep: () => document.createElement('div') });
+  t.root.find('provider-other').fire('click');
+  t.root.find('cloud-init-show').fire('click');
+  assert.deepEqual(t.calls.slice(-6), [['reset'], ['chooseLinux'], ['setSecret', 'setupCode', 'C'.repeat(52)],
+    ['sendAnswers'], ['setAnswer', 'namePrefix', 'k7m2qx'], ['renderCloudInit']]);
 });
 
 test('an answer the gate refuses does not count as a refused create: the record is kept', async () => {
@@ -191,12 +212,12 @@ test('a 401 while looking for a lost server stops the lookup and asks for a new 
   assert.match(t.root.text(), new RegExp('suslik-ab12 may have been created for this setup'));
   assert.equal(t.timers.length, 0);
   assert.deepEqual(t.record(), first);
-  // the new token resumes by name, with the same setup code
+  // the new token resumes by name, with the same setup code and name prefix
   typeToken(t, 'hz-new');
   const at = t.calls.length;
   t.root.find('cloud-resume').fire('click');
   assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
-    ['setSecret', 'cloudToken', 'hz-new'], ['resume', '', 'suslik-ab12']]);
+    ['setAnswer', 'namePrefix', 'k7m2qx'], ['setSecret', 'cloudToken', 'hz-new'], ['resume', '', 'suslik-ab12']]);
   t.handlers.serverKnown({ id: 9, name: 'suslik-ab12', host: '203.0.113.5' });
   assert.equal(t.created.length, 1);
 });

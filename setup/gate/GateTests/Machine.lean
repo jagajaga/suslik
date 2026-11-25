@@ -41,7 +41,7 @@ def ready (p : Provider) (ai : Bytes := b!"anthropic-key") : List Event :=
   [ .chooseCloud p, .secretSet .cloudToken, .secretSet .setupCode, .secretSet .anthropicKey
   , .setAnswer .ownerName zoe, .setAnswer .ownerTz b!"Europe/Berlin"
   , .setAnswer .aiProvider ai, .setAnswer .setupPageOrigin b!"https://example.github.io"
-  , .setRelease release false ]
+  , .setAnswer .namePrefix b!"k7m2qx", .setRelease release false ]
 
 def create : Event := .create b!"fsn1" b!"cx22" b!"suslik-ab12"
 def doCreate : Event := .create b!"fra1" b!"s-2vcpu-4gb" b!"suslik-ab12"
@@ -116,13 +116,23 @@ def refuses (e : Event) : Bool :=
 #guard !importCapOk b!"0%"
 #guard !importCapOk b!"20%%"
 #guard refuses (.setAnswer .importCap b!"5")
--- OWNER_NAME, OWNER_TZ and AI_PROVIDER are required; SETUP_PAGE_ORIGIN and the limit are not
+#guard refuses (.setAnswer .namePrefix b!"k7m")
+#guard refuses (.setAnswer .namePrefix b!"K7M2QX")
+#guard refuses (.setAnswer .namePrefix b!"k7m2-qx")
+#guard refuses (.setAnswer .namePrefix (List.replicate 17 97))
+#guard !refuses (.setAnswer .namePrefix b!"k7m2")
+#guard !refuses (.setAnswer .namePrefix (List.replicate 16 97))
+-- OWNER_NAME, OWNER_TZ, AI_PROVIDER and SUSLIK_NAME_PREFIX are required; SETUP_PAGE_ORIGIN and
+-- the limit are not
 def without (k : AnswerKey) : List Event :=
   (ready .hetzner).filter (fun | .setAnswer k' _ => k' != k | _ => true)
 #guard (posts (without .ownerName ++ [create])).isEmpty
 #guard (posts (without .ownerTz ++ [create])).isEmpty
 #guard (posts (without .aiProvider ++ [create])).isEmpty
 #guard (posts (without .setupPageOrigin ++ [create])).length = 1
+#guard (posts (without .namePrefix ++ [create])).isEmpty
+#guard ((notes (without .namePrefix ++ [create])).filterMap fun | .invalid w => some w | _ => none)
+  = [b!"name prefix"]
 -- slugs and the server name
 #guard (posts (ready .hetzner ++ [.create b!"fsn1" b!"cx22" b!"suslik-AB12"])).isEmpty
 #guard (posts (ready .hetzner ++ [.create b!"fsn1" b!"cx22" b!"suslik-ab123"])).isEmpty
@@ -182,7 +192,7 @@ def ipD : IPv4 := ⟨198, 51, 100, 9⟩
 #guard (final hetznerUp).server.map (·.id) = some b!"4711"
 #guard (final hetznerUp).server.map (·.name) = some b!"suslik-ab12"
 #guard (notes hetznerUp).filterMap Note.knownIp = [some ⟨203, 0, 113, 7⟩]
-#guard lastUrl (hetznerUp ++ [.serverShown ipH, .tick]) = some b!"https://203-0-113-7.sslip.io/setup/status"
+#guard lastUrl (hetznerUp ++ [.serverShown ipH, .tick]) = some b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"
 #guard ((reqs (hetznerUp ++ [.serverShown ipH, .tick])).getLast?.bind headers)
   = some [(b!"X-Setup-Code", b!"CODE")]
 
@@ -198,7 +208,7 @@ def doCreatedEvs : List Event := ready .digitalocean ++ [doCreate, .response 1 2
 def doUp : List Event := doCreatedEvs ++ [.tick, .response 2 200 doActive]
 #guard (final doUp).server.bind (·.ip) = some ⟨198, 51, 100, 9⟩
 #guard (notes doUp).filterMap Note.knownIp = [none, some ⟨198, 51, 100, 9⟩]
-#guard lastUrl (doUp ++ [.serverShown ipD, .tick]) = some b!"https://198-51-100-9.sslip.io/setup/status"
+#guard lastUrl (doUp ++ [.serverShown ipD, .tick]) = some b!"https://k7m2qx-198-51-100-9.sslip.io/setup/status"
 -- getServer stops once the address is known
 #guard lastUrl (doUp ++ [.tick]) = some b!"https://api.digitalocean.com/v2/droplets/3164494"
 #guard (reqs (doUp ++ [.tick])).length = 2
@@ -206,16 +216,16 @@ def doUp : List Event := doCreatedEvs ++ [.tick, .response 2 200 doActive]
 -- unanswered tick alternates sslip and nip
 def shown : List Event := hetznerUp ++ [.serverShown ipH]
 #guard (urls (shown ++ [.tick, .tick, .tick])).drop 1
-  = [ b!"https://203-0-113-7.sslip.io/setup/status", b!"https://203-0-113-7.nip.io/setup/status"
-    , b!"https://203-0-113-7.sslip.io/setup/status" ]
+  = [ b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"
+    , b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status" ]
 -- request 3 went to nip.io; once it answers 200, nip.io is kept
 #guard (urls (shown ++ [.tick, .tick, .response 3 200 statusRunning, .tick, .tick])).drop 3
-  = [b!"https://203-0-113-7.nip.io/setup/status", b!"https://203-0-113-7.nip.io/setup/status"]
+  = [b!"https://k7m2qx-203-0-113-7.nip.io/setup/status", b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"]
 -- 403 also settles the domain; a 502 or a network error does not
 #guard (urls (shown ++ [.tick, .response 2 403 [], .tick, .tick])).drop 2
-  = [b!"https://203-0-113-7.sslip.io/setup/status", b!"https://203-0-113-7.sslip.io/setup/status"]
+  = [b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"]
 #guard (urls (shown ++ [.tick, .response 2 502 [], .netError 1, .tick])).drop 2
-  = [b!"https://203-0-113-7.nip.io/setup/status"]
+  = [b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"]
 #guard (notes (shown ++ [.tick, .response 2 200 statusRunning])).getLast? matches some (.status 200 _)
 #guard (notes (shown ++ [.tick, .netError 2])).getLast? matches some (.status 0 _)
 
@@ -252,6 +262,9 @@ def lost : List Event := ready .hetzner ++ [create, .netError 1]
 
 /-! ## Linux -/
 
+def addr7 : Bytes := b!"https://k7m2qx-203-0-113-7.sslip.io"
+def addr8 : Bytes := b!"https://k7m2qx-203-0-113-8.sslip.io"
+
 def linux : List Event :=
   [ .chooseLinux, .secretSet .setupCode, .secretSet .anthropicKey
   , .setAnswer .ownerName zoe, .setAnswer .ownerTz b!"Europe/Berlin"
@@ -264,32 +277,61 @@ def linux : List Event :=
 #guard (final (linux ++ [.setLinuxServer b!"192.168.1.2"])).server.isNone
 #guard (notes (linux ++ [.setLinuxServer b!"192.168.1.2"])).any Note.isInvalid
 #guard (final (linux ++ [.setLinuxServer b!"https://192-168-1-2.sslip.io"])).server.isNone
--- the accepted forms
-#guard ([b!"203.0.113.7", b!" 203.0.113.7\n", b!"https://203-0-113-7.sslip.io",
-         b!"https://203-0-113-7.sslip.io/", b!"https://203-0-113-7.nip.io"].map fun t =>
+-- the accepted forms: the prefix setup.sh prints, or none
+#guard ([addr7, b!" https://k7m2qx-203-0-113-7.sslip.io\n", b!"https://k7m2qx-203-0-113-7.sslip.io/",
+         b!"https://k7m2qx-203-0-113-7.nip.io", b!"https://203-0-113-7.sslip.io",
+         b!"https://203-0-113-7.nip.io/"].map fun t =>
           (final (linux ++ [.setLinuxServer t])).server.bind (·.ip))
-  = List.replicate 5 (some ⟨203, 0, 113, 7⟩)
+  = List.replicate 6 (some ⟨203, 0, 113, 7⟩)
+#guard ([addr7, b!"https://k7m2qx-203-0-113-7.nip.io", b!"https://203-0-113-7.sslip.io"].map fun t =>
+          (final (linux ++ [.setLinuxServer t])).serverPrefix)
+  = [b!"k7m2qx", b!"k7m2qx", []]
 #guard ([b!"203.0.113", b!"http://203-0-113-7.sslip.io", b!"https://203.0.113.7.sslip.io",
          b!"https://203-0-113-7.sslip.io.evil.example", b!"https://203-0-113-7.sslip.io/x",
-         b!"https://x203-0-113-7.sslip.io"].all fun t =>
+         b!"https://x203-0-113-7.sslip.io", b!"https://k7m-203-0-113-7.sslip.io",
+         b!"https://K7M2QX-203-0-113-7.sslip.io", b!"https://k7m2qx-x-203-0-113-7.sslip.io",
+         b!"https://k7m2qx--203-0-113-7.sslip.io", b!"https://k7m2qx-203-0-113-7-1.sslip.io",
+         b!"https://k7m2qx.203-0-113-7.sslip.io", b!"https://k7m2qx-192-168-1-2.sslip.io"].all fun t =>
           (final (linux ++ [.setLinuxServer t])).server.isNone)
+-- a bare IP address names no prefix: refused, unless the cloud-init for another provider sent one
+#guard (final (linux ++ [.setLinuxServer b!"203.0.113.7"])).server.isNone
+#guard (notes (linux ++ [.setLinuxServer b!"203.0.113.7"])).any Note.isInvalid
+#guard ([b!"203.0.113.7", b!" 203.0.113.7\n"].map fun t =>
+          let f := final (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setLinuxServer t])
+          (f.server.bind (·.ip), f.serverPrefix))
+  = List.replicate 2 (some ⟨203, 0, 113, 7⟩, b!"k7m2qx")
+#guard lastUrl (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setLinuxServer b!"203.0.113.7",
+    .serverShown ipH, .tick]) = some b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"
+-- an invalid prefix answer does not count
+#guard (final (linux ++ [.setAnswer .namePrefix b!"K7", .setLinuxServer b!"203.0.113.7"])).server.isNone
 -- a new address hides the old one again
-#guard !(final (linux ++ [.setLinuxServer b!"203.0.113.7", .serverShown ipH, .setLinuxServer b!"203.0.113.8"])).serverShown
-#guard (final (linux ++ [.setLinuxServer b!"203.0.113.7", .serverShown ipH, .setLinuxServer b!"203.0.113.7"])).serverShown
+#guard !(final (linux ++ [.setLinuxServer addr7, .serverShown ipH, .setLinuxServer addr8])).serverShown
+#guard (final (linux ++ [.setLinuxServer addr7, .serverShown ipH, .setLinuxServer addr7])).serverShown
 -- a serverShown for the old address after the server changed does not enable polling
-#guard (reqs (linux ++ [.setLinuxServer b!"203.0.113.7", .serverShown ipH,
-    .setLinuxServer b!"203.0.113.8", .serverShown ipH, .tick])).isEmpty
-#guard !(final (linux ++ [.setLinuxServer b!"203.0.113.7", .serverShown ipH,
-    .setLinuxServer b!"203.0.113.8", .serverShown ipH])).serverShown
+#guard (reqs (linux ++ [.setLinuxServer addr7, .serverShown ipH,
+    .setLinuxServer addr8, .serverShown ipH, .tick])).isEmpty
+#guard !(final (linux ++ [.setLinuxServer addr7, .serverShown ipH,
+    .setLinuxServer addr8, .serverShown ipH])).serverShown
 -- the typed twin is polled first
+#guard lastUrl (linux ++ [.setLinuxServer b!"https://k7m2qx-203-0-113-7.nip.io/", .serverShown ipH, .tick])
+  = some b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"
 #guard lastUrl (linux ++ [.setLinuxServer b!"https://203-0-113-7.nip.io/", .serverShown ipH, .tick])
   = some b!"https://203-0-113-7.nip.io/setup/status"
+-- the same address under another prefix: still shown (the IP address on screen is the same),
+-- and the polls go to the new name, starting over at the typed service
+#guard (final (linux ++ [.setLinuxServer addr7, .serverShown ipH,
+    .setLinuxServer b!"https://abcd23-203-0-113-7.sslip.io"])).serverShown
+#guard (urls (linux ++ [.setLinuxServer addr7, .serverShown ipH, .tick, .response 1 200 statusRunning,
+    .setLinuxServer b!"https://abcd23-203-0-113-7.nip.io", .tick, .tick])).drop 1
+  = [b!"https://abcd23-203-0-113-7.nip.io/setup/status", b!"https://abcd23-203-0-113-7.sslip.io/setup/status"]
+#guard ((notes (linux ++ [.setLinuxServer addr7, .setLinuxServer b!"https://abcd23-203-0-113-7.sslip.io"])).filter
+  Note.isServerKnown).length = 1
 -- linux answers: once, to the shown server, without SETUP_PAGE_ORIGIN
-def linuxShown : List Event := linux ++ [.setLinuxServer b!"203.0.113.7", .serverShown ipH]
+def linuxShown : List Event := linux ++ [.setLinuxServer addr7, .serverShown ipH]
 #guard (reqs (linuxShown ++ [.sendLinuxAnswers, .sendLinuxAnswers])).length = 1
-#guard (reqs (linux ++ [.setLinuxServer b!"203.0.113.7", .sendLinuxAnswers])).isEmpty
+#guard (reqs (linux ++ [.setLinuxServer addr7, .sendLinuxAnswers])).isEmpty
 #guard ((reqs (linuxShown ++ [.sendLinuxAnswers])).map fun r => (r.method, r.url))
-  = [(.post, b!"https://203-0-113-7.sslip.io/setup/answers")]
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/answers")]
 #guard ((reqs (linuxShown ++ [.sendLinuxAnswers])).head?.bind body)
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
 #guard ((reqs (linuxShown ++ [.sendLinuxAnswers])).head?.bind headers)
@@ -297,6 +339,10 @@ def linuxShown : List Event := linux ++ [.setLinuxServer b!"203.0.113.7", .serve
 #guard (notes (linuxShown ++ [.sendLinuxAnswers, .response 1 204 []])).any Note.isAccepted
 -- a refused answer may be sent again
 #guard (reqs (linuxShown ++ [.sendLinuxAnswers, .response 1 400 b!"{}", .sendLinuxAnswers])).length = 2
+-- the Linux answers never carry the prefix (the server has its name by then)
+#guard ((reqs (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setLinuxServer addr7, .serverShown ipH,
+    .sendLinuxAnswers])).head?.bind body)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
 -- not in cloud mode: there the answers travel in the cloud-init
 #guard (reqs (shown ++ [.sendLinuxAnswers])).length = 1
 
@@ -309,7 +355,7 @@ def cloudInitText (es : List Event) : Option Bytes :=
   (cloudInits es).head?.bind (Part.renderList secrets)
 def invalids (es : List Event) : List Bytes := (notes es).filterMap Note.invalidWhat
 
-def other : List Event := linux ++ [.setRelease release false]
+def other : List Event := linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setRelease release false]
 
 -- one cloud-init note, no request, and nothing changes
 #guard (cloudInits (other ++ [.renderCloudInit])).length = 1
@@ -324,18 +370,26 @@ def other : List Event := linux ++ [.setRelease release false]
   = some ((posts (ready .hetzner ++ [create])).head?.bind body)
 #guard (cloudInitText (other ++ [.renderCloudInit])).map (b!"#cloud-config\nwrite_files:".isPrefixOf ·)
   = some true
+-- the prefix is in the cloud-init's answers file (base64 there): with another prefix, it differs
+#guard cloudInitText (other ++ [.renderCloudInit])
+  ≠ cloudInitText (other ++ [.setAnswer .namePrefix b!"abcd23", .renderCloudInit])
+#guard (posts (ready .hetzner ++ [create])).map (·.url)
+  = (posts (ready .hetzner ++ [.setAnswer .namePrefix b!"abcd23", create])).map (·.url)
+#guard ((posts (ready .hetzner ++ [create])).head?.bind body)
+  ≠ ((posts (ready .hetzner ++ [.setAnswer .namePrefix b!"abcd23", create])).head?.bind body)
 -- refused like a create: no release, no setup code, bad answers, a pre-release without its token
-#guard invalids (linux ++ [.renderCloudInit]) = [b!"release"]
+#guard invalids (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .renderCloudInit]) = [b!"release"]
+#guard invalids (linux ++ [.setRelease release false, .renderCloudInit]) = [b!"name prefix"]
 #guard invalids ((other.filter (fun | .secretSet .setupCode => false | _ => true)) ++ [.renderCloudInit])
   = [b!"setup code"]
 #guard invalids ((other.filter (fun | .secretSet .anthropicKey => false | _ => true)) ++ [.renderCloudInit])
   = [b!"answers"]
 #guard (invalids (other ++ [.setAnswer .ownerName b!"Zoe\nSTART=no", .renderCloudInit])).getLast?
   = some b!"answers"
-#guard invalids (linux ++ [.setRelease ⟨b!"1.2.0", b!"00", release.setupUrl⟩ false, .renderCloudInit])
+#guard invalids (other ++ [.setRelease ⟨b!"1.2.0", b!"00", release.setupUrl⟩ false, .renderCloudInit])
   = [b!"release", b!"release"]
-#guard invalids (linux ++ [.setRelease release true, .renderCloudInit]) = [b!"fetch token"]
-#guard (cloudInits (linux ++ [.setRelease release true, .secretSet .fetchToken, .renderCloudInit])).map
+#guard invalids (other ++ [.setRelease release true, .renderCloudInit]) = [b!"fetch token"]
+#guard (cloudInits (other ++ [.setRelease release true, .secretSet .fetchToken, .renderCloudInit])).map
   (fun ps => let ks := Part.secretsList ps; ks.contains .fetchToken && ks.contains .setupCode
     && !ks.contains .cloudToken && !ks.contains .signinCode) = [true]
 -- only in Linux mode: in cloud mode the cloud-init goes to the provider in the create
@@ -351,7 +405,7 @@ def other : List Event := linux ++ [.setRelease release false]
 
 -- signin code goes only to the server
 #guard ((reqs (shown ++ [.secretSet .signinCode, .sendSigninCode])).drop 1).map (fun r => (r.method, r.url))
-  = [(.post, b!"https://203-0-113-7.sslip.io/setup/signin")]
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/signin")]
 #guard ((reqs (shown ++ [.secretSet .signinCode, .sendSigninCode])).getLast?.bind body)
   = some b!"{\"code\": \"pasted#code\"}"
 #guard ((reqs (shown ++ [.secretSet .signinCode, .sendSigninCode])).getLast?.bind headers)
@@ -362,7 +416,7 @@ def other : List Event := linux ++ [.setRelease release false]
   matches some (.posted .signinCode 409)
 -- retry
 #guard ((reqs (shown ++ [.retry])).drop 1).map (fun r => (r.method, r.url, r.body.length))
-  = [(.post, b!"https://203-0-113-7.sslip.io/setup/retry", 0)]
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/retry", 0)]
 #guard (reqs (hetznerUp ++ [.retry])).length = 1
 
 /-! ## Delete and resume -/
@@ -466,7 +520,7 @@ def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.i
 #guard (notes [.setAnswer .setupKeys b!"no"]).any Note.isInvalid
 -- sendKeys: once, a POST of the keys file to the shown server only
 #guard ((reqs (keysShown ++ [.sendKeys, .sendKeys])).drop 1).map (fun r => (r.method, r.url))
-  = [(.post, b!"https://203-0-113-7.sslip.io/setup/keys")]
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys")]
 #guard ((reqs (keysShown ++ [.sendKeys])).getLast?.bind body)
   = some b!"ELEVENLABS_API_KEY=\"key-ELEVENLABS_API_KEY\"\nFIREFLIES_API_KEY=\"key-FIREFLIES_API_KEY\"\n"
 #guard ((reqs (keysShown ++ [.sendKeys])).getLast?.map (·.secrets)) = some [.setupCode, elKey, ffKey]

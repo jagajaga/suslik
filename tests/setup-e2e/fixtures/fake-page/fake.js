@@ -5,7 +5,9 @@
 // Knobs, set before load as window.__FAKE_OPTS: extraHost (a stylesheet from that URL), wsHost,
 // iframeHost, popupHost, redirectHost (an image), serviceWorker, worker, sharedWorker (script URLs),
 // rtc (a peer connection with a STUN server), frameRtc (the same, taken from a fresh same-origin
-// document: blank, srcdoc, nested or popup), webTransport (URL), pollMs. The real page replaces this
+// document: blank, srcdoc, nested or popup), webTransport (URL), pollMs, silentPanel (the real
+// page's panel for a server that stopped answering, at once: the step it stalled in and the page's
+// own log). The real page replaces this
 // file; the driver stays.
 (() => {
   const opts = window.__FAKE_OPTS || {};
@@ -102,9 +104,11 @@
     };
   }
 
+  // the install's name prefix, as the real page makes it (contract §1 SUSLIK_NAME_PREFIX)
+  const namePrefix = [...crypto.getRandomValues(new Uint8Array(6))].map((n) => 'abcdefghijklmnopqrstuvwxyz234567'[n % 32]).join('');
   const answersText = () => [
     `OWNER_NAME=${$('owner-name').value}`, `OWNER_TZ=${$('owner-tz').value}`,
-    `AI_PROVIDER=${aiChoice}`,
+    `AI_PROVIDER=${aiChoice}`, `SUSLIK_NAME_PREFIX=${namePrefix}`,
     `AI_MONTHLY_LIMIT_USD=${$('ai-monthly-limit').value}`,
     `${KEY_FIELD[aiChoice][1]}=${$(KEY_FIELD[aiChoice][0]).value}`,
   ].join('\n') + '\n';
@@ -122,7 +126,7 @@
     const {server} = await res.json();
     serverId = server.id;
     serverName = name;
-    base = `https://${server.public_net.ipv4.ip.replaceAll('.', '-')}.sslip.io`;
+    base = `https://${namePrefix}-${server.public_net.ipv4.ip.replaceAll('.', '-')}.sslip.io`;
     announce(server.public_net.ipv4.ip);
     poll();
   };
@@ -143,7 +147,7 @@
     if (!/^https:\/\/[^/\s]+$/.test(v) || v === base) return;
     base = v;
     // the real page shows the IP address it reads from the pasted one
-    const ip = /^https:\/\/(\d+-\d+-\d+-\d+)\.(?:sslip|nip)\.io$/.exec(v);
+    const ip = /^https:\/\/(?:[a-z0-9]{4,16}-)?(\d+-\d+-\d+-\d+)\.(?:sslip|nip)\.io$/.exec(v);
     announce(ip ? ip[1].replaceAll('-', '.') : base);
     poll();
   };
@@ -158,6 +162,18 @@
   let answered = false;
   async function poll() {
     const mine = base;
+    if (opts.silentPanel) {
+      // the real page keeps asking a silent server; one ask, then the panel 20 minutes later
+      await fetch(`${base}/setup/status`, {headers: {'x-setup-code': setupCode}}).catch(() => {});
+      const f = $('failure');
+      f.dataset.kind = 'unanswered';
+      $('failure-step').textContent = 'Waiting for an answer';
+      $('failure-step').dataset.step = 'waiting';
+      document.getElementById('failure-message').textContent = 'The server has not answered for 20 minutes.';
+      $('failure-log').textContent = '+0:00 Server at 203.0.113.7\n+0:05 No answer from the server (240 times, the last at +20:00)';
+      show(f, true);
+      return;
+    }
     while (mine === base) {
       let j = null;
       try {

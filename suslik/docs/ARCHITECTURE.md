@@ -24,7 +24,7 @@ CI included: [the repository's ARCHITECTURE.md](../../docs/ARCHITECTURE.md).
 ## Public endpoint
 
 **In the stack** (module `suslik`, `stack/compose.yml`): the service `public-edge` (Caddy, profile `public`)
-terminates HTTPS for the server's name (`<ip>.sslip.io` from the setup page, or `SUSLIK_PUBLIC_NAME`) and proxies
+terminates HTTPS for the server's name (`<prefix>-<ip>.sslip.io` from the setup page, or `SUSLIK_PUBLIC_NAME`) and proxies
 to `suslik-gateway` on the `public` network, with `SUSLIK_BASE_PATH` empty and `SUSLIK_TRUSTED_PROXIES=public-edge`.
 The diagram above and the rest of this section are the other way to run it, `suslik/deploy/` next to an existing
 Caddy and Authelia.

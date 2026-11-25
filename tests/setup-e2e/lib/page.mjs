@@ -320,10 +320,12 @@ export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs
   for (;;) {
     if (await tid(page, 'done').isVisible()) return 'done';
     if (await tid(page, 'failure').isVisible()) {
-      // A failed step has a step and a log tail; a server that stopped answering has neither, only
-      // the panel's message (run 45533359144 waited 30 s for a failure-step that was never there).
+      // A failed step has a step and a log tail. A server that stopped answering has, on the real
+      // page, the step it stalled in and the page's own log (kind "unanswered"); an older page shows
+      // only the panel's message (run 45533359144 waited 30 s for a failure-step that was never there).
       const text = async (id) => ((await tid(page, id).count()) ? ((await tid(page, id).first().textContent()) ?? '') : '');
       return {
+        kind: (await tid(page, 'failure').first().getAttribute('data-kind')) ?? '',
         failedStep: (await text('failure-step')).trim(),
         logTail: await text('failure-log'),
         message: (((await tid(page, 'failure').first().locator('p').count()) ? await tid(page, 'failure').first().locator('p').first().textContent() : '') ?? '').trim(),

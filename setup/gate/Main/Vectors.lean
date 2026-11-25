@@ -62,13 +62,14 @@ def scenarios : List (List Bytes) :=
   , evs (linuxShown ++ [.sendLinuxAnswers, .sendLinuxAnswers, .response 1 200 [], .tick])
     -- Linux: a private address is refused, a new one hides the old
   , evs (linux ++ [.setLinuxServer b!"192.168.1.2", .setLinuxServer b!"https://203-0-113-7.nip.io/",
-      .serverShown ipH, .setLinuxServer b!"203.0.113.8", .serverShown ipH, .tick])
+      .serverShown ipH, .setLinuxServer b!"203.0.113.8", .setLinuxServer b!"https://k7m2qx-203-0-113-8.sslip.io",
+      .serverShown ipH, .tick, .setLinuxServer b!"https://abcd23-203-0-113-8.nip.io", .tick])
     -- Other provider: the cloud-init, refused until release and setup code are there, then
     -- given to the page with its secrets filled in; then the typed address as in Linux mode
   , evs ([.chooseLinux, .renderCloudInit, .secretSet .anthropicKey, .setAnswer .ownerName zoe,
       .setAnswer .ownerTz b!"Europe/Berlin", .setAnswer .aiProvider b!"anthropic-key",
       .setAnswer .setupPageOrigin b!"https://example.github.io", .setRelease release false,
-      .renderCloudInit, .secretSet .setupCode, .renderCloudInit, .renderCloudInit,
+      .renderCloudInit, .setAnswer .namePrefix b!"k7m2qx", .renderCloudInit, .secretSet .setupCode, .renderCloudInit, .renderCloudInit,
       .setLinuxServer b!"203.0.113.7", .serverShown ipH, .tick])
     -- pre-release: the cloud-init needs the fetch token; in cloud mode it is ignored
   , evs (linux ++ [.setRelease release true, .renderCloudInit, .secretSet .fetchToken,
@@ -136,7 +137,8 @@ def randomEvent (r1 r2 r3 : UInt32) : Bytes :=
       .loadCatalog, create, doCreate, .tick, .tick, .tick, .delete, .sendLinuxAnswers, .renderCloudInit,
       .sendSigninCode, .retry, .sendKeys, .secretSet (.feature .elevenlabs),
       .setAnswer .setupKeys b!"yes", .serverShown ipH, .serverShown ipD,
-      .setLinuxServer b!"203.0.113.7", .resume [] b!"suslik-ab12", .resume b!"4711" [],
+      .setLinuxServer b!"203.0.113.7", .setLinuxServer b!"https://k7m2qx-203-0-113-7.sslip.io",
+      .setAnswer .namePrefix b!"k7m2qx", .resume [] b!"suslik-ab12", .resume b!"4711" [],
       .secretSet .cloudToken, .secretSet .setupCode, .secretSet .anthropicKey,
       .secretSet .signinCode, .setAnswer .ownerName zoe, .setAnswer .ownerTz b!"Europe/Berlin",
       .setAnswer .aiProvider b!"anthropic-key", .setRelease release false,

@@ -44,7 +44,8 @@ const ALL = ['cloud', 'linux', 'cloud-failure'];
 // addresses it just released again, and Let's Encrypt issues at most 5 certificates a week for one
 // name (<ip>.sslip.io, <ip>.nip.io): runs in one place used those up (run 45556350888, "too many
 // certificates (5) already issued for this exact set of identifiers"). A day in each of three
-// places keeps an address at about two setups a week.
+// places keeps an address at about two setups a week. Since then every install's name carries its
+// own prefix (<prefix>-<ip>.sslip.io, run 45667015926), so a reused address no longer shares a name.
 export const ROTATION = ['fsn1', 'hel1', 'nbg1'];
 export const rotatingLocation = (nowMs) => ROTATION[Math.floor(nowMs / 86_400_000) % ROTATION.length];
 // Well formed (the page checks the shape: sk-ant- and 20 more), so only Anthropic can refuse it.
@@ -134,14 +135,31 @@ const tid = (page, id) => page.getByTestId(id);
 const hostOf = (url) => new URL(url).hostname;
 const dashed = (ip) => ip.replaceAll('.', '-');
 
-// The page shows the server's IP address (or, the fake page, its URL); the page reaches it as
-// https://<a-b-c-d>.sslip.io.
-function addressFrom(text) {
+// A server's name: <prefix>-<a-b-c-d>.sslip.io or the nip.io twin, the prefix the install's own.
+const SERVER_NAME = /^([a-z0-9]{4,16})-(\d+-\d+-\d+-\d+)\.(sslip|nip)\.io$/;
+
+// The page shows the server's IP address (or, the fake page, its URL); it reaches the server as
+// https://<prefix>-<a-b-c-d>.sslip.io (or the nip.io twin). `host` is that name as the run learnt it:
+// the host of the page's own status requests (cloud: the prefix came with the cloud-init), or of the
+// address setup.sh printed (Linux). It must carry a prefix and name the address on screen.
+export function addressFrom(text, host) {
   const url = text.match(/https:\/\/\S+/);
-  if (url) return url[0].replace(/[.,;]+$/, '');
-  const ip = text.match(/^(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (!ip) throw new ScenarioFailed('server-address', 'the page shows no address for the new server');
-  return `https://${dashed(ip[1])}.sslip.io`;
+  const shown = url ? new URL(url[0].replace(/[.,;]+$/, '')).hostname : text.match(/^(\d{1,3}(?:\.\d{1,3}){3})$/)?.[1];
+  if (!shown) throw new ScenarioFailed('server-address', 'the page shows no address for the new server');
+  const m = SERVER_NAME.exec(host ?? '');
+  if (!m) throw new ScenarioFailed('server-name', `the server is reached as ${host ?? 'nothing'}, not as <prefix>-<ip>.sslip.io`);
+  const shownDashed = SERVER_NAME.exec(shown)?.[2] ?? dashed(shown);
+  if (shownDashed !== m[2]) throw new ScenarioFailed('server-address', 'the page shows another address than the one it reaches');
+  return `https://${m[1]}-${m[2]}.sslip.io`;
+}
+
+// The host the page's first status request went to (the server's name, prefix included).
+function capturePolledHost(context) {
+  return new Promise((resolve) => {
+    context.on('request', (req) => {
+      if (req.headers()['x-setup-code'] && new URL(req.url()).pathname === '/setup/status') resolve(new URL(req.url()).hostname);
+    });
+  });
 }
 
 // The setup code travels in a header of the page's own status requests: that is where a cloud run
@@ -265,6 +283,8 @@ async function openFor(X, server, defaults = {}) {
   const opened = await openPage(X.browser, {...opts, watch: Object.values(X.extraKeys ?? {})});
   (X.callsByPage ??= new WeakMap()).set(opened.page, opened.providerCalls);
   opened.getCode = () => within(opened.codeP, X.timeoutMs, 'setup-code');
+  const hostP = capturePolledHost(opened.page.context());
+  opened.getHost = () => within(hostP, X.timeoutMs, 'server-name');
   return opened;
 }
 
@@ -387,7 +407,7 @@ async function scenarioCloud(X, {step, log, shot}) {
   labelled.catch(() => {});
   const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets, {shot: (l) => shot(page, l)})), labelled);
   const code = await abortable(opened.getCode(), labelled);
-  const address = addressFrom(shownAddress);
+  const address = addressFrom(shownAddress, await abortable(opened.getHost(), labelled));
   try {
     const during = duringChecks(X, {page, base: server ? server.url : address, code, plain: server ? `${server.url}/plain/setup/status` : null, step});
     during.catch(() => {});
@@ -436,21 +456,24 @@ async function scenarioLinux(X, {step, log, shot}) {
     const {page, destinations, statusResult} = opened;
     await shot(page, 'start');
     let ranSha = null;
+    let printed = null;
     const runCommand = async (command) => {
       if (X.dry) {
         server.state.setupCode = command.trim().split(/\s+/).at(-1);
         // the real page (--page-dir) has its own checksum baked in: nothing ran, so this check is
         // only meaningful against the fake page
         ranSha = X.pageDir ? ((await tid(page, 'linux-checksum').textContent()) ?? '').trim() : simulatedSha;
-        return `https://${dashed(vm.ipv4)}.sslip.io`;
+        printed = `https://k7m2qx-${dashed(vm.ipv4)}.sslip.io`;
+        return printed;
       }
       const r = await runSetupCommand({ip: vm.ipv4, keyPath, command, fetchToken: X.answers.linux.fetchToken});
       ranSha = r.setupSha256;
+      printed = r.address;
       return r.address;
     };
     const driven = await step('drive-linux', () => driveLinux(page, X.answers.linux, X.secrets, {runCommand, shot: (l) => shot(page, l)}));
     if (driven.checksum !== ranSha) throw new ScenarioFailed('linux-checksum', 'the checksum on the page is not the SHA-256 of the setup.sh that ran');
-    const address = addressFrom(driven.shownAddress);
+    const address = addressFrom(driven.shownAddress, printed ? hostOf(printed) : null);
     const during = duringChecks(X, {page, base: server ? server.url : address, code: driven.setupCode, plain: server ? `${server.url}/plain/setup/status` : null, step});
     during.catch(() => {});
     const onChange = (states) => shot(page, progressLabel(states));
@@ -507,10 +530,15 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, invalid, X.secrets, {shot: (l) => shot(page, l)})), labelled);
   const onChange = (states) => shot(page, progressLabel(states));
   const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+  const address = addressFrom(shownAddress, await abortable(opened.getHost(), labelled));
   await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
   if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
+  // The deliberate failure is the refused key (the assistant step). A server that went silent instead
+  // (a certificate Let's Encrypt refused, run 45667015926) is a failure panel too, as long as it
+  // names the step it stalled in and shows the last log lines the page has.
+  log(`failure panel: ${outcome.kind || 'step'} at ${outcome.failedStep || 'no step'}: ${outcome.message}`);
   if (!outcome.failedStep || !outcome.logTail.trim()) {
-    if (!X.dry) for (const line of await probeServer(addressFrom(shownAddress)).catch(() => ['probe: failed'])) log(line);
+    if (!X.dry) for (const line of await probeServer(address).catch(() => ['probe: failed'])) log(line);
     throw new ScenarioFailed('failure-panel', `the failure panel has no step or no log tail: ${outcome.message}`);
   }
   const id = await labelled;
@@ -529,7 +557,7 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
     }
   });
   await shot(page, 'failure-server-deleted');
-  const host = hostOf(addressFrom(shownAddress));
+  const host = hostOf(address);
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io')]));
 }
 

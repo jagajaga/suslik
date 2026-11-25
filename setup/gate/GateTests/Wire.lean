@@ -23,6 +23,7 @@ def everyInput : List Input :=
   , .event (.setAnswer .ownerName zoe), .event (.setAnswer .ownerTz b!"Europe/Berlin")
   , .event (.setAnswer .aiProvider b!"openai-key"), .event (.setAnswer .monthlyLimit [])
   , .event (.setAnswer .setupPageOrigin b!"https://example.github.io")
+  , .event (.setAnswer .namePrefix b!"k7m2qx")
   , .event (.setRelease release false), .event (.setRelease release true)
   , .event .checkToken, .event .loadCatalog, .event (.create b!"fsn1" b!"cx22" b!"suslik-ab12")
   , .event .tick, .event .delete, .event (.setLinuxServer b!" 203.0.113.7 ")
@@ -34,7 +35,7 @@ def everyInput : List Input :=
 #guard everyInput.all roundtrips
 -- the tags, in order
 #guard everyInput.map (fun i => (encodeInput i).head?) =
-  [1, 1, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17,
+  [1, 1, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17,
     200, 200, 201].map some
 -- exact layouts
 #guard encodeInput (.event (.chooseCloud .digitalocean)) = [1, 2]
@@ -43,6 +44,7 @@ def everyInput : List Input :=
 #guard encodeInput (.event (.response 0x01020304 0x0506 b!"x")) = [200, 4, 3, 2, 1, 6, 5, 1, 0, 0, 0, 120]
 #guard encodeInput (.event (.netError 258)) = [201, 2, 1, 0, 0]
 #guard encodeInput (.event .renderCloudInit) = [14]
+#guard encodeInput (.event (.setAnswer .namePrefix b!"k7m2")) = [4, 8, 4, 0, 0, 0, 107, 55, 109, 50]
 #guard (encodeInput (.event (.setRelease release true))).getLast? = some 1
 -- a secretSet event is written as an empty setSecret, which is not the event step sees
 #guard encodeEvent (.secretSet .openaiKey) = [3, 3, 0, 0, 0, 0]
@@ -56,7 +58,7 @@ def everyInput : List Input :=
 #guard decodeInput [1, 3] |>.isNone
 #guard decodeInput [1, 1, 0] |>.isNone
 #guard decodeInput [3, 7, 0, 0, 0, 0] |>.isNone
-#guard decodeInput [4, 8, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [4, 9, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 15, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 26, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 1, 2, 0, 0, 0, 97] |>.isNone
@@ -155,6 +157,7 @@ def otherProvider : List Input :=
   , .event (.setAnswer .ownerName zoe), .event (.setAnswer .ownerTz b!"Europe/Berlin")
   , .event (.setAnswer .aiProvider b!"anthropic-key")
   , .event (.setAnswer .setupPageOrigin b!"https://example.github.io")
+  , .event (.setAnswer .namePrefix b!"k7m2qx")
   , .event (.setRelease release false) ]
 
 def Item.cloudInitText : Item → Option Bytes | .cloudInit t => some t | _ => none

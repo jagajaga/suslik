@@ -7,14 +7,14 @@ function memoryStore() {
   const m = new Map();
   return { setItem: (k, v) => m.set(k, v), getItem: (k) => (m.has(k) ? m.get(k) : null), removeItem: (k) => m.delete(k), keys: () => [...m.keys()] };
 }
-const record = { provider: 'hetzner', serverId: '4242', serverName: 'suslik-ab12', setupCode: 'A'.repeat(52), createdAt: '2026-11-24T10:00:00.000Z' };
+const record = { provider: 'hetzner', serverId: '4242', serverName: 'suslik-ab12', setupCode: 'A'.repeat(52), namePrefix: 'k7m2qx', createdAt: '2026-11-24T10:00:00.000Z' };
 
 test('resume record survives a reload and holds no token or AI key', () => {
   const store = memoryStore();
   saveResume({ ...record, cloudToken: 'tok', anthropicKey: 'k' }, store);
   assert.deepEqual(store.keys(), ['suslik-setup']);
   const raw = JSON.parse(store.getItem('suslik-setup'));
-  assert.deepEqual(Object.keys(raw).sort(), ['createdAt', 'provider', 'serverId', 'serverName', 'setupCode']);
+  assert.deepEqual(Object.keys(raw).sort(), ['createdAt', 'namePrefix', 'provider', 'serverId', 'serverName', 'setupCode']);
   assert.deepEqual(loadResume(store), record);
 });
 
@@ -54,4 +54,11 @@ test('the record outlives the tab: it is kept in localStorage', () => {
     if (before) Object.defineProperty(globalThis, 'localStorage', before);
     else delete globalThis.localStorage;
   }
+});
+
+test('a record saved before name prefixes loads with namePrefix null', () => {
+  const store = memoryStore();
+  const { namePrefix, ...old } = record;
+  store.setItem('suslik-setup', JSON.stringify(old));
+  assert.equal(loadResume(store).namePrefix, null);
 });

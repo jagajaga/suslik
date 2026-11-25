@@ -102,6 +102,19 @@ const STATES = {
     await created(page, [FAILED]);
     await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });
   },
+  // A server that never answered, 20 minutes on: the panel names the wait and shows the page's log.
+  silent: async (page) => {
+    // a faked clock drives the live background too: one still frame keeps this state as light as
+    // the others (CI runs two visual pages at a time)
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.install();
+    await created(page, ['abort']);
+    await expect(page.getByTestId('progress-step-waiting')).toBeVisible();
+    // the installed clock runs on: a poll or two go unanswered, then the rest of the 20 minutes
+    await page.waitForTimeout(6000);
+    await page.clock.fastForward('21:00');
+    await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });
+  },
   done: async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
@@ -178,7 +191,7 @@ const STATES = {
     await page.getByTestId('ai-choice-claude-subscription').click();
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
-    await page.getByTestId('linux-server').fill(IP);
+    await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
     await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });
   },
 };

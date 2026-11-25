@@ -25,6 +25,10 @@ Rules, each with tests in `GateTests/Machine.lean`:
 * nothing is sent to the server until the page reports it has shown the address
   (`serverShown ip`, accepted only for the current server's address); status polls alternate between the sslip.io and nip.io names until one
   answers 200, 403 or 410, then keep that one;
+* the server's name carries the install's name prefix (`<prefix>-<dashed-ip>.sslip.io`): in the
+  cloud the `SUSLIK_NAME_PREFIX` answer the create (or the cloud-init) sent, which a create
+  requires; in Linux mode the one in the typed address, or for a bare IP address that answer
+  (the cloud-init made for another provider). It is fixed when the server is set;
 * a lost create response (`netError`) is followed by a lookup by name, never a second create;
 * in Linux mode (Other provider), `renderCloudInit` returns the cloud-init a create would send,
   under the same conditions less the cloud token, as a note to the page; it sends nothing.
@@ -55,6 +59,8 @@ structure State where
   serverShown : Bool
   /-- The name the next status request goes to. -/
   serverDomain : ServerDomain
+  /-- The install's name prefix in the server's name, set with the server (empty: none). -/
+  serverPrefix : Bytes
   linuxAnswersSent : Bool
   /-- A pre-release build: the fetch token is needed (contract §6). -/
   prerelease : Bool
@@ -80,6 +86,7 @@ def State.init : State where
   server := none
   serverShown := false
   serverDomain := .sslip
+  serverPrefix := []
   linuxAnswersSent := false
   prerelease := false
   domainKnown := false
@@ -248,6 +255,10 @@ def originOk (v : Bytes) : Bool :=
   | some (c :: rest) => isOriginHostByte c && hostPortRest rest
   | _ => false
 
+/-- An install's name prefix: `[a-z0-9]{4,16}`. -/
+def namePrefixOk (v : Bytes) : Bool :=
+  lenLe 16 v && !lenLe 3 v && allBytes isPrefixByte v
+
 /-- Whether `v` may be sent as the answer `k`: the installer's characters (`answerValueOk`) and
 contract §1's pattern for the key. `OWNER_NAME` may not be empty. -/
 def answerOk (k : AnswerKey) (v : Bytes) : Bool :=
@@ -260,6 +271,7 @@ def answerOk (k : AnswerKey) (v : Bytes) : Bool :=
     | .setupPageOrigin => originOk v
     | .setupKeys => Bytes.beq v b!"yes"
     | .importCap => importCapOk v
+    | .namePrefix => namePrefixOk v
 
 def allAnswersOk : List (AnswerKey × Bytes) → Bool
   | [] => true
@@ -332,22 +344,39 @@ def shownIp (s : State) : Option IPv4 :=
 def sendServer (s : State) (ip : IPv4) (c : ServerCall) : State × List Request :=
   let id := s.nextId
   ({ s with nextId := id + 1, pending := (id, c.op) :: s.pending },
-    [serverRequest ip s.serverDomain id c])
+    [serverRequest s.serverPrefix ip s.serverDomain id c])
 
-/-- Replaces the server. A change hides the address again, starts the status polls over at
-`domain` and is announced. -/
-def setServer (s : State) (srv : ServerRef) (domain : ServerDomain) : State × List Note :=
-  if optServerBeq s.server (some srv) then (s, [])
+/-- The `SUSLIK_NAME_PREFIX` answer, when it is a valid one. -/
+def answerPrefix (s : State) : Option Bytes :=
+  match lookupAnswer .namePrefix s.answers with
+  | some v => if namePrefixOk v then some v else none
+  | none => none
+
+def hasPrefix (s : State) : Bool :=
+  match answerPrefix s with
+  | some _ => true
+  | none => false
+
+/-- Replaces the server and its name prefix. A change of the server hides the address again
+and is announced; a new name (another address or prefix) starts the status polls over at
+`domain`. The same server under another prefix keeps its address on screen (the page shows the
+IP address, which has not changed). -/
+def setServer (s : State) (srv : ServerRef) (pre : Bytes) (domain : ServerDomain) : State × List Note :=
+  if optServerBeq s.server (some srv) then
+    if Bytes.beq s.serverPrefix pre then (s, [])
+    else ({ s with serverPrefix := pre, serverDomain := domain, domainKnown := false }, [])
   else
     let sameIp := match s.server with
       | some old => optIpBeq old.ip srv.ip
       | none => false
+    let sameName := sameIp && Bytes.beq s.serverPrefix pre
     ({ s with
         server := some srv
+        serverPrefix := pre
         serverShown := false
         linuxAnswersSent := if sameIp then s.linuxAnswersSent else false
-        serverDomain := if sameIp then s.serverDomain else domain
-        domainKnown := if sameIp then s.domainKnown else false },
+        serverDomain := if sameName then s.serverDomain else domain
+        domainKnown := if sameName then s.domainKnown else false },
       [.serverKnown srv])
 
 /-! ## Events -/
@@ -398,6 +427,7 @@ def createProblem (s : State) (region size name : Bytes) : Option Bytes :=
   else if !s.has .setupCode then some b!"setup code"
   else if s.prerelease && !s.has .fetchToken then some b!"fetch token"
   else if !answersReady s then some b!"answers"
+  else if !(hasPrefix s) then some b!"name prefix"
   else if !slugOk region then some b!"region"
   else if !slugOk size then some b!"size"
   else if !serverNameOk name then some b!"name"
@@ -433,6 +463,7 @@ def cloudInitProblem (s : State) : Option Bytes :=
   if !s.has .setupCode then some b!"setup code"
   else if s.prerelease && !s.has .fetchToken then some b!"fetch token"
   else if !answersReady s then some b!"answers"
+  else if !(hasPrefix s) then some b!"name prefix"
   else
     match s.release with
     | some r => if releaseOk r then none else some b!"release"
@@ -500,41 +531,75 @@ def undash : Bytes → Option Bytes
       | some r => some ((if c = 45 then 46 else c) :: r)
       | none => none
 
-/-- The address the user typed: `a.b.c.d`, or `https://a-b-c-d.sslip.io` / `.nip.io` with an
-optional trailing `/`, surrounding whitespace allowed. -/
-def parseLinuxServer (text : Bytes) : Option (IPv4 × ServerDomain) :=
+/-- `a-b-c-d` as an address. -/
+def dashedIp (l : Bytes) : Option IPv4 :=
+  match undash l with
+  | some dotted => IPv4.parse dotted
+  | none => none
+
+/-- Splits at the first `-`: what is before it (`acc`, reversed) and what is after. -/
+def splitDash : Bytes → Bytes → Option (Bytes × Bytes)
+  | _, [] => none
+  | acc, c :: rest => if c = 45 then some (Lst.rev acc, rest) else splitDash (c :: acc) rest
+
+/-- A server name's first label: `a-b-c-d` (no prefix) or `<prefix>-a-b-c-d`. -/
+def parseServerLabel (l : Bytes) : Option (Bytes × IPv4) :=
+  match dashedIp l with
+  | some ip => some ([], ip)
+  | none =>
+    match splitDash [] l with
+    | some (pre, rest) =>
+      if namePrefixOk pre then
+        match dashedIp rest with
+        | some ip => some (pre, ip)
+        | none => none
+      else none
+    | none => none
+
+/-- The address the user typed: `a.b.c.d` (no prefix in it: `none`), or
+`https://<prefix>-a-b-c-d.sslip.io` / `.nip.io`, the prefix optional, with an optional trailing
+`/`, surrounding whitespace allowed. -/
+def parseLinuxServer (text : Bytes) : Option (Option Bytes × IPv4 × ServerDomain) :=
   let t := strip text
   match Bytes.stripPrefix b!"https://" t with
   | none =>
     match IPv4.parse t with
-    | some ip => some (ip, .sslip)
+    | some ip => some (none, ip, .sslip)
     | none => none
   | some rest =>
     let host := match Bytes.stripSuffix b!"/" rest with
       | some h => h
       | none => rest
-    let label (d : ServerDomain) : Option IPv4 :=
+    let label (d : ServerDomain) : Option (Bytes × IPv4) :=
       match Bytes.stripSuffix (Lst.append b!"." (serverSuffix d)) host with
-      | some l =>
-        match undash l with
-        | some dotted => IPv4.parse dotted
-        | none => none
+      | some l => parseServerLabel l
       | none => none
     match label .sslip with
-    | some ip => some (ip, .sslip)
+    | some (pre, ip) => some (some pre, ip, .sslip)
     | none =>
       match label .nip with
-      | some ip => some (ip, .nip)
+      | some (pre, ip) => some (some pre, ip, .nip)
       | none => none
 
+/-- The first of two prefixes that is there. -/
+def orPrefix : Option Bytes → Option Bytes → Option Bytes
+  | some p, _ => some p
+  | none, q => q
+
+/-- The typed address's prefix; for a bare IP address the `SUSLIK_NAME_PREFIX` answer (a server
+made with the cloud-init for another provider), and without one the address is refused: the
+server's name cannot be known. -/
 def onSetLinuxServer (s : State) (text : Bytes) : Out :=
   match s.mode with
   | .linux =>
     match parseLinuxServer text with
-    | some (ip, d) =>
+    | some (typed, ip, d) =>
       if ip.isPublic then
-        let (s1, ns) := setServer s ⟨[], [], some ip⟩ d
-        (s1, [], ns)
+        match orPrefix typed (answerPrefix s) with
+        | some p =>
+          let (s1, ns) := setServer s ⟨[], [], some ip⟩ p d
+          (s1, [], ns)
+        | none => refuse s b!"address"
       else refuse s b!"address"
     | none => refuse s b!"address"
   | _ => ignore s b!"not in linux mode"
@@ -611,7 +676,12 @@ def onSendKeys (s : State) : Out :=
 def onServerResponse (s : State) (p : Provider) (op : Op) (st : UInt16) (body : Bytes) : Out :=
   if isOk st then
     match p.parseFor op s.createdName body with
-    | some srv => let (s1, ns) := setServer s srv .sslip; (s1, [], ns)
+    | some srv =>
+      let pre := match answerPrefix s with
+        | some p => p
+        | none => []
+      let (s1, ns) := setServer s srv pre .sslip
+      (s1, [], ns)
     | none => (s, [], [.providerError op st body])
   else
     -- A 4xx to a create: the provider made no server, so another create may be sent.

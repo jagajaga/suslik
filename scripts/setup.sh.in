@@ -11,6 +11,11 @@
 # Docker's apt repository only. The setup code is kept out of every process argument after the
 # hand-over, out of the output and out of logs; only its SHA-256 is stored.
 #
+# The server's name is <prefix>-<its IPv4 address with dashes>.sslip.io: the install's own prefix (the
+# answers' SUSLIK_NAME_PREFIX, which the setup page made, else the one kept in
+# /etc/suslik/name-prefix by an earlier run here, else a new one), so that its certificate is its own
+# even on an address an earlier server had.
+#
 # For tests and pre-release use: SUSLIK_FETCH_TOKEN (else read from /etc/suslik/answers.env: a
 # GitHub token for a private repository), SUSLIK_SETUP_STATE (default /var/lib/suslik-setup),
 # SUSLIK_DRY_RUN=1 (no package installs, no unpacking, no hand-over: prints the commands instead).
@@ -25,6 +30,7 @@ DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 STATE=${SUSLIK_SETUP_STATE:-/var/lib/suslik-setup}
 CHECKOUT=${SUSLIK_CHECKOUT:-/opt/suslik}
 ANSWERS=${SUSLIK_ANSWERS_FILE:-/etc/suslik/answers.env}
+PREFIX_FILE=$(dirname "$ANSWERS")/name-prefix
 OS_RELEASE=${SUSLIK_OS_RELEASE:-/etc/os-release}
 APT_DIR=${SUSLIK_APT_DIR:-/etc/apt}
 DOCKER_ETC=${SUSLIK_DOCKER_ETC:-/etc/docker}
@@ -304,6 +310,32 @@ for a in json.load(open(sys.argv[1])).get("assets", []):
 
 # -- hand-over --------------------------------------------------------------------------------
 
+# An answer from the answers file, one pair of surrounding quotes dropped (installer parse_env).
+answer() {
+  [ -r "$ANSWERS" ] || return 0
+  sed -n "s/^$1=//p" "$ANSWERS" | tail -n 1 | sed 's/^"\(.*\)"$/\1/' | tr -d '\r\n'
+}
+
+prefix_ok() {
+  case $1 in
+    '' | *[!a-z0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -ge 4 ] && [ "${#1}" -le 16 ]
+}
+
+# The install's name prefix (scripts/setup_boot.py name_prefix reads the same places): the page's,
+# else the one kept here, else six new lower-case base32 characters. Kept for later runs.
+name_prefix() {
+  p=$(answer SUSLIK_NAME_PREFIX)
+  prefix_ok "$p" || p=$(head -n 1 "$PREFIX_FILE" 2>/dev/null | tr -d '\r\n' || true)
+  prefix_ok "$p" || p=$(LC_ALL=C tr -dc 'a-z2-7' </dev/urandom | head -c 6)
+  prefix_ok "$p" || return 1
+  mkdir -p "$(dirname "$PREFIX_FILE")"
+  rm -f "$PREFIX_FILE"
+  ( umask 022; printf '%s\n' "$p" >"$PREFIX_FILE" )
+  printf '%s' "$p"
+}
+
 public_address() {
   ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*[[:space:]]src[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)
   [ -n "$ip" ] || return 1
@@ -314,6 +346,11 @@ handover() {
   boot="$CHECKOUT/scripts/setup_boot.py"
   if [ -z "$DRY" ] && [ ! -f "$boot" ]; then
     echo "setup.sh: $boot is missing; the release did not unpack as expected" >&2
+    exit 1
+  fi
+  # before setup_boot.py starts: it names the server with this prefix
+  if ! prefix=$(name_prefix); then
+    echo "setup.sh: could not make the server's name prefix" >&2
     exit 1
   fi
   codefile=$(mktemp "$STATE/code.XXXXXX")
@@ -330,9 +367,9 @@ handover() {
       >>"$STATE/setup_boot.log" 2>&1 &
   fi
   if dashed=$(public_address); then
-    echo "Paste this address into the setup page: https://$dashed.sslip.io"
+    echo "Paste this address into the setup page: https://$prefix-$dashed.sslip.io"
   else
-    echo "Paste this machine's public address into the setup page as https://<its IPv4 address with dashes>.sslip.io"
+    echo "Paste this machine's public address into the setup page as https://$prefix-<its IPv4 address with dashes>.sslip.io"
   fi
   echo "Setup continues in the background; follow it on the setup page (log: journalctl -u suslik-setup -f)"
 }

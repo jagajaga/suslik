@@ -63,7 +63,11 @@ const json = (route, status, body, headers) => route.fulfill({ status, headers: 
 
 /** Install the routes on `page`. opts:
  *  ip: the new server's address ('203.0.113.7'); serverId: the provider's id (4242);
- *  statuses: the status bodies in order (the last one repeats), each a body or {code}; or a
+ *  namePrefix: the install's name prefix a Linux server was set up with ('k7m2qx'; '' for none). A
+ *    server made from a create takes the SUSLIK_NAME_PREFIX of its cloud-init instead. The server
+ *    answers only at <prefix>-<dashed ip>.sslip.io and the nip.io twin;
+ *  statuses: the status bodies in order (the last one repeats), each a body, {code} or 'abort' (no
+ *    answer, as from a server that is not up); or a
  *    function (log, n) giving the n-th answer from what the page sent so far;
  *  dropletIpAfter: DigitalOcean answers this many getServer polls without an address;
  *  pageOrigin: where open() serves the built page (default DEFAULT_PAGE_ORIGIN, at /suslik/);
@@ -104,6 +108,11 @@ export async function mockAll(page, opts = {}) {
     return /^SETUP_PAGE_ORIGIN="([^"]*)"$/m.exec(answers)?.[1] ?? DEFAULT_PAGE_ORIGIN;
   };
   const expectedCode = () => (opts.code ? opts.code() : created ? setupCodeOf(created.user_data) : null);
+  // The server's first label: <prefix>-<dashed ip> (contract §1, SUSLIK_NAME_PREFIX).
+  const label = () => {
+    const prefix = created ? namePrefixOf(created.user_data) : (opts.namePrefix ?? 'k7m2qx');
+    return prefix ? `${prefix}-${dashed}` : dashed;
+  };
 
   await page.route(pageUrl, (route) => route.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: readFileSync(builtPage, 'utf8') }));
 
@@ -185,7 +194,7 @@ export async function mockAll(page, opts = {}) {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     const e = entry(req);
     const u = new URL(req.url());
-    if (u.hostname !== `${dashed}.sslip.io` && u.hostname !== `${dashed}.nip.io`) return route.abort('connectionrefused');
+    if (u.hostname !== `${label()}.sslip.io` && u.hostname !== `${label()}.nip.io`) return route.abort('connectionrefused');
     e.origin = origin;
     const code = expectedCode();
     if (code !== null && req.headers()['x-setup-code'] !== code) return route.fulfill({ status: 403, headers: cors, body: '' });
@@ -193,6 +202,7 @@ export async function mockAll(page, opts = {}) {
       e.addressShown = await page.getByTestId('server-address').isVisible().catch(() => false);
       const answer = typeof statuses === 'function' ? statuses(log, statusAt) : statuses[Math.min(statusAt, statuses.length - 1)];
       statusAt++;
+      if (answer === 'abort') return route.abort('connectionrefused');
       if (answer && answer.code !== undefined) return route.fulfill({ status: answer.code, headers: cors, body: '' });
       return json(route, 200, answer, cors);
     }
@@ -215,6 +225,7 @@ export async function mockAll(page, opts = {}) {
     pageOrigin,
     open: () => page.goto(pageUrl),
     dashed,
+    label,
     serverId,
     created: () => created,
     requests: (method, pathPrefix) => log.filter((r) => r.method === method && new URL(r.url).pathname.startsWith(pathPrefix)),
@@ -224,6 +235,11 @@ export async function mockAll(page, opts = {}) {
 // The setup code a cloud-config hands to setup.sh (the last word of its runcmd).
 export function setupCodeOf(userData) {
   return /sh \/root\/suslik-setup\.sh ([A-Z2-7]+)"\]$/m.exec(userData)?.[1] ?? null;
+}
+
+// The name prefix a cloud-config hands to the server (SUSLIK_NAME_PREFIX in its answers file).
+export function namePrefixOf(userData) {
+  return /^SUSLIK_NAME_PREFIX="([^"]*)"$/m.exec(readCloudConfig(userData).answers ?? '')?.[1] ?? '';
 }
 
 // The cloud-config the page sent as user_data: the answers file and the runcmd line.

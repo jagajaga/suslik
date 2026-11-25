@@ -91,6 +91,9 @@ inductive AnswerKey
   them (`POST /setup/keys`); `answersReady` requires it exactly when a feature key is given. -/
   | setupKeys
   | importCap
+  /-- The install's name prefix (`[a-z0-9]{4,16}`): the server's name is
+  `<prefix>-<dashed-ip>.sslip.io`. -/
+  | namePrefix
   deriving DecidableEq
 
 def AnswerKey.name : AnswerKey → Bytes
@@ -101,6 +104,7 @@ def AnswerKey.name : AnswerKey → Bytes
   | .setupPageOrigin => b!"SETUP_PAGE_ORIGIN"
   | .setupKeys => b!"SETUP_KEYS"
   | .importCap => b!"MEMORY_IMPORT_CAP"
+  | .namePrefix => b!"SUSLIK_NAME_PREFIX"
 
 /-- Whether `v` may be sent as the answer `k`. -/
 def answerValueOk : AnswerKey → Bytes → Bool
@@ -157,18 +161,19 @@ def answerEntries (keys : List AnswerKey) (pub : List (AnswerKey × Bytes))
       (if withFetch then [.fetchToken] else [])))
 
 /-- The cloud-init answers file (contract §1): `OWNER_NAME`, `OWNER_TZ`, `AI_PROVIDER`,
-`AI_MONTHLY_LIMIT_USD`, `MEMORY_IMPORT_CAP`, `SETUP_PAGE_ORIGIN` as given in `pub` (absent ones left out), then
+`AI_MONTHLY_LIMIT_USD`, `MEMORY_IMPORT_CAP`, `SETUP_PAGE_ORIGIN`, `SUSLIK_NAME_PREFIX` as given in `pub` (absent ones left out), then
 `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` as secrets by `AI_PROVIDER` (`aiKeys`), then
 `SUSLIK_FETCH_TOKEN` (a secret) when `withFetch`. Nothing else: no `SETUP_CODE` (contract §2), and
 `MODULES`, `START`, `SUSLIK_PUBLIC_NAME` and the rest are the server's to fill in. The values in
 `pub` are expected to have passed `answerValueOk`. -/
 def answersFile (pub : List (AnswerKey × Bytes)) (withOpenai withFetch : Bool) : List Part :=
   envParts (answerEntries
-    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .importCap, .setupPageOrigin, .setupKeys] pub
+    [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .importCap, .setupPageOrigin, .setupKeys, .namePrefix] pub
     withOpenai withFetch)
 
 /-- The answers a Linux server is sent by `POST /setup/answers` (contract §3): the same file
-without `SETUP_PAGE_ORIGIN` and `SUSLIK_FETCH_TOKEN`. -/
+without `SETUP_PAGE_ORIGIN`, `SUSLIK_NAME_PREFIX` (the server has its name by then) and
+`SUSLIK_FETCH_TOKEN`. -/
 def linuxAnswersFile (pub : List (AnswerKey × Bytes)) (withOpenai : Bool) : List Part :=
   envParts (answerEntries [.ownerName, .ownerTz, .aiProvider, .monthlyLimit, .importCap, .setupKeys] pub
     withOpenai false)

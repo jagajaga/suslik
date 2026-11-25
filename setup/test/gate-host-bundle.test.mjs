@@ -16,8 +16,11 @@ import { decodeEventForTest, hexToBytes } from './wire-test-codec.mjs';
 const root = new URL('..', import.meta.url);
 const wasm = readFileSync(new URL('gate/.lake/build/gate.wasm', root));
 const vectors = JSON.parse(readFileSync(new URL('test/wire-vectors.json', root), 'utf8'));
-const toCreate = vectors[0].events.slice(0, 10).map((h) => decodeEventForTest(hexToBytes(h)));
-const created = decodeEventForTest(hexToBytes(vectors[0].events[10]));
+const vector0 = vectors[0].events.map((h) => decodeEventForTest(hexToBytes(h)));
+// The create's answer follows the create itself.
+const answerAt = vector0.findIndex((e) => e !== null && e.kind === 'create') + 1;
+const toCreate = vector0.slice(0, answerAt);
+const created = vector0[answerAt];
 
 const src = new URL('src/', root).pathname;
 const entry = join(src, `zz-probe-${process.pid}.js`);

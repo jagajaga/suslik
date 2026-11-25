@@ -134,7 +134,7 @@ test('a failure without a step (the server stopped answering) is an outcome too,
   });
   const started = Date.now();
   const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
-  assert.deepEqual(out, {failedStep: '', logTail: '', message: 'The server has not answered for 20 minutes.'});
+  assert.deepEqual(out, {kind: '', failedStep: '', logTail: '', message: 'The server has not answered for 20 minutes.'});
   assert.ok(Date.now() - started < 5000, 'it waited for a step that is not there');
 }));
 

@@ -201,7 +201,7 @@ function runPage(gate) {
 
   function addressTrouble(s, slot) {
     s.api.on('invalid', (note) => {
-      if (note.what === 'address') slot.replaceChildren(message('That is not a public address like https://203-0-113-7.sslip.io.', 'error'));
+      if (note.what === 'address') slot.replaceChildren(message('That is not a public address like https://k7m2qx-203-0-113-7.sslip.io.', 'error'));
     });
     s.api.on('serverKnown', () => slot.replaceChildren());
   }

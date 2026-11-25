@@ -3,7 +3,7 @@
 // server again (localStorage). No token and no AI key, ever. Cleared once the result is saved
 // ("I saved them") or the server is deleted.
 const RESUME_KEY = 'suslik-setup';
-const RESUME_FIELDS = ['provider', 'serverId', 'serverName', 'setupCode', 'createdAt'];
+const RESUME_FIELDS = ['provider', 'serverId', 'serverName', 'setupCode', 'namePrefix', 'createdAt'];
 
 function resumeStore(store) {
   return store ?? globalThis.localStorage;

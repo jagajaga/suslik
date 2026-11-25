@@ -21,7 +21,7 @@ export function decodeEventForTest(b) {
     ...Array(9).fill(undefined), 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID',
     'GOOGLE_OAUTH_CLIENT_SECRET', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'FIREFLIES_API_KEY',
     'SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN'];
-  const answers = ['ownerName', 'ownerTz', 'aiProvider', 'monthlyLimit', 'setupPageOrigin', undefined, 'setupKeys'];
+  const answers = ['ownerName', 'ownerTz', 'aiProvider', 'monthlyLimit', 'setupPageOrigin', 'importCap', 'setupKeys', 'namePrefix'];
   const bare = { 2: 'chooseLinux', 6: 'checkToken', 7: 'loadCatalog', 9: 'tick', 10: 'delete',
     13: 'sendLinuxAnswers', 14: 'renderCloudInit', 16: 'sendSigninCode', 17: 'retry', 18: 'sendKeys' };
   try {

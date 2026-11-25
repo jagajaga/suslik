@@ -19,6 +19,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -34,6 +35,10 @@ ROOT = os.path.dirname(HERE)
 CHECKOUT = "/opt/suslik"
 DATA_ROOT = "/opt/suslik-data"
 CLOUD_ANSWERS = "/etc/suslik/answers.env"
+# The install's name prefix (contract §1 SUSLIK_NAME_PREFIX), kept across runs of setup on this machine:
+# setup.sh writes it before it prints the address.
+NAME_PREFIX_FILE = "/etc/suslik/name-prefix"
+NAME_PREFIX = re.compile(r"[a-z0-9]{4,16}")
 BOOT_EDGE = "suslik-setup-edge"
 BOOT_STATUS = "suslik-setup-status"
 BOOT_NET = "suslik-setup"
@@ -114,8 +119,38 @@ def real_key_check(url: str, headers: dict[str, str]) -> int:
 
 # -- pure helpers ------------------------------------------------------------------------------
 
-def sslip_name(ip: str) -> str:
-    return ip.replace(".", "-") + ".sslip.io"
+def sslip_name(ip: str, prefix: str = "") -> str:
+    """<prefix>-a-b-c-d.sslip.io: sslip.io and nip.io resolve any name that ends in the dashed address,
+    and both are public suffixes, so the prefix gives each install a name (and a Let's Encrypt
+    certificate) of its own even on an address an earlier server had (run 45667015926: "too many
+    certificates (5) already issued for this exact set of identifiers")."""
+    dashed = ip.replace(".", "-")
+    return f"{prefix}-{dashed}.sslip.io" if prefix else dashed + ".sslip.io"
+
+
+def new_name_prefix() -> str:
+    """Six lower-case base32 characters."""
+    return "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz234567") for _ in range(6))
+
+
+def name_prefix(given: dict[str, str], path: str) -> str:
+    """The install's name prefix: the answers' SUSLIK_NAME_PREFIX (the page made it, and polls the name
+    it makes), else the one an earlier run on this machine kept, else a new one. Kept in `path`."""
+    prefix = given.get("SUSLIK_NAME_PREFIX", "")
+    if not NAME_PREFIX.fullmatch(prefix):
+        try:
+            with open(path, encoding="utf-8") as f:
+                prefix = f.read().strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            prefix = ""
+    if not NAME_PREFIX.fullmatch(prefix):
+        prefix = new_name_prefix()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _remove(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(prefix + "\n")
+    return prefix
 
 
 def public_ipv4(run) -> str:
@@ -131,7 +166,9 @@ def public_ipv4(run) -> str:
 
 
 def merge_answers(given: dict[str, str], public_name: str, page_origin: str) -> dict[str, str]:
-    out = {k: v for k, v in given.items() if k not in ("SETUP_CODE", "SUSLIK_FETCH_TOKEN", "SETUP_KEYS")}
+    # SUSLIK_NAME_PREFIX is already in the public name; it is not a setting of its own.
+    out = {k: v for k, v in given.items()
+           if k not in ("SETUP_CODE", "SUSLIK_FETCH_TOKEN", "SETUP_KEYS", "SUSLIK_NAME_PREFIX")}
     out["DATA_ROOT"] = DATA_ROOT
     out["START"] = "yes"
     out["WAIT_SECONDS"] = "0"
@@ -259,6 +296,7 @@ class Owned:
 class Boot:
     def __init__(self, setup, code: str, run, connect, sleep, clock, signin=run_signin, *,
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
+                 prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
                  spawn=None, model_http=None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
@@ -278,6 +316,7 @@ class Boot:
         self.code, self.run, self.connect = code, run, connect
         self.sleep, self.clock, self.signin = sleep, clock, signin
         self.root, self.data_root, self.cloud_answers = root, data_root, cloud_answers
+        self.prefix_file = prefix_file
         self.post = post or signin_mod.real_post
         self.key_check = key_check or real_key_check
         self.model_http = model_http or installer.ai_models.real_http
@@ -387,7 +426,8 @@ class Boot:
             self.prefetch()
             self.server_name = self.public_name
             return
-        self.public_name = cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(public_ipv4(self.run))
+        self.public_name = cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(public_ipv4(self.run),
+                                                                         name_prefix(cloud, self.prefix_file))
         self._start_boot()
         self.prefetch()
         names = [n for n in (self.public_name, installer.fallback_name(self.public_name)) if n]

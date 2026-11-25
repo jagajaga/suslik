@@ -171,18 +171,19 @@ def ServerCall.op : ServerCall → Op
 
 def setupCodeHeader : Bytes × List Part := (b!"X-Setup-Code", [.secret .setupCode])
 
-def serverRequest (ip : IPv4) (d : ServerDomain) (id : UInt32) : ServerCall → Request
-  | .status => ⟨id, .get, .server ip d, b!"/setup/status", [setupCodeHeader], []⟩
+/-- A call to the server at `pre`-`ip` under the wildcard service `d` (`Dest.server`). -/
+def serverRequest (pre : Bytes) (ip : IPv4) (d : ServerDomain) (id : UInt32) : ServerCall → Request
+  | .status => ⟨id, .get, .server pre ip d, b!"/setup/status", [setupCodeHeader], []⟩
   | .answers file =>
-    ⟨id, .post, .server ip d, b!"/setup/answers",
+    ⟨id, .post, .server pre ip d, b!"/setup/answers",
       [setupCodeHeader, (b!"Content-Type", [.lit b!"text/plain"])], file⟩
   | .signin =>
-    ⟨id, .post, .server ip d, b!"/setup/signin",
+    ⟨id, .post, .server pre ip d, b!"/setup/signin",
       [setupCodeHeader, (b!"Content-Type", [.lit b!"application/json"])],
       [.lit b!"{\"code\": \"", .jsonStr [.secret .signinCode], .lit b!"\"}"]⟩
-  | .retry => ⟨id, .post, .server ip d, b!"/setup/retry", [setupCodeHeader], []⟩
+  | .retry => ⟨id, .post, .server pre ip d, b!"/setup/retry", [setupCodeHeader], []⟩
   | .keys file =>
-    ⟨id, .post, .server ip d, b!"/setup/keys",
+    ⟨id, .post, .server pre ip d, b!"/setup/keys",
       [setupCodeHeader, (b!"Content-Type", [.lit b!"text/plain"])], file⟩
 
 /-! ## Reading servers from responses -/

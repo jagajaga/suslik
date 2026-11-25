@@ -18,7 +18,7 @@ Event: `u8 tag`, then its fields.
 | 1 | chooseCloud | `u8` provider: 1 hetzner, 2 digitalocean |
 | 2 | chooseLinux | |
 | 3 | setSecret | `u8` kind: 1 cloudToken, 2 anthropicKey, 3 openaiKey, 4 setupCode, 5 fetchToken, 6 signinCode, 16–25 the "More features" keys (`FeatureKey.code`); `bytes` value |
-| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin, 6 importCap, 7 setupKeys; `bytes` value |
+| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin, 6 importCap, 7 setupKeys, 8 namePrefix; `bytes` value |
 | 5 | setRelease | `bytes` version, `bytes` sha256, `bytes` url, `u8` prerelease (0 or 1) |
 | 6 | checkToken | |
 | 7 | loadCatalog | |
@@ -174,12 +174,13 @@ def AnswerKey.code : AnswerKey → UInt8
   | .setupPageOrigin => 5
   | .importCap => 6
   | .setupKeys => 7   -- 6 is MEMORY_IMPORT_CAP's (the memory import)
+  | .namePrefix => 8
 
 def answerKeyOf (c : UInt8) : Option AnswerKey :=
   if c = 1 then some .ownerName else if c = 2 then some .ownerTz
   else if c = 3 then some .aiProvider else if c = 4 then some .monthlyLimit
   else if c = 5 then some .setupPageOrigin else if c = 6 then some .importCap
-  else if c = 7 then some .setupKeys else none
+  else if c = 7 then some .setupKeys else if c = 8 then some .namePrefix else none
 
 def Method.code : Method → UInt8
   | .get => 1

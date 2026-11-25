@@ -5,7 +5,10 @@ import Gate.Csp
 # Destinations and URLs
 
 A request's destination is a `Dest`: one of the provider APIs, or the user's new server named
-through a wildcard DNS service by its IPv4 address (`203-0-113-7.sslip.io`). `hostOf` is the
+through a wildcard DNS service by its IPv4 address and the install's name prefix
+(`k7m2qx-203-0-113-7.sslip.io`; `203-0-113-7.sslip.io` with no prefix). The services resolve
+such a name to the address in it whatever the prefix, so the prefix only makes the name (and its
+certificate) unique per install. `hostOf` is the
 host a browser's URL parser finds in such a URL, for the restricted shape the gate produces;
 `url_host` (in `Gate.Part`) proves that a request's URL has its destination's host.
 -/
@@ -78,15 +81,32 @@ def IPv4.dashed (ip : IPv4) : Bytes :=
   Lst.append (decimal ip.a) (45 :: Lst.append (decimal ip.b)
     (45 :: Lst.append (decimal ip.c) (45 :: decimal ip.d)))
 
+/-- A byte a name prefix keeps: `[a-z0-9]`. -/
+def isPrefixByte (c : UInt8) : Bool := isLower c || isDigit c
+
+/-- The prefix's `[a-z0-9]` bytes, the others dropped. -/
+def keepPrefix : Bytes → Bytes
+  | [] => []
+  | c :: rest => if isPrefixByte c then c :: keepPrefix rest else keepPrefix rest
+
+/-- What goes before the dashed address: `k7m2qx-`, or nothing for an empty prefix. The gate
+only ever stores prefixes `namePrefixOk` accepts, which `keepPrefix` leaves as they are; the
+filter makes every destination's host well formed by construction (`hostShapeOk_dest`). -/
+def prefixLabel (pre : Bytes) : Bytes :=
+  match keepPrefix pre with
+  | [] => []
+  | k => Lst.append k b!"-"
+
 /-! ## Destinations -/
 
 inductive Dest
   | provider (p : Provider)
-  | server (ip : IPv4) (d : ServerDomain)
+  | server (pre : Bytes) (ip : IPv4) (d : ServerDomain)
 
 def Dest.host : Dest → Bytes
   | .provider p => providerHost p
-  | .server ip d => Lst.append ip.dashed (Lst.append b!"." (serverSuffix d))
+  | .server pre ip d =>
+    Lst.append (prefixLabel pre) (Lst.append ip.dashed (Lst.append b!"." (serverSuffix d)))
 
 inductive Method
   | get
@@ -183,15 +203,16 @@ theorem decimal_ne_nil (v : UInt8) : decimal v ≠ [] := by
 
 /-- A label byte that is not a dot: `validHostAux` steps over it to "inside a label". -/
 theorem validHostAux_labelByte (fresh : Bool) (c : UInt8) (rest : Bytes)
-    (h : isDigit c = true ∨ c = 45) : validHostAux fresh (c :: rest) = validHostAux false rest := by
+    (h : isLower c = true ∨ isDigit c = true ∨ c = 45) :
+    validHostAux fresh (c :: rest) = validHostAux false rest := by
   have hc : c ≠ 46 := by
-    rintro rfl; simp [isDigit] at h
+    rintro rfl; simp [isDigit, isLower] at h
   have hl : (isLower c || isDigit c || c = 45) = true := by
-    rcases h with h | h <;> simp [h]
+    rcases h with h | h | h <;> simp [h]
   rw [validHostAux.eq_3 _ _ _ hc]; simp [hl]
 
 theorem validHostAux_label (fresh : Bool) (l rest : Bytes) (hne : l ≠ [])
-    (h : ∀ x ∈ l, isDigit x = true ∨ x = 45) :
+    (h : ∀ x ∈ l, isLower x = true ∨ isDigit x = true ∨ x = 45) :
     validHostAux fresh (l ++ rest) = validHostAux false rest := by
   induction l generalizing fresh with
   | nil => exact absurd rfl hne
@@ -220,6 +241,50 @@ theorem dashed_bytes (ip : IPv4) : ∀ x ∈ ip.dashed, isDigit x = true ∨ x =
     | exact Or.inr h
     | exact Or.inl (decimal_digits _ x h)
 
+theorem keepPrefix_bytes (pre : Bytes) : ∀ x ∈ keepPrefix pre, isPrefixByte x = true := by
+  induction pre with
+  | nil => simp [keepPrefix]
+  | cons c rest ih =>
+    simp only [keepPrefix]
+    split
+    · rename_i hc
+      intro x hx
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact hc
+      · exact ih x hx
+    · exact ih
+
+theorem prefixLabel_bytes (pre : Bytes) :
+    ∀ x ∈ prefixLabel pre, isLower x = true ∨ isDigit x = true ∨ x = 45 := by
+  intro x hx
+  unfold prefixLabel at hx
+  have hk := keepPrefix_bytes pre
+  generalize keepPrefix pre = k at hx hk
+  cases k with
+  | nil => simp at hx
+  | cons c cs =>
+    simp only [Lst.append_eq, List.mem_append] at hx
+    rcases hx with hx | hx
+    · have := hk x hx
+      simp only [isPrefixByte, Bool.or_eq_true] at this
+      rcases this with h | h
+      · exact .inl h
+      · exact .inr (.inl h)
+    · simp at hx
+      exact .inr (.inr hx)
+
+/-- The server's label: the prefix label, then the dashed address. -/
+theorem serverLabel_ok (pre : Bytes) (ip : IPv4) :
+    prefixLabel pre ++ ip.dashed ≠ [] ∧
+      ∀ x ∈ prefixLabel pre ++ ip.dashed, isLower x = true ∨ isDigit x = true ∨ x = 45 := by
+  refine ⟨by simp [dashed_ne_nil], ?_⟩
+  intro x hx
+  rcases List.mem_append.mp hx with hx | hx
+  · exact prefixLabel_bytes pre x hx
+  · rcases dashed_bytes ip x hx with h | h
+    · exact .inr (.inl h)
+    · exact .inr (.inr h)
+
 theorem serverSuffix_ok (d : ServerDomain) (pre : Bytes) :
     validHostAux false (46 :: serverSuffix d) = true
       ∧ lastLabelLowerAux true false (pre ++ 46 :: serverSuffix d) = true := by
@@ -235,14 +300,16 @@ theorem serverSuffix_ok (d : ServerDomain) (pre : Bytes) :
 theorem hostShapeOk_dest (dest : Dest) : hostShapeOk dest.host = true := by
   cases dest with
   | provider p => cases p <;> rfl
-  | server ip d =>
-    obtain ⟨hv, hl⟩ := serverSuffix_ok d ip.dashed
+  | server pre ip d =>
+    obtain ⟨hv, hl⟩ := serverSuffix_ok d (prefixLabel pre ++ ip.dashed)
+    obtain ⟨hne, hb⟩ := serverLabel_ok pre ip
     simp only [Dest.host, Lst.append_eq, hostShapeOk, validHost, Bool.and_eq_true]
     refine ⟨?_, ?_⟩
-    · rw [show b!"." ++ serverSuffix d = 46 :: serverSuffix d from rfl,
-        validHostAux_label _ _ _ (dashed_ne_nil ip) (dashed_bytes ip)]
+    · rw [show b!"." ++ serverSuffix d = 46 :: serverSuffix d from rfl, ← List.append_assoc,
+        validHostAux_label _ _ _ hne hb]
       exact hv
-    · exact hl
+    · rw [show b!"." ++ serverSuffix d = 46 :: serverSuffix d from rfl, ← List.append_assoc]
+      exact hl
 
 /-- A valid host has none of the bytes that end an authority. -/
 theorem validHostAux_noAuthorityEnd (fresh : Bool) (h : Bytes) (hv : validHostAux fresh h = true) :

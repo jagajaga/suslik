@@ -10,7 +10,7 @@ import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {main, summaryTable, aiProviderName, AI_PROVIDERS, DEFAULT_AI_PROVIDER} from '../bin/run.mjs';
+import {main, summaryTable, aiProviderName, addressFrom, AI_PROVIDERS, DEFAULT_AI_PROVIDER} from '../bin/run.mjs';
 import {startFakeHetzner} from '../fixtures/fakes.mjs';
 import {cleanup} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
@@ -167,6 +167,16 @@ test('a scenario that reaches done with an invalid key fails', {skip, timeout: 1
   assert.equal(fakes.hetzner.state.servers.size, 0, 'the server is cleaned up even though the scenario failed');
 });
 
+// The real page's panel for a server that stopped answering: the step it stalled in and the page's
+// own log. The cloud-failure check takes it as the failure panel it is.
+test("a silent server's failure panel, with its stalled step and the page's log, passes cloud-failure", {skip, timeout: 120_000}, async () => {
+  const {code, summary, log, fakes} = await dry(['--scenarios', 'cloud-failure'], {dryKnobs: {pageInit: {silentPanel: true}}});
+  assert.equal(code, 0, log);
+  assert.equal(summary.scenarios['cloud-failure'].status, 'pass');
+  assert.match(log, /failure panel: unanswered at Waiting for an answer: The server has not answered for 20 minutes\./);
+  assert.equal(fakes.hetzner.state.servers.size, 0);
+});
+
 test('cloud destinations outside the allowed set fail the scenario', {skip, timeout: 120_000}, async () => {
   const {code, summary, log} = await dry(['--scenarios', 'cloud'], {dryKnobs: {pageInit: {extraHost: 'https://tracker.example.test/x.css'}}});
   assert.notEqual(code, 0);
@@ -226,10 +236,21 @@ test('a dry run screenshots every state, and no screenshot shows a registered se
   let shots;
   const {code, log} = await dry([], {secrets, onDry: (f) => { shots = f.shots; }});
   assert.equal(code, 0, log);
+  // Progress shots are sampled: awaitOutcome shoots a step state it happens to see on a poll. The
+  // fake Linux server's first answer (all steps done, asking for the answers) is on screen for one of
+  // the page's polls, so whether it is shot depends on timing (CI run 45691208203 shot it, most runs
+  // do not). The fixed states come in this order, and a progress shot only between the server and
+  // the outcome.
   const labels = (scenario) => shots.record.filter((r) => r.scenario === scenario).map((r) => r.label);
-  assert.deepEqual(labels('cloud'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'done', 'pairing-landing']);
-  assert.deepEqual(labels('linux'), ['start', 'ai-and-you', 'linux-command', 'linux-server', 'done', 'pairing-landing']);
-  assert.deepEqual(labels('cloud-failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted']);
+  const fixed = (scenario, created, outcome) => {
+    const all = labels(scenario);
+    const progress = all.flatMap((l, i) => (l.startsWith('progress-') ? [i] : []));
+    for (const i of progress) assert.ok(i > all.indexOf(created) && i < all.indexOf(outcome), `${scenario}: ${all[i]} outside ${created}..${outcome}: ${all}`);
+    return all.filter((l) => !l.startsWith('progress-'));
+  };
+  assert.deepEqual(fixed('cloud', 'server-created', 'done'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'done', 'pairing-landing']);
+  assert.deepEqual(fixed('linux', 'linux-server', 'done'), ['start', 'ai-and-you', 'linux-command', 'linux-server', 'done', 'pairing-landing']);
+  assert.deepEqual(fixed('cloud-failure', 'server-created', 'failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted']);
   const names = new Set(values.map((v) => v.name));
   for (const n of ['setup-code', 'pair-code', 'owner-password', 'owner-totp-secret', 'hcloud-token', 'anthropic-key', 'fetch-token']) assert.ok(names.has(n), n);
   for (const r of shots.record) {
@@ -486,4 +507,19 @@ test('the run\'s location turns daily over the three locations, so no address is
   const t0 = Date.parse('2026-11-25T12:00:00Z');
   assert.deepEqual([0, 1, 2, 3].map((d) => rotatingLocation(t0 + d * day)), ['hel1', 'nbg1', 'fsn1', 'hel1']);
   assert.deepEqual([...ROTATION].sort(), ['fsn1', 'hel1', 'nbg1']);
+});
+
+// Each install has its own name, <prefix>-<ip>.sslip.io (run 45667015926: a reused address had used
+// up Let's Encrypt's five certificates for <ip>.sslip.io): the run checks it reaches the server so.
+test('addressFrom: the server is reached by its prefixed name, for the address on screen', () => {
+  assert.equal(addressFrom('203.0.113.7', 'k7m2qx-203-0-113-7.sslip.io'), 'https://k7m2qx-203-0-113-7.sslip.io');
+  assert.equal(addressFrom('203.0.113.7', 'k7m2qx-203-0-113-7.nip.io'), 'https://k7m2qx-203-0-113-7.sslip.io');
+  // the fake page shows its URL
+  assert.equal(addressFrom('https://k7m2qx-203-0-113-7.sslip.io', 'k7m2qx-203-0-113-7.sslip.io'), 'https://k7m2qx-203-0-113-7.sslip.io');
+  const fails = (check) => (e) => e.check === check;
+  assert.throws(() => addressFrom('203.0.113.7', '203-0-113-7.sslip.io'), fails('server-name'));
+  assert.throws(() => addressFrom('203.0.113.7', null), fails('server-name'));
+  assert.throws(() => addressFrom('203.0.113.7', 'k7m2qx-203-0-113-8.sslip.io'), fails('server-address'));
+  assert.throws(() => addressFrom('203.0.113.7', 'k7m2qx-203-0-113-7.sslip.io.evil.example'), fails('server-name'));
+  assert.throws(() => addressFrom('no address', 'k7m2qx-203-0-113-7.sslip.io'), fails('server-address'));
 });

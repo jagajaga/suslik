@@ -53,7 +53,7 @@ function context(check, opts = {}) {
   return {secrets, call, fail, json, auth, readJson};
 }
 
-// The server answers under two names, <ip>.sslip.io and <ip>.nip.io; the page polls both in turn,
+// The server answers under two names, <prefix>-<ip>.sslip.io and <prefix>-<ip>.nip.io; the page polls both in turn,
 // and setup serves whichever has a certificate (Let's Encrypt may refuse one: run 45556350888).
 export const twinName = (base) => base.replace(/\.(sslip|nip)\.io\b/, (m, s) => (s === 'sslip' ? '.nip.io' : '.sslip.io'));
 
