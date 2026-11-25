@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A stand-in for the `gh` CLI, for tests of scripts/audit/ and scripts/release/: `gh api` only,
+answered from the JSON file $FAKE_GH_ROUTES, every call appended to $FAKE_GH_LOG as one JSON line
+{"method", "path", "body", "accept"}.
+
+    {"routes": {"GET repos/o/r": {"json": {...}},
+                "GET repos/o/r/releases/assets/1": {"file": "/abs/path"},
+                "GET repos/o/r/pages": {"status": 404},
+                "PUT repos/o/r/actions/permissions": {"status": 422}}}
+
+The key is the method and the path without its `per_page` and `page` query parameters. With
+`--paginate --slurp` the answer is wrapped in a list, as one page. An unknown GET answers 404, an
+unknown write answers 200 with `{}`. `gh auth git-credential` answers nothing.
+"""
+import json
+import os
+import sys
+
+
+def main(argv):
+    if argv[:2] == ["auth", "git-credential"]:
+        return 0
+    if argv[:2] == ["auth", "token"]:
+        print("fake-token")
+        return 0
+    if not argv or argv[0] != "api":
+        print(f"fake-gh: unsupported: {argv}", file=sys.stderr)
+        return 2
+    method, accept, slurp, body, path = "GET", None, False, None, None
+    fields = {}
+    args = iter(argv[1:])
+    for a in args:
+        if a in ("-X", "--method"):
+            method = next(args)
+        elif a in ("-H", "--header"):
+            h = next(args)
+            if h.lower().startswith("accept:"):
+                accept = h.split(":", 1)[1].strip()
+        elif a == "--paginate":
+            pass
+        elif a == "--slurp":
+            slurp = True
+        elif a == "--input":
+            src = next(args)
+            body = json.load(sys.stdin if src == "-" else open(src, encoding="utf-8"))
+        elif a in ("-f", "-F", "--field", "--raw-field"):
+            k, v = next(args).split("=", 1)
+            fields[k] = v
+        elif a in ("--jq", "-q", "--template", "-t"):
+            next(args)
+        elif a.startswith("-"):
+            continue
+        else:
+            path = a
+    if fields and body is None:
+        body = fields
+        if method == "GET" and path != "graphql":
+            method = "POST"
+    base, _, query = (path or "").partition("?")
+    kept = [q for q in query.split("&") if q and q.split("=", 1)[0] not in ("per_page", "page")]
+    path = base + ("?" + "&".join(kept) if kept else "")
+    if os.environ.get("FAKE_GH_LOG"):
+        with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"method": method, "path": path, "body": body, "accept": accept}) + "\n")
+    with open(os.environ["FAKE_GH_ROUTES"], encoding="utf-8") as f:
+        routes = json.load(f)["routes"]
+    route = routes.get(f"{method} {path}")
+    if route is None:
+        if method == "GET":
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            return 1
+        route = {"json": {}}
+    status = route.get("status", 200)
+    if status >= 300:
+        print(f"gh: {route.get('message', 'error')} (HTTP {status})", file=sys.stderr)
+        return 1
+    if "file" in route:
+        with open(route["file"], "rb") as f:
+            sys.stdout.buffer.write(f.read())
+        return 0
+    data = route.get("json")
+    sys.stdout.write(json.dumps([data] if slurp else data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

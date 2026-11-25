@@ -13,8 +13,8 @@
 #   scripts/dev e2e [full]      the from-scratch install test (scripts/e2e-install-test.sh)
 #   scripts/dev export DEST     the public tree as a fresh repository (scripts/publish-export.sh)
 #   scripts/dev gitleaks        print the path of the pinned gitleaks (fetched once when not on PATH)
-#   scripts/dev guard           the publish guards: the export's gitleaks scan (gitleaks fetched
-#                               pinned when not on PATH), pins, licences
+#   scripts/dev guard           the publish guards: the export's gitleaks scan and the audit
+#                               scan's tests (gitleaks fetched pinned when not on PATH), pins, licences
 #   scripts/dev reuse           `reuse lint` (REUSE.toml, licences, SPDX lines) on the exported tree
 #   scripts/dev lock            regenerate the hashed requirements*.txt from their .in files
 #   scripts/dev suslik [gateway|meetings]
@@ -45,7 +45,7 @@ PIP_TOOLS="pip-tools==7.5.1"
 # gitleaks for the export's secret scan: a release binary, checked against its sha256.
 GITLEAKS_VERSION="8.30.1"
 GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"   # linux_x64
-GUARD_TESTS=(tests/test_publish_export.py
+GUARD_TESTS=(tests/test_publish_export.py tests/test_audit_scan.py
              tests/test_pins.py tests/test_reuse.py tests/test_third_party_licenses.py)
 # Requirement files: "input:python image" — the image is the python the lock is resolved for.
 LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IMAGE"

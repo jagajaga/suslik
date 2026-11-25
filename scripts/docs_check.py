@@ -27,8 +27,7 @@ FIX = "python3 scripts/docs_check.py --write"
 HISTORICAL = ("docs/superpowers/",)
 # Paths a runbook names before the code lands. Each must not exist yet: once it does, the check asks for
 # its line here to go, so this never outlives the gap.
-NOT_YET = {"scripts/audit/collect.py", "scripts/audit/scan.py", "scripts/release/flip.py",
-           "scripts/release/verify_public.py", "tests/setup-e2e/bin/smoke-live.mjs"}
+NOT_YET = {"scripts/release/flip.py", "scripts/release/verify_public.py", "tests/setup-e2e/bin/smoke-live.mjs"}
 # Skills name files of the vault and of their own directory, not of this repository.
 NOT_REPO_PATHS = ("openclaw/skills/",)
 
