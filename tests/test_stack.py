@@ -729,6 +729,27 @@ def test_gateway_keys_are_private_and_the_notify_token_is_shared(tmp_path):
                                  "TELEGRAM_BOT_TOKEN": "telegram-bot.token", "UPLOAD_TOKEN": "meetings.token"}
 
 
+def test_gateway_key_files_hold_the_values_not_the_env_lines(tmp_path):
+    # The Suslik server sends a key file's content as the key: a file holding `OPENAI_API_KEY=sk-...` was
+    # sent as "Bearer OPENAI_API_KEY=..." (401), and `ANTHROPIC_API_KEY=` (no key) made it try Anthropic.
+    root, keys, copy = tmp_path / "root", tmp_path / "keys", tmp_path / "oc" / "notify.token"
+    root.mkdir()
+    (root / ".env").write_text("NEO4J_PASSWORD=pw\n")
+    (root / "secrets.env").write_text('# keys\nANTHROPIC_API_KEY=\nOPENAI_API_KEY=sk-proj-abc\nUPLOAD_TOKEN="up"\n')
+    values = init.env_values(str(root))
+    assert values == {"NEO4J_PASSWORD": "pw", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "sk-proj-abc", "UPLOAD_TOKEN": "up"}
+    keys.mkdir()
+    (keys / "anthropic.key").write_text("ANTHROPIC_API_KEY=")          # what the earlier version left
+    (keys / "telegram-bot.token").write_text("a token the owner put here")
+    changed = init.write_suslik_keys(str(keys), values, str(copy))
+    assert (keys / "openai.key").read_text() == "sk-proj-abc" and (keys / "meetings.token").read_text() == "up"
+    assert not (keys / "anthropic.key").exists()                        # no key: no file, not a placeholder
+    assert (keys / "telegram-bot.token").read_text() == "a token the owner put here"
+    assert {"openai.key", "anthropic.key", "meetings.token"} <= set(changed)
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "write_suslik_keys(os.path.join(data, \"suslik\", \"keys\"), env_values(ROOT)," in src
+
+
 def test_the_paired_marker_directory_is_made_for_the_gateway(tmp_path):
     setup = tmp_path / "setup"
     assert init.make_paired_dir(str(setup), os.getuid(), os.getgid()) == str(setup / "paired.d")

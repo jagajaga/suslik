@@ -24,11 +24,17 @@ export function fileSecret (value, file, bytes = 32) {
   }
 }
 
-/** An API key from the environment or a file; never generated (empty = feature off). */
+/**
+ * An API key from the environment or a file; never generated (empty = feature off). A value that is an env
+ * line (`NAME=...`, as an older install wrote into the key files, `NAME=` for a key it did not have) is no
+ * key: sent, it is refused (401), and with it the feature would call a provider it has no key for.
+ */
 export function keyFile (value, file) {
-  if (value) return value.trim();
-  if (!file) return '';
-  try { return fs.readFileSync(file, 'utf8').trim(); } catch { return ''; }
+  let key = value ? value.trim() : '';
+  if (!value && file) {
+    try { key = fs.readFileSync(file, 'utf8').trim(); } catch { key = ''; }
+  }
+  return /^[A-Z][A-Z0-9_]*=/.test(key) ? '' : key;
 }
 
 /**

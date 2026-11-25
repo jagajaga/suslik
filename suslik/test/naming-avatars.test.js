@@ -349,3 +349,24 @@ test('without keys nothing calls out and chats keep the default look', async () 
   const v = t.bridge.chatView(t.store.chatById(chat.id));
   assert.deepEqual({ ...v.avatar }, { emoji: '💬', category: 'other', color: CATEGORY_COLORS.other, fileId: null, version: 0 });
 });
+
+test('a key file that holds its env line, not a key, is no key: that provider is skipped, never sent', async () => {
+  // An install wrote `NAME=value` (and `NAME=` for a key it did not have) into the key files; the server
+  // sent that as the key (401 from both providers, the OpenAI header starting "Bearer OPENAI_A…").
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-keyfiles-'));
+  const file = (name, text) => { fs.writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
+  const line = (variable, value = '') => `${variable}=${value}\n`;     // the secrets.env line of `variable`
+  const t = setup({ keys: false, env: { SUSLIK_ANTHROPIC_KEY_FILE: file('anthropic.key', line('ANTHROPIC_API_KEY')),
+    SUSLIK_OPENAI_KEY_FILE: file('openai.key', 'sk-proj-real\n') } });
+  const chat = await chatWithReply(t);
+  assert.equal(t.ai.count('anthropic'), 0, 'no Anthropic key: Anthropic is not tried');
+  assert.ok(t.ai.calls.length > 0 && t.ai.calls.every((c) => c.headers.authorization === 'Bearer sk-proj-real'));
+  assert.equal(t.bridge.chatView(t.store.chatById(chat.id)).title, 'Madrid trip');
+
+  const u = setup({ keys: false, env: { SUSLIK_ANTHROPIC_KEY_FILE: file('a2.key', line('ANTHROPIC_API_KEY')),
+    SUSLIK_OPENAI_KEY_FILE: file('o2.key', line('OPENAI_API_KEY', 'sk-proj-real')) } });
+  assert.equal(u.config.ai.anthropicKey, '');
+  assert.equal(u.config.ai.openaiKey, '');
+  await chatWithReply(u);
+  assert.equal(u.ai.calls.length, 0, 'nothing is sent with a placeholder');
+});

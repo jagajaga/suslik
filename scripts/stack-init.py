@@ -144,6 +144,16 @@ def read_env_lines(path: str) -> dict[str, str]:
     return out
 
 
+def env_values(root: str = ROOT) -> dict[str, str]:
+    """KEY -> value of .env and secrets.env (secrets.env wins): the values, not read_env_lines' whole lines."""
+    lines = {**read_env_lines(os.path.join(root, ".env")), **read_env_lines(os.path.join(root, "secrets.env"))}
+    out = {}
+    for k, line in lines.items():
+        value = line.split("=", 1)[1].strip()
+        out[k] = value[1:-1] if len(value) >= 2 and value[0] == value[-1] == '"' else value
+    return out
+
+
 def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False) -> list[str]:
     """The lines one service gets. Empty values are dropped."""
     keep = [lines[k] for k in SCOPES[scope] if k in lines and lines[k].split("=", 1)[1]]
@@ -230,6 +240,14 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -
     return report, changed
 
 
+def _holds_its_line(path: str, name: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().startswith(name + "=")
+    except FileNotFoundError:
+        return False
+
+
 def write_suslik_keys(keys_dir: str, secrets: dict[str, str], notify_token_copy: str) -> list[str]:
     """The Suslik server's key files (mode 600) from the installation's secrets, plus the shared secret
     between it and the assistant's notify skill: generated once, kept in `bot-notify.token`, copied to
@@ -248,8 +266,14 @@ def write_suslik_keys(keys_dir: str, secrets: dict[str, str], notify_token_copy:
 
     os.makedirs(keys_dir, mode=0o700, exist_ok=True)
     for name, fname in GATEWAY_KEYS.items():
+        path = os.path.join(keys_dir, fname)
         if secrets.get(name):
-            put(os.path.join(keys_dir, fname), secrets[name])
+            put(path, secrets[name])
+        elif _holds_its_line(path, name):
+            # An earlier version wrote the secrets.env line (`NAME=value`) instead of the value, and wrote
+            # it for an empty value too: such a file is sent as the key. Without a value, no file.
+            os.remove(path)
+            changed.append(fname)
     token_path = os.path.join(keys_dir, "bot-notify.token")
     try:
         with open(token_path, encoding="utf-8") as f:
@@ -458,9 +482,7 @@ def main(argv: list[str]) -> int:
         for sub in ("data", "keys"):
             os.makedirs(os.path.join(data, "suslik", sub), exist_ok=True)
         os.makedirs(os.path.join(oc_dir, "media", "inbound", "suslik"), exist_ok=True)
-        keys = write_suslik_keys(os.path.join(data, "suslik", "keys"),
-                                 {**read_env_lines(os.path.join(ROOT, ".env")),
-                                  **read_env_lines(os.path.join(ROOT, "secrets.env"))},
+        keys = write_suslik_keys(os.path.join(data, "suslik", "keys"), env_values(ROOT),
                                  os.path.join(oc_dir, "credentials", "suslik-notify.token"))
         print(f"suslik: {len(keys)} key file(s) written")
         setup_dir = get("SETUP_STATE_DIR") or "/var/lib/suslik-setup"
