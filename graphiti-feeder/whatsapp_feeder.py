@@ -434,6 +434,11 @@ def main(argv=None, env=None, sink=None):
                         finish(e.day)
                         continue
                     outcome = F._attempt_episode(sink, e, gid, timeouts)
+                    if outcome == "paused":       # the subscription cap: this day stays unsent; stop here
+                        failed.add(e.day)
+                        finish(e.day)
+                        stopped = F.subscription_paused(env) or "paused by the subscription cap"
+                        raise F._StopGraceful()
                     if outcome in ("ok", "timeout"):
                         sent += outcome == "ok"
                         total += outcome == "ok"

@@ -17,6 +17,10 @@
 #                                     $FEEDER_RESOURCES_WHY. (2026-11-19: another job's burst evicted the page
 #                                     cache while MemAvailable still looked fine; PSI saw it.)
 #   feeder_wait_resources [max_wait_s] wait (re-checking every 30 s) until feeder_resources_ok; 1 on time-out.
+#   feeder_cap_paused                 0 while the Claude subscription cap holds the feeders (only with
+#                                     GRAPH_LLM_PROVIDER=claude-subscription; graphiti-feeder/subscription_cap.py),
+#                                     with its one-line reason and resume time in $FEEDER_CAP_WHY; else 1. A lane
+#                                     starts no pass while it holds: the pause lasts until the weekly reset.
 #
 # Paths are relative to the repo dir (the wrappers cd there). FEEDER_PROC (default /proc) is for tests.
 
@@ -81,4 +85,11 @@ feeder_wait_resources() {
     [ "$(date +%s)" -lt "$deadline" ] || return 1
     sleep "${FEEDER_RESOURCES_POLL_S:-30}"
   done
+}
+
+feeder_cap_paused() {
+  FEEDER_CAP_WHY=""
+  [ "${1:-${GRAPH_LLM_PROVIDER:-}}" = "claude-subscription" ] || return 1
+  FEEDER_CAP_WHY=$(python3 graphiti-feeder/subscription_cap.py status 2>&1)
+  [ $? = 2 ]
 }

@@ -20,12 +20,13 @@ cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
 LOG=incremental.log
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 
-# Extraction model for NEW content — matches the backfill: DeepSeek-V4-Flash via its OpenAI-compatible
-# API (LLM=DeepSeek, key from DEEPSEEK_API_KEY; embeddings: the stack's embedder). Cheap (~$0.02/ep), good quality,
-# no Anthropic cap. (V4-Pro was too slow for bulk: ~0.3 ep/min.) Override INC_LLM_MODEL to switch.
+# Extraction model for NEW content: the graph's (GRAPH_LLM_PROVIDER / GRAPH_LLM_MODEL / GRAPH_LLM_BASE_URL in
+# config/instance.env), e.g. DeepSeek-V4-Flash via its OpenAI-compatible API, or claude-subscription (the owner's
+# Claude subscription, capped at the feeders' share of the week: graphiti-feeder/subscription_cap.py). Embeddings:
+# the stack's embedder. Override INC_LLM_* to switch for one run.
 INC_SERVICE="${INC_SERVICE:-graphiti-feeder}"
 INC_PROFILE="${INC_PROFILE:-feeder}"
-INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-openai}"
+INC_LLM_PROVIDER="${INC_LLM_PROVIDER:-${GRAPH_LLM_PROVIDER:-openai}}"   # claude-subscription: capped (subscription_cap.py)
 INC_LLM_MODEL="${INC_LLM_MODEL:-${GRAPH_LLM_MODEL:-deepseek-v4-flash}}"
 INC_LLM_BASE_URL="${INC_LLM_BASE_URL:-${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}}"
 LANES="${TG_LANES:-3}"
@@ -58,6 +59,7 @@ fi
 lane() {
   local i=$1 pass rc done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$1"
   for pass in $(seq 1 12); do
+    if feeder_cap_paused "$INC_LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
     feeder_wait_resources 3600 || { log "lane $i: host busy for 1 h ($FEEDER_RESOURCES_WHY); the next run resumes"; break; }
     feeder_slot_acquire 21600 || { log "lane $i: no feeder slot free for 6 h; the next run resumes"; break; }
     docker rm -f "$cname" >/dev/null 2>&1 || true

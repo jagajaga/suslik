@@ -53,6 +53,16 @@ x-graph-env: &graph-env
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
   GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
 
+# The feeders on the owner's Claude subscription (GRAPH_LLM_PROVIDER=claude-subscription): the shared module that
+# reads OpenClaw's token (suslik/meetings/server/app/claude_subscription.py), OpenClaw's state read-only, and the
+# cap every feeder shares (graphiti-feeder/subscription_cap.py; the host's healthcheck reads it too).
+x-subscription-env: &subscription-env
+  SUBSCRIPTION_FEEDER_SHARE_7D: ${SUBSCRIPTION_FEEDER_SHARE_7D:-0.20}
+  SUBSCRIPTION_HARD_STOP: ${SUBSCRIPTION_HARD_STOP:-0.95}
+  SUBSCRIPTION_MAX_INFLIGHT: ${SUBSCRIPTION_MAX_INFLIGHT:-2}
+  SUBSCRIPTION_CAP_STATE: /subcap/state.json
+  OPENCLAW_DB: /oc-state/openclaw.sqlite
+
 x-feeder: &feeder
   <<: *hardening
   # graphiti-mcp's image (built from graphiti/memgraph): graphiti-core with the Memgraph driver
@@ -938,8 +948,11 @@ services:
       - ./graphiti-feeder:/feeder:ro
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
       - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *subscription-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       TELEGRAM_DIR: /telegram
       STATE_FILE: /state/feeder-state.json
@@ -958,8 +971,11 @@ services:
       - ./graphiti-feeder:/feeder:ro
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *subscription-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       VAULT_DIR: /vault
       NOTES_STATE_FILE: /state/notes-feeder-state.json
@@ -975,8 +991,11 @@ services:
       - ./graphiti-feeder:/feeder:ro
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *subscription-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       MEETINGS_STATE_FILE: /state/meetings-feeder-state.json
       SEMAPHORE_LIMIT: "4"
@@ -991,8 +1010,11 @@ services:
       - ./graphiti-feeder:/feeder:ro
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     environment:
-      <<: *graph-env
+      <<: [*graph-env, *subscription-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GMAIL_VAULT: /vault/Gmail
       GMAIL_STATE_FILE: /state/gmail-feeder-state.json

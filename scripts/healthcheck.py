@@ -590,6 +590,24 @@ def check_freshness(now: float, ctx: dict) -> list[Problem]:
     return [p for p in out if p]
 
 
+def subscription_cap_problems(provider: str, st: dict, env: dict, now: float) -> list[Problem]:
+    """With GRAPH_LLM_PROVIDER=claude-subscription: the feeders paused by their cap is news, not an error
+    (graphiti-feeder/subscription_cap.py). Shown, never alerted."""
+    if provider != "claude-subscription":
+        return []
+    import subscription_cap
+    line, paused = subscription_cap.status_line(st, subscription_cap.Config(env), now)
+    return [Problem("graph-subcap:paused", line, severity="info", alert=False)] if paused else []
+
+
+def check_subscription_cap(now: float, ctx: dict) -> list[Problem]:
+    sys.path.insert(0, os.path.join(ROOT, "graphiti-feeder"))
+    import subscription_cap
+    env = {k: settings.get(k, "") for k in ("SUBSCRIPTION_FEEDER_SHARE_7D", "SUBSCRIPTION_HARD_STOP")}
+    return subscription_cap_problems(settings.get("GRAPH_LLM_PROVIDER", ""),
+                                     subscription_cap.read_state(f"{LIVE}/data/graph-subcap/state.json"), env, now)
+
+
 def check_backup(now: float, ctx: dict) -> list[Problem]:
     return backup_problems(load_json(BACKUP_STATUS), now)
 
@@ -661,7 +679,8 @@ def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
 
 
 CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
-          check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates]
+          check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates,
+          check_subscription_cap]
 
 
 def collect(state: dict, now: float) -> list[Problem]:

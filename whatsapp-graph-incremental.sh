@@ -64,6 +64,7 @@ lane() {
   shift
   for pass in $(seq 1 48); do
     [ "$(date +%s)" -lt "$deadline" ] || { log "lane $i stop: $STOP_AT reached (resumes on the next run)"; break; }
+    if feeder_cap_paused "$LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
     grant=$(budget reserve --cap "$DAILY_MAX_COST" --want "$WANT") || grant=0
     python3 -c "import sys; sys.exit(0 if float('$grant') >= 0.02 else 1)" \
       || { log "lane $i stop: daily cost guard \$$DAILY_MAX_COST reached"; break; }

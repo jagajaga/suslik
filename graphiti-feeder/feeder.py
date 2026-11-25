@@ -429,7 +429,25 @@ def stop_requested(env, now=None):
     at = env.get("FEEDER_STOP_AT")
     if at and str(at).strip().isdigit() and (now if now is not None else time.time()) >= int(at):
         return "the pass's time is up"
-    return None
+    return subscription_paused(env)
+
+
+def subscription_paused(env):
+    """Why the feeders must wait for the Claude subscription now (subscription_cap.py), or None. Only with
+    FEEDER_LLM_PROVIDER=claude-subscription; a paused feeder stops between days and the lane scripts start no
+    new pass until the cap lets them."""
+    if llm_provider(env) != "claude-subscription":
+        return None
+    import subscription_cap
+    p = subscription_cap.Cap(subscription_cap.Config(env)).paused()
+    return f"paused by the subscription cap until {subscription_cap.fmt_time(p[1])}: {p[0]}" if p else None
+
+
+def llm_provider(env) -> str:
+    """FEEDER_LLM_PROVIDER: openai (default; any OpenAI-compatible endpoint with FEEDER_LLM_BASE_URL), deepseek
+    (the same at https://api.deepseek.com unless FEEDER_LLM_BASE_URL says otherwise), anthropic (an API key) or
+    claude-subscription (the owner's Claude subscription, capped: subscription_llm.py)."""
+    return (env.get("FEEDER_LLM_PROVIDER") or "openai").strip().lower()
 
 
 # --------------------------- day-key watermark (mode="daykey") ---------------------------
@@ -578,6 +596,13 @@ def seed_day_upto(chats, state, graph_upto, roster, since, *, max_msgs=50):
 
 # --------------------------- graphiti-core sink (lazy, async wrapped sync) ---------------------------
 
+# Language preservation: DeepSeek and Claude Haiku both tend to translate fact/summary text to English; the graph
+# keeps the source language (Russian stays Russian), so every extraction model is told so.
+KEEP_LANGUAGE = ('Write every natural-language value you produce (entity names, summaries, fact statements) in the '
+                 'SAME language as the source messages. Do NOT translate. If the messages are in Russian, the facts '
+                 'must be in Russian.')
+
+
 class GraphitiCoreSink:
     """Writes episodes straight to Graphiti (Memgraph) with a real reference_time.
 
@@ -599,6 +624,8 @@ class GraphitiCoreSink:
         self._timeout = timeout
         self._hard = int(timeout) + 60   # SIGALRM hard backstop, above the asyncio soft timeout
         self._dirty = False              # True after a hard timeout left the event loop wedged
+        self._cap = None                 # subscription_cap.Cap with llm_provider=claude-subscription
+        self._env = None                 # the environment the subscription client reads (_make_sink)
         self._loop = None
         self._g = None
         self._episode_type = None
@@ -637,7 +664,11 @@ class GraphitiCoreSink:
         # FEEDER_LLM_PROVIDER=anthropic. Embeddings never use the LLM's provider: they are the stack's
         # own embedder's, whoever extracts. AnthropicClient is
         # imported lazily so the base image (no `anthropic` SDK) is unaffected unless anthropic is used.
-        if c["llm_provider"] == "anthropic":
+        if c["llm_provider"] == "claude-subscription":
+            import subscription_llm
+            llm, self._cap = subscription_llm.graphiti_llm(self._env if self._env is not None else os.environ,
+                                                           c["llm_model"], extra_system=KEEP_LANGUAGE)
+        elif c["llm_provider"] == "anthropic":
             from graphiti_core.llm_client.anthropic_client import AnthropicClient
             llm = AnthropicClient(config=LLMConfig(api_key=c["anthropic_api_key"], model=c["llm_model"]))
         elif c["llm_base_url"]:
@@ -660,11 +691,7 @@ class GraphitiCoreSink:
                              'content': self._clean_input(m.content)} for m in messages]
                     # Language preservation: DeepSeek tends to translate fact/summary text to English.
                     # Force it to keep the source language (Russian stays Russian), like Sonnet does.
-                    msgs.insert(0, {'role': 'system',
-                                    'content': 'Write every natural-language value you produce (entity names, '
-                                               'summaries, fact statements) in the SAME language as the source '
-                                               'messages. Do NOT translate. If the messages are in Russian, the '
-                                               'facts must be in Russian.'})
+                    msgs.insert(0, {'role': 'system', 'content': KEEP_LANGUAGE})
                     if response_model is not None:
                         msgs.append({'role': 'system',
                                      'content': 'Respond with ONLY a single JSON object conforming to this JSON '
@@ -696,10 +723,16 @@ class GraphitiCoreSink:
         retry_visibility_race(self._g.driver)
         self._loop.run_until_complete(self._g.build_indices_and_constraints())
 
+    def paused(self):
+        """(reason, until) while the subscription cap holds the feeders, else None (other providers: None)."""
+        return self._cap.paused() if self._cap is not None else None
+
     def add(self, name, body, source_description, reference_time, group_id, source_type="message"):
         import asyncio
         import signal
         self._ensure()
+        if self._cap is not None:
+            self._cap.check()            # raises subscription_cap.CapPaused before the episode starts
         # source_type: "message" for chat (speaker-formatted), "text" for prose (diary/notes/email body).
         coro = self._g.add_episode(
             name=name, episode_body=body, source_description=source_description,
@@ -723,6 +756,8 @@ class GraphitiCoreSink:
             signal.alarm(self._hard)
         try:
             self._loop.run_until_complete(asyncio.wait_for(coro, timeout=self._timeout))
+            if self._cap is not None:
+                self._cap.episode_done()
         except BaseException:
             if fired["hard"]:
                 self._dirty = True  # loop wedged mid-coroutine -> rebuild before next episode
@@ -819,7 +854,7 @@ def _parse_date(s):
 
 def _make_sink(env):
     emb = embedding.embedding_config(env)
-    return GraphitiCoreSink(
+    sink = GraphitiCoreSink(
         uri=env.get("NEO4J_URI") or "bolt://memgraph:7687",
         user=env.get("NEO4J_USER") or "neo4j",
         password=env.get("NEO4J_PASSWORD") or "",
@@ -833,11 +868,14 @@ def _make_sink(env):
         max_coroutines=int(env.get("FEEDER_MAX_COROUTINES") or "3"),
         # A/B: swap the extraction LLM to Anthropic (Claude/Opus), or to any OpenAI-compatible endpoint
         # (DeepSeek / OpenRouter / local vLLM) via FEEDER_LLM_BASE_URL. Embeddings stay on the graph's embedder.
-        llm_provider=(env.get("FEEDER_LLM_PROVIDER") or "openai").strip().lower(),
+        llm_provider=llm_provider(env),
         anthropic_api_key=env.get("ANTHROPIC_API_KEY") or "",
-        llm_base_url=env.get("FEEDER_LLM_BASE_URL") or "",
+        llm_base_url=env.get("FEEDER_LLM_BASE_URL")
+        or ("https://api.deepseek.com" if llm_provider(env) == "deepseek" else ""),
         llm_api_key=env.get("FEEDER_LLM_API_KEY") or env.get("DEEPSEEK_API_KEY") or "",
     )
+    sink._env = env
+    return sink
 
 
 CONFLICT_RETRIES = int(os.environ.get("FEEDER_CONFLICT_RETRIES") or "4")
@@ -885,10 +923,22 @@ def is_graph_conflict(exc) -> bool:
     return False
 
 
+def _cap_paused(sink, ep):
+    """True when the subscription cap (or its 429 back-off) holds the feeders: then a failed episode is not its
+    own fault nor an outage; the caller keeps its day uncommitted and stops between days."""
+    paused = getattr(sink, "paused", None)
+    why = paused() if paused is not None else None
+    if why is None:
+        return False
+    print(f"  ~ paused at {ep.name}: {why[0]}", file=sys.stderr, flush=True)
+    return True
+
+
 def _attempt_episode(sink, ep, group_id, timeouts, retries=None, sleep=None):
-    """Send one episode. Returns 'ok' | 'timeout' | 'transient' (never raises).
+    """Send one episode. Returns 'ok' | 'timeout' | 'transient' | 'paused' (never raises).
     Shared by both watermark modes; the caller owns the watermark + circuit-breaker bookkeeping.
-    'timeout' = a wedged/slow BAD episode (skip permanently); 'transient' = API/graph/network (retry).
+    'timeout' = a wedged/slow BAD episode (skip permanently); 'transient' = API/graph/network (retry);
+    'paused' = the Claude subscription cap holds the feeders (retry once it lets them; stop the pass).
     A graph write conflict (another feeder wrote the same objects) is retried here, with backoff, up to
     ``retries`` times; before each retry the graph is asked whether the episode is in after all."""
     import random
@@ -900,9 +950,13 @@ def _attempt_episode(sink, ep, group_id, timeouts, retries=None, sleep=None):
             sink.add(ep.name, ep.body, ep.source_description, ep.reference_time, group_id)
             return "ok"
         except timeouts as exc:
+            if _cap_paused(sink, ep):
+                return "paused"
             print(f"  ! skipped(timeout) {ep.name}: {str(exc)[:100]}", file=sys.stderr)
             return "timeout"
         except Exception as exc:  # noqa: BLE001
+            if _cap_paused(sink, ep):
+                return "paused"
             if attempt < retries and is_graph_conflict(exc):
                 wait = min(60.0, 5.0 * 2 ** attempt) + random.uniform(0, 3)
                 print(f"  ~ graph write conflict on {ep.name}; retry {attempt + 1}/{retries} in {wait:.0f}s",
@@ -1181,6 +1235,18 @@ def main(argv=None, env=None, sink=None):
                 # ---- end fast-path ---------------------------------------------------
 
                 outcome = _attempt_episode(sink, ep, gid_use, _TIMEOUTS)
+                if outcome == "paused":
+                    # The subscription cap: the day stays uncommitted (retried whole once the cap lets the
+                    # feeders go on), and the pass stops here.
+                    if mode == "daykey":
+                        day_failed.add(ep.day)
+                        _finish_day(ep.day)
+                    else:
+                        max_ts = prev_ts
+                        state[key] = max_ts
+                        save_state(state_file, state, keys=[key])
+                    stopped = subscription_paused(env) or "paused by the subscription cap"
+                    raise _StopGraceful()
                 if outcome == "ok":
                     sent += 1
                     total += 1
