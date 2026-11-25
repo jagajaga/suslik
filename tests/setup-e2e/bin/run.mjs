@@ -4,7 +4,8 @@
 //        [--page-dir DIR | --page-url URL] [--dry] [--summary FILE]
 // --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build.
 // Env: E2E_HCLOUD_TOKEN, E2E_ANTHROPIC_API_KEY, E2E_OPENAI_API_KEY, E2E_FETCH_TOKEN, E2E_RUN_ID,
-// E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (nbg1), E2E_TIMEOUT_MIN (60), E2E_LINUX_MIN_GB (4);
+// E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (unset: one of ROTATION, by day), E2E_TIMEOUT_MIN (60),
+// E2E_LINUX_MIN_GB (4);
 // empty counts as unset.
 // Exit 0 only if every scenario passed and nothing is left in the test project; 2 on bad usage.
 // Everything printed goes through Secrets.redact; summary.json holds statuses, check names and
@@ -37,6 +38,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '../../..');
 const FAKE_PAGE_DIR = path.resolve(HERE, '../fixtures/fake-page');
 const ALL = ['cloud', 'linux', 'cloud-failure'];
+
+// Where the run's three servers live, one location a day in turn. Hetzner hands a project the
+// addresses it just released again, and Let's Encrypt issues at most 5 certificates a week for one
+// name (<ip>.sslip.io, <ip>.nip.io): runs in one place used those up (run 45556350888, "too many
+// certificates (5) already issued for this exact set of identifiers"). A day in each of three
+// places keeps an address at about two setups a week.
+export const ROTATION = ['fsn1', 'hel1', 'nbg1'];
+export const rotatingLocation = (nowMs) => ROTATION[Math.floor(nowMs / 86_400_000) % ROTATION.length];
 // Well formed (the page checks the shape: sk-ant- and 20 more), so only Anthropic can refuse it.
 const INVALID_ANTHROPIC_KEY = 'sk-ant-e2e-invalid-key-000000000000000000000000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -437,7 +446,10 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
   await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
   if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
-  if (!outcome.failedStep || !outcome.logTail.trim()) throw new ScenarioFailed('failure-panel', 'the failure panel has no step or no log tail');
+  if (!outcome.failedStep || !outcome.logTail.trim()) {
+    if (!X.dry) for (const line of await probeServer(addressFrom(shownAddress)).catch(() => ['probe: failed'])) log(line);
+    throw new ScenarioFailed('failure-panel', `the failure panel has no step or no log tail: ${outcome.message}`);
+  }
   const id = await labelled;
   await step('delete-server', async () => {
     await deleteFromFailure(page);
@@ -557,7 +569,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   }
 
   const runId = get('E2E_RUN_ID', dry ? `dry-${Date.now()}` : '');
-  const location = get('E2E_HCLOUD_LOCATION', 'nbg1');
+  const location = get('E2E_HCLOUD_LOCATION', rotatingLocation(Date.now()));
   const timeoutMin = Number(get('E2E_TIMEOUT_MIN', '60'));
   const capEur = Number(get('E2E_COST_CAP_EUR', '0.50'));
   const values = dry
@@ -580,7 +592,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   const shots = createShots({dir: get('E2E_SHOTS_DIR', dry ? path.join(tmp, 'shots') : null), secrets, log: out});
   const X = {
     dry: null, knobs: {...dryKnobs}, secrets, out, tmp, runId, location, timeoutMs: timeoutMin * 60_000, closers, vms: [], browser: null, shots,
-    answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai}, linux: {...base}},
+    answers: {cloud: {...base, hcloudToken: values.hcloud, openaiKey: values.openai, region: location}, linux: {...base}},
   };
   let client;
   if (dry) {

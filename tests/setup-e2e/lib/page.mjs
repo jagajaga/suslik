@@ -213,6 +213,8 @@ export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
   await shot('cloud-token');
   await tid(page, 'cloud-check').click();
   await tid(page, 'cloud-region').waitFor({state: 'visible', timeout: 60_000});
+  // the run's location (its servers rotate between locations, see bin/run.mjs ROTATION)
+  if (a.region) await setField(page, 'cloud-region', a.region, secrets);
   await fillYou(page, a, secrets, {cloud: true});
   await shot('cloud-ready');
   await tid(page, 'cloud-create').click();

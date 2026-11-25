@@ -53,20 +53,27 @@ function context(check, opts = {}) {
   return {secrets, call, fail, json, auth, readJson};
 }
 
-// While setup runs the server's edge changes hands (the boot proxy, then the stack's, each with its
-// own certificate), so a transport error is tried again a few times; an answer is never retried.
+// The server answers under two names, <ip>.sslip.io and <ip>.nip.io; the page polls both in turn,
+// and setup serves whichever has a certificate (Let's Encrypt may refuse one: run 45556350888).
+export const twinName = (base) => base.replace(/\.(sslip|nip)\.io\b/, (m, s) => (s === 'sslip' ? '.nip.io' : '.sslip.io'));
+
+// While setup runs the server's edge changes hands (the boot proxy, then the stack's), so a
+// transport error is tried again, under both names, a few times; an answer is never retried.
 export async function statusRejectsWrongCode(base, opts = {}) {
   const {call, fail} = context('statusRejectsWrongCode', opts);
   const {tries = 5, retryMs = 5000} = opts;
+  const names = [...new Set([base, twinName(base)])];
   let res;
-  for (let i = 1; ; i++) {
-    try {
-      res = await call(`${base}/setup/status`, {headers: {'x-setup-code': 'A'.repeat(32)}});
-      break;
-    } catch (e) {
-      if (!(e instanceof CheckFailed) || !/^request failed/.test(e.detail) || i >= tries) throw e;
-      await sleep(retryMs);
+  for (let i = 1; !res; i++) {
+    for (const name of names) {
+      try {
+        res = await call(`${name}/setup/status`, {headers: {'x-setup-code': 'A'.repeat(32)}});
+        break;
+      } catch (e) {
+        if (!(e instanceof CheckFailed) || !/^request failed/.test(e.detail) || (i >= tries && name === names.at(-1))) throw e;
+      }
     }
+    if (!res) await sleep(retryMs);
   }
   const body = await res.text();
   if (res.status !== 403) fail(`a wrong setup code got HTTP ${res.status}, expected 403`);
@@ -206,10 +213,12 @@ async function chatState(call, serverUrl, chatId, sentId, headers) {
 }
 
 export async function botAnswers(serverUrl, token, opts = {}) {
-  const {timeoutMs = 180_000, pollMs = 3000} = opts;
+  // The first answer of a new server is slow (2.5 min in run 45551631078): 5 minutes, and a poll
+  // that gets no answer in time is only a slow poll.
+  const {timeoutMs = 300_000, pollMs = 3000} = opts;
   const {call, fail, json, auth, readJson, secrets} = context('botAnswers', opts);
   secrets.add('device-token', token);
-  const chatRes = await call(`${serverUrl}/api/v1/chats`, {method: 'POST', ...json({title: 'e2e'}, auth(token))});
+  const chatRes = await call(`${serverUrl}/api/v1/chats`, {method: 'POST', ...json({title: 'e2e'}, auth(token))}, {timeoutMs: 60_000});
   if (chatRes.status !== 200) fail(`creating a chat answered HTTP ${chatRes.status}, expected 200`);
   const chat = await readJson(chatRes);
   if (chat.id === undefined) fail('creating a chat returned no id');
@@ -231,9 +240,14 @@ export async function botAnswers(serverUrl, token, opts = {}) {
 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const res = await call(`${serverUrl}/api/v1/chats/${chat.id}/messages?after=${encodeURIComponent(mine.id)}`, {headers: auth(token)});
-    if (res.status !== 200) fail(`reading messages answered HTTP ${res.status}, expected 200`);
-    const {messages = []} = await readJson(res);
+    let res = null;
+    try {
+      res = await call(`${serverUrl}/api/v1/chats/${chat.id}/messages?after=${encodeURIComponent(mine.id)}`, {headers: auth(token)}, {timeoutMs: 60_000});
+    } catch (e) {
+      if (!(e instanceof CheckFailed && /TimeoutError/.test(e.detail))) throw e;
+    }
+    if (res && res.status !== 200) fail(`reading messages answered HTTP ${res.status}, expected 200`);
+    const {messages = []} = res ? await readJson(res) : {};
     if (messages.some((m) => m.deliveryError)) fail('a message in the chat has a deliveryError');
     const done = messages.find((m) => m.role === 'assistant' && m.streaming === false && typeof m.text === 'string' && m.text.trim() !== '');
     if (done && /usage limit|rate limit|rate_limit|credit balance|quota|billing/i.test(done.text) && !/pong/i.test(done.text)) {

@@ -322,7 +322,8 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
   if (markerKey) state.collections.ssh_keys.set(1, {id: 1, name: MARKER_KEY_NAME, labels: {}, created: now(), fingerprint: 'aa:bb', public_key: 'ssh-ed25519 AAAA'});
 
   const prices = [{location: 'fsn1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}},
-    {location: 'nbg1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}}];
+    {location: 'nbg1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}},
+    {location: 'hel1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}}];
   const cheap = prices.map((p) => ({...p, price_hourly: {net: '0.0030', gross: '0.0036'}}));
   const serverTypes = [{id: 22, name: 'cx22', description: 'CX22', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false, deprecation: null, prices},
     {id: 23, name: 'cx32', description: 'CX32', cores: 4, memory: 8, disk: 80, architecture: 'x86', deprecated: false, deprecation: null, prices},
@@ -339,7 +340,8 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
       prices: prices.map((p) => ({...p, price_hourly: {net: '4.0000', gross: '4.7600'}}))}];
 
   const locations = [{id: 1, name: 'fsn1', description: 'Falkenstein DC Park 1', country: 'DE', city: 'Falkenstein'},
-    {id: 2, name: 'nbg1', description: 'Nuremberg DC Park 1', country: 'DE', city: 'Nuremberg'}];
+    {id: 2, name: 'nbg1', description: 'Nuremberg DC Park 1', country: 'DE', city: 'Nuremberg'},
+    {id: 3, name: 'hel1', description: 'Helsinki DC Park 1', country: 'FI', city: 'Helsinki'}];
   const err = (res, status, code, message) => send(res, status, {error: {code, message}});
   const page = (items, key, query) => {
     const per = Number(query.get('per_page') ?? 25);
@@ -373,7 +375,7 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
       if (path === '/server_types' && req.method === 'GET') return send(res, 200, page(serverTypes, 'server_types', u.searchParams));
       if (path === '/locations' && req.method === 'GET') return send(res, 200, page(locations, 'locations', u.searchParams));
       if (path === '/pricing' && req.method === 'GET') {
-        return send(res, 200, {pricing: {currency: 'EUR', vat_rate: '19.00', primary_ips: [{type: 'ipv4', prices: [{location: 'fsn1', price_hourly: {net: '0.0010', gross: '0.0012'}}, {location: 'nbg1', price_hourly: {net: '0.0010', gross: '0.0012'}}]}]}});
+        return send(res, 200, {pricing: {currency: 'EUR', vat_rate: '19.00', primary_ips: [{type: 'ipv4', prices: [{location: 'fsn1', price_hourly: {net: '0.0010', gross: '0.0012'}}, {location: 'nbg1', price_hourly: {net: '0.0010', gross: '0.0012'}}, {location: 'hel1', price_hourly: {net: '0.0010', gross: '0.0012'}}]}]}});
       }
 
       if (path === '/servers' && req.method === 'POST') {

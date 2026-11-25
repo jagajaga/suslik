@@ -397,3 +397,11 @@ test('a cancelled dry-run process cleans up once, writes its summary and exits 1
     await rm(dir, {recursive: true, force: true});
   }
 });
+
+test('the run\'s location turns daily over the three locations, so no address is set up more than about twice a week', async () => {
+  const {ROTATION, rotatingLocation} = await import('../bin/run.mjs');
+  const day = 86_400_000;
+  const t0 = Date.parse('2026-11-25T12:00:00Z');
+  assert.deepEqual([0, 1, 2, 3].map((d) => rotatingLocation(t0 + d * day)), ['hel1', 'nbg1', 'fsn1', 'hel1']);
+  assert.deepEqual([...ROTATION].sort(), ['fsn1', 'hel1', 'nbg1']);
+});

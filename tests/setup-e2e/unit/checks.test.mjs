@@ -5,7 +5,7 @@ import {startFakeServer, startFakeHetzner, defaultResult} from '../fixtures/fake
 import {Secrets} from '../lib/redact.mjs';
 import {createClient, assertTestProject} from '../lib/hcloud.mjs';
 import {
-  CheckFailed, statusRejectsWrongCode, statusNotOnHttp, statusGone, resultRereadable, landingPage,
+  CheckFailed, twinName, statusRejectsWrongCode, statusNotOnHttp, statusGone, resultRereadable, landingPage,
   pairDevices, botAnswers, graphState, ownerLogin,
 } from '../lib/checks.mjs';
 
@@ -208,6 +208,18 @@ test('botAnswers names an answer that is the AI provider refusing, without quoti
     assert.match(err.message, /reads as the AI provider refusing the call/);
     assert.ok(!err.message.includes('specified API usage'));
   }));
+
+test('statusRejectsWrongCode asks the nip.io twin when the sslip.io name has no certificate', async () => {
+  const asked = [];
+  const fetchFn = async (url) => {
+    asked.push(new URL(url).hostname);
+    if (url.includes('.sslip.io')) throw Object.assign(new TypeError('fetch failed'), {cause: {code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR'}});
+    return new Response('', {status: 403});
+  };
+  await statusRejectsWrongCode('https://203-0-113-7.sslip.io', {fetch: fetchFn, retryMs: 1});
+  assert.deepEqual(asked, ['203-0-113-7.sslip.io', '203-0-113-7.nip.io']);
+  assert.equal(twinName('https://203-0-113-7.nip.io'), 'https://203-0-113-7.sslip.io');
+});
 
 test('statusRejectsWrongCode tries a transport error again, never an answer', async () => {
   await withFake({}, async (f) => {
