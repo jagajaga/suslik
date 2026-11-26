@@ -99,7 +99,7 @@ const mentions = new Mentions({ store, find, files, vault, msGet: config.meeting
 bridge.mentions = mentions;
 const skills = exists(config.skillsDir) ? new Skills({ root: config.skillsDir }) : null;
 // The Graphs section: views built by graph-tools from the knowledge graph, cached here (graphs.js).
-const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }) });
+const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }), file: path.join(config.dataDir, 'graphs-cache.json') });
 const secure = new SecureOps({ dir: config.secureDir });
 // Settings → Secrets through the web panel (secrets.js); its tripwire notifications use `notify` below.
 // Settings ▸ Connections through the stack's connector (connect.js); without the web panel, Settings → Secrets uses it too.

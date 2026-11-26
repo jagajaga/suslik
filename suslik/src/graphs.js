@@ -5,10 +5,17 @@
 //
 // graph-tools (the bot) builds every view from Memgraph and the people registry on plain HTTP routes
 // (GET /graphs/<view>, graph-tools/graphs_api.py) on the bot's compose network, which this container joins. This
-// module checks the owner's request, clamps its parameters, caches the answers (stale ones are served while a fresh
-// one is fetched: the network takes ~1 s and the pulse ~4 s cold) and hides the backend. Contract: docs/API.md
-// "Graphs" and the design notes.
+// module checks the owner's request, clamps its parameters, caches the answers and hides the backend. Contract:
+// docs/API.md "Graphs" and the design notes.
+//
+// The views take seconds to build (measured live 2026-11-26: network 4–5 s, pulse 5 s, health 3.5–7.5 s, issues up to
+// 9 s), so an answer past its life is still served (`stale: true`) for up to a day while a fresh one loads behind it,
+// and the section's own views (not one person's or a path) are kept in a file, so a restart of the gateway starts
+// with them instead of seconds of waiting. A fix of the people registry (forget) drops every answer and builds the
+// ones that were kept again at once, so the next request waits only for what is left of that.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { NAME_MAX as CIRCLE_NAME_MAX } from './circle-names.js';
 
 export class GraphsError extends Error {
@@ -19,18 +26,22 @@ export const MAX_NODES = 80;
 /** Circles only: every member of his circles, the apps reveal them by `rank` as he zooms in. */
 export const MAX_NETWORK_NODES = 250;
 const MIN = 60_000;
+/** How old a cached answer may be and still be shown (stale) while a fresh one loads. */
+export const MAX_STALE_MS = 24 * 60 * MIN;
 const ISSUE_KINDS = ['stale_source', 'junk_person', 'duplicate', 'unnamed_group', 'stray_namespace', 'bad_date'];
 
-/** view → upstream parameters (name → [min, max] for numbers, 'id' for a person id or name) and cache lifetime. */
+/** view → upstream parameters (name → [min, max] for numbers, 'id' for a person id or name), cache lifetime, and
+ *  whether it is one of the section's own views, kept in the cache file (a person's ties and paths are per question). */
 export const VIEWS = {
-  network: { params: { limit: [10, MAX_NETWORK_NODES] }, ttlMs: 10 * MIN },
-  person: { params: { id: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN },
-  path: { params: { to: 'id', from: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN },
-  meetings: { params: { days: [7, 730], limit: [10, MAX_NODES] }, ttlMs: 5 * MIN },
-  pulse: { params: { months: [3, 24], limit: [1, 50] }, ttlMs: 30 * MIN },
-  health: { params: {}, ttlMs: 1 * MIN },
-  issues: { params: { kind: 'kinds', limit: [1, 200] }, ttlMs: 5 * MIN },
+  network: { params: { limit: [10, MAX_NETWORK_NODES] }, ttlMs: 10 * MIN, kept: true },
+  person: { params: { id: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN, kept: false },
+  path: { params: { to: 'id', from: 'id', limit: [5, MAX_NODES] }, ttlMs: 10 * MIN, kept: false },
+  meetings: { params: { days: [7, 730], limit: [10, MAX_NODES] }, ttlMs: 5 * MIN, kept: true },
+  pulse: { params: { months: [3, 24], limit: [1, 50] }, ttlMs: 30 * MIN, kept: true },
+  health: { params: {}, ttlMs: 1 * MIN, kept: true },
+  issues: { params: { kind: 'kinds', limit: [1, 200] }, ttlMs: 5 * MIN, kept: true },
 };
+const isKept = (view) => VIEWS[view]?.kept === true;
 
 /** The upstream query for a view: known parameters only, numbers clamped, ids checked. Throws GraphsError(400). */
 export function cleanQuery (view, query = {}) {
@@ -63,7 +74,9 @@ export function cleanQuery (view, query = {}) {
 
 export class Graphs {
   /** @param circles names for the circles (src/circle-names.js); null: the places' headings */
-  constructor ({ url, fetchImpl = globalThis.fetch, log = () => {}, now = () => Date.now(), timeoutMs = 30_000, maxEntries = 200, circles = null }) {
+  /** @param file where the section's views are kept across restarts (null: memory only) */
+  constructor ({ url, fetchImpl = globalThis.fetch, log = () => {}, now = () => Date.now(), timeoutMs = 30_000, maxEntries = 200, circles = null,
+    file = null, maxStaleMs = MAX_STALE_MS, saveDelayMs = 1000 }) {
     this.url = String(url || '').replace(/\/+$/, '');
     this.circles = circles;
     this.fetch = fetchImpl;
@@ -71,14 +84,75 @@ export class Graphs {
     this.now = now;
     this.timeoutMs = timeoutMs;
     this.maxEntries = maxEntries;
-    this.cache = new Map();   // key → { at, body }
-    this.pending = new Map(); // key → Promise<body>
+    this.maxStaleMs = maxStaleMs;
+    this.file = file;
+    this.saveDelayMs = saveDelayMs;
+    this.cache = new Map();   // key → { at, body, view, q }
+    this.pending = new Map(); // key → Promise<entry>
+    this.saveTimer = null;
+    this.generation = 0;
+    this.restore();
   }
 
   get enabled () { return !!this.url; }
 
-  /** Drop every cached view: the people registry changed under them (a fix in the apps), so the next request asks again. */
-  forget () { this.cache.clear(); }
+  /**
+   * Drop every cached view: the people registry changed under them (a fix in the apps), so the next request never
+   * gets the old answer. The views that were cached are built again at once, one after another.
+   */
+  forget () {
+    const was = [...this.cache.entries()];
+    this.cache.clear();
+    // A load already on its way may carry the old answer: it is not cached, and the next request starts its own.
+    this.generation += 1;
+    this.pending.clear();
+    this.saveSoon();
+    (async () => {
+      for (const [key, e] of was) {
+        if (!isKept(e.view) || this.cache.has(key)) continue;
+        await this.load(e.view, e.q, key).catch((err) => this.log(`graphs: rebuild ${e.view}: ${err.message}`));
+      }
+    })();
+  }
+
+  /** The kept views from the cache file (a missing or broken file is an empty cache). */
+  restore () {
+    if (!this.file) return;
+    let kept;
+    try {
+      kept = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') this.log(`graphs: cache file: ${e.message}`);
+      return;
+    }
+    for (const [key, e] of Object.entries(kept?.entries || {})) {
+      if (e && isKept(e.view) && Number.isFinite(e.at) && e.body && typeof e.body === 'object') this.cache.set(key, e);
+    }
+  }
+
+  /** Writes the kept views a moment after a change (one write for a burst of loads). */
+  saveSoon () {
+    if (!this.file || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save();
+    }, this.saveDelayMs);
+    this.saveTimer.unref?.();
+  }
+
+  save () {
+    if (!this.file) return;
+    const entries = {};
+    for (const [key, e] of this.cache) if (isKept(e.view)) entries[key] = e;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+      fs.renameSync(tmp, this.file);
+    } catch (e) {
+      this.log(`graphs: cache file: ${e.message}`);
+    }
+  }
 
   /** A view's JSON with `cachedAt` (ISO) and `stale` (served while a fresh copy is fetched). */
   async get (view, query = {}) {
@@ -89,7 +163,7 @@ export class Graphs {
     const hit = this.cache.get(key);
     const age = hit ? this.now() - hit.at : Infinity;
     if (hit && age < ttl) return this.dress(view, hit, false);
-    if (hit && age < 6 * ttl) {
+    if (hit && age < this.maxStaleMs) {
       this.load(view, q, key).catch((e) => this.log(`graphs: refresh ${view}: ${e.message}`));
       return this.dress(view, hit, true);
     }
@@ -112,13 +186,16 @@ export class Graphs {
   /** One upstream call per key at a time; only 200 answers are cached. */
   load (view, q, key) {
     if (this.pending.has(key)) return this.pending.get(key);
+    const generation = this.generation;
     const p = this.fetchView(view, q).then((body) => {
-      const entry = { at: this.now(), body };
+      const entry = { at: this.now(), body, view, q };
+      if (generation !== this.generation) return entry; // asked before a fix: answers its own request only
       this.cache.delete(key);
       this.cache.set(key, entry);
       while (this.cache.size > this.maxEntries) this.cache.delete(this.cache.keys().next().value);
+      if (isKept(view)) this.saveSoon();
       return entry;
-    }).finally(() => this.pending.delete(key));
+    }).finally(() => { if (this.pending.get(key) === p) this.pending.delete(key); });
     this.pending.set(key, p);
     return p;
   }

@@ -2,6 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { openDb, Store } from '../src/db.js';
 import { Auth, totpAt, base32Decode } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
@@ -110,9 +113,44 @@ test('answers are cached per view and query, served stale while a fresh one load
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(up.calls.length, 3);
   assert.equal((await g.get('network', { limit: '60' })).stale, false);
-  now += 2 * 60 * 60_000;                               // far too old: waited for
-  assert.equal((await g.get('network', { limit: '60' })).stale, false);
+  now += 23 * 60 * 60_000;                              // still shown within a day, refreshed behind
+  assert.equal((await g.get('network', { limit: '60' })).stale, true);
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal(up.calls.length, 4);
+  now += 24 * 60 * 60_000 + 1;                          // more than a day old: waited for
+  assert.equal((await g.get('network', { limit: '60' })).stale, false);
+  assert.equal(up.calls.length, 5);
+});
+
+test('the section\'s views survive a restart (cache file); a person\'s ties do not; a broken file is an empty cache', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-graphs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'graphs-cache.json');
+  let now = 1_000_000;
+  const up = upstream();
+  const g = new Graphs({ url: 'http://g', fetchImpl: up.fetchImpl, now: () => now, file, saveDelayMs: 5 });
+  await g.get('network', { limit: '250' });
+  await g.get('pulse', {});
+  await g.get('person', { id: 'p_1' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'his data: only this service reads it');
+
+  now += 60 * 60_000;                                   // an hour later, a new gateway process
+  const up2 = upstream();
+  const g2 = new Graphs({ url: 'http://g', fetchImpl: up2.fetchImpl, now: () => now, file, saveDelayMs: 5 });
+  const net = await g2.get('network', { limit: '250' });
+  assert.equal(net.stale, true, 'served at once from the file, refreshed behind');
+  assert.equal(net.cachedAt, new Date(1_000_000).toISOString());
+  assert.deepEqual(net.q, { limit: '250' });
+  assert.equal((await g2.get('pulse', {})).stale, true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(up2.calls.sort(), ['/graphs/network?limit=250', '/graphs/pulse'].sort());
+  await g2.get('person', { id: 'p_1' });
+  assert.ok(up2.calls.some((c) => c.startsWith('/graphs/person?')), 'not kept: asked again');
+
+  fs.writeFileSync(file, '{not json');
+  const g3 = new Graphs({ url: 'http://g', fetchImpl: upstream().fetchImpl, now: () => now, file });
+  assert.equal(g3.cache.size, 0);
 });
 
 test('forget(): after a fix the next request asks graph-tools again, never the old answer', async () => {
@@ -124,7 +162,35 @@ test('forget(): after a fix the next request asks graph-tools again, never the o
   g.forget();
   const fresh = await g.get('issues', {});
   assert.equal(fresh.stale, false);
-  assert.equal(up.calls.length, 2);
+  assert.equal(up.calls.length, 2, 'the rebuild forget started is the one this request waited for');
+});
+
+test('forget() builds the kept views again at once, and an answer asked for before the fix is never cached', async () => {
+  let release;
+  const calls = [];
+  let n = 0;
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    calls.push(u.pathname + u.search);
+    const mine = ++n;
+    if (mine === 3) await new Promise((r) => { release = r; }); // the refresh in flight while he fixes something
+    return new Response(JSON.stringify({ view: u.pathname.split('/').pop(), n: mine }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let now = 1_000_000;
+  const g = new Graphs({ url: 'http://g', fetchImpl, now: () => now });
+  await g.get('health', {});
+  await g.get('person', { id: 'p_1' });
+  now += 2 * 60_000;                                    // health is past its minute: refreshed behind (call 3, held)
+  assert.equal((await g.get('health', {})).stale, true);
+  g.forget();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.slice(3), ['/graphs/health'], 'rebuilt before anyone asks');
+  const after = await g.get('health', {});
+  assert.equal(after.n, 4, 'the rebuild, not the refresh asked before the fix');
+  release();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await g.get('health', {})).n, 4, 'the old refresh did not overwrite it');
+  assert.equal(calls.filter((c) => c.startsWith('/graphs/person')).length, 1, "a person's ties are not rebuilt unasked");
 });
 
 test('graph-tools problems come back as clear errors, with the candidates of an ambiguous name', async () => {
