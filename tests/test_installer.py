@@ -855,7 +855,7 @@ def test_public_settings_follow_the_name_and_tls_mode():
     assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io"}) == {"SUSLIK_FALLBACK_NAME": "203-0-113-7.nip.io"}
     assert ins.public_settings({}) == {"SUSLIK_FALLBACK_NAME": ""}
     assert ins.public_settings({"SUSLIK_PUBLIC_NAME": "m.tail1.ts.net", "SUSLIK_TLS": "external", "SUSLIK_HTTP_PORT": "8081"}) == {
-        "SUSLIK_FALLBACK_NAME": "", "PUBLIC_HTTP_BIND": "127.0.0.1:8081", "PUBLIC_HTTPS_BIND": "127.0.0.1:8443"}
+        "SUSLIK_FALLBACK_NAME": "", "PUBLIC_HTTP_BIND": "127.0.0.1:8081", "PUBLIC_HTTPS_BIND": "127.0.0.1:"}
 
 
 def test_root_hand_over_keeps_the_public_edge_certificates_root_owned(tmp_path, monkeypatch):

@@ -299,6 +299,7 @@ def validate_settings(s: dict[str, str]) -> list[str]:
         port = s.get("SUSLIK_HTTP_PORT", "")
         if not (port.isdigit() and 1024 <= int(port) <= 65535):
             errors.append("SUSLIK_TLS=external needs SUSLIK_HTTP_PORT between 1024 and 65535")
+    errors += port_clashes(s)
     return errors
 
 
@@ -315,8 +316,76 @@ def public_settings(s: dict[str, str]) -> dict[str, str]:
     out = {"SUSLIK_FALLBACK_NAME": fallback_name(name) if s.get("SUSLIK_TLS", "") != "external" else ""}
     if name and s.get("SUSLIK_TLS", "") == "external":
         out["PUBLIC_HTTP_BIND"] = f"127.0.0.1:{s.get('SUSLIK_HTTP_PORT', '')}"
-        out["PUBLIC_HTTPS_BIND"] = "127.0.0.1:8443"
+        # Behind a TLS terminator the proxy serves plain HTTP only; its HTTPS port has nothing to answer, so it
+        # gets no fixed host port (Docker picks a free one): a fixed one met the auth proxy's 8443.
+        out["PUBLIC_HTTPS_BIND"] = "127.0.0.1:"
     return out
+
+
+# ── Published ports ─────────────────────────────────────────────────────────────────────────────
+# Every host port the stack publishes is decided here: `edge` (profile auth) and `public-edge` (profile
+# public) in stack/compose.yml, which tests/test_ports.py holds to this model. Two services never get the
+# same port on the same address, whichever modules are on: a module switched on later (the auth proxy
+# comes with Telegram, for one) must not find its port taken.
+EDGE_FIRST_PORT, EDGE_LAST_PORT, EDGE_HTTPS_OFFSET = 8080, 8100, 363
+ANY_ADDRESS = ("", "0.0.0.0", "::")
+
+
+def split_bind(bind: str) -> tuple[str, str]:
+    """'127.0.0.1:8443' -> ('127.0.0.1', '8443'); '443' -> ('', '443'), every address; '127.0.0.1:' -> a port
+    Docker picks."""
+    address, _, port = bind.rpartition(":")
+    return address, port
+
+
+def published_ports(s: dict[str, str]) -> dict[str, list[tuple[str, str]]]:
+    """(host address, host port) of each port every service that can publish one with these settings would
+    publish, as compose interpolates their `ports`. The auth proxy counts while its module is off, and the public
+    name's proxy whenever there is a public name."""
+    bind = s.get("EDGE_BIND") or "127.0.0.1"
+    out = {"edge": [(bind, s.get("EDGE_HTTP_PORT") or "8080"), (bind, s.get("EDGE_HTTPS_PORT") or "8443")]}
+    if s.get("SUSLIK_PUBLIC_NAME"):
+        out["public-edge"] = [split_bind(s.get("PUBLIC_HTTP_BIND") or "80"), split_bind(s.get("PUBLIC_HTTPS_BIND") or "443")]
+    return out
+
+
+def _same_address(a: str, b: str) -> bool:
+    a, b = ("127.0.0.1" if x == "localhost" else x for x in (a, b))
+    return a == b or a in ANY_ADDRESS or b in ANY_ADDRESS
+
+
+def port_clashes(s: dict[str, str]) -> list[str]:
+    """One line for each host port two of the stack's published ports would share."""
+    ports = [(svc, addr, port) for svc, binds in published_ports(s).items() for addr, port in binds if port]
+    errors = []
+    for i, (svc, addr, port) in enumerate(ports):
+        for other, oaddr, oport in ports[i + 1:]:
+            if port == oport and _same_address(addr, oaddr):
+                errors.append(f"{svc} and {other} would both publish port {port}"
+                              + ("" if svc != other else " twice") + ": give one of them another port "
+                              "(EDGE_HTTP_PORT, EDGE_HTTPS_PORT, SUSLIK_HTTP_PORT)")
+    return errors
+
+
+def edge_ports(s: dict[str, str], free=lambda port: True) -> dict[str, str]:
+    """The auth proxy's two ports: the first pair from EDGE_FIRST_PORT on that is `free` on this machine and
+    that no other service of the stack publishes."""
+    taken = {p for svc, binds in published_ports(s).items() if svc != "edge" for _, p in binds if p}
+    port = EDGE_FIRST_PORT
+    while port < EDGE_LAST_PORT and not (free(port) and str(port) not in taken
+                                         and str(port + EDGE_HTTPS_OFFSET) not in taken):
+        port += 1
+    return {"EDGE_HTTP_PORT": str(port), "EDGE_HTTPS_PORT": str(port + EDGE_HTTPS_OFFSET)}
+
+
+def port_settings(s: dict[str, str]) -> dict[str, str]:
+    """What to change so that no two services share a port: the auth proxy moves when another service holds
+    one of its ports (an install from before the public name's HTTPS port was left to Docker had 8443 on
+    both). It stays on 80/443 in domain mode: there a clash is refused (port_clashes), never moved."""
+    if (s.get("EDGE_HTTP_PORT") or "8080") == "80" or not port_clashes(s):
+        return {}
+    moved = edge_ports(s)
+    return moved if not port_clashes({**s, **moved}) else {}
 
 
 def csv(value: str) -> list[str]:
@@ -791,7 +860,11 @@ MEETINGS_URL_IN_STACK = "http://meeting-sync:8000"
 def set_settings(values: dict[str, str]) -> None:
     if "MODULES" in values:        # the Suslik server reaches meetings only when that module runs
         values = {**values, "SUSLIK_MEETINGS_URL": MEETINGS_URL_IN_STACK if "meetings" in csv(values["MODULES"]) else ""}
-    write_file(INSTANCE_ENV, merge_env(read_file(INSTANCE_ENV) or read_file(EXAMPLE_ENV), values))
+    text = merge_env(read_file(INSTANCE_ENV) or read_file(EXAMPLE_ENV), values)
+    # Every write keeps the published ports apart (port_settings), so an install whose ports met is mended the
+    # next time anything is switched, by the installer or by the connector alike.
+    moved = port_settings({**parse_env(read_file(EXAMPLE_ENV)), **parse_env(text)})
+    write_file(INSTANCE_ENV, merge_env(text, moved) if moved else text)
 
 
 def refuse_legacy() -> None:
@@ -958,10 +1031,6 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
         settings.update(fresh_settings(ROOT, os.path.abspath(data_root), CONTAINER_UID, gid, facts["docker_gid"]))
         settings.update(size_settings)
         settings["STACK_NET"] = pick_stack_net(facts["subnets"])
-        port = 8080
-        while not port_free(port) and port < 8100:
-            port += 1
-        settings["EDGE_HTTP_PORT"], settings["EDGE_HTTPS_PORT"] = str(port), str(port + 363)
 
     say("\n— You —")
     name = asker.ask("OWNER_NAME", "Your name as it appears on your own messages (e.g. Alex Example)",
@@ -1060,6 +1129,11 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     public = public_settings(merged)
     settings.update(public)
     merged.update(public)
+    if first_run and "EDGE_HTTP_PORT" not in given_settings:
+        # after the public name's ports are known: the auth proxy takes none of them, nor a port in use here
+        ports = edge_ports(merged, port_free)
+        settings.update(ports)
+        merged.update(ports)
     plan = ai_plan(merged.get("AI_PROVIDER", ""), have | set(secrets), merged)
     plan["settings"]["GRAPH_STATE"] = graph_state(have | set(secrets), merged, facts.get("ram_mb"))
     settings.update(plan["settings"])
@@ -1869,6 +1943,9 @@ def cmd_auth(args: list[str]) -> int:
                 updates.update({"EDGE_HTTP_PORT": "8080", "EDGE_HTTPS_PORT": "8443"})
         enabled = with_requirements(csv(settings.get("MODULES", "")) + ["auth"])
         updates["MODULES"] = ",".join(enabled)
+        clashes = port_clashes({**parse_env(read_file(EXAMPLE_ENV)), **settings, **updates})
+        if clashes:
+            raise Stop("nothing changed: " + "; ".join(clashes))
         set_settings(updates)
         if "--no-start" in args:
             return 0

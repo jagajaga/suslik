@@ -767,7 +767,11 @@ class Connector:
             for sub in ("config", "data", "logs", "vault", "home"):
                 if home:
                     self.host.makedirs(os.path.join(home, sub))
-        self.host.set_settings({"MODULES": ",".join(new)})
+        self.host.set_settings({"MODULES": ",".join(new)})       # also keeps the published ports apart
+        clashes = installer.port_clashes(self.host.settings())
+        if on and clashes:
+            self.host.set_settings({"MODULES": ",".join(enabled)})
+            raise installer.Stop(f"Nothing was switched: {clashes[0]}")
         for argv, what in (([sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py")], "write its settings"),
                            ([sys.executable, os.path.join(self.host.root, "scripts", "render-openclaw.py"), "--update",
                              os.path.join(settings.get("OPENCLAW_CONFIG_DIR") or os.path.join(self.host.root, "openclaw"),
