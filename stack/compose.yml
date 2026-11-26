@@ -350,7 +350,10 @@ services:
   # and create/start/stop/exec for containers of THIS compose project that are unprivileged
   # and mount only the installation's own directories — and refuses the rest
   # (stack/dockerproxy/proxy.py; limits in docs/SECURITY.md). The directories are mounted
-  # read-only so it can resolve symlinks in a bind source before allowing it.
+  # read-only so it can resolve symlinks in a bind source before allowing it. The last root is
+  # the setup's paired.d only (suslik-gateway writes the first-pairing marker there), not the
+  # setup state around it: without it the connector could not recreate suslik-gateway after a
+  # key change (setup-e2e run 45757511009).
   docker-proxy:
     <<: *hardening
     image: python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
@@ -361,7 +364,9 @@ services:
     read_only: true
     environment:
       PROXY_PROJECT: ${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME in config/instance.env}
-      PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${VAULT_HOST_DIR}:${DATA_DIR}
+      PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${VAULT_HOST_DIR}:${DATA_DIR}:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d
+      # the networks it may create (a module switched on from the apps may be the first to use one): the stack's own
+      PROXY_SUBNETS: ${STACK_NET:-10.213.7}.0/24
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./stack/dockerproxy/proxy.py:/proxy.py:ro
@@ -369,6 +374,7 @@ services:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}:ro
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}:ro
       - ${DATA_DIR}:${DATA_DIR}:ro
+      - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:ro
     cap_drop:
       - ALL
     networks:

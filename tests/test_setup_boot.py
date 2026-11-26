@@ -268,16 +268,22 @@ def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_el
     assert any(n.startswith(p) for n in names for p in ("memgraph/memgraph:",)) and any(n.startswith("caddy:") for n in names)
     assert any(n.startswith("zepai/knowledge-graph-mcp:") for n in names)   # graphiti-mcp is built from it
     assert any(n.startswith("node:") for n in names)                        # the Suslik server is built from it
-    # nothing of a module a set-up server does not run
-    assert not any(n.startswith(p) for n in names for p in ("couchdb:", "authelia/", "rclone/", "denoland/"))
+    # what the images of the modules the apps switch on are built from (built at setup too: _build_app_images) ...
+    assert any(n.startswith("rclone/") for n in names) and any(n.startswith("golang:") for n in names)
+    # ... and nothing of a module a set-up server does not run
+    assert not any(n.startswith(p) for n in names for p in ("couchdb:", "authelia/", "denoland/"))
     run, other = set(), set()
     for svc in pins_mod.compose_services().values():
         ref = pins_mod.defaults(svc.get("image", ""))
         if "@sha256:" in ref and not svc["build"]:
             (run if not svc["profiles"] or set(svc["profiles"]) & set(sb.SETUP_PROFILES) else other).add(ref)
     assert run <= set(refs)
-    # what only other modules run is left out (tailscale stays: the assistant's image copies its CLI)
-    assert not {r for r in other - run if not r.startswith("tailscale/")} & set(refs)
+    # what only other modules run is left out (tailscale stays: the assistant's image copies its CLI; rclone: the
+    # media proxy, which the apps' Telegram backup needs, is built from it)
+    later = {r for s, svc in pins_mod.compose_services().items()
+             if s in sb.app_build_targets()[1] and svc["build"] and "$" not in svc["build"]["context"]
+             for r, _ in pins_mod.dockerfile_images(sb.ROOT, os.path.join(svc["build"]["context"], svc["build"]["dockerfile"]))}
+    assert not {r for r in other - run - later if not r.startswith("tailscale/")} & set(refs)
 
 
 def test_prefetch_starts_once_after_the_boot_containers_and_finishes_before_the_build(tmp_path):
@@ -1001,6 +1007,29 @@ def test_without_images_lock_the_stack_is_built_as_before(tmp_path):
     w.boot.install()
     assert "IMAGE_SOURCE" not in w.answers_seen[0]
     assert w.fake.index("stack", "build") >= 0 and not [c for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+
+
+def test_a_server_that_builds_also_builds_what_the_apps_switch_on(tmp_path):
+    """The connector cannot build through the Docker proxy (scripts/connector.py Host.fetch_images): without
+    images.lock, setup builds the images of every module Settings ▸ Connections switches on as well."""
+    w, root = _release_world(tmp_path, lock=False)
+    w.boot.install()
+    profiles, services = sb.app_build_targets(str(root))
+    assert {"meeting-sync", "telegram-backup", "whatsapp-importer", "graph-ui", "secrets-panel", "media-proxy"} <= set(services)
+    assert {"meetings", "jobs", "auth", "media"} <= set(profiles)
+    extra = next(c for c in w.fake.calls if c[0].endswith("scripts/stack") and "build" in c and "meeting-sync" in c)
+    assert extra[extra.index("build") + 1:] == services
+    assert all(["--profile", p] == extra[i:i + 2] for i, p in zip(range(1, 2 * len(profiles), 2), profiles))
+    assert w.fake.index("stack", "build") < w.fake.calls.index(extra) < [i for i, a in enumerate(w.fake.calls) if "--answers" in a][1]
+
+
+def test_a_failed_build_of_the_apps_modules_does_not_fail_setup(tmp_path):
+    w, root = _release_world(tmp_path, lock=False)
+    w.fake.rules.insert(0, (lambda a: "build" in a and "meeting-sync" in a, (1, "no space left on device")))
+    w.boot.install()                                 # no BootError: the install step goes on
+    assert len([a for a in w.fake.calls if "--answers" in a]) == 2
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "were not all built: switching their modules on from the apps will say so" in log
 
 
 def test_answers_that_choose_the_image_source_win_over_the_lock(tmp_path):

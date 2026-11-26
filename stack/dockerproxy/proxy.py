@@ -13,9 +13,13 @@ proxy holds the socket instead and lets through only:
     installation's own directories (PROXY_BIND_ROOTS) or this project's named volumes;
   * start/stop/kill/restart/wait/attach/resize/rename/remove/exec, for containers of this project;
   * image pull, and tagging an image pulled by digest with its own repository's name; attaching this project's containers to this project's networks; creating
-    this project's plain local volumes.
+    this project's plain local volumes;
+  * creating this project's networks: plain local bridges whose every address range lies inside the stack's
+    own (PROXY_SUBNETS, the installation's STACK_NET), so a module switched on from the apps can bring the
+    network it is the first to use, and no network can take an address the host routes elsewhere.
 
-Everything else is answered 403 and logged (method and path only).
+Everything else is answered 403 and logged (method, path and the reason, which names a refused
+mount's source: a path, never a value).
 
 What it does not stop is written down in docs/SECURITY.md: a job can still do anything to
 the containers and data of this installation, and the check of bind sources against
@@ -27,6 +31,7 @@ a hijacked stream (attach, exec) is relayed as bytes.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -45,15 +50,18 @@ DENY_READS = re.compile(
     r"^/(secrets|configs|swarm|nodes|services|tasks|plugins|session|grpc)(/|$)")
 CONTAINER_VERBS = {"start", "stop", "kill", "restart", "wait", "attach", "resize", "rename"}
 ALLOWED_CAPS = {"NET_BIND_SERVICE", "CAP_NET_BIND_SERVICE"}
+# The bridge options stack/compose.yml sets (egress: members cannot reach each other).
+NETWORK_OPTIONS = {"com.docker.network.bridge.enable_icc"}
 
 
 class Policy:
-    def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath):
+    def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = ()):
         if not project:
             raise ValueError("project name is required")
         self.project = project
         self.roots = [os.path.normpath(r) for r in bind_roots if r and os.path.isabs(r)]
         self.realpath = realpath
+        self.subnets = [ipaddress.ip_network(n) for n in subnets if n]
 
     # -- pieces -------------------------------------------------------------------------
     def own(self, labels) -> bool:
@@ -104,8 +112,9 @@ class Policy:
         if any(o not in ("no-new-privileges:true", "no-new-privileges") for o in opts):
             return "SecurityOpt"
         for bind in hc.get("Binds") or []:
-            if not self.bind_ok(str(bind).split(":")[0]):
-                return "bind mount outside the installation's directories"
+            source = str(bind).split(":")[0]
+            if not self.bind_ok(source):
+                return f"bind mount outside the installation's directories: {source[:200]}"
         for mount in hc.get("Mounts") or []:
             kind, source = mount.get("Type"), str(mount.get("Source") or "")
             if kind == "tmpfs" or (kind == "volume" and (not source or self.own_volume(source))):
@@ -114,7 +123,42 @@ class Policy:
                 continue
             if kind == "bind" and self.bind_ok(source):
                 continue
-            return "mount outside the installation's directories"
+            return f"mount outside the installation's directories: {source[:200]}"
+        return ""
+
+    def inside(self, value: str) -> bool:
+        try:
+            net = ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            return False
+        return any(net.version == own.version and net.subnet_of(own) for own in self.subnets)
+
+    def network_ok(self, body) -> str:
+        """'' when this network may be created, else the reason."""
+        if not self.subnets:
+            return "no subnets are allowed (PROXY_SUBNETS)"
+        if not isinstance(body, dict) or not self.own(body.get("Labels")):
+            return "not a network of this project"
+        if not str(body.get("Name") or "").startswith(self.project + "_"):
+            return "network name"
+        if body.get("Driver") not in (None, "", "bridge") or body.get("Scope") not in (None, "", "local"):
+            return "only a local bridge"
+        if body.get("Ingress") or body.get("ConfigOnly") or body.get("ConfigFrom") or body.get("EnableIPv6"):
+            return "only a plain IPv4 bridge"
+        if not set(body.get("Options") or {}) <= NETWORK_OPTIONS:
+            return "network options"
+        ipam = body.get("IPAM") or {}
+        if ipam.get("Driver") not in (None, "", "default") or ipam.get("Options"):
+            return "IPAM driver or options"
+        configs = ipam.get("Config") or []
+        if not configs:
+            return "a network needs its subnet"
+        for c in configs:
+            if not isinstance(c, dict) or c.get("AuxiliaryAddresses") or c.get("AuxAddress") or not c.get("Subnet"):
+                return "IPAM config"
+            for key in ("Subnet", "IPRange", "Gateway"):
+                if c.get(key) and not self.inside(str(c[key])):
+                    return f"address outside the stack's subnets: {str(c[key])[:60]}"
         return ""
 
     # -- the decision -------------------------------------------------------------------
@@ -140,6 +184,8 @@ class Policy:
             m = re.fullmatch(r"/images/(.+)/tag", path)
             if m:
                 return tag_ok(m.group(1), query)
+            if path == "/networks/create":
+                return self.network_ok(body)
             m = re.fullmatch(r"/networks/([^/]+)/(connect|disconnect)", path)
             if m:
                 if not self.own(labels_of("networks", m.group(1))):
@@ -330,10 +376,11 @@ def main() -> int:
     if not project or not roots:
         print("docker-proxy: PROXY_PROJECT and PROXY_BIND_ROOTS are required", file=sys.stderr)
         return 2
-    Handler.policy = Policy(project, roots)
+    subnets = [n for n in os.environ.get("PROXY_SUBNETS", "").split(",") if n]
+    Handler.policy = Policy(project, roots, subnets=subnets)
     port = int(os.environ.get("PROXY_PORT", "2375"))
     with Server(("0.0.0.0", port), Handler) as server:
-        print(f"docker-proxy: project {project}, {len(roots)} bind root(s), port {port}", flush=True)
+        print(f"docker-proxy: project {project}, {len(roots)} bind root(s), {len(subnets)} subnet(s), port {port}", flush=True)
         server.serve_forever()
     return 0
 

@@ -257,37 +257,49 @@ export async function telegramLogin(dev, opts = {}) {
   const C = client('telegramLogin', dev, opts);
   const start = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
   const wasOn = !!start?.module?.on;
-  const first = await C.must('POST', '/api/v1/connect/telegram/login', {});
-  if (!['starting', 'qr'].includes(first.state)) C.fail(`starting the Telegram sign-in answered state ${first.state}`);
+  let failure = null;
   try {
-    const login = await C.until('a Telegram login link', '/api/v1/connect/telegram/login', (l) => {
-      if (l.state === 'failed' || l.state === 'cancelled') C.fail(`the Telegram sign-in ended as ${describe(l)}`);
-      if (l.state !== 'qr') return null;
-      const m = TG_LOGIN.exec(String(l.link ?? ''));
-      if (m) C.secrets.add('telegram-login-token', m[1]);
-      return l;
-    }, C.t.loginTimeoutMs);
-    if (!TG_LOGIN.test(String(login.link ?? ''))) C.fail('the Telegram sign-in shows a QR code without a tg://login link');
-    const rows = login.qr?.rows;
-    if (!Array.isArray(rows) || rows.length < 21 || login.qr.size !== rows.length || !rows.every((r) => typeof r === 'string' && r.length === rows.length && /^[01]+$/.test(r))) {
-      C.fail('the Telegram sign-in has no square QR code of 0/1 rows');
+    const first = await C.must('POST', '/api/v1/connect/telegram/login', {});
+    if (!['starting', 'qr'].includes(first.state)) C.fail(`starting the Telegram sign-in answered state ${first.state}`);
+    try {
+      const login = await C.until('a Telegram login link', '/api/v1/connect/telegram/login', (l) => {
+        if (l.state === 'failed' || l.state === 'cancelled') C.fail(`the Telegram sign-in ended as ${describe(l)}`);
+        if (l.state !== 'qr') return null;
+        const m = TG_LOGIN.exec(String(l.link ?? ''));
+        if (m) C.secrets.add('telegram-login-token', m[1]);
+        return l;
+      }, C.t.loginTimeoutMs);
+      if (!TG_LOGIN.test(String(login.link ?? ''))) C.fail('the Telegram sign-in shows a QR code without a tg://login link');
+      const rows = login.qr?.rows;
+      if (!Array.isArray(rows) || rows.length < 21 || login.qr.size !== rows.length || !rows.every((r) => typeof r === 'string' && r.length === rows.length && /^[01]+$/.test(r))) {
+        C.fail('the Telegram sign-in has no square QR code of 0/1 rows');
+      }
+      if (!(login.expires > Date.now() / 1000 - 60)) C.fail('the Telegram QR code has no expiry in the future');
+      const busy = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
+      if (busy.history?.state !== 'connecting') C.fail(`while signing in, Telegram's history is ${JSON.stringify(busy.history?.state)}, expected "connecting"`);
+    } finally {
+      const cancelled = await C.req('DELETE', '/api/v1/connect/telegram/login');
+      if (cancelled.status !== 200 || cancelled.body?.state !== 'cancelled') C.fail(`cancelling the Telegram sign-in answered ${C.said(cancelled)}${cancelled.body?.state ? ` state ${cancelled.body.state}` : ''}`);
     }
-    if (!(login.expires > Date.now() / 1000 - 60)) C.fail('the Telegram QR code has no expiry in the future');
-    const busy = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
-    if (busy.history?.state !== 'connecting') C.fail(`while signing in, Telegram's history is ${JSON.stringify(busy.history?.state)}, expected "connecting"`);
-  } finally {
-    const cancelled = await C.req('DELETE', '/api/v1/connect/telegram/login');
-    if (cancelled.status !== 200 || cancelled.body?.state !== 'cancelled') C.fail(`cancelling the Telegram sign-in answered ${C.said(cancelled)}${cancelled.body?.state ? ` state ${cancelled.body.state}` : ''}`);
+    const after = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
+    if (after.state === 'connected') C.fail('Telegram is connected after a cancelled sign-in');
+    if (after.history?.state !== 'off') C.fail(`after a cancelled sign-in Telegram's history is ${JSON.stringify(after.history?.state)}, expected "off"`);
+  } catch (e) {
+    failure = e;
   }
-  const after = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
-  if (after.state === 'connected') C.fail('Telegram is connected after a cancelled sign-in');
-  if (after.history?.state !== 'off') C.fail(`after a cancelled sign-in Telegram's history is ${JSON.stringify(after.history?.state)}, expected "off"`);
-  // the sign-in switched the backup's module on; nothing was confirmed, so it goes back off
-  if (!wasOn && after.module?.on) {
-    await C.must('PUT', '/api/v1/connect/telegram/module', {on: false});
-    await C.until('the Telegram module to be off', '/api/v1/connect', (o) => {
-      const x = conn(o, 'telegram');
-      return !o.busy && x && x.state !== 'switching' && x.module?.on === false ? x : null;
-    }, C.t.switchTimeoutMs);
+  // the sign-in switched the backup's module on; nothing was confirmed, so it goes back off, also after a failure
+  // above (else the checks after this one would find a module on that he never switched on)
+  try {
+    const now = conn(await C.must('GET', '/api/v1/connect'), 'telegram');
+    if (!wasOn && now?.module?.on) {
+      await C.must('PUT', '/api/v1/connect/telegram/module', {on: false});
+      await C.until('the Telegram module to be off', '/api/v1/connect', (o) => {
+        const x = conn(o, 'telegram');
+        return !o.busy && x && x.state !== 'switching' && x.module?.on === false ? x : null;
+      }, C.t.switchTimeoutMs);
+    }
+  } catch (e) {
+    failure ??= e;
   }
+  if (failure) throw failure;
 }

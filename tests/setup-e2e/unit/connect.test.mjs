@@ -107,6 +107,8 @@ test('telegramLogin fails when the QR code comes without its tg://login link', (
   withDevice({telegramNoLink: true}, async ({dev, opts, fake}) => {
     await assert.rejects(telegramLogin(dev, opts), failsWith('telegramLogin'));
     assert.equal(fake.state.connect.login.state, 'cancelled', 'a failed check still cancels the sign-in');
+    assert.ok(!fake.state.connect.modules.has('telegram'), 'a failed check still switches the module it switched on off');
+    await importsOff(dev, opts);                       // so the check after it does not fail because of it
   }));
 
 test('telegramLogin registers the login token as a secret', () =>

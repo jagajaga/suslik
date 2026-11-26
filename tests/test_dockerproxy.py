@@ -88,6 +88,49 @@ def test_create_needs_this_projects_label_and_networks():
     assert decide("POST", "/containers/create", body)
 
 
+NP = proxy.Policy("bot", ["/opt/bot"], realpath=lambda p: p, subnets=["10.213.7.0/24"])
+
+
+def network(**over):
+    """What compose sends to create stack/compose.yml's `edge` network (and, with Options, `egress`)."""
+    body = {"Name": "bot_edge", "Driver": "bridge", "Internal": True, "Attachable": False, "EnableIPv6": False,
+            "Labels": {**OWN, "com.docker.compose.network": "edge", "com.docker.compose.version": "5.6.0"},
+            "IPAM": {"Driver": "default", "Config": [{"Subnet": "10.213.7.32/28"}]}}
+    body.update(over)
+    return body
+
+
+def test_this_projects_networks_may_be_created_inside_the_stacks_subnet():
+    assert NP.decide("POST", "/networks/create", {}, network(), labels) == ""
+    assert NP.decide("POST", "/networks/create", {}, network(
+        Name="bot_egress", Internal=False, Options={"com.docker.network.bridge.enable_icc": "false"},
+        IPAM={"Config": [{"Subnet": "10.213.7.64/27"}]}), labels) == ""
+    assert NP.decide("POST", "/networks/create", {}, network(
+        IPAM={"Config": [{"Subnet": "10.213.7.0/29", "Gateway": "10.213.7.1", "IPRange": "10.213.7.4/30"}]}), labels) == ""
+
+
+@pytest.mark.parametrize("over", [
+    {"Labels": {"com.docker.compose.project": "other"}}, {"Labels": None}, {"Name": "other_edge"}, {"Name": "edge"},
+    {"Driver": "macvlan"}, {"Driver": "host"}, {"Driver": "overlay"}, {"Scope": "swarm"}, {"Ingress": True},
+    {"ConfigOnly": True}, {"ConfigFrom": {"Network": "bot_cfg"}}, {"EnableIPv6": True},
+    {"Options": {"parent": "eth0"}}, {"Options": {"com.docker.network.bridge.name": "eth0"}},
+    {"IPAM": {"Driver": "dhcp", "Config": [{"Subnet": "10.213.7.32/28"}]}},
+    {"IPAM": {"Config": [{"Subnet": "10.213.7.32/28"}], "Options": {"x": "y"}}},
+    {"IPAM": {"Config": []}}, {"IPAM": None},
+    {"IPAM": {"Config": [{"Subnet": "192.168.1.0/24"}]}}, {"IPAM": {"Config": [{"Subnet": "10.213.0.0/16"}]}},
+    {"IPAM": {"Config": [{"Subnet": "10.213.7.32/28", "Gateway": "192.168.1.1"}]}},
+    {"IPAM": {"Config": [{"Subnet": "10.213.7.32/28", "IPRange": "10.0.0.0/8"}]}},
+    {"IPAM": {"Config": [{"Subnet": "10.213.7.32/28", "AuxiliaryAddresses": {"h": "10.213.7.33"}}]}},
+    {"IPAM": {"Config": [{"Subnet": "not-a-net"}]}},
+])
+def test_a_network_that_is_not_a_plain_bridge_of_this_project_in_its_subnet_is_refused(over):
+    assert NP.decide("POST", "/networks/create", {}, network(**over), labels) != ""
+
+
+def test_without_subnets_no_network_is_created():
+    assert P.decide("POST", "/networks/create", {}, network(), labels) != ""
+
+
 def test_a_symlink_out_of_the_roots_is_refused():
     p = proxy.Policy("bot", ["/srv/data"], realpath=lambda path: "/" if path == "/srv/data/link" else path)
     assert p.bind_ok("/srv/data/ok") and not p.bind_ok("/srv/data/link")

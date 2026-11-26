@@ -338,9 +338,9 @@ async function fakeLearnsCode(page, server) {
   });
 }
 
-async function startServerFake(X, {graph, failed, asksAnswers = false}) {
+async function startServerFake(X, {graph, failed, asksAnswers = false, misbehave = {}}) {
   const {startFakeServer} = await import('../fixtures/fakes.mjs');
-  const s = await startFakeServer({setupCode: 'pending', result: {graph}});
+  const s = await startFakeServer({setupCode: 'pending', result: {graph}, misbehave});
   s.state.failed = failed ?? null;
   // a Linux server asks the page for its answers (scripts/setup_boot.py); a cloud server has them in cloud-init
   if (asksAnswers) s.state.action = {kind: 'answers'};
@@ -389,18 +389,38 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   const took = await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
   log(`the bot's first answer took ${Math.round(took / 1000)} s`);
   // Settings ▸ Connections as the paired owner device (lib/connect.mjs): after the bot, since they switch modules and
-  // restart services. The history imports are checked off before anything else and again at the end.
+  // restart services. The history imports are checked off before anything else and again at the end. Each runs even
+  // when one before it failed, so one run proves or disproves them all (run 45757511009 stopped at connect-module and
+  // said nothing of the Telegram sign-in); then the scenario fails, naming every check that did.
   if (connections) {
     const dev = connect.ownerDevice(d.serverUrl, tokens.android, result.owner);
     const co = {...o, ...(X.dry ? {pollMs: 20, applyTimeoutMs: 5000, switchTimeoutMs: 5000, loginTimeoutMs: 5000} : {})};
-    await step('imports-off', () => connect.importsOff(dev, co));
-    await step('connect-secret', () => connect.secretRoundTrip(dev, co));
-    await step('connect-module', () => connect.moduleToggle(dev, co));
-    await step('connect-telegram', () => connect.telegramLogin(dev, co));
-    await step('imports-still-off', () => connect.importsOff(dev, co));
+    await allChecks(step, log, [
+      ['imports-off', () => connect.importsOff(dev, co)],
+      ['connect-secret', () => connect.secretRoundTrip(dev, co)],
+      ['connect-module', () => connect.moduleToggle(dev, co)],
+      ['connect-telegram', () => connect.telegramLogin(dev, co)],
+      ['imports-still-off', () => connect.importsOff(dev, co)],
+    ]);
   }
   log('all checks on the finished server passed');
   return {...d, result};
+}
+
+// Runs every [name, fn] as a step, each whatever the ones before it did, and logs each outcome on a line of its own;
+// then throws one ScenarioFailed naming every check that failed (its `check`: their names, comma-separated).
+export async function allChecks(step, log, checks) {
+  const failed = [];
+  for (const [name, fn] of checks) {
+    try {
+      await step(name, fn);
+      log(`check ${name}: pass`);
+    } catch (e) {
+      failed.push(name);
+      log(`check ${name}: FAIL ${String(e?.message ?? e).split('\n')[0]}`);
+    }
+  }
+  if (failed.length) throw new ScenarioFailed(failed.join(','), `${failed.length} of ${checks.length} checks failed: ${failed.join(', ')}`);
 }
 
 // While setup runs: a wrong code is refused, and once the certificate exists plain HTTP serves nothing.
@@ -411,7 +431,7 @@ async function duringChecks(X, {page, base, code, plain, step}) {
 }
 
 async function scenarioCloud(X, {step, log, shot}) {
-  const server = X.dry ? await startServerFake(X, {graph: 'on'}) : null;
+  const server = X.dry ? await startServerFake(X, {graph: 'on', misbehave: X.knobs.cloudMisbehave}) : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations, statusResult} = opened;
   opened.codeP = captureSetupCode(page.context(), X.secrets);

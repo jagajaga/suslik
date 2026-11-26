@@ -203,8 +203,9 @@ def prefetch_refs(root: str = ROOT) -> list[str]:
     refs: list[str] = []
     lock = read_lock(root)
     mine = images_lock.own_images(root)
+    later = set() if lock else set(app_build_targets(root)[1])     # built at setup too (_build_app_images)
     for service, svc in pins.compose_services(root).items():
-        if svc["profiles"] and not set(svc["profiles"]) & set(SETUP_PROFILES):
+        if svc["profiles"] and not set(svc["profiles"]) & set(SETUP_PROFILES) and service not in later:
             continue
         build = svc.get("build")
         if lock and mine.get(service) in lock.images:
@@ -215,6 +216,25 @@ def prefetch_refs(root: str = ROOT) -> list[str]:
             refs += [ref for ref, _ in pins.dockerfile_images(root, os.path.join(build["context"], build["dockerfile"]))]
     pinned = [r for r in refs if re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}", r)]
     return list(dict.fromkeys(pinned))
+
+
+def app_build_targets(root: str = ROOT) -> tuple[list[str], list[str]]:
+    """(profiles, services): the stack's own images (built, not pulled) of every module Settings ▸ Connections can
+    switch on (scripts/connector.py MODULES, with what each requires and what each runs on demand), and the compose
+    profiles that name them."""
+    connector = _load("suslik_connector", "scripts/connector.py")
+    modules = installer.with_requirements(sorted({m for ms in connector.MODULES.values() for m in ms}))
+    profiles = {"google" if m in ("gmail", "calendar") else m for m in modules}
+    on_demand = {s for m in modules for s in installer.ON_DEMAND.get(m, ())}
+    services, used = [], set()
+    for name, svc in pins.compose_services(root).items():
+        if not svc.get("build"):
+            continue
+        hit = set(svc["profiles"]) & profiles
+        if hit or name in on_demand:
+            services.append(name)
+            used |= hit | (set(svc["profiles"]) if name in on_demand else set())
+    return sorted(used), services
 
 
 def _spawn(fn) -> None:
@@ -612,12 +632,27 @@ class Boot:
             else:
                 self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
                              "getting the images")
+                if settings.get("IMAGE_SOURCE", "build") == "build":
+                    self._build_app_images()
             self._stop_boot()
             write("yes")
             self.command([install, "--answers", answers_path], "starting the stack")
         finally:
             _remove(answers_path)
             _remove(self.cloud_answers)
+
+    def _build_app_images(self) -> None:
+        """On a server that builds its own images, also the images of the modules the apps switch on later: the
+        connector (scripts/connector.py) only pulls through the Docker proxy, it cannot build. Not fatal: a module
+        whose image is missing says so when it is switched on."""
+        profiles, services = app_build_targets(self.root)
+        if not services:
+            return
+        rc, _ = self.command([self.stack, *[w for p in profiles for w in ("--profile", p)], "build", *services],
+                             "building the images of the modules the apps switch on", check=False)
+        if rc != 0:
+            self._log(f"the images of {', '.join(services)} were not all built: switching their modules on from the "
+                      "apps will say so")
 
     def _fetch_locked(self, lock) -> None:
         """The release's own images by digest; one that will not pull is built, and the install log says

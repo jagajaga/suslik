@@ -101,6 +101,20 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 NUMBERS_RE = re.compile(r"^\d{7,15}( \d{7,15})*$")
 LOOPBACK_RE = re.compile(r"^http://(127\.0\.0\.1|\[::1\]):([0-9]{2,5})/[A-Za-z0-9/_-]{0,64}$")
 
+
+def compose_error(out: str, rc: int) -> str:
+    """The reason in a failed `docker compose` run's output, in one line: the daemon's (or the Docker proxy's) answer
+    when there is one, else compose's own last error line, else the exit status."""
+    lines = [l.strip() for l in (out or "").splitlines() if l.strip()]
+    for line in reversed(lines):
+        if "Error response from daemon:" in line:
+            return line.split("Error response from daemon:", 1)[1].strip()[:240]
+    for line in reversed(lines):
+        if line.lower().startswith(("error", "service ")) or "level=error" in line:
+            return line[:240]
+    return "timed out" if rc == 124 else f"exit status {rc}"
+
+
 # A connection and the server modules behind it (switched on together, with what they need).
 MODULES = {"google": ("gmail", "calendar"), "whatsapp": ("whatsapp",), "telegram": ("telegram",),
            "meetings": ("meetings",), "tailnet": ("tailnet",), "bot": ()}
@@ -466,7 +480,30 @@ class Host:
         os.makedirs(path, exist_ok=True)
 
     def fetch_images(self, services: list[str]) -> None:
-        installer.fetch_images(self.settings(), *services)
+        settings = self.settings()
+        if settings.get("IMAGE_SOURCE", "build") != "build":
+            installer.fetch_images(settings, *services)
+            return
+        # A server that builds its own images (a pre-release, a git checkout) cannot build here: the Docker proxy
+        # takes no build. Setup built the images of every module the apps switch on (scripts/setup_boot.py
+        # app_build_targets); a pinned image that is missing is pulled, one of our own that is missing is said plainly.
+        stack = os.path.join(self.root, "scripts", "stack")
+        rc, out = self.run([stack, "config", "--format", "json"], timeout=120)
+        try:
+            defined = json.loads(out)["services"] if rc == 0 else {}
+        except (ValueError, KeyError, TypeError):
+            defined = {}
+        for name in services:
+            svc = defined.get(name) or {}
+            image = svc.get("image", "")
+            if not image or self.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=60)[0] == 0:
+                continue
+            if svc.get("build"):
+                raise installer.Stop(f"This server has no image for {name}: it builds its own images, and this one "
+                                     "was not built when it was set up or updated")
+            rc, out = self.run([stack, "pull", name], timeout=3600)
+            if rc != 0:
+                raise installer.Stop(f"The image for {name} could not be downloaded ({compose_error(out, rc)})")
 
 
 # -- the work ----------------------------------------------------------------------------------
@@ -607,15 +644,47 @@ class Connector:
         if rc != 0:
             return False, "The server could not write the keys where its services read them"
         line = next((l for l in out.splitlines() if l.startswith("restart:")), "restart:")
-        running = set(self.services())
+        running = set(self.running())     # one that is off stays off: a recreate would start it
         names = [s for s in line[len("restart:"):].split() if s in running and s != SELF]
         if not names:
             return True, "Saved (nothing needed a restart)"
-        rc, _ = self.host.run([self._stack(), "up", "-d", "--no-build", "--force-recreate", "--no-deps", *names], timeout=900)
-        return rc == 0, ("Saved; restarted " + ", ".join(names)) if rc == 0 else "Saved, but the services did not restart"
+        why = self.up(names, recreate=True)
+        return not why, ("Saved; restarted " + ", ".join(names)) if not why else f"Saved, but the services did not restart: {why}"
+
+    def up(self, names: list[str], recreate: bool = False) -> str:
+        """`stack up -d` of these services only (never their dependencies, never this one): '' when they are up, else
+        why not, in a line for the owner; the whole output goes to this service's log. A recreate that fails half-way
+        leaves compose's replacement containers behind (`<id>_<project>-<service>-1`, created, never started), and
+        every later recreate of that service then fails on the name: they are removed before and after."""
+        names = [n for n in names if n != SELF]
+        if not names:
+            return ""
+        argv = [self._stack(), "up", "-d", "--no-build", *(["--force-recreate"] if recreate else []), "--no-deps", *names]
+        self._remove_leftovers(names)
+        rc, out = self.host.run(argv, timeout=1800)
+        if rc == 0:
+            self.log(f"up {' '.join(names)}: ok")
+            return ""
+        self.log(f"up {' '.join(names)}: exit {rc}")
+        for text in out.strip().splitlines()[-20:]:
+            self.log(f"  {text[:400]}")
+        self._remove_leftovers(names)
+        return compose_error(out, rc)
+
+    def _remove_leftovers(self, names: list[str]) -> None:
+        project = self._project()
+        rc, out = self.host.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+                                 "--filter", "status=created", "--format", "{{.Names}}"], timeout=60)
+        mine = re.compile(r"[0-9a-f]{12}_%s-(%s)-[0-9]+" % (re.escape(project), "|".join(map(re.escape, names))))
+        stale = [c for c in out.split() if mine.fullmatch(c)] if rc == 0 and names else []
+        if stale:
+            rc, _ = self.host.run(["docker", "rm", *stale], timeout=120)
+            self.log(f"removed {len(stale)} container(s) a failed recreate left: {' '.join(stale)}"
+                     + ("" if rc == 0 else f" (exit {rc})"))
 
     def _apply_keys(self, rid: str, names: list[str]) -> None:
         ok, message = self.restart_for_keys()
+        self.log(f"keys {' '.join(names)} applied: {message}")
         with self.lock:
             self.applies[rid] = {"state": "applied" if ok else "failed", "keys": names, "at": int(self.host.now()),
                                  "message": message}
@@ -623,6 +692,10 @@ class Connector:
     # -- modules
     def services(self) -> list[str]:
         rc, out = self.host.run([self._stack(), "config", "--services"], timeout=120)
+        return out.split() if rc == 0 else []
+
+    def running(self) -> list[str]:
+        rc, out = self.host.run([self._stack(), "ps", "--services", "--status", "running"], timeout=120)
         return out.split() if rc == 0 else []
 
     def switch(self, conn: str, on: bool, then=None) -> dict:
@@ -689,20 +762,24 @@ class Connector:
         if on:
             added = sorted(after - before - {SELF})
             on_demand = [s for m in new if m not in enabled for s in installer.ON_DEMAND.get(m, ())]
-            self.host.fetch_images(sorted(set(added) | set(on_demand)))
+            try:
+                self.host.fetch_images(sorted(set(added) | set(on_demand)))
+            except installer.Stop:
+                self.host.set_settings({"MODULES": ",".join(enabled)})
+                raise
             start = added + (["suslik-gateway"] if "meetings" in MODULES[conn] and "suslik-gateway" in after else [])
             if start:
-                rc, out = self.host.run([self._stack(), "up", "-d", "--no-build", *start], timeout=1800)
-                if rc != 0:
+                why = self.up(start)
+                if why:
                     self.host.set_settings({"MODULES": ",".join(enabled)})
-                    raise installer.Stop("Its services did not start; it was switched back off")
+                    raise installer.Stop(f"Its services did not start ({why}); it was switched back off")
         else:
             gone = sorted(before - after - {SELF})
             if gone:
                 profiles = [w for m in MODULES[conn] for w in ("--profile", m)]
                 self.host.run([self._stack(), *profiles, "rm", "-sf", *gone], timeout=600)
             if "meetings" in MODULES[conn] and "suslik-gateway" in after:
-                self.host.run([self._stack(), "up", "-d", "--no-build", "suslik-gateway"], timeout=600)
+                self.up(["suslik-gateway"])
         # the scheduler reads MODULES when it starts: its jobs follow
         self.host.run(["docker", "restart", f"{self._project()}-scheduler-1"], timeout=180)
         self._tailnet = (0.0, "")
@@ -1053,10 +1130,10 @@ class Connector:
             rc, _ = self.host.run(argv, timeout=900)
             if rc != 0:
                 return False, "The token is saved, but the assistant's settings were not updated"
-        running = set(self.services())
+        running = set(self.running())
         names = [s for s in ("openclaw-gateway", "suslik-gateway", "meeting-sync") if s in running]
-        rc, _ = self.host.run([self._stack(), "up", "-d", "--no-build", "--force-recreate", "--no-deps", *names], timeout=900)
-        return rc == 0, "" if rc == 0 else "The token is saved, but the assistant did not restart"
+        why = self.up(names, recreate=True)
+        return not why, "" if not why else f"The token is saved, but the assistant did not restart: {why}"
 
     # tailnet
     def _tailnet_run(self, ev: threading.Event) -> None:

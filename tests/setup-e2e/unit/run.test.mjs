@@ -10,7 +10,7 @@ import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {main, summaryTable, aiProviderName, addressFrom, AI_PROVIDERS, DEFAULT_AI_PROVIDER} from '../bin/run.mjs';
+import {main, summaryTable, aiProviderName, addressFrom, allChecks, AI_PROVIDERS, DEFAULT_AI_PROVIDER} from '../bin/run.mjs';
 import {startFakeHetzner} from '../fixtures/fakes.mjs';
 import {cleanup} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
@@ -71,6 +71,33 @@ test('dry run of all three scenarios passes against the fakes', {skip, timeout: 
     assert.ok(labelled, `server ${s.id} was never labelled`);
   }
   assert.equal(fakes.hetzner.state.servers.size, 0);
+});
+
+// Run 45757511009 stopped at connect-module and so never tried the Telegram sign-in: every connect check runs, each
+// whatever the ones before it did, and the scenario names each that failed. Two knobs that each break one check.
+test('a failed connect check does not stop the ones after it', {skip, timeout: 120_000}, async () => {
+  const {code, log, summary} = await dry(['--scenarios', 'cloud'], {dryKnobs: {cloudMisbehave: {secretShowsValue: true, telegramNoLink: true}}});
+  assert.equal(code, 1, log);
+  const cloud = summary.scenarios.cloud;
+  assert.equal(cloud.status, 'fail');
+  assert.equal(cloud.failedCheck, 'connect-secret,connect-telegram');
+  for (const n of ['imports-off', 'connect-secret', 'connect-module', 'connect-telegram', 'imports-still-off']) assert.ok(n in cloud.steps, n);
+  for (const n of ['imports-off', 'connect-module', 'imports-still-off']) assert.match(log, new RegExp(`\\[cloud\\] check ${n}: pass`));
+  assert.match(log, /\[cloud\] check connect-secret: FAIL secretRoundTrip: GET \/api\/v1\/secrets answers the value/);
+  assert.match(log, /\[cloud\] check connect-telegram: FAIL telegramLogin: /);
+  assert.match(log, /2 of 5 checks failed: connect-secret, connect-telegram/);
+});
+
+test('allChecks runs every check and names each failure', async () => {
+  const ran = [];
+  const lines = [];
+  const step = async (n, fn) => { ran.push(n); try { return await fn(); } catch (e) { e.check ??= n; throw e; } };
+  await assert.rejects(allChecks(step, (l) => lines.push(l), [
+    ['a', async () => {}], ['b', async () => { throw new Error('b broke'); }], ['c', async () => {}], ['d', async () => { throw new Error('d broke\nstack'); }],
+  ]), (e) => e.name === 'ScenarioFailed' && e.check === 'b,d' && /2 of 4 checks failed: b, d/.test(e.message));
+  assert.deepEqual(ran, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(lines, ['check a: pass', 'check b: FAIL b broke', 'check c: pass', 'check d: FAIL d broke']);
+  await allChecks(step, () => {}, [['e', async () => {}]]);       // all passing: no throw
 });
 
 // E2E_AI_PROVIDER (the workflow's input of that name): what the page is told to choose and the one key

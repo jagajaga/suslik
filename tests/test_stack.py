@@ -417,10 +417,74 @@ def test_only_the_socket_proxy_holds_the_docker_socket_and_only_the_operators_re
     assert sorted(sched["networks"]) == ["control", "egress"] and "ports" not in sched
     assert sched["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
     # every directory the proxy may allow as a bind source is one it can see, read-only
-    roots = proxy["environment"]["PROXY_BIND_ROOTS"].split(":")
-    assert roots == ["${PROJECT_ROOT}", "${VAULT_HOST_DIR}", "${DATA_DIR}"]
+    roots = re.findall(r"\$\{[^}]*\}[^:$]*", proxy["environment"]["PROXY_BIND_ROOTS"])     # `:` inside ${...:-x} too
+    assert roots == ["${PROJECT_ROOT}", "${VAULT_HOST_DIR}", "${DATA_DIR}", "${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d"]
     for root in roots:
         assert f"{root}:{root}:ro" in proxy["volumes"]
+
+
+def _interpolate(text: str, values: dict) -> str:
+    """Compose's ${VAR}, ${VAR:-default} and ${VAR:?message}, nested defaults included."""
+    def one(m):
+        name, op, rest = m.group(1), m.group(2) or "", m.group(3) or ""
+        value = values.get(name, "")
+        return value if value or op != ":-" else rest
+    while True:
+        new = re.sub(r"\$\{([A-Z_][A-Z0-9_]*)(?:(:-|:\?)((?:[^{}])*))?\}", one, text)
+        if new == text:
+            return text
+        text = new
+
+
+def test_the_proxy_may_create_every_network_of_the_stack_and_nothing_wider():
+    """A module switched on from the apps may be the first to use a network (meeting notes: `edge`): the proxy creates
+    it only inside PROXY_SUBNETS, which must hold every network stack/compose.yml defines."""
+    proxy_mod = _load("dockerproxy_for_networks", "stack/dockerproxy/proxy.py")
+    env = SERVICES["docker-proxy"]["environment"]
+    assert env["PROXY_SUBNETS"] == "${STACK_NET:-10.213.7}.0/24"
+    for net in ("10.213.7", "172.30.9"):
+        policy = proxy_mod.Policy("mybot", ["/opt/suslik"], subnets=[_interpolate(env["PROXY_SUBNETS"], {"STACK_NET": net})])
+        for name, spec in STACK["networks"].items():
+            configs = [{k.capitalize() if k != "ip_range" else "IPRange": _interpolate(v, {"STACK_NET": net})
+                        for k, v in c.items()} for c in spec["ipam"]["config"]]
+            body = {"Name": f"mybot_{name}", "Driver": "bridge", "Internal": bool(spec.get("internal")),
+                    "Labels": {"com.docker.compose.project": "mybot"}, "Options": spec.get("driver_opts") or {},
+                    "IPAM": {"Driver": "default", "Config": configs}}
+            assert policy.network_ok(body) == "", (net, name, policy.network_ok(body))
+
+
+# Started by the installer (root, the real socket) and never recreated through the proxy: the proxy itself, and the
+# setup page's status server, which reads and writes the whole setup state (codes, the result).
+INSTALLER_ONLY = {"docker-proxy", "setup-status"}
+
+
+def test_every_service_the_proxy_may_recreate_mounts_only_what_it_allows():
+    """setup-e2e run 45757511009: a key change made the connector recreate suslik-gateway, and the proxy refused it,
+    because its paired.d mount lay outside the proxy's roots. Every bind source of every other service, on a server
+    the installer set up (scripts/installer.py fresh_settings), passes the proxy's own check."""
+    proxy_mod = _load("dockerproxy_for_stack", "stack/dockerproxy/proxy.py")
+    installer = _load("installer_for_proxy_roots", "scripts/installer.py")
+    values = {**installer.fresh_settings("/opt/suslik", "/opt/suslik-data", 1000, 1000, "999"),
+              "STATE_DIR": "/opt/suslik/state"}
+    env = SERVICES["docker-proxy"]["environment"]
+    roots = _interpolate(env["PROXY_BIND_ROOTS"], values).split(":")      # as the proxy splits what compose made
+    assert "/var/lib/suslik-setup/paired.d" in roots
+    policy = proxy_mod.Policy("mybot", roots, realpath=lambda p: p)
+    named = set(STACK.get("volumes") or {})
+    checked = 0
+    for name, svc in SERVICES.items():
+        if name in INSTALLER_ONLY:
+            continue
+        for volume in svc.get("volumes", []):
+            text = _interpolate(volume if isinstance(volume, str) else volume["source"], values)
+            source = text.split(":")[0]
+            if source in named:
+                continue
+            if source.startswith("./"):
+                source = os.path.normpath(os.path.join(values["PROJECT_ROOT"], source))
+            assert policy.bind_ok(source), (name, volume, source)
+            checked += 1
+    assert checked > 40
 
 
 def test_selfadmin_is_off_by_default_holds_no_secrets_file_and_reaches_docker_only_through_the_proxy():

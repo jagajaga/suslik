@@ -105,9 +105,16 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 - creating a container that carries this compose project's label, is not privileged, shares
   no host namespace, adds no capability beyond binding low ports, keeps `no-new-privileges`,
   attaches only to this project's networks, and mounts only paths under the checkout, the
-  vault and the data directory or this project's volumes;
+  vault and the data directory, the setup's `paired.d` (where the Suslik server leaves its
+  first-pairing marker; not the setup state around it) or this project's volumes;
 - start, stop, restart, exec, remove for containers of this project;
-- image pulls; this project's plain volumes.
+- image pulls; this project's plain volumes;
+- this project's networks, as plain local bridges inside the stack's own subnet (`STACK_NET`),
+  so a module switched on from the apps can bring the network it is the first to use.
+
+No build: on a server that builds its own images (a pre-release, a git checkout), setup builds
+the images of the modules the apps switch on as well, and the connector only checks they are
+there.
 
 Known limits of that proxy:
 
