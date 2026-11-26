@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 import people_names as N
-from people_registry import Registry
+from people_registry import NOT_PERSON, Registry
 
 import sys
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config"))
@@ -31,10 +31,13 @@ def _load(p: Path, default=None):
 
 
 def _only_contact_named(reg: Registry, name: str) -> str | None:
-    """The single contact-sourced person with exactly this name, if there is exactly one."""
-    rows = reg.db.execute("SELECT DISTINCT p.id FROM alias a JOIN person p ON p.id=a.person_id "
-                          "WHERE a.text=? AND a.source='google-contacts' AND p.status='active'", (name,)).fetchall()
-    return rows[0]["id"] if len(rows) == 1 else None
+    """The single contact-sourced person with exactly this name, if there is exactly one. A contact the user marked
+    as not a person is found too (first), so re-seeding never brings it back as a new person."""
+    rows = reg.db.execute("SELECT DISTINCT p.id, p.status FROM alias a JOIN person p ON p.id=a.person_id "
+                          "WHERE a.text=? AND a.source='google-contacts' AND p.status IN ('active', ?) ORDER BY p.id",
+                          (name, NOT_PERSON)).fetchall()
+    marked = [r["id"] for r in rows if r["status"] == NOT_PERSON]
+    return marked[0] if marked else rows[0]["id"] if len(rows) == 1 else None
 
 
 def seed(reg: Registry) -> dict:

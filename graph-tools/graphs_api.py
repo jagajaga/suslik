@@ -827,8 +827,18 @@ class Graphs:
             return self.health()
         return self.issues(q.get("kind") or "all", q.get("limit"))
 
+    def _not_people(self) -> frozenset:
+        pl = self.eng._people()
+        try:
+            return pl.not_people() if pl is not None and hasattr(pl, "not_people") else frozenset()
+        except Exception:
+            return frozenset()
+
     def _cached(self, key, ttl: float, build):
+        gone = self._not_people()
         with self._lock:
+            if self._cache.get("_not_people") != gone:   # the owner marked or unmarked a "person": every view changes
+                self._cache = {"_not_people": gone}
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < ttl:
                 return hit[1]
@@ -1672,9 +1682,7 @@ class Graphs:
                 (f"«{name}» may be a bot, not a person" if why.startswith("a bot") else f"«{name}» is listed as a person"),
                 f"{why}; linked to {ties} people in your network",
                 subject={"type": "person", "id": pid, "name": name, "link": person_link(pid)}, score=ties,
-                actions=[act_open(pid), act_rename(pid, name),
-                         act_unavailable("hide", "Not a person",
-                                         "the people registry has no 'not a person' state yet; rename it or ask Suslik"),
+                actions=[act_open(pid), act_not_person(pid, not_person_kind(why)), act_rename(pid, name),
                          act_ask(f"«{name}» ({pid}) in my people registry is not a real person. What is it, and how "
                                  f"should we clean it up?")]))
         return out
@@ -1862,6 +1870,21 @@ def act_merge(a, b) -> dict:
 def act_different(a, b) -> dict:
     return {"kind": "different", "label": "Different people", "available": True, "method": "POST",
             "path": f"/api/v1/meetings/v1/people/{a}/different", "body": {"other": b}}
+
+
+def not_person_kind(why: str) -> str:
+    """What a junk "person" most likely is, from why it was found (junk_of): what the one-tap fix marks it as."""
+    if why.startswith("a channel"):
+        return "channel"
+    if why.startswith(("a bot", "a service", "Telegram's service")):
+        return "bot"
+    return "junk"
+
+
+def act_not_person(pid, what: str) -> dict:
+    """Mark the record as not a person (people registry): it leaves the people, the graphs and this list for good."""
+    return {"kind": "not_person", "label": "Not a person", "available": True, "method": "POST",
+            "path": f"/api/v1/meetings/v1/people/{pid}/not-person", "body": {"what": what}}
 
 
 def act_ask(prompt: str) -> dict:

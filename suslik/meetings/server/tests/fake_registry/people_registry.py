@@ -142,10 +142,24 @@ class Registry:
         self.mark_not_same(old, new)
         return new
 
+    def mark_not_person(self, pid, what="junk"):
+        pid = self.resolve(pid)
+        self.db.execute("UPDATE person SET status='not_person', note=? WHERE id=?", (what, pid))
+        return pid
+
+    def unmark_not_person(self, pid):
+        pid = self.resolve(pid)
+        self.db.execute("UPDATE person SET status='active', note=NULL WHERE id=? AND status='not_person'", (pid,))
+        return pid
+
+    def not_people(self):
+        return [{"id": r["id"], "name": r["display_name"], "what": r["note"], "decided_at": None}
+                for r in self.db.execute("SELECT * FROM person WHERE status='not_person' ORDER BY id")]
+
     def card(self, pid):
         pid = self.resolve(pid)
         p = self.person(pid)
         ids = self.db.execute("SELECT kind, value, source, verified FROM identifier WHERE person_id=? ORDER BY kind", (pid,)).fetchall()
         aliases = [r["text"] for r in self.db.execute("SELECT text FROM alias WHERE person_id=? ORDER BY text", (pid,))]
         return {"id": pid, "name": p["display_name"], "owner": bool(p["is_owner"]), "aliases": aliases,
-                "identifiers": [dict(r) for r in ids]}
+                "identifiers": [dict(r) for r in ids], "not_person": p["note"] if p["status"] == "not_person" else None}

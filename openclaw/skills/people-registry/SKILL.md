@@ -35,6 +35,13 @@ name matches several people the script lists them with ids - ask the user which 
 | "call him Alex Petrov" | `rename <who> "Alex Petrov"` |
 | "that email isn't Sasha's" | `split email s@x.io` |
 | "what's left to confirm" | `queue 5` (preview, asks nothing) |
+| "BotFather isn't a person, it's a bot" / "that's a channel" | `not-person BotFather bot` (or `channel`, `group`, `junk`) |
+| "what did I mark as not a person" | `not-people` |
+| "Pink Noise is a person after all" / "undo that" | `person "Pink Noise"` |
+
+`not-person` takes a record out of the user's people for good: lists, graphs and circles, links to the
+graph, reconnect suggestions and lookups; re-imports keep it marked. Only when the user says so; `person`
+undoes it.
 
 ## Editing people in Obsidian
 

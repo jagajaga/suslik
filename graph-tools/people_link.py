@@ -219,6 +219,21 @@ class PeopleLink:
         self._cache[("p", pid)] = p
         return p
 
+    def not_people(self) -> frozenset:
+        """Ids of the records the owner marked as not a person (a bot, a channel, a group, junk). person() never
+        returns them; this is for what still holds their id (graph entities until link-people unlinks them)."""
+        with self._lock:
+            self._fresh()
+            hit = self._cache.get("not_people")
+            if hit is None:
+                try:
+                    hit = frozenset(r[0] for r in self.reg.db.execute(
+                        "SELECT id FROM person WHERE status=?", (getattr(self._PR, "NOT_PERSON", "not_person"),)))
+                except sqlite3.Error:
+                    hit = frozenset()
+                self._cache["not_people"] = hit
+            return hit
+
     def by_tg(self, uid: str) -> Person | None:
         with self._lock:
             self._fresh()

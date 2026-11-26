@@ -169,6 +169,18 @@ def test_meetings_count_as_active_months():
     assert [p for p, _ in N.select(st, TODAY, set(), {})] == ["p_m"]
 
 
+def test_a_record_marked_not_a_person_is_never_suggested(tmp_path):
+    from people_registry import Registry
+    reg = Registry(tmp_path / "people.db")
+    ann, bot = reg.new_person("Ann Lee", "telegram"), reg.new_person("Pink Noise", "telegram")
+    st = N.Stats()
+    for pid in (ann, bot):
+        st.add(pid, "2026-01-10", mine=3, theirs=3, channel="Telegram")
+    reg.mark_not_person(bot, "channel")
+    st = N.people_only(st, reg)
+    assert set(st.months) == {ann} and set(st.last) == {ann} and set(st.channel) == {ann}
+
+
 def test_excluded_addresses_and_recent_nudges_are_skipped():
     st = N.Stats()
     for pid in ("p_owner", "p_addr", "p_recent", "p_ok"):

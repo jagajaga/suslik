@@ -8,6 +8,10 @@ SQLite (WAL) so the Telegram bot (gateway container) and host jobs share it safe
 - alias:       every name a person goes by (any script); `norm` = people_names.key
 - not_same:    pairs the user said are different people (never suggested or merged again)
 - candidate:   suggested merges waiting for the user (daily queue)
+- not_person:  records the user said are not a person (a bot, a channel, a group, junk), with what they are.
+               Their person row has status 'not_person': every query that lists or links people (status
+               'active') leaves them out, while their identifiers keep pointing at them, so a re-import
+               finds the marked record instead of creating the "person" again. Reversible (unmark_not_person).
 - event:       append-only log of merges/splits/edits (undo + propagation to graph/notes)
 """
 import json
@@ -42,6 +46,7 @@ CREATE TABLE IF NOT EXISTS question (
   id INTEGER PRIMARY KEY AUTOINCREMENT, members TEXT NOT NULL, cids TEXT NOT NULL, asked_at REAL, answered_at REAL, answer TEXT);
 CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, op TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS not_person (person_id TEXT PRIMARY KEY, what TEXT NOT NULL, decided_at REAL);
 CREATE TABLE IF NOT EXISTS spelling_verdict (
   name_norm TEXT NOT NULL, alias_norm TEXT NOT NULL, same INTEGER NOT NULL, judge TEXT, at REAL,
   PRIMARY KEY (name_norm, alias_norm));
@@ -52,6 +57,14 @@ CREATE TABLE IF NOT EXISTS spelling_verdict (
 SPELLING_SOURCE = "spelling"
 
 KINDS = ("tg", "email", "phone", "voice", "wa", "gcontact")  # gcontact = <account>/<resourceName>
+
+# person.status of a record the user said is not a person, and what it can be instead.
+NOT_PERSON = "not_person"
+NOT_PERSON_KINDS = ("bot", "channel", "group", "junk")
+
+
+class NotAPerson(ValueError):
+    """A merge that would make a person of a record the user said is not one (or hide a person in it)."""
 
 
 def default_db() -> Path:
@@ -179,8 +192,8 @@ class Registry:
         pid = self.resolve(pid)
         owner = self.by_identifier(kind, value)
         if owner and owner != pid:
-            if self.is_not_same(owner, pid):
-                return pid  # the user said they differ: keep the identifier where it was
+            if self.is_not_same(owner, pid) or self.is_not_person(owner) != self.is_not_person(pid):
+                return pid  # the user said they differ, or that one of them is no person: keep it where it was
             return self.merge(pid, owner, reason=f"shared {kind}", auto=True)
         self.db.execute("INSERT OR IGNORE INTO identifier(kind, value, person_id, source, verified, added_at) VALUES (?,?,?,?,?,?)",
                         (kind, value, pid, source, int(verified), time.time()))
@@ -204,6 +217,9 @@ class Registry:
         if src == dst:
             return dst
         ps, pd = self.person(src), self.person(dst)
+        if NOT_PERSON in (ps["status"], pd["status"]) and ps["status"] != pd["status"]:
+            gone = ps if ps["status"] == NOT_PERSON else pd
+            raise NotAPerson(f"«{gone['display_name']}» is marked as not a person; unmark it first")
         if ps["is_owner"] and not pd["is_owner"]:
             src, dst, ps, pd = dst, src, pd, ps
         if len(N.tokens(ps["display_name"])) > len(N.tokens(pd["display_name"])) and not pd["is_owner"]:
@@ -247,6 +263,70 @@ class Registry:
         self.db.execute("UPDATE person SET display_name=?, updated_at=? WHERE id=?", (name.strip(), time.time(), pid))
         self.add_alias(pid, name, "user")
         self._log("rename", person=pid, name=name)
+
+    # ------------------------------------------------------------------ not a person
+    def is_not_person(self, pid: str | None) -> bool:
+        p = self.person(pid) if pid else None
+        return p is not None and p["status"] == NOT_PERSON
+
+    def is_person(self, pid: str | None) -> bool:
+        """An active person record (not merged away, not marked as a bot, channel, group or junk)."""
+        p = self.person(pid) if pid else None
+        return p is not None and p["status"] == "active"
+
+    def mark_not_person(self, pid: str, what: str = "junk") -> str:
+        """The user says this record is not a person but a bot, a channel, a group or junk. It leaves every list
+        of people and every link to one, and stays marked across re-imports. Returns the record's id."""
+        if what not in NOT_PERSON_KINDS:
+            raise ValueError(f"what must be one of {', '.join(NOT_PERSON_KINDS)}")
+        pid = self.resolve(pid)
+        p = self.person(pid)
+        if p is None:
+            raise KeyError(pid)
+        if p["is_owner"]:
+            raise ValueError("the owner is a person")
+        now = time.time()
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute("UPDATE person SET status=?, updated_at=? WHERE id=?", (NOT_PERSON, now, pid))
+            self.db.execute("INSERT OR REPLACE INTO not_person(person_id, what, decided_at) VALUES (?,?,?)", (pid, what, now))
+            # "same person?" questions about it are moot; they come back by themselves if it is unmarked
+            self.db.execute("DELETE FROM candidate WHERE state='pending' AND (a=? OR b=?)", (pid, pid))
+            self._log("not_person", person=pid, what=what)
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return pid
+
+    def unmark_not_person(self, pid: str) -> str:
+        """Undo mark_not_person: a person again, listed and linked as before. Returns the record's id."""
+        pid = self.resolve(pid)
+        p = self.person(pid)
+        if p is None:
+            raise KeyError(pid)
+        if p["status"] == NOT_PERSON:
+            self.db.execute("UPDATE person SET status='active', updated_at=? WHERE id=?", (time.time(), pid))
+            self.db.execute("DELETE FROM not_person WHERE person_id=?", (pid,))
+            self._log("is_person", person=pid)
+        return pid
+
+    def not_people(self) -> list[dict]:
+        """Every record marked as not a person, newest first: {id, name, what, decided_at}."""
+        return [dict(r) for r in self.db.execute(
+            "SELECT p.id, p.display_name AS name, coalesce(n.what, 'junk') AS what, n.decided_at FROM person p "
+            "LEFT JOIN not_person n ON n.person_id=p.id WHERE p.status=? ORDER BY n.decided_at DESC, p.id", (NOT_PERSON,))]
+
+    def find_not_person(self, query: str) -> list[sqlite3.Row]:
+        """Marked records by id, identifier or exact (folded) name: how the user finds one to unmark."""
+        q = query.strip()
+        pid = self.resolve(q) if q.startswith("p_") else None
+        for kind in ("email", "phone", "tg", "voice"):
+            pid = pid or self.by_identifier(kind, q)
+        if pid:
+            return [self.person(pid)] if self.is_not_person(pid) else []
+        return self.db.execute("SELECT DISTINCT p.* FROM alias a JOIN person p ON p.id=a.person_id "
+                               "WHERE p.status=? AND a.norm=?", (NOT_PERSON, N.key(q))).fetchall()
 
     # ------------------------------------------------------------------ learned spellings
     def _holders(self, norm: str) -> set[str]:
@@ -379,12 +459,17 @@ class Registry:
         p = self.person(pid)
         ids = self.db.execute("SELECT kind, value, source, verified FROM identifier WHERE person_id=? ORDER BY kind", (pid,)).fetchall()
         aliases = [r["text"] for r in self.db.execute("SELECT text FROM alias WHERE person_id=? ORDER BY text", (pid,))]
+        what = None
+        if p["status"] == NOT_PERSON:
+            row = self.db.execute("SELECT what FROM not_person WHERE person_id=?", (pid,)).fetchone()
+            what = row["what"] if row else "junk"
         return {"id": pid, "name": p["display_name"], "owner": bool(p["is_owner"]), "aliases": aliases,
-                "identifiers": [dict(r) for r in ids]}
+                "identifiers": [dict(r) for r in ids], "not_person": what}
 
     def stats(self) -> dict:
         one = lambda sql: self.db.execute(sql).fetchone()[0]
         return {"people": one("SELECT COUNT(*) FROM person WHERE status='active'"),
                 "merged": one("SELECT COUNT(*) FROM person WHERE status='merged'"),
+                "not_people": one(f"SELECT COUNT(*) FROM person WHERE status='{NOT_PERSON}'"),
                 "identifiers": one("SELECT COUNT(*) FROM identifier"),
                 "pending": one("SELECT COUNT(*) FROM candidate WHERE state='pending'")}

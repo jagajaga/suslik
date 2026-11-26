@@ -522,7 +522,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
   bridge.meetingsApi = meetingsApiCall;
 
   if (config.meetings?.url && config.meetings?.token) {
-    registerMeetingsProxy(app, { url: config.meetings.url, token: config.meetings.token, basePath: config.basePath || '', requireDevice, log: requestLog || (() => {}) });
+    registerMeetingsProxy(app, { url: config.meetings.url, token: config.meetings.token, basePath: config.basePath || '', requireDevice, log: requestLog || (() => {}),
+      onPeopleChanged: () => graphs?.forget?.() });   // a fix in Memory's data problems shows at once, not after the cache
   }
 
   app.register(async (api) => {

@@ -987,12 +987,19 @@ class Engine:
         lock = self.__dict__.setdefault("_net_lock", threading.Lock())
         with lock:
             net = getattr(self, "_net", None)
-            if net is not None and time.monotonic() - net["at"] < self._NET_TTL_S:
+            gone = pl.not_people() if hasattr(pl, "not_people") else frozenset()
+            fresh = net is not None and time.monotonic() - net["at"] < self._NET_TTL_S
+            if fresh and net.get("not_people", frozenset()) == gone:      # a mark or unmark rebuilds it at once
                 return net
             with self.driver.session() as s:
                 facts = [r.data() for r in s.run(self._NET_FACTS)]
                 presence = [r.data() for r in s.run(self._NET_PRESENCE)]
                 meetings = [r.data() for r in s.run(self._NET_MEETINGS)]
+            # Records the owner marked as not a person keep their person_id on graph entities until link-people
+            # next runs: they are no one's tie, circle member or presence from the moment they are marked.
+            facts = [r for r in facts if r["a"] not in gone and r["b"] not in gone]
+            presence = [r for r in presence if r["p"] not in gone]
+            meetings = [{**r, "ps": [p for p in r["ps"] if p not in gone]} for r in meetings]
             owner = pl.owner()
             skip = {p.id for p in (pl.owner_of_namespace(ns) for ns in ASSISTANT_NAMESPACES) if p}
 
@@ -1005,7 +1012,7 @@ class Engine:
             self._net = net = {
                 "g": g, "core": core, "where": where, "owner": owner.id if owner else None, "skip": skip,
                 "circles": circles, "circle_of": {p: i for i, c in enumerate(circles) for p in c},
-                "bridges": _nw.betweenness(core), "at": time.monotonic()}
+                "bridges": _nw.betweenness(core), "at": time.monotonic(), "not_people": gone}
             return net
 
     def _place(self, ns: str) -> str:

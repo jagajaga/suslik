@@ -59,6 +59,9 @@ GET  /v1/people/questions?n=   pending "same person?" groups;  POST /v1/people/q
 GET  /v1/people/{id}           a person (registry id or meeting voice id): names, identifiers, voices,
                                recordings they spoke in, calendar events with them
 POST /v1/people/{id}/rename|alias|same|different|split
+POST /v1/people/{id}/not-person  {"what": "bot"|"channel"|"group"|"junk"}: not a person; it leaves every list of people,
+                               the graphs and their links for good (re-imports keep it marked)
+DELETE /v1/people/{id}/not-person  a person again;  GET /v1/people/not-people  everything marked, newest first
 Voice changes (name, unname, not, merge, split, people rename) relabel every affected meeting before they
 answer; the answer's "relabelled" says how many notes and PDFs were rewritten (the app's confirmation).
 With ?async=true, name / speaker name / not / merge / split answer 202 at once with a task instead (voice_tasks.py):
@@ -118,7 +121,7 @@ from starlette.requests import ClientDisconnect
 
 from . import (asking, discuss, fireflies, groups, live, match, resumable, speakers, speedtest, suggest, vault,
                voice_tasks, voices)
-from .people import KINDS, VERDICTS, Unavailable
+from .people import KINDS, NOT_PERSON_KINDS, VERDICTS, Unavailable
 
 from .config import Settings, load_settings
 from .jobs import JobStore, recorded_epoch
@@ -1268,10 +1271,11 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             raise HTTPException(400, f"{key} must be 1-80 characters")
         return value
 
-    def person_id(s, pid: str) -> str:
-        """A registry person by id (merged ids follow to the survivor) or by one of their meeting voice ids."""
+    def person_id(s, pid: str, marked: bool = False) -> str:
+        """A registry person by id (merged ids follow to the survivor) or by one of their meeting voice ids.
+        marked: a record the owner marked as not a person counts too (to show it or to unmark it)."""
         if pid.startswith("p_"):
-            got = s.active(pid)
+            got = s.record(pid) if marked else s.active(pid)
         else:
             got = s.by_voice(deps.bank.resolve_id(pid) if deps.bank else pid) if re.fullmatch(r"[\w-]{1,40}", pid) else None
         if not got:
@@ -1335,11 +1339,16 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             result = s.M.answer_members(s.reg, members, verdict, picks or None, reason="Suslik meetings app")
             return {"person": result or None, "remaining": s.questions(0)[1]}
 
+    @app.get("/v1/people/not-people", dependencies=[Depends(auth)])
+    def people_not_people():
+        with registry() as s:
+            return {"records": s.not_people()}
+
     @app.get("/v1/people/{pid}", dependencies=[Depends(auth)])
     def person_detail(pid: str):
         index = asking.voice_index(store)
         with registry() as s:
-            got = person_id(s, pid)
+            got = person_id(s, pid, marked=True)
             out = s.card(got)
         out["voices"] = [{"id": v, "label": (deps.bank.name(v) or deps.bank.anon_label(v)) if deps.bank else v,
                           "named": bool(deps.bank and (deps.bank.name(v) or deps.bank.is_owner(v))),
@@ -1411,6 +1420,25 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             if got == other:
                 raise HTTPException(400, "that is the same record")
             s.reg.mark_not_same(got, other)
+        return changed(got)
+
+    @app.post("/v1/people/{pid}/not-person", dependencies=[Depends(auth)])
+    def person_not_person(pid: str, body: dict = Body(default={})):
+        what = (body or {}).get("what") or "junk"
+        if what not in NOT_PERSON_KINDS:
+            raise HTTPException(400, f"what must be one of {', '.join(NOT_PERSON_KINDS)}")
+        with registry() as s:
+            got = person_id(s, pid, marked=True)
+            if s.reg.card(got)["owner"]:
+                raise HTTPException(400, "you are a person")
+            s.reg.mark_not_person(got, what)
+        return changed(got)
+
+    @app.delete("/v1/people/{pid}/not-person", dependencies=[Depends(auth)])
+    def person_is_person(pid: str):
+        with registry() as s:
+            got = person_id(s, pid, marked=True)
+            s.reg.unmark_not_person(got)
         return changed(got)
 
     @app.post("/v1/people/{pid}/split", dependencies=[Depends(auth)])

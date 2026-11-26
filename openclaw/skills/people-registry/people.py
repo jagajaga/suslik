@@ -8,6 +8,8 @@
   people.py add <who> email|phone|tg <value> people.py split email|phone|tg <value> [name]
   people.py queue [n]                        people.py answer q<id> same|different|skip [letters]
   people.py accept-exact                     people.py stats
+  people.py not-person <who> [bot|channel|group|junk]   people.py person <who>   (undo not-person)
+  people.py not-people                       (everything marked as not a person)
   people.py refresh                          (host: re-seed from all sources + suggest)
 <who> is a person id (p_…) or any name/email/phone that identifies exactly one person.
 """
@@ -15,7 +17,7 @@ import json
 import sys
 
 import people_match as M
-from people_registry import Registry
+from people_registry import NOT_PERSON_KINDS, NotAPerson, Registry
 
 SOURCES = {"telegram": "Telegram", "google-contacts": "Contacts", "calendar": "Calendar", "voice": "Voice",
            "conversations": "Telegram", "aliases": "Telegram", "owner": "you", "user": "you"}
@@ -44,6 +46,16 @@ def who(reg, arg: str) -> str:
     raise SystemExit("⚠️ «%s» matches several people: %s" % (arg, "; ".join(f"{label(reg, r['id'])} = {r['id']}" for r in rows[:6])))
 
 
+def marked(reg, arg: str) -> str:
+    """A record marked as not a person, by id, identifier or exact name."""
+    rows = reg.find_not_person(arg)
+    if len(rows) == 1:
+        return rows[0]["id"]
+    if not rows:
+        raise SystemExit(f"⚠️ nothing marked as not a person matches «{arg}» (people.py not-people lists them)")
+    raise SystemExit("⚠️ «%s» matches several marked records: %s" % (arg, "; ".join(f"{r['display_name']} = {r['id']}" for r in rows[:6])))
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -55,7 +67,8 @@ def main(argv: list[str]) -> int:
         print("\n".join(f"- {label(reg, r['id'])} = {r['id']}" for r in rows) or "Nobody found.")
     elif cmd == "show":
         c = reg.card(who(reg, " ".join(args)))
-        print(f"{c['name']}{' (you)' if c['owner'] else ''} = {c['id']}")
+        print(f"{c['name']}{' (you)' if c['owner'] else ''} = {c['id']}"
+              + (f"  (not a person: {c['not_person']})" if c.get("not_person") else ""))
         print("  also known as: " + ", ".join(a for a in c["aliases"] if a != c["name"]) if len(c["aliases"]) > 1 else "  no other names")
         for i in c["identifiers"]:
             print(f"  {i['kind']}: {i['value']}  ({i['source']}{', confirmed' if i['verified'] else ''})")
@@ -80,6 +93,21 @@ def main(argv: list[str]) -> int:
     elif cmd == "split":
         new = reg.split_identifier(args[0], args[1], " ".join(args[2:]) or None)
         print(f"✅ {args[0]} {args[1]} now belongs to a separate person = {new}")
+    elif cmd == "not-person":
+        what = args[-1] if len(args) > 1 and args[-1] in NOT_PERSON_KINDS else "junk"
+        name = " ".join(args[:-1] if len(args) > 1 and args[-1] in NOT_PERSON_KINDS else args)
+        done = reg.find_not_person(name)       # already marked: change what it is
+        pid = done[0]["id"] if len(done) == 1 and not reg.find(name) else who(reg, name)
+        reg.mark_not_person(pid, what)
+        print(f"✅ {reg.card(pid)['name']} is not a person ({what}): it leaves your people, graphs and suggestions. "
+              f"Undo: people.py person {pid}")
+    elif cmd == "person":
+        pid = marked(reg, " ".join(args))
+        reg.unmark_not_person(pid)
+        print(f"✅ {label(reg, pid)} is a person again = {pid}")
+    elif cmd == "not-people":
+        rows = reg.not_people()
+        print("\n".join(f"- {r['name']} ({r['what']}) = {r['id']}" for r in rows) or "Nothing is marked as not a person.")
     elif cmd == "queue":
         for i, g in enumerate(M.groups(reg, int(args[0]) if args else 5), 1):
             print(f"{i}) " + "  ↔  ".join(label(reg, m) for m in g["members"]) + f"  · {g['rule'].replace('_', ' ')}")
@@ -107,4 +135,7 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except KeyError as e:
         print(f"⚠️ not found: {e}")
+        sys.exit(1)
+    except (NotAPerson, ValueError) as e:
+        print(f"⚠️ {e}")
         sys.exit(1)

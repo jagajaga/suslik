@@ -14,9 +14,15 @@ const PASS_REQUEST = ['accept', 'content-type', 'content-length', 'range', 'if-r
   'tus-resumable', 'upload-length', 'upload-offset', 'upload-metadata', 'upload-defer-length', 'upload-concat', 'x-http-method-override'];
 const DROP_RESPONSE = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-encoding', 'set-cookie', 'www-authenticate']);
 
-/** Registers the proxy in its own scope (raw bodies, no JSON parsing). Owner account only. */
+/** A change to the people registry made through the proxy (rename, merge, "not a person"…): what the graphs show changed. */
+export function peopleChange (method, rest) {
+  return !['GET', 'HEAD', 'OPTIONS'].includes(method) && /^\/v1\/people\//.test(rest);
+}
+
+/** Registers the proxy in its own scope (raw bodies, no JSON parsing). Owner account only.
+ *  onPeopleChanged: called after the meetings service accepted a change to the people registry. */
 export function registerMeetingsProxy (app, { url, token, basePath = '', requireDevice, fetchImpl = globalThis.fetch, log = () => {},
-  voiceTasks = new VoiceTaskNotes() }) {
+  voiceTasks = new VoiceTaskNotes(), onPeopleChanged = () => {} }) {
   const upstream = url.replace(/\/+$/, '');
   const publicPrefix = `${basePath.replace(/\/+$/, '')}/api/v1/meetings`;
   const originOf = (req) => {
@@ -87,6 +93,9 @@ export function registerMeetingsProxy (app, { url, token, basePath = '', require
       } catch (e) {
         log(`meetings proxy: ${req.method} ${rest.split('?')[0]}: ${e.message}`);
         return reply.code(502).send({ error: 'The meetings service is not reachable' });
+      }
+      if (res.ok && peopleChange(req.method, rest)) {
+        try { onPeopleChanged(); } catch (e) { log(`meetings proxy: people changed: ${e.message}`); }
       }
       if (rest === '/v1/speedtest/link' && res.ok) {
         // The meetings service builds the link from the address it was called on, which only the gateway can reach.

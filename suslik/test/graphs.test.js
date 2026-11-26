@@ -115,6 +115,18 @@ test('answers are cached per view and query, served stale while a fresh one load
   assert.equal(up.calls.length, 4);
 });
 
+test('forget(): after a fix the next request asks graph-tools again, never the old answer', async () => {
+  const up = upstream();
+  const g = new Graphs({ url: 'http://g', fetchImpl: up.fetchImpl });
+  await g.get('issues', {});
+  await g.get('issues', {});
+  assert.equal(up.calls.length, 1);
+  g.forget();
+  const fresh = await g.get('issues', {});
+  assert.equal(fresh.stale, false);
+  assert.equal(up.calls.length, 2);
+});
+
 test('graph-tools problems come back as clear errors, with the candidates of an ambiguous name', async () => {
   const up = upstream({
     '/graphs/path': { status: 409, body: { error: "'Илья' matches several people", candidates: [{ id: 'p_1', name: 'Илья' }] } },

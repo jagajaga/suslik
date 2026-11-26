@@ -71,6 +71,7 @@ function fakeMeetings () {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ id: task[1], status: 'running', voice: 'voice-0007', steps: [{ key: 'relabelling', state: 'running', done: 1, total: 4 }] })); return;
       }
+      if (/^\/v1\/people\/p_1(\/not-person)?$/.test(req.url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"id":"p_1"}'); return; }
       if (req.method === 'POST' && req.url === '/v1/uploads') { res.writeHead(201, { location: '/v1/uploads/abc', 'tus-resumable': '1.0.0', 'upload-offset': '0' }); res.end(); return; }
       if (req.method === 'PATCH' && req.url === '/v1/uploads/abc') {
         res.writeHead(204, { 'upload-offset': String(Number(req.headers['upload-offset']) + body.length), 'tus-resumable': '1.0.0' }); res.end(); return;
@@ -81,7 +82,7 @@ function fakeMeetings () {
   return { server, seen };
 }
 
-async function setup () {
+async function setup ({ graphs = null } = {}) {
   const fake = fakeMeetings();
   await new Promise((r) => fake.server.listen(0, '127.0.0.1', r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-ms-'));
@@ -94,7 +95,7 @@ async function setup () {
   auth.setTotpSecret(SECRET);
   const oc = new FakeOpenClaw();
   const bridge = new Bridge({ store, oc, config });
-  const app = buildServer({ config, auth, bridge, store });
+  const app = buildServer({ config, auth, bridge, store, graphs });
   const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
   const h = { authorization: `Bearer ${r.json().token}` };
   const test = auth.createTestUser('t');
@@ -154,6 +155,23 @@ test('meetings proxy: Suslik auth outside, the meetings service\'s token inside,
   assert.equal(chunk.headers['upload-offset'], '6');
   assert.equal(fake.seen.at(-1).body.toString(), 'abcdef', 'the raw chunk reached the meetings service');
 
+});
+
+test('meetings proxy: a change to the people registry drops the cached graphs, a read or a refused change does not', async (t) => {
+  let forgot = 0;
+  const graphs = { enabled: false, forget: () => { forgot += 1; } };
+  const { app, fake, h } = await setup({ graphs });
+  t.after(() => fake.server.close());
+  const call = (method, url, payload) => app.inject({ method, url: `/api/v1/meetings${url}`, headers: h, ...(payload ? { payload } : {}) });
+  assert.equal((await call('GET', '/v1/people/p_1')).statusCode, 200);
+  assert.equal((await call('POST', '/v1/people/p_2/not-person', { what: 'bot' })).statusCode, 404);
+  assert.equal(forgot, 0);
+  assert.equal((await call('POST', '/v1/people/p_1/not-person', { what: 'bot' })).statusCode, 200);
+  assert.equal(forgot, 1);
+  assert.equal((await call('DELETE', '/v1/people/p_1/not-person')).statusCode, 200);
+  assert.equal(forgot, 2);
+  assert.equal((await call('GET', '/v1/recordings')).statusCode, 200);
+  assert.equal(forgot, 2);
 });
 
 test('meetings proxy: speed test link for the phone browser, key only, no tokens on the way', async (t) => {

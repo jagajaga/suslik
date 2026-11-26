@@ -40,6 +40,9 @@ KINDS = ("tg", "email", "phone", "voice", "wa", "gcontact")
 # The tag on what this service writes to the registry. Compatibility: the registry and the bot's people notes know this
 # service by its former name, and existing records carry it, so the tag (and reading it, ALIAS_SOURCES) stays.
 SOURCE = "meeting-sync"
+# person.status of a record the owner marked as not a person (people_registry.NOT_PERSON) and what it can be instead.
+NOT_PERSON = "not_person"
+NOT_PERSON_KINDS = ("bot", "channel", "group", "junk")
 
 
 class Unavailable(RuntimeError):
@@ -69,6 +72,19 @@ class Session:
         pid = self.reg.resolve(pid)
         row = self.reg.person(pid)
         return pid if row is not None and row["status"] == "active" else None
+
+    def record(self, pid: str | None) -> str | None:
+        """The surviving record for an id: a person, or one the owner marked as not a person; else None."""
+        if not pid:
+            return None
+        pid = self.reg.resolve(pid)
+        row = self.reg.person(pid)
+        return pid if row is not None and row["status"] in ("active", NOT_PERSON) else None
+
+    def not_people(self) -> list[dict]:
+        """Records marked as not a person, newest first: {id, name, what, decidedAt}."""
+        return [{"id": r["id"], "name": r["name"], "what": r["what"], "decidedAt": r["decided_at"]}
+                for r in self.reg.not_people()]
 
     def by_voice(self, voice_id: str) -> str | None:
         return self.active(self.reg.by_identifier("voice", voice_id))
@@ -154,6 +170,7 @@ class Session:
         out["aliases"] = [a for a in c["aliases"] if a != c["name"]]
         out["identifiers"] = [{"kind": i["kind"], "value": i["value"], "source": i["source"], "verified": bool(i["verified"])}
                               for i in c["identifiers"]]
+        out["notPerson"] = c.get("not_person")      # what the owner said it is instead (bot, channel, group, junk), or None
         return out
 
     def full_name_match(self, name: str) -> dict | None:

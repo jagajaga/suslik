@@ -329,7 +329,9 @@ work as before). Every request opens and closes its own short-lived connection.
 - API: `GET /v1/people?q=` (names in any script/order by word prefix, emails, phones; people you have
   recordings with first), `GET /v1/people/{id}` (registry or voice id: other names, contacts, voices,
   recordings, calendar events with their emails), `POST /v1/people/{id}/rename|alias|same|different|split`
-  (rename also renames their voices and meetings), `GET /v1/people/questions?n=`,
+  (rename also renames their voices and meetings), `POST /v1/people/{id}/not-person {what: bot|channel|group|junk}`
+  (not a person: out of search, suggestions, the graphs and their links for good, re-imports keep it marked;
+  `DELETE` undoes it, `GET /v1/people/not-people` lists them), `GET /v1/people/questions?n=`,
   `POST /v1/people/questions/answer {members, verdict: same|different|skip, picks}`.
 
 ## The phone side

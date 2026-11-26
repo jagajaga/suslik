@@ -261,6 +261,27 @@ def test_rename_alias_same_different_split(world):
     assert voice_owner(w, sasha) == (r["person"], "Alex Petrov")               # named after the voice
 
 
+def test_not_a_person_leaves_search_and_comes_back_when_unmarked(world):
+    c, ids = world["c"], world["ids"]
+    pid = ids["maria2"]
+    assert c.post(f"/v1/people/{pid}/not-person", json={"what": "robot"}, headers=AUTH).status_code == 400
+    assert c.post(f"/v1/people/{ids['owner']}/not-person", json={"what": "bot"}, headers=AUTH).status_code == 400
+    r = c.post(f"/v1/people/{pid}/not-person", json={"what": "bot"}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["id"] == pid and r.json()["notPerson"] == "bot"
+    found = {p["id"] for p in c.get("/v1/people", params={"q": "Maria Ivanova"}, headers=AUTH).json()["people"]}
+    assert found == {ids["maria"]}                                            # no longer one of his people
+    assert c.get(f"/v1/people/{pid}", headers=AUTH).json()["notPerson"] == "bot"    # still shown on its own
+    assert c.post(f"/v1/people/{pid}/rename", json={"name": "X"}, headers=AUTH).status_code == 404
+    assert [(r["id"], r["name"], r["what"]) for r in c.get("/v1/people/not-people", headers=AUTH).json()["records"]] == [
+        (pid, "Maria Ivanova", "bot")]
+    r = c.delete(f"/v1/people/{pid}/not-person", headers=AUTH)
+    assert r.status_code == 200 and r.json()["notPerson"] is None
+    found = {p["id"] for p in c.get("/v1/people", params={"q": "Maria Ivanova"}, headers=AUTH).json()["people"]}
+    assert found == {ids["maria"], pid}
+    assert c.get("/v1/people/not-people", headers=AUTH).json()["records"] == []
+    assert c.delete("/v1/people/p_0000000000/not-person", headers=AUTH).status_code == 404
+
+
 def test_same_person_questions(world):
     c, ids = world["c"], world["ids"]
     q = c.get("/v1/people/questions", params={"n": 5}, headers=AUTH).json()

@@ -77,6 +77,9 @@ export class Graphs {
 
   get enabled () { return !!this.url; }
 
+  /** Drop every cached view: the people registry changed under them (a fix in the apps), so the next request asks again. */
+  forget () { this.cache.clear(); }
+
   /** A view's JSON with `cachedAt` (ISO) and `stale` (served while a fresh copy is fetched). */
   async get (view, query = {}) {
     if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');

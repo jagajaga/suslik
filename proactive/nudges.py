@@ -149,6 +149,14 @@ def gather(facts: X.Facts) -> Stats:
         p = reg.person(reg.resolve(pid) or pid)
         if p is not None:
             st.labels[pid].add(p["display_name"])
+    return people_only(st, reg)
+
+
+def people_only(st: Stats, reg) -> Stats:
+    """Only people are suggested: a record the owner marked as not a person (a bot, a channel, a group, junk) is dropped."""
+    for pid in [p for p in st.months if not reg.is_person(p)]:
+        for d in (st.months, st.last, st.channel, st.labels):
+            d.pop(pid, None)
     return st
 
 

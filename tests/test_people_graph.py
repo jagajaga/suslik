@@ -192,6 +192,51 @@ def test_plan_is_idempotent_and_removes_stale_links(world):
     assert PL.plan_links(nodes, _index(world)) == []
 
 
+# ───────────────────────────────────────────────────────────────── not a person
+def test_a_record_marked_not_a_person_is_never_resolved_linked_or_a_tie(pl, world):
+    import engine as E
+    reg, ids, _ = world
+    jaak = ids["jaak"]
+    assert pl.resolve("Jaak Tartu").person.id == jaak
+    assert _index(world).desired("Jaak Tartu", "meetings") == (jaak, "name")
+    nodes = [{"uuid": "j", "name": "Jaak Tartu", "g": "meetings", "pid": jaak, "rule": "name"}]
+    assert PL.plan_links(nodes, _index(world)) == []
+
+    class Rows(list):
+        def __init__(self, rows):
+            super().__init__(type("R", (), {"data": lambda _s, r=r: dict(r)})() for r in rows)
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def run(self, q, **kw):
+            if q == E.Engine._NET_FACTS:
+                return Rows([{"a": ids["nik"], "b": jaak, "g": "tgchat_5", "n": 3},
+                             {"a": ids["nik"], "b": ids["sid"], "g": "tgchat_5", "n": 2}])
+            if q == E.Engine._NET_PRESENCE:
+                return Rows([{"p": p, "g": "tgchat_5", "deg": 2} for p in (ids["nik"], ids["sid"], jaak)])
+            return Rows([{"m": "m1", "ps": [ids["nik"], jaak]}])
+
+    eng = E.Engine.__new__(E.Engine)
+    eng.people, eng._people_factory = pl, None
+    eng.driver = type("D", (), {"session": lambda _self: Session()})()
+    assert jaak in eng._network()["g"].nodes
+
+    reg.mark_not_person(jaak, "bot")
+    assert pl.person(jaak) is None and pl.resolve("Jaak Tartu").person is None and pl.not_people() == {jaak}
+    assert _index(world).desired("Jaak Tartu", "meetings") == (None, None)
+    assert PL.plan_links(nodes, _index(world))[0]["pid"] is None          # link-people takes its links away
+    net = eng._network()                                                  # rebuilt at once, not after the cache
+    assert jaak not in net["g"].nodes and jaak not in net["where"] and ids["sid"] in net["g"].nodes
+
+    reg.unmark_not_person(jaak)
+    assert pl.resolve("Jaak Tartu").person.id == jaak and jaak in eng._network()["g"].nodes
+
+
 # ───────────────────────────────────────────────────────────────── live: engine + linker on a scratch Memgraph
 SCRATCH_URI = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")
 SCRATCH_USER = os.environ.get("PEOPLE_GRAPH_TEST_USER", "pgtest")

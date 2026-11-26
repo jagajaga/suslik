@@ -32,6 +32,13 @@ You answer the questions by replying to the bot ("q12 same, q13 different"); the
 `people-registry` skill applies the answer. Curate identities in the people panel
 (`/secure/people_merge/`, module `auth`). Note format: docs/VAULT_FORMAT.md.
 
+A record that is not a person (a bot, a channel, a group, junk) is marked as such: "Not a person"
+on it in the apps' Memory → data problems, or `people.py not-person <who> [bot|channel|group|junk]`
+through the assistant. It then leaves every list of people, the graphs and their circles, the
+links `link-people` writes, the "reconnect?" suggestions and the assistant's lookups, and a
+re-import finds the marked record (by its identifiers, or a contact's name) instead of making a
+new person. `people.py not-people` lists them; `people.py person <who>` undoes one.
+
 ## Checked by the install test
 
 With nothing imported: both jobs succeed and send nothing. With a synthetic roster and
