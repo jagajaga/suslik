@@ -479,6 +479,16 @@ class Host:
     def makedirs(self, path: str) -> None:
         os.makedirs(path, exist_ok=True)
 
+    def remove(self, path: str) -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+    def replace(self, src: str, dst: str) -> None:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.replace(src, dst)
+
     def fetch_images(self, services: list[str]) -> None:
         settings = self.settings()
         if settings.get("IMAGE_SOURCE", "build") != "build":
@@ -558,9 +568,9 @@ class Connector:
                 out.append({"label": label, "email": email if "@" in email else ""})
         return out
 
-    def _telegram_session(self) -> str:
+    def _telegram_session(self, store: str = "session") -> str:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
-        return os.path.join(home, "config", "session", "default") if home else ""
+        return os.path.join(home, "config", store, "default") if home else ""
 
     def _whatsapp_token(self) -> str:
         s = self.host.settings()
@@ -1018,15 +1028,33 @@ class Connector:
             self._set_login("whatsapp", state="failed", message="Google did not accept this sign-in; sign in again (the token works only for a few minutes)")
 
     # telegram account
+    # tdl writes its session file the moment a sign-in starts, before anyone has signed in, and the session is
+    # what says the account is connected (state()): a sign-in that was cancelled or failed showed Telegram as
+    # connected and its history as imported (setup-e2e run 45782542075). So the sign-in writes to a store of
+    # its own, and only a finished one becomes the session.
+    SIGNIN_STORE = "session-signin"
+
     def _telegram_argv(self) -> list[str]:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
         return [self._stack(), "run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr",
-                "--storage", f"type=bolt,path={home}/config/session"]
+                "--storage", f"type=bolt,path={home}/config/{self.SIGNIN_STORE}"]
+
+    def _telegram_keep(self, proc) -> bool:
+        """The finished sign-in becomes the session, once tdl has exited (its store closed)."""
+        proc.wait(30)
+        try:
+            self.host.replace(self._telegram_session(self.SIGNIN_STORE), self._telegram_session())
+            return True
+        except OSError as e:
+            self.log(f"sign-in telegram: could not keep the session ({e.__class__.__name__})")
+            self._set_login("telegram", state="failed", message="Signed in, but the server could not keep the session; start again")
+            return False
 
     def _telegram_run(self, ev: threading.Event) -> None:
         """tdl's own sign-in in a terminal: Telegram's login link, drawn as a QR code (read back here, so the app
         on the device Telegram runs on can open the link itself), then the cloud password when the account has one."""
         self._set_login("telegram", state="starting", message="Asking Telegram for a code…")
+        self.host.remove(self._telegram_session(self.SIGNIN_STORE))     # never what an earlier sign-in left
         proc = self.host.spawn(self._telegram_argv(), use_pty=True)
         buf, started, shown, asked = "", self.host.now(), None, False
         typed, quiet_since = [], time.monotonic()      # what to type once the prompt has settled
@@ -1051,6 +1079,8 @@ class Connector:
                 clean = ANSI.sub("", buf)
                 m = re.search(r"Login successfully! ID: (\d+), Username: (\S*)", clean)
                 if m:
+                    if not self._telegram_keep(proc):
+                        return
                     user = "@" + m.group(2) if m.group(2) else ""
                     if user:
                         self.host.set_settings({"TELEGRAM_BACKUP_USER": user})
@@ -1082,6 +1112,8 @@ class Connector:
             rc = proc.wait(30)
             clean = ANSI.sub("", buf)
             if rc == 0 and "Login successfully" in clean:
+                if not self._telegram_keep(proc):
+                    return
                 self._set_login("telegram", state="done", message="Connected. Importing your chats now")
                 self.start_import("telegram")
             else:
