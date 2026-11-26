@@ -40,6 +40,7 @@ def make_bot(tmp_path, order=SUB, usage=None):
         KEY: {"type": "api_key", "provider": "anthropic", "key": "sk-ant-api-test"}}}),))
     sdb.execute("INSERT INTO config_machine_state VALUES ('authProfiles.state', ?, 0)",
                 (json.dumps({"version": 1, "usageStats": usage or {SUB: {"errorCount": 0}, KEY: {"errorCount": 0}}}),))
+    sdb.execute("CREATE TABLE cron_jobs (job_id TEXT PRIMARY KEY, name TEXT, job_json TEXT)")
     sdb.commit()
     sdb.close()
     adb = sqlite3.connect(oc / "agents" / "main" / "agent" / "openclaw-agent.sqlite")
@@ -82,7 +83,8 @@ class FakeHost(af.Host):
         self.live = live
         self.running = True
         self.order_ok = True
-        self.probes, self.notes, self.alerts, self.events = [], [], [], []
+        self.probes, self.notes, self.alerts, self.events, self.edits = [], [], [], [], []
+        self.broken_jobs, self.broken_edits = set(), set()
 
     def probe(self, now):
         fake = self.test_code(now)
@@ -126,6 +128,26 @@ class FakeHost(af.Host):
     def alert(self, text):
         self.alerts.append(text)
         return True
+
+    def job_edit(self, job_id, model):
+        """OpenClaw's `automations edit`: model@profile binds the job to the profile (source user), a plain model or
+        --clear-model leaves the binding as it is."""
+        self.edits.append((job_id[:8], model))
+        if job_id in self.broken_jobs or (job_id, model) in self.broken_edits:
+            return False, "Error: automation is blocked"
+        db = sqlite3.connect(self.bot.state_db)
+        d = json.loads(db.execute("SELECT job_json FROM cron_jobs WHERE job_id = ?", (job_id,)).fetchone()[0])
+        if model:
+            d["payload"]["model"] = model
+            m, _, profile = model.rpartition("@")
+            if m and profile:
+                d["inferenceBinding"] = {"version": 1, "provider": "anthropic", "profileId": profile, "source": "user"}
+        else:
+            d["payload"].pop("model", None)
+        db.execute("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?", (json.dumps(d), job_id))
+        db.commit()
+        db.close()
+        return True, ""
 
 
 LIMIT_LOG = ("\x1b[90m2026-11-25T18:29:40.1+00:00\x1b[39m [agent/embedded] embedded run agent end: runId=r1 isError=true "
@@ -502,3 +524,262 @@ def test_an_order_set_that_changed_nothing_is_a_failed_switch(rig, monkeypatch):
     st = fo.run(T0 + MIN)
     assert st.mode == "subscription" and st.attempts == 1 and bot.order() == [SUB]
     assert "after order set" in open(fo.log_file).read()
+
+
+# ----------------------------------------------------------------------------- automations
+
+def job(jid, model=None, profile=SUB, target="isolated", kind="agentTurn", **extra):
+    d = {"id": jid, "name": f"job-{jid}", "agentId": "main", "sessionTarget": target, "payload": {"kind": kind, "message": "x"}}
+    if model:
+        d["payload"]["model"] = model
+    if profile:
+        d["inferenceBinding"] = {"version": 1, "provider": extra.pop("provider", "anthropic"), "profileId": profile, "source": "auto"}
+    d.update(extra)
+    return d
+
+
+def add_jobs(bot, *jobs):
+    db = sqlite3.connect(bot.state_db)
+    for d in jobs:
+        db.execute("INSERT INTO cron_jobs VALUES (?, ?, ?)", (d["id"], d["name"], json.dumps(d)))
+    db.commit()
+    db.close()
+
+
+def jobs_now(bot):
+    db = sqlite3.connect(bot.state_db)
+    try:
+        out = {}
+        for jid, raw in db.execute("SELECT job_id, job_json FROM cron_jobs"):
+            d = json.loads(raw)
+            out[jid] = (d["payload"].get("model"), (d.get("inferenceBinding") or {}).get("profileId"))
+        return out
+    finally:
+        db.close()
+
+
+def add_session(bot, key, entry):
+    db = sqlite3.connect(bot.agent_db)
+    db.execute("INSERT INTO session_nodes VALUES (?, ?)", (key, json.dumps(entry)))
+    db.commit()
+    db.close()
+
+
+OPUS, SONNET = "anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5"
+
+
+def J(jid, model=None, profile=SUB):
+    return af.Job(jid, f"job-{jid}", model, profile, f"agent:main:cron:{jid}")
+
+
+def test_plan_to_the_key_keeps_each_jobs_model():
+    eff = lambda j: OPUS                                   # noqa: E731
+    moves = {m.job.id: (m.want, m.edits) for m in af.plan_moves(
+        [J("inherit"), J("plain", SONNET), J("pinned", f"{SONNET}@{SUB}"), J("there", None, KEY)], "key", {}, eff)}
+    assert moves == {
+        "inherit": (None, [f"{OPUS}@{KEY}", None]),          # pinned only to capture the account, then inherits again
+        "plain": (SONNET, [f"{SONNET}@{KEY}", SONNET]),
+        "pinned": (SONNET, [f"{SONNET}@{KEY}", SONNET]),
+    }                                                       # a job already on the key is left alone
+
+
+def test_plan_back_restores_the_recorded_model_exactly():
+    eff = lambda j: OPUS                                   # noqa: E731
+    records = {"inherit": None, "plain": SONNET, "pinned": f"{SONNET}@{SUB}", "done": SONNET, "half": SONNET}
+    jobs = [J("inherit", None, KEY), J("plain", SONNET, KEY), J("pinned", SONNET, KEY),
+            J("new-inherit", None, KEY), J("new-pinned", f"{OPUS}@{KEY}", KEY),
+            J("done", SONNET, SUB), J("half", None, SUB)]
+    moves = {m.job.id: (m.want, m.edits) for m in af.plan_moves(jobs, "subscription", records, eff)}
+    assert moves == {
+        "inherit": (None, [f"{OPUS}@{SUB}", None]),
+        "plain": (SONNET, [f"{SONNET}@{SUB}", SONNET]),
+        "pinned": (f"{SONNET}@{SUB}", [f"{SONNET}@{SUB}"]),
+        "new-inherit": (None, [f"{OPUS}@{SUB}", None]),      # made while on the key: back, its model kept
+        "new-pinned": (OPUS, [f"{OPUS}@{SUB}", OPUS]),
+        "half": (SONNET, [SONNET]),                          # bound already, its model not restored yet
+    }
+
+
+def test_a_job_with_no_model_to_pin_is_a_failed_move():
+    (m,) = af.plan_moves([J("x")], "key", {}, lambda j: "")
+    assert m.edits == []
+
+
+def test_strip_profile():
+    assert af.strip_profile(f"{OPUS}@{SUB}") == OPUS
+    assert af.strip_profile(OPUS) == OPUS
+    assert af.strip_profile("anthropic/claude@x/y") == "anthropic/claude@x/y"
+
+
+def test_which_jobs_move_and_where_they_run(rig):
+    fo, bot, host = rig()
+    add_jobs(bot, job("iso"), job("cur", target="current", sessionKey="agent:main:thread:7"),
+             job("ses", target="session:agent:main:main:thread:9"),
+             job("main", target="main"), job("cmd", kind="command"), job("evt", kind="systemEvent", profile=None),
+             job("native", runtimeAuthority={"kind": "codex"}), job("codex", provider="openai-codex"),
+             job("unbound", profile=None))
+    got = {j.id: j.session for j in bot.jobs()}
+    assert got == {"iso": "agent:main:cron:iso", "cur": "agent:main:thread:7", "ses": "agent:main:main:thread:9"}
+
+
+def test_effective_model_session_override_then_last_run_then_agent_default(rig):
+    fo, bot, host = rig()
+    add_session(bot, "s-override", {"providerOverride": "anthropic", "modelOverride": "claude-opus-5-5",
+                                    "modelProvider": "anthropic", "model": "claude-haiku-5-5"})
+    add_session(bot, "s-ran", {"modelProvider": "anthropic", "model": "claude-sonnet-5-5"})
+    add_session(bot, "s-other", {"modelProvider": "openai", "model": "gpt-6"})
+    e = lambda s: bot.effective_model(af.Job("x", "x", None, SUB, s))      # noqa: E731
+    assert e("s-override") == OPUS
+    assert e("s-ran") == "anthropic/claude-sonnet-5-5"
+    assert e("s-other") == SONNET and e("absent") == SONNET   # the agent default (openclaw.json)
+    c = bot.read_config()
+    c["agents"]["list"] = [{"id": "main", "model": {"primary": "anthropic/claude-haiku-5-5"}}]
+    bot.write_config(c)
+    assert e("absent") == "anthropic/claude-haiku-5-5"
+
+
+def automations_rig(rig):
+    fo, bot, host = rig(codes=["429", "429"], log=LIMIT_LOG)
+    add_jobs(bot, job("a-inherit"), job("b-plain", SONNET), job("c-pinned", f"{SONNET}@{SUB}"),
+             job("d-thread", target="session:agent:main:main:thread:9"), job("e-off", enabled=False),
+             job("f-key", OPUS, KEY), job("g-cmd", kind="command", profile=None))
+    add_session(bot, "agent:main:cron:a-inherit", {"modelProvider": "anthropic", "model": "claude-opus-5-5"})
+    add_session(bot, "agent:main:main:thread:9", {"authProfileOverride": SUB, "authProfileOverrideSource": "auto",
+                                                  "modelProvider": "anthropic", "model": "claude-sonnet-5"})
+    af.State(mode="subscription", since=T0 - 3600, last_probe=T0 - MIN, jobs_mode="subscription").save(fo.state_file)
+    return fo, bot, host
+
+
+def test_a_switch_moves_every_agent_turn_job_and_back_restores_them_exactly(rig):
+    fo, bot, host = automations_rig(rig)
+    before = jobs_now(bot)
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "key" and st.jobs_mode == "key"
+    now = jobs_now(bot)
+    assert now["a-inherit"] == (None, KEY)                  # inherits again, on the key
+    assert now["b-plain"] == (SONNET, KEY) and now["c-pinned"] == (SONNET, KEY)
+    assert now["d-thread"] == (None, KEY) and now["e-off"] == (None, KEY)
+    assert now["f-key"] == (OPUS, KEY) and now["g-cmd"] == before["g-cmd"]
+    assert ("a-inheri", f"{OPUS}@{KEY}") in host.edits and ("d-thread", f"{SONNET}@{KEY}") in host.edits
+    assert sessions(bot)["agent:main:main:thread:9"].get("authProfileOverride") is None   # its pin was cleared
+    assert st.job_models == {"a-inherit": None, "b-plain": SONNET, "c-pinned": f"{SONNET}@{SUB}", "d-thread": None, "e-off": None}
+    assert host.notes[0][1] == f"Claude subscription limit hit at 13:31 — switched to {af.KEY_LABEL} (5 automations too); switching back automatically."
+    add_jobs(bot, job("h-made-on-key", None, KEY))
+    st = fo.run(T0 + 11 * MIN)
+    assert st.mode == "subscription" and st.jobs_mode == "subscription" and st.job_models == {}
+    after = jobs_now(bot)
+    for jid in ("a-inherit", "b-plain", "c-pinned", "d-thread", "e-off"):
+        assert after[jid] == before[jid], jid               # exactly as it was, bound to the subscription
+    assert after["f-key"] == (OPUS, SUB) and after["h-made-on-key"] == (None, SUB)
+    assert host.notes[1][1] == f"Back on your Claude subscription at 13:41 (7 automations too); {af.KEY_LABEL} is off for the bot again."
+    n = len(host.edits)
+    fo.run(T0 + 12 * MIN)
+    assert len(host.edits) == n                               # done: nothing more to edit
+
+
+def test_a_job_that_cannot_move_is_named_retried_and_finally_alerted(rig):
+    fo, bot, host = automations_rig(rig)
+    host.broken_jobs = {"b-plain"}
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert st.mode == "key" and st.jobs_mode == "" and st.job_tries == 1
+    assert host.notes[0][1].endswith("(4 automations too); switching back automatically. Not moved yet (1): job-b-plain; retrying.")
+    assert jobs_now(bot)["a-inherit"] == (None, KEY)
+    fo.run(T0 + 2 * MIN)
+    assert not host.alerts
+    st = fo.run(T0 + 3 * MIN)
+    assert st.jobs_mode == "key" and host.alerts == ["1 automations could not be moved to the key: job-b-plain."]
+    edits = len(host.edits)
+    fo.run(T0 + 4 * MIN)
+    assert len(host.edits) == edits                           # given up: no edit every minute
+
+
+def test_a_retry_that_succeeds_needs_no_alert(rig):
+    fo, bot, host = automations_rig(rig)
+    host.broken_jobs = {"b-plain"}
+    fo.run(T0)
+    fo.run(T0 + MIN)
+    host.broken_jobs = set()
+    st = fo.run(T0 + 2 * MIN)
+    assert st.jobs_mode == "key" and jobs_now(bot)["b-plain"] == (SONNET, KEY) and not host.alerts
+
+
+def test_the_first_run_after_an_update_moves_jobs_left_on_the_other_profile(rig):
+    fo, bot, host = rig(order=KEY)
+    add_jobs(bot, job("left", None, SUB), job("moved-by-hand", f"{OPUS}@{KEY}", KEY))
+    add_session(bot, "agent:main:cron:left", {"modelProvider": "anthropic", "model": "claude-opus-5-5"})
+    af.State(mode="key", since=T0 - 3600, last_probe=T0, last_log_check=T0).save(fo.state_file)
+    st = fo.run(T0 + MIN)
+    assert st.jobs_mode == "key" and jobs_now(bot) == {"left": (None, KEY), "moved-by-hand": (f"{OPUS}@{KEY}", KEY)}
+    assert st.job_models == {"left": None} and not host.notes and not host.events
+
+
+def test_jobs_are_not_moved_while_the_bot_is_down(rig):
+    fo, bot, host = rig(order=KEY)
+    add_jobs(bot, job("left"))
+    host.running = False
+    af.State(mode="key", since=T0 - 3600, last_probe=T0, last_log_check=T0).save(fo.state_file)
+    st = fo.run(T0 + MIN)
+    assert st.jobs_mode == "" and not host.edits
+
+
+def test_a_deliberate_binding_after_the_move_is_left_alone(rig):
+    fo, bot, host = rig(order=KEY)
+    af.State(mode="key", since=T0 - 3600, last_probe=T0, last_log_check=T0, jobs_mode="key").save(fo.state_file)
+    add_jobs(bot, job("owner-chose-the-subscription", f"{OPUS}@{SUB}"))
+    fo.run(T0 + MIN)
+    assert not host.edits
+
+
+def test_records_of_jobs_deleted_on_the_key_are_dropped(rig):
+    fo, bot, host = rig(order=KEY, codes=["200"])
+    af.State(mode="key", since=T0 - 3600, last_probe=T0 - 3600, jobs_mode="key",
+             job_models={"gone": None}).save(fo.state_file)
+    st = fo.run(at(0))
+    assert st.mode == "subscription" and st.job_models == {}
+
+
+def test_dry_run_lists_and_changes_nothing(rig, capsys):
+    fo, bot, host = automations_rig(rig)
+    before = jobs_now(bot)
+    st = af.State(mode="key")
+    fo.move_jobs(st, T0, dry_run=True)
+    out = capsys.readouterr().out
+    assert f"job-a-inherit (a-inheri): bound to {SUB}, model inherited -> --model {OPUS}@{KEY} then --clear-model" in out
+    assert "5 of 6 agent-turn automations would move to the key" in out
+    assert jobs_now(bot) == before and not host.edits and st.job_models == {} and st.jobs_mode == ""
+
+
+def test_on_the_subscription_jobs_already_there_are_left_exactly_as_they_are(rig):
+    fo, bot, host = rig()
+    add_jobs(bot, job("pinned", f"{SONNET}@{SUB}"), job("plain", SONNET), job("inherit"), job("on-key", OPUS, KEY))
+    af.State(mode="subscription", since=T0 - 3600, last_probe=T0, last_log_check=T0).save(fo.state_file)
+    st = fo.run(T0 + MIN)
+    assert st.jobs_mode == "subscription" and [e[0] for e in host.edits] == ["on-key", "on-key"]
+    assert jobs_now(bot) == {"pinned": (f"{SONNET}@{SUB}", SUB), "plain": (SONNET, SUB), "inherit": (None, SUB),
+                             "on-key": (OPUS, SUB)}
+
+
+def test_a_half_done_move_is_finished_from_the_recorded_model(rig):
+    fo, bot, host = automations_rig(rig)
+    host.broken_edits = {("c-pinned", SONNET)}               # bound to the key, but its model not put back
+    fo.run(T0)
+    st = fo.run(T0 + MIN)
+    assert jobs_now(bot)["c-pinned"] == (f"{SONNET}@{KEY}", KEY) and st.jobs_mode == ""
+    assert host.notes[0][1].endswith("Not moved yet (1): job-c-pinned; retrying.")
+    assert st.job_models["c-pinned"] == f"{SONNET}@{SUB}"
+    host.broken_edits = set()
+    st = fo.run(T0 + 2 * MIN)
+    assert jobs_now(bot)["c-pinned"] == (SONNET, KEY) and st.jobs_mode == "key"
+    assert st.job_models["c-pinned"] == f"{SONNET}@{SUB}"     # the original, not what the half-done move left
+    st = fo.run(T0 + 12 * MIN)
+    assert st.mode == "subscription" and jobs_now(bot)["c-pinned"] == (f"{SONNET}@{SUB}", SUB)
+
+
+def test_a_failed_edit_stops_that_jobs_move(rig):
+    fo, bot, host = automations_rig(rig)
+    host.broken_edits = {("b-plain", f"{SONNET}@{KEY}")}
+    fo.run(T0)
+    fo.run(T0 + MIN)
+    assert [m for j, m in host.edits if j == "b-plain"] == [f"{SONNET}@{KEY}"]   # no second edit after the first failed

@@ -28,6 +28,20 @@ On the key:
 Never during a live call (`suslik-admin live status` exits 3): the switch waits and the next minute probes again.
 Owner activity is no reason to wait. A switch never starts a bot that is not running.
 
+Automations move too. OpenClaw binds every agent-turn automation (isolated, current or session-targeted) to the
+inference account it was created or last edited with, and neither the auth order nor session pins move that binding
+(2026-11-26: after a switch to the key, jobs bound to the subscription kept hitting its 429 and timed out; a
+session-targeted job whose pin was cleared stopped with "inference account was replaced"). So after each switch
+(and every minute until it is done, at most JOB_TRIES times) every such job bound to the other Anthropic profile is
+rebound with `openclaw automations edit <id> --model <provider/model>@<profile>`, the only way OpenClaw captures a
+new account (a profile without a model is not a selection). Its model is kept: an explicit payload.model keeps its
+model; a job that inherits its model is pinned to the model it runs (its session's override, else the model its
+last run used, else the agent default) for the edit, then `--clear-model` gives it back its inheritance — which
+keeps the new binding. The original payload.model of every job moved off the subscription is kept in the state
+file, and on the way back it is restored exactly. Jobs made while on the key (bound to it) move back too, keeping
+their model. Each job is read back afterwards; the owner's notification says how many moved and names any that
+could not. `anthropic_failover.py jobs --to key|subscription --dry-run` lists what a move would change.
+
 Every switch first backs up what it changes (openclaw.json, the order row, the usage stats row, the session rows
 it unpins) under ~/.local/state/suslik/anthropic-failover-backups/; a failed switch restores them, starts the bot
 and retries with a growing delay. State: ~/.local/state/suslik/anthropic-failover.json, log next to it.
@@ -86,6 +100,7 @@ LOG_LOOKBACK_MAX = 10 * 60
 TEST_HOOK_MAX_AGE = 30 * 60
 KEEP_BACKUPS = 20
 LOG_MAX_BYTES = 1_000_000
+JOB_TRIES = 3                   # attempts (one a minute) to move the automations after a switch, then an alert
 
 # What the bot logs when Anthropic refuses a call for a limit: the failed run's line with its provider field and the
 # API's own answer (HTTP status, error type), never the wording of a message (docs/NO_VOCABULARIES.md), e.g.
@@ -119,6 +134,9 @@ class State:
     retry_at: float = 0.0               # no new attempt before this
     held: str = ""                      # why the pending switch waits (logged once per reason)
     test: bool = False                  # on the key because of the test hook: the way back is marked [test] too
+    jobs_mode: str = ""                 # the mode the automations were last moved to in full ("": not yet)
+    job_tries: int = 0                  # attempts to move them to the current mode
+    job_models: dict = dataclasses.field(default_factory=dict)   # job id -> payload.model before it left the subscription
 
     @classmethod
     def load(cls, path: str) -> "State | None":
@@ -186,6 +204,68 @@ def after_probe(st: State, now: float, code: str) -> str | None:
 def entered(st: State, mode: str, now: float) -> None:
     st.mode, st.since, st.last_log_check = mode, now, now     # the log before the switch says nothing about after it
     st.fails, st.pending, st.attempts, st.retry_at, st.held = 0, None, 0, 0.0, ""
+    st.jobs_mode, st.job_tries = "", 0                           # the automations follow
+
+
+# ----------------------------------------------------------------------------- automations (pure)
+
+@dataclass
+class Job:
+    """An agent-turn automation bound to an Anthropic profile, as OpenClaw stores it."""
+    id: str
+    name: str
+    model: str | None                   # payload.model; None = inherits
+    profile: str                        # inferenceBinding.profileId
+    session: str = ""                   # the session it runs in (its model is the job's when it inherits)
+    agent: str = "main"
+
+
+@dataclass
+class Move:
+    job: Job
+    want: str | None                    # payload.model when done (None = inherits)
+    edits: list                         # each a --model value, or None for --clear-model
+
+
+def strip_profile(model: str) -> str:
+    """'anthropic/claude-opus-5-5@anthropic:manual' -> 'anthropic/claude-opus-5-5' (OpenClaw's model@profile)."""
+    at = model.find("@", model.rfind("/") + 1)
+    return model[:at] if at > 0 else model
+
+
+def plan_moves(jobs: list[Job], mode: str, records: dict, effective) -> list[Move]:
+    """The edits that bind every job to `mode`'s profile, its model kept (records: models before the subscription
+    was left, restored exactly on the way back). effective(job) -> the provider/model an inheriting job runs."""
+    to = PROFILE_OF[mode]
+    out = []
+    for j in jobs:
+        if mode == "key":
+            if j.id in records:                      # moved before: its model as it was, without the profile
+                want = strip_profile(records[j.id]) if records[j.id] else None
+            elif j.profile == to:
+                continue
+            else:
+                want = strip_profile(j.model) if j.model else None
+            if j.profile == to and j.model == want:
+                continue
+        else:
+            if j.id not in records and j.profile == to:
+                continue
+            want = records[j.id] if j.id in records else (strip_profile(j.model) if j.model else None)
+            if j.profile == to and j.model == want:
+                continue
+        edits, now_model = [], j.model
+        if j.profile != to:
+            model = strip_profile(want) if want else effective(j)
+            if not model:
+                out.append(Move(j, want, []))       # nothing to pin it to: reported as failed
+                continue
+            now_model = f"{model}@{to}"
+            edits.append(now_model)
+        if want != now_model:
+            edits.append(want)
+        out.append(Move(j, want, edits))
+    return out
 
 
 def failed_attempt(st: State, now: float) -> None:
@@ -251,6 +331,52 @@ class Bot:
         finally:
             db.close()
         return ((json.loads(row[0]) if row else {}).get("usageStats") or {}).get(profile) or {}
+
+    def jobs(self) -> list[Job]:
+        """Agent-turn automations bound to an Anthropic profile (main-session jobs follow the main session instead)."""
+        db = self._ro(self.state_db)
+        try:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_jobs'").fetchone():
+                return []                            # an OpenClaw without automations
+            rows = db.execute("SELECT job_json FROM cron_jobs").fetchall()
+        finally:
+            db.close()
+        out = []
+        for (raw,) in rows:
+            j = json.loads(raw)
+            payload, binding = j.get("payload") or {}, j.get("inferenceBinding") or {}
+            target = str(j.get("sessionTarget") or "isolated")
+            if payload.get("kind") != "agentTurn" or target == "main" or j.get("runtimeAuthority"):
+                continue
+            if binding.get("provider") != "anthropic" or not binding.get("profileId"):
+                continue
+            agent = j.get("agentId") or "main"
+            session = (target[len("session:"):] if target.startswith("session:")
+                       else j.get("sessionKey") or "" if target == "current" else f"agent:{agent}:cron:{j['id']}")
+            out.append(Job(j["id"], j.get("name") or j["id"], payload.get("model") or None, binding["profileId"], session, agent))
+        return out
+
+    def effective_model(self, job: Job) -> str:
+        """The provider/model an inheriting job runs: its session's own override, else what its last run used, else
+        the agent's default ("" when none of them is an Anthropic model)."""
+        try:
+            db = self._ro(self.agent_db)
+            try:
+                row = db.execute("SELECT entry_json FROM session_nodes WHERE session_key = ?", (job.session,)).fetchone()
+            finally:
+                db.close()
+            e = json.loads(row[0]) if row and row[0] else {}
+        except (sqlite3.Error, ValueError):
+            e = {}
+        for provider, model in ((e.get("providerOverride"), e.get("modelOverride")), (e.get("modelProvider"), e.get("model"))):
+            if provider == "anthropic" and model:
+                return f"anthropic/{model}"
+        c = self.read_config()
+        agents = c.get("agents") or {}
+        mine = next((a for a in agents.get("list") or [] if a.get("id") == job.agent), {})
+        primary = mine.get("model") or (agents.get("defaults") or {}).get("model") or {}
+        primary = primary.get("primary") if isinstance(primary, dict) else primary
+        return primary if isinstance(primary, str) and primary.startswith("anthropic/") else ""
 
     def agent_order(self) -> list[str]:
         db = self._ro(self.agent_db)
@@ -509,6 +635,13 @@ class Host:
                         if not re.search(r"Deprecation|trace-deprecation|could not be verified|\x1b\[", line))
         return r.returncode == 0, out.strip()
 
+    def job_edit(self, job_id: str, model: str | None) -> tuple[bool, str]:
+        """`openclaw automations edit` through the running gateway: --model <model> (model@profile binds the job to that
+        profile), or --clear-model for None."""
+        args = ["--model", model] if model else ["--clear-model"]
+        r = sh(["docker", "exec", OPENCLAW_CONTAINER, "openclaw", "automations", "edit", job_id, *args], timeout=120)
+        return r.returncode == 0, (r.stderr or r.stdout)[-300:]
+
     def notify(self, title: str, body: str, dedupe: str) -> bool:
         r = sh(["docker", "exec", OPENCLAW_CONTAINER, "python3", "/home/node/.openclaw/skills/suslik-notify/notify.py",
                 "--title", title, "--body", body, "--kind", "info", "--priority", "high", "--dedupe", dedupe], timeout=60)
@@ -579,7 +712,7 @@ class Failover:
             self.log(f"the bot's order was changed outside this script: it is on the {actual} now")
             entered(st, actual, now)
         signal = self.signal(st, now) if st.mode == "subscription" else None
-        reason = probe_reason(st, now, signal)
+        reason, target = probe_reason(st, now, signal), None
         if reason:
             code = self.host.probe(now)
             was = st.fails
@@ -591,8 +724,60 @@ class Failover:
                 self.log(f"probe ({reason}): the subscription answered 200; nothing to do")
             if target:
                 self.try_switch(st, target, now, test=bool(self.host.test_code(now)) or st.test)
+        if st.jobs_mode != st.mode and not (reason and target) and self.host.bot_running():
+            moved, failed = self.move_jobs(st, now)
+            if failed and st.jobs_mode == st.mode:
+                self.host.alert(f"{len(failed)} automations could not be moved to the {st.mode}: {', '.join(failed)}.")
         st.save(self.state_file)
         return st
+
+    def move_jobs(self, st: State, now: float, *, dry_run: bool = False) -> tuple[int, list[str]]:
+        """Bind every agent-turn automation to the current mode's profile (see the module docstring); verified by
+        reading each job back. (moved, names that failed). Gives up after JOB_TRIES attempts."""
+        mode = st.mode
+        try:
+            jobs = self.bot.jobs()
+        except (OSError, ValueError, sqlite3.Error) as e:
+            self.log(f"automations unreadable: {e}")
+            return 0, []
+        moves = plan_moves(jobs, mode, st.job_models, self.bot.effective_model)
+        if dry_run:
+            for m in moves:
+                steps = " then ".join(f"--model {e}" if e else "--clear-model" for e in m.edits) or "nothing to pin it to"
+                print(f"{m.job.name} ({m.job.id[:8]}): bound to {m.job.profile}, model {m.job.model or 'inherited'} -> {steps}")
+            print(f"{len(moves)} of {len(jobs)} agent-turn automations would move to the {mode}")
+            return len(moves), []
+        if mode == "key":
+            for m in moves:
+                st.job_models.setdefault(m.job.id, m.job.model)
+        failed = []
+        for m in moves:
+            for model in m.edits:
+                ok, out = self.host.job_edit(m.job.id, model)
+                if not ok:
+                    self.log(f"automation {m.job.name} ({m.job.id[:8]}): edit {model or '--clear-model'} failed: {out}")
+                    break
+        after = {j.id: j for j in self.bot.jobs()}
+        moved = 0
+        for m in moves:
+            j = after.get(m.job.id)
+            if j is None:
+                continue                             # deleted meanwhile
+            if j.profile == PROFILE_OF[mode] and j.model == m.want:
+                moved += 1
+                if mode == "subscription":
+                    st.job_models.pop(j.id, None)
+            else:
+                failed.append(m.job.name)
+        if mode == "subscription":
+            for jid in [k for k in st.job_models if k not in after]:
+                del st.job_models[jid]               # deleted while on the key
+        st.job_tries += 1
+        if not failed or st.job_tries >= JOB_TRIES:
+            st.jobs_mode, st.job_tries = mode, 0
+        if moves:
+            self.log(f"automations to the {mode}: {moved} moved" + (f", {len(failed)} FAILED: {', '.join(failed)}" if failed else ""))
+        return moved, failed
 
     def hold(self, st: State, why: str) -> None:
         if st.held != why:
@@ -619,7 +804,8 @@ class Failover:
             return False
         entered(st, target, now)
         st.test = test and target == "key"
-        self.tell(target, now, test)
+        moved, failed = self.move_jobs(st, now)
+        self.tell(target, now, test, moved, failed)
         return True
 
     def switch(self, target: str, now: float) -> tuple[bool, str]:
@@ -656,15 +842,18 @@ class Failover:
                  + (f", cooldown on {to} cleared" if cooled else "") + ("" if started else "; the bot did not report healthy"))
         return True, ""
 
-    def tell(self, target: str, now: float, test: bool) -> None:
+    def tell(self, target: str, now: float, test: bool, moved: int = 0, failed: list | None = None) -> None:
         at = f"{owner_now(now):%H:%M}"
         mark = "[test] " if test else ""
+        jobs = f" ({moved} automation{'' if moved == 1 else 's'} too)" if moved else ""
         if target == "key":
             title = f"{mark}Claude subscription limit hit at {at}"
-            body = f"Claude subscription limit hit at {at} — switched to {KEY_LABEL}; switching back automatically."
+            body = f"Claude subscription limit hit at {at} — switched to {KEY_LABEL}{jobs}; switching back automatically."
         else:
             title = f"{mark}Back on your subscription"
-            body = f"Back on your Claude subscription at {at}; {KEY_LABEL} is off for the bot again."
+            body = f"Back on your Claude subscription at {at}{jobs}; {KEY_LABEL} is off for the bot again."
+        if failed:
+            body += f" Not moved yet ({len(failed)}): {', '.join(failed)}; retrying."
         sent = self.host.notify(title, body, f"anthropic-failover-{target}-{int(now)}")
         self.log(f"owner notified: {title}" if sent else "owner NOT notified (notify and Telegram both failed)")
 
@@ -703,10 +892,18 @@ def main(argv: list[str]) -> int:
     sub.add_parser("status")
     s = sub.add_parser("switch")
     s.add_argument("target", choices=["key", "subscription"])
+    j = sub.add_parser("jobs", help="move the automations to a mode's profile (default: the bot's current one)")
+    j.add_argument("--to", choices=["key", "subscription"])
+    j.add_argument("--dry-run", action="store_true", help="only list what would change")
     a = p.parse_args(argv)
     fo = Failover()
     if a.cmd == "status":
         return fo.status()
+    if a.cmd == "jobs" and a.dry_run:
+        st = State.load(fo.state_file) or State(mode=fo.bot.mode())
+        st.mode = a.to or st.mode
+        fo.move_jobs(st, time.time(), dry_run=True)
+        return 0
     os.makedirs(fo.state_dir, exist_ok=True)
     with open(fo.lock_file, "w") as lock:
         try:
@@ -715,6 +912,16 @@ def main(argv: list[str]) -> int:
             return 0                                 # the previous minute's run is still switching
         if a.cmd == "switch":
             return fo.switch_by_hand(a.target)
+        if a.cmd == "jobs":
+            st = State.load(fo.state_file) or State(mode=fo.bot.mode())
+            if a.to and a.to != fo.bot.mode():
+                print(f"the bot is on the {fo.bot.mode()}: its automations go there too")
+                return 2
+            st.jobs_mode, st.job_tries = "", 0
+            moved, failed = fo.move_jobs(st, time.time())
+            st.save(fo.state_file)
+            print(f"{moved} moved" + (f"; failed: {', '.join(failed)}" if failed else ""))
+            return 1 if failed else 0
         fo.run()
     return 0
 
