@@ -41,7 +41,13 @@ sh_in(){ docker exec -i -w "$IN" "$NAME" bash -c "$1"; }
 
 cleanup() {
   if [ "${E2E_KEEP:-0}" = 1 ]; then say "kept: $NAME (docker rm -f $NAME; docker volume rm $NAME-docker)"; return; fi
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  # One `docker rm -f` can fail ("did not receive an exit event") while the nested daemon takes
+  # longer than dockerd's 12 s to die; the volume is "in use" until the container is gone.
+  for _ in $(seq 1 60); do
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker container inspect "$NAME" >/dev/null 2>&1 || break
+    sleep 2
+  done
   docker volume rm "$NAME-docker" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -55,7 +61,9 @@ if [ "${E2E_REUSE:-0}" = 1 ] && docker exec "$NAME" docker info >/dev/null 2>&1;
 else
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker volume rm "$NAME-docker" >/dev/null 2>&1 || true
-  docker run -d --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= \
+  # --rm: should every removal below give up, dockerd still removes the container once it exits
+  rm_on_exit=--rm; [ "${E2E_KEEP:-0}" = 1 ] && rm_on_exit=
+  docker run -d ${rm_on_exit:+"$rm_on_exit"} --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= \
     -v "$NAME-docker:/var/lib/docker" "$DIND_IMAGE" \
     ${E2E_REGISTRY_MIRROR:+--registry-mirror "$E2E_REGISTRY_MIRROR"} >/dev/null
   for _ in $(seq 1 60); do inside docker info >/dev/null 2>&1 && break; sleep 2; done

@@ -8,9 +8,19 @@ what it created, named by itself. Two ways this broke (2026-11-24):
   the others' builds (`failed to receive status: rpc error: code = Unavailable`).
 - A cancelled install test left its Docker-in-Docker container running: the runner SIGKILLs the
   orphaned script, so its EXIT trap never ran.
+
+And one more (2026-11-25): the always() step that removed it ran, but `docker rm -f` of the nested
+daemon returned 500 ("tried to kill container, but did not receive an exit event") after 12 s, the
+error went to /dev/null, the container exited 137 seconds later with nobody to remove it, and its
+19 GB volume stayed "in use" (runs 45536829875, 45583307828, 45671470183). Every removal now goes
+through scripts/ci-containers.sh, which tries again until the container is gone, and the tests
+below run it against a stand-in docker and gh.
 """
 import os
 import re
+import subprocess
+import textwrap
+import time
 
 import pytest
 
@@ -26,7 +36,7 @@ pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh",
                 "scripts/release-assets.sh", "setup/gate/scripts/check-axioms.sh",
                 "setup/gate/scripts/check-subset.sh", "scripts/dev", "scripts/e2e-install-test.sh",
-                "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh"]
+                "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.
@@ -144,13 +154,268 @@ def test_every_image_build_names_its_own_builder_and_never_switches_the_shared_o
                 assert m and m.group(1) in own, f"{where}: {step.get('name')} builds on someone else's builder"
 
 
+HELPER = "scripts/ci-containers.sh"
+
+
+def _steps(name, job):
+    return _load(name)["jobs"][job]["steps"]
+
+
+def _named(steps, name):
+    return next(s for s in steps if s.get("name") == name)
+
+
 def test_a_cancelled_install_test_still_removes_its_nested_daemon():
     job = _load("install.yml")["jobs"]["e2e"]
     assert job["env"]["E2E_NAME"] == "suslik-e2e-${{ github.run_id }}-${{ github.run_attempt }}"
     names = [s.get("name") for s in job["steps"]]
-    step = next(s for s in job["steps"] if s.get("name") == "Remove the nested daemon and its volume")
-    assert step.get("if") == "always()" and names.index(step["name"]) > names.index("make e2e")
-    assert 'docker rm -f "$E2E_NAME"' in step["run"] and 'docker volume rm "$E2E_NAME-docker"' in step["run"]
+    step = _named(job["steps"], "Remove the nested daemon and its volume")
+    # however the job ended (success, failure, cancelled, timed out), with its own short limit
+    assert step.get("if") == "always()" and 0 < step.get("timeout-minutes", 0) <= 10
+    assert names.index(step["name"]) > names.index("make e2e")
+    # through the helper that tries until both are gone and fails when they are not: no `|| true`
+    assert step["run"].strip() == f'{HELPER} remove-own "$E2E_NAME" "$E2E_NAME-docker"'
+
+
+def _install_callers():
+    """The workflow files whose runs make suslik-e2e containers: install.yml and every caller."""
+    found = {".github/workflows/install.yml"}
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            if spec.get("uses") == "./.github/workflows/install.yml":
+                found.add(f".github/workflows/{name}")
+                assert spec.get("permissions", {}).get("actions") == "read", f"{name}:{job} must let the sweep read runs"
+    return found
+
+
+def test_the_install_test_first_sweeps_leftovers_of_finished_runs_only():
+    job = _load("install.yml")["jobs"]["e2e"]
+    names = [s.get("name") for s in job["steps"]]
+    sweep = _named(job["steps"], "Remove install-test containers of finished earlier runs")
+    # before anything of this job is started, and bounded
+    assert names.index(sweep["name"]) < names.index("Start the pull-through mirror") < names.index("make e2e")
+    assert "if" not in sweep and 0 < sweep.get("timeout-minutes", 0) <= 10
+    args = sweep["run"].split()
+    assert args[:2] == [HELPER, "sweep-e2e"], sweep["run"]
+    # never a container that could still be running: older than the job may live
+    assert int(args[2]) >= job["timeout-minutes"]
+    assert set(args[3:]) == _install_callers()
+    assert sweep["env"]["GH_TOKEN"] == "${{ github.token }}" and job["permissions"]["actions"] == "read"
+
+
+# Every container a workflow starts by name is removed by that name in an always() step of the
+# same job, through the helper. The chown containers run for seconds in the foreground with --rm.
+ALWAYS_REMOVED = {
+    ("install.yml", "e2e"): ('docker run -d --name "$MIRROR"', 'remove-own "$MIRROR"'),
+    ("setup.yml", "browsers"): ('--name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+                                'remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
+    ("setup-e2e.yml", "e2e"): ('--name "$name"', 'remove-own "$name"'),
+    ("test.yml", "unit"): ('docker run -d --name "$name"', 'remove-own "$MEMGRAPH"'),
+}
+SECONDS_LONG = re.compile(r'docker run --rm --name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
+
+
+def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_ends():
+    seen = set()
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            steps = spec.get("steps", [])
+            for i, step in enumerate(steps):
+                for line in step.get("run", "").splitlines():
+                    if not re.search(r"\bdocker run\b.*--name\b", line) or SECONDS_LONG.search(line):
+                        continue
+                    assert (name, job) in ALWAYS_REMOVED, f"{name}:{job} starts {line.strip()!r} and nothing removes it"
+                    start, remove = ALWAYS_REMOVED[(name, job)]
+                    assert start in line, (name, job, line)
+                    later = [s for s in steps[i + 1:] if s.get("if") == "always()" and f"{HELPER} {remove}" in s.get("run", "")]
+                    assert later and all(0 < s.get("timeout-minutes", 0) <= 10 for s in later), (name, job)
+                    seen.add((name, job))
+    assert seen == set(ALWAYS_REMOVED)
+
+
+def test_only_the_helper_and_the_install_test_remove_a_volume_and_only_by_its_exact_name():
+    # the e2e test's messages (say "...") and the commands its proxy must refuse (deny "..." "...") run nothing here
+    said = re.compile(r'\b(?:say|deny)\s+"[^"]*"(?:\s+"[^"]*")?')
+    lines = [(where, line.strip()) for where, text in _sources() for line in _host_lines(text)
+             if re.search(r"\bdocker\s+volume\s+(?:rm|remove)\b", said.sub("", line))]
+    assert sorted(lines) == sorted([
+        ("scripts/ci-containers.sh", 'out="$(docker volume rm "$name" 2>&1)" || echo "docker volume rm $name: $out (trying again)"'),
+        ("scripts/e2e-install-test.sh", 'docker volume rm "$NAME-docker" >/dev/null 2>&1 || true'),
+        ("scripts/e2e-install-test.sh", 'docker volume rm "$NAME-docker" >/dev/null 2>&1 || true'),
+    ]), lines
+
+
+def test_the_dind_container_removes_itself_once_it_exits_unless_kept():
+    with open(os.path.join(ROOT, "scripts/e2e-install-test.sh"), encoding="utf-8") as f:
+        text = f.read()
+    assert 'rm_on_exit=--rm; [ "${E2E_KEEP:-0}" = 1 ] && rm_on_exit=' in text
+    assert re.search(r'docker run -d \$\{rm_on_exit:\+"\$rm_on_exit"\} --privileged --name "\$NAME"', text)
+
+
+# ---- the helper itself, against a stand-in docker and gh -------------------------------------
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+# containers: $S/c/<name> holds the created time, $S/c/<name>.fail how many removals still fail
+echo "docker $*" >> "$S/log"
+nf() { echo "Error response from daemon: No such $1: $2" >&2; exit 1; }
+case "$1 $2" in
+  "container inspect") n="${@: -1}"; [ -f "$S/c/$n" ] || nf container "$n"; cat "$S/c/$n"; exit 0 ;;
+  "volume inspect") n="${@: -1}"; [ -f "$S/v/$n" ] || nf volume "$n"; echo "$n"; exit 0 ;;
+  "volume rm") n="$3"
+    for c in "$S"/c/*; do [ "${c##*/}-docker" = "$n" ] && { echo "volume is in use" >&2; exit 1; }; done
+    rm -f "$S/v/$n"; exit 0 ;;
+  "volume ls") ls "$S/v"; exit 0 ;;
+  "ps -a") ls "$S/c" | grep -v '\.fail$'; exit 0 ;;
+esac
+if [ "$1" = rm ]; then
+  n="${@: -1}"; [ -f "$S/c/$n" ] || nf container "$n"
+  k=$(cat "$S/c/$n.fail" 2>/dev/null || echo 0)
+  if [ "$k" -gt 0 ]; then echo $((k-1)) > "$S/c/$n.fail"
+    echo "could not kill container: tried to kill container, but did not receive an exit event" >&2; exit 1; fi
+  rm -f "$S/c/$n" "$S/c/$n.fail"; exit 0
+fi
+echo "fake docker: unexpected $*" >&2; exit 99
+"""
+
+FAKE_GH = r"""#!/usr/bin/env bash
+# gh api repos/R/actions/runs/<run>/attempts/<n> --jq ...: $S/runs/<run>-<n> holds "status path"
+echo "gh $*" >> "$S/log"
+[[ "$2" =~ ^repos/o/r/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || { echo "fake gh: unexpected $*" >&2; exit 99; }
+f="$S/runs/${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+[ -f "$f" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$f"
+"""
+
+
+@pytest.fixture
+def box(tmp_path):
+    bin_dir = tmp_path / "bin"
+    for d in ("bin", "c", "v", "runs"):
+        (tmp_path / d).mkdir()
+    for tool, body in (("docker", FAKE_DOCKER), ("gh", FAKE_GH)):
+        (bin_dir / tool).write_text(textwrap.dedent(body))
+        (bin_dir / tool).chmod(0o755)
+    (tmp_path / "log").write_text("")
+
+    class Box:
+        path = tmp_path
+
+        def container(self, name, hours_old=3, fails=0):
+            created = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(time.time() - hours_old * 3600))
+            (tmp_path / "c" / name).write_text(created + "\n")
+            if fails:
+                (tmp_path / "c" / f"{name}.fail").write_text(str(fails))
+
+        def volume(self, name):
+            (tmp_path / "v" / name).write_text("")
+
+        def run_status(self, run, attempt, status, path=".github/workflows/test.yml"):
+            (tmp_path / "runs" / f"{run}-{attempt}").write_text(f"{status} {path}\n")
+
+        def left(self, kind):
+            return sorted(p.name for p in (tmp_path / kind).iterdir() if not p.name.endswith(".fail"))
+
+        def calls(self, prefix):
+            return [line for line in (tmp_path / "log").read_text().splitlines() if line.startswith(prefix)]
+
+        def run(self, *args, **env):
+            full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "S": str(tmp_path), "GITHUB_RUN_ID": "500", "GITHUB_RUN_ATTEMPT": "1",
+                    "GITHUB_REPOSITORY": "o/r", "E2E_NAME": "suslik-e2e-500-1", "REMOVE_RETRY_SECONDS": "0", **env}
+            return subprocess.run(["bash", os.path.join(ROOT, HELPER), *args], env=full, capture_output=True, text=True, timeout=60)
+
+    return Box()
+
+
+def test_remove_own_tries_again_until_the_slow_container_and_then_its_volume_are_gone(box):
+    box.container("suslik-e2e-500-1", fails=3)        # dockerd's 500 three times, as on 2026-11-25
+    box.volume("suslik-e2e-500-1-docker")
+    r = box.run("remove-own", "suslik-e2e-500-1", "suslik-e2e-500-1-docker")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.left("c") == [] and box.left("v") == []
+    assert len(box.calls("docker rm -f suslik-e2e-500-1")) == 4
+    assert box.calls("docker volume rm") == ["docker volume rm suslik-e2e-500-1-docker"]   # only once the container is gone
+
+
+def test_remove_own_fails_loudly_when_the_container_stays(box):
+    box.container("suslik-e2e-500-1", fails=10_000)
+    box.volume("suslik-e2e-500-1-docker")
+    r = box.run("remove-own", "suslik-e2e-500-1", "suslik-e2e-500-1-docker", REMOVE_DEADLINE="1")
+    assert r.returncode == 1 and "::error::the container suslik-e2e-500-1 is still there" in r.stdout
+    assert "::error::the volume suslik-e2e-500-1-docker is still there" in r.stdout
+
+
+def test_remove_own_fails_when_a_container_without_a_volume_stays(box):
+    box.container("hub-mirror-500-1", fails=10_000)
+    r = box.run("remove-own", "hub-mirror-500-1", REMOVE_DEADLINE="1")
+    assert r.returncode == 1 and "::error::the container hub-mirror-500-1 is still there" in r.stdout
+
+
+def test_remove_own_is_quiet_and_green_when_there_was_nothing(box):
+    r = box.run("remove-own", "hub-mirror-500-1")
+    assert r.returncode == 0 and box.calls("docker rm") == []
+
+
+@pytest.mark.parametrize("args", [
+    ["suslik-e2e-499-1", "suslik-e2e-499-1-docker"],     # another run's
+    ["suslik-e2e-500-2"],                                # another attempt's
+    ["suslik-e2e-500-1", "suslik-e2e-499-1-docker"],     # not its own volume
+    ["suslik-e2e-500-1", "dockerhub-mirror"],
+    ["hub-mirror-500-1", "hub-mirror-500-1-docker"],     # only the install test has a volume
+    ["dockerhub-mirror"], [],
+])
+def test_remove_own_touches_nothing_that_is_not_this_job_s(box, args):
+    for n in ("suslik-e2e-499-1", "suslik-e2e-500-2", "suslik-e2e-500-1", "dockerhub-mirror", "hub-mirror-500-1"):
+        box.container(n)
+    for v in ("suslik-e2e-499-1-docker", "dockerhub-mirror", "hub-mirror-500-1-docker"):
+        box.volume(v)
+    r = box.run("remove-own", *args)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert box.calls("docker rm") == [] and box.calls("docker volume rm") == []
+
+
+def test_remove_own_needs_to_know_its_run(box):
+    box.container("suslik-e2e-500-1")
+    r = box.run("remove-own", "suslik-e2e-500-1", GITHUB_RUN_ID="")
+    assert r.returncode == 2 and box.calls("docker rm") == []
+
+
+def test_the_sweep_removes_only_containers_of_finished_runs_and_never_a_volume(box):
+    box.container("suslik-e2e-1-1")                                   # finished, old: removed
+    box.container("suslik-e2e-6-2", fails=2)                          # finished, old, slow to die: removed
+    box.run_status(1, 1, "completed")
+    box.run_status(6, 2, "completed", ".github/workflows/install.yml")
+    box.container("suslik-e2e-2-1"); box.run_status(2, 1, "in_progress")            # still running
+    box.container("suslik-e2e-3-1", hours_old=0.5); box.run_status(3, 1, "completed")  # younger than the limit
+    box.container("suslik-e2e-4-1")                                                 # GitHub does not know it (404)
+    box.container("suslik-e2e-5-1"); box.run_status(5, 1, "completed", ".github/workflows/other.yml")
+    box.container("suslik-e2e-6-1"); box.run_status(6, 1, "in_progress")            # attempt 1 of a run on attempt 2
+    box.container("suslik-e2e-500-1"); box.run_status(500, 1, "completed")         # this job's own
+    for odd in ("suslik-e2e-7-1-x", "suslik-e2e-x-1", "dockerhub-mirror", "hub-mirror-1-1"):
+        box.container(odd); box.run_status(7, 1, "completed")
+    for v in ("suslik-e2e-1-1-docker", "suslik-e2e-4-1-docker", "suslik-e2e-9-1-docker", "dockerhub-mirror"):
+        box.volume(v)
+    r = box.run("sweep-e2e", "90", ".github/workflows/install.yml", ".github/workflows/test.yml")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.left("c") == sorted(["suslik-e2e-2-1", "suslik-e2e-3-1", "suslik-e2e-4-1", "suslik-e2e-5-1",
+                                    "suslik-e2e-6-1", "suslik-e2e-500-1", "suslik-e2e-7-1-x", "suslik-e2e-x-1",
+                                    "dockerhub-mirror", "hub-mirror-1-1"])
+    assert {c.split()[-1] for c in box.calls("docker rm")} == {"suslik-e2e-1-1", "suslik-e2e-6-2"}
+    # each one removed only after GitHub said its attempt is finished
+    log = (box.path / "log").read_text().splitlines()
+    for name, run in (("suslik-e2e-1-1", "1/attempts/1"), ("suslik-e2e-6-2", "6/attempts/2")):
+        asked = next(i for i, line in enumerate(log) if line.startswith("gh api") and line.split()[2].endswith(run))
+        assert asked < next(i for i, line in enumerate(log) if line == f"docker rm -f {name}")
+    # volumes: listed for the owner, none removed
+    assert box.calls("docker volume rm") == [] and len(box.left("v")) == 4
+    assert "volume suslik-e2e-1-1-docker" in r.stdout and "volume suslik-e2e-9-1-docker" in r.stdout
+    assert "suslik-e2e-4-1 left alone: GitHub could not say" in r.stdout
+
+
+def test_the_sweep_needs_its_age_and_workflows(box):
+    box.container("suslik-e2e-1-1"); box.run_status(1, 1, "completed")
+    for args in (["sweep-e2e"], ["sweep-e2e", "90"], ["sweep-e2e", "x", ".github/workflows/test.yml"]):
+        assert box.run(*args).returncode == 2
+    assert box.calls("docker rm") == []
 
 
 def test_every_python_job_installs_into_its_own_virtualenv_with_its_own_pip_cache():

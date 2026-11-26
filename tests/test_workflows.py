@@ -73,8 +73,8 @@ def test_no_secret_but_the_workflow_s_own_token(name):
 def test_permissions_are_read_only_unless_a_job_says_why(name):
     wf = _load(name)
     assert wf["permissions"] == {"contents": "read"}, name
-    writers = {job: {k for k, v in spec.get("permissions", {}).items() if v == "write"}
-               for job, spec in wf["jobs"].items() if spec.get("permissions")}
+    writers = {job: w for job, spec in wf["jobs"].items()
+               if (w := {k for k, v in (spec.get("permissions") or {}).items() if v == "write"})}
     assert writers == {"images.yml": {"build": {"packages", "id-token", "attestations"},
                                       # only names the release's pushed digests vX.Y.Z and latest
                                       "tags": {"packages"}},
@@ -402,7 +402,7 @@ def test_the_setup_e2e_browser_runs_in_the_playwright_image_and_is_always_remove
     # no Chromium on the host, and none the run could fall back to
     assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text
     assert 'rm -f "$RUNNER_TEMP/browser-ws-path"' in remove["run"]
-    assert remove["if"] == "always()" and 'docker rm -f "$name"' in remove["run"] and "docker system prune" not in text and "container prune" not in text
+    assert remove["if"] == "always()" and 'scripts/ci-containers.sh remove-own "$name"' in remove["run"] and "docker system prune" not in text and "container prune" not in text
     assert names.index(remove["name"]) > names.index(run["name"])
     assert names.index(remove["name"]) < names.index("The test project afterwards (nothing but the marker key)")
 

@@ -60,6 +60,7 @@ CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scrip
             "scripts/dev", "Makefile",
             ".github/workflows/setup.yml"}
 SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
+                  "scripts/ci-containers.sh",
                   # the look and the mascot the page is built with, and the server's page held to the same look
                   "suslik/assets/look.css", "suslik/assets/mascot.webp", "suslik/src/pair-page.js")
 # What the from-scratch install exercises directly; the rest of the tree is covered by the install
@@ -68,7 +69,7 @@ INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-
                     "scripts/sync-secrets.sh", "scripts/logins", "scripts/healthcheck.py", "scripts/pins.py",
                     "config/", "stack/", "tests/e2e/", "selfadmin/vaults/", "secrets.template.env",
                     "suslik/meetings/server/Dockerfile", "suslik/meetings/server/requirements",
-                    ".github/workflows/install.yml", "scripts/dev", "Makefile")
+                    ".github/workflows/install.yml", "scripts/ci-containers.sh", "scripts/dev", "Makefile")
 COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # A change to any of these rebuilds and rescans every image.

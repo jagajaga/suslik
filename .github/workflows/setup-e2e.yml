@@ -276,17 +276,24 @@ jobs:
         run: exec node bin/cleanup.mjs --run-id "$RUN_ID" --run-started "$E2E_RUN_STARTED" --repo "$REPO"
       # The browser's container, however the run ended (cancelled included): stopped and removed,
       # and checked gone. Only this run's, by name: the box's Docker daemon is shared, nothing is pruned.
+      # One `docker rm -f` gives up after dockerd's 12 s even when the container dies later: the
+      # helper tries again until it is gone (scripts/ci-containers.sh).
       - name: Remove the browser's container
         if: always()
+        working-directory: .
         timeout-minutes: 2
+        env:
+          REMOVE_DEADLINE: "90"
         run: |
           name="setup-e2e-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          docker rm -f "$name" >/dev/null 2>&1 || true
+          status=0
+          scripts/ci-containers.sh remove-own "$name" || status=1
           rm -f "$RUNNER_TEMP/browser-ws-path"
           if [ -n "$(docker ps -aq --filter "name=^/${name}\$")" ]; then
             echo "::error::the browser's container $name is still there"
             exit 1
           fi
+          [ "$status" = 0 ] || exit 1
           [ ! -e "$RUNNER_TEMP/browser-ws-path" ] || { echo "::error::the server's secret path file is still there"; exit 1; }
           echo "no container $name is left, and no secret path file"
       # Then what the whole project holds: nothing but the marker key, or the run fails and lists the
