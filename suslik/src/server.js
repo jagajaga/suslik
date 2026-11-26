@@ -36,6 +36,7 @@ import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
 import { registerConnect } from './connect.js';
 import { registerCompression } from './compress.js';
+import { Idempotency, registerIdempotency } from './idempotency.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
 
@@ -185,11 +186,14 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
   app.addHook('onClose', async () => proxies.stop());
+  // Idempotency-Key on signed-in writes (src/idempotency.js): the answer is kept before compression encodes it.
+  const idem = idempotency || (store.db ? new Idempotency({ db: store.db }) : null);
+  const claimIdempotencyKey = idem ? registerIdempotency(app, idem) : async () => {};
   // JSON answers of 1 KB and more brotli/gzip encoded per Accept-Encoding (src/compress.js); first, so every route has it.
   registerCompression(app);
   // 8 MB: the Mac's local tools answer with screenshots on this socket (mac-tools.js); everything else is small.
@@ -523,12 +527,13 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
   bridge.meetingsApi = meetingsApiCall;
 
   if (config.meetings?.url && config.meetings?.token) {
-    registerMeetingsProxy(app, { url: config.meetings.url, token: config.meetings.token, basePath: config.basePath || '', requireDevice, log: requestLog || (() => {}),
+    registerMeetingsProxy(app, { url: config.meetings.url, token: config.meetings.token, basePath: config.basePath || '', requireDevice, claimIdempotencyKey, log: requestLog || (() => {}),
       onPeopleChanged: () => graphs?.forget?.() });   // a fix in Memory's data problems shows at once, not after the cache
   }
 
   app.register(async (api) => {
     api.addHook('preHandler', requireDevice);
+    api.addHook('preHandler', claimIdempotencyKey);
     // One line per authenticated request (no query strings, bodies or tokens).
     api.addHook('onResponse', async (req, reply) => {
       if (!requestLog) return;

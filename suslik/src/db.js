@@ -105,6 +105,22 @@ CREATE TABLE IF NOT EXISTS discussion_requests (
   PRIMARY KEY (user_id, req_key)
 );
 
+-- Idempotency-Key of the apps' writes (idempotency.js): the first answer to (user, key), replayed to its retries for
+-- 24 hours (swept hourly). state running: the first request is still being answered. Times in ms.
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'running',  -- running | done
+  status INTEGER NOT NULL DEFAULT 0,
+  headers TEXT NOT NULL DEFAULT '{}',     -- JSON: the answer's headers but framing and encoding
+  body BLOB,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
+CREATE INDEX IF NOT EXISTS idempotency_keys_created ON idempotency_keys(created_at);
+
 CREATE TABLE IF NOT EXISTS outbox (
   chat_id INTEGER NOT NULL,
   message_id INTEGER NOT NULL,

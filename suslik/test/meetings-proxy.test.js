@@ -174,6 +174,20 @@ test('meetings proxy: a change to the people registry drops the cached graphs, a
   assert.equal(forgot, 2);
 });
 
+test('meetings proxy: a write retried with its Idempotency-Key reaches the meetings service once', async (t) => {
+  const { app, fake, h } = await setup();
+  t.after(() => fake.server.close());
+  const key = crypto.randomUUID();
+  const call = () => app.inject({ method: 'POST', url: '/api/v1/meetings/v1/people/p_1/not-person', headers: { ...h, 'content-type': 'application/json', 'idempotency-key': key }, payload: { what: 'bot' } });
+  const first = await call();
+  assert.equal(first.statusCode, 200);
+  const again = await call();
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.headers['idempotent-replayed'], 'true');
+  assert.deepEqual(again.json(), first.json());
+  assert.equal(fake.seen.filter((s) => s.url === '/v1/people/p_1/not-person').length, 1);
+});
+
 test('meetings proxy: speed test link for the phone browser, key only, no tokens on the way', async (t) => {
   const { app, fake, h, testToken } = await setup();
   t.after(() => fake.server.close());

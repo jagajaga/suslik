@@ -20,8 +20,9 @@ export function peopleChange (method, rest) {
 }
 
 /** Registers the proxy in its own scope (raw bodies, no JSON parsing). Owner account only.
+ *  claimIdempotencyKey: the signed-in scopes' Idempotency-Key preHandler (idempotency.js).
  *  onPeopleChanged: called after the meetings service accepted a change to the people registry. */
-export function registerMeetingsProxy (app, { url, token, basePath = '', requireDevice, fetchImpl = globalThis.fetch, log = () => {},
+export function registerMeetingsProxy (app, { url, token, basePath = '', requireDevice, claimIdempotencyKey = null, fetchImpl = globalThis.fetch, log = () => {},
   voiceTasks = new VoiceTaskNotes(), onPeopleChanged = () => {} }) {
   const upstream = url.replace(/\/+$/, '');
   const publicPrefix = `${basePath.replace(/\/+$/, '')}/api/v1/meetings`;
@@ -67,6 +68,7 @@ export function registerMeetingsProxy (app, { url, token, basePath = '', require
     scope.removeAllContentTypeParsers();
     scope.addContentTypeParser('*', (req, payload, done) => done(null)); // leave the body on req.raw
     scope.addHook('preHandler', requireDevice);
+    if (claimIdempotencyKey) scope.addHook('preHandler', claimIdempotencyKey); // Idempotency-Key (idempotency.js)
     const handler = async (req, reply) => {
       if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Meetings are only available to the owner' });
       const rest = req.url.slice('/api/v1/meetings'.length) || '/';
