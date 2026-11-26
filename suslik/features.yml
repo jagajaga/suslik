@@ -517,6 +517,13 @@ features:
     title: "Switch meeting notes and Tailscale on and off; Tailscale's sign-in in the system browser"
     android: done
     mac: done
+  - id: memory.page
+    title: "Memory: its own item in the left navigation with the memory import's progress, backlog, cap and pauses, each import source with its opt-in, data health per source and a way to Connections; a badge when something needs attention"
+    android: done
+    mac: done
+    notes: "GET /api/v1/memory-import, GET /api/v1/connect (history, needs), GET /api/v1/graphs/health; badge: a paused import, a missing key or a stale source"
+    android_notes: "Telegram X's left drawer: Memory"
+    mac_notes: "sidebar, Suslik section: Memory"
   - id: notify.push
     title: "Notifications for new replies"
     android: done

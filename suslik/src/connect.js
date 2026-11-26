@@ -26,7 +26,7 @@ const SPEC = {
   whatsapp: {
     title: 'WhatsApp', kind: 'signin', module: 'whatsapp',
     blurb: "Import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-digit key and a Google sign-in; nothing is sent to WhatsApp.",
-    needs: ['WHATSAPP_DECRYPTION_KEY'], needsText: "Needs your backup's 64-digit key (Settings ▸ Secrets)",
+    needs: ['WHATSAPP_DECRYPTION_KEY'], needsText: "Needs your backup's 64-digit key",
     start: ['email', 'numbers'], input: [['token']],
   },
   telegram: {
