@@ -38,6 +38,7 @@ import { registerConnect, registerGoogleCallback } from './connect.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
 import { registerConditionalGet } from './conditional.js';
+import { previewChars, previewChats, previewInbox } from './previews.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
 
@@ -636,7 +637,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.get('/api/v1/chats', async (req) => {
       // Timing evidence for push: a device without a live socket fetching is a woken app.
       if (push?.hasToken(req.device.id) && !push.isLive(req.device.id)) push.log(`push: device ${req.device.id} fetched chats without a live socket`);
-      return { chats: bridge.listChats(req.device.user_id), connected: bridge.connected };
+      return { chats: previewChats(bridge.listChats(req.device.user_id), previewChars(req.query.preview)), connected: bridge.connected };
     });
 
     api.post('/api/v1/chats', async (req) => bridge.createChat((req.body || {}).title, req.device.user_id));
@@ -676,7 +677,10 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
 
     // The bot's own notifications (see inbox.js); tap without a target opens a chat seeded with it.
     const needInbox = () => { if (!inbox) throw new InboxError(501, 'The inbox is not enabled on this server'); return inbox; };
-    api.get('/api/v1/inbox', async (req) => needInbox().list(req.device.user_id, { limit: req.query.limit }));
+    api.get('/api/v1/inbox', async (req) => {
+      const list = needInbox().list(req.device.user_id, { limit: req.query.limit });
+      return { ...list, items: previewInbox(list.items, previewChars(req.query.preview)) };
+    });
     api.get('/api/v1/inbox/:id', async (req) => needInbox().get(req.device.user_id, req.params.id));
     api.post('/api/v1/inbox/:id/read', async (req) => needInbox().markRead(req.device.user_id, req.params.id));
     api.post('/api/v1/inbox/:id/dismiss', async (req) => needInbox().dismiss(req.device.user_id, req.params.id));
