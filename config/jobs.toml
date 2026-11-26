@@ -116,6 +116,7 @@ every = "15m"
 run = ["scripts/memory-import.sh"]
 timeout = "3h"
 catch_up = true
+systemd = "memory-import"
 
 # ── backup ───────────────────────────────────────────────────────────────────────────
 # On the first host a systemd timer running on the host itself. Under the scheduler the same
