@@ -400,6 +400,18 @@ def test_owner_reply_to_a_service_sender_is_kept():
     assert gb.classify_thread(msgs, ME, {})[0] is True
 
 
+def test_a_ticket_the_owner_forwarded_is_kept():
+    """The owner forwarded his flight booking (its .ics attached as a file) to a colleague: a record
+    of his trip that he passed on, not invitation churn. His own RSVP stays churn."""
+    ics_file = [{"filename": "booking.ics", "mimeType": "application/octet-stream", "body": {"attachmentId": "a"}}]
+    m = _msg(ME, "Fwd: Booking details | Departure: 28 September", parts=ics_file, to="perez@work.example")
+    assert gb.classify_thread([m], ME, {}) == (True, "you wrote")
+    m = _msg(ME, "Accepted: weekly call", parts=CAL_REPLY, to="anton@lumen.example")
+    assert gb.classify_thread([m], ME, {}) == (False, "calendar")
+    m = _msg("Anton <anton@lumen.example>", "Fwd: tickets", parts=ics_file)   # someone else's file: churn as before
+    assert gb.classify_thread([m], ME, {}) == (False, "calendar")
+
+
 def test_rsvp_reply_drops_even_from_a_booking_system():
     gb._kinds["invites@events.example"] = "bookings"
     m = _msg("Events <invites@events.example>", "Accepted: launch", parts=CAL_REPLY)

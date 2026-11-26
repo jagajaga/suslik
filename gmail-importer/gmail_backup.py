@@ -690,6 +690,10 @@ def sender_kind(addr, contacts=None):
     return k if k in SENDER_KINDS else None
 
 
+def _from_addr(m):
+    return parseaddr(headers(m).get("from", ""))[1].lower()
+
+
 def _senders(messages, account_email):
     out = []
     for m in messages:
@@ -776,7 +780,10 @@ def classify_thread(messages, account_email, contacts):
     wrote_to = _owner_recipients(messages, account_email)
     cats = {l for m in messages for l in m.get("labelIds", []) if l.startswith("CATEGORY_")}
     kinds = {a: sender_kind(a, contacts) for a in set(parts) | set(senders) | wrote_to}
-    calendar = all(is_calendar(m) for m in messages)
+    # a calendar FILE the owner passed on (a forwarded ticket's .ics, no inline METHOD) is a record he
+    # shared, not an invitation
+    calendar = all(is_calendar(m) and not (calendar_method(m) == "" and is_me(_from_addr(m), account_email))
+                   for m in messages)
 
     # Invites/RSVPs drop: thousands of threads of accept/decline churn, mostly recurring meetings.
     # The event itself is what matters, not each participant's RSVP. An RSVP (METHOD:REPLY) or an
