@@ -288,7 +288,15 @@ def collect_run(repo, run, out):
             continue
         data = gh_raw(f"repos/{repo}/actions/artifacts/{a['id']}/zip", accept="application/vnd.github+json")
         dest = os.path.join(d, "artifacts", safe_name(a["name"]))
-        unzip(data, dest)
+        if zipfile.is_zipfile(io.BytesIO(data)):
+            unzip(data, dest)
+        else:
+            # an artifact uploaded unarchived (a .dockerbuild record is a gzipped tar): GitHub
+            # serves the file itself, kept under its own name for scan.py to unpack
+            os.makedirs(dest, exist_ok=True)
+            with open(os.path.join(dest, safe_name(a["name"])), "wb") as fh:
+                fh.write(data)
+            notes[f"artifact {a['name']}"] = "not a zip: kept as the file itself"
         artifacts[str(a["id"])] = a.get("digest") or "sha256:" + tree_digest(dest)
     write_json(os.path.join(d, "run.json"), {**run, "audit_notes": notes})
     return str(run["id"]), {"conclusion": run.get("conclusion"), "attempts": int(run.get("run_attempt") or 1),

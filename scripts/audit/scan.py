@@ -10,8 +10,9 @@ writes DIR/scan.json and DIR/scan.md. Sections, none of which holds a secret val
   gitleaks     secrets by pattern: `gitleaks git --log-opts=--all` over every mirror (refs/pull/*,
                refs/notes/* and the fetched extra commits included), and `gitleaks dir` over every
                other file of the corpus, archives unpacked recursively (.zip .apk .aab .jar .ipa .tar
-               .tar.gz .tgz; .dmg through 7z when it is installed) and binaries read as their
-               printable runs (`strings -a -n 6`, plus UTF-16).
+               .tar.gz .tgz, and any zip or tar, compressed or not, by its content; .dmg through 7z
+               when it is installed) and binaries read as their printable runs (`strings -a -n 6`,
+               plus UTF-16).
                Each repository's own .gitleaks.toml (from its default branch) is used for its files,
                and is itself listed for the auditors to read. A hit keeps rule, file, line, commit
                and author only: never the match.
@@ -187,6 +188,14 @@ def archive_kind(path):
         return "dmg"
     if low.endswith(ZIPS) or zipfile.is_zipfile(path):
         return "zip"
+    # a tar by its content, compressed or not, whatever its name (a .dockerbuild record is a
+    # gzipped tar); one with no member at all (zeros) is read as a file, not unpacked to nothing
+    try:
+        with tarfile.open(path) as t:
+            if t.next() is not None:
+                return "tar"
+    except (OSError, EOFError, tarfile.TarError):
+        pass
     return None
 
 

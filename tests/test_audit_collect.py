@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/audit/collect.py: the corpus and its freeze digest, against a local bare repository
 as the remote and tests/fixtures/fake-gh as GitHub."""
+import gzip
 import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -172,6 +174,29 @@ def test_collect_unzips_logs_and_artifacts_and_keeps_names_only_of_secrets(tmp_p
     assert "EXAMPLE-NOT-A-TOKEN" not in (out / "example__demo" / "meta.json").read_text()
     assert json.loads((out / "example__demo" / "discussions.json").read_text()) == {"disabled": True}
     assert json.loads((out / "example__demo" / "reviews.json").read_text())[0]["body"] == "looks fine"
+
+
+def test_an_unzipped_artifact_is_kept_as_its_file(tmp_path):
+    """An artifact uploaded unarchived (docker's .dockerbuild record, a gzipped tar) is served as
+    the file itself: kept whole for scan.py, never a crash of the collect."""
+    remotes, _, _, world = setup(tmp_path)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        body = b"build record\n"
+        info = tarfile.TarInfo("index.json")
+        info.size = len(body)
+        t.addfile(info, io.BytesIO(body))
+    record = gzip.compress(buf.getvalue())
+    world.routes[f"GET repos/{REPO}/actions/runs/7/artifacts"] = {"json": {"artifacts": [
+        {"id": 71, "name": "demo_X1.dockerbuild", "expired": False, "digest": "sha256:" + "2" * 64}]}}
+    world.routes[f"GET repos/{REPO}/actions/artifacts/71/zip"] = {"file": world.blob("art-71", record)}
+    world.save()
+    out = tmp_path / "c"
+    digest(collect(tmp_path, world, remotes, out))
+    run = out / "example__demo" / "runs" / "7"
+    assert (run / "artifacts" / "demo_X1.dockerbuild" / "demo_X1.dockerbuild").read_bytes() == record
+    notes = json.loads((run / "run.json").read_text())["audit_notes"]
+    assert "not a zip" in notes["artifact demo_X1.dockerbuild"]
 
 
 def test_an_expired_log_is_noted_not_dropped(tmp_path):

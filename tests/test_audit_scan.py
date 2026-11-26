@@ -3,6 +3,7 @@
 writes it, and the structural inventories (identities, image metadata, unscanned). The planted
 secret is made up at run time, so no file of this repository holds one."""
 import importlib.util
+import gzip
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import string
 import struct
 import subprocess
 import sys
+import tarfile
 import zipfile
 import zlib
 
@@ -68,7 +70,7 @@ def png_with_exif_gps():
             + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
 
-def make_corpus(tmp_path, *, secret_in=(), dmg=False):
+def make_corpus(tmp_path, *, secret_in=(), dmg=False, dockerbuild=False):
     corpus = tmp_path / "corpus"
     repo = corpus / REPO
     work = tmp_path / "work"
@@ -104,6 +106,17 @@ def make_corpus(tmp_path, *, secret_in=(), dmg=False):
     logs = repo / "runs" / "7" / "logs" / "attempt-1"
     logs.mkdir(parents=True)
     (logs / "1_build.txt").write_text(f"step\nexport T={SECRET}\n" if "log" in secret_in else "step\n")
+    if dockerbuild:      # an unzipped artifact: a gzipped tar with no tar name, as collect.py keeps it
+        art = repo / "runs" / "7" / "artifacts" / "demo_X1.dockerbuild"
+        art.mkdir(parents=True)
+        body = f"export T={SECRET}\n".encode() if "dockerbuild" in secret_in else b"record\n"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            info = tarfile.TarInfo("blobs/sha256/0")
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        (art / "demo_X1.dockerbuild").write_bytes(gzip.compress(buf.getvalue()))
+        (art / "zeros.bin").write_bytes(b"\0" * 1024)       # a "tar" with no member: read as a file
     comment = f"try this token {SECRET}" if "comment" in secret_in else "thanks"
     (repo / "issue-comments.json").write_text(json.dumps([{"id": 5, "body": comment}]))
     (repo / "meta.json").write_text("{}")
@@ -177,6 +190,15 @@ def test_scan_output_never_contains_the_secret(tmp_path):
     for text in ((out / "scan.json").read_text(), (out / "scan.md").read_text(), r.stdout, r.stderr):
         assert SECRET not in text
         assert SECRET[4:20] not in text          # nor a part of it
+
+
+@needs_gitleaks
+def test_scan_finds_a_secret_in_a_gzipped_tar_named_by_no_extension(tmp_path):
+    r, result, _ = scan(tmp_path, make_corpus(tmp_path, secret_in={"dockerbuild"}, dockerbuild=True))
+    assert r.returncode == 1
+    art = f"{REPO}/runs/7/artifacts/demo_X1.dockerbuild"
+    assert f"{art}/demo_X1.dockerbuild!/blobs/sha256/0" in hit_files(result), result
+    assert f"{art}/zeros.bin" in result["binaries"] and result["unscanned"] == []
 
 
 @needs_gitleaks
