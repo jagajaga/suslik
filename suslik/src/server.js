@@ -37,6 +37,7 @@ import { registerSecrets } from './secrets.js';
 import { registerConnect } from './connect.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
+import { registerConditionalGet } from './conditional.js';
 import { trustedProxies } from './trusted-proxies.js';
 import { registerMacMcp } from './mac-tools.js';
 
@@ -191,6 +192,9 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
   app.addHook('onClose', async () => proxies.stop());
+  // ETag + Cache-Control on GET /api/v1/* JSON answers, 304 on If-None-Match (src/conditional.js); before compression, so
+  // the ETag is of the JSON itself, and before any route, so every route has it.
+  registerConditionalGet(app);
   // Idempotency-Key on signed-in writes (src/idempotency.js): the answer is kept before compression encodes it.
   const idem = idempotency || (store.db ? new Idempotency({ db: store.db }) : null);
   const claimIdempotencyKey = idem ? registerIdempotency(app, idem) : async () => {};

@@ -126,6 +126,12 @@ export function registerMeetingsProxy (app, { url, token, basePath = '', require
         else reply.header(k, v);
       }
       if (req.method === 'HEAD' || !res.body) return reply.send();
+      // A whole JSON read (lists, details) goes out as one body, so the gateway's hooks give it an ETag and a 304 on
+      // If-None-Match (conditional.js: the meetings service has no validators of its own for JSON) and compress it.
+      // A validator or 304 of the meetings service itself (its media files) passes through as it is.
+      if (req.method === 'GET' && res.status === 200 && json && !res.headers.get('content-range')) {
+        return reply.send(Buffer.from(await res.arrayBuffer()));
+      }
       return reply.send(Readable.fromWeb(res.body));
     };
     scope.route({ method: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], url: '/api/v1/meetings/*', handler });

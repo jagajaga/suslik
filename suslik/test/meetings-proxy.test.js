@@ -18,6 +18,7 @@ const SECRET = Buffer.from('12345678901234567890');
 /** A stand-in for the meetings service: records what reached it, answers like it. */
 function fakeMeetings () {
   const seen = [];
+  const slow = [];
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -42,15 +43,24 @@ function fakeMeetings () {
       }
       const det = /^\/v1\/recordings\/(rec-[a-z]+)\/detail$/.exec(req.url);
       if (det) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ speakers: [], turns: [{ speaker: 0, start: 5, end: 9, text: `words of ${det[1]}` }] })); return; }
-      if (req.url === '/v1/recordings') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"recordings":[{"id":"r1"}]}'); return; }
+      if (req.url === '/v1/recordings') { res.writeHead(200, { 'content-type': 'application/json', 'content-length': 28 }); res.end('{"recordings":[{"id":"r1"}]}'); return; }
+      // A long recording: the first bytes now, the rest when the test says (held open until then).
+      if (req.url === '/v1/recordings/r1/long-audio') {
+        res.writeHead(200, { 'content-type': 'audio/mp4' });
+        res.write('first');
+        slow.push(() => res.end('rest'));
+        return;
+      }
       if (req.url.startsWith('/v1/recordings/r1/audio')) {
         const audio = Buffer.from('0123456789');
+        // Its own validator for a media file, as Starlette's FileResponse has.
+        if (req.headers['if-none-match'] === '"audio-v1"') { res.writeHead(304, { etag: '"audio-v1"' }); res.end(); return; }
         const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range || '');
         if (m) {
           const a = Number(m[1]), b = Number(m[2]);
           res.writeHead(206, { 'content-type': 'audio/mp4', 'content-range': `bytes ${a}-${b}/10`, 'accept-ranges': 'bytes' });
           res.end(audio.subarray(a, b + 1));
-        } else { res.writeHead(200, { 'content-type': 'audio/mp4' }); res.end(audio); }
+        } else { res.writeHead(200, { 'content-type': 'audio/mp4', etag: '"audio-v1"' }); res.end(audio); }
         return;
       }
       // voice tasks, as the meetings service's voice_tasks.py answers them
@@ -79,7 +89,7 @@ function fakeMeetings () {
       res.writeHead(404); res.end();
     });
   });
-  return { server, seen };
+  return { server, seen, slow };
 }
 
 async function setup ({ graphs = null } = {}) {
@@ -155,6 +165,59 @@ test('meetings proxy: Suslik auth outside, the meetings service\'s token inside,
   assert.equal(chunk.headers['upload-offset'], '6');
   assert.equal(fake.seen.at(-1).body.toString(), 'abcdef', 'the raw chunk reached the meetings service');
 
+});
+
+test('meetings proxy: JSON reads revalidate at the gateway (ETag, 304, compressed); media keep the meetings service\'s own validator', async (t) => {
+  const { app, fake, h } = await setup();
+  t.after(() => fake.server.close());
+  const call = (url, headers = {}) => app.inject({ method: 'GET', url: `/api/v1/meetings${url}`, headers: { ...h, ...headers } });
+
+  const list = await call('/v1/recordings');
+  assert.equal(list.statusCode, 200);
+  assert.match(list.headers.etag, /^W\//, 'the gateway validates the JSON: the meetings service has no ETags of its own');
+  assert.equal(list.headers['cache-control'], 'private, no-cache');
+  const again = await call('/v1/recordings', { 'if-none-match': list.headers.etag });
+  assert.equal(again.statusCode, 304);
+  assert.equal(again.rawPayload.length, 0);
+  assert.equal(again.headers.etag, list.headers.etag);
+  assert.equal(again.headers['content-length'], undefined, "not the meetings service's length of the body it did not send");
+  assert.equal(fake.seen.at(-1).headers['if-none-match'], list.headers.etag, 'still passed on: a meetings service that validates may answer itself');
+
+  const detail = await call('/v1/recordings/rec-abc/detail', { 'accept-encoding': 'gzip' });
+  assert.equal(detail.statusCode, 200);
+  assert.ok(detail.headers.etag);
+  assert.equal(Number(detail.headers['content-length'] ?? detail.rawPayload.length), detail.rawPayload.length, 'no stale upstream length');
+  assert.deepEqual(detail.json().turns[0].text, 'words of rec-abc');
+
+  const audio = await call('/v1/recordings/r1/audio');
+  assert.equal(audio.statusCode, 200);
+  assert.equal(audio.headers.etag, '"audio-v1"', "the media file's own validator, not a gateway hash");
+  assert.equal(audio.body, '0123456789');
+  const audio304 = await call('/v1/recordings/r1/audio', { 'if-none-match': '"audio-v1"' });
+  assert.equal(audio304.statusCode, 304, 'answered by the meetings service and passed through');
+  assert.equal(audio304.headers.etag, '"audio-v1"');
+  const part = await call('/v1/recordings/r1/audio', { range: 'bytes=1-3', 'if-none-match': list.headers.etag });
+  assert.equal(part.statusCode, 206);
+  assert.equal(part.body, '123');
+  assert.equal(part.headers.etag, undefined);
+});
+
+test('meetings proxy: media stream through as they come, never held back to be validated', async (t) => {
+  const { app, fake, h } = await setup();
+  t.after(() => fake.server.close());
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  t.after(() => app.close());
+  const res = await new Promise((resolve, reject) => {
+    const req = http.get(`http://127.0.0.1:${app.server.address().port}/api/v1/meetings/v1/recordings/r1/long-audio`, { headers: h }, resolve);
+    req.on('error', reject);
+  });
+  assert.equal(res.statusCode, 200, 'the answer started while the meetings service is still sending');
+  const first = await new Promise((resolve) => res.once('data', resolve));
+  assert.equal(first.toString(), 'first');
+  fake.slow.forEach((end) => end());
+  let rest = '';
+  for await (const c of res) rest += c;
+  assert.equal(rest, 'rest');
 });
 
 test('meetings proxy: a change to the people registry drops the cached graphs, a read or a refused change does not', async (t) => {

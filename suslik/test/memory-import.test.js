@@ -74,7 +74,8 @@ test('GET /api/v1/memory-import: the owner only, never cached', async () => {
   fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(IMPORTING));
   r = await app.inject({ url: '/api/v1/memory-import', headers: owner });
   assert.deepEqual(r.json(), IMPORTING);
-  assert.equal(r.headers['cache-control'], 'no-store');
+  assert.equal(r.headers['cache-control'], 'private, no-cache', 'kept by the apps, asked again before use (conditional.js)');
+  assert.equal((await app.inject({ url: '/api/v1/memory-import', headers: { ...owner, 'if-none-match': r.headers.etag } })).statusCode, 304);
   assert.equal((await app.inject({ url: '/api/v1/memory-import', headers: tester })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/v1/memory-import' })).statusCode, 401);
 });
