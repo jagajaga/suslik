@@ -270,7 +270,8 @@ def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_el
     assert any(n.startswith("node:") for n in names)                        # the Suslik server is built from it
     # what the images of the modules the apps switch on are built from (built at setup too: _build_app_images) ...
     assert any(n.startswith("rclone/") for n in names)
-    assert not any(n.startswith("golang:") for n in names)          # telegram-backup is too big to build at setup
+    assert any(n.startswith("python:") for n in names)              # telegram-backup is built from it ...
+    assert not any(n.startswith("golang:") for n in names)          # ... and the toolchain only when it compiles its tools
     # ... and nothing of a module a set-up server does not run
     assert not any(n.startswith(p) for n in names for p in ("couchdb:", "authelia/", "denoland/"))
     run, other = set(), set()
@@ -282,7 +283,7 @@ def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_el
     # what only other modules run is left out (tailscale stays: the assistant's image copies its CLI; rclone: the
     # media proxy, which the apps' Telegram backup needs, is built from it)
     later = {r for s, svc in pins_mod.compose_services().items()
-             if s in set(sb.app_build_targets()[1]) - set(sb.TOO_BIG_TO_BUILD) and svc["build"] and "$" not in svc["build"]["context"]
+             if s in set(sb.app_build_targets()[1]) and svc["build"] and "$" not in svc["build"]["context"]
              for r, _ in pins_mod.dockerfile_images(sb.ROOT, os.path.join(svc["build"]["context"], svc["build"]["dockerfile"]))}
     assert not {r for r in other - run - later if not r.startswith("tailscale/")} & set(refs)
 
@@ -1018,18 +1019,63 @@ def test_a_server_that_builds_also_builds_what_the_apps_switch_on(tmp_path):
     profiles, services = sb.app_build_targets(str(root))
     assert {"meeting-sync", "telegram-backup", "whatsapp-importer", "graph-ui", "secrets-panel", "media-proxy"} <= set(services)
     assert {"meetings", "jobs", "auth", "media"} <= set(profiles)
-    # one at a time, never all at once (run 45765310482: a 4 GB server out of memory and swap), and not the one too big
+    # one at a time, never all at once (run 45765310482: a 4 GB server out of memory and swap), telegram-backup too
     builds = [(i, c) for i, c in enumerate(w.fake.calls) if c[0].endswith("scripts/stack") and "build" in c and len(c) > 2
               and c[-1] in services]
-    assert [c[-1] for _, c in builds] == [s for s in services if s not in sb.TOO_BIG_TO_BUILD]
-    assert "telegram-backup" in services and "telegram-backup" in sb.TOO_BIG_TO_BUILD
+    assert [c[-1] for _, c in builds] == services and "telegram-backup" in services
     for _, c in builds:
         assert c[c.index("build") + 1:] == [c[-1]]
         assert all(["--profile", p] == c[i:i + 2] for i, p in zip(range(1, 2 * len(profiles), 2), profiles))
     second_install = [i for i, a in enumerate(w.fake.calls) if "--answers" in a][1]
     assert w.fake.index("stack", "build") < builds[0][0] and builds[-1][0] < second_install
     log = (w.private / "logs" / "install.log").read_text()
-    assert "not built here: telegram-backup:" in log
+    assert "not built here" not in log
+    # this release has no prebuilt Telegram tools: the image compiles them, and the log says so
+    assert "telegram-backup: no prebuilt Go tools here: compiling them (about 3 GB of memory)" in log
+
+
+def _prebuilt(root, arches=("amd64", "arm64"), tools=sb.TELEGRAM_TOOLS):
+    d = root / "telegram-backup" / "prebuilt"
+    d.mkdir(parents=True)
+    names = [f"{t}-linux-{a}" for a in arches for t in tools]
+    for n in names:
+        (d / n).write_bytes(n.encode())
+    (d / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {n}\n" for n in names))
+
+
+def _release_with_tools(tmp_path, **kw):
+    """A release checkout whose telegram-backup holds the prebuilt tools setup.sh fetched."""
+    w, root = _release_world(tmp_path, lock=False)
+    (root / "telegram-backup").mkdir()
+    for f in os.listdir(os.path.join(ROOT, "telegram-backup")):
+        (root / "telegram-backup" / f).symlink_to(os.path.join(ROOT, "telegram-backup", f))
+    _prebuilt(root, **kw)
+    return w, root
+
+
+def test_with_the_prebuilt_telegram_tools_the_log_says_the_image_installs_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(sb.platform, "machine", lambda: "x86_64")
+    w, root = _release_with_tools(tmp_path)
+    w.boot.install()
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "telegram-backup: the release's prebuilt Go tools for linux/amd64" in log and "compiling them" not in log
+    build = next(l for l in log.splitlines() if l.startswith("$ ") and l.endswith(" build telegram-backup"))
+    assert log.index("prebuilt Go tools") < log.index(build)                  # said just before it is built
+
+
+@pytest.mark.parametrize("machine,kw,arch", [
+    ("aarch64", {}, "arm64"),
+    ("x86_64", {"arches": ("arm64",)}, ""),                            # none for this machine
+    ("x86_64", {"tools": ("getmedia", "getcontacts")}, ""),            # one is missing
+    ("riscv64", {}, ""),
+])
+def test_the_prebuilt_tools_count_only_when_all_are_here_for_this_machine(tmp_path, machine, kw, arch):
+    root = tmp_path / "r"
+    root.mkdir()
+    _prebuilt(root, **kw)
+    assert sb.telegram_tools_arch(str(root), machine) == arch
+    (root / "telegram-backup" / "prebuilt" / "SHA256SUMS").write_text("")
+    assert sb.telegram_tools_arch(str(root), machine) == ""            # no sums, no prebuilt path
 
 
 def test_a_failed_build_of_the_apps_modules_does_not_fail_setup(tmp_path):
@@ -1039,7 +1085,7 @@ def test_a_failed_build_of_the_apps_modules_does_not_fail_setup(tmp_path):
     assert len([a for a in w.fake.calls if "--answers" in a]) == 2
     assert any(a[-1] == "whatsapp-importer" and "build" in a for a in w.fake.calls)     # the next one is still built
     log = (w.private / "logs" / "install.log").read_text()
-    assert "not built here: telegram-backup, meeting-sync: switching their modules on from the apps will say so" in log
+    assert "not built here: meeting-sync: switching their modules on from the apps will say so" in log
 
 
 def test_answers_that_choose_the_image_source_win_over_the_lock(tmp_path):

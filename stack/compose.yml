@@ -877,6 +877,9 @@ services:
     <<: *hardening
     build:
       context: ./telegram-backup
+      args:
+        # tools-prebuilt when the release's Go tools are in telegram-backup/prebuilt (scripts/stack decides)
+        TOOLS_STAGE: ${TELEGRAM_TOOLS_STAGE:-tools-compile}
     image: ${IMAGE_PREFIX:-mybot}/telegram-backup:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
     user: "${PUID:-1000}:${PGID:-1000}"

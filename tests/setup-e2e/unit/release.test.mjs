@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {prepareRef, buildPage, fetchReleasePage, parseSums} from '../lib/release.mjs';
+import {prepareRef, buildPage, fetchReleasePage, parseSums, TOOL_ASSETS} from '../lib/release.mjs';
 
 function recorder() {
   const calls = [];
@@ -34,6 +34,12 @@ test('prepareRef builds the assets, then publishes a pre-release named for the r
   assert.match(flat[create], /--prerelease/);
   assert.match(flat[create], /--target abc123/);
   assert.match(flat[create], /setup\.sh/);
+  // the Telegram tools: built first, given to release-assets.sh, attached with the rest
+  const tools = flat.findIndex((c) => c === '/repo/telegram-backup/tools/release-build.sh /out-telegram-tools');
+  assert.ok(tools >= 0 && tools < assets, flat.join('\n'));
+  assert.equal(calls[assets].opts.env.TELEGRAM_TOOLS, '/out-telegram-tools');
+  for (const n of TOOL_ASSETS) assert.ok(flat[create].includes(` /out/${n}`), n);
+  assert.equal(TOOL_ASSETS.length, 6);
 });
 
 test('prepareRef on CI targets GITHUB_SHA and asks git nothing', async () => {
@@ -54,7 +60,7 @@ test('children get a minimal environment: no E2E_ key, gh only its own token', a
     assert.equal('GH_TOKEN' in c.opts.env, c.cmd === 'gh', c.flat);
   }
   const assets = calls.find((c) => c.flat.includes('release-assets.sh'));
-  assert.deepEqual(assets.opts.env, {PATH: '/bin', HOME: '/h', SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: 'o/r'});
+  assert.deepEqual(assets.opts.env, {PATH: '/bin', HOME: '/h', SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: 'o/r', TELEGRAM_TOOLS: '/out-telegram-tools'});
 });
 
 test('prepareRef uses the public download URL when not private', async () => {

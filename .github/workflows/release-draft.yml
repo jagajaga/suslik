@@ -4,9 +4,12 @@
 #   gh workflow run release-draft.yml -R jagajaga/suslik -f version=0.9.0-setup.1 -f prerelease=true
 #
 # `version` has no leading v. The run builds suslik-<version>.tar.gz, setup.sh and SHA256SUMS
-# (scripts/release-assets.sh), creates the release v<version> at the dispatched commit as a draft
-# with the tarball and setup.sh, builds suslik-setup.html (setup/build.mjs) when the tree has it,
-# adds it and SHA256SUMS, checks that the draft holds exactly what SHA256SUMS lists, and then:
+# (scripts/release-assets.sh), with the Telegram backup's Go tools for linux/amd64 and arm64
+# (<tool>-linux-<arch>, built reproducibly by telegram-backup/tools/release-build.sh: setup.sh fetches
+# them, so a server needs neither ghcr nor the 3 GB a compile holds), creates the release v<version>
+# at the dispatched commit as a draft with the tarball and setup.sh, builds suslik-setup.html
+# (setup/build.mjs) when the tree has it, adds it, the tools and SHA256SUMS, checks that the draft
+# holds exactly what SHA256SUMS lists, and then:
 #   prerelease=true   publishes it as a pre-release (testers and the Mac app download the assets; the
 #                     repositories are private, so downloads go through SUSLIK_FETCH_TOKEN, and the
 #                     page names setup.sh by its API asset URL, known only once it is uploaded);
@@ -132,12 +135,22 @@ jobs:
           python3 scripts/images_lock.py make "$RUNNER_TEMP/digests" > "$RUNNER_TEMP/images.lock"
           grep -v '^#' "$RUNNER_TEMP/images.lock" | grep -c . | sed 's/^/images pinned: /' >> "$GITHUB_STEP_SUMMARY"
           echo "IMAGES_LOCK=$RUNNER_TEMP/images.lock" >> "$GITHUB_ENV"
+      # Twice and offline, the same bytes both times (as CI's go tools job checks), in the golang image the
+      # telegram-backup Dockerfile pins. Every release carries them: a full one whose images are not
+      # public yet, and a pre-release, whose servers build their images, install them instead of compiling.
+      - name: Build the Telegram backup's Go tools (both architectures, reproducibly)
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/telegram-tools"
+          telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "TELEGRAM_TOOLS=$RUNNER_TEMP/telegram-tools" >> "$GITHUB_ENV"
       - name: Build setup.sh, the tarball and SHA256SUMS
         run: |
           set -euo pipefail
           rm -rf dist
           # a full release must pin its images; a pre-release never does
           if [ "$PRERELEASE" != true ]; then [ -s "${IMAGES_LOCK:-}" ] || { echo "a full release needs images.lock" >&2; exit 1; }; fi
+          [ -d "${TELEGRAM_TOOLS:-}" ] || { echo "every release carries the Telegram tools" >&2; exit 1; }
           SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist
       # The gate, as setup.yml's gate job builds it: only the toolchains are cached, never .lake, so
       # every run re-checks every proof. Skipped when this commit has no page (see the next step).
@@ -248,10 +261,10 @@ jobs:
           sha256sum -c SHA256SUMS
           # nothing in dist but what SHA256SUMS lists (and the list itself)
           diff <(awk '{print $2}' SHA256SUMS | sed 's/^\*//' | sort) <(find . -mindepth 1 ! -name SHA256SUMS -printf '%P\n' | sort)
-      - name: Upload the page and SHA256SUMS to the draft
+      - name: Upload the page, the Telegram tools and SHA256SUMS to the draft
         run: |
           set -euo pipefail
-          files=(dist/SHA256SUMS)
+          files=(dist/SHA256SUMS dist/*-linux-amd64 dist/*-linux-arm64)
           [ ! -f dist/suslik-setup.html ] || files+=(dist/suslik-setup.html)
           [ ! -f dist/images.lock ] || files+=(dist/images.lock)
           gh release upload "v$VERSION" "${files[@]}"

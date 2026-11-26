@@ -559,8 +559,16 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     create = _step(wf, "Create the release as a draft, with the tarball and setup.sh")["run"]
     assert 'gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md' in create
     assert '"dist/suslik-$VERSION.tar.gz" dist/setup.sh' in create and "--prerelease" not in create and "--draft=false" not in create
-    upload = _step(wf, "Upload the page and SHA256SUMS to the draft")["run"]
+    upload = _step(wf, "Upload the page, the Telegram tools and SHA256SUMS to the draft")["run"]
     assert 'gh release upload "v$VERSION" "${files[@]}"' in upload and "--clobber" not in upload
+    # the Telegram backup's Go tools: built once by the script CI's go job runs, given to release-assets.sh, attached
+    tools = _step(wf, "Build the Telegram backup's Go tools (both architectures, reproducibly)")["run"]
+    assert 'telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools"' in tools
+    assert 'echo "TELEGRAM_TOOLS=$RUNNER_TEMP/telegram-tools" >> "$GITHUB_ENV"' in tools
+    assert '[ -d "${TELEGRAM_TOOLS:-}" ] || {' in build
+    assert "files=(dist/SHA256SUMS dist/*-linux-amd64 dist/*-linux-arm64)" in upload
+    with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
+        assert 'telegram-backup/tools/release-build.sh "$out"' in f.read()
     held = _step(wf, "The draft holds exactly what SHA256SUMS lists")["run"]
     assert 'gh release download "v$VERSION" --dir "$got"' in held and "sha256sum -c SHA256SUMS" in held and "diff <(" in held
     # only a pre-release is published here; a draft is left for a person (publishing it uploads nothing)
@@ -576,9 +584,10 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert made["id"] == "draft" and made["run"].index('echo "made=true" >> "$GITHUB_OUTPUT"') < made["run"].index("gh release create")
     assert 'gh release delete "v$VERSION" --yes' in drop["run"] and "--cleanup-tag" not in drop["run"]
     names = [s.get("name", s.get("uses", "")) for s in job["steps"]]
-    order = ["Build setup.sh, the tarball and SHA256SUMS", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
+    order = ["Build the Telegram backup's Go tools (both architectures, reproducibly)",
+             "Build setup.sh, the tarball and SHA256SUMS", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
              "Create the release as a draft, with the tarball and setup.sh", "Build the page", "Verify SHA256SUMS",
-             "Upload the page and SHA256SUMS to the draft", "The draft holds exactly what SHA256SUMS lists",
+             "Upload the page, the Telegram tools and SHA256SUMS to the draft", "The draft holds exactly what SHA256SUMS lists",
              "Publish the pre-release", "Delete the unfinished draft"]
     assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
     assert names.index("Check the version, refuse an existing release or tag") == 1 and "actions/checkout" in names[0]
@@ -587,8 +596,9 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert check.startswith("set -euo pipefail") and "elif ! grep -q 'HTTP 404'" in check
     assert '[ ! -f setup/build.mjs ]' in check and '"$PRERELEASE" != true' in check
     for name in ("Pinned gitleaks (the export's secret scan needs it)", "Build setup.sh, the tarball and SHA256SUMS",
+                 "Build the Telegram backup's Go tools (both architectures, reproducibly)",
                  "Build the page", "Verify SHA256SUMS", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
-                 "Create the release as a draft, with the tarball and setup.sh", "Upload the page and SHA256SUMS to the draft",
+                 "Create the release as a draft, with the tarball and setup.sh", "Upload the page, the Telegram tools and SHA256SUMS to the draft",
                  "The draft holds exactly what SHA256SUMS lists", "Publish the pre-release", "Delete the unfinished draft"):
         assert _step(wf, name)["run"].lstrip().startswith("set -euo pipefail"), name
     assert 'gl="$(scripts/dev gitleaks)"' in _step(wf, "Pinned gitleaks (the export's secret scan needs it)")["run"]

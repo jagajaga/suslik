@@ -5,6 +5,11 @@
 #   tdl                     upstream iyear/tdl release, pinned version + sha256 of the archive
 #
 #   tools/build.sh [OUT_DIR]
+#   PREBUILT=DIR tools/build.sh [OUT_DIR]
+#
+# PREBUILT: a release's prebuilt Go programs (<tool>-linux-<arch>, release-draft.yml builds them with
+# tools/release-build.sh) and the SHA256SUMS lines that name them. Each is checked against its line
+# and installed as it is, nothing is compiled; one that is missing or does not match fails the build.
 #
 # Uses the local `go` when there is one (GOTOOLCHAIN makes it fetch the pinned version if it
 # differs), otherwise the official golang image through docker. linux/amd64 and linux/arm64:
@@ -29,8 +34,23 @@ case "${TARGETARCH:-$(uname -m)}" in
 esac
 TDL_URL="https://github.com/iyear/tdl/releases/download/v${TDL_VERSION}/${TDL_ASSET}"
 
+TOOLS=(getmedia getcontacts getchatmembers)
+if [ -n "${PREBUILT:-}" ]; then
+  for tool in "${TOOLS[@]}"; do
+    name="$tool-linux-$ARCH"
+    echo "== $tool (prebuilt $name, checked against SHA256SUMS)"
+    [ -f "$PREBUILT/$name" ] || { echo "build.sh: no prebuilt $name in $PREBUILT" >&2; exit 1; }
+    line="$(grep -E "^[0-9a-f]{64}  $name\$" "$PREBUILT/SHA256SUMS" || true)"
+    [ "$(printf '%s' "$line" | grep -c .)" = 1 ] || { echo "build.sh: SHA256SUMS has no single line for $name" >&2; exit 1; }
+    (cd "$PREBUILT" && printf '%s\n' "$line" | sha256sum -c - >/dev/null) || {
+      echo "build.sh: $name does not match its sha256" >&2; exit 1; }
+    install -m 0755 "$PREBUILT/$name" "$OUT/$tool"
+  done
+fi
+
 GOBUILD=(go build -trimpath -o)
-for tool in getmedia getcontacts getchatmembers; do
+for tool in "${TOOLS[@]}"; do
+  [ -z "${PREBUILT:-}" ] || continue     # installed above
   echo "== $tool (go $GO_VERSION, linux/$ARCH)"
   if command -v go >/dev/null 2>&1; then
     (cd "$HERE/$tool" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOFLAGS=-mod=readonly GOTOOLCHAIN="go$GO_VERSION" \

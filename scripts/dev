@@ -244,17 +244,18 @@ cmd_compose() {
 # go.sum pins the modules; this proves it is complete (verify) and that, once the modules are
 # downloaded, the build needs no network and gives the same bytes twice.
 cmd_go() {
-  step "go: modules verify; offline build twice, same checksums"
+  step "go: modules verify, vet, test"
   docker run --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
-    for tool in getmedia getcontacts; do
+    for tool in getmedia getcontacts getchatmembers; do
       cd /src/$tool && go mod download && go mod verify && go vet ./... && go test -count=1 ./...
-    done
-    export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
-    for arch in amd64 arm64; do for run in 1 2; do for tool in getmedia getcontacts; do
-      (cd /src/$tool && GOOS=linux GOARCH=$arch go build -trimpath -o /tmp/out-$run/$arch-$tool .)
-    done; done; done
-    (cd /tmp/out-1 && sha256sum *) > /tmp/1.sum; (cd /tmp/out-2 && sha256sum *) > /tmp/2.sum
-    cmp /tmp/1.sum /tmp/2.sum && cat /tmp/1.sum'
+    done'
+  # the release's prebuilt tools come from this same build (release-draft.yml)
+  step "go: offline build twice, same checksums (telegram-backup/tools/release-build.sh)"
+  local out
+  out="$(mktemp -d)"
+  # shellcheck disable=SC2064  # expand now
+  trap "rm -rf $out" RETURN
+  telegram-backup/tools/release-build.sh "$out"
 }
 
 # The public tree, as the export writes it, must pass the REUSE linter (copyright and licence

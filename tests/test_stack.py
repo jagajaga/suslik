@@ -669,6 +669,64 @@ def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
     assert rc != 0 and "build or pull" in out
 
 
+def _stack_tools(tmp_path, machine, names, sums=True):
+    """The image stage scripts/stack chooses for telegram-backup's Go tools, in a checkout whose
+    telegram-backup/prebuilt holds `names`, on a machine `uname -m` calls `machine`."""
+    import shutil
+    import subprocess
+    root = tmp_path / "root"
+    for d in ("scripts", "config", "telegram-backup/prebuilt"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    shutil.copy(os.path.join(ROOT, "scripts", "stack"), root / "scripts" / "stack")
+    shutil.copy(os.path.join(ROOT, "config", "instance_settings.sh"), root / "config" / "instance_settings.sh")
+    for n in names:
+        (root / "telegram-backup" / "prebuilt" / n).write_text(n)
+    if sums:
+        (root / "telegram-backup" / "prebuilt" / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {n}\n" for n in names))
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (fake / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\necho "STAGE=$TELEGRAM_TOOLS_STAGE"\n')
+    (fake / "uname").write_text(f'#!/bin/sh\necho {machine}\n')
+    for f in ("docker", "uname"):
+        (fake / f).chmod(0o755)
+    (tmp_path / "instance.env").write_text("STACK_LAYOUT=hardened\nMODULES=auth\n")
+    env = {"PATH": f"{fake}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(tmp_path / "instance.env"), "HOME": str(tmp_path)}
+    r = subprocess.run([str(root / "scripts" / "stack"), "build", "telegram-backup"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+TOOLS_AMD64 = ["getmedia-linux-amd64", "getcontacts-linux-amd64", "getchatmembers-linux-amd64"]
+
+
+@pytest.mark.parametrize("machine,names,sums,stage", [
+    ("x86_64", TOOLS_AMD64, True, "tools-prebuilt"),
+    ("aarch64", [n.replace("amd64", "arm64") for n in TOOLS_AMD64], True, "tools-prebuilt"),
+    ("aarch64", TOOLS_AMD64, True, "tools-compile"),                    # another architecture's
+    ("x86_64", TOOLS_AMD64[:2], True, "tools-compile"),                 # one is missing
+    ("x86_64", TOOLS_AMD64, False, "tools-compile"),                    # nothing to check them against
+    ("x86_64", [], True, "tools-compile"),                              # a git checkout, a release without them
+])
+def test_telegram_backup_installs_the_prebuilt_tools_when_they_are_here(tmp_path, machine, names, sums, stage):
+    """setup.sh fetches the release's Go tools into telegram-backup/prebuilt: with all of them for this machine the
+    image installs them (stage tools-prebuilt, no compile, which holds about 3 GB of memory), else it compiles them."""
+    assert _stack_tools(tmp_path, machine, names, sums) == f"STAGE={stage}"
+
+
+def test_the_compose_file_and_the_dockerfile_take_the_stage_scripts_stack_chooses():
+    svc = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))["services"]["telegram-backup"]
+    assert svc["build"]["args"] == {"TOOLS_STAGE": "${TELEGRAM_TOOLS_STAGE:-tools-compile}"}
+    text = open(os.path.join(ROOT, "telegram-backup", "Dockerfile"), encoding="utf-8").read()
+    first_from = text.index("\nFROM ")
+    assert "\nARG TOOLS_STAGE=tools-compile\n" in text[:first_from]          # global: a FROM may use it
+    assert "\nFROM ${TOOLS_STAGE} AS tools\n" in text
+    stages = re.findall(r"^FROM .* AS (tools-\w+)$", text, re.M)
+    assert stages == ["tools-compile", "tools-prebuilt"]
+    prebuilt = text[text.index(" AS tools-prebuilt\n"):text.index("\nFROM ${TOOLS_STAGE}")]
+    assert "PREBUILT=/src/prebuilt /src/tools/build.sh /out" in prebuilt and "golang" not in prebuilt
+    assert "COPY prebuilt/ /src/prebuilt/" in prebuilt and "COPY tools/build.sh /src/tools/build.sh" in prebuilt
+
+
 def test_every_own_image_follows_the_switch():
     own = {n: s["image"] for n, s in SERVICES.items() if "build" in s or "mybot" in s.get("image", "")}
     assert len(own) >= 9

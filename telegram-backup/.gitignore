@@ -3,6 +3,8 @@
 /bin/getmedia
 /bin/getcontacts
 /bin/getchatmembers
+# The release's prebuilt Go tools, fetched by setup.sh (tools/release-build.sh)
+/prebuilt/
 __pycache__/
 # Instance data, never code
 /restore-app/venv/

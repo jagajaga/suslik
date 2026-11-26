@@ -36,6 +36,21 @@ else
   echo "stack: IMAGE_SOURCE must be build or pull (got ${IMAGE_SOURCE})" >&2; exit 1
 fi
 export IMAGE_PREFIX IMAGE_TAG
+
+# The Telegram backup's Go tools: a release ships them prebuilt (contract §6), and setup.sh puts the ones
+# for this machine's architecture in telegram-backup/prebuilt, checked against SHA256SUMS. With them its
+# image installs them (telegram-backup/Dockerfile, stage tools-prebuilt); without them it compiles them,
+# which holds about 3 GB of memory, and its build log says so.
+if [ -z "${TELEGRAM_TOOLS_STAGE:-}" ]; then
+  TELEGRAM_TOOLS_STAGE=tools-compile
+  case "$(uname -m)" in x86_64|amd64) tg_arch=amd64 ;; aarch64|arm64) tg_arch=arm64 ;; *) tg_arch= ;; esac
+  tg_dir="$ROOT/telegram-backup/prebuilt"
+  if [ -n "$tg_arch" ] && [ -s "$tg_dir/SHA256SUMS" ] && [ -f "$tg_dir/getmedia-linux-$tg_arch" ] \
+     && [ -f "$tg_dir/getcontacts-linux-$tg_arch" ] && [ -f "$tg_dir/getchatmembers-linux-$tg_arch" ]; then
+    TELEGRAM_TOOLS_STAGE=tools-prebuilt
+  fi
+fi
+export TELEGRAM_TOOLS_STAGE
 if [ "${1:-}" = image-name ]; then printf '%s/%s:%s\n' "$IMAGE_PREFIX" "${2:?image-name NAME}" "$IMAGE_TAG"; exit 0; fi
 
 if [ "${STACK_LAYOUT:-legacy}" = legacy ]; then

@@ -27,13 +27,21 @@ async function setupUrlFor({exec, repo, tag, prerelease, env}) {
   return url;
 }
 
+// The Telegram backup's prebuilt Go tools, as release-draft.yml ships them (contract §6): without them a 4 GB
+// server compiles them, which holds about 3 GB of memory, and the Telegram sign-in has no image.
+export const TOOL_ASSETS = ['amd64', 'arm64'].flatMap((a) => ['getmedia', 'getcontacts', 'getchatmembers'].map((t) => `${t}-linux-${a}`));
+
 export async function prepareRef({version, runId, repo, repoRoot, outDir, exec = defaultExec, prerelease, sha256File = defaultSha256, env = process.env}) {
   const full = `${version}-e2e.${runId}`;
   const tag = `v${full}`;
   const target = env.GITHUB_SHA || (await exec('git', ['rev-parse', 'HEAD'], {cwd: repoRoot, env: baseEnv(env)})).trim();
-  await exec(path.join(repoRoot, 'scripts/release-assets.sh'), [full, outDir], {env: baseEnv(env, {SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: repo})});
+  const tools = `${outDir}-telegram-tools`;
+  await exec(path.join(repoRoot, 'telegram-backup/tools/release-build.sh'), [tools], {env: baseEnv(env)});
+  await exec(path.join(repoRoot, 'scripts/release-assets.sh'), [full, outDir],
+    {env: baseEnv(env, {SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: repo, TELEGRAM_TOOLS: tools})});
   await exec('gh', ['release', 'create', tag, '--repo', repo, '--prerelease', '--title', tag, '--notes', 'setup-e2e throwaway', '--target', target,
-    path.join(outDir, `suslik-${full}.tar.gz`), path.join(outDir, 'setup.sh'), path.join(outDir, 'SHA256SUMS')], {env: ghEnv(env)});
+    path.join(outDir, `suslik-${full}.tar.gz`), path.join(outDir, 'setup.sh'), path.join(outDir, 'SHA256SUMS'),
+    ...TOOL_ASSETS.map((n) => path.join(outDir, n))], {env: ghEnv(env)});
   return {tag, setupSha256: await sha256File(path.join(outDir, 'setup.sh')), setupUrl: await setupUrlFor({exec, repo, tag, prerelease, env})};
 }
 

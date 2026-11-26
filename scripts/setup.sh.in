@@ -262,24 +262,19 @@ fetch_token() {
   fi
 }
 
-step_fetch() {
-  if [ "$(cat "$CHECKOUT/VERSION" 2>/dev/null || true)" = "$VERSION" ]; then
-    echo "$CHECKOUT is already at $VERSION"
-    return 0
-  fi
-  tarball="suslik-$VERSION.tar.gz"
-  file="$SCRATCH/$tarball"
-  url="https://github.com/$REPO/releases/download/v$VERSION/$tarball"
+# fetch_asset NAME FILE: one asset of this release, the way the tarball comes. With a token (a private
+# repository) through the GitHub API asset URL, the token in a header file (never argv); else the public
+# download URL.
+fetch_asset() {
+  url="https://github.com/$REPO/releases/download/v$VERSION/$1"
   token=$(fetch_token)
   if [ -n "$token" ]; then
-    # Private repository: the token goes in a header file (never argv) and the download goes
-    # through the GitHub API asset URL.
     headers="$SCRATCH/headers"
     ( umask 077; printf 'Authorization: Bearer %s\n' "$token" >"$headers" )
     asset=0
     if [ -z "$DRY" ]; then
       release="$SCRATCH/release.json"
-      curl -fsSL --proto '=https' --tlsv1.2 -H @"$headers" -H 'Accept: application/vnd.github+json' \
+      [ -s "$release" ] || curl -fsSL --proto '=https' --tlsv1.2 -H @"$headers" -H 'Accept: application/vnd.github+json' \
         -o "$release" "https://api.github.com/repos/$REPO/releases/tags/v$VERSION"
       asset=$(python3 -I -c '
 import json, sys
@@ -288,14 +283,25 @@ for a in json.load(open(sys.argv[1])).get("assets", []):
     if a.get("name") == name:
         print(int(a["id"]))
         break
-' "$release" "$tarball")
-      [ -n "$asset" ] || fail_with "the release has no $tarball"
+' "$release" "$1")
+      [ -n "$asset" ] || { printf 'the release has no %s\n' "$1" >"$STEP_MSG"; return 1; }
     fi
     curl -fsSL --proto '=https' --tlsv1.2 -H @"$headers" -H 'Accept: application/octet-stream' \
-      -o "$file" "https://api.github.com/repos/$REPO/releases/assets/$asset"
+      -o "$2" "https://api.github.com/repos/$REPO/releases/assets/$asset"
   else
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$file" "$url"
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$url"
   fi
+}
+
+step_fetch() {
+  if [ "$(cat "$CHECKOUT/VERSION" 2>/dev/null || true)" = "$VERSION" ]; then
+    echo "$CHECKOUT is already at $VERSION"
+    fetch_tools
+    return 0
+  fi
+  tarball="suslik-$VERSION.tar.gz"
+  file="$SCRATCH/$tarball"
+  fetch_asset "$tarball" "$file"
   got=$(sha256sum "$file" | cut -d' ' -f1)
   if [ "$got" != "$TARBALL_SHA256" ]; then
     rm -f "$file"
@@ -306,6 +312,50 @@ for a in json.load(open(sys.argv[1])).get("assets", []):
   if [ -z "$DRY" ] && [ ! -f "$CHECKOUT/scripts/setup_boot.py" ]; then
     fail_with "the release did not unpack as expected (scripts/setup_boot.py is missing)"
   fi
+  fetch_tools
+}
+
+# The Telegram backup's Go tools, prebuilt by the release (contract §6) for this machine's architecture:
+# with them its image installs them instead of compiling them, which holds about 3 GB of memory, more than
+# a 4 GB server has to spare. Each is checked against its line in telegram-backup/prebuilt/SHA256SUMS,
+# which the tarball carries (so the checksum baked in here covers them too). Never a failure of setup:
+# one that is missing or does not match is left out, and the image then compiles them (scripts/stack).
+fetch_tools() {
+  dir="$CHECKOUT/telegram-backup/prebuilt"
+  case $(uname -m) in
+    x86_64 | amd64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) echo "No prebuilt Telegram tools for $(uname -m): its image compiles them"; return 0 ;;
+  esac
+  if [ -n "$DRY" ]; then
+    echo "would fetch getmedia-linux-$arch getcontacts-linux-$arch getchatmembers-linux-$arch into $dir and check them against $dir/SHA256SUMS"
+    return 0
+  fi
+  if [ ! -s "$dir/SHA256SUMS" ]; then
+    echo "This release has no prebuilt Telegram tools: its image compiles them"
+    return 0
+  fi
+  for tool in getmedia getcontacts getchatmembers; do
+    name="$tool-linux-$arch"
+    line=$(grep -E "^[0-9a-f]{64}  $name\$" "$dir/SHA256SUMS" || true)
+    if [ -n "$line" ] && [ -f "$dir/$name" ] && [ "$(sha256sum "$dir/$name" | cut -d' ' -f1)" = "${line%% *}" ]; then
+      continue      # an earlier run fetched it
+    fi
+    rm -f "$dir/$name"
+    if [ -z "$line" ] || ! fetch_asset "$name" "$SCRATCH/$name"; then
+      echo "Could not fetch $name: the Telegram backup's image compiles its tools"
+      : >"$STEP_MSG"
+      rm -f "$SCRATCH/$name"
+      return 0
+    fi
+    if [ "$(sha256sum "$SCRATCH/$name" | cut -d' ' -f1)" != "${line%% *}" ]; then
+      echo "$name does not match its checksum; not using it: the Telegram backup's image compiles its tools"
+      rm -f "$SCRATCH/$name"
+      return 0
+    fi
+    install -m 0755 "$SCRATCH/$name" "$dir/$name"
+  done
+  echo "Fetched the prebuilt Telegram tools for linux/$arch"
 }
 
 # -- hand-over --------------------------------------------------------------------------------

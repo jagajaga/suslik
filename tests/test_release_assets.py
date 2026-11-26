@@ -173,3 +173,49 @@ def test_without_images_lock_there_is_none(fixture_tree, tmp_path, gl_dir):
     assert run(fixture_tree, out, gl_dir).returncode == 0
     with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
         assert f"suslik-{V}/images.lock" not in tar.getnames()
+
+
+# ---- the Telegram backup's prebuilt Go tools (TELEGRAM_TOOLS): assets in SHA256SUMS, their lines in the tarball
+
+TOOL_ASSETS = [f"{t}-linux-{a}" for a in ("amd64", "arm64") for t in ("getmedia", "getcontacts", "getchatmembers")]
+
+
+def _tools(tmp_path, names=TOOL_ASSETS):
+    d = tmp_path / "tools"
+    d.mkdir()
+    for n in names:
+        (d / n).write_bytes(b"\x7fELF " + n.encode())
+    return d
+
+
+def test_the_telegram_tools_are_assets_listed_in_sha256sums_and_pinned_by_the_tarball(fixture_tree, tmp_path, gl_dir):
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, extra={"TELEGRAM_TOOLS": str(_tools(tmp_path))})
+    assert r.returncode == 0, r.stderr
+    assert sorted(os.listdir(out)) == sorted(["SHA256SUMS", f"suslik-{V}.tar.gz", "setup.sh", *TOOL_ASSETS])
+    sums = (out / "SHA256SUMS").read_text().splitlines()
+    for name in TOOL_ASSETS:
+        assert f"{sha(out / name)}  {name}" in sums
+        assert (out / name).read_bytes() == (tmp_path / "tools" / name).read_bytes()
+        assert os.stat(out / name).st_mode & 0o777 == 0o755
+    # the tarball carries the same lines (setup.sh pins the tarball, so it pins the tools too)
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        inside = tar.extractfile(f"suslik-{V}/telegram-backup/prebuilt/SHA256SUMS").read().decode().splitlines()
+    assert inside == [l for l in sums if l.split("  ")[1] in TOOL_ASSETS] and len(inside) == 6
+    assert f"TARBALL_SHA256='{sha(out / f'suslik-{V}.tar.gz')}'" in (out / "setup.sh").read_text()
+
+
+@pytest.mark.parametrize("names,said", [
+    (TOOL_ASSETS[1:], "TELEGRAM_TOOLS has no getmedia-linux-amd64"),
+    (TOOL_ASSETS + ["tdl-linux-amd64"], "not the tools: tdl-linux-amd64"),
+])
+def test_telegram_tools_must_be_exactly_the_six(fixture_tree, tmp_path, gl_dir, names, said):
+    r = run(fixture_tree, tmp_path / "out", gl_dir, extra={"TELEGRAM_TOOLS": str(_tools(tmp_path, names))})
+    assert r.returncode != 0 and said in r.stderr and not (tmp_path / "out").exists()
+
+
+def test_without_telegram_tools_the_tarball_has_no_prebuilt_directory(fixture_tree, tmp_path, gl_dir):
+    out = tmp_path / "out"
+    assert run(fixture_tree, out, gl_dir).returncode == 0
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        assert not any("/telegram-backup/prebuilt" in n for n in tar.getnames())

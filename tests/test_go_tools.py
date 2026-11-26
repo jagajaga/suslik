@@ -67,3 +67,47 @@ def test_an_installation_gets_them_from_its_own_secrets():
     assert "secrets/telegram.env" in service
     installer = (ROOT / "scripts" / "installer.py").read_text(encoding="utf-8")
     assert '"secrets": ["TG_API_ID", "TG_API_HASH",' in installer
+
+
+# ---- a release's prebuilt programs (tools/build.sh PREBUILT; contract §6): checked, installed, nothing compiled
+
+def _prebuilt_build(tmp_path, sums_for=None, missing=()):
+    import hashlib
+    pre, out, stub = tmp_path / "prebuilt", tmp_path / "out", tmp_path / "bin"
+    for d in (pre, out, stub):
+        d.mkdir()
+    lines = []
+    for tool in NAMES:
+        name = f"{tool}-linux-amd64"
+        data = f"#!/bin/sh\necho {tool}\n".encode()
+        if tool not in missing:
+            (pre / name).write_bytes(data)
+        digest = hashlib.sha256((sums_for or {}).get(tool, data)).hexdigest()
+        lines.append(f"{digest}  {name}\n")
+    (pre / "SHA256SUMS").write_text("".join(lines))
+    # a compiler that must not run, and no network: tdl's download is the step after the Go programs
+    (stub / "go").write_text(f"#!/bin/sh\ntouch {tmp_path}/compiled\nexit 1\n")
+    (stub / "curl").write_text("#!/bin/sh\necho 'curl: offline in this test' >&2\nexit 7\n")
+    for f in ("go", "curl"):
+        (stub / f).chmod(0o755)
+    env = {"PATH": f"{stub}:{os.environ['PATH']}", "HOME": str(tmp_path), "PREBUILT": str(pre), "TARGETARCH": "amd64"}
+    r = subprocess.run(["bash", str(TOOLS / "build.sh"), str(out)], capture_output=True, text=True, env=env)
+    return r, out
+
+
+def test_prebuilt_programs_that_match_their_sums_are_installed_and_nothing_is_compiled(tmp_path):
+    r, out = _prebuilt_build(tmp_path)
+    assert "curl: offline in this test" in r.stderr                # it got as far as tdl
+    assert sorted(os.listdir(out)) == sorted(NAMES)
+    assert all(os.access(out / n, os.X_OK) for n in NAMES)
+    assert not (tmp_path / "compiled").exists()
+
+
+@pytest.mark.parametrize("kw,said", [
+    ({"sums_for": {"getcontacts": b"other bytes"}}, "getcontacts-linux-amd64 does not match its sha256"),
+    ({"missing": ("getchatmembers",)}, "no prebuilt getchatmembers-linux-amd64"),
+])
+def test_a_prebuilt_program_that_does_not_match_or_is_missing_fails_the_build(tmp_path, kw, said):
+    r, out = _prebuilt_build(tmp_path, **kw)
+    assert r.returncode != 0 and said in r.stderr and "curl" not in r.stderr
+    assert not (tmp_path / "compiled").exists()

@@ -109,9 +109,17 @@ read and update the session file `tdl` keeps (`session.go` documents its format)
 no `tdl` code; `tdl` itself runs only as a separate program. They present the Telegram
 application named by `TG_API_ID` and `TG_API_HASH` (docs/modules/telegram.md).
 
-It builds `tools/getmedia` and `tools/getcontacts` with Go 1.26.3 (local `go`, else the
-`golang:1.26.3` image) and downloads `tdl` v0.20.3, checking the archive's sha256. The pins
-are at the top of `build.sh`. Building twice gives the same bytes (`make go` checks it).
+It builds `tools/getmedia`, `tools/getcontacts` and `tools/getchatmembers` with the pinned Go
+(local `go`, else the golang image) and downloads `tdl` v0.20.3, checking the archive's sha256.
+The pins are at the top of `build.sh`. Building twice gives the same bytes (`make go` checks it,
+with `tools/release-build.sh`).
+
+A release ships the three Go programs prebuilt for linux/amd64 and linux/arm64 (`<tool>-linux-<arch>`,
+`tools/release-build.sh`, listed in `SHA256SUMS`): compiling them holds about 3 GB of memory, more than
+a 4 GB server has to spare. `setup.sh` fetches the ones for its server into `prebuilt/` and checks them;
+`scripts/stack` then builds the image with `TOOLS_STAGE=tools-prebuilt`, which installs them
+(`PREBUILT=prebuilt tools/build.sh`, checked again) and needs no Go toolchain. Without them the image
+compiles them, and its build log says so.
 
 Container image (not in compose): `docker build -t mybot/telegram-backup:dev telegram-backup/`.
 Mount the repo's `config/` at `/opt/mybot/config` and the data home at its

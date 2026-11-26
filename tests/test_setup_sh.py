@@ -408,3 +408,93 @@ def test_no_public_address_still_names_the_prefix(env, tmp_path):
     r = run(env, CODE)
     assert r.returncode == 0, r.stderr
     assert "setup page as https://k7m2qx-<its IPv4 address with dashes>.sslip.io" in r.stdout
+
+
+# ---- the Telegram backup's prebuilt Go tools (contract §6): fetched for this machine, checked, never fatal
+
+TOOLS = ("getmedia", "getcontacts", "getchatmembers")
+
+
+def _release_with_tools(env, machine="x86_64", tamper=None, token=False):
+    """A real release with the tools (release-assets.sh TELEGRAM_TOOLS); curl serves each asset from it, by its
+    public URL or, with a token, by the API asset id; `tamper` names an asset served with other bytes."""
+    tools = env.tmp / "tools"
+    tools.mkdir()
+    for a in ("amd64", "arm64"):
+        for t in TOOLS:
+            (tools / f"{t}-linux-{a}").write_bytes(f"{t} {a}".encode())
+    tree = env.tmp / "export"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "setup_boot.py").write_text("print('boot')\n")
+    (tree / "scripts" / "setup.sh.in").write_text(open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read())
+    out = env.tmp / "release"
+    e = {**os.environ, "RELEASE_ASSETS_TEST": "1", "RELEASE_ASSETS_EXPORT_DIR": str(tree), "SOURCE_DATE_EPOCH": "1700000000",
+         "SETUP_PAGE_ORIGIN": ORIGIN, "REPO": "owner/repo", "TELEGRAM_TOOLS": str(tools)}
+    r = subprocess.run([os.path.join(ROOT, "scripts", "release-assets.sh"), "1.2.3", str(out)], env=e, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    if tamper:
+        (out / tamper).write_bytes(b"not what SHA256SUMS says")
+    names = sorted(os.listdir(out))
+    assets = ",".join('{"name":"%s","id":%d}' % (n, 100 + i) for i, n in enumerate(names))
+    bindir = env.tmp / "bin"
+    (bindir / "curl").write_text('''#!/bin/sh
+echo "curl $*" >>"$STUB_LOG"
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift; out=$1 ;; -H) shift ;; esac
+  last=$1; shift
+done
+case "$last" in
+  */releases/tags/*) printf '{"assets":[%s]}' >"$out" ;;
+  */releases/assets/*) id=${last##*/}; i=100; for n in %s; do [ "$i" = "$id" ] && cp "%s/$n" "$out" && exit 0; i=$((i + 1)); done; exit 22 ;;
+  */releases/download/*) cp "%s/${last##*/}" "$out" || exit 22 ;;
+esac
+''' % (assets, " ".join(names), out, out))
+    (bindir / "uname").write_text(f"#!/bin/sh\n[ \"$1\" = -m ] && echo {machine} || /bin/uname \"$@\"\n")
+    (bindir / "uname").chmod(0o755)
+    shutil.copy(out / "setup.sh", env.script)
+    os.remove(bindir / "sha256sum")     # the real one
+    extra = {"SUSLIK_DRY_RUN": ""}
+    if token:
+        extra["SUSLIK_FETCH_TOKEN"] = "tok-7"
+    return out, extra
+
+
+@pytest.mark.parametrize("machine,arch,token", [("x86_64", "amd64", False), ("aarch64", "arm64", False), ("x86_64", "amd64", True)])
+def test_the_prebuilt_telegram_tools_of_this_machine_are_fetched_and_checked(env, machine, arch, token):
+    out, extra = _release_with_tools(env, machine, token=token)
+    r = run(env, CODE, extra=extra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    pre = env.tmp / "opt" / "telegram-backup" / "prebuilt"
+    assert sorted(os.listdir(pre)) == sorted(["SHA256SUMS"] + [f"{t}-linux-{arch}" for t in TOOLS])
+    for t in TOOLS:
+        name = f"{t}-linux-{arch}"
+        assert (pre / name).read_bytes() == (out / name).read_bytes() and os.access(pre / name, os.X_OK)
+    assert f"Fetched the prebuilt Telegram tools for linux/{arch}" in r.stdout
+    assert progress(env)[-1] == "fetch done"
+    log = env.log.read_text()
+    if token:
+        assert "releases/download" not in log and log.count("releases/tags/v1.2.3") == 1     # one lookup for all assets
+        assert "tok-7" not in log + r.stdout + r.stderr
+    # a second run finds them checked and fetches nothing
+    env.log.write_text("")
+    r2 = run(env, CODE, extra=extra)
+    assert r2.returncode == 0 and "curl" not in env.log.read_text() and "already at 1.2.3" in r2.stdout
+
+
+def test_a_tool_that_does_not_match_its_checksum_is_not_used_and_setup_goes_on(env):
+    out, extra = _release_with_tools(env, tamper="getcontacts-linux-amd64")
+    r = run(env, CODE, extra=extra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "getcontacts-linux-amd64 does not match its checksum; not using it" in r.stdout
+    pre = env.tmp / "opt" / "telegram-backup" / "prebuilt"
+    assert not (pre / "getcontacts-linux-amd64").exists() and not (pre / "getchatmembers-linux-amd64").exists()
+    assert progress(env)[-1] == "fetch done" and "Paste this address" in r.stdout
+
+
+def test_a_tool_the_release_does_not_have_is_not_fatal(env):
+    out, extra = _release_with_tools(env)
+    os.remove(out / "getmedia-linux-amd64")
+    r = run(env, CODE, extra=extra)
+    assert r.returncode == 0 and "Could not fetch getmedia-linux-amd64" in r.stdout
+    assert not (env.tmp / "state" / "fail.message").exists()
+    assert not os.path.exists(env.tmp / "opt" / "telegram-backup" / "prebuilt" / "getmedia-linux-amd64")

@@ -488,7 +488,15 @@ class Host:
         # takes no build. Setup built the images of every module the apps switch on (scripts/setup_boot.py
         # app_build_targets); a pinned image that is missing is pulled, one of our own that is missing is said plainly.
         stack = os.path.join(self.root, "scripts", "stack")
-        rc, out = self.run([stack, "config", "--format", "json"], timeout=120)
+        # with the profiles of the services asked for: a run-on-demand one (telegram-backup, profile jobs) is in no
+        # profile the switched-on modules name, and `config` leaves it out, so its missing image went unnoticed and
+        # the sign-in failed later without saying why (setup-e2e run 45773963028)
+        try:
+            known = installer.pins.compose_services(self.root)
+        except (OSError, ValueError):
+            known = {}
+        profiles = sorted({p for name in services for p in known.get(name, {}).get("profiles", [])})
+        rc, out = self.run([stack, *[w for p in profiles for w in ("--profile", p)], "config", "--format", "json"], timeout=120)
         try:
             defined = json.loads(out)["services"] if rc == 0 else {}
         except (ValueError, KeyError, TypeError):
