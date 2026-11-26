@@ -3,7 +3,7 @@
 // plain node:http servers on 127.0.0.1. They implement what the setup page and the harness call,
 // and each has "misbehave" knobs so every contract check can be shown to fail. Tests read `state`.
 import http from 'node:http';
-import {randomBytes} from 'node:crypto';
+import {createPublicKey, randomBytes, verify} from 'node:crypto';
 import {MARKER_KEY_NAME} from '../lib/hcloud.mjs';
 import {totp} from '../lib/totp.mjs';
 
@@ -93,6 +93,12 @@ export function defaultResult(url) {
 //   botOffTopic        the bot answers, but not with the word it was asked for
 //   noInboxItem        the inbox never holds the setup-graph-off item
 //   noAssetlinks       /.well-known/assetlinks.json is 404
+//   importOnByDefault  Telegram's history import runs and the memory import has fed episodes before any opt-in
+//   secretUnsignedOk   an unsigned secret change is taken
+//   secretShowsValue   the secrets overview answers a key's value
+//   moduleNotIdempotent switching a module to the state it is in starts a new switch
+//   moduleSwitchFails  every module switch ends failed
+//   telegramNoLink     the Telegram sign-in's QR code comes without its tg://login link
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
 // after start), `state.failed` ({step, message, log_tail}: that step fails, setup is not done),
 // `state.action` ({kind: 'answers'} or a sign-in action: setup is not done until a POST clears it).
@@ -253,6 +259,149 @@ ${mb().landingScript ? '<script>1</script>' : ''}
     return send(res, 200, {messages: rows, hasMore: false, after});
   }
 
+  // Settings ▸ Connections and Secrets on a set-up server (suslik/docs/API.md), enough for lib/connect.mjs: modules
+  // switch after a moment, the Telegram sign-in shows a QR code, signed key changes apply on the next read.
+  const NEEDS = {meetings: ['ELEVENLABS_API_KEY', 'ANTHROPIC_API_KEY'], whatsapp: ['WHATSAPP_DECRYPTION_KEY'], google: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET']};
+  const MODULE_OF = {google: 'gmail', whatsapp: 'whatsapp', telegram: 'telegram', meetings: 'meetings', tailnet: 'tailnet'};
+  const KEY_LABELS = {ANTHROPIC_API_KEY: 'Anthropic API key', OPENAI_API_KEY: 'OpenAI API key', ELEVENLABS_API_KEY: 'ElevenLabs API key', GOOGLE_OAUTH_CLIENT_ID: 'Google OAuth client ID', GOOGLE_OAUTH_CLIENT_SECRET: 'Google OAuth client secret', WHATSAPP_DECRYPTION_KEY: 'WhatsApp backup key', TG_API_ID: 'Telegram api_id', TG_API_HASH: 'Telegram api_hash'};
+  const cx = state.connect = {
+    modules: new Set(), keys: {OPENAI_API_KEY: 'sk-e2e-dry-openai-00000000000000000000'}, changed: {}, busy: null, failed: {}, login: null,
+    devices: [], changes: new Map(), nonces: new Set(), switches: 0,
+  };
+  const deviceOf = (req) => {
+    const t = bearer(req);
+    const i = [...state.tokens.keys()].indexOf(t);
+    return {id: i + 1, name: `device ${i + 1}`};
+  };
+  function connections() {
+    return ['google', 'whatsapp', 'telegram', 'bot', 'meetings', 'tailnet'].map((id) => {
+      const needs = (NEEDS[id] ?? []).filter((k) => !cx.keys[k]);
+      const module = MODULE_OF[id] ? {name: MODULE_OF[id], on: cx.modules.has(MODULE_OF[id])} : null;
+      const login = cx.login && cx.login.id === id ? {...cx.login} : null;
+      let state;
+      if (cx.busy?.id === id) state = 'switching';
+      else if (id === 'meetings' && module.on) state = 'connected';
+      else if (needs.length) state = 'needs_keys';
+      else if (cx.failed[id]) state = 'failed';
+      else state = module?.on ? 'ready' : 'off';
+      let history = null;
+      if (id === 'telegram' || id === 'whatsapp') {
+        const running = login && !['done', 'failed', 'cancelled'].includes(login.state);
+        history = mb().importOnByDefault && id === 'telegram' ? {state: 'importing', message: 'Importing', at: 1}
+          : running ? {state: 'connecting', message: 'Connecting', at: 0} : {state: 'off', message: 'Not imported', at: 0};
+      }
+      return {id, title: id, blurb: '', kind: 'toggle', state, detail: cx.failed[id] ?? '', needs, needsKeys: needs.map((key) => ({key, label: KEY_LABELS[key] ?? 'key'})), module, accounts: [], login, history};
+    });
+  }
+  const overview = () => ({connections: connections(), busy: cx.busy ? {id: cx.busy.id, message: 'Switching…', at: 1} : null});
+  function switchModule(id, on) {
+    cx.switches += 1;
+    cx.busy = {id};
+    delete cx.failed[id];
+    setTimeout(() => {
+      cx.busy = null;
+      if (mb().moduleSwitchFails) cx.failed[id] = 'The switch failed';
+      else if (on) cx.modules.add(MODULE_OF[id]);
+      else cx.modules.delete(MODULE_OF[id]);
+    }, 30);
+  }
+  function connect(req, res, path, body) {
+    const b = body ? JSON.parse(body) : {};
+    if (path === '/api/v1/connect' && req.method === 'GET') return send(res, 200, overview());
+    const mod = path.match(/^\/api\/v1\/connect\/([a-z]+)\/module$/);
+    if (mod && req.method === 'PUT') {
+      const id = mod[1];
+      if (!MODULE_OF[id]) return send(res, 404, {error: 'no switch', code: 'unknown'});
+      if (cx.busy) return send(res, 409, {error: 'busy', code: 'busy'});
+      const needs = (NEEDS[id] ?? []).filter((k) => !cx.keys[k]);
+      if (b.on && needs.length) return send(res, 400, {error: 'needs keys', code: 'needs_keys', needs});
+      if (cx.modules.has(MODULE_OF[id]) !== b.on || mb().moduleNotIdempotent) switchModule(id, b.on);
+      return send(res, 200, connections().find((c) => c.id === id));
+    }
+    if (path === '/api/v1/connect/telegram/login') {
+      if (req.method === 'POST') {
+        if (!cx.modules.has('telegram')) cx.modules.add('telegram');
+        cx.login = {id: 'telegram', state: 'starting', message: 'Asking Telegram for a code…', at: 1};
+        setTimeout(() => {
+          if (cx.login?.state !== 'starting') return;
+          const rows = Array.from({length: 25}, (_, i) => Array.from({length: 25}, (_, j) => ((i * 7 + j * 3) % 2 ? '1' : '0')).join(''));
+          cx.login = {id: 'telegram', state: 'qr', message: 'Open the link in Telegram', at: 2, qr: {size: 25, rows}, expires: Math.floor(Date.now() / 1000) + 30,
+            ...(mb().telegramNoLink ? {} : {link: `tg://login?token=${randomBytes(24).toString('base64url')}`})};
+        }, 30);
+        return send(res, 200, cx.login);
+      }
+      if (!cx.login) return send(res, 404, {error: 'No sign-in ran', code: 'no_login'});
+      if (req.method === 'DELETE') cx.login = {id: 'telegram', state: 'cancelled', message: 'Cancelled', at: 3};
+      return send(res, 200, cx.login);
+    }
+    return send(res, 404, {error: 'not found', code: 'unknown'});
+  }
+  function secretsOverview(req) {
+    const keys = Object.keys(KEY_LABELS);
+    return {
+      generated: 1, panelUrl: null, only: ['keys'], thisDevice: deviceOf(req), devices: cx.devices.map(({id, name}) => ({id, name})),
+      secrets: keys.map((key) => ({key, label: KEY_LABELS[key], set: !!cx.keys[key], last4: cx.keys[key]?.length >= 12 ? cx.keys[key].slice(-4) : null,
+        changed: cx.changed[key] ?? null, ...(mb().secretShowsValue && cx.keys[key] ? {value: cx.keys[key]} : {})})),
+    };
+  }
+  function secretsChange(req, res, b) {
+    let p;
+    try {
+      p = JSON.parse(b.payload);
+    } catch {
+      return send(res, 400, {error: 'bad request', code: 'bad_request'});
+    }
+    const me = deviceOf(req);
+    if (p.device !== me.id) return send(res, 403, {error: 'another device', code: 'wrong_device'});
+    const signed = () => {
+      try {
+        return !!b.sig && verify('sha256', Buffer.from(b.payload, 'utf8'), {key: createPublicKey({key: Buffer.from(b.key, 'base64'), format: 'der', type: 'spki'}), dsaEncoding: 'der'}, Buffer.from(b.sig, 'base64'));
+      } catch {
+        return false;
+      }
+    };
+    if (cx.nonces.has(p.nonce)) return send(res, 409, {error: 'replayed', code: 'replayed'});
+    const done = (ok, message, apply) => {
+      cx.nonces.add(p.nonce);
+      const s = {id: p.id, state: 'done', ok, message, at: 1, ...(apply ? {apply: {state: 'applying', keys: [p.args.key], at: 1, message: 'Saved'}} : {})};
+      cx.changes.set(p.id, s);
+      return send(res, 200, s);
+    };
+    if (p.op === 'device.enroll') {
+      if (!signed()) return send(res, 401, {error: 'not signed', code: 'step_up_invalid'});
+      const now = Math.floor(Date.now() / 30_000);
+      const step = [now, now - 1, now + 1].find((s) => totp(getResult().owner.totp_uri, s * 30) === String(p.args.code));
+      if (step === undefined || step <= (state.totpLastStep ?? 0)) return done(false, 'Not set up: that code is not the one your authenticator shows now');
+      state.totpLastStep = step;
+      cx.devices.push({id: cx.devices.length + 1, name: String(p.args.name), key: b.key});
+      return done(true, 'This device is set up.');
+    }
+    if (p.op !== 'secret.set' && p.op !== 'secret.clear') return send(res, 400, {error: 'unknown op', code: 'unknown_op'});
+    if (!b.sig && !mb().secretUnsignedOk) return send(res, 401, {error: 'confirm first', code: 'step_up_required'});
+    if (b.sig && !cx.devices.some((d) => d.key === b.key)) return send(res, 401, {error: 'not set up', code: 'device_not_enrolled'});
+    if (b.sig && !signed()) return send(res, 401, {error: 'bad signature', code: 'step_up_invalid'});
+    if (!KEY_LABELS[p.args.key]) return done(false, 'No such secret');
+    if (p.op === 'secret.set') cx.keys[p.args.key] = String(p.args.value);
+    else delete cx.keys[p.args.key];
+    cx.changed[p.args.key] = {at: 1, by: `app:${me.name}`};
+    return done(true, 'Saved.', true);
+  }
+  function secrets(req, res, path, body) {
+    if (path === '/api/v1/secrets' && req.method === 'GET') return send(res, 200, secretsOverview(req));
+    if (path === '/api/v1/secrets/changes' && req.method === 'POST') return secretsChange(req, res, JSON.parse(body || '{}'));
+    const m = path.match(/^\/api\/v1\/secrets\/changes\/([a-f0-9]+)$/);
+    if (m && req.method === 'GET') {
+      const s = cx.changes.get(m[1]);
+      if (!s) return send(res, 200, {id: m[1], state: 'waiting'});
+      if (s.apply) s.apply = {...s.apply, state: 'applied', message: 'Saved (nothing needed a restart)'};
+      return send(res, 200, s);
+    }
+    return send(res, 404, {error: 'not found'});
+  }
+  const memoryImport = () => (mb().importOnByDefault
+    ? {state: 'importing', ai: 'api-key', cap: null, sources: [{id: 'telegram', total: 40, done: 12}], episodes: {total: 40, done: 12, left: 28}, estimate: {seconds: null, usd: null}, spent: null, paused_until: null, paused_reason: null, updated: 1}
+    : {state: 'waiting', ai: null, cap: null, sources: [], episodes: {total: 0, done: 0, left: 0}, estimate: {seconds: null, usd: null}, spent: null, paused_until: null, paused_reason: null, updated: null});
+
   const server = http.createServer(async (req, res) => {
     try {
       const u = new URL(req.url, 'http://x');
@@ -286,6 +435,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
         const codes = [-30, 0, 30].map((d) => totp(owner.totp_uri, now + d));
         state.logins.push({username: b.username, deviceName: b.deviceName});
         if (b.username !== owner.username || b.password !== owner.password || !codes.includes(String(b.totp))) return send(res, 401, {error: 'Wrong username, password or code'});
+        state.totpLastStep = Math.floor(now / 30) + [-1, 0, 1][codes.indexOf(String(b.totp))];
         const token = randomBytes(24).toString('hex');
         state.tokens.set(token, `login-${b.deviceName ?? ''}`);
         return send(res, 200, {token, owner: {name: 'Ada Example'}, bot: {name: 'Suslik'}});
@@ -294,7 +444,14 @@ ${mb().landingScript ? '<script>1</script>' : ''}
         if (!authed(req)) return send(res, 401, {error: 'not signed in'});
         if (path.startsWith('/api/v1/chats')) return chats(req, res, path, u.searchParams, body);
         if (path === '/api/v1/graphs') return send(res, 200, {enabled: graphOn(), views: []});
-        if (path === '/api/v1/graphs/health') return graphOn() ? send(res, 200, {ok: true}) : send(res, 503, {error: 'graphs are off'});
+        if (path === '/api/v1/graphs/health') {
+          if (!graphOn()) return send(res, 503, {error: 'graphs are off'});
+          const tg = mb().importOnByDefault ? 12 : 0;
+          return send(res, 200, {view: 'health', sources: [{id: 'telegram', episodes: tg}, {id: 'assistant', episodes: 3}], warnings: []});
+        }
+        if (path === '/api/v1/memory-import' && req.method === 'GET') return send(res, 200, memoryImport());
+        if (path.startsWith('/api/v1/connect')) return connect(req, res, path, body);
+        if (path.startsWith('/api/v1/secrets')) return secrets(req, res, path, body);
         if (path === '/api/v1/inbox') {
           const items = !graphOn() && !mb().noInboxItem
             ? [{id: 'inbox-1', kind: 'setup', title: 'Your knowledge graph is off', dedupeKey: 'setup-graph-off', body: '', priority: 'normal', read: false}]

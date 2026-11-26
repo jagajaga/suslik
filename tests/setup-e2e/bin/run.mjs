@@ -30,6 +30,7 @@ import {worstCaseEur, enforceCap} from '../lib/cost.mjs';
 import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
+import * as connect from '../lib/connect.mjs';
 import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
 import {createVm, diagnose, runSetupCommand, sampleVm, ssh, timings, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
@@ -361,7 +362,7 @@ export function registerResult(secrets, result) {
 
 // The checks every finished setup must pass, in the order contract 5 needs: the landing page pairs
 // once, so the result is read twice first and the status goes 410 only after the pairings.
-async function finishedChecks(X, {page, statusResult, code, expectGraph, log, step, shot}) {
+async function finishedChecks(X, {page, statusResult, code, expectGraph, log, step, shot, connections = false}) {
   // The page's own done:true answer holds what the done screen shows: registered before anything
   // reads that screen, so even a driver error quoting the element is redacted.
   const shown = await step('status-result', () => within(statusResult, 30_000, 'status-result'));
@@ -387,6 +388,17 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   // Last: the one check that needs the AI provider, so a refused AI call leaves every other check run.
   const took = await step('bot-answers', () => checks.botAnswers(d.serverUrl, tokens.android, {...o, ...(X.dry ? {pollMs: 20} : {})}));
   log(`the bot's first answer took ${Math.round(took / 1000)} s`);
+  // Settings ▸ Connections as the paired owner device (lib/connect.mjs): after the bot, since they switch modules and
+  // restart services. The history imports are checked off before anything else and again at the end.
+  if (connections) {
+    const dev = connect.ownerDevice(d.serverUrl, tokens.android, result.owner);
+    const co = {...o, ...(X.dry ? {pollMs: 20, applyTimeoutMs: 5000, switchTimeoutMs: 5000, loginTimeoutMs: 5000} : {})};
+    await step('imports-off', () => connect.importsOff(dev, co));
+    await step('connect-secret', () => connect.secretRoundTrip(dev, co));
+    await step('connect-module', () => connect.moduleToggle(dev, co));
+    await step('connect-telegram', () => connect.telegramLogin(dev, co));
+    await step('imports-still-off', () => connect.importsOff(dev, co));
+  }
   log('all checks on the finished server passed');
   return {...d, result};
 }
@@ -427,7 +439,7 @@ async function scenarioCloud(X, {step, log, shot}) {
     if (!X.dry) for (const line of await probeServer(address).catch(() => ['probe: failed'])) log(line);
     throw e;
   }
-  const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot});
+  const d = await finishedChecks(X, {page, statusResult, code, expectGraph: 'on', log, step, shot, connections: true});
   const host = hostOf(address);
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
   if (!X.dry) await step('extra-key', () => assertExtraKeys(X, opened.carriers, d.result,

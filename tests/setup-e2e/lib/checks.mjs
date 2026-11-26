@@ -27,7 +27,7 @@ export class CheckFailed extends Error {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function context(check, opts = {}) {
+export function context(check, opts = {}) {
   const secrets = opts.secrets ?? NO_SECRETS;
   const doFetch = opts.fetch ?? globalThis.fetch;
   const fail = (detail) => {

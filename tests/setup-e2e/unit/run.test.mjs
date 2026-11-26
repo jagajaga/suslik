@@ -55,6 +55,13 @@ test('dry run of all three scenarios passes against the fakes', {skip, timeout: 
   assert.equal(code, 0, log);
   assert.deepEqual(Object.keys(summary.scenarios).sort(), ['cloud', 'cloud-failure', 'linux']);
   for (const s of Object.values(summary.scenarios)) assert.equal(s.status, 'pass');
+  // the cloud server's Settings ▸ Connections checks (lib/connect.mjs) ran, as the paired owner device
+  for (const n of ['imports-off', 'connect-secret', 'connect-module', 'connect-telegram', 'imports-still-off']) {
+    assert.ok(n in summary.scenarios.cloud.steps, `the cloud scenario ran no ${n} step`);
+  }
+  const cloudFake = fakes.servers.find((f) => f.state.connect.devices.length);
+  assert.ok(cloudFake, 'a device key was set up on the cloud server');
+  assert.equal(cloudFake.state.connect.login?.state, 'cancelled');
   // every server made is labelled and gone again
   assert.ok(fakes.hetzner.state.created.length >= 3);
   const calls = fakes.hetzner.state.calls;
