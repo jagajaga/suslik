@@ -928,6 +928,7 @@ def main(argv=None, env=None, sink=None):
     tiers = load_tier_cache(tier_path)
     owner_names = [self_name, *self_aliases, *_SELF_NAMES]
     deferred = 0
+    sent_before = 0                     # dry run: episodes already in the graph (memory_import.py's "done")
     can_judge = llm_configured(env)
 
     try:
@@ -989,6 +990,9 @@ def main(argv=None, env=None, sink=None):
                     canonical, grounded_msgs, ingested_days=ingested
                 )
 
+                if args.dry_run:           # what of this correspondent is in the graph already
+                    sent_before += max(0, len(F.build_episodes(canonical, grounded_msgs)) - len(episodes))
+
                 if args.max_episodes is not None:
                     episodes = episodes[: max(0, args.max_episodes - total)]
 
@@ -1046,6 +1050,8 @@ def main(argv=None, env=None, sink=None):
         detail = ", ".join(f"{t}={n}" for t, n in sorted(skipped_senders.items()))
         print(f"filtered out {sum(skipped_senders.values())} correspondent(s) by tier: {detail}")
     suffix = "(dry-run)" if args.dry_run else f"ingested ({skipped_total} skipped)"
+    if args.dry_run:
+        print(f"already: {sent_before} episode(s) in the graph")
     print(f"done: {total} episode(s) {suffix}")
     return 0
 

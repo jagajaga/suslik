@@ -140,6 +140,17 @@ def test_dry_run_counts_and_prices_and_sends_nothing(tmp_path, capsys):
     assert "2026-11: 1 episode(s)" in out and "1:1 chats 2, groups 1" in out
 
 
+def test_dry_run_says_what_is_in_the_graph_already(tmp_path, capsys):
+    _, env = _setup(tmp_path)
+    W.main(["--all", "--dry-run"], env=env, sink=FakeSink())
+    assert "already: 0 episode(s) in the graph" in capsys.readouterr().out
+    W.main(["--all", "--max-episodes", "1"], env=env, sink=FakeSink())
+    capsys.readouterr()
+    W.main(["--all", "--dry-run"], env=env, sink=FakeSink())
+    out = capsys.readouterr().out
+    assert "already: 1 episode(s) in the graph" in out and "done: 2 episode(s) (dry-run)" in out
+
+
 def test_dry_run_prices_only_what_reaches_the_llm(tmp_path, capsys):
     wa, env = _setup(tmp_path)
     _note(wa, "Ok", "Ok", "79990009999", "private", [("2026-11-07 10:00", "Ok", "ok")])

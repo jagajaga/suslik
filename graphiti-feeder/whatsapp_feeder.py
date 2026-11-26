@@ -250,7 +250,7 @@ def _build_parser():
     p.add_argument("--until", help="Only days on/before YYYY-MM-DD.")
     p.add_argument("--max-episodes", type=int, default=None, help="Cap episodes this run (cost guard).")
     p.add_argument("--max-cost", type=float, default=None, help="Cap the estimated USD this run (cost guard).")
-    p.add_argument("--dry-run", action="store_true", help="Count episodes and the cost, send nothing.")
+    p.add_argument("--dry-run", action="store_true", help="Count episodes (to send, and already in the graph) and the cost, send nothing.")
     p.add_argument("--write-meta", metavar="OUT", help="HOST step: write group sizes + phone->person to OUT.")
     p.add_argument("--msgstore", action="append", default=[], help="decrypted msgstore.db (with --write-meta).")
     p.add_argument("--people-db", help="people registry DB (with --write-meta).")
@@ -331,6 +331,7 @@ def main(argv=None, env=None, sink=None):
     # Pass 1 (light): which chats are in, and which months each still has to send. Nothing kept but names.
     left_out, todo = [], {}            # todo: month -> [chat index]
     plan = []                          # (WaChat ref, key)
+    sent_before = 0                    # dry run: episodes already in the graph
     for ref in chats:
         c = parse_chat(WaChat(dir_name=ref.dir_name, paths=ref.paths))
         if c.kind != "private":
@@ -342,6 +343,9 @@ def main(argv=None, env=None, sink=None):
         eps = F.build_episodes(c.name, c.messages, since=since, until=until, max_msgs=max_msgs,
                                ingested_days=F.load_dayset(state, key), day_upto=F.load_dayupto(state, key),
                                source="WhatsApp")
+        if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
+            sent_before += max(0, len(F.build_episodes(c.name, c.messages, since=since, until=until, max_msgs=max_msgs,
+                                                       source="WhatsApp")) - len(eps))
         months = {e.day[:7] for e in eps}
         if months:
             plan.append((ref, key))
@@ -487,6 +491,7 @@ def main(argv=None, env=None, sink=None):
         if dry_low:
             print(f"  {dry_low} of them low-content (skipped without the LLM): "
                   f"~${_estimate(total - dry_low, per_ep):.2f} to the LLM")
+        print(f"already: {sent_before} episode(s) in the graph")
         print(f"done: {total} episode(s) (dry-run), estimated ${cost:.2f} at ${per_ep}/episode{left}")
     else:
         print(f"done: {total} episode(s) ingested ({skipped_total} skipped), estimated ${cost:.2f}{left}")

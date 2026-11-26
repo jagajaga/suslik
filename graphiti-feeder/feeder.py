@@ -1110,6 +1110,7 @@ def main(argv=None, env=None, sink=None):
     print(f"discovered {len(chats)} chat(s) under {telegram_dir} (watermark mode: {mode})"
           + (f"; lane {lane[0]}/{lane[1]}" if lane else ""), flush=True)
     busy = 0          # chats left to another feeder that held their namespace
+    sent_before = 0   # dry run: episodes already in the graph
     stopped = None    # why the run stopped early (graceful stop between days)
     held = None       # this chat's namespace lock
     try:
@@ -1148,6 +1149,9 @@ def main(argv=None, env=None, sink=None):
                 after = v if isinstance(v, int) else 0  # guard: ignore a daykey dict if seen in maxts mode
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
                                           after_ts=after, max_msgs=max_msgs)
+            if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
+                sent_before += max(0, len(build_episodes(doc.name, doc.messages, since=since, until=until,
+                                                         max_msgs=max_msgs)) - len(episodes))
             if args.max_episodes is not None:
                 episodes = episodes[: max(0, args.max_episodes - total)]
             if not episodes:
@@ -1297,6 +1301,8 @@ def main(argv=None, env=None, sink=None):
         return 3
 
     suffix = "(dry-run)" if args.dry_run else f"ingested ({skipped_total} skipped)"
+    if args.dry_run:
+        print(f"already: {sent_before} episode(s) in the graph")
     if busy:
         suffix += f"; {busy} chat(s) busy in another feeder"
     if stopped:

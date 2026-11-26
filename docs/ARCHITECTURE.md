@@ -110,8 +110,9 @@ for containers the scheduler starts).
   (`graphiti-feeder/subscription_cap.py`), so a subscription install has the graph on.
 - **The memory import.** Connecting Telegram, WhatsApp or mail starts reading their whole history into the
   graph, under the owner's cap (`MEMORY_IMPORT_CAP`: dollars a day or a month, or a share of the week;
-  `scripts/memory_import.py`). The `memory-import` job counts what is left with the feeders' dry runs; the
-  apps show it from `GET /api/v1/memory-import`.
+  `scripts/memory_import.py`). The `memory-import` job counts, with the feeders' dry runs, what is left and
+  what their watermarks say is in the graph already, and keeps the last count; the apps show it from
+  `GET /api/v1/memory-import`, which serves that count as it is.
 - **Thresholds** tuned for voyage-4-nano's cosines: near-duplicate detection 0.94
   (`graphiti-feeder/fastpath.py`), fact merge 0.90 (`graphiti-feeder/consolidate.py`),
   cross-language topic merge 0.97 (`graph-tools/evidence.py`).

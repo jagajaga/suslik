@@ -287,6 +287,22 @@ def test_dry_run_episode_count(tmp_path):
     assert fs.calls == []  # nothing sent in dry-run
 
 
+def test_dry_run_says_what_is_in_the_graph_already(tmp_path, capsys):
+    vault = _make_vault(tmp_path)
+    _correspondent(vault, "example", "Alice Smith", NOTE_A)
+    gf.main(["--accounts", "example", "--dry-run"], env=_env(tmp_path, vault), sink=FakeSink())
+    first = capsys.readouterr().out
+    assert "already: 0 episode(s) in the graph" in first
+    to_send = int(first.split("done: ")[1].split(" ")[0])
+    sent = FakeSink()
+    gf.main(["--accounts", "example"], env=_env(tmp_path, vault), sink=sent)
+    capsys.readouterr()
+    gf.main(["--accounts", "example", "--dry-run"], env=_env(tmp_path, vault), sink=FakeSink())
+    out = capsys.readouterr().out
+    assert to_send > 0 and len(sent.calls) == to_send
+    assert f"already: {to_send} episode(s) in the graph" in out and "done: 0 episode(s) (dry-run)" in out
+
+
 def test_live_run_sends_episodes_with_correct_namespaces(tmp_path):
     vault = _make_vault(tmp_path)
     _correspondent(vault, "example", "Alice Smith", NOTE_A)
