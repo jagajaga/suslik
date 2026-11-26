@@ -2094,10 +2094,18 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
         a["written7d"] += 1
         if iso_time(r["at"]) >= day_ago:
             a["written24h"] += 1
+    # A source whose module he switched off (a history import he never turned on, or turned off) is not behind:
+    # nothing is meant to come in. Its card says "off", and it is never a warning or an issue.
+    module_of = {g: c["module"] for c in CATALOG for g in c["graph"] if c["module"] not in (None, "extra")}
     warnings, sources = [], []
     for sid, label, _, every in SOURCES:
         a = agg[sid]
         a["inGraph"] = a["episodes"] > 0
+        if sid in module_of and not on(module_of[sid]) and sid != "assistant":
+            if a["episodes"]:
+                a.update(ageDays=None, dataAgeDays=_age_days(now, a["newest"]), status="off")
+                sources.append(a)
+            continue
         if not a["episodes"]:
             if sid in expected:
                 a.update(ageDays=None, dataAgeDays=None, status="stale")
@@ -2125,9 +2133,8 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
         elif age is None or age > every or (data_age is not None and data_age > every + 1):
             a["status"] = "stale"
             warnings.append({"level": "warn", "source": sid,
-                             "text": f"{label}: newest data {a['newest'][:10] or 'none'}"
-                                     + (f" ({int(data_age)} days old)" if data_age is not None else "")
-                                     + f", last import {a['lastWrite'][:10] or 'never'}"})
+                             "text": (f"{label}: {int(data_age)} days behind" if data_age is not None else f"{label}: behind")
+                                     + f" (newest {a['newest'][:10] or 'none'}, last import {a['lastWrite'][:10] or 'never'})"})
         else:
             a["status"] = "ok"
         if sid == "other":
