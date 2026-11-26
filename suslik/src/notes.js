@@ -51,11 +51,26 @@ export function wikiLinks (body) {
   return out;
 }
 
+const INDEX_VERSION = 2;
+const FTS_SCHEMA = "notes_fts USING fts5(path UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2')";
+
 export class Vault {
   constructor ({ root, indexFile = ':memory:', log = () => {} }) {
     this.root = path.resolve(root);
     this.log = log;
+    // Index version 2: a note's search row has the note's rowid, so changing or dropping it is a lookup. Before, it was
+    // found by path, which FTS5 cannot index: every changed note scanned the whole search table (tens of thousands of notes and
+    // 580 MB: 1-23 s per note, the gateway's one thread blocked meanwhile). The index is only a cache of the vault, so an
+    // older one is thrown away (dropping its tables took a minute) and the next reindex reads every note again.
     this.db = new DatabaseSync(indexFile);
+    const v = this.db.prepare('PRAGMA user_version').get().user_version;
+    const old = v < INDEX_VERSION && this.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'notes'").get().n > 0;
+    if (old && indexFile !== ':memory:') {
+      this.db.close();
+      for (const f of [indexFile, `${indexFile}-wal`, `${indexFile}-shm`]) fs.rmSync(f, { force: true });
+      this.db = new DatabaseSync(indexFile);
+      this.log('notes: an index from before note ids was thrown away; the next reindex reads every note again');
+    }
     this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS notes (
         path TEXT PRIMARY KEY, name TEXT NOT NULL, dir TEXT NOT NULL, title TEXT NOT NULL,
@@ -68,7 +83,8 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS links (src TEXT NOT NULL, dst_name TEXT NOT NULL COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS links_dst ON links(dst_name);
       CREATE INDEX IF NOT EXISTS links_src ON links(src);
-      CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(path UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2');`);
+      CREATE VIRTUAL TABLE IF NOT EXISTS ${FTS_SCHEMA};
+      PRAGMA user_version = ${INDEX_VERSION};`);
     this.indexing = null;
   }
 
@@ -94,8 +110,9 @@ export class Vault {
       const upsert = this.db.prepare(`INSERT INTO notes (path, name, dir, title, mtime, size, person_id, meeting_id, date, links)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET name = excluded.name, dir = excluded.dir, title = excluded.title,
         mtime = excluded.mtime, size = excluded.size, person_id = excluded.person_id, meeting_id = excluded.meeting_id, date = excluded.date, links = excluded.links`);
-      const ftsDel = this.db.prepare('DELETE FROM notes_fts WHERE path = ?');
-      const ftsAdd = this.db.prepare('INSERT INTO notes_fts (path, title, body) VALUES (?, ?, ?)');
+      const idOf = this.db.prepare('SELECT rowid AS id FROM notes WHERE path = ?');
+      const ftsDel = this.db.prepare('DELETE FROM notes_fts WHERE rowid = ?');
+      const ftsAdd = this.db.prepare('INSERT INTO notes_fts (rowid, path, title, body) VALUES (?, ?, ?, ?)');
       const linkDel = this.db.prepare('DELETE FROM links WHERE src = ?');
       const linkAdd = this.db.prepare('INSERT INTO links (src, dst_name) VALUES (?, ?)');
       const walk = async (dir) => {
@@ -130,8 +147,9 @@ export class Vault {
           this.db.exec('BEGIN');
           try {
             upsert.run(rel, name, dir, title, mtime, st.size, str(fm.person_id), str(fm.meeting_id), str(fm.date) || dateFromName(name), JSON.stringify(targets.slice(0, 500)));
-            ftsDel.run(rel);
-            ftsAdd.run(rel, title, body);
+            const { id } = idOf.get(rel);
+            ftsDel.run(id);
+            ftsAdd.run(id, rel, title, body);
             linkDel.run(rel);
             for (const t of targets.slice(0, 500)) linkAdd.run(rel, t);
             this.db.exec('COMMIT');
@@ -146,8 +164,9 @@ export class Vault {
       let removed = 0;
       for (const p of known.keys()) {
         if (seen.has(p)) continue;
+        const id = idOf.get(p)?.id;
         this.db.prepare('DELETE FROM notes WHERE path = ?').run(p);
-        ftsDel.run(p);
+        if (id != null) ftsDel.run(id);
         linkDel.run(p);
         removed++;
       }

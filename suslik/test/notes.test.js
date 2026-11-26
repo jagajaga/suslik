@@ -109,3 +109,69 @@ test('notes API: owner session, errors as statuses', async () => {
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/search?q=greg', headers: h })).json().notes.length >= 1, true);
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/person/p_greg', headers: h })).json().mentions.length, 2);
 });
+
+const INVENTED = {
+  'Projects/Lighthouse.md': '# Lighthouse\n\nThe invented lighthouse project, with a keeper named [[Orla Finch]].\n',
+  'People/Orla Finch.md': '---\nperson_id: p_orla\n---\n# Orla Finch\n\nAn invented keeper.\n',
+  'Daily/2031-01-02.md': '# 2031-01-02\n\nPainted the lamp room.\n',
+};
+
+const ftsRows = (v) => v.db.prepare('SELECT COUNT(*) AS n FROM notes_fts').get().n;
+const aligned = (v) => v.db.prepare('SELECT COUNT(*) AS n FROM notes_fts f JOIN notes n ON n.rowid = f.rowid AND n.path = f.path').get().n;
+
+test('vault: a changed or deleted note\'s search row is found by its id, never by scanning for its path', async () => {
+  const root = vaultWith(INVENTED);
+  const v = new Vault({ root });
+  await v.reindex();
+  assert.equal(aligned(v), 3, 'each search row has its note\'s id');
+  // A note in the middle (not the newest row): its new search row must still carry its id.
+  fs.writeFileSync(path.join(root, 'People/Orla Finch.md'), '---\nperson_id: p_orla\n---\n# Orla Finch\n\nNow retired.\n');
+  fs.utimesSync(path.join(root, 'People/Orla Finch.md'), new Date(), new Date(Date.now() + 5000));
+  fs.rmSync(path.join(root, 'Daily/2031-01-02.md'));
+  const sql = [];
+  const prepare = v.db.prepare.bind(v.db);
+  v.db.prepare = (q) => { sql.push(q); return prepare(q); };
+  const r = await v.reindex();
+  v.db.prepare = prepare;
+  assert.deepEqual([r.changed, r.removed], [1, 1]);
+  assert.deepEqual(sql.filter((q) => /notes_fts\s+WHERE\s+path/i.test(q)), [], 'FTS5 cannot index path: such a delete reads the whole table');
+  assert.equal(ftsRows(v), 2);
+  assert.equal(aligned(v), 2);
+  assert.equal(v.search('retired').notes.length, 1);
+  assert.equal(v.search('keeper').notes.length, 1, 'only the lighthouse now');
+  assert.equal(v.search('lamp').notes.length, 0);
+});
+
+test('vault: an index made before note ids is rebuilt once, then kept', async () => {
+  const root = vaultWith(INVENTED);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-notes-idx-')), 'notes-index.sqlite');
+  const first = [];
+  const old = new Vault({ root, indexFile: file, log: (l) => first.push(l) });
+  assert.deepEqual(first.filter((l) => /thrown away/.test(l)), [], 'a new index file is not an old one');
+  await old.reindex();
+  // What the previous version left: search rows with ids of their own, no index version, and (a process that was
+  // killed) its write-ahead log next to it.
+  old.db.exec(`DELETE FROM notes_fts; PRAGMA user_version = 0;
+    INSERT INTO notes_fts (rowid, path, title, body) SELECT rowid + 1000, path, title, 'stale words' FROM notes;`);
+  const wal = fs.readFileSync(`${file}-wal`);
+  old.db.close();
+  fs.writeFileSync(`${file}-wal`, wal);
+
+  const logs = [];
+  const v = new Vault({ root, indexFile: file, log: (l) => logs.push(l) });
+  assert.match(logs.join('\n'), /index from before note ids was thrown away/);
+  assert.equal(ftsRows(v), 0);
+  assert.equal(v.db.prepare('SELECT COUNT(*) AS n FROM notes').get().n, 0, 'a fresh index');
+  const r = await v.reindex();
+  assert.equal(r.changed, 3, 'every note read again');
+  assert.equal(aligned(v), 3);
+  assert.equal(v.search('stale').notes.length, 0);
+  assert.equal(v.search('keeper').notes.length, 2);
+  v.db.close();
+
+  const again = new Vault({ root, indexFile: file, log: (l) => logs.push(l) });
+  assert.equal(logs.filter((l) => /thrown away/.test(l)).length, 1, 'no second rebuild');
+  assert.equal((await again.reindex()).changed, 0);
+  assert.equal(again.search('keeper').notes.length, 2);
+  again.db.close();
+});
