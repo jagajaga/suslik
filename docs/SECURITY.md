@@ -113,7 +113,8 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
   so a module switched on from the apps can bring the network it is the first to use.
 
 No build: on a server that builds its own images (a pre-release, a git checkout), setup builds
-the images of the modules the apps switch on as well, and the connector only checks they are
+the images of the modules the apps switch on as well, one at a time (except the Telegram
+backup's, whose compile needs about 3 GB of memory), and the connector only checks they are
 there.
 
 Known limits of that proxy:

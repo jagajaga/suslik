@@ -203,7 +203,7 @@ def prefetch_refs(root: str = ROOT) -> list[str]:
     refs: list[str] = []
     lock = read_lock(root)
     mine = images_lock.own_images(root)
-    later = set() if lock else set(app_build_targets(root)[1])     # built at setup too (_build_app_images)
+    later = set() if lock else set(app_build_targets(root)[1]) - set(TOO_BIG_TO_BUILD)     # built at setup too
     for service, svc in pins.compose_services(root).items():
         if svc["profiles"] and not set(svc["profiles"]) & set(SETUP_PROFILES) and service not in later:
             continue
@@ -216,6 +216,12 @@ def prefetch_refs(root: str = ROOT) -> list[str]:
             refs += [ref for ref, _ in pins.dockerfile_images(root, os.path.join(build["context"], build["dockerfile"]))]
     pinned = [r for r in refs if re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}", r)]
     return list(dict.fromkeys(pinned))
+
+
+# Images setup does not build for the apps, and why. telegram-backup: compiling its Go tools (gotd's `tg` package) holds
+# about 3 GB of memory on its own, more than a 4 GB server has beside the system (measured on the CI server under a 3 GB cap,
+# GOGC=25 and GOMAXPROCS=1 included).
+TOO_BIG_TO_BUILD = {"telegram-backup": "its Go tools need about 3 GB of memory to compile"}
 
 
 def app_build_targets(root: str = ROOT) -> tuple[list[str], list[str]]:
@@ -643,16 +649,18 @@ class Boot:
 
     def _build_app_images(self) -> None:
         """On a server that builds its own images, also the images of the modules the apps switch on later: the
-        connector (scripts/connector.py) only pulls through the Docker proxy, it cannot build. Not fatal: a module
-        whose image is missing says so when it is switched on."""
+        connector (scripts/connector.py) only pulls through the Docker proxy, it cannot build. One at a time (all at
+        once filled a 4 GB server's memory and swap and it stopped answering: setup-e2e run 45765310482), and
+        never one in TOO_BIG_TO_BUILD. Not fatal: a module whose image is missing says so when it is switched on."""
         profiles, services = app_build_targets(self.root)
-        if not services:
-            return
-        rc, _ = self.command([self.stack, *[w for p in profiles for w in ("--profile", p)], "build", *services],
-                             "building the images of the modules the apps switch on", check=False)
-        if rc != 0:
-            self._log(f"the images of {', '.join(services)} were not all built: switching their modules on from the "
-                      "apps will say so")
+        flags = [w for p in profiles for w in ("--profile", p)]
+        missing = [s for s in services if s in TOO_BIG_TO_BUILD]
+        for service in (s for s in services if s not in TOO_BIG_TO_BUILD):
+            rc, _ = self.command([self.stack, *flags, "build", service], f"building {service}", check=False)
+            if rc != 0:
+                missing.append(service)
+        if missing:
+            self._log(f"not built here: {', '.join(missing)}: switching their modules on from the apps will say so")
 
     def _fetch_locked(self, lock) -> None:
         """The release's own images by digest; one that will not pull is built, and the install log says

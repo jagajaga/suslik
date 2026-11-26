@@ -269,7 +269,8 @@ def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_el
     assert any(n.startswith("zepai/knowledge-graph-mcp:") for n in names)   # graphiti-mcp is built from it
     assert any(n.startswith("node:") for n in names)                        # the Suslik server is built from it
     # what the images of the modules the apps switch on are built from (built at setup too: _build_app_images) ...
-    assert any(n.startswith("rclone/") for n in names) and any(n.startswith("golang:") for n in names)
+    assert any(n.startswith("rclone/") for n in names)
+    assert not any(n.startswith("golang:") for n in names)          # telegram-backup is too big to build at setup
     # ... and nothing of a module a set-up server does not run
     assert not any(n.startswith(p) for n in names for p in ("couchdb:", "authelia/", "denoland/"))
     run, other = set(), set()
@@ -281,7 +282,7 @@ def test_prefetch_pulls_what_a_set_up_server_runs_and_builds_from_and_nothing_el
     # what only other modules run is left out (tailscale stays: the assistant's image copies its CLI; rclone: the
     # media proxy, which the apps' Telegram backup needs, is built from it)
     later = {r for s, svc in pins_mod.compose_services().items()
-             if s in sb.app_build_targets()[1] and svc["build"] and "$" not in svc["build"]["context"]
+             if s in set(sb.app_build_targets()[1]) - set(sb.TOO_BIG_TO_BUILD) and svc["build"] and "$" not in svc["build"]["context"]
              for r, _ in pins_mod.dockerfile_images(sb.ROOT, os.path.join(svc["build"]["context"], svc["build"]["dockerfile"]))}
     assert not {r for r in other - run - later if not r.startswith("tailscale/")} & set(refs)
 
@@ -1017,19 +1018,28 @@ def test_a_server_that_builds_also_builds_what_the_apps_switch_on(tmp_path):
     profiles, services = sb.app_build_targets(str(root))
     assert {"meeting-sync", "telegram-backup", "whatsapp-importer", "graph-ui", "secrets-panel", "media-proxy"} <= set(services)
     assert {"meetings", "jobs", "auth", "media"} <= set(profiles)
-    extra = next(c for c in w.fake.calls if c[0].endswith("scripts/stack") and "build" in c and "meeting-sync" in c)
-    assert extra[extra.index("build") + 1:] == services
-    assert all(["--profile", p] == extra[i:i + 2] for i, p in zip(range(1, 2 * len(profiles), 2), profiles))
-    assert w.fake.index("stack", "build") < w.fake.calls.index(extra) < [i for i, a in enumerate(w.fake.calls) if "--answers" in a][1]
+    # one at a time, never all at once (run 45765310482: a 4 GB server out of memory and swap), and not the one too big
+    builds = [(i, c) for i, c in enumerate(w.fake.calls) if c[0].endswith("scripts/stack") and "build" in c and len(c) > 2
+              and c[-1] in services]
+    assert [c[-1] for _, c in builds] == [s for s in services if s not in sb.TOO_BIG_TO_BUILD]
+    assert "telegram-backup" in services and "telegram-backup" in sb.TOO_BIG_TO_BUILD
+    for _, c in builds:
+        assert c[c.index("build") + 1:] == [c[-1]]
+        assert all(["--profile", p] == c[i:i + 2] for i, p in zip(range(1, 2 * len(profiles), 2), profiles))
+    second_install = [i for i, a in enumerate(w.fake.calls) if "--answers" in a][1]
+    assert w.fake.index("stack", "build") < builds[0][0] and builds[-1][0] < second_install
+    log = (w.private / "logs" / "install.log").read_text()
+    assert "not built here: telegram-backup:" in log
 
 
 def test_a_failed_build_of_the_apps_modules_does_not_fail_setup(tmp_path):
     w, root = _release_world(tmp_path, lock=False)
-    w.fake.rules.insert(0, (lambda a: "build" in a and "meeting-sync" in a, (1, "no space left on device")))
+    w.fake.rules.insert(0, (lambda a: "build" in a and a[-1] == "meeting-sync", (1, "no space left on device")))
     w.boot.install()                                 # no BootError: the install step goes on
     assert len([a for a in w.fake.calls if "--answers" in a]) == 2
+    assert any(a[-1] == "whatsapp-importer" and "build" in a for a in w.fake.calls)     # the next one is still built
     log = (w.private / "logs" / "install.log").read_text()
-    assert "were not all built: switching their modules on from the apps will say so" in log
+    assert "not built here: telegram-backup, meeting-sync: switching their modules on from the apps will say so" in log
 
 
 def test_answers_that_choose_the_image_source_win_over_the_lock(tmp_path):

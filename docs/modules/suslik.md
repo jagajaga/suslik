@@ -53,7 +53,8 @@ with the scheduler's powers (the checkout, the data directory, the Docker proxy)
 `./install secret`, `./install module add` and `./install module login` do, without their questions:
 images are pulled by digest through the proxy, never built, and only the module's new services are
 started. A server that builds its own images (a pre-release has no `images.lock`) built them at setup,
-for every module the apps switch on. A key change recreates only the running services that read the
+one at a time, for every module the apps switch on except the Telegram backup (its Go tools need
+about 3 GB of memory to compile; switching it on there says the image is missing). A key change recreates only the running services that read the
 key; when Docker refuses, the app's message and the connector's log (`scripts/stack logs suslik-connect`)
 say why. Only the Suslik server reaches it, on a network of the two alone (`connect`), with the bearer
 `<data>/suslik/keys/connect.token`. The API: `suslik/docs/API.md`, "Connections". On a server with the
