@@ -1,0 +1,631 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""More connectors for the apps (Settings ▸ Connections ▸ More Connectors, and the setup step's "Add a connector"),
+served by the connector (scripts/connector.py) next to the six connections it already has:
+
+    slack      a Slack workspace, by the User OAuth Token of the owner's own small Slack app (scripts/slack_mcp.py)
+    garmin     the owner's Garmin Connect data for the assistant's garmin skill (garmin-sync/)
+    fireflies  a key that switches a feature on (Settings ▸ Secrets has the key; listed here so it can be found)
+    flights    the same: live flight prices
+    custom     the owner's own MCP servers: a URL and, when it needs one, a header with a key
+
+Where the secrets go (docs/SECURITY.md "Each service gets only its own secrets"): never into secrets.env, never to the
+assistant. A Slack token and a custom server's header value are files (mode 600) under MYBOT_STATE_DIR that only the
+connectors proxy (stack/connectors/proxy.Caddyfile, service connectors-proxy) mounts; it adds them to each request.
+The assistant's gateway gets an MCP server entry without credentials (http://connectors-proxy:8000/...), set with
+`openclaw config set` (OpenClaw reloads MCP servers without a restart). The Garmin login sits in
+MYBOT_STATE_DIR/garmin, which only the scheduler's job (and this connector) reads; the assistant reads the synced store.
+
+Nothing here logs or answers back a value: a token, a password or a header value comes in once and goes to its file.
+Stdlib only; every effect on the machine goes through the connector's Host (tests/test_connectors_more.py).
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PROXY = "connectors-proxy"
+PROXY_URL = f"http://{PROXY}:8000"
+MAX_CUSTOM = 12
+PROBE_TIMEOUT_S = 20
+GARMIN_STEP_S = 60
+
+# A custom server: the name the owner gives it, its address and its header.
+NAME_RE = re.compile(r"^[^\x00-\x1f\x7f<>{}\"\\]{1,40}$")
+ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+PATH_RE = re.compile(r"^/[A-Za-z0-9/_.~%:@!$&'*+,;=-]{0,400}$")
+HEADER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
+VALUE_RE = re.compile(r"^[\x21-\x7e]([\x20-\x7e]{0,4094}[\x21-\x7e])?$")
+# Headers the proxy and the protocol own: a custom server's key never replaces one of them.
+RESERVED = {"host", "content-length", "content-type", "connection", "transfer-encoding", "te", "upgrade", "keep-alive",
+            "cookie", "accept", "accept-encoding", "mcp-session-id", "mcp-protocol-version", "forwarded", "via",
+            "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"}
+
+LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+CODE_RE = re.compile(r"^[0-9]{4,10}$")
+
+
+class Refused(Exception):
+    """Answered as {error, code} with `status` (the connector's own Refused has the same shape)."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.extra = status, code, {}
+
+
+def field(name: str, label: str, secret: bool = False, placeholder: str = "", pattern: str = "", hint: str = "") -> dict:
+    return {"name": name, "label": label, "secret": secret, "placeholder": placeholder, "pattern": pattern, "hint": hint}
+
+
+SLACK_FIELDS = [
+    field("label", "Workspace nickname", placeholder="work", pattern=LABEL_RE.pattern, hint="a-z, 0-9 and _, starting with a letter"),
+    field("token", "User OAuth Token", secret=True, placeholder="xoxp-…", pattern=r"^xoxp-[A-Za-z0-9-]{20,250}$",
+          hint="starts with xoxp-"),
+]
+GARMIN_FIELDS = [
+    field("email", "Garmin email", placeholder="you@example.com", pattern=EMAIL_RE.pattern, hint="the email you sign in to Garmin Connect with"),
+    field("password", "Garmin password", secret=True),
+]
+GARMIN_CODE = [field("code", "Code from Garmin", placeholder="123456", pattern=CODE_RE.pattern, hint="digits")]
+
+# What each connector is, in the order the apps show them. `blurb` says what it adds, `reads` what it can see.
+CATALOG: list[dict] = [
+    {"id": "slack", "title": "Slack", "kind": "form", "multiple": True,
+     "blurb": "Search and read your Slack; it writes only after you approve the text.",
+     "reads": "Reads the channels and messages your Slack account can see.",
+     "steps": ["Open the link: Slack makes a small app for your workspace from Suslik's manifest.",
+               "Install it to your workspace.",
+               "In OAuth & Permissions, copy the User OAuth Token (xoxp-…) and paste it here."]},
+    {"id": "garmin", "title": "Garmin", "kind": "form", "multiple": False,
+     "blurb": "Your sleep, HRV, workouts and a daily health report.",
+     "reads": "Reads your Garmin Connect health data every 30 minutes; changes nothing there.",
+     "steps": ["Sign in with your Garmin Connect email and password.",
+               "If Garmin sends you a code, enter it on the next screen."]},
+    {"id": "fireflies", "title": "Fireflies", "kind": "keys", "multiple": False, "keys": ["FIREFLIES_API_KEY"],
+     "blurb": "Meetings Fireflies recorded become notes.",
+     "reads": "Reads your Fireflies transcripts.",
+     "steps": ["In Fireflies, open Integrations ▸ Fireflies API and copy the API key.", "Set it in Settings ▸ Secrets."]},
+    {"id": "flights", "title": "Flight prices", "kind": "keys", "multiple": False, "keys": ["SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],
+     "blurb": "Live flight prices and the cheapest days to fly.",
+     "reads": "Searches flights for you; books nothing.",
+     "steps": ["Get a SerpApi key (serpapi.com) for live prices, a Travelpayouts token for the cheapest days, or both.",
+               "Set them in Settings ▸ Secrets."]},
+]
+IDS = [c["id"] for c in CATALOG]
+LINKS = {"fireflies": {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"}}
+
+
+# -- talking MCP --------------------------------------------------------------------------------------------------
+
+def _rpc_answer(raw: str) -> dict:
+    """The JSON-RPC answer in a body that is plain JSON or a stream of server-sent events."""
+    text = raw.strip()
+    if text.startswith("{"):
+        return json.loads(text)
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            data = line[5:].strip()
+            if data.startswith("{"):
+                v = json.loads(data)
+                if "result" in v or "error" in v:
+                    return v
+    raise ValueError("no JSON-RPC answer")
+
+
+def probe_mcp(url: str, headers: dict, timeout: float = PROBE_TIMEOUT_S) -> list[str]:
+    """The tool names an MCP server (streamable HTTP) lists, asked as the gateway would: initialize, then tools/list.
+    Raises Refused 422 with a sentence for the owner that never contains a header value."""
+    session = ""
+
+    def post(body: dict) -> tuple[dict | None, str]:
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **headers}
+        if session:
+            h["Mcp-Session-Id"] = session
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=h, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            sid = r.headers.get("Mcp-Session-Id") or session
+            raw = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        return (_rpc_answer(raw) if "id" in body else None), sid
+
+    try:
+        init, session = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "suslik-connect", "version": "1"}}})
+        if not isinstance(init, dict) or "result" not in init:
+            raise Refused(422, "not_mcp", "The server answered, but not as an MCP server")
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools, _ = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        listed = (tools or {}).get("result", {}).get("tools")
+        if not isinstance(listed, list):
+            raise Refused(422, "not_mcp", "The server did not list its tools")
+        return sorted(str(t.get("name", "")) for t in listed if isinstance(t, dict))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise Refused(422, "refused", f"The server refused the request (HTTP {e.code}): check the header and its value") from None
+        if e.code in (404, 405, 406):
+            raise Refused(422, "not_mcp", f"No MCP server answers at this address (HTTP {e.code}). Suslik speaks streamable HTTP; "
+                                          "the address usually ends in /mcp") from None
+        raise Refused(422, "unreachable", f"The server answered HTTP {e.code}") from None
+    except Refused:
+        raise
+    except (TimeoutError, socket.timeout):
+        raise Refused(422, "unreachable", f"The server did not answer within {int(timeout)} seconds") from None
+    except urllib.error.URLError as e:
+        why = e.reason.__class__.__name__ if not isinstance(e.reason, str) else "no connection"
+        if isinstance(e.reason, (TimeoutError, socket.timeout)):
+            raise Refused(422, "unreachable", f"The server did not answer within {int(timeout)} seconds") from None
+        raise Refused(422, "unreachable", f"Could not reach the server ({why})") from None
+    except (ValueError, OSError):
+        raise Refused(422, "not_mcp", "The server's answer is not MCP") from None
+
+
+# Runs inside the gateway's container: the path the assistant takes (gateway → proxy → server). Prints the tool names
+# as JSON, or "ERROR <what>".
+GATEWAY_PROBE = r"""
+import json, sys, urllib.error, urllib.request
+URL = sys.argv[1]
+def post(body, sid=None):
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if sid:
+        h["Mcp-Session-Id"] = sid
+    r = urllib.request.urlopen(urllib.request.Request(URL, data=json.dumps(body).encode(), headers=h), timeout=30)
+    sid = r.headers.get("Mcp-Session-Id") or sid
+    raw = r.read().decode()
+    for line in raw.splitlines():
+        if line.startswith("data:") and ('"result"' in line or '"error"' in line):
+            raw = line[5:]
+    return (json.loads(raw) if raw.strip() else {}), sid
+try:
+    _, sid = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "suslik-check", "version": "1"}}})
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+    tools, _ = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
+    print(json.dumps(sorted(t["name"] for t in tools["result"]["tools"])))
+except urllib.error.HTTPError as e:
+    print("ERROR HTTP", e.code)
+except Exception as e:
+    print("ERROR", type(e).__name__)
+"""
+
+
+def resolve(host: str) -> list[str]:
+    try:
+        return sorted({a[4][0] for a in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)})
+    except (socket.gaierror, UnicodeError, OSError):
+        return []
+
+
+def public_address(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a.is_global and not a.is_multicast
+
+
+def slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24].strip("-")
+    if not s or not s[0].isalpha():
+        s = ("mcp-" + s)[:24].strip("-")
+    return s
+
+
+def shown_url(host: str, path: str) -> str:
+    """The address as the apps show it: a path that may hold a key (a long segment, as some services put one there)
+    is shortened to /…."""
+    parts = [p for p in path.split("/") if p]
+    if len(path) > 40 or any(len(p) > 16 for p in parts):
+        return f"https://{host}/…"
+    return f"https://{host}{path}"
+
+
+def split_url(url: str) -> tuple[str, int, str]:
+    """(host, port, path) of an https address a custom server may have, else Refused 400 saying what is wrong."""
+    u = str(url or "").strip()
+    if len(u) > 500:
+        raise Refused(400, "bad_value", "The address is too long")
+    p = urllib.parse.urlsplit(u)
+    if p.scheme != "https":
+        raise Refused(400, "bad_value", "The address starts with https://")
+    if p.username or p.password or "@" in p.netloc:
+        raise Refused(400, "bad_value", "Put the key in the header, not in the address")
+    if p.query or p.fragment or "?" in u or "#" in u:
+        raise Refused(400, "bad_value", "An address with ?… or #… is not taken: put a key in the header instead")
+    try:
+        host = (p.hostname or "").encode("idna").decode("ascii").lower()
+        port = p.port or 443
+    except (ValueError, UnicodeError):
+        raise Refused(400, "bad_value", "That is not a server address") from None
+    if not HOST_RE.match(host):
+        raise Refused(400, "bad_value", "The address needs a server name, like mcp.example.com")
+    path = p.path or "/"
+    if not PATH_RE.match(path) or "/../" in path + "/" or "/./" in path + "/":
+        raise Refused(400, "bad_value", "The address's path has characters Suslik does not take")
+    return host, port, path
+
+
+# -- the connectors -------------------------------------------------------------------------------------------------
+
+class More:
+    """The catalog's state and its connect/disconnect actions; `conn` is the connector (its Host, project, `up`)."""
+
+    def __init__(self, conn, base: str | None = None):
+        self.conn = conn
+        self.host = conn.host
+        self.base = base or os.environ.get("MYBOT_STATE_DIR") or os.path.join(
+            self.host.settings().get("DATA_DIR", "/nonexistent"), "home", ".local", "state", "suslik")
+        self.lock = threading.Lock()
+        self.garmin_proc = None        # a Garmin sign-in waiting for the code from Garmin's email
+        self.problems: dict[str, tuple[str, float]] = {}   # connector -> (why the last try failed, when)
+        self._slack = None
+
+    # paths
+    def slack_dir(self) -> str:
+        return os.path.join(self.base, "slack")
+
+    def custom_dir(self) -> str:
+        return os.path.join(self.base, "mcp-custom")
+
+    def garmin_dir(self) -> str:
+        return os.path.join(self.base, "garmin")
+
+    def slack(self):
+        if self._slack is None:
+            self._slack = self.conn.load_script("suslik_slack_mcp", "scripts/slack_mcp.py")
+        return self._slack
+
+    # -- what the apps see
+    def state(self) -> dict:
+        have = self.host.secrets()
+        labels = self.conn.key_labels()
+        out = []
+        for spec in CATALOG:
+            c = {k: spec[k] for k in ("id", "title", "kind", "blurb", "reads", "multiple")}
+            c.update(state="off", detail="", accounts=[], fields=[], steps=list(spec["steps"]), link=LINKS.get(spec["id"]),
+                     needsKeys=[])
+            if spec["id"] == "slack":
+                accounts = [{"label": label, "name": f"{m.get('team') or m.get('team_id') or '?'} ({m.get('user') or m.get('user_id') or '?'})"}
+                            for label, m in sorted(self.slack().public_meta(self.slack_dir()).items())]
+                c.update(accounts=accounts, fields=SLACK_FIELDS, link={"title": "Create the Slack app", "url": self.slack_app_link()})
+                if accounts:
+                    c.update(state="connected", detail="Connected: " + ", ".join(a["name"] for a in accounts))
+            elif spec["id"] == "garmin":
+                email = self.garmin_email()
+                with self.lock:
+                    waiting = self.garmin_proc is not None
+                if waiting:
+                    c.update(state="waiting", fields=GARMIN_CODE, detail="Garmin sent you a code: enter it to finish")
+                elif email:
+                    c.update(state="connected", accounts=[{"label": "account", "name": email}], detail=self.garmin_detail(email))
+                else:
+                    c.update(fields=GARMIN_FIELDS)
+            else:
+                keys = spec["keys"]
+                missing = [k for k in keys if not have.get(k)]
+                c["needsKeys"] = [{"key": k, "label": labels.get(k, "key")} for k in missing]
+                if len(missing) < len(keys):
+                    c.update(state="connected", detail="On: " + ", ".join(labels.get(k, "key") for k in keys if have.get(k)))
+            why, at = self.problems.get(spec["id"], ("", 0))
+            if why and c["state"] == "off":
+                c.update(state="failed", detail=why)
+            out.append(c)
+        return {"connectors": out, "custom": self.customs(), "customAvailable": True, "customWhy": ""}
+
+    def slack_app_link(self) -> str:
+        name = (self.host.settings().get("ASSISTANT_NAME") or "Suslik")[:35]
+        return self.slack().create_app_link("", name)
+
+    def garmin_email(self) -> str:
+        try:
+            with open(os.path.join(self.garmin_dir(), "credentials.json"), encoding="utf-8") as f:
+                return str(json.load(f).get("email") or "")
+        except (OSError, ValueError):
+            return ""
+
+    def garmin_detail(self, email: str) -> str:
+        oc = self.host.settings().get("OPENCLAW_CONFIG_DIR") or os.path.join(self.host.root, "openclaw")
+        try:
+            with open(os.path.join(oc, "garmin", "sync-status.json"), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            return f"Connected: {email}; the first sync is running"
+        last = str(st.get("last_ok") or "")
+        return f"Connected: {email}; synced {last[:16].replace('T', ' ')}" if last else f"Connected: {email}; not synced yet"
+
+    def customs(self) -> list[dict]:
+        out = []
+        d = self.custom_dir()
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return out
+        for name in names:
+            if not name.endswith(".json") or not ID_RE.match(name[:-5]):
+                continue
+            try:
+                with open(os.path.join(d, name), encoding="utf-8") as f:
+                    m = json.load(f)
+            except (OSError, ValueError):
+                continue
+            host = str(m.get("host") or "")
+            out.append({"id": name[:-5], "name": str(m.get("name") or name[:-5]), "url": shown_url(host, str(m.get("path") or "/")),
+                        "host": host, "header": str(m.get("header") or ""), "state": "connected" if m.get("ok") else "failed",
+                        "detail": str(m.get("detail") or ""), "tools": int(m.get("tools") or 0), "at": int(m.get("at") or 0)})
+        return out
+
+    # -- connect and disconnect
+    def connect(self, cid: str, values) -> dict:
+        if cid not in IDS:
+            raise Refused(404, "unknown", "No such connector")
+        values = values if isinstance(values, dict) else {}
+        values = {k: v for k, v in values.items() if isinstance(k, str) and isinstance(v, str) and len(v) <= 4096}
+        spec = next(c for c in CATALOG if c["id"] == cid)
+        if spec["kind"] == "keys":
+            raise Refused(400, "bad_request", "Set its key in Settings ▸ Secrets")
+        self.problems.pop(cid, None)
+        if cid == "slack":
+            self._slack_link(values)
+        elif cid == "garmin":
+            self._garmin(values)
+        return self.one(cid)
+
+    def disconnect(self, cid: str, account: str = "") -> dict:
+        if cid not in IDS:
+            raise Refused(404, "unknown", "No such connector")
+        self.problems.pop(cid, None)
+        if cid == "slack":
+            if not LABEL_RE.match(account or ""):
+                raise Refused(400, "bad_request", "Say which workspace")
+            self.slack().unlink(account, self.slack_dir())
+            self._gateway_server(self.slack().server_name(account), None)
+            self._restart_proxy()
+            self.conn.log(f"more: slack workspace {account} disconnected")
+        elif cid == "garmin":
+            with self.lock:
+                proc, self.garmin_proc = self.garmin_proc, None
+            if proc:
+                proc.kill()
+            for name in ("credentials.json", "tokens"):
+                p = os.path.join(self.garmin_dir(), name)
+                if os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    self.host.remove(p)
+            self._module("garmin", False)
+            self.conn.log("more: garmin disconnected (its synced data is kept)")
+        else:
+            raise Refused(400, "bad_request", "Clear its key in Settings ▸ Secrets")
+        return self.one(cid)
+
+    def one(self, cid: str) -> dict:
+        return next(c for c in self.state()["connectors"] if c["id"] == cid)
+
+    def _module(self, name: str, on: bool) -> None:
+        mods = [m.strip() for m in self.host.settings().get("MODULES", "").split(",") if m.strip()]
+        new = [m for m in mods if m != name] + ([name] if on else [])
+        if new != mods:
+            self.host.set_settings({"MODULES": ",".join(new)})
+
+    # slack
+    def _slack_link(self, values: dict) -> None:
+        label, token = values.get("label", "").strip(), values.get("token", "").strip()
+        if not LABEL_RE.match(label):
+            raise Refused(400, "bad_value", "Workspace nickname: a-z, 0-9 and _, starting with a letter (up to 16)")
+        if not self.slack().USER_TOKEN_RE.match(token):
+            raise Refused(400, "bad_value", "User OAuth Token: it starts with xoxp-")
+        self._dirs()
+        try:
+            meta = self.slack().link_token(label, token, self.slack_dir())
+        except ValueError as e:
+            raise Refused(422, "refused", f"Slack did not take the token: {str(e)[:120]}") from None
+        self.conn.log(f"more: slack workspace {label} linked ({len(meta.get('scopes') or [])} scopes)")
+        self._restart_proxy()
+        why = self._gateway_server(self.slack().server_name(label), self.slack().server_config(label, True))
+        if why:
+            self.slack().forget(label, self.slack_dir())
+            self._restart_proxy()
+            raise Refused(502, "connector_error", why)
+
+    # garmin
+    def _garmin(self, values: dict) -> None:
+        with self.lock:
+            proc = self.garmin_proc
+        if proc is not None and "code" in values:
+            code = values["code"].strip()
+            if not CODE_RE.match(code):
+                raise Refused(400, "bad_value", "The code from Garmin is digits")
+            proc.write(code + "\n")
+            return self._garmin_follow(proc)
+        if proc is not None:
+            proc.kill()
+            with self.lock:
+                self.garmin_proc = None
+        email, password = values.get("email", "").strip(), values.get("password", "")
+        if not EMAIL_RE.match(email):
+            raise Refused(400, "bad_value", "Garmin email: the address you sign in to Garmin Connect with")
+        if not password or len(password) > 256 or "\n" in password or "\r" in password:
+            raise Refused(400, "bad_value", "Garmin password: type it")
+        self._dirs()
+        proc = self.host.spawn(self.garmin_argv())
+        proc.write(json.dumps({"email": email, "password": password}) + "\n")
+        self._garmin_follow(proc)
+
+    def garmin_argv(self) -> list[str]:
+        return ["python3", os.path.join(self.host.root, "garmin-sync", "login.py"), "--state", self.garmin_dir()]
+
+    def _garmin_follow(self, proc) -> None:
+        """Read the helper's lines until it is done, fails, or asks for the emailed code."""
+        buf, end = "", self.host.now() + GARMIN_STEP_S
+        while True:
+            chunk = proc.read(1.0)
+            if chunk is None:
+                break
+            buf += chunk
+            lines = buf.split("\n")
+            buf = lines.pop()
+            for line in lines:
+                try:
+                    step = json.loads(line)
+                except ValueError:
+                    continue            # the library's own output: not ours to pass on (it may name the account)
+                state = step.get("state") if isinstance(step, dict) else None
+                if state == "code":
+                    with self.lock:
+                        self.garmin_proc = proc
+                    return
+                if state == "done":
+                    with self.lock:
+                        self.garmin_proc = None
+                    proc.wait(10)
+                    self._module("garmin", True)
+                    self.conn.log("more: garmin signed in")
+                    threading.Thread(target=self._garmin_first_sync, daemon=True).start()
+                    return
+                if state == "failed":
+                    with self.lock:
+                        self.garmin_proc = None
+                    proc.wait(10)
+                    why = str(step.get("message") or "Garmin did not sign in")[:200]
+                    self.problems["garmin"] = (why, self.host.now())
+                    raise Refused(422, "refused", why)
+            if self.host.now() > end:
+                break
+        with self.lock:
+            self.garmin_proc = None
+        proc.kill()
+        self.problems["garmin"] = ("Garmin did not answer in time; try again", self.host.now())
+        raise Refused(422, "unreachable", "Garmin did not answer in time; try again")
+
+    def _garmin_first_sync(self) -> None:
+        rc, _ = self.host.run([os.path.join(self.host.root, "scripts", "garmin-sync.sh")], timeout=3600)
+        self.conn.log(f"more: garmin first sync {'done' if rc == 0 else f'exit {rc}'}")
+
+    # custom MCP servers
+    def add_custom(self, body) -> dict:
+        b = body if isinstance(body, dict) else {}
+        name = " ".join(str(b.get("name") or "").split())
+        if not NAME_RE.match(name):
+            raise Refused(400, "bad_value", "Name: up to 40 letters, digits and spaces")
+        host, port, path = split_url(str(b.get("url") or ""))
+        header, value = str(b.get("header") or "").strip(), str(b.get("value") or "")
+        if value and value != value.strip():
+            value = value.strip()
+        if value:
+            if not HEADER_RE.match(header) or header.lower() in RESERVED or header.lower().startswith("proxy-"):
+                raise Refused(400, "bad_value", "Header: a header name like Authorization or X-Api-Key")
+            if not VALUE_RE.match(value):
+                raise Refused(400, "bad_value", "Value: one line of printable characters")
+        else:
+            header = ""
+        cid = slug(name)
+        have = {c["id"] for c in self.customs()}
+        if cid in have:
+            raise Refused(409, "exists", f"There is a connector named {name} already: remove it first, or pick another name")
+        if len(have) >= MAX_CUSTOM:
+            raise Refused(409, "busy", f"Up to {MAX_CUSTOM} of your own servers; remove one first")
+        addresses = self.host.resolve(host)
+        if not addresses:
+            raise Refused(422, "unreachable", f"No server is called {host}")
+        if not all(public_address(a) for a in addresses):
+            raise Refused(422, "private", "That address is in a private network: Suslik adds servers on the internet only")
+        origin = f"https://{host}" + (f":{port}" if port != 443 else "")
+        tools = self.host.probe_mcp(origin + path, {header: value} if value else {})
+        self._dirs()
+        d = self.custom_dir()
+        if value:
+            self.write_private(os.path.join(d, f"{cid}.value"), value)        # no newline: sent as is
+        upstream = f"https://{host}:{port}"
+        route = (f"import custom_server {cid} {upstream} {path} {host} {header}\n" if value
+                 else f"import custom_open {cid} {upstream} {path} {host}\n")
+        meta = {"id": cid, "name": name, "host": host, "port": port, "path": path, "header": header,
+                "at": int(self.host.now()), "tools": len(tools), "ok": True, "detail": f"Connected: {len(tools)} tools"}
+        self.write_private(os.path.join(d, f"{cid}.json"), json.dumps(meta, indent=2))
+        self.write_private(os.path.join(d, f"{cid}.caddy"), route)
+        self._restart_proxy()
+        server = {"url": f"{PROXY_URL}/x/{cid}/mcp", "transport": "streamable-http", "enabled": True, "requestTimeoutMs": 60000}
+        why = self._gateway_server(f"custom-{cid}", server)
+        if why:
+            self._forget_custom(cid)
+            self._restart_proxy()
+            raise Refused(502, "connector_error", why)
+        self.conn.log(f"more: custom MCP server {cid} added ({len(tools)} tools)")
+        return next(c for c in self.customs() if c["id"] == cid)
+
+    def remove_custom(self, cid: str) -> dict:
+        if not ID_RE.match(cid or "") or cid not in {c["id"] for c in self.customs()}:
+            raise Refused(404, "unknown", "No such server")
+        self._gateway_server(f"custom-{cid}", None)
+        self._forget_custom(cid)
+        self._restart_proxy()
+        self.conn.log(f"more: custom MCP server {cid} removed")
+        return {"ok": True}
+
+    def _forget_custom(self, cid: str) -> None:
+        for ext in ("caddy", "value", "json"):
+            self.host.remove(os.path.join(self.custom_dir(), f"{cid}.{ext}"))
+
+    # -- the machine
+    def _dirs(self) -> None:
+        for d in (self.slack_dir(), self.custom_dir(), self.garmin_dir()):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+
+    @staticmethod
+    def write_private(path: str, data: str) -> None:
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _restart_proxy(self) -> None:
+        """The proxy reads a key on every request, but a new route needs a restart (it takes a second). Starts it
+        when it is not running yet (a server set up before it existed)."""
+        why = self.conn.up([PROXY])
+        if why:
+            raise Refused(502, "connector_error", f"The connectors proxy did not start: {why}")
+        rc, _ = self.host.run([self.conn.stack_path(), "restart", PROXY], timeout=120)
+        if rc != 0:
+            raise Refused(502, "connector_error", "The connectors proxy did not restart")
+        time.sleep(self.conn.settle_s)
+
+    def _gateway_server(self, name: str, server: dict | None) -> str:
+        """Add (server) or remove (None) the assistant's MCP server `name`, then check it from inside the assistant's
+        container: '' when done, else why not. OpenClaw validates the entry and reloads MCP servers without a restart."""
+        gw = f"{self.conn.project()}-openclaw-gateway-1"
+        path = f"mcp.servers.{name}"
+        if server is None:
+            rc, _ = self.host.run(["docker", "exec", gw, "openclaw", "config", "unset", path], timeout=60)
+            if rc != 0:
+                self.host.run(["docker", "exec", gw, "openclaw", "config", "set", f"{path}.enabled", "false", "--strict-json"],
+                              timeout=60)
+            return ""
+        rc, out = self.host.run(["docker", "exec", gw, "openclaw", "config", "set", path,
+                                 json.dumps(server, separators=(",", ":")), "--strict-json"], timeout=60)
+        if rc != 0:
+            self.conn.log(f"more: openclaw config set {path}: exit {rc}")
+            return "The assistant did not take the new server (its settings refused it)"
+        rc, out = self.host.run(["docker", "exec", "-i", gw, "python3", "-", server["url"]], input=GATEWAY_PROBE, timeout=90)
+        last = (out or "").strip().splitlines()[-1:] or [""]
+        try:
+            tools = json.loads(last[0])
+            ok = isinstance(tools, list)
+        except ValueError:
+            ok = False
+        if not ok:
+            self.conn.log(f"more: {name} from the gateway: {last[0][:80]}")
+            self.host.run(["docker", "exec", gw, "openclaw", "config", "unset", path], timeout=60)
+            return "The assistant could not reach the server through the connectors proxy; try again in a minute"
+        return ""

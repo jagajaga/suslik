@@ -1,0 +1,551 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/connectors_more.py: the apps' "Add a connector" catalog (Slack, Garmin, keys) and the owner's own MCP
+servers, without Docker, Slack or Garmin. What must hold: a key or password goes to its own mode-600 file and nowhere
+else (not the answer, the log, the route or the assistant's config); the assistant gets an MCP entry naming only the
+connectors proxy; an address that is not a public https server is refused before anything is written; a failed step
+leaves nothing behind."""
+import importlib.util
+import json
+import os
+import stat
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("connector_for_more", os.path.join(ROOT, "scripts", "connector.py"))
+C = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(C)
+M = C.more_mod
+
+SECRET = "Bearer sk-live-7f3a9c1d2e4b5a6f"
+
+
+class Host(C.Host):
+    def __init__(self, tmp):
+        super().__init__("/srv/suslik")
+        self._secrets = {}
+        self._settings = {"MODULES": "suslik", "COMPOSE_PROJECT_NAME": "bot", "DATA_DIR": str(tmp / "data"),
+                          "OPENCLAW_CONFIG_DIR": str(tmp / "openclaw")}
+        self.ran, self.inputs, self.procs = [], [], []
+        self.answers = {}             # a word of the argv -> (rc, out)
+        self.addresses = {"mcp.example.com": ["93.184.215.14"]}
+        self.tools = ["create_issue", "search"]
+        self.probed = []
+        self.t = 1_800_000_000.0
+
+    def now(self):
+        return self.t
+
+    def run(self, argv, input=None, timeout=1800):
+        self.ran.append(list(argv))
+        self.inputs.append(input)
+        if argv[:2] == ["docker", "exec"] and "python3" in argv:
+            return self.answers.get("probe", (0, json.dumps(self.tools)))
+        for word, answer in self.answers.items():
+            if word in argv:
+                return answer
+        return 0, ""
+
+    def spawn(self, argv, use_pty=False):
+        self.ran.append(list(argv))
+        return self.procs.pop(0)
+
+    def secrets(self):
+        return dict(self._secrets)
+
+    def settings(self):
+        return dict(self._settings)
+
+    def set_settings(self, values):
+        self._settings.update(values)
+
+    def resolve(self, host):
+        return self.addresses.get(host, [])
+
+    def probe_mcp(self, url, headers):
+        self.probed.append((url, dict(headers)))
+        if isinstance(self.tools, Exception):
+            raise self.tools
+        return list(self.tools)
+
+
+class Proc:
+    """The Garmin helper: what it prints, step by step; what it was told."""
+
+    def __init__(self, *steps):
+        self.steps = [json.dumps(s) + "\n" if isinstance(s, dict) else s for s in steps]
+        self.written, self.killed = [], False
+
+    def read(self, timeout):
+        if self.steps:
+            s = self.steps[0]
+            if s == "WAIT":                     # nothing more until something is written
+                return ""
+            self.steps.pop(0)
+            return s
+        return None
+
+    def write(self, text):
+        self.written.append(text)
+        if self.steps and self.steps[0] == "WAIT":
+            self.steps.pop(0)
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=30):
+        return 0
+
+
+@pytest.fixture
+def host(tmp_path):
+    return Host(tmp_path)
+
+
+@pytest.fixture
+def conn(host, tmp_path):
+    logs = []
+    c = C.Connector(host, state_dir=str(tmp_path / "connect"), log=logs.append, more_dir=str(tmp_path / "state"))
+    c.settle_s = 0
+    c.logs = logs
+    return c
+
+
+def gateway_calls(host):
+    return [a for a in host.ran if a[:2] == ["docker", "exec"] and "openclaw" in a]
+
+
+def mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+# -- the catalog --------------------------------------------------------------------------------------------------
+
+def test_the_catalog_names_each_connector_with_what_it_adds_and_reads(conn, host):
+    host._secrets = {"SERPAPI_KEY": "serp-value-0000000000001234"}
+    more = conn.state()["more"]
+    assert [c["id"] for c in more["connectors"]] == ["slack", "garmin", "fireflies", "flights"]
+    for c in more["connectors"]:
+        assert c["title"] and c["blurb"] and c["reads"] and c["steps"] and c["kind"] in ("form", "keys")
+    slack, garmin, fireflies, flights = more["connectors"]
+    assert slack["state"] == "off" and slack["multiple"] is True and [f["name"] for f in slack["fields"]] == ["label", "token"]
+    assert next(f for f in slack["fields"] if f["name"] == "token")["secret"] is True
+    assert slack["link"]["url"].startswith("https://api.slack.com/apps?new_app=1&manifest_json=")
+    manifest = json.loads(__import__("urllib.parse").parse.parse_qs(slack["link"]["url"].split("?", 1)[1])["manifest_json"][0])
+    assert "redirect_urls" not in manifest["oauth_config"] and manifest["settings"]["is_mcp_enabled"] is True
+    assert garmin["state"] == "off" and [f["name"] for f in garmin["fields"]] == ["email", "password"]
+    assert fireflies["state"] == "off" and fireflies["needsKeys"] == [{"key": "FIREFLIES_API_KEY", "label": "Fireflies API key"}]
+    assert flights["state"] == "connected" and flights["needsKeys"] == [{"key": "TRAVELPAYOUTS_TOKEN", "label": "Travelpayouts API token"}]
+    assert "serp-value" not in json.dumps(more)
+    assert more["custom"] == [] and more["customAvailable"] is True
+
+
+def test_a_key_connector_is_connected_in_secrets_not_here(conn):
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("fireflies", {"key": "x"})
+    assert e.value.status == 400
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("teleport", {})
+    assert e.value.status == 404
+
+
+# -- the owner's own MCP servers ----------------------------------------------------------------------------------
+
+def test_a_custom_server_is_checked_then_given_to_the_assistant_without_its_key(conn, host, tmp_path):
+    out = conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "Authorization", "value": SECRET})
+    assert out == {"id": "linear", "name": "Linear", "url": "https://mcp.example.com/mcp", "host": "mcp.example.com",
+                   "header": "Authorization", "state": "connected", "detail": "Connected: 2 tools", "tools": 2, "at": int(host.t)}
+    assert host.probed == [("https://mcp.example.com/mcp", {"Authorization": SECRET})]
+    d = tmp_path / "state" / "mcp-custom"
+    assert mode(d) == 0o700
+    assert (d / "linear.value").read_text() == SECRET and mode(d / "linear.value") == 0o600       # no newline
+    assert (d / "linear.caddy").read_text() == \
+        "import custom_server linear https://mcp.example.com:443 /mcp mcp.example.com Authorization\n"
+    assert mode(d / "linear.caddy") == 0o600 and mode(d / "linear.json") == 0o600
+    # the proxy is started and restarted for the new route, then the assistant gets the entry
+    stack = "/srv/suslik/scripts/stack"
+    assert [stack, "up", "-d", "--no-build", "--no-deps", "connectors-proxy"] in host.ran
+    assert [stack, "restart", "connectors-proxy"] in host.ran
+    calls = gateway_calls(host)
+    assert calls[0][:7] == ["docker", "exec", "bot-openclaw-gateway-1", "openclaw", "config", "set", "mcp.servers.custom-linear"]
+    assert json.loads(calls[0][7]) == {"url": "http://connectors-proxy:8000/x/linear/mcp", "transport": "streamable-http",
+                                       "enabled": True, "requestTimeoutMs": 60000}
+    probe = next(a for a in host.ran if "python3" in a)
+    assert probe[-1] == "http://connectors-proxy:8000/x/linear/mcp"
+    # the key is in exactly one file
+    everywhere = json.dumps([host.ran, conn.logs, out, conn.state()]) + (d / "linear.json").read_text() + (d / "linear.caddy").read_text()
+    assert "sk-live" not in everywhere
+    assert conn.state()["more"]["custom"] == [out]
+
+
+def test_a_server_without_a_key_has_an_open_route_and_no_key_file(conn, tmp_path):
+    out = conn.more.add_custom({"name": "Docs search", "url": "https://mcp.example.com/", "header": "Authorization", "value": ""})
+    d = tmp_path / "state" / "mcp-custom"
+    assert out["id"] == "docs-search" and out["header"] == ""
+    assert (d / "docs-search.caddy").read_text() == "import custom_open docs-search https://mcp.example.com:443 / mcp.example.com\n"
+    assert not (d / "docs-search.value").exists()
+
+
+@pytest.mark.parametrize("body, why", [
+    ({"url": "http://mcp.example.com/mcp"}, "https://"),
+    ({"url": "https://mcp.example.com/mcp?key=abc"}, "header"),
+    ({"url": "https://user:pw@mcp.example.com/mcp"}, "header"),
+    ({"url": "https://localhost/mcp"}, "server name"),
+    ({"url": "https://10.0.0.7/mcp"}, "server name"),
+    ({"url": "https://mcp.example.com/a b"}, "path"),
+    ({"url": "https://mcp.example.com/{file./etc/passwd}"}, "path"),
+    ({"header": "Host"}, "Header"),
+    ({"header": "Proxy-Authorization"}, "Header"),
+    ({"header": "X Api"}, "Header"),
+    ({"value": "Bearer a\nInjected: b"}, "Value"),
+    ({"name": ""}, "Name"),
+    ({"name": "a{b}"}, "Name"),
+])
+def test_a_bad_form_is_refused_before_anything_is_written(conn, host, tmp_path, body, why):
+    full = {"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "Authorization", "value": SECRET, **body}
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom(full)
+    assert e.value.status == 400 and why in str(e.value)
+    assert "sk-live" not in str(e.value)
+    assert host.probed == [] and host.ran == [] and not (tmp_path / "state" / "mcp-custom").exists()
+
+
+@pytest.mark.parametrize("addresses", [["10.1.2.3"], ["127.0.0.1"], ["93.184.215.14", "192.168.1.5"], ["::1"],
+                                       ["::ffff:10.0.0.1"], ["169.254.169.254"], ["100.64.0.1"], ["fd00::1"]])
+def test_a_name_that_points_into_a_private_network_is_refused(conn, host, addresses):
+    host.addresses["mcp.example.com"] = addresses
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp"})
+    assert e.value.status == 422 and e.value.code == "private" and host.probed == []
+
+
+def test_an_unknown_name_and_a_server_that_does_not_answer_are_refused(conn, host, tmp_path):
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "X", "url": "https://nowhere.example.com/mcp"})
+    assert e.value.status == 422 and "nowhere.example.com" in str(e.value)
+    host.tools = M.Refused(422, "refused", "The server refused the request (HTTP 401): check the header and its value")
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "Authorization", "value": SECRET})
+    assert "HTTP 401" in str(e.value)
+    assert not (tmp_path / "state" / "mcp-custom").exists() and gateway_calls(host) == []
+
+
+def test_when_the_assistant_refuses_the_entry_nothing_stays(conn, host, tmp_path):
+    host.answers["set"] = (1, "Config validation failed")
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "Authorization", "value": SECRET})
+    assert e.value.status == 502 and "refused" in str(e.value)
+    assert os.listdir(tmp_path / "state" / "mcp-custom") == []
+    assert conn.state()["more"]["custom"] == []
+
+
+def test_when_the_assistant_cannot_reach_it_through_the_proxy_the_entry_is_taken_back(conn, host, tmp_path):
+    host.answers["probe"] = (0, "ERROR HTTP 502")
+    with pytest.raises(M.Refused):
+        conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "Authorization", "value": SECRET})
+    assert ["docker", "exec", "bot-openclaw-gateway-1", "openclaw", "config", "unset", "mcp.servers.custom-linear"] in host.ran
+    assert os.listdir(tmp_path / "state" / "mcp-custom") == []
+
+
+def test_a_name_is_taken_once_and_there_is_a_limit(conn, host):
+    conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp"})
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "linear!", "url": "https://mcp.example.com/mcp"})
+    assert e.value.status == 409
+    for n in range(M.MAX_CUSTOM - 1):
+        conn.more.add_custom({"name": f"Server {n}", "url": "https://mcp.example.com/mcp"})
+    with pytest.raises(M.Refused) as e:
+        conn.more.add_custom({"name": "One more", "url": "https://mcp.example.com/mcp"})
+    assert e.value.status == 409 and str(M.MAX_CUSTOM) in str(e.value)
+
+
+def test_removing_a_server_takes_it_from_the_assistant_and_the_proxy(conn, host, tmp_path):
+    conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "X-Api-Key", "value": "k" * 30})
+    host.ran.clear()
+    assert conn.more.remove_custom("linear") == {"ok": True}
+    assert host.ran[0] == ["docker", "exec", "bot-openclaw-gateway-1", "openclaw", "config", "unset", "mcp.servers.custom-linear"]
+    assert ["/srv/suslik/scripts/stack", "restart", "connectors-proxy"] in host.ran
+    assert os.listdir(tmp_path / "state" / "mcp-custom") == []
+    with pytest.raises(M.Refused) as e:
+        conn.more.remove_custom("linear")
+    assert e.value.status == 404
+    # an OpenClaw without `config unset`: switched off instead
+    conn.more.add_custom({"name": "Linear", "url": "https://mcp.example.com/mcp"})
+    host.answers["unset"] = (1, "unknown command")
+    host.ran.clear()
+    conn.more.remove_custom("linear")
+    assert ["docker", "exec", "bot-openclaw-gateway-1", "openclaw", "config", "set", "mcp.servers.custom-linear.enabled",
+            "false", "--strict-json"] in host.ran
+
+
+def test_a_path_that_may_hold_a_key_is_not_shown(conn):
+    out = conn.more.add_custom({"name": "Zap", "url": "https://mcp.example.com/api/mcp/s/aGVsbG8td29ybGQtc2VjcmV0/mcp"})
+    assert out["url"] == "https://mcp.example.com/…" and "aGVsbG8" not in json.dumps(conn.state())
+
+
+@pytest.mark.parametrize("name, cid", [("Linear", "linear"), ("My  Notion!", "my-notion"), ("42 things", "mcp-42-things"),
+                                       ("Ёлка", "mcp"), ("a" * 40, "a" * 24)])
+def test_ids_come_from_the_name(name, cid):
+    assert M.slug(name) == cid and M.ID_RE.match(cid)
+
+
+# -- talking MCP --------------------------------------------------------------------------------------------------
+
+class FakeMCP(BaseHTTPRequestHandler):
+    mode = "json"
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        FakeMCP.seen.append((self.headers.get("X-Api-Key"), self.headers.get("Mcp-Session-Id"), body.get("method")))
+        if FakeMCP.mode == "401":
+            self.send_response(401)
+            self.end_headers()
+            return
+        if FakeMCP.mode == "html":
+            self.send_response(200)
+            self.send_header("content-type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<html>hello</html>")
+            return
+        if "id" not in body:
+            self.send_response(202)
+            self.end_headers()
+            return
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}} if body["method"] == "initialize" else \
+            {"tools": [{"name": "b_tool"}, {"name": "a_tool"}]}
+        answer = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result})
+        self.send_response(200)
+        self.send_header("Mcp-Session-Id", "s-1")
+        if FakeMCP.mode == "sse":
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(f"event: message\ndata: {answer}\n\n".encode())
+        else:
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(answer.encode())
+
+
+@pytest.fixture
+def mcp_server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeMCP)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    FakeMCP.seen = []
+    yield f"http://127.0.0.1:{srv.server_address[1]}/mcp"
+    srv.shutdown()
+
+
+@pytest.mark.parametrize("mode", ["json", "sse"])
+def test_probe_lists_the_tools_as_the_gateway_would(mcp_server, mode):
+    FakeMCP.mode = mode
+    assert M.probe_mcp(mcp_server, {"X-Api-Key": "k-123"}, timeout=5) == ["a_tool", "b_tool"]
+    assert FakeMCP.seen == [("k-123", None, "initialize"), ("k-123", "s-1", "notifications/initialized"),
+                            ("k-123", "s-1", "tools/list")]
+
+
+@pytest.mark.parametrize("mode, words", [("401", "HTTP 401"), ("html", "not MCP")])
+def test_probe_says_what_went_wrong_never_the_key(mcp_server, mode, words):
+    FakeMCP.mode = mode
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(mcp_server, {"X-Api-Key": "k-secret-123"}, timeout=5)
+    assert words in str(e.value) and "k-secret" not in str(e.value) and e.value.status == 422
+
+
+def test_probe_of_nothing_listening():
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp("http://127.0.0.1:9/mcp", {}, timeout=2)
+    assert e.value.code == "unreachable"
+
+
+# -- Slack ---------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def slack(conn, monkeypatch):
+    s = conn.more.slack()
+    monkeypatch.setattr(s, "auth_test", lambda token: ({"ok": True, "team_id": "T1", "team": "Acme", "user_id": "U1", "user": "ann"},
+                                                       ["search:read.public", "chat:write"]))
+    monkeypatch.setattr(s, "_post", lambda *a, **k: {"ok": True})
+    return s
+
+
+def test_a_slack_token_is_checked_kept_for_the_proxy_and_the_workspace_given_to_the_assistant(conn, host, slack, tmp_path):
+    token = "xoxp-" + "1234567890-" * 3 + "abcdef"
+    c = conn.more.connect("slack", {"label": "work", "token": token})
+    assert c["state"] == "connected" and c["accounts"] == [{"label": "work", "name": "Acme (ann)"}]
+    d = tmp_path / "state" / "slack"
+    assert (d / "work.token").read_text() == token and mode(d / "work.token") == 0o600
+    assert (d / "work.caddy").read_text() == "import slack_workspace work\n"
+    call = gateway_calls(host)[0]
+    assert call[6] == "mcp.servers.slack-work"
+    assert json.loads(call[7])["url"] == "http://slack-mcp-proxy:8000/work/mcp"     # the proxy's alias on `mcp`
+    assert token not in json.dumps([host.ran, conn.logs, c, conn.state()])
+    # disconnected: revoked, gone from the assistant and the proxy
+    host.ran.clear()
+    c = conn.more.disconnect("slack", "work")
+    assert c["state"] == "off" and c["accounts"] == []
+    assert ["docker", "exec", "bot-openclaw-gateway-1", "openclaw", "config", "unset", "mcp.servers.slack-work"] in host.ran
+    assert not (d / "work.token").exists()
+
+
+def test_a_wrong_slack_form_or_token_is_refused(conn, slack, monkeypatch):
+    for values, words in [({"label": "Work", "token": "xoxp-" + "1" * 30}, "nickname"), ({"label": "work", "token": "xoxb-" + "1" * 30}, "xoxp-")]:
+        with pytest.raises(M.Refused) as e:
+            conn.more.connect("slack", values)
+        assert words in str(e.value)
+    monkeypatch.setattr(slack, "auth_test", lambda token: ({"ok": False, "error": "invalid_auth"}, []))
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("slack", {"label": "work", "token": "xoxp-" + "1" * 30})
+    assert e.value.status == 422 and "invalid_auth" in str(e.value) and "xoxp-111" not in str(e.value)
+
+
+# -- Garmin --------------------------------------------------------------------------------------------------------
+
+def test_garmin_signs_in_with_the_emailed_code_and_switches_its_module_on(conn, host, tmp_path):
+    proc = Proc({"state": "code"}, "WAIT", 'garmin: some library line\n', {"state": "done"})
+    host.procs.append(proc)
+    c = conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
+    assert c["state"] == "waiting" and [f["name"] for f in c["fields"]] == ["code"]
+    assert json.loads(proc.written[0]) == {"email": "ann@example.com", "password": "hunter2-secret"}
+    assert host.ran[0][1].endswith("garmin-sync/login.py") and host.ran[0][-2:] == ["--state", str(tmp_path / "state" / "garmin")]
+    # the helper wrote the login; the connector only reads the email back
+    (tmp_path / "state" / "garmin" / "credentials.json").write_text(json.dumps({"email": "ann@example.com", "password": "x"}))
+    c = conn.more.connect("garmin", {"code": "123456"})
+    assert proc.written[1] == "123456\n"
+    assert c["state"] == "connected" and c["accounts"] == [{"label": "account", "name": "ann@example.com"}]
+    assert "garmin" in host.settings()["MODULES"].split(",")
+    assert "hunter2" not in json.dumps([conn.logs, c, conn.state(), host.ran])
+    # disconnected: the login and the session are gone, the module off
+    (tmp_path / "state" / "garmin" / "tokens").mkdir()
+    (tmp_path / "state" / "garmin" / "tokens" / "oauth.json").write_text("{}")
+    c = conn.more.disconnect("garmin")
+    assert not (tmp_path / "state" / "garmin" / "tokens").exists()
+    assert c["state"] == "off" and "garmin" not in host.settings()["MODULES"].split(",")
+    assert not (tmp_path / "state" / "garmin" / "credentials.json").exists()
+
+
+def test_a_refused_garmin_sign_in_says_why_and_shows_as_failed(conn, host):
+    host.procs.append(Proc({"state": "failed", "message": "Garmin did not accept this email and password (or the code)"}))
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("garmin", {"email": "ann@example.com", "password": "wrong"})
+    assert e.value.status == 422 and "did not accept" in str(e.value)
+    c = next(x for x in conn.state()["more"]["connectors"] if x["id"] == "garmin")
+    assert c["state"] == "failed" and "did not accept" in c["detail"] and [f["name"] for f in c["fields"]] == ["email", "password"]
+    for values in ({"email": "nope", "password": "x"}, {"email": "ann@example.com", "password": ""}):
+        with pytest.raises(M.Refused) as e:
+            conn.more.connect("garmin", values)
+        assert e.value.status == 400
+
+
+def test_garmin_that_never_answers_is_given_up(conn, host, monkeypatch):
+    proc = Proc("WAIT")
+    host.procs.append(proc)
+    ticks = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(host, "now", lambda: host.t + next(ticks))
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("garmin", {"email": "ann@example.com", "password": "x"})
+    assert "in time" in str(e.value) and proc.killed
+
+
+def test_the_garmin_helper_never_prints_the_password(tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location("garmin_login", os.path.join(ROOT, "garmin-sync", "login.py"))
+    L = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(L)
+    import io
+    import sys
+    import types
+
+    class AuthError(Exception):
+        pass
+    AuthError.__name__ = "GarminConnectAuthenticationError"
+
+    class Garmin:
+        def __init__(self, email, password, prompt_mfa):
+            self.prompt = prompt_mfa
+            self.password = password
+
+        def login(self, tokens):
+            if self.prompt() != "654321":
+                raise AuthError(f"bad login for {self.password}")
+            open(os.path.join(tokens, "session.json"), "w").write("{}")
+
+    monkeypatch.setitem(sys.modules, "garminconnect", types.SimpleNamespace(Garmin=Garmin))
+    state = tmp_path / "g"
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"email": "ann@example.com", "password": "pw-secret"}\n000000\n'))
+    assert L.main(["--state", str(state)]) == 1
+    out = capsys.readouterr().out
+    assert [json.loads(x)["state"] for x in out.splitlines()] == ["code", "failed"] and "pw-secret" not in out
+    assert not (state / "credentials.json").exists()
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"email": "ann@example.com", "password": "pw-secret"}\n654321\n'))
+    assert L.main(["--state", str(state)]) == 0
+    out = capsys.readouterr().out
+    assert [json.loads(x)["state"] for x in out.splitlines()] == ["code", "done"] and "pw-secret" not in out
+    assert mode(state / "credentials.json") == 0o600 and mode(state / "tokens") == 0o700
+    assert json.loads((state / "credentials.json").read_text()) == {"email": "ann@example.com", "password": "pw-secret"}
+
+
+# -- the pieces around it -------------------------------------------------------------------------------------------
+
+def test_the_slack_route_is_the_same_in_both_proxies():
+    def snippet(path):
+        text = open(os.path.join(ROOT, path), encoding="utf-8").read()
+        start = text.index("(slack_workspace) {")
+        return text[start:text.index("\n}\n", start)]
+    assert snippet("stack/connectors/proxy.Caddyfile") == snippet("slack/proxy.Caddyfile")
+
+
+def test_the_proxy_holds_the_keys_read_only_and_reaches_only_the_gateway_and_the_internet():
+    stack = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))
+    svc = stack["services"]["connectors-proxy"]
+    assert svc["profiles"] == ["suslik"] and "ports" not in svc and svc["read_only"] is True
+    assert svc["user"] == "${PUID:-1000}:${PGID:-1000}" and svc["cap_drop"] == ["ALL"] and "cap_add" not in svc
+    assert set(svc["networks"]) == {"mcp", "egress"} and svc["networks"]["mcp"]["aliases"] == ["slack-mcp-proxy"]
+    assert svc["image"] == stack["services"]["graphiti-proxy"]["image"]
+    assert sorted(svc["volumes"]) == sorted([
+        "./stack/connectors/proxy.Caddyfile:/etc/caddy/Caddyfile:ro",
+        "${DATA_DIR}/home/.local/state/suslik/slack:/run/slack:ro",
+        "${DATA_DIR}/home/.local/state/suslik/mcp-custom:/run/custom:ro"])
+    assert "env_file" not in svc
+    # the gateway gets no route file, key or token
+    gw = stack["services"]["openclaw-gateway"]
+    assert not any("mcp-custom" in v or "/slack" in v for v in gw["volumes"] if isinstance(v, str))
+    # the internal `mcp` network still has room for its members (a /29: five besides Docker's gateway)
+    members = [n for n, s in stack["services"].items() if "mcp" in (s.get("networks") or [])]
+    assert stack["networks"]["mcp"]["ipam"]["config"][0]["subnet"].endswith("/29") and len(members) <= 5
+
+
+def test_the_connector_routes_the_more_calls(conn, host, slack):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    import urllib.request
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": "Bearer t0ken", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        status, st = call("GET", "/v1/state")
+        assert status == 200 and [c["id"] for c in st["more"]["connectors"]][:2] == ["slack", "garmin"]
+        status, c = call("POST", "/v1/custom", {"name": "Linear", "url": "https://mcp.example.com/mcp"})
+        assert status == 200 and c["id"] == "linear"
+        status, err = call("POST", "/v1/custom", {"name": "Bad", "url": "http://x"})
+        assert status == 400 and err["code"] == "bad_value"
+        status, c = call("POST", "/v1/more/slack", {"values": {"label": "work", "token": "xoxp-" + "1" * 30}})
+        assert status == 200 and c["state"] == "connected"
+        status, c = call("DELETE", "/v1/more/slack?account=work")
+        assert status == 200 and c["state"] == "off"
+        status, c = call("DELETE", "/v1/custom/linear")
+        assert status == 200 and c == {"ok": True}
+    finally:
+        srv.shutdown()

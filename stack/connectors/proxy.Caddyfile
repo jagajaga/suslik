@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The connectors proxy (service connectors-proxy): the MCP servers the owner connects from the apps
+# (Settings ▸ Connections ▸ More Connectors), with their keys added here and never in the assistant.
+# OpenClaw's entries name only this proxy, without credentials:
+#   http://connectors-proxy:8000/<label>/mcp   a Slack workspace (alias slack-mcp-proxy, as on the first host)
+#   http://connectors-proxy:8000/x/<id>/mcp    one of the owner's own MCP servers
+# scripts/connectors_more.py (in the connector) writes one route file per connector, mode 600:
+#   /run/slack/<label>.caddy  "import slack_workspace <label>", the token in <label>.token
+#   /run/custom/<id>.caddy    "import custom_server <id> <https://host:port> <path> <host> <header>",
+#                             the header's value in <id>.value; or "import custom_open …" without one
+# Keys are read from their file on every request; a new route needs a restart (the connector does it).
+# An unknown path gets 404.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+# The same as slack/proxy.Caddyfile's (tests/test_connectors_more.py keeps them equal).
+(slack_workspace) {
+	@ws_{args[0]} path /{args[0]}/mcp
+	handle @ws_{args[0]} {
+		rewrite * /mcp
+		reverse_proxy https://mcp.slack.com {
+			header_up Host mcp.slack.com
+			header_up Authorization "Bearer {file./run/slack/{args[0]}.token}"
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			# MCP streamable-http answers with SSE: never buffer.
+			flush_interval -1
+		}
+	}
+}
+
+# args: id, upstream (https://host:port), path, Host header, the key's header name
+(custom_server) {
+	@x_{args[0]} path /x/{args[0]}/mcp
+	handle @x_{args[0]} {
+		rewrite * {args[2]}
+		reverse_proxy {args[1]} {
+			header_up Host {args[3]}
+			header_up {args[4]} "{file./run/custom/{args[0]}.value}"
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			flush_interval -1
+		}
+	}
+}
+
+# args: id, upstream (https://host:port), path, Host header (a server that needs no key)
+(custom_open) {
+	@x_{args[0]} path /x/{args[0]}/mcp
+	handle @x_{args[0]} {
+		rewrite * {args[2]}
+		reverse_proxy {args[1]} {
+			header_up Host {args[3]}
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			flush_interval -1
+		}
+	}
+}
+
+:8000 {
+	import /run/slack/*.caddy
+	import /run/custom/*.caddy
+	handle {
+		respond "unknown connector" 404
+	}
+}

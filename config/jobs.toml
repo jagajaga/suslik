@@ -290,6 +290,18 @@ run = ["python3 promises_sync.py --meetings-days 45 --chat-days 2"]
 jitter = "1m"
 systemd = "proactive-promises"
 
+# ── garmin ───────────────────────────────────────────────────────────────────────────
+# The owner's Garmin Connect data into the garmin skill's store, with the login the apps saved
+# (Settings ▸ Connections ▸ Garmin). On the first host the same script runs from its own user
+# timer (garmin-sync/garmin-sync.timer), not from here.
+[jobs.garmin-sync]
+module = "garmin"
+every = "30m"
+run = ["scripts/garmin-sync.sh"]
+timeout = "30m"
+jitter = "2m"
+catch_up = true
+
 # ── units in deploy/systemd/ that are deliberately not jobs ──────────────────────────
 # One-off watchers of finished migrations; kept for history, enabled nowhere.
 [retired]

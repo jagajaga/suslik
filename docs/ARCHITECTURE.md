@@ -86,6 +86,7 @@ for containers the scheduler starts).
 | `meeting-sync` | `meetings` | edge, egress, suslik |
 | `suslik-gateway` | `suslik` | suslik, public, connect |
 | `suslik-connect` | `suslik` | connect, control, egress |
+| `connectors-proxy` | `suslik` | mcp |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress |
 | `selfadmin` | `selfadmin` | egress, control |

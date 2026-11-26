@@ -691,6 +691,12 @@ MODULES: dict[str, dict] = {
         "secrets": ["ANTHROPIC_API_KEY"], "requires": [],
         "next": "Nothing to sign in to. Quiet hours and the brief time follow OWNER_TZ (docs/modules/proactive.md)",
     },
+    "garmin": {
+        "what": "your Garmin Connect health data (sleep, HRV, workouts) for the assistant's garmin skill",
+        "secrets": [], "requires": [],
+        "next": "Sign in from the Suslik app: Settings ▸ Connections ▸ Add a Connector ▸ Garmin "
+                "(docs/modules/garmin.md). The login stays with the sync job; the assistant reads only the data",
+    },
     "tailnet": {
         "what": "route the assistant's browser through a Tailscale exit node",
         "secrets": [], "requires": [],
@@ -767,6 +773,8 @@ STATES: dict[str, tuple[str, str]] = {
     "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "tailnet": ("experimental", "never run by the test: it needs a tailnet"),
+    "garmin": ("experimental", "never run by the test: it needs a Garmin account. The sign-in and the job are tested "
+                               "with a stand-in for Garmin"),
     "selfadmin": ("experimental", "exercised on the first host only; off until you enrol and switch it on"),
     "meetings": ("experimental", "never run by the test: transcription needs real ElevenLabs and Anthropic keys and "
                                  "a recorder; the server's own tests run in CI (the suslik workflow). Upload one "

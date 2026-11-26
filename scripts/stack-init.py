@@ -504,6 +504,11 @@ def main(argv: list[str]) -> int:
         for sub in ("data", "keys"):
             os.makedirs(os.path.join(data, "suslik", sub), exist_ok=True)
         os.makedirs(os.path.join(oc_dir, "media", "inbound", "suslik"), exist_ok=True)
+        # the connectors proxy's routes and keys (scripts/connectors_more.py writes them, the proxy mounts them)
+        for sub in ("slack", "mcp-custom", "garmin"):
+            d = os.path.join(data, "home", ".local", "state", "suslik", sub)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
         keys = write_suslik_keys(os.path.join(data, "suslik", "keys"), env_values(ROOT),
                                  os.path.join(oc_dir, "credentials", "suslik-notify.token"))
         print(f"suslik: {len(keys)} key file(s) written")

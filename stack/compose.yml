@@ -766,6 +766,36 @@ services:
       retries: 3
       start_period: 30s
 
+  # ── connectors: the owner's Slack workspaces and his own MCP servers, for the assistant ──
+  # Their keys stay here: the connector (scripts/connectors_more.py) writes one route file and one key
+  # file (mode 600) per connector under the state directory, and the assistant's openclaw.json names
+  # only http://connectors-proxy:8000/... (stack/connectors/proxy.Caddyfile). Gateway side on `mcp`,
+  # the servers on the internet through `egress`. Slack's routes answer as slack-mcp-proxy too, the
+  # name scripts/slack_mcp.py gives the assistant on the first host.
+  connectors-proxy:
+    <<: *hardening
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    profiles: ["suslik"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+    volumes:
+      - ./stack/connectors/proxy.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DATA_DIR}/home/.local/state/suslik/slack:/run/slack:ro
+      - ${DATA_DIR}/home/.local/state/suslik/mcp-custom:/run/custom:ro
+    tmpfs:
+      - /tmp:size=4m
+    cap_drop:
+      - ALL
+    networks:
+      mcp:
+        aliases:
+          - slack-mcp-proxy
+      egress: {}
+
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:
     <<: *hardening
@@ -1102,7 +1132,8 @@ networks:
           gateway: ${STACK_NET:-10.213.7}.1
           # Automatic addresses come from .4-.7, so .2 stays free for the auth proxy.
           ip_range: ${STACK_NET:-10.213.7}.4/30
-  # Gateway <-> the two MCP proxies. No route out.
+  # Gateway <-> the graph's two MCP proxies, google-actions and the connectors proxy. No route out.
+  # Full: a /29 holds five containers besides Docker's gateway address.
   mcp:
     internal: true
     ipam:

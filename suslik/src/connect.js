@@ -72,11 +72,11 @@ export class ConnectClient {
   }
 
   /** The JSON answer; a refusal as ConnectError with the connector's own sentence and code. */
-  async call (method, p, body = undefined) {
+  async call (method, p, body = undefined, { timeoutMs = this.timeoutMs } = {}) {
     let r;
     try {
       r = await this.fetch(`${this.url}${p}`, {
-        method, signal: AbortSignal.timeout(this.timeoutMs),
+        method, signal: AbortSignal.timeout(timeoutMs),
         headers: { authorization: `Bearer ${this.token()}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
@@ -193,6 +193,54 @@ export function connections (st) {
   });
 }
 
+// More connectors (docs/API.md "More connectors"): the connector's catalog beyond the six connections, passed on with
+// the documented fields only. Values never come back from the connector; this checks the shapes anyway.
+const MORE_ID = /^[a-z][a-z0-9-]{0,23}$/;
+const MORE_KINDS = new Set(['form', 'keys']);
+const MORE_STATES = new Set(['off', 'connected', 'waiting', 'failed', 'unavailable']);
+const CUSTOM_TIMEOUT_MS = 120_000;   // the connector checks a new server from both sides and restarts its proxy
+const text = (v, max = 500) => String(v ?? '').slice(0, max);
+
+function shapeField (f) {
+  if (!f || typeof f !== 'object' || !/^[a-z][a-zA-Z0-9_]{0,31}$/.test(String(f.name))) return null;
+  return { name: String(f.name), label: text(f.label, 80), secret: f.secret === true, placeholder: text(f.placeholder, 80),
+    pattern: text(f.pattern, 300), hint: text(f.hint, 160) };
+}
+
+function shapeConnector (c) {
+  if (!c || typeof c !== 'object' || !MORE_ID.test(String(c.id)) || !MORE_KINDS.has(c.kind)) return null;
+  const link = c.link && typeof c.link === 'object' && HTTPS.test(String(c.link.url)) ? { title: text(c.link.title, 80), url: String(c.link.url).slice(0, 8192) } : null;
+  return {
+    id: String(c.id), title: text(c.title, 80), blurb: text(c.blurb, 200), reads: text(c.reads, 200), kind: c.kind,
+    state: MORE_STATES.has(c.state) ? c.state : 'off', detail: text(c.detail, 300),
+    accounts: (Array.isArray(c.accounts) ? c.accounts : []).map((a) => ({ label: text(a?.label, 40), name: text(a?.name, 120) })),
+    multiple: c.multiple === true,
+    fields: (Array.isArray(c.fields) ? c.fields : []).map(shapeField).filter(Boolean),
+    steps: (Array.isArray(c.steps) ? c.steps : []).map((x) => text(x, 300)).slice(0, 8),
+    link,
+    needsKeys: (Array.isArray(c.needsKeys) ? c.needsKeys : []).filter((k) => KEY.test(String(k?.key))).map((k) => ({ key: String(k.key), label: text(k.label, 80) || 'key' })),
+  };
+}
+
+export function shapeCustom (c) {
+  if (!c || typeof c !== 'object' || !MORE_ID.test(String(c.id))) return null;
+  const host = text(c.host, 253);
+  return { id: String(c.id), name: text(c.name, 40), url: HTTPS.test(String(c.url)) ? text(c.url, 300) : `https://${host}/`, host,
+    header: /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(String(c.header)) ? String(c.header) : '',
+    state: c.state === 'connected' ? 'connected' : 'failed', detail: text(c.detail, 300), tools: num(c.tools), at: num(c.at) };
+}
+
+/** `more` of GET /api/v1/connect; null from a connector that has none (an older one). */
+export function shapeMore (m) {
+  if (!m || typeof m !== 'object') return null;
+  return {
+    connectors: (Array.isArray(m.connectors) ? m.connectors : []).map(shapeConnector).filter(Boolean),
+    custom: (Array.isArray(m.custom) ? m.custom : []).map(shapeCustom).filter(Boolean),
+    customAvailable: m.customAvailable === true,
+    customWhy: text(m.customWhy, 300),
+  };
+}
+
 export class Connect {
   constructor ({ client, notify = null, log = () => {} }) {
     this.client = client;
@@ -220,7 +268,53 @@ export class Connect {
       }
     }
     const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? { id: st.busy.id, message: String(st.busy.message || ''), at: num(st.busy.at) } : null;
-    return { connections: list, busy };
+    const more = shapeMore(st.more);
+    return more ? { connections: list, busy, more } : { connections: list, busy };
+  }
+
+  /** Connect one of the catalog's further connectors with what its form asked (values pass through once). */
+  async connectMore (id, body) {
+    if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such connector');
+    const v = body?.values;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ConnectError(400, 'bad_request', 'values is an object');
+    const values = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (!/^[a-z][a-zA-Z0-9_]{0,31}$/.test(k) || typeof x !== 'string' || x.length > 4096) throw new ConnectError(400, 'bad_request', `${k} is text`);
+      values[k] = x;
+    }
+    this.log(`connect: ${id} connecting`);
+    const c = shapeConnector(await this.client.call('POST', `/v1/more/${id}`, { values }, { timeoutMs: CUSTOM_TIMEOUT_MS }));
+    if (c?.state === 'connected') await this.tell(id, 'more', Math.floor(Date.now() / 1000), `${c.title} connected`);
+    return c;
+  }
+
+  async disconnectMore (id, account) {
+    if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such connector');
+    const q = account ? `?account=${encodeURIComponent(String(account).slice(0, 40))}` : '';
+    this.log(`connect: ${id} disconnecting`);
+    return shapeConnector(await this.client.call('DELETE', `/v1/more/${id}${q}`, undefined, { timeoutMs: CUSTOM_TIMEOUT_MS }));
+  }
+
+  /** The owner's own MCP server: checked by the connector, then given to the assistant without its key. */
+  async addCustom (body) {
+    const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    const out = {};
+    for (const k of ['name', 'url', 'header', 'value']) {
+      if (b[k] === undefined || b[k] === null) continue;
+      if (typeof b[k] !== 'string' || b[k].length > 4096) throw new ConnectError(400, 'bad_request', `${k} is text`);
+      out[k] = b[k];
+    }
+    this.log('connect: adding a custom MCP server');
+    const c = shapeCustom(await this.client.call('POST', '/v1/custom', out, { timeoutMs: CUSTOM_TIMEOUT_MS }));
+    if (c) await this.tell(`custom-${c.id}`, 'more', c.at || Math.floor(Date.now() / 1000), `${c.name} added as a connector`, `The assistant can now use ${c.name} (${c.host}). Remove it in Settings ▸ Connections.`);
+    return c;
+  }
+
+  async removeCustom (id) {
+    if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such server');
+    this.log(`connect: removing custom MCP server ${id}`);
+    await this.client.call('DELETE', `/v1/custom/${id}`, undefined, { timeoutMs: CUSTOM_TIMEOUT_MS });
+    return { ok: true };
   }
 
   async one (id) {
@@ -468,4 +562,9 @@ export function registerConnect (api, connect) {
   api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body, 'code')));
   api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body, 'token')));
   api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'password')));
+  // More connectors (docs/API.md "More connectors")
+  api.post('/api/v1/connect/more/:id', { bodyLimit: 16 * 1024 }, run((req) => connect.connectMore(req.params.id, req.body)));
+  api.delete('/api/v1/connect/more/:id', run((req) => connect.disconnectMore(req.params.id, req.query?.account)));
+  api.post('/api/v1/connect/custom', { bodyLimit: 16 * 1024 }, run((req) => connect.addCustom(req.body)));
+  api.delete('/api/v1/connect/custom/:id', run((req) => connect.removeCustom(req.params.id)));
 }

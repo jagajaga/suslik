@@ -20,6 +20,10 @@ suslik/docs/API.md "Connections".
     POST   /v1/logins/<conn>  {...}     start a sign-in; GET it; DELETE cancels
     POST   /v1/logins/<conn>/input {...}   what a sign-in waits for: Google's code, the WhatsApp token,
                                            Telegram's two-step password
+    POST   /v1/more/<id> {values}       connect one of the catalog's further connectors (scripts/connectors_more.py)
+    DELETE /v1/more/<id>?account=<label>   disconnect it (one Slack workspace)
+    POST   /v1/custom {name, url, header, value}   add the owner's own MCP server for the assistant
+    DELETE /v1/custom/<id>              remove it
 
 Secrets: values come in once, go to secrets.env (mode 600) or the importer's token file, and are never
 logged, kept in memory longer than the call, or answered back (last 4 only). Stdlib only. Every effect
@@ -61,6 +65,7 @@ def _load(name: str, rel: str):
 
 
 installer = _load("suslik_installer", "scripts/installer.py")
+more_mod = _load("suslik_connectors_more", "scripts/connectors_more.py")
 sys.path.insert(0, ROOT)
 from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
@@ -489,6 +494,12 @@ class Host:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.replace(src, dst)
 
+    def resolve(self, host: str) -> list[str]:
+        return more_mod.resolve(host)
+
+    def probe_mcp(self, url: str, headers: dict) -> list[str]:
+        return more_mod.probe_mcp(url, headers)
+
     def fetch_images(self, services: list[str]) -> None:
         settings = self.settings()
         if settings.get("IMAGE_SOURCE", "build") != "build":
@@ -531,7 +542,7 @@ def csv(value: str) -> list[str]:
 
 
 class Connector:
-    def __init__(self, host: Host | None = None, state_dir: str | None = None, log=None):
+    def __init__(self, host: Host | None = None, state_dir: str | None = None, log=None, more_dir: str | None = None):
         self.host = host or Host()
         self.log = log or (lambda text: print(f"connector: {text}", flush=True))
         self.lock = threading.RLock()
@@ -545,10 +556,27 @@ class Connector:
         self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
         self.state_dir = state_dir
         self._tailnet: tuple[float, str] = (0.0, "")
+        self.settle_s = 1.5                       # after restarting a proxy, before the first request through it
+        self.more = more_mod.More(self, base=more_dir)
 
     # -- paths and small reads
     def _stack(self) -> str:
         return os.path.join(self.host.root, "scripts", "stack")
+
+    # what scripts/connectors_more.py uses of this connector
+    def stack_path(self) -> str:
+        return self._stack()
+
+    def project(self) -> str:
+        return self._project()
+
+    @staticmethod
+    def key_labels() -> dict[str, str]:
+        return dict(KEY_LABELS)
+
+    @staticmethod
+    def load_script(name: str, rel: str):
+        return _load(name, rel)
 
     def _project(self) -> str:
         return self.host.settings().get("COMPOSE_PROJECT_NAME") or "mybot"
@@ -617,6 +645,7 @@ class Connector:
             "bot": {"token": bool(have.get("TELEGRAM_BOT_TOKEN")), "owner": bool(settings.get("TELEGRAM_OWNER_ID")),
                     "username": settings.get("TELEGRAM_BOT_USERNAME", "")},
             "tailnet": {"state": self.tailnet_state()},
+            "more": self.more.state(),
         }
 
     # -- keys
@@ -1273,8 +1302,19 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.login(c))
                     if len(parts) == 3 and method == "DELETE":
                         return self._send(200, conn.cancel_login(c))
+                if parts[:2] == ["v1", "more"] and len(parts) == 3:
+                    if method == "POST":
+                        return self._send(200, conn.more.connect(parts[2], self._body().get("values")))
+                    if method == "DELETE":
+                        account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
+                        return self._send(200, conn.more.disconnect(parts[2], account))
+                if parts[:2] == ["v1", "custom"]:
+                    if method == "POST" and len(parts) == 2:
+                        return self._send(200, conn.more.add_custom(self._body()))
+                    if method == "DELETE" and len(parts) == 3:
+                        return self._send(200, conn.more.remove_custom(parts[2]))
                 return self._send(404, {"error": "not found", "code": "not_found"})
-            except Refused as e:
+            except (Refused, more_mod.Refused) as e:
                 return self._send(e.status, {"error": str(e), "code": e.code, **e.extra})
             except installer.Stop as e:
                 return self._send(502, {"error": str(e).splitlines()[0][:300], "code": "connector_error"})

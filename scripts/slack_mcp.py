@@ -99,14 +99,16 @@ def redirect_uri(domain: str) -> str:
 
 def manifest(redirect: str, name: str = "Assistant") -> dict:
     """The Slack app: user scopes only (it acts as the owner), no bot user, MCP on, no token
-    rotation (a user token that does not expire, so nothing has to refresh it)."""
+    rotation (a user token that does not expire, so nothing has to refresh it). Without a
+    redirect (the apps' token paste: Settings ▸ Connections ▸ Slack) the app has no OAuth
+    callback; "Install to Workspace" still gives the User OAuth Token."""
     return {
         "display_information": {
             "name": name,
             "description": "Lets my personal assistant search, read and (with my OK) write in Slack for me.",
             "background_color": "#2c2d30",
         },
-        "oauth_config": {"redirect_urls": [redirect], "scopes": {"user": list(SCOPES)}},
+        "oauth_config": {**({"redirect_urls": [redirect]} if redirect else {}), "scopes": {"user": list(SCOPES)}},
         "settings": {
             "is_mcp_enabled": True,
             "org_deploy_enabled": False,
