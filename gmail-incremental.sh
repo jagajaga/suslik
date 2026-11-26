@@ -44,6 +44,8 @@ echo "[$(date '+%F %T')] gmail-incremental START (window=$WINDOW, shards=$N)" >>
 # 1) Forward-sync recent mail into the vault. Fast: --query bounds the scan to the
 #    window; the per-account checkpoint skips already-imported threads. secrets.env
 #    (GOOGLE_REFRESH_TOKEN_*) is loaded by gmail_backup.py itself — no env_file here.
+#    The owner can pause it in the apps (Memory ▸ Gmail ▸ Backup; scripts/sources.py).
+source_on backup gmail || { echo "[$(date '+%F %T')] sync skipped: $SOURCE_OFF_WHY" >> "$LOG"; ACCOUNTS=(); }
 for acct in "${ACCOUNTS[@]}"; do
   echo "[$(date '+%F %T')] sync $acct ($WINDOW)" >> "$LOG"
   timeout 3600 python3 gmail-importer/gmail_backup.py --account "$acct" --query "$WINDOW" >> "$LOG" 2>&1 \
@@ -55,6 +57,9 @@ done
 echo "[$(date '+%F %T')] feed -> graph ($N shards)" >> "$LOG"
 pids=() grants=()
 for i in $(seq 0 $((N-1))); do
+  if ! source_on memory gmail; then      # paused in the apps (Memory ▸ Gmail), or waiting for a higher priority
+    echo "[$(date '+%F %T')]   shard $i: $SOURCE_OFF_WHY" >> "$LOG"; grants[i]=0; continue
+  fi
   # each shard's share of the memory-import cap (API keys only; "all" otherwise: feeder-guard.sh import_reserve)
   import_reserve gmail "$PASS_EPISODES"
   grants[i]=$IMPORT_GRANT

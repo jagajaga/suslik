@@ -57,6 +57,11 @@ for _ in $(seq 1 15); do                       # an upload still being written: 
   scan || exit 1
 done
 [ "${pending:-0}" -gt 0 ] || exit 0           # nothing waiting for the graph: stay quiet
+# paused in the apps (Memory ▸ Locations): the export is merged and waits; quiet after the first line a day
+if ! source_on memory location; then
+  grep -q "^\[$(date +%F).*$SOURCE_OFF_WHY" "$LOG" 2>/dev/null || log "maps-graph: $pending upload(s) wait: $SOURCE_OFF_WHY"
+  exit 0
+fi
 log "maps-graph START ($pending upload(s) to feed)"
 
 in_window() {   # true between STOP_AT and RESUME_AT (the Telegram run's slot)

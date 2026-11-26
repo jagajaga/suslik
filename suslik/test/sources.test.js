@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Memory ▸ a source's setup (src/sources.js): what each source offers, its settings written for the host's jobs, its
+// actions queued for the host, why it is behind, and never a counting state (everything comes from files and caches).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb, Store } from '../src/db.js';
+import { Auth, totpAt, base32Decode } from '../src/auth.js';
+import { Bridge } from '../src/bridge.js';
+import { buildServer } from '../src/server.js';
+import { loadConfig } from './test-config.js';
+import { FakeOpenClaw } from './fake-openclaw.js';
+import { Sources, SPEC, cleanSettings } from '../src/sources.js';
+
+const SECRET = Buffer.from('12345678901234567890');
+const NOW = Date.parse('2026-11-26T10:00:00Z');
+const ROOT = path.dirname(path.dirname(path.dirname(new URL(import.meta.url).pathname)));
+
+const HEALTH = {
+  generatedAt: '2026-11-26T09:59:00Z',
+  catalog: [
+    { id: 'telegram', label: 'Telegram', status: 'ok', episodes: 12000, oldest: '2019-03-01T00:00:00Z', newest: '2026-11-25T20:00:00Z', how: 'Backed up daily.' },
+    { id: 'whatsapp', label: 'WhatsApp', status: 'stale', episodes: 3400, oldest: '2020-05-01T00:00:00Z', newest: '2026-11-23T09:49:15Z', how: 'From the phone.' },
+    { id: 'gmail', label: 'Gmail', status: 'ok', episodes: 4600, oldest: '2012-01-01T00:00:00Z', newest: '2026-11-25T00:00:00Z', how: 'Daily.' },
+    { id: 'calendar', label: 'Google Calendar', status: 'outside', episodes: 0, oldest: '', newest: '', how: 'Read directly.' },
+    { id: 'slack', label: 'Slack', status: 'outside', episodes: 0, oldest: '', newest: '', how: 'Live.' },
+  ],
+  sources: [{ id: 'other', episodes: 25, oldest: '2026-01-01T00:00:00Z', newest: '2026-11-01T00:00:00Z' }],
+};
+const STRAYS = { items: [{ kind: 'stray_namespace', detail: 'last written 2026-11-01', subject: { type: 'namespace', ns: 'scratch_1', episodes: 25, examples: ['a', 'b'] } }] };
+const STATUS = {
+  updated: NOW / 1000 - 120,
+  sources: {
+    telegram: { memory: { job: 'telegram-incremental', schedule: 'daily at 13:00', last: { at: 1, ok: true, running: false, message: '' } },
+      backup: { job: 'telegram-backup', schedule: 'daily at 12:00', last: { at: 1, ok: true, running: false, message: '' }, newest: '2026-11-25' },
+      scope: [{ id: 'groups', label: 'Groups of up to 25 people', value: '40', rule: 'Groups with more than 25 people are not backed up (your rule).' }] },
+    whatsapp: { memory: { schedule: 'daily at 13:45', last: null },
+      backup: { schedule: 'daily at 13:00', last: { at: 1, ok: true, running: false, message: '' }, newest: '2026-11-23T09:49:15Z',
+        phones: [{ phone: '…0101', backupDate: '2026-11-23', needsKey: false }, { phone: '…0202', backupDate: '2026-09-15', needsKey: true }] } },
+    gmail: { backup: { schedule: 'daily at 13:30', accounts: [{ label: 'a', email: 'a@x.org' }] },
+      scope: [{ id: 'dropped', label: 'Left out', value: '3', counts: [{ reason: 'calendar', threads: 3 }] }] },
+    calendar: { backup: { schedule: 'hourly', last: null } },
+  },
+};
+
+function fakeGraphs ({ health = HEALTH, strays = STRAYS, fail = false } = {}) {
+  return {
+    enabled: true,
+    get: async (view) => {
+      if (fail) throw new Error('graph down');
+      return view === 'health' ? health : strays;
+    },
+  };
+}
+
+function dir (status = STATUS) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sources-'));
+  if (status) fs.writeFileSync(path.join(d, 'status.json'), JSON.stringify(status));
+  return d;
+}
+
+async function setup (sources) {
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex') });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
+  const app = buildServer({ config, auth, bridge, store, sources });
+  const login = async (payload) => {
+    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload });
+    assert.equal(r.statusCode, 200, r.body);
+    return { authorization: `Bearer ${r.json().token}` };
+  };
+  const owner = await login({ password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)), deviceName: 'Mac' });
+  const t = auth.createTestUser('tester');
+  const tester = await login({ username: 'tester', password: t.password, totp: totpAt(base32Decode(t.totpSecret), Math.floor(Date.now() / 30_000)), deviceName: 'X' });
+  return { app, owner, tester };
+}
+
+test('the owner only; 501 until the host writes its status', async () => {
+  const none = await setup(new Sources({ dir: dir(null), graphs: fakeGraphs(), clock: () => NOW }));
+  assert.equal((await none.app.inject({ url: '/api/v1/memory/sources', headers: none.owner })).statusCode, 501);
+  const { app, owner, tester } = await setup(new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW }));
+  assert.equal((await app.inject({ url: '/api/v1/memory/sources' })).statusCode, 401);
+  assert.equal((await app.inject({ url: '/api/v1/memory/sources', headers: tester })).statusCode, 403);
+  const r = await app.inject({ url: '/api/v1/memory/sources', headers: owner });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.headers['cache-control'], 'private, no-cache', 'a cached read the apps revalidate (conditional.js)');
+  assert.deepEqual(r.json().sources.map((s) => s.id), ['telegram', 'whatsapp', 'gmail', 'calendar', 'slack', 'other']);
+});
+
+test('each source offers only what it can do', async () => {
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW });
+  const by = Object.fromEntries((await s.list()).sources.map((x) => [x.id, x]));
+  const tg = by.telegram;
+  assert.equal(tg.kind, 'graph');
+  assert.deepEqual([tg.memory.on, tg.memory.since, tg.memory.sinceOffered, tg.memory.priority], [true, null, true, 'normal']);
+  assert.equal(tg.episodes, 12000);
+  assert.equal(tg.backup.schedule, 'daily at 12:00');
+  assert.match(tg.scope[0].rule, /25 people/);
+  assert.equal(tg.connection.id, 'telegram');
+  assert.equal(by.gmail.memory.sinceOffered, false);
+  assert.ok(by.gmail.notes.some((n) => /no start date/i.test(n)));
+  assert.deepEqual(by.gmail.backup.accounts, ['a@x.org']);
+  assert.equal(by.calendar.kind, 'direct');
+  assert.equal(by.calendar.memory, null);
+  assert.equal(by.calendar.backup.word, 'sync');
+  assert.equal(by.slack.backup, null);
+  assert.equal(by.slack.memory, null);
+  assert.equal(by.other.episodes, 25);
+  assert.deepEqual(by.other.namespaces.map((n) => [n.ns, n.episodes]), [['scratch_1', 25]]);
+  assert.equal(by.other.memory.canRemove, true);
+  for (const x of Object.values(by)) assert.ok(x.notes.length > 0 || x.id === 'gmail', `${x.id} says what it does not offer`);
+});
+
+test('WhatsApp behind: the phone\'s own backup is old, no button pretends to fix it', async () => {
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW });
+  const wa = (await s.list()).sources.find((x) => x.id === 'whatsapp');
+  assert.equal(wa.behind.reason, 'phone-backup');
+  assert.match(wa.behind.text, /23 Nov/);
+  assert.equal(wa.behind.fix, null);
+});
+
+test('behind: off, failed backup, not fed, each with its own fix', async () => {
+  const d = dir({ ...STATUS, sources: { ...STATUS.sources, telegram: { ...STATUS.sources.telegram,
+    backup: { ...STATUS.sources.telegram.backup, last: { at: 1, ok: false, running: false, message: 'not signed in' } } } } });
+  const stale = { ...HEALTH, catalog: HEALTH.catalog.map((c) => (c.id === 'telegram' ? { ...c, status: 'stale', newest: '2026-11-20T00:00:00Z' } : c)) };
+  const s = new Sources({ dir: d, graphs: fakeGraphs({ health: stale }), clock: () => NOW });
+  let tg = await s.one('telegram');
+  assert.equal(tg.behind.reason, 'backup-failed');
+  assert.deepEqual(tg.behind.fix, { action: 'backup-now', label: 'Back up now' });
+  fs.writeFileSync(path.join(d, 'status.json'), JSON.stringify(STATUS));
+  tg = await s.one('telegram');
+  assert.equal(tg.behind.reason, 'not-fed');
+  assert.match(tg.behind.text, /5 days are backed up/);
+  assert.equal(tg.behind.fix.action, 'feed-now');
+  await s.update('telegram', { memory: false });
+  tg = await s.one('telegram');
+  assert.equal(tg.status, 'off');
+  assert.equal(tg.behind.reason, 'memory-off');
+  assert.equal(tg.memory.canFeedNow, false);
+});
+
+test('settings: written for the host, checked, only what the source offers', async () => {
+  const d = dir();
+  const { app, owner } = await setup(new Sources({ dir: d, graphs: fakeGraphs(), clock: () => NOW }));
+  const put = (id, payload) => app.inject({ method: 'PUT', url: `/api/v1/memory/sources/${id}`, headers: owner, payload });
+  for (const [id, bad] of [['telegram', { since: '2030-01-01' }], ['telegram', { since: '2020-02-31' }], ['telegram', { priority: 'urgent' }],
+    ['gmail', { since: '2020-01-01' }], ['calendar', { memory: false }], ['slack', { backup: false }], ['meetings', { backup: false }],
+    ['telegram', { memory: 'off' }], ['telegram', { colour: 'red' }], ['telegram', {}], ['nonesuch', { memory: false }]]) {
+    const r = await put(id, bad);
+    assert.ok([400, 404].includes(r.statusCode), `${id} ${JSON.stringify(bad)}: ${r.statusCode}`);
+  }
+  assert.ok(!fs.existsSync(path.join(d, 'settings.json')), 'nothing written by a refusal');
+  let r = await put('whatsapp', { since: '2019-01-01', priority: 'low', backup: false });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual([r.json().memory.since, r.json().memory.priority, r.json().backup.on], ['2019-01-01', 'low', false]);
+  const written = JSON.parse(fs.readFileSync(path.join(d, 'settings.json'), 'utf8'));
+  assert.deepEqual(written.sources.whatsapp, { since: '2019-01-01', priority: 'low', backup: false });
+  assert.equal(written.by, 'app:Mac');
+  r = await put('whatsapp', { since: null });
+  assert.equal(r.json().memory.since, null);
+});
+
+test('actions are queued for the host; a removal switches feeding off first and is refused twice', async () => {
+  const d = dir();
+  const { app, owner } = await setup(new Sources({ dir: d, graphs: fakeGraphs(), clock: () => NOW }));
+  const post = (id, action, payload = {}) => app.inject({ method: 'POST', url: `/api/v1/memory/sources/${id}/${action}`, headers: owner, payload });
+  assert.equal((await post('telegram', 'explode')).statusCode, 404);
+  assert.equal((await post('meetings', 'backup-now')).statusCode, 400);
+  assert.equal((await post('notes', 'feed-now')).statusCode, 400);
+  let r = await post('telegram', 'backup-now');
+  assert.equal(r.statusCode, 200, r.body);
+  const reqs = () => fs.readdirSync(path.join(d, 'requests')).map((f) => JSON.parse(fs.readFileSync(path.join(d, 'requests', f), 'utf8')));
+  assert.deepEqual(reqs().map((q) => [q.source, q.action]), [['telegram', 'backup-now']]);
+  assert.equal(r.json().source.actions['backup-now'].state, 'queued');
+  r = await post('telegram', 'remove', { episodes: 12000 });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().source.memory.on, false, 'off before the host deletes anything');
+  assert.equal(r.json().source.memory.canRemove, false);
+  assert.equal((await post('telegram', 'remove')).statusCode, 409);
+  assert.equal((await post('telegram', 'feed-now')).statusCode, 409);
+  // other namespaces: only the ones the graph lists as outside the named sources
+  assert.equal((await post('other', 'remove', { namespaces: ['tg_1'] })).statusCode, 400);
+  assert.equal((await post('other', 'remove', { namespaces: ["x' OR 1=1"] })).statusCode, 400);
+  r = await post('other', 'remove', { namespaces: ['scratch_1'], episodes: 25 });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(reqs().find((q) => q.source === 'other').namespaces, ['scratch_1']);
+});
+
+test('the graph down: the sources still answer from the host status, at once', async () => {
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs({ fail: true }), clock: () => NOW });
+  const all = await s.list();
+  assert.deepEqual(all.sources.map((x) => x.id), ['telegram', 'whatsapp', 'gmail', 'calendar']);
+  assert.equal(all.sources[0].backup.schedule, 'daily at 12:00');
+});
+
+test('settings are cleaned the same way on both sides', () => {
+  assert.deepEqual(cleanSettings('gmail', { since: '2020-01-01', priority: 'high' }), { memory: true, since: null, priority: 'high', backup: true });
+  assert.deepEqual(cleanSettings('meetings', { priority: 'high' }), { memory: true, since: null, priority: 'normal', backup: true });
+});
+
+test('this server and the host list the same sources and offer the same things', () => {
+  const py = fs.readFileSync(path.join(ROOT, 'scripts', 'sources.py'), 'utf8');
+  const block = py.slice(py.indexOf('SPEC: dict[str, dict] = {'), py.indexOf('ACTIONS = ('));
+  const hostIds = [...block.matchAll(/^ {4}"([a-z]+)": \{/gm)].map((m) => m[1]);
+  assert.deepEqual(hostIds.sort(), Object.keys(SPEC).sort());
+  for (const id of hostIds) {
+    const part = block.slice(block.indexOf(`    "${id}": {`)).split(/\n {4}"[a-z]+": \{/)[0];
+    assert.equal(/"backup":/.test(part), !!SPEC[id].backup, `${id}: backup on both sides`);
+    assert.equal(/"memory":/.test(part), !!SPEC[id].memory, `${id}: memory on both sides`);
+    assert.equal(/"since": True/.test(part), !!SPEC[id].memory?.since, `${id}: since`);
+    assert.equal(/"priority": True/.test(part), !!SPEC[id].memory?.priority, `${id}: priority`);
+  }
+});
+
+test('graph numbers come from the cache at any age, never waiting on the graph once it has answered', async () => {
+  const { Graphs } = await import('../src/graphs.js');
+  let now = 0;
+  let hang = false;
+  let calls = 0;
+  const pending = [];
+  const fetchImpl = async (url) => {
+    calls += 1;
+    const body = url.includes('/issues') ? STRAYS : HEALTH;
+    if (hang) await new Promise((r) => pending.push(r));
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const g = new Graphs({ url: 'http://graph', fetchImpl, now: () => now });
+  assert.equal(g.peek('health'), null);                 // nothing yet: starts the first load
+  const s = new Sources({ dir: dir(), graphs: g, clock: () => NOW });
+  await s.list();                                       // the first ask after a start waits once
+  now = 60 * 60_000;                                    // an hour later: far past their lifetime
+  hang = true;                                          // and the graph now hangs
+  const before = calls;
+  const t0 = Date.now();
+  const all = await s.list();
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(all.sources.find((x) => x.id === 'telegram').episodes, 12000);
+  assert.equal(all.sources.find((x) => x.id === 'other').namespaces.length, 1);
+  assert.ok(calls > before, 'refreshes started behind it');
+  for (const r of pending) r();
+});

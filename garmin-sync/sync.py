@@ -93,5 +93,18 @@ def main() -> int:
         return 1
 
 
+def _paused_in_app(source: str) -> bool:
+    """The owner paused this sync in the apps (Memory ▸ garmin; scripts/sources.py)."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../scripts"))
+        import sources
+        ok, why = sources.allowed("backup", source)
+    except Exception:  # noqa: BLE001 - a broken settings file is no reason to stop
+        return False
+    if not ok:
+        print(f"skipped: {why}")
+    return not ok
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(0 if _paused_in_app("garmin") else main())

@@ -1754,16 +1754,15 @@ class Graphs:
         return out
 
     def _stray(self) -> list[dict]:
-        """Namespaces outside the known sources: facts written there are found by no per-chat question."""
+        """Namespaces outside the known sources: facts written there are found by no per-chat question. The same
+        rule as health's "other" (source_of): WhatsApp's wa_ / wachat_ and the assistant's own chat are sources."""
+        from engine import ASSISTANT_NAMESPACES
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
-                "MATCH (e:Episodic) WHERE NOT (e.group_id STARTS WITH 'tg_' OR e.group_id STARTS WITH 'tgchat_' "
-                "OR e.group_id STARTS WITH 'gmail_' OR e.group_id STARTS WITH 'notes_' "
-                "OR e.group_id IN ['meetings', 'location']) "
-                "WITH e ORDER BY e.created_at DESC "
+                "MATCH (e:Episodic) WITH e ORDER BY e.created_at DESC "
                 "RETURN e.group_id AS g, count(e) AS c, max(e.created_at) AS last, collect(e.name)[..3] AS names")]
         out = []
-        for r in rows:
+        for r in strays_of(rows, ASSISTANT_NAMESPACES):
             ns = r["g"] or "(none)"
             out.append(issue(
                 "stray_namespace", ns, "medium" if r["c"] else "low",
@@ -2057,6 +2056,11 @@ def vault_last_write(root: str, depth: int = 3, max_entries: int = 60000) -> str
                 except OSError:
                     continue
     return datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if newest else ""
+
+
+def strays_of(rows, assistant) -> list[dict]:
+    """The namespace rows ({"g", ...}) of no known source: health's "other", and the stray_namespace issues."""
+    return [r for r in rows if source_of(r["g"] or "", assistant) == "other"]
 
 
 def source_of(g: str, assistant) -> str:

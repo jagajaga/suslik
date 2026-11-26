@@ -7,6 +7,8 @@ export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
 . config/instance_settings.sh || exit 1
 LOG=meetings-incremental.log
+. scripts/feeder-guard.sh || exit 1
+source_on memory meetings || { echo "[$(date '+%F %T')] meetings-incremental skipping: $SOURCE_OFF_WHY" >> "$LOG"; exit 0; }
 exec 9>./.meetings-incremental.lock
 flock -n 9 || { echo "[$(date '+%F %T')] previous meetings-incremental still running; skipping" >> "$LOG"; exit 0; }
 echo "[$(date '+%F %T')] meetings-incremental START" >> "$LOG"

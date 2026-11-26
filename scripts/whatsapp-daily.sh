@@ -12,6 +12,10 @@ flock -n 9 || { echo "another WhatsApp import is already running — skipping th
 LOG="whatsapp-importer/data/daily-$(date +%F).log"
 exec >>"$LOG" 2>&1
 echo "===== $(date '+%F %T') daily WhatsApp import (incremental, keep-local) ====="
+# paused by the owner in the apps (Memory ▸ WhatsApp ▸ Backup; scripts/sources.py): nothing new is taken
+if why=$(python3 scripts/sources.py allowed backup whatsapp 2>/dev/null); [ $? = 1 ]; then
+  echo "skipped: $why"; echo "===== $(date '+%F %T') done (rc=0) ====="; exit 0
+fi
 WHATSAPP_KEEP_LOCAL=1 scripts/whatsapp-import.sh
 rc=$?
 echo "===== $(date '+%F %T') done (rc=$rc) ====="

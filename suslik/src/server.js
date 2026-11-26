@@ -31,6 +31,7 @@ import { SecureError, registerSecure } from './secure.js';
 import { registerMacUpdates } from './mac-updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
+import { Sources, registerSources } from './sources.js';
 import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
 import { registerConnect } from './connect.js';
@@ -184,7 +185,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -807,6 +808,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerGraphs(api, graphs, { graphState: config.setup.graphState });
     // The memory import (src/memory-import.js): what is left to read into the graph, at what cost, and any pause.
     registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi }));
+    // Memory ▸ a source's setup (src/sources.js): what each source offers, its settings and actions.
+    registerSources(api, sources || new Sources({ dir: config.sourcesDir, graphs }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

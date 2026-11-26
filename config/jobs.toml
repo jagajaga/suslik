@@ -118,6 +118,16 @@ timeout = "3h"
 catch_up = true
 systemd = "memory-import"
 
+# Memory ▸ a source's setup in the apps (scripts/sources.py): does what the owner asked there (back up now, feed now,
+# remove from memory) and rewrites what the apps show about each source (the gateway's data/sources/status.json)
+# every 10 minutes and after a change. Quiet when there is nothing to do.
+[jobs.sources]
+module = "core"
+every = "1m"
+run = ["python3 scripts/sources.py tick"]
+timeout = "10m"
+systemd = "sources"
+
 # ── backup ───────────────────────────────────────────────────────────────────────────
 # On the first host a systemd timer running on the host itself. Under the scheduler the same
 # script starts restic, rclone and the restore test's Memgraph as this stack's own containers.

@@ -524,6 +524,11 @@ features:
     notes: "GET /api/v1/memory-import, GET /api/v1/connect (history, needs), GET /api/v1/graphs/health; badge: a paused import, a missing key or a stale source"
     android_notes: "Telegram X's left drawer: Memory"
     mac_notes: "sidebar, Suslik section: Memory"
+  - id: memory.sources
+    title: "Memory: tap a Data health source for its setup: feed it into memory or pause it, from what date, its priority under the AI cap, its backup on or paused, back up or feed now, what it includes (its rules, view only), why it is behind with the fix, its sign-in, and removing it from memory behind a confirmation"
+    android: done
+    mac: done
+    notes: "GET/PUT /api/v1/memory/sources[/:id], POST /api/v1/memory/sources/:id/(backup-now|feed-now|remove); the host's scripts/sources.py honours it"
   - id: notify.push
     title: "Notifications for new replies"
     android: done

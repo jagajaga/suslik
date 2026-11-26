@@ -316,5 +316,19 @@ def main() -> None:
     print(f"wrote {OUT_JSONL} + {written} changed day notes under {OUT_MD_DIR}/")
 
 
+def _paused_in_app(source: str) -> bool:
+    """The owner paused this sync in the apps (Memory ▸ calendar; scripts/sources.py)."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "."))
+        import sources
+        ok, why = sources.allowed("backup", source)
+    except Exception:  # noqa: BLE001 - a broken settings file is no reason to stop
+        return False
+    if not ok:
+        print(f"skipped: {why}")
+    return not ok
+
+
 if __name__ == "__main__":
-    main()
+    if not _paused_in_app("calendar"):
+        main()

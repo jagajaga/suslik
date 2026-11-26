@@ -56,13 +56,17 @@ count() {   # count SOURCE OUTFILE: the dry run's total (and what is in the grap
   fi
 }
 
+# The start date the owner set in the apps (Memory ▸ Telegram / WhatsApp ▸ Remember from): only those days count.
+since() { local d; d=$(python3 scripts/sources.py since "$1" 2>/dev/null); [ -z "$d" ] || printf -- '--since %s' "$d"; }
+
 modules=",${MODULES:-},"
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 
 if [ "${modules#*,telegram,}" != "$modules" ] && stale telegram && ! busy .incremental.lock; then
+  # shellcheck disable=SC2046  # $(since …) is two words or none
   timeout 3600 docker-compose --profile feeder run --rm --no-deps -e FEEDER_GROUNDED=1 \
-    -e FEEDER_ROSTER=/feeder/roster.json graphiti-feeder --all --dry-run >"$out" 2>&1 </dev/null
+    -e FEEDER_ROSTER=/feeder/roster.json graphiti-feeder --all --dry-run $(since telegram) >"$out" 2>&1 </dev/null
   count telegram "$out"
 fi
 
@@ -84,7 +88,8 @@ if [ "${modules#*,gmail,}" != "$modules" ] && stale gmail && ! busy .gmail-incre
 fi
 
 if [ "${modules#*,whatsapp,}" != "$modules" ] && stale whatsapp && ! busy .whatsapp-graph.lock; then
-  timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run \
+  # shellcheck disable=SC2046
+  timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run $(since whatsapp) \
     >"$out" 2>&1 </dev/null
   count whatsapp "$out"
 fi

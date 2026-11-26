@@ -42,6 +42,8 @@ PROJECT="${PROJECT:-$(basename "$PWD")}"
 # new install, whose graph starts in day-key mode (the installer writes FEEDER_WATERMARK_MODE=daykey).
 [ -f .daykey-deployed ] || [ "${FEEDER_WATERMARK_MODE:-}" = daykey ] || { log "day-key not deployed yet; skipping"; exit 0; }
 
+source_on memory telegram || { log "skipping: $SOURCE_OFF_WHY"; exit 0; }
+
 exec 9>./.incremental.lock
 flock -n 9 || { log "previous incremental still running; skipping"; exit 0; }
 
@@ -64,6 +66,8 @@ fi
 lane() {
   local i=$1 pass rc done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$1"
   for pass in $(seq 1 12); do
+    if ! source_on memory telegram; then log "lane $i stop: $SOURCE_OFF_WHY"; break; fi
+    source_since telegram
     if feeder_cap_paused "$INC_LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
     import_reserve telegram "$PASS_EPISODES"
     [ "$IMPORT_GRANT" != 0 ] || { log "lane $i stop: the memory-import cap is reached (resumes when it allows)"; break; }
@@ -80,7 +84,7 @@ lane() {
       -e FEEDER_LLM_BASE_URL="$INC_LLM_BASE_URL" \
       -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) \
-      "$INC_SERVICE" --all ${max[@]+"${max[@]}"} >"$out" 2>&1 </dev/null
+      "$INC_SERVICE" --all ${max[@]+"${max[@]}"} ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} >"$out" 2>&1 </dev/null
     rc=$?
     docker stop -t 5 "$cname" >/dev/null 2>&1 || true     # after a time-out the container outlives its client
     feeder_slot_release

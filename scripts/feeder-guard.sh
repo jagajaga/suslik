@@ -35,6 +35,12 @@
 #   import_settle SOURCE OUT GRANT    book a pass: the episodes its output's `done:` line says it sent (the whole
 #                                     grant when it has none; OUT "-" = no pass ran, nothing sent) go to the import's
 #                                     ledger and progress (GET /api/v1/memory-import).
+#   source_on KIND SOURCE             0 unless the owner switched the source's memory feeding or backup off in the
+#                                     apps (Memory ▸ the source; scripts/sources.py), or a source of a higher
+#                                     priority still has history to import; 1 with the reason in $SOURCE_OFF_WHY.
+#                                     KIND: memory | backup. A broken settings file does not stop anything.
+#   source_since SOURCE               the start date the owner set for a source ("Remember from"), in $SOURCE_SINCE
+#                                     as --since arguments for the feeder ($SOURCE_SINCE_ARGS; empty: everything).
 #
 # Paths are relative to the repo dir (the wrappers cd there). FEEDER_PROC (default /proc) is for tests.
 
@@ -128,4 +134,20 @@ import_settle() {
   [ "$granted" = all ] && granted=0
   python3 scripts/memory_import.py settle --source "$1" --reserved "${granted:-0}" --episodes "${sent:-}" \
     >/dev/null 2>>"${LOG:-/dev/null}" || true
+}
+
+SOURCE_OFF_WHY=""
+
+source_on() {
+  SOURCE_OFF_WHY=$(python3 scripts/sources.py allowed "$1" "$2" 2>/dev/null)
+  [ $? != 1 ]
+}
+
+SOURCE_SINCE_ARGS=()
+
+source_since() {
+  local d
+  d=$(python3 scripts/sources.py since "$1" 2>/dev/null) || d=""
+  SOURCE_SINCE_ARGS=()
+  case "$d" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) SOURCE_SINCE_ARGS=(--since "$d") ;; esac
 }

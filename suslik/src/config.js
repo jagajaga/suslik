@@ -139,6 +139,9 @@ export function loadConfig (env = process.env) {
     memoryImportCapFile: env.SUSLIK_MEMORY_IMPORT_CAP_FILE || '',
     // The AI the import runs on, when its status does not say yet: subscription | api-key.
     memoryImportAi: env.SUSLIK_MEMORY_IMPORT_AI || '',
+    // Memory ▸ a source's setup (src/sources.js): the owner's settings and requests, and the host's status.json,
+    // in this server's data directory, where the host's `sources` job (scripts/sources.py) reads and writes them.
+    sourcesDir: env.SUSLIK_SOURCES_DIR || path.join(dataDir, 'sources'),
     /**
      * Live meeting assistant (src/live.js): questions during a call and its meeting record go to the bot (OpenClaw, on
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.

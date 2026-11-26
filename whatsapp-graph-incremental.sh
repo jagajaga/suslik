@@ -44,6 +44,8 @@ PROJECT="${PROJECT:-$(basename "$PWD")}"
 deadline=$(date -d "today $STOP_AT" +%s)
 [ "$(date +%s)" -lt "$deadline" ] || deadline=$(date -d "tomorrow $STOP_AT" +%s)
 
+source_on memory whatsapp || { log "whatsapp-graph skipping: $SOURCE_OFF_WHY"; exit 0; }
+
 exec 9>./.whatsapp-graph.lock
 flock -n 9 || { log "whatsapp-graph: another run is still going; skipping"; exit 0; }
 log "whatsapp-graph START ($LANES lane(s))"
@@ -68,6 +70,8 @@ lane() {
   local i=$1 pass rc grant cost done_line cost_args out="$RUN_DIR/lane$1.out" cname="${PROJECT}-whatsapp-feeder-run-lane$1"
   shift
   for pass in $(seq 1 48); do
+    if ! source_on memory whatsapp; then log "lane $i stop: $SOURCE_OFF_WHY"; break; fi
+    source_since whatsapp
     [ "$(date +%s)" -lt "$deadline" ] || { log "lane $i stop: $STOP_AT reached (resumes on the next run)"; break; }
     if feeder_cap_paused "$LLM_PROVIDER"; then log "lane $i stop: $FEEDER_CAP_WHY"; break; fi
     import_reserve whatsapp "$PASS_EPISODES"
@@ -94,7 +98,7 @@ lane() {
     timeout 5400 docker-compose --profile feeder run --rm --no-deps --name "$cname" \
       -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="$LLM_MODEL" -e FEEDER_LLM_BASE_URL="$LLM_BASE_URL" \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT="$deadline" \
-      whatsapp-feeder --all --max-episodes "$eps" ${cost_args[@]+"${cost_args[@]}"} "$@" >"$out" 2>&1 </dev/null
+      whatsapp-feeder --all --max-episodes "$eps" ${cost_args[@]+"${cost_args[@]}"} ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} "$@" >"$out" 2>&1 </dev/null
     rc=$?
     docker stop -t 5 "$cname" >/dev/null 2>&1 || true
     feeder_slot_release

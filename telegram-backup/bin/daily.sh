@@ -76,6 +76,13 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 echo "================ DAILY RUN $(date -u +%FT%TZ) ================"
 
+# The owner can pause the backup in the apps (Memory ▸ Telegram ▸ Backup; scripts/sources.py in the checkout this
+# runs from). Without that script (the backup's own image) nothing is paused.
+if [ "$EXPORT" = 1 ] && [ -f "$BIN/../../scripts/sources.py" ] && command -v python3 >/dev/null; then
+  why=$(cd "$BIN/../.." && python3 scripts/sources.py allowed backup telegram 2>/dev/null)
+  if [ $? = 1 ]; then echo "skipped: $why"; echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"; exit 0; fi
+fi
+
 # Media goes to S3 (public) + Dropbox, never the vault/CouchDB. Fail fast otherwise so
 # a misconfigured run can't fall back to staging media inside the vault.
 if [ "$MEDIA_MODE" = on ] && [ -z "${S3_REMOTE:-}" ]; then

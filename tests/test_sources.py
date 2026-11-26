@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""scripts/sources.py: the owner's per-source settings (Memory ▸ a source), what the jobs ask of them, the actions he
+asks for, and what the apps are shown about each source."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import sources  # noqa: E402
+
+
+@pytest.fixture
+def d(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUSLIK_SOURCES_DIR", str(tmp_path / "sources"))
+    monkeypatch.setattr(sources, "_progress", lambda s: {})
+    (tmp_path / "sources").mkdir()
+    return tmp_path / "sources"
+
+
+def put(d, **src):
+    (d / "settings.json").write_text(json.dumps({"sources": src}))
+
+
+def test_defaults_and_bad_values(d):
+    put(d, telegram={"memory": "no", "since": "2019-02-30", "priority": "urgent"},
+        meetings={"since": "2020-01-01", "priority": "high", "backup": False})
+    cfg = sources.settings(d)
+    assert cfg["telegram"] == sources.DEFAULTS                       # every bad value is its default
+    assert cfg["meetings"]["since"] is None and cfg["meetings"]["priority"] == "normal"   # not offered there
+    assert cfg["meetings"]["backup"] is False
+    assert set(cfg) == set(sources.SPEC)
+
+
+def test_allowed_memory_and_backup(d):
+    put(d, whatsapp={"memory": False}, telegram={"backup": False})
+    assert sources.allowed("memory", "whatsapp", d)[0] is False
+    assert "off in the app" in sources.allowed("memory", "whatsapp", d)[1]
+    assert sources.allowed("backup", "whatsapp", d) == (True, "")
+    assert sources.allowed("backup", "telegram", d)[0] is False
+    assert sources.allowed("memory", "nonesuch", d) == (True, "")     # unknown: never stops a job
+
+
+def test_priority_waits_only_for_a_higher_source_still_importing(d):
+    now = time.time()
+    cfg = sources.settings(d)
+    cfg["telegram"]["priority"] = "high"
+    cfg["whatsapp"]["priority"] = "low"
+    busy = {"telegram": {"left": 500, "sent": now - 3600}}
+    assert sources.held_back_by("whatsapp", cfg, busy, now) == "telegram"
+    assert sources.held_back_by("gmail", cfg, busy, now) == "telegram"      # normal < high
+    assert sources.held_back_by("telegram", cfg, busy, now) is None
+    stalled = {"telegram": {"left": 500, "sent": now - (sources.PRIORITY_STALL_H + 1) * 3600}}
+    assert sources.held_back_by("whatsapp", cfg, stalled, now) is None      # a stuck source holds nobody back
+    assert sources.held_back_by("whatsapp", cfg, {"telegram": {"left": 0, "sent": now}}, now) is None
+    cfg["telegram"]["memory"] = False
+    assert sources.held_back_by("whatsapp", cfg, busy, now) is None         # off: not importing
+
+
+def test_cli_exit_codes(d, tmp_path):
+    put(d, gmail={"memory": False, "backup": True}, whatsapp={"since": "2021-03-01"})
+    env = {**os.environ, "SUSLIK_SOURCES_DIR": str(d), "MEMORY_IMPORT_DIR": str(tmp_path / "mi")}
+    run = lambda *a: subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "sources.py"), *a],  # noqa: E731
+                                    capture_output=True, text=True, env=env, cwd=ROOT)
+    off = run("allowed", "memory", "gmail")
+    assert off.returncode == 1 and "gmail" in off.stdout
+    assert run("allowed", "backup", "gmail").returncode == 0
+    assert run("since", "whatsapp").stdout.strip() == "2021-03-01"
+    assert run("since", "telegram").stdout.strip() == ""
+
+
+def test_feeder_guard_source_on(d, tmp_path):
+    """The wrappers' bash side: off stops, on and a broken file go on, the start date becomes --since."""
+    put(d, telegram={"memory": False, "since": "2018-05-01"})
+    env = {**os.environ, "SUSLIK_SOURCES_DIR": str(d), "MEMORY_IMPORT_DIR": str(tmp_path / "mi")}
+    script = ('. scripts/feeder-guard.sh; source_on memory telegram && echo ON || echo "OFF $SOURCE_OFF_WHY"; '
+              'source_on memory whatsapp && echo ON2; source_since telegram; echo "${SOURCE_SINCE_ARGS[*]}"')
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, cwd=ROOT).stdout
+    assert "OFF telegram:" in out and "ON2" in out and "--since 2018-05-01" in out
+    (d / "settings.json").write_text("{not json")
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, cwd=ROOT).stdout
+    assert out.splitlines()[0] == "ON"
+
+
+def test_check_request():
+    ok = {"id": "a" * 16, "source": "telegram", "action": "backup-now"}
+    assert sources.check_request(ok) is None
+    assert sources.check_request({**ok, "id": "../x"})
+    assert sources.check_request({**ok, "source": "meetings"})               # no backup job
+    assert sources.check_request({**ok, "source": "notes", "action": "feed-now"})   # fed by hand
+    assert sources.check_request({**ok, "source": "slack", "action": "remove"})     # not in memory
+    rm = {"id": "b" * 16, "source": "other", "action": "remove"}
+    assert sources.check_request(rm)                                         # names nothing
+    assert sources.check_request({**rm, "namespaces": ["zz_test"]}) is None
+    assert sources.check_request({**rm, "namespaces": ["x' OR 1=1"]})        # not a namespace
+    for named in ("tg_123", "tgchat_5", "wa_1", "gmail_x", "meetings", "location", "notes_diary"):
+        assert sources.check_request({**rm, "namespaces": [named]}), named   # a named source's: refused here
+
+
+def test_where_never_writes_an_unchecked_value():
+    assert sources.where(("tg_",), ("meetings",)) == "(n.group_id STARTS WITH 'tg_' OR n.group_id IN ['meetings'])"
+    with pytest.raises(ValueError):
+        sources.where(("x'",), ("y z",))
+
+
+def test_tick_runs_actions_and_writes_results(d, monkeypatch):
+    started = []
+    monkeypatch.setattr(sources, "run_now", lambda job, s: (started.append(job) or True, "started"))
+    monkeypatch.setattr(sources, "write_status", lambda s=None, d=None: {})
+    detached = []
+    monkeypatch.setattr(sources, "start_detached", lambda args, unit: detached.append(args))
+    put(d, gmail={"backup": False})
+    req = d / "requests"
+    req.mkdir()
+    for rid, body in (("1" * 16, {"source": "telegram", "action": "backup-now"}),
+                      ("2" * 16, {"source": "gmail", "action": "backup-now"}),
+                      ("3" * 16, {"source": "whatsapp", "action": "feed-now"}),
+                      ("4" * 16, {"source": "other", "action": "remove", "namespaces": ["zz_test"]}),
+                      ("5" * 16, {"source": "telegram", "action": "explode"})):
+        (req / f"{rid}.json").write_text(json.dumps({"id": rid, **body}))
+    sources.tick({}, d)
+    res = {p.stem: json.loads(p.read_text()) for p in (d / "results").glob("*.json")}
+    assert started == ["telegram-backup", "whatsapp-graph"]
+    assert res["1" * 16]["state"] == "done"
+    assert res["2" * 16]["state"] == "failed" and "paused" in res["2" * 16]["message"]
+    assert res["4" * 16]["state"] == "running" and detached == [["remove", "4" * 16]]
+    assert res["5" * 16]["state"] == "failed"
+    assert not list(req.glob("*.json"))
+
+
+def test_remove_switches_feeding_off_then_deletes_and_keeps_the_backup(d, monkeypatch, tmp_path):
+    monkeypatch.setattr(sources, "ROOT", tmp_path)
+    monkeypatch.setattr(sources, "write_status", lambda s=None, d=None: {})
+    calls = []
+
+    def fake_delete(s, prefixes, exact, **kw):
+        calls.append(("delete", prefixes, exact, sources.settings(d)["whatsapp"]["memory"]))
+        return 1234
+
+    monkeypatch.setattr(sources, "delete_namespaces", fake_delete)
+    monkeypatch.setattr(sources, "move_state_aside", lambda s, pats: calls.append(("state", pats)) or ["x.json"])
+    rid = "c" * 16
+    (d / "running").mkdir()
+    (d / "running" / f"{rid}.json").write_text(json.dumps({"id": rid, "source": "whatsapp", "action": "remove", "by": "app:t"}))
+    assert sources.remove(rid, {}, d) == 0
+    assert calls[0] == ("delete", ("wa_", "wachat_"), (), False)             # off before anything is deleted
+    assert calls[1] == ("state", ("whatsapp-feeder-state.json",))
+    r = json.loads((d / "results" / f"{rid}.json").read_text())
+    assert r["state"] == "done" and "1,234 episodes removed" in r["message"] and "backup is kept" in r["message"]
+    assert not (d / "running" / f"{rid}.json").exists()
+
+
+def test_delete_namespaces_batches_until_done(monkeypatch):
+    answers = iter(['"c"\n"5000"\n', '"c"\n"12"\n', '"c"\n"7"\n', '"c"\n"0"\n', '"c"\n"0"\n'])
+    queries = []
+    monkeypatch.setattr(sources, "cypher", lambda s, q, timeout=900: queries.append(q) or next(answers))
+    assert sources.delete_namespaces({}, (), ("zz_test",), batch=5000) == 5012
+    assert all("n.group_id IN ['zz_test']" in q and "DETACH DELETE" in q for q in queries)
+    assert [q.split()[1] for q in queries] == ["(n:Episodic)", "(n:Episodic)", "(n:Entity)", "(n:Community)", "(n:Saga)"]
+
+
+def test_gmail_filter_counts_come_from_the_drop_logs(tmp_path):
+    g = tmp_path / "gmail"
+    g.mkdir()
+    (g / "dropped.a.jsonl").write_text("\n".join(json.dumps({"tid": i, "reason": r}) for i, r in
+                                                 enumerate(["calendar", "calendar", "some new reason"])) + "\nnot json\n")
+    (g / "dropped.b.jsonl").write_text(json.dumps({"tid": 9, "reason": "calendar"}) + "\n")
+    cache = {}
+    out = sources.gmail_backup({"DATA_DIR": str(tmp_path), "GMAIL_ACCOUNTS": "a=a@x.org,b=b@y.org"}, cache)
+    dropped = next(x for x in out["scope"] if x["id"] == "dropped")
+    assert dropped["value"] == "4"
+    assert dropped["counts"] == [{"reason": "calendar", "threads": 3}, {"reason": "some new reason", "threads": 1}]
+    assert [a["email"] for a in out["accounts"]] == ["a@x.org", "b@y.org"]
+    assert any(x["id"] == "filter" and "kept" in x["rule"].lower() for x in out["scope"])
+    again = sources.gmail_backup({"DATA_DIR": str(tmp_path), "GMAIL_ACCOUNTS": ""}, cache)   # cached by size and time
+    assert next(x for x in again["scope"] if x["id"] == "dropped")["value"] == "4"
+
+
+def test_telegram_scope_follows_the_backup_rule(tmp_path):
+    home = tmp_path / "tg"
+    (home / "config").mkdir(parents=True)
+    (home / "data" / "messages" / "1__a").mkdir(parents=True)
+    (home / "data" / "messages" / "1__a" / "2026-11-20.json").write_text("{}")
+    (home / "config" / "chats-meta.json").write_text(json.dumps([
+        {"id": 1, "type": "private", "visible_name": "A"}, {"id": 2, "type": "group", "visible_name": "Small"},
+        {"id": 3, "type": "group", "visible_name": "Big"}, {"id": 4, "type": "group", "visible_name": "Kept"},
+        {"id": 5, "type": "group", "visible_name": "Unknown"}, {"id": 6, "type": "channel", "visible_name": "News"}]))
+    (home / "config" / "group-sizes.json").write_text(json.dumps({"2": {"members": 5}, "3": {"members": 90},
+                                                                  "4": {"members": 300}}))
+    (home / "config" / "chats.json").write_text(json.dumps({"keep_groups": [{"id": 4}], "picked": [{"id": 6}]}))
+    scope, newest = sources.telegram_scope({"TELEGRAM_BACKUP_DIR": str(home)})
+    by = {x["id"]: x for x in scope}
+    assert by["groups"]["value"] == "1" and by["groups-out"]["value"] == "2"
+    assert by["groups-out"]["items"] == ["Big (90)", "Unknown (size unknown)"]
+    assert by["groups-kept"]["items"] == ["Kept (300)"] and by["channels"]["items"] == ["News"]
+    assert "25" in by["groups"]["rule"] and newest == "2026-11-20"
+
+
+def test_schedule_text():
+    import jobs
+    assert sources.schedule_text(jobs._job("a", {"module": "core", "run": ["true"], "cron": ["0 12 * * *"]})) == "daily at 12:00"
+    assert sources.schedule_text(jobs._job("b", {"module": "core", "run": ["true"], "every": "15m"})) == "every 15 minutes"
+    assert sources.schedule_text(jobs._job("c", {"module": "core", "run": ["true"], "cron": ["0 * * * *"]})) == "hourly"
+    two = jobs._job("d", {"module": "core", "run": ["true"], "cron": ["0 7 * * *", "30 16 * * *"]})
+    assert sources.schedule_text(two) == "daily at 07:00 and 16:30"
+
+
+def test_changed_start_date_recounts_that_source(d, tmp_path, monkeypatch):
+    mi = tmp_path / "mi"
+    mi.mkdir()
+    (mi / "progress.json").write_text(json.dumps({"telegram": {"done": 1, "left": 9, "counted": 100},
+                                                  "whatsapp": {"done": 0, "left": 5, "counted": 100}}))
+    monkeypatch.setenv("MEMORY_IMPORT_DIR", str(mi))
+    put(d, telegram={"since": "2020-01-01"})
+    before = {"sources": {"telegram": {"settings": {"since": None}}, "whatsapp": {"settings": {"since": None}}}}
+    sources.recount_changed_since(before, sources.settings(d))
+    p = json.loads((mi / "progress.json").read_text())
+    assert p["telegram"]["counted"] is None and p["whatsapp"]["counted"] == 100

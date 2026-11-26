@@ -1,0 +1,877 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Memory ▸ a data source's setup (the sheet a Data health row opens in the apps): the owner's settings for each
+source, honoured by the jobs that back it up and feed it into memory; what the apps show about each source; and
+the actions he asks for there (back up now, feed now, remove from memory).
+
+The Suslik server writes the settings and the requests into its own data directory (src/sources.js); this host
+side reads them, does the work and writes what it knows back next to them. The directory (SUSLIK_SOURCES_DIR, else
+the gateway's data/sources: DATA_DIR/suslik/data/sources on an installed stack, ~/suslik-gateway/data/sources on
+the first host):
+
+    settings.json       {"sources": {"telegram": {"memory": true, "since": "2018-01-01", "priority": "normal",
+                        "backup": true}, ...}, "at": unix, "by": "app:<device>"}; a missing key is its default
+    requests/<id>.json  {"id", "source", "action", "namespaces"?, "at", "by"}: an action he asked for
+    results/<id>.json   {"id", "source", "action", "state": running|done|failed, "message", "at"}
+    status.json         what the host knows about every source (written by `tick`), for GET /api/v1/memory/sources
+
+What each setting does, and the jobs that honour it:
+
+    memory    false: nothing new goes into memory from this source (what is there stays). The feeders check it
+              before every pass (feeder-guard.sh source_on): telegram-incremental, whatsapp-graph, the feed step
+              of gmail-incremental, meetings-incremental, maps-graph.
+    since     YYYY-MM-DD: only days from then on are fed (the Telegram and WhatsApp feeders' --since; the memory
+              import's count uses it too). Earlier days already in memory stay.
+    priority  high | normal | low, for the sources whose history is imported under the shared AI cap (Telegram,
+              WhatsApp, Gmail): a source feeds only while no source of a higher priority still has history to
+              import (memory-import's progress.json) and sent some in the last PRIORITY_STALL_H hours.
+    backup    false: the source's backup stops taking new data (telegram-backup, whatsapp-import, the sync step of
+              gmail-incremental, calendar-export, google-contacts, garmin-sync). What was backed up stays.
+
+    sources.py allowed memory|backup SOURCE   exit 0: go on; 1: switched off (the reason on stdout)
+    sources.py since SOURCE                   the start date, or nothing
+    sources.py tick                           do the waiting requests; rewrite status.json when it is old
+    sources.py status [--write]               print (and write) status.json
+    sources.py remove ID                      one removal request (started by `tick`, as its own process)
+
+Stdlib only: the feeder wrappers run it on the host, the scheduler in its container.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("SOURCES_ROOT") or Path(__file__).resolve().parent.parent)   # SOURCES_ROOT: tests
+sys.path.insert(0, str(ROOT / "config"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+PRIORITIES = ("high", "normal", "low")
+DEFAULTS = {"memory": True, "since": None, "priority": "normal", "backup": True}
+PRIORITY_STALL_H = 48            # a higher source that sent nothing for this long does not hold the others back
+STATUS_MAX_AGE_S = 600           # tick rewrites status.json when it is older than this
+REMOVE_LOCK_WAIT_S = 3 * 3600    # a removal waits this long for the source's running feeder to finish
+ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
+NS_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# Every source the apps list (graph-tools' CATALOG ids, plus "other" for the namespaces outside them).
+#   memory.job      the job that feeds it into memory (config/jobs.toml); None: fed by hand
+#   memory.lock     that job's lock file (relative to the checkout), held while it feeds
+#   memory.prefixes / namespaces  its namespaces in the graph (group_id prefixes / exact ids)
+#   memory.state    its feeder's watermark files in the feeder state volume (moved aside on removal)
+#   memory.since / priority       whether the start date / the priority applies
+#   backup.job      the job that backs it up or syncs it; schedule: shown when the manifest does not have it
+SPEC: dict[str, dict] = {
+    "telegram": {
+        "memory": {"job": "telegram-incremental", "lock": ".incremental.lock", "prefixes": ("tg_", "tgchat_"),
+                   "assistant": True, "state": ("feeder-state.json",), "since": True, "priority": True},
+        "backup": {"job": "telegram-backup"},
+    },
+    "whatsapp": {
+        "memory": {"job": "whatsapp-graph", "lock": ".whatsapp-graph.lock", "prefixes": ("wa_", "wachat_"),
+                   "state": ("whatsapp-feeder-state.json",), "since": True, "priority": True},
+        "backup": {"job": "whatsapp-import"},
+    },
+    "gmail": {
+        "memory": {"job": "gmail-incremental", "lock": ".gmail-incremental.lock", "prefixes": ("gmail_",),
+                   "state": ("gmail-feeder-state.json", "gmail-feeder-state-shard-*.json"), "priority": True},
+        "backup": {"job": "gmail-incremental"},
+    },
+    "meetings": {
+        "memory": {"job": "meetings-incremental", "lock": ".meetings-incremental.lock", "namespaces": ("meetings",),
+                   "state": ("meetings-feeder-state.json",)},
+    },
+    "calendar": {"backup": {"job": "calendar-export"}},
+    "contacts": {"backup": {"job": "google-contacts"}},
+    "location": {
+        "memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
+                   "state": ("maps-feeder-state.json",)},
+    },
+    "notes": {"memory": {"job": None, "prefixes": ("notes_",), "state": ("notes-feeder-state.json",)}},
+    "garmin": {"backup": {"job": "garmin-sync", "schedule": "every 30 minutes", "unit": "garmin-sync"}},
+    "slack": {},
+    "other": {"memory": {"job": None, "exact": True}},
+}
+ACTIONS = ("backup-now", "feed-now", "remove")
+
+
+# ----------------------------------------------------------------------------- settings and places
+
+def instance() -> dict[str, str]:
+    """config/instance.env, the environment winning."""
+    try:
+        import instance_settings
+        out = dict(instance_settings.load())
+    except Exception:  # noqa: BLE001 - a job must not fail on its settings file
+        out = {}
+    for k, v in os.environ.items():
+        if re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
+            out[k] = v
+    return out
+
+
+def sources_dir(s: dict[str, str] | None = None) -> Path:
+    s = instance() if s is None else s
+    if s.get("SUSLIK_SOURCES_DIR"):
+        return Path(s["SUSLIK_SOURCES_DIR"])
+    if s.get("STACK_LAYOUT", "legacy") != "legacy" and s.get("DATA_DIR"):
+        return Path(s["DATA_DIR"]) / "suslik" / "data" / "sources"
+    return Path.home() / "suslik-gateway" / "data" / "sources"
+
+
+def _load_json(path: Path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clean(source: str, raw) -> dict:
+    """One source's settings with every key at a valid value (a bad or missing one is its default)."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULTS)
+    if isinstance(raw.get("memory"), bool):
+        out["memory"] = raw["memory"]
+    if isinstance(raw.get("backup"), bool):
+        out["backup"] = raw["backup"]
+    if raw.get("priority") in PRIORITIES:
+        out["priority"] = raw["priority"]
+    since = raw.get("since")
+    if isinstance(since, str) and DATE_RE.match(since):
+        try:
+            dt.date.fromisoformat(since)
+            out["since"] = since
+        except ValueError:
+            pass
+    mem = SPEC.get(source, {}).get("memory") or {}
+    if not mem.get("since"):
+        out["since"] = None
+    if not mem.get("priority"):
+        out["priority"] = "normal"
+    return out
+
+
+def settings(d: Path | None = None) -> dict[str, dict]:
+    """Every source's settings, defaults filled in."""
+    raw = _load_json((d or sources_dir()) / "settings.json", {}) or {}
+    given = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
+    return {sid: clean(sid, given.get(sid)) for sid in SPEC}
+
+
+def set_memory_off(d: Path, source: str, by: str) -> None:
+    """Switch a source's feeding off (a removal does it before it deletes, so nothing feeds it back)."""
+    with _locked(d / ".settings.lock"):
+        raw = _load_json(d / "settings.json", {}) or {}
+        src = raw["sources"] = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
+        cur = src.get(source) if isinstance(src.get(source), dict) else {}
+        cur["memory"] = False
+        src[source] = cur
+        raw.update(at=int(time.time()), by=by)
+        _save_json(d / "settings.json", raw)
+
+
+class _locked:
+    def __init__(self, path: Path, wait: float | None = None):
+        self.path, self.wait = Path(path), wait
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.path, "a+")
+        if self.wait is None:
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+            return self
+        deadline = time.time() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() >= deadline:
+                    self.f.close()
+                    raise TimeoutError(str(self.path)) from None
+                time.sleep(20)
+
+    def __exit__(self, *exc):
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_UN)
+        finally:
+            self.f.close()
+
+
+# ----------------------------------------------------------------------------- what the jobs ask
+
+def _progress(s: dict[str, str]) -> dict:
+    return _load_json(ROOT / "data" / "memory-import" / "progress.json", {}) or {}
+
+
+def held_back_by(source: str, cfg: dict[str, dict], progress: dict, now: float) -> str | None:
+    """The higher-priority source this one waits for, or None. Only the sources the priority applies to count."""
+    mine = PRIORITIES.index(cfg[source]["priority"])
+    for other, spec in SPEC.items():
+        if other == source or not (spec.get("memory") or {}).get("priority"):
+            continue
+        o = cfg[other]
+        if not o["memory"] or PRIORITIES.index(o["priority"]) >= mine:
+            continue
+        e = progress.get(other) if isinstance(progress.get(other), dict) else {}
+        left, sent = e.get("left"), e.get("sent")
+        if isinstance(left, int) and left > 0 and isinstance(sent, (int, float)) and now - sent < PRIORITY_STALL_H * 3600:
+            return other
+    return None
+
+
+def allowed(kind: str, source: str, d: Path | None = None, now: float | None = None) -> tuple[bool, str]:
+    cfg = settings(d)
+    if source not in cfg:
+        return True, ""
+    c = cfg[source]
+    if kind == "backup":
+        return (True, "") if c["backup"] else (False, f"{source}: the backup is paused in the app (Memory ▸ {source})")
+    if not c["memory"]:
+        return False, f"{source}: feeding into memory is off in the app (Memory ▸ {source})"
+    if (SPEC[source].get("memory") or {}).get("priority"):
+        other = held_back_by(source, cfg, _progress(instance()), time.time() if now is None else now)
+        if other:
+            return False, (f"{source}: waits for {other}, which has a higher priority in the app and still has "
+                           "history to import")
+    return True, ""
+
+
+# ----------------------------------------------------------------------------- jobs: when, how it went, run now
+
+def manifest() -> dict:
+    try:
+        import jobs
+        return jobs.load()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def schedule_text(job) -> str:
+    """"daily at 12:00", "every 15 minutes", "hourly", "daily at 07:00 and 16:30"."""
+    if job is None:
+        return ""
+    if job.every:
+        m = job.every // 60
+        if m % 60 == 0:
+            h = m // 60
+            return "hourly" if h == 1 else f"every {h} hours"
+        return f"every {m} minutes"
+    times = []
+    for line in job.cron:
+        mi, hr, _, _, dow = line.split()
+        if hr == "*":
+            return "hourly" if mi.isdigit() else "several times an hour"
+        if not (mi.isdigit() and hr.isdigit()):
+            return "on a schedule"
+        times.append(f"{int(hr):02d}:{int(mi):02d}")
+        if dow != "*":
+            return "weekly"
+    return "daily at " + " and ".join(sorted(times))
+
+
+def systemd_host() -> bool:
+    return shutil.which("systemctl") is not None and not os.environ.get("SCHEDULER")
+
+
+def unit_of(name: str, job) -> str | None:
+    if job is not None and job.systemd:
+        return job.systemd
+    spec_unit = next((v["backup"].get("unit") for v in SPEC.values() if (v.get("backup") or {}).get("job") == name
+                      and v["backup"].get("unit")), None)
+    return spec_unit
+
+
+def last_run(name: str, job, s: dict[str, str]) -> dict | None:
+    """{"at", "ok", "running", "message"} of a job's last run, or None when unknown."""
+    if name == "telegram-backup":
+        return telegram_backup_run(s)
+    unit = unit_of(name, job)
+    if systemd_host() and unit:
+        try:
+            r = subprocess.run(["systemctl", "--user", "show", f"{unit}.service", "-p", "Result", "-p", "ExecMainStatus",
+                                "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", "-p", "ActiveState",
+                                "--timestamp=unix"], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        p = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+        ts = lambda v: int(v[1:]) if v and v.startswith("@") and v[1:].isdigit() else None  # noqa: E731
+        start, end = ts(p.get("ExecMainStartTimestamp")), ts(p.get("ExecMainExitTimestamp"))
+        if start is None and end is None:
+            return None
+        running = p.get("ActiveState") in ("activating", "active", "reloading") and (end is None or (start or 0) > end)
+        ok = p.get("Result") == "success" and p.get("ExecMainStatus", "0") == "0"
+        return {"at": end or start, "ok": ok or running, "running": running,
+                "message": "" if ok or running else f"ended with {p.get('Result')} (status {p.get('ExecMainStatus')})"}
+    st = _load_json(Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / f"{name}.json")
+    if not isinstance(st, dict) or not (st.get("last_end") or st.get("last_start")):
+        return None
+    ok = st.get("result") in (None, "success")
+    return {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": bool(st.get("running")),
+            "message": "" if ok else f"ended with {st.get('result')} (status {st.get('status')})"}
+
+
+def run_now(name: str, s: dict[str, str]) -> tuple[bool, str]:
+    """Start a job now, in the background (its own lock keeps a second run out)."""
+    job = manifest().get(name)
+    try:
+        if name == "telegram-backup" and systemd_host():
+            daily = ROOT / "telegram-backup" / "bin" / "daily.sh"
+            r = subprocess.run(["systemd-run", "--user", "--collect", f"--unit=suslik-telegram-backup-now-{int(time.time())}",
+                                str(daily)], capture_output=True, text=True, timeout=30)
+            return r.returncode == 0, (r.stderr.strip()[:200] or "started")
+        unit = unit_of(name, job)
+        if systemd_host() and unit:
+            r = subprocess.run(["systemctl", "--user", "start", "--no-block", f"{unit}.service"],
+                               capture_output=True, text=True, timeout=30)
+            return r.returncode == 0, (r.stderr.strip()[:200] or "started")
+        if job is None or job.runner == "host":
+            return False, "this job runs on the host's own timer here"
+        subprocess.Popen([sys.executable, str(ROOT / "stack" / "scheduler" / "scheduler.py"), "--once", name],
+                         cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return True, "started"
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)[:200]
+
+
+# ----------------------------------------------------------------------------- what each source has
+
+def iso(ts) -> str:
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else ""
+
+
+def telegram_home(s) -> Path | None:
+    p = s.get("TELEGRAM_BACKUP_DIR")
+    return Path(p) if p and Path(p).is_dir() else None
+
+
+def telegram_backup_run(s) -> dict | None:
+    home = telegram_home(s)
+    if not home:
+        return None
+    logs = sorted(glob.glob(str(home / "logs" / "daily-*.log")))
+    if not logs:
+        return None
+    newest = logs[-1]
+    try:
+        with open(newest, "rb") as f:
+            f.seek(max(0, os.path.getsize(newest) - 200_000))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    runs = text.split("================ DAILY RUN ")
+    last = runs[-1] if len(runs) > 1 else text
+    running = (home / "config" / ".daily.lock").exists()
+    done = "DAILY RUN DONE" in last or "DONE " in last[:40]
+    fatal = next((ln.strip() for ln in last.splitlines() if "FATAL" in ln), "")
+    failed_export = "backup.sh reported errors" in last
+    ok = done and not fatal
+    msg = fatal or ("the export reported errors" if failed_export else "" if ok or running else "did not finish")
+    return {"at": int(os.path.getmtime(newest)), "ok": ok or running, "running": running, "message": msg[:200]}
+
+
+def telegram_scope(s) -> tuple[list[dict], str]:
+    """The chat rule (bin/_common.sh tb_select) as counts and names, and the newest backed-up day."""
+    home = telegram_home(s)
+    if not home:
+        return [], ""
+    cfg = home / "config"
+    meta = _load_json(cfg / "chats-meta.json", []) or []
+    sizes = _load_json(cfg / "group-sizes.json", {}) or {}
+    chats = _load_json(cfg / "chats.json", {}) or {}
+    limit = int(s.get("TELEGRAM_MAX_GROUP_MEMBERS") or 25)
+    keep = {int(k["id"]) if isinstance(k, dict) else int(k) for k in chats.get("keep_groups") or []
+            if (isinstance(k, dict) and str(k.get("id", "")).lstrip("-").isdigit()) or str(k).lstrip("-").isdigit()}
+    picked = {int(p["id"]) for p in chats.get("picked") or [] if isinstance(p, dict) and str(p.get("id", "")).lstrip("-").isdigit()}
+    private = [c for c in meta if c.get("type") == "private"]
+    groups = [c for c in meta if c.get("type") == "group"]
+    channels = [c for c in meta if c.get("type") not in ("private", "group")]
+    count = lambda c: (sizes.get(str(c.get("id"))) or {}).get("members")  # noqa: E731
+    small = [g for g in groups if isinstance(count(g), int) and count(g) <= limit]
+    big = [g for g in groups if g not in small]
+    kept = [g for g in big if g.get("id") in keep]
+    out = [g for g in big if g.get("id") not in keep]
+    name = lambda c: str(c.get("visible_name") or c.get("name") or c.get("id"))  # noqa: E731
+    shown = lambda c: f"{name(c)} ({count(c) if count(c) is not None else 'size unknown'})"  # noqa: E731
+    scope = [
+        {"id": "private", "label": "Private chats", "value": f"all {len(private):,}" if private else "all"},
+        {"id": "groups", "label": f"Groups of up to {limit} people", "value": f"{len(small):,}",
+         "rule": f"Groups with more than {limit} people are not backed up (your rule)."},
+        {"id": "groups-out", "label": f"Groups over {limit} people, left out", "value": f"{len(out):,}",
+         "items": sorted((shown(c) for c in out), key=str.casefold)[:200]},
+        {"id": "groups-kept", "label": "Big groups kept anyway", "value": f"{len(kept):,}",
+         "items": sorted((shown(c) for c in kept), key=str.casefold)},
+        {"id": "channels", "label": "Channels you picked", "value": f"{len([c for c in channels if c.get('id') in picked]):,}",
+         "items": sorted((name(c) for c in channels if c.get("id") in picked), key=str.casefold),
+         "rule": "Channels are backed up only when picked (the bot's /chats)."},
+    ]
+    newest = ""
+    msgs = home / "data" / "messages"
+    try:
+        for d in os.scandir(msgs):
+            if not d.is_dir():
+                continue
+            for f in os.scandir(d.path):
+                n = f.name[:10]
+                if f.name.endswith(".json") and DATE_RE.match(n) and n > newest:
+                    newest = n
+    except OSError:
+        pass
+    return scope, newest
+
+
+def whatsapp_home(s) -> Path:
+    return Path(s.get("WHATSAPP_DATA_DIR") or ROOT / "whatsapp-importer" / "data")
+
+
+def whatsapp_backup(s, cache: dict) -> dict:
+    """The phone backups the last import saw (their date; whether one needs its 64-digit key) and the newest message."""
+    home = whatsapp_home(s)
+    out: dict = {"phones": [], "newest": ""}
+    logs = sorted(glob.glob(str(home / "daily-*.log")))
+    if logs:
+        try:
+            text = Path(logs[-1]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        block = text                      # one file per day: that day's run
+        dates = {m.group(1): m.group(2)[:10] for m in re.finditer(r"Backup: (\d{6,15}) \((\d{4}-\d{2}-\d{2})", block)}
+        need = set()
+        for m in re.finditer(r"64-digit backup key for: ([\d ]+)", block):
+            need |= set(m.group(1).split())
+        for num in sorted(set(dates) | need):
+            out["phones"].append({"phone": "…" + num[-4:], "backupDate": dates.get(num, ""), "needsKey": num in need})
+    path = home / "whatsapp-messages.jsonl"
+    try:
+        st = path.stat()
+        sig = [st.st_mtime, st.st_size]
+        c = cache.get("whatsapp") or {}
+        if c.get("sig") == sig:
+            out["newest"] = c.get("newest", "")
+        else:
+            newest = 0
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    m = re.search(r'"ts": (\d+)', line)
+                    if m:
+                        newest = max(newest, int(m.group(1)))
+            out["newest"] = iso(newest)
+            cache["whatsapp"] = {"sig": sig, "newest": out["newest"]}
+    except OSError:
+        pass
+    meta = _load_json(ROOT / "data" / "whatsapp-graph" / "meta.json", {}) or {}
+    limit = int(s.get("WA_GRAPH_MAX_GROUP_MEMBERS") or 25)
+    groups = meta.get("groups") if isinstance(meta.get("groups"), dict) else {}
+    big = sorted((f"{g.get('subject') or '?'} ({g.get('members')})" for g in groups.values()
+                  if isinstance(g, dict) and isinstance(g.get("members"), int) and g["members"] > limit), key=str.casefold)
+    out["scope"] = [
+        {"id": "chats", "label": "Private chats and small groups", "value": "all",
+         "rule": "The backup keeps every chat of the phone's backup."},
+        {"id": "groups-out", "label": f"Groups over {limit} people, kept out of memory", "value": f"{len(big):,}",
+         "items": big[:200], "rule": f"Groups with more than {limit} people stay out of memory (your rule)."},
+    ]
+    return out
+
+
+def gmail_backup(s, cache: dict) -> dict:
+    """The accounts, and the importer's filter (gmail-importer/gmail_backup.py keep_thread) as counts per reason from
+    its drop logs (dropped.<account>.jsonl): the reasons are read from the data, never listed here."""
+    accounts = []
+    for item in re.split(r"[,\s]+", s.get("GMAIL_ACCOUNTS", "").strip()):
+        if "=" in item:
+            label, email = item.split("=", 1)
+            accounts.append({"label": label, "email": email})
+    gdir = Path(s.get("DATA_DIR", "")) / "gmail" if s.get("DATA_DIR") else None
+    reasons: dict[str, int] = {}
+    total = 0
+    if gdir and gdir.is_dir():
+        for f in sorted(gdir.glob("dropped.*.jsonl")):
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            sig = [st.st_mtime, st.st_size]
+            c = (cache.setdefault("gmail-dropped", {})).get(f.name) or {}
+            if c.get("sig") != sig:
+                counts: dict[str, int] = {}
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        try:
+                            r = json.loads(line).get("reason") or "other"
+                        except (ValueError, AttributeError):
+                            continue
+                        counts[str(r)[:80]] = counts.get(str(r)[:80], 0) + 1
+                c = {"sig": sig, "counts": counts}
+                cache["gmail-dropped"][f.name] = c
+            for r, n in c["counts"].items():
+                reasons[r] = reasons.get(r, 0) + n
+                total += n
+    scope = [{"id": "accounts", "label": "Accounts", "value": f"{len(accounts)}",
+              "items": [a["email"] for a in accounts]}]
+    scope.append({
+        "id": "filter", "label": "Kept", "value": "",
+        "rule": ("Mail between people is kept: threads you wrote or took part in, mail from saved contacts and "
+                 "people, and dated commitments a service sent you (bookings, tickets, appointments). Bulk and "
+                 "machine mail is left out of the backup and of memory: mailing lists and newsletters, promotions "
+                 "and social updates, invitation and reply churn, and automated senders. Every thread left out is "
+                 "logged with its reason and can be brought back.")})
+    scope.append({"id": "dropped", "label": "Left out", "value": f"{total:,}",
+                  "items": [f"{r}: {n:,}" for r, n in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))],
+                  "counts": [{"reason": r, "threads": n} for r, n in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))]})
+    return {"accounts": accounts, "scope": scope}
+
+
+def notes_scope(s) -> list[dict]:
+    try:
+        import instance_settings
+        rules = instance_settings.rules("notes_folders")
+    except Exception:  # noqa: BLE001
+        rules = {}
+    folders = list(rules.get("default_folders") or [])
+    return [{"id": "folders", "label": "Folders fed into memory", "value": f"{len(folders)}", "items": folders,
+             "rule": "Notes go into memory by hand (notes-feeder), from these vault folders."}] if folders else []
+
+
+def location_scope(s) -> list[dict]:
+    st = _load_json(ROOT / "data" / "maps-graph" / "status.json", {}) or {}
+    pending = st.get("pending") or []
+    last = (st.get("lastUpload") or {}).get("at", "")
+    return [{"id": "uploads", "label": "Timeline exports waiting", "value": f"{len(pending)}",
+             "items": [str(p.get("at", ""))[:10] for p in pending if isinstance(p, dict)]},
+            {"id": "last", "label": "Last export", "value": last[:10] or "none"}]
+
+
+def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | None = None) -> dict:
+    s = instance() if s is None else s
+    d = d or sources_dir(s)
+    now = time.time() if now is None else now
+    cfg = settings(d)
+    jobs = manifest()
+    cache = _load_json(d / ".cache.json", {}) or {}
+    progress = _progress(s)
+    out = {}
+    for sid, spec in SPEC.items():
+        e: dict = {"settings": cfg[sid]}
+        mem = spec.get("memory")
+        if mem and mem.get("job"):
+            job = jobs.get(mem["job"])
+            e["memory"] = {"job": mem["job"], "schedule": schedule_text(job), "last": last_run(mem["job"], job, s)}
+            if mem.get("priority") and cfg[sid]["memory"]:
+                other = held_back_by(sid, cfg, progress, now)
+                if other:
+                    e["memory"]["waitsFor"] = other
+        bk = spec.get("backup")
+        if bk:
+            job = jobs.get(bk["job"])
+            e["backup"] = {"job": bk["job"], "schedule": schedule_text(job) or bk.get("schedule", ""),
+                           "last": last_run(bk["job"], job, s)}
+        if sid == "telegram":
+            e["scope"], newest = telegram_scope(s)
+            e.setdefault("backup", {})["newest"] = newest
+        elif sid == "whatsapp":
+            w = whatsapp_backup(s, cache)
+            e["scope"] = w.pop("scope")
+            e.setdefault("backup", {}).update(w)
+        elif sid == "gmail":
+            g = gmail_backup(s, cache)
+            e["scope"] = g["scope"]
+            e.setdefault("backup", {})["accounts"] = g["accounts"]
+        elif sid == "notes":
+            e["scope"] = notes_scope(s)
+        elif sid == "location":
+            e["scope"] = location_scope(s)
+        out[sid] = e
+    _save_json(d / ".cache.json", cache)
+    return {"sources": out, "updated": int(now), "systemd": systemd_host()}
+
+
+def write_status(s=None, d=None) -> dict:
+    s = instance() if s is None else s
+    d = d or sources_dir(s)
+    st = status(s, d)
+    _save_json(d / "status.json", st)
+    return st
+
+
+# ----------------------------------------------------------------------------- requests
+
+def namespaces_of(source: str, s: dict[str, str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(prefixes, exact namespaces) a source's removal deletes."""
+    mem = SPEC[source].get("memory") or {}
+    exact = tuple(mem.get("namespaces") or ())
+    if mem.get("assistant"):
+        try:
+            import instance_settings
+            exact += tuple(n for n in instance_settings.rules("own_chat").get("graph_namespaces", []) if NS_RE.match(n))
+        except Exception:  # noqa: BLE001
+            pass
+    return tuple(mem.get("prefixes") or ()), exact
+
+
+def known_namespace(ns: str) -> bool:
+    """Does a namespace belong to one of the named sources (which "other" may never remove)?"""
+    for sid, spec in SPEC.items():
+        mem = spec.get("memory") or {}
+        if sid == "other":
+            continue
+        if ns in (mem.get("namespaces") or ()) or any(ns.startswith(p) for p in mem.get("prefixes") or ()):
+            return True
+    return False
+
+
+def check_request(r) -> str | None:
+    """Why a request is refused, or None."""
+    if not isinstance(r, dict) or not ID_RE.match(str(r.get("id", ""))):
+        return "not a request"
+    sid, action = r.get("source"), r.get("action")
+    if sid not in SPEC or action not in ACTIONS:
+        return "unknown source or action"
+    spec = SPEC[sid]
+    if action == "backup-now" and not spec.get("backup"):
+        return "this source has no backup"
+    if action == "feed-now" and not (spec.get("memory") or {}).get("job"):
+        return "this source is fed by hand"
+    if action == "remove":
+        if not spec.get("memory"):
+            return "this source is not in memory"
+        if sid == "other":
+            ns = r.get("namespaces")
+            if not isinstance(ns, list) or not ns or len(ns) > 50 or not all(isinstance(n, str) and NS_RE.match(n) for n in ns):
+                return "name the namespaces to remove"
+            if any(known_namespace(n) for n in ns):
+                return "a namespace of a named source is removed from that source's own page"
+    return None
+
+
+def result(d: Path, r: dict, state: str, message: str) -> None:
+    _save_json(d / "results" / f"{r['id']}.json", {"id": r["id"], "source": r.get("source"), "action": r.get("action"),
+                                                   "state": state, "message": message[:300], "at": int(time.time())})
+
+
+def tick(s=None, d=None) -> int:
+    s = instance() if s is None else s
+    d = d or sources_dir(s)
+    reqs = sorted(glob.glob(str(d / "requests" / "*.json")))
+    for path in reqs:
+        p = Path(path)
+        r = _load_json(p)
+        try:
+            p.unlink()
+        except OSError:
+            continue                    # another tick took it
+        why = check_request(r)
+        if why:
+            if isinstance(r, dict) and ID_RE.match(str(r.get("id", ""))):
+                result(d, r, "failed", why)
+            continue
+        if r["action"] == "remove":
+            _save_json(d / "running" / f"{r['id']}.json", r)
+            result(d, r, "running", "waiting for the feeder to finish")
+            start_detached(["remove", r["id"]], f"suslik-source-remove-{r['id'][:12]}")
+            continue
+        job = (SPEC[r["source"]]["backup"] if r["action"] == "backup-now" else SPEC[r["source"]]["memory"])["job"]
+        kind = "backup" if r["action"] == "backup-now" else "memory"
+        ok, why = allowed(kind, r["source"], d)
+        if not ok:
+            result(d, r, "failed", why)
+            continue
+        ok, msg = run_now(job, s)
+        result(d, r, "done" if ok else "failed", "started" if ok else msg)
+    st = _load_json(d / "status.json", {}) or {}
+    recount_changed_since(st, settings(d))
+    newest_setting = max((os.path.getmtime(f) for f in [d / "settings.json"] if f.exists()), default=0)
+    if reqs or time.time() - (st.get("updated") or 0) > STATUS_MAX_AGE_S or newest_setting > (st.get("updated") or 0):
+        write_status(s, d)
+    # results older than a week go
+    for f in glob.glob(str(d / "results" / "*.json")):
+        try:
+            if time.time() - os.path.getmtime(f) > 7 * 86400:
+                os.unlink(f)
+        except OSError:
+            pass
+    return 0
+
+
+def recount_changed_since(st: dict, cfg: dict[str, dict]) -> None:
+    """A start date the owner changed since the last status: the memory import counts that source again at its next
+    run (scripts/memory-import.sh recounts a source whose count is gone), so its backlog matches the new date."""
+    before = st.get("sources") if isinstance(st.get("sources"), dict) else {}
+    changed = [sid for sid, c in cfg.items() if (SPEC[sid].get("memory") or {}).get("since")
+               and isinstance(before.get(sid), dict) and (before[sid].get("settings") or {}).get("since") != c["since"]]
+    if not changed:
+        return
+    try:
+        import memory_import as mi
+        d = Path(os.environ.get("MEMORY_IMPORT_DIR") or mi.DIR)
+        with mi._locked(d):
+            p = mi._load_json(d / "progress.json")
+            for sid in changed:
+                if isinstance(p.get(sid), dict):
+                    p[sid]["counted"] = None
+            mi._save_json(d / "progress.json", p)
+    except Exception:  # noqa: BLE001 - the next daily recount fixes it anyway
+        pass
+
+
+def start_detached(args: list[str], unit: str) -> None:
+    cmd = [sys.executable, str(Path(__file__).resolve()), *args]
+    if systemd_host():
+        subprocess.run(["systemd-run", "--user", "--collect", f"--unit={unit}", f"--working-directory={ROOT}", *cmd],
+                       capture_output=True, timeout=30)
+    else:
+        subprocess.Popen(cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# ----------------------------------------------------------------------------- removal
+
+def project(s) -> str:
+    env = ROOT / ".env"
+    name = ""
+    try:
+        for line in env.read_text(encoding="utf-8").splitlines():
+            if line.startswith("COMPOSE_PROJECT_NAME="):
+                name = line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return name or s.get("COMPOSE_PROJECT_NAME") or ROOT.name
+
+
+def cypher(s, query: str, timeout: int = 900) -> str:
+    """One query on the graph through mgconsole in its container (credentials stay inside it)."""
+    r = subprocess.run(["docker", "exec", f"{project(s)}-memgraph-1", "sh", "-c",
+                        'printf "%s;\\n" "$0" | mgconsole --username "$MEMGRAPH_USER" --password "$MEMGRAPH_PASSWORD" '
+                        '--output-format=csv', query], capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:300] or f"mgconsole exited {r.returncode}")
+    return r.stdout
+
+
+def where(prefixes, exact) -> str:
+    """The Cypher condition on n.group_id (every value checked by NS_RE before it is written here)."""
+    parts = [f"n.group_id STARTS WITH '{p}'" for p in prefixes if NS_RE.match(p)]
+    ok = [e for e in exact if NS_RE.match(e)]
+    if ok:
+        parts.append("n.group_id IN [" + ", ".join(f"'{e}'" for e in ok) + "]")
+    if not parts:
+        raise ValueError("nothing to remove")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def delete_namespaces(s, prefixes, exact, batch: int = 5000, log=lambda m: None) -> int:
+    """Delete every node of these namespaces (graphiti keeps each namespace's entities and facts to itself), in
+    batches; returns how many episodes went."""
+    cond = where(prefixes, exact)
+    episodes = 0
+    for label in ("Episodic", "Entity", "Community", "Saga"):
+        while True:
+            out = cypher(s, f"MATCH (n:{label}) WHERE {cond} WITH n LIMIT {batch} DETACH DELETE n RETURN count(*) AS c")
+            nums = [int(x) for x in re.findall(r'"?(\d+)"?\s*$', out.strip(), flags=re.M)]
+            n = nums[-1] if nums else 0
+            if label == "Episodic":
+                episodes += n
+            log(f"{label}: {n} removed")
+            if n < batch:
+                break
+    return episodes
+
+
+def move_state_aside(s, patterns) -> list[str]:
+    """Rename the source's watermark files in the feeder state volume, so turning it back on feeds everything again
+    from the backup. Fixed command, names checked."""
+    names = [p for p in patterns if re.fullmatch(r"[A-Za-z0-9_.*-]{1,80}", p)]
+    if not names:
+        return []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    script = ('cd /s && for p in "$@"; do for f in $p; do [ -f "$f" ] && mv "$f" "$f.removed-' + stamp
+              + '" && echo "$f"; done; done; true')
+    r = subprocess.run(["docker", "run", "--rm", "-v", f"{project(s)}_graphiti_feeder_state:/s", "alpine:3",
+                        "sh", "-c", script, "sh", *names], capture_output=True, text=True, timeout=300)
+    return [x for x in r.stdout.split() if x]
+
+
+def remove(rid: str, s=None, d=None) -> int:
+    s = instance() if s is None else s
+    d = d or sources_dir(s)
+    r = _load_json(d / "running" / f"{rid}.json")
+    if check_request(r) or r.get("action") != "remove":
+        return 2
+    sid = r["source"]
+    mem = SPEC[sid]["memory"]
+    try:
+        if sid != "other":
+            set_memory_off(d, sid, str(r.get("by") or "app"))
+            prefixes, exact = namespaces_of(sid, s)
+        else:
+            prefixes, exact = (), tuple(r["namespaces"])
+        lock = mem.get("lock")
+        if lock:
+            result(d, r, "running", "waiting for its feeder to finish")
+            with _locked(ROOT / lock, wait=REMOVE_LOCK_WAIT_S):
+                result(d, r, "running", "removing")
+                n = delete_namespaces(s, prefixes, exact)
+                moved = move_state_aside(s, mem.get("state") or ())
+        else:
+            result(d, r, "running", "removing")
+            n = delete_namespaces(s, prefixes, exact)
+            moved = move_state_aside(s, mem.get("state") or ()) if sid != "other" else []
+        result(d, r, "done", f"{n:,} episodes removed" + ("; its backup is kept, turn memory back on to feed it again"
+                                                           if sid != "other" else "") + (f" (state moved aside: {len(moved)} file(s))" if moved else ""))
+    except TimeoutError:
+        result(d, r, "failed", "its feeder is still running after 3 hours; try again later")
+    except Exception as e:  # noqa: BLE001
+        result(d, r, "failed", str(e)[:300])
+    finally:
+        try:
+            (d / "running" / f"{rid}.json").unlink()
+        except OSError:
+            pass
+        write_status(s, d)
+    return 0
+
+
+# ----------------------------------------------------------------------------- CLI
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[0] == "allowed" and argv[1] in ("memory", "backup"):
+        ok, why = allowed(argv[1], argv[2])
+        if why:
+            print(why)
+        return 0 if ok else 1
+    if len(argv) == 2 and argv[0] == "since":
+        c = settings().get(argv[1])
+        if c and c["since"]:
+            print(c["since"])
+        return 0
+    if argv[:1] == ["tick"]:
+        return tick()
+    if argv[:1] == ["status"]:
+        st = write_status() if "--write" in argv else status()
+        print(json.dumps(st, indent=2, ensure_ascii=False))
+        return 0
+    if len(argv) == 2 and argv[0] == "remove":
+        return remove(argv[1])
+    print(__doc__.split("\n\n")[-2], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
