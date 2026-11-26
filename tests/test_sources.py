@@ -175,6 +175,7 @@ def test_gmail_filter_counts_come_from_the_drop_logs(tmp_path):
     assert dropped["value"] == "4"
     assert dropped["counts"] == [{"reason": "calendar", "threads": 3}, {"reason": "some new reason", "threads": 1}]
     assert [a["email"] for a in out["accounts"]] == ["a@x.org", "b@y.org"]
+    assert not any(x["id"] == "accounts" for x in out["scope"])          # listed once: under the backup
     assert any(x["id"] == "filter" and "kept" in x["rule"].lower() for x in out["scope"])
     again = sources.gmail_backup({"DATA_DIR": str(tmp_path), "GMAIL_ACCOUNTS": ""}, cache)   # cached by size and time
     assert next(x for x in again["scope"] if x["id"] == "dropped")["value"] == "4"

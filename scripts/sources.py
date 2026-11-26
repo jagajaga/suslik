@@ -524,8 +524,8 @@ def gmail_backup(s, cache: dict) -> dict:
             for r, n in c["counts"].items():
                 reasons[r] = reasons.get(r, 0) + n
                 total += n
-    scope = [{"id": "accounts", "label": "Accounts", "value": f"{len(accounts)}",
-              "items": [a["email"] for a in accounts]}]
+    # the accounts are the backup's (backup.accounts): listed once, there
+    scope = []
     scope.append({
         "id": "filter", "label": "Kept", "value": "",
         "rule": ("Mail between people is kept: threads you wrote or took part in, mail from saved contacts and "
