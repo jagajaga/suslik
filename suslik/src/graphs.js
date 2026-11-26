@@ -170,6 +170,20 @@ export class Graphs {
     return this.dress(view, await this.load(view, q, key), false);
   }
 
+  /**
+   * A view's cached answer at any age, never waiting on the graph: null when there is none yet. An answer past its
+   * lifetime starts a refresh in the background (the next peek has it). For views served without decoration.
+   */
+  peek (view, query = {}) {
+    if (!this.enabled) return null;
+    const q = cleanQuery(view, query);
+    const key = `${view}?${new URLSearchParams(Object.entries(q).sort()).toString()}`;
+    const hit = this.cache.get(key);
+    const stale = !hit || this.now() - hit.at >= VIEWS[view].ttlMs;
+    if (stale) this.load(view, q, key).catch((e) => this.log(`graphs: refresh ${view}: ${e.message}`));
+    return hit ? { ...hit.body, cachedAt: new Date(hit.at).toISOString(), stale } : null;
+  }
+
   /** The cached answer as served: circles get their names at every request (his renames show at once). */
   async dress (view, entry, stale) {
     let body = entry.body;

@@ -81,6 +81,7 @@ const CONNECTION_TITLE = { telegram: 'Telegram account', whatsapp: 'WhatsApp', g
 const TIMELINE_HELP = 'On your phone: Settings ▸ Location ▸ Location services ▸ Timeline ▸ Export Timeline data. Send the file '
   + 'here: it goes into memory within 15 minutes.';
 const DAY = 86_400;
+const STRAY_QUERY = { kind: 'stray_namespace', limit: '200' };
 
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
 /** A real calendar day "YYYY-MM-DD" (Date.parse rolls 2020-02-31 over to March: it is checked both ways). */
@@ -147,15 +148,30 @@ export class Sources {
     return out;
   }
 
+  /** A graph view from graphs.js's cache at any age (refreshed behind it); only the first ask after a restart waits. */
+  async cached (view, query = {}) {
+    const hit = typeof this.graphs.peek === 'function' ? this.graphs.peek(view, query) : null;
+    return hit || await this.graphs.get(view, query);
+  }
+
+  /** Keep the graph's answers this page needs warm, so no ask ever waits for the graph (every 4 minutes). */
+  warm (everyMs = 4 * 60_000) {
+    if (!this.graphs?.enabled || this.timer) return;
+    const go = () => { this.health(); this.strays(); };
+    go();
+    this.timer = setInterval(go, everyMs);
+    this.timer.unref?.();
+  }
+
   async health () {
     if (!this.graphs?.enabled) return null;
-    try { return await this.graphs.get('health'); } catch (e) { this.log(`sources: health: ${e.message}`); return null; }
+    try { return await this.cached('health'); } catch (e) { this.log(`sources: health: ${e.message}`); return null; }
   }
 
   async strays () {
     if (!this.graphs?.enabled) return [];
     try {
-      const r = await this.graphs.get('issues', { kind: 'stray_namespace', limit: '200' });
+      const r = await this.cached('issues', STRAY_QUERY);
       return (r.items || []).filter((i) => i.subject?.type === 'namespace' && NS.test(String(i.subject.ns)))
         .map((i) => ({ ns: String(i.subject.ns), episodes: Number(i.subject.episodes) || 0, examples: (i.subject.examples || []).map(String).slice(0, 3), detail: String(i.detail || '') }));
     } catch (e) {

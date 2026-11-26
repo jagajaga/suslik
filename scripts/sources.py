@@ -833,7 +833,7 @@ def remove(rid: str, s=None, d=None) -> int:
             result(d, r, "running", "removing")
             n = delete_namespaces(s, prefixes, exact)
             moved = move_state_aside(s, mem.get("state") or ()) if sid != "other" else []
-        result(d, r, "done", f"{n:,} episodes removed" + ("; its backup is kept, turn memory back on to feed it again"
+        result(d, r, "done", f"{n:,} episode{'' if n == 1 else 's'} removed" + ("; its backup is kept, turn memory back on to feed it again"
                                                            if sid != "other" else "") + (f" (state moved aside: {len(moved)} file(s))" if moved else ""))
     except TimeoutError:
         result(d, r, "failed", "its feeder is still running after 3 hours; try again later")

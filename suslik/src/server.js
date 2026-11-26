@@ -814,7 +814,9 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // The memory import (src/memory-import.js): what is left to read into the graph, at what cost, and any pause.
     registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi }));
     // Memory ▸ a source's setup (src/sources.js): what each source offers, its settings and actions.
-    registerSources(api, sources || new Sources({ dir: config.sourcesDir, graphs }));
+    const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs });
+    if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
+    registerSources(api, memorySources);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };
