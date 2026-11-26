@@ -40,7 +40,7 @@ def run(label, before):
         if tid in done:
             continue
         try:
-            th = gb.api(label, f"/threads/{tid}?format=full")
+            th = gb.without_spam_trash(gb.api(label, f"/threads/{tid}?format=full"))
             keep, reason = gb.decide(th, acct, contacts)
             if keep is None:                 # a sender the LLM could not judge: retried next run
                 continue

@@ -61,6 +61,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("gmail-importer/gmail_backup.py", "_Html2Md.SKIP"): "HTML and JavaScript grammar (tags, attributes, keywords)",
     ("gmail-importer/gmail_backup.py", "_Html2Md.BLOCK"): "HTML and JavaScript grammar (tags, attributes, keywords)",
     ("gmail-importer/gmail_backup.py", "SENDER_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("gmail-importer/gmail_backup.py", "THREAD_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("gmail-importer/gmail_backup.py", "THREAD_VERDICTS"): "field, kind or command ids of this code's own data, with the reason shown to the user",
     ("graph-tools/engine.py", "Engine._scope_namespaces"): "graph namespace prefixes",
     ("scripts/memory_import.py", "SOURCES"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/memory-import.js", "STATES"): "field, kind or command ids of this code's own data (not natural-language matching)",

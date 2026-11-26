@@ -541,29 +541,82 @@ def thread_emails(messages, account_email, kind):
     return "", participant_emails(messages, account_email)
 
 
-# ---------- keep-biased filter: preserve ALL person-to-person mail ----------
-# A personal archive's most precious items are the short, intimate, human notes — a one-line message
-# from a loved one matters far more than any newsletter. So the rule is INVERTED from spam-filtering:
-# KEEP everything plausibly person-to-person; DROP only UNAMBIGUOUS machine / bulk / commercial mail.
-# Losing one real personal message costs more than keeping a hundred junk ones.
+# ---------- the filter: what may enter the archive ----------
+# The owner's rule: "Gmail must be for real interactions with real people, or descriptions of my
+# life." So the archive, and the graph built from it, keeps
+#   - correspondence with real people, and every thread the owner took part in;
+#   - mail that records the owner's life: bookings, trips, tickets, appointments, orders of real
+#     things, official and personal-admin matters (housing, health, government, school);
+# and drops everything else: marketing, newsletters, notifications, billing, receipts, statements,
+# account and security alerts, social-network notifications, service updates, spam.
+# One bias stays: a real person's message is worth more than a hundred junk ones, so whatever a human
+# may have written personally is kept when in doubt.
 #
-# No word lists. Every decision comes from structure the mail already carries, or from one cached
-# verdict per sender:
+# No word lists. Every decision comes from structure the mail already carries, or from cached LLM
+# verdicts:
 #   - headers: List-Unsubscribe / List-Id / Precedence / Auto-Submitted / an empty Return-Path;
-#   - Gmail's own CATEGORY_* labels;
+#   - Gmail's own labels: CATEGORY_*, and SPAM / TRASH (such messages never enter);
 #   - text/calendar parts and .ics attachments, read for their iCalendar METHOD;
 #   - who wrote: the owner, an address the owner writes to (keep-senders.txt), a saved contact;
-#   - for every other address, ONE LLM verdict per sender (person / organisation / automated /
-#     bookings), asked in batches and cached in sender-kinds.json, so each address costs one line of
-#     one request, ever. A sender the LLM could not judge leaves its thread UNDECIDED: the sync does
-#     not checkpoint it and retries it next run, so a provider outage never silently drops or keeps.
+#   - for every other address, ONE LLM verdict per sender (SENDER_KINDS), asked in batches and cached
+#     in sender-kinds.json, so each address costs one line of one request, ever;
+#   - an "organisation" sender (a company, office or school address where people write but which
+#     also sends bills and notices) cannot decide alone: each of its threads gets ONE verdict
+#     (THREAD_KINDS: an interaction, a life record, billing or a notice), batched and cached in
+#     thread-kinds.json.
+# A sender or thread the LLM could not judge leaves its thread UNDECIDED: the sync does not
+# checkpoint it and retries it next run, so a provider outage never silently drops or keeps.
 
 SENDER_KINDS = ("person", "organisation", "automated", "bookings")
+# 2: "bookings" covers every record of the owner's life, "automated" every bill, receipt, statement
+# and alert. Verdicts cached under an older prompt are asked again (the old file is kept as a backup).
+_KINDS_VERSION = 2
 _KINDS_FILE = os.path.join(CKPT_DIR, "sender-kinds.json")
-try:
-    _kinds = json.load(open(_KINDS_FILE, encoding="utf-8")) if os.path.exists(_KINDS_FILE) else {}
-except Exception:  # noqa: BLE001 — an unreadable cache only costs re-asking
-    _kinds = {}
+
+THREAD_KINDS = ("conversation", "life", "billing", "notice")
+# a thread verdict -> (keep, the reason the drop log and the apps show)
+THREAD_VERDICTS = {"conversation": (True, "conversation with an organisation"),
+                   "life": (True, "life record"),
+                   "billing": (False, "billing or receipt"),
+                   "notice": (False, "notification or newsletter")}
+_THREADS_FILE = os.path.join(CKPT_DIR, "thread-kinds.json")
+_THREADS_VERSION = 1
+
+
+def _load_verdicts(path, version):
+    """{key: verdict} from a cache file written with this version; {} for a missing, unreadable or
+    older one (an older prompt's verdicts are asked again)."""
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — a missing or unreadable cache only costs re-asking
+        return {}
+    if not isinstance(d, dict) or d.get("#version") != version:
+        return {}
+    return {k: v for k, v in d.items() if not k.startswith("#")}
+
+
+def _save_verdicts(path, version, verdicts):
+    """Write the cache atomically. A file from an older version is kept once, as <name>.v<N>.json."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            old = json.load(open(path, encoding="utf-8"))
+            old_v = old.get("#version", 1) if isinstance(old, dict) else 1
+            bak = f"{path[:-5]}.v{old_v}.json"
+            if old_v != version and not os.path.exists(bak):
+                os.replace(path, bak)
+        except (OSError, ValueError):
+            pass
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"#version": version, **verdicts}, f, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"  could not save {os.path.basename(path)}: {e}", file=sys.stderr)
+
+
+_kinds = _load_verdicts(_KINDS_FILE, _KINDS_VERSION)
+_threads = _load_verdicts(_THREADS_FILE, _THREADS_VERSION)
 
 
 def bulk_headers(m):
@@ -658,7 +711,8 @@ _OPAQUE_RE = re.compile(r"[a-z0-9]{22,}$")
 
 def is_opaque_id(lp):
     lp = (lp or "").lower()
-    return (bool(_OPAQUE_RE.fullmatch(lp))                                  # long token, no separators
+    # a long generated token mixes letters and digits; a long run of letters is a name run together
+    return ((bool(_OPAQUE_RE.fullmatch(lp)) and _hashlike(lp))
             or bool(re.match(r"\d{6,}-[a-z0-9]", lp))                       # booking-style numeric id
             or bool(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f-]{4,}", lp))         # uuid
             or bool(re.match(r"[0-9a-f]{1,4}\.[0-9a-f]{1,4}\.[0-9a-f]{6,}", lp))  # mta hash a.b.hex
@@ -686,10 +740,35 @@ def _owner_recipients(messages, account_email):
     return out
 
 
+def _thread_id(messages):
+    return next((m.get("threadId") for m in messages if m.get("threadId")), "")
+
+
+def thread_kind(messages):
+    """conversation | life | billing | notice | None (not judged yet) — the thread's own verdict."""
+    k = _threads.get(_thread_id(messages))
+    return k if k in THREAD_KINDS else None
+
+
+NOT_JUDGED = "thread not judged yet"     # classify_thread's reason when only a thread verdict is missing
+SPAM_LABELS = ("SPAM", "TRASH")
+
+
+def without_spam_trash(thread):
+    """The thread without the messages Gmail files as spam or trash (they never enter). An emptied
+    thread keeps the count in "spam_or_trash", so decide() can say why it drops."""
+    msgs = thread.get("messages", [])
+    kept = [m for m in msgs if not set(m.get("labelIds", [])) & set(SPAM_LABELS)]
+    if len(kept) == len(msgs):
+        return thread
+    return {**thread, "messages": kept, "spam_or_trash": len(msgs) - len(kept)}
+
+
 def classify_thread(messages, account_email, contacts):
-    """Returns (True keep / False drop / None undecided, reason). KEEP-biased: a drop needs a
-    structural signal or an "automated" verdict on every sender; None means a sender has no verdict
-    yet (decide() asks the LLM, or keeps when none is configured)."""
+    """Returns (True keep / False drop / None undecided, reason). A drop needs a structural signal or
+    a verdict: an "automated" one on every sender, or an organisation thread's own verdict. None
+    means a sender (reason "unknown sender") or an organisation's thread (reason NOT_JUDGED) has no
+    verdict yet: decide() asks the LLM, or keeps when none is configured."""
     if not messages:
         return False, "empty"
     senders = _senders(messages, account_email)
@@ -705,10 +784,11 @@ def classify_thread(messages, account_email, contacts):
     if calendar and (any(calendar_method(m) == "REPLY" for m in messages)
                      or not any(kinds.get(a) == "bookings" for a in senders)):
         return False, "calendar"
-    # --- a dated commitment (a booking, appointment, ticket, itinerary, a reminder of the owner's own
-    #     calendar event) is kept even though a machine sent it; its sender's marketing is not. ---
+    # --- a record of the owner's life (a booking, appointment, ticket, itinerary, an order, a
+    #     reminder of the owner's own calendar event) is kept even though a machine sent it; its
+    #     sender's marketing is not. ---
     if "CATEGORY_PROMOTIONS" not in cats and any(kinds.get(a) == "bookings" for a in senders):
-        return True, "booking/appointment (dated commitment)"
+        return True, "booking or life record"
     if all(bulk_headers(m) for m in messages):
         return False, "automated / bulk"
     # --- the owner wrote in this thread to someone who is not a machine: their correspondence ---
@@ -731,9 +811,14 @@ def classify_thread(messages, account_email, contacts):
     # --- only organisation / unjudged senders reach here: drop Google's commercial/social buckets ---
     if cats & {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"}:   # keep Forums/Updates — Gmail mis-files CVs/intros there
         return False, "promotions/social"
-    if any(kinds[a] == "organisation" for a in senders):
-        return True, "organisation sender"
-    return None, "unknown sender"
+    if any(kinds[a] is None for a in senders):
+        return None, "unknown sender"
+    # --- an organisation writes: the sender cannot say whether this is an interaction, a record of
+    #     the owner's life, a bill or a notice; the thread's own verdict does ---
+    tk = thread_kind(messages)
+    if tk is None:
+        return None, NOT_JUDGED
+    return THREAD_VERDICTS[tk]
 
 
 # ---------- the LLM: sender verdicts (and the opt-in cold-outreach pass) ----------
@@ -782,23 +867,51 @@ def _llm(prompt, max_tokens=24, json_out=False):
 
 _anthropic = _llm                                     # the old name
 
+_PURPOSE = ("The archive is for real interactions with real people and for records of the owner's "
+            "life; everything else is left out.\n")
+
 _KINDS_PROMPT = (
-    "You sort the senders of a personal email archive. For each numbered sender you get the display "
-    "name, the address, subjects of their mail, and facts from the headers. Answer one kind each:\n"
+    "You sort the senders of a personal email archive. " + _PURPOSE +
+    "For each numbered sender you get the display name, the address, subjects of their mail, and "
+    "facts from the headers. Answer one kind each:\n"
     "person - an individual human writing personally (friend, family, colleague, client, a named "
     "person at a company).\n"
-    "organisation - a company, shop, school, office or team address where humans write (support "
-    "replies, sales or recruiting written to the owner, a club secretary).\n"
-    "bookings - a booking SYSTEM (not a human) whose mail confirms the owner's OWN dated commitments: "
-    "appointments (doctor, hairdresser), reservations, flight/train/bus tickets, itineraries, hotel "
-    "stays, event registrations and tickets, reminders of the owner's own calendar events.\n"
-    "automated - everything else a machine sends: notifications, alerts, receipts, invoices, order "
-    "and delivery notices, newsletters, marketing, digests, social-network mail, cron/server output, "
+    "organisation - an address that sends a MIX: a company, shop, school, office, landlord, clinic or "
+    "authority where humans write to the owner (support replies, a recruiter, a club secretary, an "
+    "accountant), or a system whose mail mixes records of the owner's life with bills or notices. "
+    "Its threads are judged one by one.\n"
+    "bookings - a SYSTEM (not a human) whose mail records the owner's own life: appointments, "
+    "reservations, flight/train/bus tickets, itineraries, hotel stays, event tickets, orders and "
+    "deliveries of real things the owner bought, contracts and documents the owner signed, "
+    "registrations for events the owner attends, reminders of the owner's own calendar events, notes "
+    "or summaries of the owner's own meetings, official and personal-admin records addressed to the "
+    "owner (tax, health insurance, housing, school, government).\n"
+    "automated - every other machine sender: bills, invoices, receipts, payment and subscription "
+    "notices, bank, card and account statements, account and security alerts, notifications, "
+    "service updates, newsletters, marketing, digests, social-network mail, cron/server output, "
     "bounces, mailing lists.\n"
     "A human's own address is a person even when their mail is calendar invitations or replies to "
     "them. When unsure between person and organisation, answer person; when unsure whether a "
-    "machine or a human wrote it, answer organisation.\n"
+    "machine or a human wrote it, or whether a system's mail records the owner's life, answer "
+    "organisation.\n"
     'Reply with JSON only, e.g. {"1": "person", "2": "automated"}.\n\n')
+
+_THREADS_PROMPT = (
+    "You sort email threads for a personal archive. " + _PURPOSE +
+    "Each numbered thread was sent by an organisation (a company, shop, school, office or "
+    "authority). You get the sender, the subject, the number of messages and the start of the "
+    "messages. Answer one kind each:\n"
+    "conversation - a human wrote to the owner about something of the owner's (a question, an "
+    "answer, a document, a job, a meeting, a support case).\n"
+    "life - a record of the owner's life: a booking, appointment, ticket, trip, an order or delivery "
+    "of a real thing, an official or personal-admin matter (housing, health, government, taxes, "
+    "school, a contract), notes of the owner's own meeting.\n"
+    "billing - a bill, invoice, receipt, payment confirmation or failure, subscription renewal, a "
+    "bank, card or account statement.\n"
+    "notice - anything else a machine sends or a company sends to many: notifications, account and "
+    "security alerts, service updates, newsletters, marketing, announcements.\n"
+    "When unsure whether a human wrote to the owner personally, answer conversation.\n"
+    'Reply with JSON only, e.g. {"1": "conversation", "2": "billing"}.\n\n')
 
 
 def _sender_profiles(threads, account_email, contacts, need):
@@ -891,15 +1004,56 @@ def judge_addresses(prof, batch=40, ask=None, need=None):
     return got
 
 
+def threads_to_judge(threads, account_email, contacts):
+    """The threads whose decision waits only for their own verdict (an organisation wrote)."""
+    return [th for th in threads
+            if classify_thread(th.get("messages", []), account_email, contacts) == (None, NOT_JUDGED)]
+
+
+def judge_threads(threads, account_email, contacts, batch=25, ask=None):
+    """Ask the LLM, in batches, for the kind of every thread that needs one (see threads_to_judge)
+    and cache the answers by thread id. Returns the number judged. A failed or off-schema batch
+    judges nobody: its threads stay undecided and are retried."""
+    need = threads_to_judge(threads, account_email, contacts)
+    if not need or (not LLM_AVAILABLE and ask is None):
+        return 0
+    ask = ask or (lambda prompt: _with_deadline(lambda: _llm(prompt, max_tokens=4000, json_out=True), 300))
+    got = 0
+    for i in range(0, len(need), batch):
+        chunk = need[i:i + batch]
+        lines = []
+        for n, th in enumerate(chunk, 1):
+            msgs = sorted(th.get("messages", []), key=msg_dt)
+            h0 = headers(msgs[0])
+            frm = next((headers(m).get("from", "") for m in msgs
+                        if not is_me(parseaddr(headers(m).get("from", ""))[1], account_email)), h0.get("from", ""))
+            start = " / ".join((m.get("snippet") or "")[:200] for m in msgs[:2])
+            lines.append(f"{n}. from {frm[:100]!r} subject {(h0.get('subject') or '')[:150]!r} "
+                         f"messages: {len(msgs)} start: {start[:400]!r}")
+        try:
+            raw = ask(_THREADS_PROMPT + "\n".join(lines))
+            mm = re.search(r"\{.*\}", raw or "", re.S)
+            ans = json.loads(mm.group(0)) if mm else {}
+        except Exception as e:  # noqa: BLE001 — provider refused/errored: these stay undecided
+            print(f"  thread-kind LLM batch failed ({type(e).__name__}): {str(e)[:160]}", file=sys.stderr)
+            continue
+        for n, th in enumerate(chunk, 1):
+            k = str(ans.get(str(n), "")).strip().lower()
+            tid = _thread_id(th.get("messages", []))
+            if k in THREAD_KINDS and tid:
+                _threads[tid] = k
+                got += 1
+    if got:
+        save_thread_kinds()
+    return got
+
+
 def save_kinds():
-    try:
-        os.makedirs(os.path.dirname(_KINDS_FILE), exist_ok=True)
-        tmp = _KINDS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_kinds, f, ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, _KINDS_FILE)
-    except OSError as e:
-        print(f"  could not save sender kinds: {e}", file=sys.stderr)
+    _save_verdicts(_KINDS_FILE, _KINDS_VERSION, _kinds)
+
+
+def save_thread_kinds():
+    _save_verdicts(_THREADS_FILE, _THREADS_VERSION, _threads)
 
 
 # The opt-in cold-outreach pass (GMAIL_LLM_FILTER=1) on still-unknown senders. OFF by default: it
@@ -961,18 +1115,29 @@ def llm_keep(thread):
 
 
 def decide(thread, account_email, contacts, judge=True):
-    """(keep, reason) for one thread, or (None, reason) when a sender still has no verdict because
-    the LLM failed: the caller must leave such a thread un-checkpointed so the next run retries it.
-    With no LLM configured at all, unjudged senders are kept (the keep-biased default)."""
+    """(keep, reason) for one thread, or (None, reason) when a sender or an organisation's thread
+    still has no verdict because the LLM failed: the caller must leave such a thread un-checkpointed
+    so the next run retries it. With no LLM configured at all, what cannot be judged is kept (the
+    keep-biased default)."""
     msgs = thread.get("messages", [])
+    if not msgs and thread.get("spam_or_trash"):
+        return False, "spam or trash"
     if LLM_AVAILABLE and addresses_to_judge(msgs, account_email, contacts):
         if judge:
             judge_senders([thread], account_email, contacts)
         if addresses_to_judge(msgs, account_email, contacts):   # the LLM failed: decide nothing now
             return None, "undecided (sender not judged yet)"
     keep, reason = classify_thread(msgs, account_email, contacts)
+    if keep is None and reason == NOT_JUDGED and LLM_AVAILABLE:
+        if judge:
+            judge_threads([thread], account_email, contacts)
+        keep, reason = classify_thread(msgs, account_email, contacts)
+        if keep is None:                              # the LLM failed: decide nothing now
+            return None, "undecided (thread not judged yet)"
     if keep is not None:
         return keep, reason
+    if reason == NOT_JUDGED:                          # no LLM configured: keep the organisation's mail
+        return True, "organisation sender"
     if LLM_ON:
         return llm_keep(thread)
     return True, reason                               # no verdict possible -> keep the unknown sender
@@ -1132,12 +1297,15 @@ def load_contacts():
 
 
 def iter_thread_ids(label, query):
+    """Thread ids matching the Gmail search `query`, never from Spam or Trash: whatever the query says
+    (even in:anywhere or in:spam), the search excludes both and the API is told not to include them."""
+    q = f"({query}) -in:spam -in:trash" if query.strip() else "-in:spam -in:trash"
     page = None
     while True:
-        q = "/threads?maxResults=100&q=" + urllib.parse.quote(query)
+        path = "/threads?maxResults=100&includeSpamTrash=false&q=" + urllib.parse.quote(q)
         if page:
-            q += "&pageToken=" + page
-        d = api(label, q)
+            path += "&pageToken=" + page
+        d = api(label, path)
         for t in d.get("threads", []):
             yield t["id"]
         page = d.get("nextPageToken")
@@ -1244,7 +1412,7 @@ def main():
         print(f"{'DECIDE':6} {'REASON':46} {'CATEGORIES':22} FROM · SUBJECT")
         print("-" * 116)
         for tid in iter_thread_ids(label, "-in:spam -in:trash"):
-            th = api(label, f"/threads/{tid}?format=full")
+            th = without_spam_trash(api(label, f"/threads/{tid}?format=full"))
             msgs = th.get("messages", [])
             keep, reason = decide(th, account_email, contacts)
             h0 = headers(msgs[0]) if msgs else {}
@@ -1261,8 +1429,11 @@ def main():
     if a.dry_run:   # show where each thread lands (no attachment fetch, no writes)
         n = 0
         for tid in iter_thread_ids(label, a.query):
-            th = api(label, f"/threads/{tid}?format=full")
+            th = without_spam_trash(api(label, f"/threads/{tid}?format=full"))
             keep, reason = decide(th, account_email, contacts)
+            if not th.get("messages"):
+                print(f"skip  [{reason:30}]")
+                continue
             tgt = thread_target(th["messages"], account_email, contacts, label)
             print(f"{'KEEP' if keep else ('skip' if keep is False else '?'):5} [{reason:30}] {tgt['kind']:6} -> {tgt['path']}")
             n += 1
@@ -1307,7 +1478,7 @@ def main():
 
     def _fetch(tid):
         try:
-            return tid, api(label, f"/threads/{tid}?format=full")
+            return tid, without_spam_trash(api(label, f"/threads/{tid}?format=full"))
         except Exception as e:  # noqa: BLE001 — one bad fetch can't kill the run; retried next time
             print(f"  fetch failed {tid}: {e}", file=sys.stderr, flush=True)
             return tid, None
@@ -1320,6 +1491,8 @@ def main():
             fetched = [(tid, th) for tid, th in ex.map(_fetch, pending[i:i + 400]) if th is not None]
             # one batched LLM pass over every sender of this batch that has no verdict yet
             judge_senders([th for _, th in fetched], account_email, contacts)
+            # then one batched pass over the organisations' threads that need their own verdict
+            judge_threads([th for _, th in fetched], account_email, contacts)
             for _, th in fetched:                           # learn reply/forward prefixes first
                 learn_prefixes(sorted(th.get("messages", []), key=msg_dt))
             for tid, th in fetched:                         # a fetch error left its tid un-done (retried)
