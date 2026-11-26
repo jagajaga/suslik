@@ -35,6 +35,7 @@ export const OPS = {
   'device.forget': { say: () => 'A device key was removed' },
   'secret.set': { say: (a) => `${keyName(a.key)} was set` },
   'secret.clear': { say: (a) => `${keyName(a.key)} was cleared` },
+  'google.client': { say: () => 'Your Google OAuth client was set' },
   'google.unlink': { say: (a) => `Google account “${labelName(a.label)}” was unlinked` },
   'slack.unlink': { say: (a) => `Slack workspace “${labelName(a.label)}” was unlinked` },
   'grant.revoke': { say: () => 'An “always allow” permission was removed' },

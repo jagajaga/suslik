@@ -85,6 +85,13 @@ export function pairPage ({ origin, code }) {
 <p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>`);
 }
 
+/** A one-message page in the same look (the end of "Link account" in the browser): a heading, a line, one button. */
+export function messagePage ({ title, heading, text, button = null }) {
+  const b = button && /^(suslik|https):\/\//.test(String(button.href)) ? `\n<a class="button" href="${esc(button.href)}">${esc(button.label)}</a>` : '';
+  return shell(title, `<h1>${esc(heading)}</h1>
+<p>${esc(text)}</p>${b}`);
+}
+
 /** Digital Asset Links for the app's link handling, signed with the release certificate (or `certSha256`; '' = none). */
 export function assetLinks (certSha256 = ANDROID_CERT_SHA256) {
   const cert = String(certSha256 || '').trim();

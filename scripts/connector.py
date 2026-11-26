@@ -24,6 +24,10 @@ suslik/docs/API.md "Connections".
     DELETE /v1/more/<id>?account=<label>   disconnect it (one Slack workspace)
     POST   /v1/custom {name, url, header, value}   add the owner's own MCP server for the assistant
     DELETE /v1/custom/<id>              remove it
+    POST   /v1/google/client {id, clientId, clientSecret, type, callback, by}   the OAuth client, once Google
+                                           confirmed the pair; then which redirect addresses it has
+    POST   /v1/google/redirects {callback}  check the client's redirect addresses again
+    POST   /v1/google/check                 the live check: tokens accepted, the APIs on, a count each
 
 Secrets: values come in once, go to secrets.env (mode 600) or the importer's token file, and are never
 logged, kept in memory longer than the call, or answered back (last 4 only). Stdlib only. Every effect
@@ -105,6 +109,11 @@ LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
 NUMBERS_RE = re.compile(r"^\d{7,15}( \d{7,15})*$")
 LOOPBACK_RE = re.compile(r"^http://(127\.0\.0\.1|\[::1\]):([0-9]{2,5})/[A-Za-z0-9/_-]{0,64}$")
+# Google's answer to "Link account" sent to this server itself (the apps' gateway, public over HTTPS): the gateway
+# computes it from its public address and is the only caller; this side checks its form again.
+CALLBACK_RE = re.compile(r"^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{2,5})?(/[A-Za-z0-9._~-]+)*"
+                         r"/api/v1/connect/google/callback$")
+CLIENT_ID_RE = re.compile(r"^([0-9]{4,20})-[a-z0-9]{6,64}\.apps\.googleusercontent\.com$")
 
 
 def compose_error(out: str, rc: int) -> str:
@@ -127,6 +136,17 @@ SIGNINS = ("google", "whatsapp", "telegram", "bot", "tailnet")
 TITLES = {"google": "Gmail and Calendar", "whatsapp": "the WhatsApp import", "telegram": "the Telegram backup",
           "meetings": "meeting notes", "tailnet": "Tailscale", "bot": "the Telegram bot"}
 GOOGLE_SCOPES = ("gmail", "calendar", "contacts")
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+# The live check (docs/modules/google.md "Check"): per part, the API's service name (what the console enables) and
+# one cheap read whose answer carries a count.
+GOOGLE_APIS = (
+    ("gmail", "gmail.googleapis.com", "https://gmail.googleapis.com/gmail/v1/users/me/profile"),
+    ("calendar", "calendar-json.googleapis.com",
+     "https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=250&minAccessRole=reader"),
+    ("contacts", "people.googleapis.com",
+     "https://people.googleapis.com/v1/people/me/connections?personFields=names&pageSize=1"),
+)
 EMBEDDED_SETUP = "https://accounts.google.com/EmbeddedSetup"
 GOOGLE_STATE_S = 600
 LOGIN_TIMEOUT_S = 15 * 60
@@ -443,10 +463,12 @@ class Host:
     def spawn(self, argv: list[str], use_pty: bool = False):
         return Proc(argv, use_pty, self.root)
 
-    def http(self, method: str, url: str, form: dict | None = None, timeout: int = 30) -> tuple[int, dict]:
+    def http(self, method: str, url: str, form: dict | None = None, timeout: int = 30,
+             headers: dict | None = None) -> tuple[int, dict]:
         data = urllib.parse.urlencode(form).encode() if form is not None else None
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, data=data, method=method), timeout=timeout) as r:
+            req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
             try:
@@ -455,6 +477,33 @@ class Host:
                 return e.code, {}
         except (urllib.error.URLError, OSError, ValueError):
             return 0, {}
+
+    def probe(self, url: str, timeout: int = 20) -> tuple[int, str]:
+        """GET without following a redirect: (status, Location), (0, "") when it cannot be reached."""
+        class Keep(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        try:
+            with urllib.request.build_opener(Keep).open(urllib.request.Request(url), timeout=timeout) as r:
+                return r.status, r.headers.get("location") or ""
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("location") or ""
+        except (urllib.error.URLError, OSError, ValueError):
+            return 0, ""
+
+    def read_json(self, path: str):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def write_json(self, path: str, value) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(value, f)
+        os.replace(tmp, path)
 
     # the installation's files, through the installer's own helpers
     def secrets(self) -> dict[str, str]:
@@ -537,6 +586,14 @@ class Host:
 
 # -- the work ----------------------------------------------------------------------------------
 
+def _b64(text: str) -> bytes:
+    """URL-safe or plain base64 without its padding, decoded; b"" when it is not base64."""
+    try:
+        return base64.b64decode(text.replace("-", "+").replace("_", "/") + "=" * (-len(text) % 4))
+    except ValueError:
+        return b""
+
+
 def csv(value: str) -> list[str]:
     return [x.strip() for x in (value or "").split(",") if x.strip()]
 
@@ -581,20 +638,57 @@ class Connector:
     def _project(self) -> str:
         return self.host.settings().get("COMPOSE_PROJECT_NAME") or "mybot"
 
-    def _accounts_file(self) -> str:
+    def _google_file(self) -> str:
+        """What this side learnt about the Google setup (never a value): the client's kind and redirect check, each
+        account's granted parts and Testing expiry, the last live check."""
         base = self.state_dir or os.path.join(self.host.settings().get("DATA_DIR", "/nonexistent"), "suslik", "connect")
-        return os.path.join(base, "google-accounts.json")
+        return os.path.join(base, "google.json")
 
-    def _google_accounts(self) -> list[dict]:
+    def _google_meta(self) -> dict:
+        v = self.host.read_json(self._google_file())
+        v = v if isinstance(v, dict) else {}
+        client_id = self.host.secrets().get("GOOGLE_OAUTH_CLIENT_ID", "")
+        if not isinstance(v.get("client"), dict) or v["client"].get("id") != client_id:
+            v["client"] = {"id": client_id}               # notes about another client (or none) do not count
+        v["accounts"] = v.get("accounts") if isinstance(v.get("accounts"), dict) else {}
+        return v
+
+    def _save_google_meta(self, meta: dict) -> None:
+        try:
+            self.host.write_json(self._google_file(), meta)
+        except OSError as e:
+            self.log(f"google notes not saved: {e.__class__.__name__}")
+
+    def _google_accounts(self, meta: dict | None = None) -> list[dict]:
         have = self.host.secrets()
+        notes = (meta or self._google_meta())["accounts"]
         pairs = dict(p.split("=", 1) for p in csv(self.host.settings().get("GMAIL_ACCOUNTS", "")) if "=" in p)
         out = []
         for key, value in sorted(have.items()):
             if key.startswith("GOOGLE_REFRESH_TOKEN_") and value:
                 label = key[len("GOOGLE_REFRESH_TOKEN_"):].lower()
                 email = pairs.get(label, "")
-                out.append({"label": label, "email": email if "@" in email else ""})
+                n = notes.get(label) if isinstance(notes.get(label), dict) else {}
+                out.append({"label": label, "email": email if "@" in email else "",
+                            # linked before these notes were kept: what was asked then is unknown
+                            "parts": [p for p in n.get("parts", []) if p in GOOGLE_SCOPES] if n else None,
+                            "actions": bool(n.get("actions")), "triage": bool(n.get("triage")),
+                            "linkedAt": int(n.get("linkedAt") or 0), "expiresAt": int(n.get("expiresAt") or 0)})
         return out
+
+    def _google_state(self) -> dict:
+        meta = self._google_meta()
+        have = self.host.secrets()
+        cid = have.get("GOOGLE_OAUTH_CLIENT_ID", "")
+        m = CLIENT_ID_RE.match(cid)
+        c = meta["client"]
+        client = {"set": bool(cid and have.get("GOOGLE_OAUTH_CLIENT_SECRET")), "project": m.group(1) if m else "",
+                  "type": c.get("type") if c.get("type") in ("web", "desktop") else "",
+                  "path": c.get("path") if c.get("path") in ("personal", "external") else "",
+                  "redirects": {u: st for u, st in (c.get("redirects") or {}).items() if st in ("ok", "missing", "unknown")},
+                  "checkedAt": int(c.get("checkedAt") or 0)}
+        check = meta.get("check") if isinstance(meta.get("check"), dict) else None
+        return {"accounts": self._google_accounts(meta), "client": client, "check": check}
 
     def _telegram_session(self, store: str = "session") -> str:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
@@ -639,7 +733,7 @@ class Connector:
             "modules": csv(settings.get("MODULES", "")),
             "busy": busy, "switched": switched, "logins": logins,
             "imports": {k: dict(v) for k, v in self.imports.items()},
-            "google": {"accounts": self._google_accounts()},
+            "google": self._google_state(),
             "whatsapp": {"email": settings.get("WHATSAPP_BACKUP_EMAIL", ""), "signedIn": bool(token) and self.host.exists(token)},
             "telegram": {"signedIn": bool(session) and self.host.exists(session), "user": settings.get("TELEGRAM_BACKUP_USER", "")},
             "bot": {"token": bool(have.get("TELEGRAM_BOT_TOKEN")), "owner": bool(settings.get("TELEGRAM_OWNER_ID")),
@@ -863,12 +957,18 @@ class Connector:
         have = self.host.secrets()
         if conn == "google":
             label, redirect = str(body.get("label") or ""), str(body.get("redirectUri") or "")
-            if not LABEL_RE.match(label) or not LOOPBACK_RE.match(redirect) or not 1024 <= int(LOOPBACK_RE.match(redirect).group(2)) <= 65535:
+            loop = LOOPBACK_RE.match(redirect)
+            if not LABEL_RE.match(label) or not (CALLBACK_RE.match(redirect) or (loop and 1024 <= int(loop.group(2)) <= 65535)):
                 raise Refused(400, "bad_request", "A nickname is a-z, 0-9 and _ (up to 16), and the address is the app's own")
+            parts = body.get("parts") if body.get("parts") is not None else list(GOOGLE_SCOPES)
+            if not isinstance(parts, list) or not parts or any(p not in GOOGLE_SCOPES for p in parts):
+                raise Refused(400, "bad_request", "Choose at least one of Gmail, Calendar and Contacts")
             need = [k for k in ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET") if not have.get(k)]
             if need:
                 raise Refused(400, "needs_keys", "Add your Google OAuth client first", needs=need)
-            return self._google_start(label, redirect, have["GOOGLE_OAUTH_CLIENT_ID"])
+            ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts], "actions": body.get("actions") is True,
+                   "triage": body.get("triage") is True and "gmail" in parts}
+            return self._google_start(label, redirect, have["GOOGLE_OAUTH_CLIENT_ID"], ask)
         if conn == "whatsapp":
             email, numbers = str(body.get("email") or "").strip(), " ".join(str(body.get("numbers") or "").split())
             if not EMAIL_RE.match(email) or not NUMBERS_RE.match(numbers):
@@ -936,6 +1036,8 @@ class Connector:
         body = body if isinstance(body, dict) else {}
         current = self.logins.get(conn, {}).get("state")
         if conn == "google":
+            if body.get("error") is not None:
+                return self._google_refused(str(body.get("state") or ""), str(body.get("error") or ""))
             return self._google_code(str(body.get("state") or ""), str(body.get("code") or ""))
         if conn == "whatsapp":
             if current != "open_url":
@@ -964,23 +1066,37 @@ class Connector:
             self._gl = _load("suslik_google_link", "scripts/google-link.py")
         return self._gl
 
-    def _google_start(self, label: str, redirect: str, client_id: str) -> dict:
+    def _google_start(self, label: str, redirect: str, client_id: str, ask: dict | None = None) -> dict:
         gl = self.google_link()
+        ask = ask or {"parts": list(GOOGLE_SCOPES), "actions": False, "triage": False}
         now = self.host.now()
         for st in [s for s, p in self.google_pending.items() if now - p["at"] > GOOGLE_STATE_S]:
             self.google_pending.pop(st, None)
         state, verifier = pysecrets.token_urlsafe(24), pysecrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        self.google_pending[state] = {"label": label, "verifier": verifier, "redirect": redirect, "at": now}
-        url = gl.consent_url(client_id, gl.scopes_for(list(GOOGLE_SCOPES), False), state, challenge, redirect=redirect)
+        self.google_pending[state] = {"label": label, "verifier": verifier, "redirect": redirect, "at": now, "ask": ask}
+        url = gl.consent_url(client_id, gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]), state, challenge,
+                             redirect=redirect)
         return self._set_login("google", state="open_url", url=url, message="Approve in your browser, then come back")
 
-    def _google_code(self, state: str, code: str) -> dict:
+    def _google_pending(self, state: str) -> dict | None:
         pend = None
         for st in list(self.google_pending):
             if hmac.compare_digest(st, state):
                 pend = self.google_pending.pop(st)
-        if not pend or self.host.now() - pend["at"] > GOOGLE_STATE_S:
+        return pend if pend and self.host.now() - pend["at"] <= GOOGLE_STATE_S else None
+
+    def _google_refused(self, state: str, error: str) -> dict:
+        """Google's page answered with an error (he pressed Cancel): ends that sign-in, and only that one."""
+        if not self._google_pending(state):
+            raise Refused(409, "wrong_state", "This Google answer is old or was used; connect again")
+        return self._set_login("google", state="failed", message=(
+            "Google was not allowed to share the account; nothing was linked" if error == "access_denied"
+            else f"Google answered {error[:40]}; nothing was linked"))
+
+    def _google_code(self, state: str, code: str) -> dict:
+        pend = self._google_pending(state)
+        if not pend:
             raise Refused(409, "wrong_state", "This Google answer is old or was used; connect again")
         if not re.fullmatch(r"[A-Za-z0-9/._~-]{10,512}", code):
             raise Refused(400, "bad_request", "That is not a Google code")
@@ -1006,6 +1122,25 @@ class Connector:
         address = gl.email_of(tokens.get("id_token", ""))
         label = pend["label"]
         self.host.set_secrets({f"GOOGLE_REFRESH_TOKEN_{label.upper()}": refresh})
+        # what Google granted (the consent screen lets him untick a part), and whether the app is still in Testing:
+        # Google then ends the refresh token after 7 days and says so in refresh_token_expires_in
+        granted = set(str(tokens.get("scope") or "").split())
+        G = "https://www.googleapis.com/auth/"
+        parts = [p for p in GOOGLE_SCOPES if set(gl.scopes_for([p], False)[2:]) & granted
+                 or (p == "gmail" and {G + "gmail.compose", G + "gmail.modify"} & granted)
+                 or (p == "calendar" and G + "calendar.events" in granted)] if granted else pend.get("ask", {}).get("parts", [])
+        try:
+            lasts = int(tokens.get("refresh_token_expires_in") or 0)
+        except (TypeError, ValueError):
+            lasts = 0
+        meta = self._google_meta()
+        meta["accounts"][label] = {
+            "parts": parts, "actions": bool({G + "gmail.compose", G + "calendar.events"} & granted),
+            "triage": G + "gmail.modify" in granted, "linkedAt": int(self.host.now()),
+            "expiresAt": int(self.host.now()) + lasts if lasts else 0}
+        self._save_google_meta(meta)
+        testing = (" Google ends this link in 7 days because your Google app is still in Testing: publish it "
+                   "(Audience ▸ Publish app), then link this account again.") if lasts else ""
         s = self.host.settings()
         updates = {"GMAIL_ACCOUNTS": gl.add_account(s.get("GMAIL_ACCOUNTS", ""), label, address or label)}
         if not s.get("GOOGLE_PRIMARY_ACCOUNT"):
@@ -1017,7 +1152,8 @@ class Connector:
         self.log(f"google account {label} linked")
         done = lambda ok, message: self._set_login(  # noqa: E731
             "google", state="done" if ok else "failed",
-            message=(f"Connected: {address or label}" if ok else message))
+            message=(f"Connected: {address or label}.{testing}" if ok and testing else
+                     f"Connected: {address or label}" if ok else message))
         if set(MODULES["google"]) <= set(csv(self.host.settings().get("MODULES", ""))):
             ok, message = self.restart_for_keys()
             done(ok, message)
@@ -1027,6 +1163,130 @@ class Connector:
                 self.switch("google", True, then=done)
             except Refused as e:
                 done(False, str(e))
+
+    # the guided setup (Settings ▸ Connections ▸ Google): the client, its redirect addresses, the live check
+    def set_client(self, rid: str, body: dict) -> dict:
+        """Saves the OAuth client after Google confirmed the ID and the secret belong together; then checks which
+        redirect addresses the client has. Neither value is logged or answered back."""
+        body = body if isinstance(body, dict) else {}
+        cid, secret = str(body.get("clientId") or "").strip(), str(body.get("clientSecret") or "").strip()
+        kind = body.get("type") if body.get("type") in ("web", "desktop") else ""
+        path = body.get("path") if body.get("path") in ("personal", "external") else ""
+        callback = str(body.get("callback") or "")
+        if callback and not CALLBACK_RE.match(callback):
+            raise Refused(400, "bad_request", "bad request")
+        why = problem("GOOGLE_OAUTH_CLIENT_ID", cid) or problem("GOOGLE_OAUTH_CLIENT_SECRET", secret)
+        if why:
+            raise Refused(400, "bad_value", f"Not saved: {why}.")
+        status, answer = self.host.http("POST", GOOGLE_TOKEN, form={
+            "grant_type": "authorization_code", "code": "suslik-setup-check", "client_id": cid, "client_secret": secret,
+            "redirect_uri": callback or self.google_link().REDIRECT}, timeout=20)
+        error = str((answer or {}).get("error") or "")
+        detail = str((answer or {}).get("error_description") or "").lower()
+        if status == 0:
+            raise Refused(502, "google_unreachable", "Not saved: Google could not be reached from your server; try again")
+        if error == "deleted_client":
+            raise Refused(400, "bad_value", "Not saved: this client was deleted in Google Cloud. Create a new one")
+        if error == "invalid_client" and "not found" in detail:
+            raise Refused(400, "bad_value", "Not saved: Google does not know this client ID. Copy it again from "
+                          "Google Auth Platform ▸ Clients")
+        if error == "invalid_client":
+            raise Refused(400, "bad_value", "Not saved: this secret is not the client's secret. Copy it again, or "
+                          "add a new secret to the client and use that")
+        out = self.set_keys(rid, {"GOOGLE_OAUTH_CLIENT_ID": cid, "GOOGLE_OAUTH_CLIENT_SECRET": secret}, str(body.get("by") or ""))
+        meta = self._google_meta()                      # the new client's notes (the old client's are dropped)
+        meta["client"] = {"id": cid, "type": kind, "path": path}
+        meta.pop("check", None)
+        self._save_google_meta(meta)
+        self.check_redirects(callback)
+        return {**out, "message": "Google knows this client; saved."}
+
+    def _redirect_state(self, client_id: str, uri: str) -> str:
+        """Asks Google's consent page whether `uri` is one of the client's redirect addresses: it answers a wrong
+        one with its error page (authError names the error), a right one with its sign-in page. Nobody signs in."""
+        q = urllib.parse.urlencode({"client_id": client_id, "redirect_uri": uri, "response_type": "code", "scope": "openid"})
+        status, location = self.host.probe(f"{GOOGLE_AUTH}?{q}")
+        if status == 0:
+            return "unknown"
+        err = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query).get("authError", [""])[0]
+        if "/signin/oauth/error" in location or err:
+            return "missing" if b"redirect_uri_mismatch" in _b64(err) else "unknown"
+        return "ok" if status in (301, 302, 303) and location.startswith("https://accounts.google.com/") else "unknown"
+
+    def check_redirects(self, callback: str = "") -> dict:
+        if callback and not CALLBACK_RE.match(callback):
+            raise Refused(400, "bad_request", "bad request")
+        cid = self.host.secrets().get("GOOGLE_OAUTH_CLIENT_ID", "")
+        if not cid:
+            raise Refused(400, "needs_keys", "Add your Google OAuth client first",
+                          needs=["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"])
+        uris = ([callback] if callback else []) + [self.google_link().REDIRECT]
+        meta = self._google_meta()
+        meta["client"]["redirects"] = {u: self._redirect_state(cid, u) for u in uris}
+        meta["client"]["checkedAt"] = int(self.host.now())
+        self._save_google_meta(meta)
+        return self._google_state()
+
+    def _api_call(self, token: str, part: str, service: str, url: str, project: str) -> dict:
+        status, answer = self.host.http("GET", url, timeout=20, headers={"authorization": f"Bearer {token}"})
+        answer = answer if isinstance(answer, dict) else {}
+        if status == 200:
+            count = (answer.get("messagesTotal") if part == "gmail" else len(answer.get("items") or [])
+                     if part == "calendar" else answer.get("totalPeople", answer.get("totalItems", 0)))
+            return {"state": "ok", "count": int(count or 0)}
+        err = answer.get("error") if isinstance(answer.get("error"), dict) else {}
+        reasons = {str(d.get("reason") or "") for d in err.get("details") or [] if isinstance(d, dict)}
+        reasons |= {str(e.get("reason") or "") for e in err.get("errors") or [] if isinstance(e, dict)}
+        text = str(err.get("message") or "")
+        if status == 403 and ({"SERVICE_DISABLED", "accessNotConfigured"} & reasons or "has not been used" in text):
+            fix = f"https://console.cloud.google.com/flows/enableapi?apiid={service}" + (f"&project={project}" if project else "")
+            return {"state": "disabled", "count": 0, "fixUrl": fix,
+                    "message": "This API is off in your Google Cloud project: turn it on, wait a minute, check again"}
+        if status == 403 and ({"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"} & reasons):
+            return {"state": "no_scope", "count": 0, "message": "This account was linked without it: link it again with it ticked"}
+        if status == 0:
+            return {"state": "failed", "count": 0, "message": "Google could not be reached from your server"}
+        return {"state": "failed", "count": 0, "message": f"Google answered {status}" + (f": {text[:160]}" if text else "")}
+
+    def google_check(self) -> dict:
+        """The live check (`./install doctor calendar`'s Google half): per account, Google accepts its token, and each
+        part it was linked for answers with a count. The result is kept, so the apps show it without asking again."""
+        have = self.host.secrets()
+        cid, secret = have.get("GOOGLE_OAUTH_CLIENT_ID", ""), have.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+        if not cid or not secret:
+            raise Refused(400, "needs_keys", "Add your Google OAuth client first",
+                          needs=["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"])
+        m = CLIENT_ID_RE.match(cid)
+        project = m.group(1) if m else ""
+        meta = self._google_meta()
+        results = []
+        for a in self._google_accounts(meta):
+            token = have.get(f"GOOGLE_REFRESH_TOKEN_{a['label'].upper()}", "")
+            status, answer = self.host.http("POST", GOOGLE_TOKEN, form={
+                "grant_type": "refresh_token", "refresh_token": token, "client_id": cid, "client_secret": secret}, timeout=20)
+            access = str((answer or {}).get("access_token") or "")
+            row = {"label": a["label"], "email": a["email"], "apis": {}}
+            if not access:
+                error = str((answer or {}).get("error") or "")
+                row["token"] = {"ok": False, "message": (
+                    "Google ended this link (access removed, password changed, or the 7-day Testing limit): link it again"
+                    if error == "invalid_grant" else "Google does not accept the OAuth client any more: set it again"
+                    if error in ("invalid_client", "deleted_client", "unauthorized_client") else
+                    "Google could not be reached from your server" if status == 0 else f"Google answered {status}")}
+            else:
+                row["token"] = {"ok": True, "message": ""}
+                for part, service, url in GOOGLE_APIS:
+                    if a["parts"] is not None and part not in a["parts"]:
+                        row["apis"][part] = {"state": "skipped", "count": 0}
+                    else:
+                        row["apis"][part] = self._api_call(access, part, service, url, project)
+            results.append(row)
+        ok = bool(results) and all(r["token"]["ok"] and all(v["state"] in ("ok", "skipped") for v in r["apis"].values())
+                                   for r in results)
+        meta["check"] = {"at": int(self.host.now()), "ok": ok, "accounts": results}
+        self._save_google_meta(meta)
+        self.log(f"google check: {'ok' if ok else 'problems'} ({len(results)} account(s))")
+        return meta["check"]
 
     # the first import, at once: the user said yes by signing in (nothing imports before; the modules are off)
     IMPORT_JOBS = {"telegram": "telegram-backup", "whatsapp": "whatsapp-import"}
@@ -1287,6 +1547,14 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.set_keys(str(b.get("id") or ""), b.get("changes"), str(b.get("by") or "")))
                     if method == "GET" and len(parts) == 3:
                         return self._send(200, conn.apply_state(parts[2]))
+                if parts[:2] == ["v1", "google"] and len(parts) == 3 and method == "POST":
+                    b = self._body()
+                    if parts[2] == "client":
+                        return self._send(200, conn.set_client(str(b.get("id") or ""), b))
+                    if parts[2] == "redirects":
+                        return self._send(200, conn.check_redirects(str(b.get("callback") or "")))
+                    if parts[2] == "check":
+                        return self._send(200, conn.google_check())
                 if parts[:2] == ["v1", "modules"] and len(parts) == 3 and method == "PUT":
                     b = self._body()
                     if not isinstance(b.get("on"), bool):

@@ -501,6 +501,11 @@ features:
     title: "Connect a Google account for Gmail and Calendar: consent in the system browser, the app catches the loopback redirect"
     android: done
     mac: done
+  - id: connect.google_setup
+    title: "Guided Google setup: each Google Cloud page one tap away (Personal mode or External), the OAuth client pasted or its JSON file, accounts linked with labels and parts, Google's answer to this server, a live check"
+    android: done
+    mac: done
+    notes: "GET /api/v1/connect/google/setup (docs/API.md Google setup); one entry point with a done/skipped result for Settings ▸ Connections, Data health rows and first-run setup"
   - id: connect.whatsapp
     title: "Connect the WhatsApp backup's Google account: Google's sign-in in an in-app view, the token goes to the server only"
     android: done
@@ -645,9 +650,8 @@ features:
     deferred: "not applicable: the tools run on the computer that shows the card"
   - id: auth.pair
     title: "Sign in with a setup link or QR code"
-    android: missing
+    android: done
     mac: done
-    deferred: "Android pairing lands with the Android setup plan (jagajaga/suslik-android)"
   - id: setup.local_mac
     title: "Run Suslik on this Mac"
     android: n/a

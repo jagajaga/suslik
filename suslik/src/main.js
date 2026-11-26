@@ -24,7 +24,7 @@ import { Graphs } from './graphs.js';
 import { CircleNames } from './circle-names.js';
 import { SecureOps } from './secure.js';
 import { PanelClient, Secrets } from './secrets.js';
-import { Connect, ConnectClient, LocalPanel } from './connect.js';
+import { Connect, ConnectClient, LocalPanel, googleCallback } from './connect.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
 import { FcmSender, PushService, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
@@ -104,11 +104,13 @@ const secure = new SecureOps({ dir: config.secureDir });
 // Settings → Secrets through the web panel (secrets.js); its tripwire notifications use `notify` below.
 // Settings ▸ Connections through the stack's connector (connect.js); without the web panel, Settings → Secrets uses it too.
 const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: config.connect.tokenFile });
-const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body) });
+// where Google sends "Link account"'s answer ('' when this server has no public https name Google takes)
+const googleCallbackUrl = googleCallback(config.publicOrigin, config.basePath);
+const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body), callback: googleCallbackUrl });
 const localPanel = !config.secretsPanel.url && connectClient.enabled;
 const secrets = new Secrets({
   panel: localPanel
-    ? new LocalPanel({ client: connectClient, auth, dataDir: config.dataDir, log })
+    ? new LocalPanel({ client: connectClient, auth, dataDir: config.dataDir, log, callback: googleCallbackUrl })
     : new PanelClient({ url: config.secretsPanel.url, tokenFile: config.secretsPanel.tokenFile }),
   panelUrl: localPanel ? '' : config.secretsPanel.publicUrl, log, notify: (userId, body) => notify(userId, body),
   forget: localPanel ? () => 'remove its device key in Settings → Secrets' : null,

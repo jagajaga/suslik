@@ -34,7 +34,7 @@ import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
 import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
-import { registerConnect } from './connect.js';
+import { registerConnect, registerGoogleCallback } from './connect.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
 import { registerConditionalGet } from './conditional.js';
@@ -169,8 +169,9 @@ export function buildInternalServer ({ auth, bridge, pairing = null, files = nul
 }
 
 // A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
-// both in the request line and in any message that quotes the URL (a 404 names the route it did not find).
-const PAIR_QUERY = /(\/pair[^\s?]*)\?\S*/g;
+// both in the request line and in any message that quotes the URL (a 404 names the route it did not find). So does
+// Google's answer to "Link account" (its code).
+const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/google\/callback)\?\S*/g;
 const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
 function loggerOptions (log) {
   if (!log) return false;
@@ -332,6 +333,9 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       target: { namespace: 'android_app', package_name: config.appPackage, sha256_cert_fingerprints: config.appCertSha256 },
     }] : []),
   ]);
+
+  // Google's answer to "Link account" (connect.js): the browser that approved has no session; the sign-in's state is the proof.
+  registerGoogleCallback(app, connect);
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {

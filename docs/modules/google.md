@@ -28,19 +28,40 @@ and drafts but not mail reading, set `GOOGLE_MAIL_TOOL=off`.
 On the older layout (credentials in the gateway's environment) both skills call Google
 directly, with the same refusals; that path is unchanged.
 
+## The guided setup in the apps
+
+On a server set up from the setup page, **Settings ▸ Connections ▸ Google** (also Data health rows that need Google,
+and first-run setup) walks through all of the below with one button per Google Cloud page, then links accounts with
+no address to copy: Google's answer goes to the server itself (`https://<your server>/api/v1/connect/google/callback`)
+and the app only waits. It offers two ways:
+
+- **One Google account** (shortest): Google's *Personal mode* page (`console.cloud.google.com/auth/overview/personal`)
+  makes the project, the app and the client in one go. Only the account that made it can link; there is no
+  unverified-app warning and no 7-day limit. Then one page turns the three APIs on, and the client is pasted (or its
+  downloaded JSON file picked).
+- **Several accounts** (e.g. personal and work): the steps below, with the app published as External.
+
+It ends with a live check per account (Google takes the token; Gmail, Calendar and Contacts answer with a count) and
+says how to fix what does not (a disabled API opens the console page that turns it on). The API: suslik/docs/API.md
+"Google setup".
+
 ## One-time setup in Google Cloud
 
-1. https://console.cloud.google.com > create a project.
-2. APIs & Services > Library > enable **Gmail API**, **Google Calendar API**, **People API**.
-3. OAuth consent screen > User type **External** > fill in the name and your address >
-   add yourself as a user > then **Publish app** (status "In production"). In "Testing"
-   Google expires every refresh token after 7 days. An unverified app in production shows a
-   warning screen you click through; that is fine for your own use.
-4. Credentials > Create credentials > OAuth client ID > **Web application**. Authorised
-   redirect URIs:
+1. https://console.cloud.google.com/projectcreate > create a project.
+2. https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com
+   enables **Gmail API**, **Google Calendar API** and **People API** at once.
+3. Google Auth Platform (https://console.cloud.google.com/auth/overview) > **Get started**: app name and your
+   address, Audience **External**, contact address, agree.
+4. Audience (https://console.cloud.google.com/auth/audience) > **Publish app** (status "In production"). In
+   "Testing" Google expires every refresh token after 7 days. An unverified app in production shows a warning
+   screen ("Google hasn't verified this app": Advanced > Go to … (unsafe)); that is fine for your own use.
+5. Clients (https://console.cloud.google.com/auth/clients/create) > **Web application**. Authorised redirect URIs:
    - `http://localhost:8765/` (terminal flow, works in every mode)
    - `https://DOMAIN/secure/secrets/oauth/google/callback` (button in the secrets form; domain mode)
-5. Store the client:
+   - `https://SUSLIK_PUBLIC_NAME/api/v1/connect/google/callback` (Link account in the apps)
+
+   Copy the secret or download the JSON now: Google shows the full secret only once.
+6. Store the client:
 
 ```
 ./install secret GOOGLE_OAUTH_CLIENT_ID

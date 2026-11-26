@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { keyId } from './secrets.js';
+import { messagePage } from './pair-page.js';
 
 export class ConnectError extends Error {
   constructor (status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
@@ -118,6 +119,126 @@ export function shapeLogin (l) {
   if (l.state === 'qr' && typeof l.link === 'string' && TG_LOGIN.test(l.link)) out.link = l.link;
   if (l.state === 'password') out.hint = String(l.hint || '');
   return out;
+}
+
+// The guided Google setup (Settings ▸ Connections ▸ Google, docs/API.md "Google setup"): the Google Cloud pages each
+// step opens. Kept here, not in the apps, so a page Google moves is fixed with a server update. `project`: the client's
+// project number, once the client is known (the console then opens that project instead of asking).
+const CONSOLE = 'https://console.cloud.google.com';
+const API_IDS = 'gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com';
+export function googleLinks (project = '', clientType = 'web') {
+  const p = /^[0-9]{4,20}$/.test(project) ? `project=${project}` : '';
+  const q = (u, sep = '?') => (p ? `${u}${sep}${p}` : u);
+  return {
+    // Personal mode: one page makes the project, the app and the client; only the account that makes it can link
+    personal: `${CONSOLE}/auth/overview/personal?clientType=${clientType === 'desktop' ? 'desktop' : 'web'}`,
+    project: `${CONSOLE}/projectcreate`,
+    apis: q(`${CONSOLE}/flows/enableapi?apiid=${API_IDS}`, '&'),
+    consent: q(`${CONSOLE}/auth/overview`),
+    publish: q(`${CONSOLE}/auth/audience`),
+    client: q(`${CONSOLE}/auth/clients/create`),
+    clients: q(`${CONSOLE}/auth/clients`),
+    permissions: 'https://myaccount.google.com/permissions',
+  };
+}
+// Two ways through: `personal` (one account; Google's Personal mode does project, app and client in one page, with no
+// unverified-app screen and no 7-day limit) and `external` (any number of accounts: the app published as External).
+// The client step makes the client and gives it to the server; the APIs come after it, so their page opens the
+// client's own project.
+export const GOOGLE_PATHS = {
+  personal: ['personal', 'apis', 'link', 'check'],
+  external: ['project', 'consent', 'publish', 'client', 'apis', 'link', 'check'],
+};
+const GOOGLE_PARTS = ['gmail', 'calendar', 'contacts'];
+const TERMINAL_REDIRECT = 'http://localhost:8765/';
+
+/**
+ * This server's own address for Google's answer to "Link account", or '' when Google would not take it: Google wants
+ * https and a name (no IP address, no localhost) for a web client's redirect address.
+ */
+export function googleCallback (publicOrigin, basePath = '') {
+  let u;
+  try { u = new URL(String(publicOrigin || '')); } catch { return ''; }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'https:' || !host.includes('.') || /^[0-9.]+$/.test(host) || host.includes(':') ||
+      host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.example.com') || host === 'example.com') return '';
+  const base = String(basePath || '').replace(/\/+$/, '');
+  if (base && !/^(\/[A-Za-z0-9._~-]+)+$/.test(base)) return '';
+  return `https://${host}${u.port ? `:${u.port}` : ''}${base}/api/v1/connect/google/callback`;
+}
+
+const n0 = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const API_STATES = new Set(['ok', 'disabled', 'no_scope', 'failed', 'skipped']);
+const REDIRECT_STATES = new Set(['ok', 'missing', 'unknown']);
+
+function shapeCheck (c) {
+  if (!c || typeof c !== 'object') return null;
+  return {
+    at: n0(c.at), ok: c.ok === true,
+    accounts: (Array.isArray(c.accounts) ? c.accounts : []).map((a) => ({
+      label: String(a?.label || ''), email: String(a?.email || ''),
+      token: { ok: a?.token?.ok === true, message: String(a?.token?.message || '') },
+      apis: Object.fromEntries(GOOGLE_PARTS.filter((p) => a?.apis?.[p]).map((p) => {
+        const x = a.apis[p];
+        return [p, {
+          state: API_STATES.has(x.state) ? x.state : 'failed', count: n0(x.count), message: String(x.message || ''),
+          ...(typeof x.fixUrl === 'string' && x.fixUrl.startsWith(`${CONSOLE}/`) ? { fixUrl: x.fixUrl } : {}),
+        }];
+      })),
+    })),
+  };
+}
+
+/** The wizard's whole state from the connector's (no call to Google here: the apps show it at once). */
+export function googleSetup (st, callback) {
+  const g = st.google || {};
+  const c = g.client || {};
+  const project = /^[0-9]{4,20}$/.test(String(c.project || '')) ? String(c.project) : '';
+  const redirects = c.redirects && typeof c.redirects === 'object' ? c.redirects : {};
+  const clientSet = c.set === true || (!!st.keys?.GOOGLE_OAUTH_CLIENT_ID?.set && !!st.keys?.GOOGLE_OAUTH_CLIENT_SECRET?.set);
+  const type = c.type === 'web' || c.type === 'desktop' ? c.type : '';
+  // Google's answer comes to this server when it has a public name and the client takes the address; else to the
+  // device (a desktop client: any loopback port), as Settings ▸ Connections did before
+  const via = callback && type !== 'desktop' ? 'server' : 'app';
+  const redirectState = (u) => (REDIRECT_STATES.has(redirects[u]) ? redirects[u] : 'unknown');
+  const redirectUris = via === 'server'
+    ? [{ uri: callback, required: true, state: clientSet ? redirectState(callback) : 'unknown' },
+        { uri: TERMINAL_REDIRECT, required: false, state: clientSet ? redirectState(TERMINAL_REDIRECT) : 'unknown' }]
+    : [];
+  const accounts = (g.accounts || []).map((a) => ({
+    label: String(a.label), email: String(a.email || ''),
+    parts: Array.isArray(a.parts) ? a.parts.filter((p) => GOOGLE_PARTS.includes(p)) : null,
+    actions: a.actions === true, triage: a.triage === true, linkedAt: n0(a.linkedAt), expiresAt: n0(a.expiresAt),
+  }));
+  const check = shapeCheck(g.check);
+  const linkedAt = Math.max(0, ...accounts.map((a) => a.linkedAt));
+  const disabled = !!check?.accounts.some((a) => Object.values(a.apis).some((x) => x.state === 'disabled'));
+  const testing = accounts.some((a) => a.expiresAt > 0);
+  const path = c.path === 'personal' || c.path === 'external' ? c.path : '';
+  const clientDone = clientSet && (via === 'app' || redirectState(callback) !== 'missing');
+  const done = {
+    personal: clientDone,
+    project: clientSet,
+    // no way to see the APIs before an account is linked: the step counts as done once one is (the check then says)
+    apis: clientSet && !disabled && accounts.length > 0,
+    consent: clientSet,
+    publish: clientSet && !testing,
+    client: clientDone,
+    link: accounts.length > 0,
+    check: !!check?.ok && check.at >= linkedAt && accounts.length > 0,
+  };
+  const login = shapeLogin(st.logins?.google);
+  const next = (ids) => ids.find((id) => !done[id]) || ids.at(-1);
+  return {
+    // the path the client was set up with ('' before, or when set elsewhere): the apps open that one
+    path, paths: GOOGLE_PATHS, done, next: { personal: next(GOOGLE_PATHS.personal), external: next(GOOGLE_PATHS.external) },
+    finished: done.client && done.link && done.check,
+    via, clientType: via === 'server' ? 'web' : 'desktop', redirectUris,
+    links: googleLinks(project, via === 'server' ? 'web' : 'desktop'),
+    client: { set: clientSet, project, type, path, checkedAt: n0(c.checkedAt) },
+    accounts, testing, check, login,
+    labelPattern: '^[a-z][a-z0-9_]{0,15}$',
+  };
 }
 
 /** The six connections from the connector's state (docs/API.md "Connections"). */
@@ -242,8 +363,9 @@ export function shapeMore (m) {
 }
 
 export class Connect {
-  constructor ({ client, notify = null, log = () => {} }) {
+  constructor ({ client, notify = null, log = () => {}, callback = '' }) {
     this.client = client;
+    this.callback = callback;       // googleCallback(): where Google sends "Link account"'s answer, '' = to the device
     this.notify = notify;
     this.log = log;
     this.told = new Map();          // what the owner was told already: `${id}:${kind}` -> at
@@ -344,6 +466,7 @@ export class Connect {
 
   async startLogin (id, body) {
     Connect.check(id);
+    if (id === 'google') return this.startGoogle(body);
     const allowed = SPEC[id].start;
     if (!allowed) throw new ConnectError(404, 'unknown', `${TITLE[id]} has no sign-in`);
     const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -355,6 +478,80 @@ export class Connect {
     }
     this.log(`connect: ${id} sign-in started`);
     return shapeLogin(await this.client.call('POST', `/v1/logins/${id}`, out));
+  }
+
+  /**
+   * Google: `via: "server"` sends Google's answer to this server (googleCallback), else `redirectUri` is the device's
+   * loopback address. `parts` (gmail, calendar, contacts; default all), `actions` (drafts and events), `triage`
+   * (archive, mark read): what the account is linked for.
+   */
+  async startGoogle (body) {
+    const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    if (typeof b.label !== 'string' || b.label.length > 40) throw new ConnectError(400, 'bad_request', 'label is text');
+    const out = { label: b.label };
+    if (b.via === 'server') {
+      if (!this.callback) throw new ConnectError(400, 'no_callback', 'This server has no public address Google can send the answer to; link through this device');
+      out.redirectUri = this.callback;
+    } else {
+      if (typeof b.redirectUri !== 'string' || b.redirectUri.length > 300) throw new ConnectError(400, 'bad_request', 'redirectUri is text');
+      out.redirectUri = b.redirectUri;
+    }
+    if (b.parts !== undefined) {
+      if (!Array.isArray(b.parts) || !b.parts.length || b.parts.some((p) => !GOOGLE_PARTS.includes(p))) {
+        throw new ConnectError(400, 'bad_request', 'parts are gmail, calendar and contacts');
+      }
+      out.parts = [...new Set(b.parts)];
+    }
+    for (const k of ['actions', 'triage']) {
+      if (b[k] === undefined) continue;
+      if (typeof b[k] !== 'boolean') throw new ConnectError(400, 'bad_request', `${k} is true or false`);
+      out[k] = b[k];
+    }
+    this.log(`connect: google sign-in started (${b.via === 'server' ? 'server' : 'device'})`);
+    return shapeLogin(await this.client.call('POST', '/v1/logins/google', out));
+  }
+
+  /** The guided setup's state: what is done, the next step, the pages to open, the last live check. */
+  async googleSetup () {
+    return googleSetup(await this.client.call('GET', '/v1/state'), this.callback);
+  }
+
+  /** Asks Google again which of the redirect addresses the client has (a few seconds). */
+  async googleRedirects () {
+    await this.client.call('POST', '/v1/google/redirects', { callback: this.callback });
+    return this.googleSetup();
+  }
+
+  /** The live check: every account's token, each API it was linked for, a count each (a few seconds). */
+  async googleCheck () {
+    await this.client.call('POST', '/v1/google/check', {});
+    return this.googleSetup();
+  }
+
+  /** Google's answer to "Link account", in the browser that approved it (no session: `state` is the proof). */
+  async googleAnswer (q) {
+    const query = q && typeof q === 'object' ? q : {};
+    const state = typeof query.state === 'string' ? query.state : '';
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(state)) return 'bad';
+    if (typeof query.error === 'string') {
+      // ends the sign-in only when the state is the running one's (a stranger's link cannot cancel it)
+      const error = /^[a-z_]{1,40}$/.test(query.error) ? query.error : 'error';
+      try {
+        await this.client.call('POST', '/v1/logins/google/input', { state, error });
+      } catch (e) {
+        if (!(e instanceof ConnectError)) throw e;
+        return e.code === 'wrong_state' ? 'old' : 'error';
+      }
+      return error === 'access_denied' ? 'denied' : 'error';
+    }
+    if (typeof query.code !== 'string' || !query.code || query.code.length > 1024) return 'bad';
+    try {
+      await this.client.call('POST', '/v1/logins/google/input', { state, code: query.code });
+      return 'ok';
+    } catch (e) {
+      if (!(e instanceof ConnectError)) throw e;
+      return e.code === 'wrong_state' ? 'old' : 'error';
+    }
   }
 
   async cancel (id) {
@@ -399,8 +596,9 @@ export class Connect {
  * published (`only: ["keys"]`): no payments, Slack or self-administration without the panel.
  */
 export class LocalPanel {
-  constructor ({ client, auth, dataDir, now = () => Date.now(), log = () => {} }) {
+  constructor ({ client, auth, dataDir, now = () => Date.now(), log = () => {}, callback = '' }) {
     this.client = client;
+    this.callback = callback;
     this.auth = auth;
     this.devicesFile = path.join(dataDir, 'connect-devices.json');
     this.resultsFile = path.join(dataDir, 'connect-requests.json');
@@ -508,6 +706,19 @@ export class LocalPanel {
     if (p.op === 'secret.set' || p.op === 'secret.clear') {
       if (!KEY.test(String(a.key))) return done(false, 'No such secret');
       changes = { [a.key]: p.op === 'secret.set' ? a.value : null };
+    } else if (p.op === 'google.client') {
+      // the OAuth client, both halves at once: the connector asks Google whether they belong together before saving
+      try {
+        const r = await this.client.call('POST', '/v1/google/client', {
+          id: p.id, clientId: String(a.clientId ?? ''), clientSecret: String(a.clientSecret ?? ''),
+          type: a.type === 'web' || a.type === 'desktop' ? a.type : '', path: a.path === 'personal' || a.path === 'external' ? a.path : '',
+          callback: this.callback, by: `app:${by}`,
+        });
+        return done(true, String(r.message || 'Saved.'), { keys: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'], apply: r.apply });
+      } catch (e) {
+        if (!(e instanceof ConnectError)) throw e;
+        return done(false, e.message);
+      }
     } else if (p.op === 'google.unlink') {
       if (!/^[a-z][a-z0-9_]{0,15}$/.test(String(a.label))) return done(false, 'No such account');
       changes = { [`GOOGLE_REFRESH_TOKEN_${a.label.toUpperCase()}`]: null };
@@ -559,6 +770,9 @@ export function registerConnect (api, connect) {
   api.post('/api/v1/connect/:id/login', { bodyLimit: 16 * 1024 }, run((req) => connect.startLogin(req.params.id, req.body)));
   api.get('/api/v1/connect/:id/login', run((req) => connect.login(req.params.id)));
   api.delete('/api/v1/connect/:id/login', run((req) => connect.cancel(req.params.id)));
+  api.get('/api/v1/connect/google/setup', run(() => connect.googleSetup()));
+  api.post('/api/v1/connect/google/redirects', run(() => connect.googleRedirects()));
+  api.post('/api/v1/connect/google/check', run(() => connect.googleCheck()));
   api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body, 'code')));
   api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body, 'token')));
   api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'password')));
@@ -567,4 +781,35 @@ export function registerConnect (api, connect) {
   api.delete('/api/v1/connect/more/:id', run((req) => connect.disconnectMore(req.params.id, req.query?.account)));
   api.post('/api/v1/connect/custom', { bodyLimit: 16 * 1024 }, run((req) => connect.addCustom(req.body)));
   api.delete('/api/v1/connect/custom/:id', run((req) => connect.removeCustom(req.params.id)));
+}
+
+// The browser's page after "Link account", per outcome of googleAnswer().
+const GOOGLE_ANSWER_PAGES = {
+  ok: ['Google said yes', 'Suslik is linking your account now. Go back to the app to see it finish.'],
+  denied: ['Nothing was linked', 'Google was not allowed to share this account. Go back to Suslik and link it again if you meant to.'],
+  old: ['This answer was used already', 'Each "Link account" works once and for 10 minutes. Go back to Suslik and start it again.'],
+  bad: ['This link is incomplete', 'Google\'s answer is missing from this address. Go back to Suslik and start "Link account" again.'],
+  error: ['Google sent an error', 'Nothing was linked. Go back to Suslik: it shows what to fix, then link again.'],
+};
+
+/** Google's answer to "Link account" (public: the browser that approved has no session; the sign-in's `state` is). */
+export function registerGoogleCallback (app, connect, { returnLink = 'suslik://settings/google-setup' } = {}) {
+  app.get('/api/v1/connect/google/callback', async (req, reply) => {
+    let outcome = 'error';
+    try {
+      outcome = connect?.enabled ? await connect.googleAnswer(req.query) : 'error';
+    } catch {
+      outcome = 'error';
+    }
+    const [heading, text] = GOOGLE_ANSWER_PAGES[outcome] || GOOGLE_ANSWER_PAGES.error;
+    const { html, styleHash } = messagePage({ title: heading, heading, text, button: { label: 'Back to Suslik', href: returnLink } });
+    return reply
+      .code(outcome === 'ok' ? 200 : 400)
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
 }
