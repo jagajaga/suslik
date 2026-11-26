@@ -228,6 +228,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/connector.py", "SIGNINS"): "the Connections API's ids that have a sign-in (docs/API.md)",
     ("scripts/connector.py", "KEYS"): "interface text shown to the user (i18n output): each key's label and description",
     ("scripts/connector.py", "Connector.IMPORT_JOBS"): "the scheduler's job names (config/jobs.toml) of each history import",
+    ("suslik/src/memory-import.js", "DEFAULT_CAP"): "the memory import's default caps by the API's mode names (scripts/memory_import.py DEFAULT_CAP, DEFAULT_SHARE)",
     ("scripts/connector.py", "TITLES"): "interface text shown to the user (i18n output): each connection in a sentence",
     ("scripts/connector.py", "Connector.switch_now"): "the Telegram backup's data directories, as ./install module login telegram makes them",
     ("setup/src/keys.js", "KEY_GROUPS.keys"): "interface text shown to the user (i18n output): the keys of a More features group",

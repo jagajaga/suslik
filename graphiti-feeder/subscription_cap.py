@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import re
 import os
 import sys
 import time
@@ -82,14 +83,36 @@ def _float(v, default: float) -> float:
         return default
 
 
+def owner_share(path) -> float | None:
+    """The share the owner set in the app (owner-cap.json next to the state file, written by the Suslik server:
+    {"cap": "35%"}), or None: then the settings' SUBSCRIPTION_FEEDER_SHARE_7D. A dollar cap is not a share."""
+    try:
+        cap = str(json.loads(Path(path).read_text(encoding="utf-8")).get("cap") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    m = re.fullmatch(r"(\d{1,3})%", cap.strip())
+    return int(m.group(1)) / 100 if m and 1 <= int(m.group(1)) <= 100 else None
+
+
 class Config:
     def __init__(self, env=None):
         env = os.environ if env is None else env
-        self.share_cap = _float(env.get("SUBSCRIPTION_FEEDER_SHARE_7D"), 0.20)
+        self._share = _float(env.get("SUBSCRIPTION_FEEDER_SHARE_7D"), 0.20)
         self.hard_stop = _float(env.get("SUBSCRIPTION_HARD_STOP"), 0.95)
         self.active_gap = _float(env.get("SUBSCRIPTION_ACTIVE_GAP_S"), 300.0)
         self.backoff_429 = _float(env.get("SUBSCRIPTION_429_BACKOFF_S"), 1800.0)
         self.state = Path(env.get("SUBSCRIPTION_CAP_STATE") or DEFAULT_STATE)
+        self.owner_file = Path(env.get("SUBSCRIPTION_CAP_OWNER") or self.state.parent / "owner-cap.json")
+        self._owner = (0.0, None)
+
+    @property
+    def share_cap(self) -> float:
+        """Read again at most every 10 s, so a pass that is running follows a cap the owner just lowered."""
+        at, value = self._owner
+        if time.time() - at > 10:
+            value = owner_share(self.owner_file)
+            self._owner = (time.time(), value)
+        return value if value is not None else self._share
 
 
 def read_state(path) -> dict:

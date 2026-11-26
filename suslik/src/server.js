@@ -805,7 +805,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Graphs (src/graphs.js): the owner's network, people, meetings, pulse and the graph's health and problems.
     registerGraphs(api, graphs, { graphState: config.setup.graphState });
     // The memory import (src/memory-import.js): what is left to read into the graph, at what cost, and any pause.
-    registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir }));
+    registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

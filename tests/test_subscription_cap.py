@@ -539,3 +539,16 @@ def test_the_api_key_in_the_environment_is_never_sent(tmp_path, monkeypatch):
     client = sub._client_for_token()
     assert isinstance(client, anthropic.AsyncAnthropic)
     assert client.auth_headers == {"Authorization": "Bearer sk-ant-oat01-test"}
+
+
+def test_a_running_pass_follows_a_share_the_owner_just_lowered(tmp_path, monkeypatch):
+    state = tmp_path / "state.json"
+    cfg = C.Config({"SUBSCRIPTION_FEEDER_SHARE_7D": "0.20", "SUBSCRIPTION_CAP_STATE": str(state)})
+    assert cfg.share_cap == pytest.approx(0.20)                     # no owner-cap.json: the setting
+    (tmp_path / "owner-cap.json").write_text('{"cap": "10%"}')
+    cfg._owner = (0.0, None)                                         # its 10 s have passed
+    assert cfg.share_cap == pytest.approx(0.10)
+    (tmp_path / "owner-cap.json").write_text('{"cap": "40/month"}')   # a dollar cap is no share: the setting again
+    cfg._owner = (0.0, None)
+    assert cfg.share_cap == pytest.approx(0.20)
+    assert C.owner_share(tmp_path / "missing.json") is None

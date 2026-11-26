@@ -52,10 +52,80 @@ export function memoryImportView (raw, nowS) {
   return out;
 }
 
+// The cap he can set in the apps (Memory ▸ Your cap): the setup page's shares of a subscription's week, any share
+// from 1 to 99 %, or whole dollars a day or a month (memory_import.py CAP_RE).
+export const CAP_SHARES = [0.1, 0.2, 0.35, 0.5];
+const DEFAULT_CAP = { 'api-key': { usd: 5, period: 'day' }, subscription: { share: 0.2 } };
+export const CAP_PERIODS = ['day', 'month'];
+const CAP_TEXT = /^(?:([1-9][0-9]{0,5})\/(day|month)|([1-9][0-9]?)%)$/;
+
+export class CapError extends Error {
+  constructor (status, message) { super(message); this.status = status; }
+}
+
+/** "35%" -> {share: 0.35}; "5/day" -> {usd: 5, period: "day"}; else null. */
+export function parseCap (text) {
+  const m = CAP_TEXT.exec(String(text ?? '').trim());
+  if (!m) return null;
+  return m[3] ? { share: Number(m[3]) / 100 } : { usd: Number(m[1]), period: m[2] };
+}
+
 export class MemoryImport {
-  constructor ({ dir, clock = Date.now }) {
+  /**
+   * capFile: the owner's cap (owner-cap.json next to the feeders' subscription-cap state), which memory_import.py and
+   * graphiti-feeder/subscription_cap.py read at their next check; '' = he cannot set it here (501). ai: the AI the
+   * import runs on when the status does not say ('api-key' | 'subscription' | '').
+   */
+  constructor ({ dir, capFile = '', ai = '', clock = Date.now }) {
     this.file = dir ? path.join(dir, 'status.json') : null;
+    this.capFile = capFile;
+    this.ai = ai;
     this.clock = clock;
+  }
+
+  ownerCap () {
+    if (!this.capFile) return null;
+    try { return parseCap(JSON.parse(fs.readFileSync(this.capFile, 'utf8')).cap); } catch { return null; }
+  }
+
+  /** What the cap page shows: the kind of AI, the cap in force and where it comes from, the choices, and the estimate. */
+  capView () {
+    if (!this.capFile) throw new CapError(501, 'The cap cannot be changed from the app on this server');
+    const v = this.view();
+    const owner = this.ownerCap();
+    const mode = v.ai || (this.ai === 'subscription' || this.ai === 'api-key' ? this.ai : (owner && 'share' in owner ? 'subscription' : 'api-key'));
+    const fits = (c) => c && (mode === 'subscription' ? 'share' in c : 'usd' in c);
+    const cap = fits(owner) ? owner : fits(v.cap) ? v.cap : DEFAULT_CAP[mode];
+    return {
+      mode, cap, source: fits(owner) ? 'owner' : fits(v.cap) ? 'setup' : 'default',
+      choices: mode === 'subscription' ? { shares: CAP_SHARES, min: 0.01, max: 0.99 } : { periods: CAP_PERIODS, min: 1, max: 999999 },
+      // the estimate at the cap the host last counted with: the apps scale it to a new cap as he changes it
+      estimate: { ...v.estimate, cap: v.cap },
+      episodesLeft: v.episodes.left,
+    };
+  }
+
+  /** body: {share} (0.01–0.99) on a subscription, {usd, period} (whole dollars, day | month) on an API key. */
+  setCap (body, by = '') {
+    const now = this.capView();
+    const b = body && typeof body === 'object' ? body : {};
+    let text;
+    if (now.mode === 'subscription') {
+      const pct = Math.round(Number(b.share) * 100);
+      if (!Number.isFinite(Number(b.share)) || pct < 1 || pct > 99 || Math.abs(Number(b.share) * 100 - pct) > 1e-6) {
+        throw new CapError(400, 'A share of the week is 1 to 99 %, in whole percent');
+      }
+      text = `${pct}%`;
+    } else {
+      if (!Number.isInteger(b.usd) || b.usd < 1 || b.usd > 999999 || !CAP_PERIODS.includes(b.period)) {
+        throw new CapError(400, 'A cap is whole dollars (1 to 999999) a day or a month');
+      }
+      text = `${b.usd}/${b.period}`;
+    }
+    const tmp = `${this.capFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ cap: text, at: Math.floor(this.clock() / 1000), by: String(by).slice(0, 80) }) + '\n', { mode: 0o644 });
+    fs.renameSync(tmp, this.capFile);
+    return this.capView();
   }
 
   view () {
@@ -74,4 +144,16 @@ export function registerMemoryImport (api, memoryImport) {
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'The memory import is only shown to the owner' });
     return memoryImport.view();
   });
+  const cap = (fn) => async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner can see or change the cap' });
+    try {
+      return await fn(req);
+    } catch (e) {
+      if (e instanceof CapError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
+  };
+  api.get('/api/v1/memory-import/cap', cap(() => memoryImport.capView()));
+  api.put('/api/v1/memory-import/cap', { bodyLimit: 1024 }, cap((req) => memoryImport.setCap(req.body, `app:${req.device.name || req.device.id}`)));
 }

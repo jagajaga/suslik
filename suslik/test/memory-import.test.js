@@ -11,7 +11,7 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
-import { MemoryImport, memoryImportView, NOTHING } from '../src/memory-import.js';
+import { MemoryImport, memoryImportView, NOTHING, parseCap } from '../src/memory-import.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const NOW = 1795620000;
@@ -45,7 +45,7 @@ test('no file, a broken one or unknown fields give nothing to show', () => {
   assert.equal(odd.secret, undefined);
 });
 
-async function setup (dir) {
+async function setup (dir, capFile = '', ai = '') {
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_MEMORY_IMPORT_DIR: dir });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -53,7 +53,7 @@ async function setup (dir) {
   auth.setPassword('owner password 123');
   auth.setTotpSecret(SECRET);
   const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
-  const app = buildServer({ config, auth, bridge, store, memoryImport: new MemoryImport({ dir, clock: () => NOW * 1000 }) });
+  const app = buildServer({ config, auth, bridge, store, memoryImport: new MemoryImport({ dir, capFile, ai, clock: () => NOW * 1000 }) });
   const login = async (payload) => {
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload });
     assert.equal(r.statusCode, 200, r.body);
@@ -77,4 +77,50 @@ test('GET /api/v1/memory-import: the owner only, never cached', async () => {
   assert.equal(r.headers['cache-control'], 'no-store');
   assert.equal((await app.inject({ url: '/api/v1/memory-import', headers: tester })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/v1/memory-import' })).statusCode, 401);
+});
+
+test('the cap: owner only, off without its file, then read and set by the kind of AI, checked', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mi-'));
+  const off = await setup(dir);
+  assert.equal((await off.app.inject({ url: '/api/v1/memory-import/cap', headers: off.owner })).statusCode, 501);
+  const capFile = path.join(dir, 'owner-cap.json');
+  const { app, owner, tester } = await setup(dir, capFile, 'subscription');
+  const get = () => app.inject({ url: '/api/v1/memory-import/cap', headers: owner });
+  const put = (payload, who = owner) => app.inject({ method: 'PUT', url: '/api/v1/memory-import/cap', headers: who, payload });
+  assert.equal((await app.inject({ url: '/api/v1/memory-import/cap' })).statusCode, 401);
+  assert.equal((await app.inject({ url: '/api/v1/memory-import/cap', headers: tester })).statusCode, 403);
+  assert.equal((await put({ share: 0.35 }, tester)).statusCode, 403);
+  // a subscription, nothing counted yet, nothing set: the setup's default share, the setup page's choices
+  let v = (await get()).json();
+  assert.equal(v.mode, 'subscription');
+  assert.deepEqual(v.cap, { share: 0.2 });
+  assert.equal(v.source, 'default');
+  assert.deepEqual(v.choices.shares, [0.1, 0.2, 0.35, 0.5]);
+  for (const bad of [{ share: 0 }, { share: 1 }, { share: 0.355 }, { share: 'x' }, { usd: 5, period: 'day' }]) {
+    const r = await put(bad);
+    assert.equal(r.statusCode, 400, JSON.stringify(bad));
+    assert.match(r.json().error, /1 to 99 %/);
+  }
+  assert.ok(!fs.existsSync(capFile), 'nothing written by a refusal');
+  let r = await put({ share: 0.35 });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(r.json().cap, { share: 0.35 });
+  assert.equal(r.json().source, 'owner');
+  const written = JSON.parse(fs.readFileSync(capFile, 'utf8'));
+  assert.equal(written.cap, '35%');          // what memory_import.py and subscription_cap.py read
+  assert.deepEqual(parseCap(written.cap), { share: 0.35 });
+  // an API key: dollars a day or a month; the status says which AI, and the estimate it counted comes with the cap
+  fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(IMPORTING));
+  v = (await get()).json();
+  assert.equal(v.mode, 'api-key');
+  assert.deepEqual(v.cap, { usd: 5, period: 'day' }, 'a share is no cap for an API key: the setup\'s');
+  assert.equal(v.source, 'setup');
+  assert.deepEqual(v.estimate, { seconds: 2246400, usd: 130, cap: { usd: 5, period: 'day' } });
+  assert.equal(v.episodesLeft, 2600);
+  for (const bad of [{ usd: 0, period: 'day' }, { usd: 2.5, period: 'day' }, { usd: 5, period: 'week' }, { share: 0.2 }]) {
+    assert.equal((await put(bad)).statusCode, 400, JSON.stringify(bad));
+  }
+  r = await put({ usd: 40, period: 'month' });
+  assert.deepEqual(r.json().cap, { usd: 40, period: 'month' });
+  assert.equal(JSON.parse(fs.readFileSync(capFile, 'utf8')).cap, '40/month');
 });

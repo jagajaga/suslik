@@ -35,6 +35,10 @@ services:
       SUSLIK_BOT_FILE_ROOTS: /home/node/.openclaw/workspace=/oc-workspace,/home/node/.openclaw/media=/oc-media
       # Google push: the Firebase service-account key (only that file, read-only).
       SUSLIK_FCM_DIR: /fcm
+      # Memory ▸ Your cap in the apps: the owner's cap for the memory import, owner-cap.json next to the feeders'
+      # subscription-cap state (they read it at their next check). The feeders here run on the subscription.
+      SUSLIK_MEMORY_IMPORT_CAP_FILE: /feeder-cap/owner-cap.json
+      SUSLIK_MEMORY_IMPORT_AI: ${SUSLIK_MEMORY_IMPORT_AI:-subscription}
       # Streaming diagnostics (timings and sizes only); off unless set when deploying.
       SUSLIK_TRACE_EVENTS: ${SUSLIK_TRACE_EVENTS:-0}
       # Search reads a word typed on the wrong one of these keyboard layouts (XKB names, "us,ru"); unset = off.
@@ -83,6 +87,8 @@ services:
       # from a suslik://workspace link (src/workspace-docs.js).
       - ${OPENCLAW_HOST_DIR:?set OPENCLAW_HOST_DIR in deploy/.env}/workspace:/oc-workspace:ro
       - ${SUSLIK_FCM_KEY_HOST_FILE:?set SUSLIK_FCM_KEY_HOST_FILE in deploy/.env}:/fcm/firebase-service-account.json:ro
+      # The feeders' subscription-cap directory (graphiti-feeder/subscription_cap.py): only owner-cap.json is written here.
+      - ${SUSLIK_FEEDER_CAP_HOST_DIR:?set SUSLIK_FEEDER_CAP_HOST_DIR in deploy/.env}:/feeder-cap
       # A person's dossier (src/dossier.js) reads every record held about them. The Telegram backup, read-only:
       - ${TELEGRAM_BACKUP_HOST_DIR:?set TELEGRAM_BACKUP_HOST_DIR in deploy/.env}/data/messages:/tg/messages:ro
       - ${TELEGRAM_BACKUP_HOST_DIR:?set TELEGRAM_BACKUP_HOST_DIR in deploy/.env}/config/users.json:/tg/users.json:ro

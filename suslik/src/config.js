@@ -134,6 +134,11 @@ export function loadConfig (env = process.env) {
     },
     /** The host's memory-import status (scripts/memory_import.py writes status.json there); empty: none to show. */
     memoryImportDir: env.SUSLIK_MEMORY_IMPORT_DIR || '',
+    // The owner's cap for the memory import (Memory ▸ Your cap): owner-cap.json in the feeders' subscription-cap
+    // directory, which they read at their next check. Empty = the cap is set on the server only (501).
+    memoryImportCapFile: env.SUSLIK_MEMORY_IMPORT_CAP_FILE || '',
+    // The AI the import runs on, when its status does not say yet: subscription | api-key.
+    memoryImportAi: env.SUSLIK_MEMORY_IMPORT_AI || '',
     /**
      * Live meeting assistant (src/live.js): questions during a call and its meeting record go to the bot (OpenClaw, on
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.
