@@ -908,7 +908,7 @@ class Connector:
         job = self.IMPORT_JOBS[conn]
         with self.lock:
             self.imports[conn] = {"state": "importing", "at": int(self.host.now()),
-                                  "message": "Importing your history; this can take a while the first time"}
+                                  "message": "Importing"}
 
         def run() -> None:
             rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3",
@@ -916,8 +916,8 @@ class Connector:
             self.log(f"first import {conn}: exit {rc}")
             with self.lock:
                 self.imports[conn] = {"state": "done" if rc == 0 else "failed", "at": int(self.host.now()),
-                                      "message": "Your history is imported; new messages follow every day" if rc == 0 else
-                                      "The first import stopped; it tries again at its daily time"}
+                                      "message": "Imported; new messages daily" if rc == 0 else
+                                      "Stopped; tries again daily"}
         threading.Thread(target=run, daemon=True).start()
 
     # whatsapp

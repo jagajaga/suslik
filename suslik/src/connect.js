@@ -185,9 +185,9 @@ export function connections (st) {
       const imp = st.imports?.[id];
       const running = login && LOGIN_STATES.has(login.state) && !FINAL.has(login.state);
       if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at);
-      else if (connected) history = historyOf('done', 'Imported; new messages follow every day');
-      else if (busy?.id === id || running) history = historyOf('connecting', '');
-      else history = historyOf('off', 'Not imported: nothing is, until you turn it on');
+      else if (connected) history = historyOf('done', 'Imported; new messages daily');
+      else if (busy?.id === id || running) history = historyOf('connecting', 'Connecting');
+      else history = historyOf('off', 'Not imported');
     }
     return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, history, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login };
   });
