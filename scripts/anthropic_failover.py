@@ -28,6 +28,19 @@ On the key:
 Never during a live call (`suslik-admin live status` exits 3): the switch waits and the next minute probes again.
 Owner activity is no reason to wait. A switch never starts a bot that is not running.
 
+The key's own health, while the bot is on it (2026-11-27: at 02:19 UTC Anthropic answered "credit balance too low"
+for a few minutes until the account's auto-reload landed; OpenClaw then disabled the key profile for 10 minutes and
+refused the owner's messages without asking Anthropic, so the bot looked dead well after the credit was back):
+  * a billing signal: OpenClaw's bookkeeping holding the key in a billing disable or cooldown, or a line of its log
+    with provider=anthropic and reason=billing since the last run;
+  * then a 1-token probe with the key and the bot's model. A 200: OpenClaw's billing block on the key is cleared and,
+    when more than RELOAD_MIN_LEFT of it was left, the bot gets an in-process restart (SIGUSR2, what its /restart
+    does, ~15 s) so its in-memory copy of the block goes too — never during a live call, at most once per
+    RELOAD_EVERY. A refusal (HTTP 400/401/402/403, Anthropic's own message): one Telegram alert to the owner with
+    that message and the key's organization id; the probe repeats every minute while the signal lasts, and when the
+    key answers again the owner is told once that it works. 429, 5xx and network errors only log. Nothing switches
+    to any other model or provider: the owner approved no paid fallback beyond this key.
+
 Automations move too. OpenClaw binds every agent-turn automation (isolated, current or session-targeted) to the
 inference account it was created or last edited with, and neither the auth order nor session pins move that binding
 (2026-11-26: after a switch to the key, jobs bound to the subscription kept hitting its 429 and timed out; a
@@ -110,6 +123,12 @@ JOB_TRIES = 3                   # attempts (one a minute) to move the automation
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 PROVIDER_FIELD = re.compile(r"\bprovider=anthropic\b")
 LIMIT_ANSWER = re.compile(r"\b429\b|\brate_limit_error\b")
+# OpenClaw's classification of a refused call, as a field of its own log line, e.g.
+#   [agent/embedded] auth profile failure state updated: runId=… profile=sha256:… provider=anthropic reason=billing …
+BILLING_FIELD = re.compile(r"\breason=billing\b")
+REFUSED = {"400", "401", "402", "403"}  # what a well-formed 1-token call gets from Anthropic when the account says no
+RELOAD_MIN_LEFT = 90            # seconds of OpenClaw's billing block that make clearing it worth a bot restart
+RELOAD_EVERY = 30 * 60          # at most one such restart in this many seconds
 
 
 def owner_now(now: float) -> dt.datetime:
@@ -137,6 +156,9 @@ class State:
     jobs_mode: str = ""                 # the mode the automations were last moved to in full ("": not yet)
     job_tries: int = 0                  # attempts to move them to the current mode
     job_models: dict = dataclasses.field(default_factory=dict)   # job id -> payload.model before it left the subscription
+    key_code: str = ""                  # the last key probe's answer
+    key_alerted: float = 0.0            # when the owner was told Anthropic refuses the key (0: not told, or it works again)
+    key_reload: float = 0.0             # the last restart that cleared a billing block from the bot's memory
 
     @classmethod
     def load(cls, path: str) -> "State | None":
@@ -205,6 +227,7 @@ def entered(st: State, mode: str, now: float) -> None:
     st.mode, st.since, st.last_log_check = mode, now, now     # the log before the switch says nothing about after it
     st.fails, st.pending, st.attempts, st.retry_at, st.held = 0, None, 0, 0.0, ""
     st.jobs_mode, st.job_tries = "", 0                           # the automations follow
+    st.key_code, st.key_alerted = "", 0.0                        # the key's health is watched only while on it
 
 
 # ----------------------------------------------------------------------------- automations (pure)
@@ -407,6 +430,25 @@ def limit_lines(log_text: str) -> list[str]:
     return out
 
 
+def billing_until(stats: dict, now: float) -> float:
+    """When OpenClaw's billing disable, cooldown or block on a profile ends (epoch seconds); 0 when none is on."""
+    until = 0
+    for reason, end in (("disabledReason", "disabledUntil"), ("cooldownReason", "cooldownUntil"), ("blockedReason", "blockedUntil")):
+        if stats.get(reason) == "billing" and (stats.get(end) or 0) > now * 1000:
+            until = max(until, stats[end])
+    return until / 1000
+
+
+def billing_lines(log_text: str) -> list[str]:
+    """The bot's log lines that classify a refused Anthropic call as a billing problem."""
+    out = []
+    for line in log_text.splitlines():
+        line = ANSI.sub("", line)
+        if PROVIDER_FIELD.search(line) and BILLING_FIELD.search(line):
+            out.append(line.strip())
+    return out
+
+
 # ----------------------------------------------------------------------------- pins, order, usage (the bot is stopped)
 
 def unpin(o, profile: str) -> int:
@@ -587,6 +629,48 @@ class Host:
         except Exception:  # noqa: BLE001
             return "err"
 
+    def probe_key(self, now: float) -> tuple[str, str, str]:
+        """A 1-token Messages call with the API key and the bot's model: (code, Anthropic's error type and message,
+        the organization id the key belongs to). code is "200", "400", … or "err"."""
+        try:
+            key = self.bot.token(KEY)
+            model = self.bot.model()
+        except (OSError, ValueError, sqlite3.Error):
+            return "err", "", ""
+        if not key:
+            return "no-key", "", ""
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", method="POST",
+                                     data=json.dumps(dict(model=model, max_tokens=1,
+                                                          messages=[dict(role="user", content="hi")])).encode(),
+                                     headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                                              "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return str(r.status), "", r.headers.get("anthropic-organization-id") or ""
+        except urllib.error.HTTPError as e:
+            try:
+                err = (json.loads(e.read() or b"{}").get("error") or {})
+                detail = f"{err.get('type', '')}: {err.get('message', '')}".strip(": ")
+            except (ValueError, AttributeError, OSError):
+                detail = ""
+            return str(e.code), detail[:300], e.headers.get("anthropic-organization-id") or ""
+        except Exception:  # noqa: BLE001
+            return "err", "", ""
+
+    def reload_bot(self) -> bool:
+        """The bot's own in-process restart (SIGUSR2, what /restart sends; tini passes it on): it reloads its auth state
+        from disk in ~15 s and keeps the container. True when it is running and healthy afterwards."""
+        if sh(["docker", "kill", "--signal", "USR2", OPENCLAW_CONTAINER], timeout=30).returncode != 0:
+            return False
+        time.sleep(20)
+        for _ in range(20):
+            r = sh(["docker", "inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                    OPENCLAW_CONTAINER], timeout=30)
+            if r.stdout.strip() in ("true healthy", "true"):
+                return True
+            time.sleep(3)
+        return False
+
     def bot_log(self, since: float) -> str:
         r = sh(["docker", "logs", "--since", str(int(since)), OPENCLAW_CONTAINER], timeout=60)
         return (r.stdout or "") + (r.stderr or "") if r.returncode == 0 else ""
@@ -728,8 +812,66 @@ class Failover:
             moved, failed = self.move_jobs(st, now)
             if failed and st.jobs_mode == st.mode:
                 self.host.alert(f"{len(failed)} automations could not be moved to the {st.mode}: {', '.join(failed)}.")
+        if st.mode == "key" and not (reason and target):
+            self.key_health(st, now)
         st.save(self.state_file)
         return st
+
+    def key_signal(self, st: State, now: float) -> tuple[str | None, float]:
+        """(why the key should be probed now, or None; when OpenClaw's billing block on it ends, 0 when none)."""
+        try:
+            until = billing_until(self.bot.usage(KEY), now)
+        except (OSError, ValueError, sqlite3.Error):
+            until = 0
+        since = max(st.last_log_check, now - LOG_LOOKBACK_MAX) if st.last_log_check else now - LOG_LOOKBACK
+        st.last_log_check = now
+        lines = billing_lines(self.host.bot_log(since))
+        if until:
+            return f"the bot holds the key in a billing block until {owner_now(until):%H:%M}", until
+        if lines:
+            return f"billing error in the bot's log: {lines[-1][:240]}", 0
+        if st.key_alerted:
+            return "the key was refused before", 0
+        return None, 0
+
+    def key_health(self, st: State, now: float) -> None:
+        """On the key: a billing signal -> probe the key; it works -> clear the bot's billing block (and its memory of
+        it); refused -> one alert to the owner (see the module docstring)."""
+        why, until = self.key_signal(st, now)
+        if not why:
+            return
+        code, detail, org = self.host.probe_key(now)
+        changed, st.key_code = code != st.key_code, code
+        if code == "200":
+            cleared = clear_cooldown(self.bot.state_db, KEY)
+            note = ""
+            if cleared and until - now > RELOAD_MIN_LEFT:
+                if now - st.key_reload < RELOAD_EVERY:
+                    note = "; the bot was restarted for this less than 30 min ago, so it waits for its block to end"
+                elif self.host.live_call() != "clear":
+                    note = "; not restarting the bot during a live call, its block ends by itself"
+                elif not self.host.bot_running():
+                    note = "; the bot is not running"
+                else:
+                    st.key_reload = now
+                    ok = self.host.reload_bot()
+                    note = "; bot restarted in-process to drop it from memory" + ("" if ok else " (it did not report healthy)")
+            self.log(f"key check ({why}): the key answered 200" + ("; the bot's billing block on it cleared" if cleared else "") + note)
+            if st.key_alerted:
+                st.key_alerted = 0.0
+                self.host.alert(f"{KEY_LABEL} works again ({owner_now(now):%H:%M}); the bot is using it.")
+            return
+        if changed or code in REFUSED and not st.key_alerted:
+            self.log(f"key check ({why}): the key answered {code}" + (f" ({detail})" if detail else "")
+                     + (f", organization {org}" if org else ""))
+        if code in REFUSED and not st.key_alerted:
+            st.key_alerted = now
+            sent = self.host.alert(
+                f"The bot is on {KEY_LABEL} (your Claude subscription is at its limit) and Anthropic refuses it: "
+                f"HTTP {code}" + (f" — {detail}" if detail else "") + "." + (f" Key's organization: {org}." if org else "")
+                + " Check Billing at console.anthropic.com for that organization. I test the key every minute and "
+                "unblock the bot as soon as it answers; no other paid model is used.")
+            self.log("owner alerted: the key is refused" if sent else "owner NOT alerted (Telegram failed)")
 
     def move_jobs(self, st: State, now: float, *, dry_run: bool = False) -> tuple[int, list[str]]:
         """Bind every agent-turn automation to the current mode's profile (see the module docstring); verified by

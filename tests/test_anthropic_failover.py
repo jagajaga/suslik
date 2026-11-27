@@ -783,3 +783,131 @@ def test_a_failed_edit_stops_that_jobs_move(rig):
     fo.run(T0)
     fo.run(T0 + MIN)
     assert [m for j, m in host.edits if j == "b-plain"] == [f"{SONNET}@{KEY}"]   # no second edit after the first failed
+
+
+# ----------------------------------------------------------------------------- the key's own health (billing)
+
+BILLING_LOG = ("\x1b[90m2026-11-27T02:19:08.926+00:00\x1b[39m [agent/embedded] auth profile failure state updated: "
+               "runId=r2 profile=sha256:154a23a3efe6 provider=anthropic reason=billing window=disabled reused=false\n")
+
+
+class KeyHost(FakeHost):
+    def __init__(self, *a, key_codes=(), **kw):
+        super().__init__(*a, **kw)
+        self.key_codes = list(key_codes)
+        self.key_probes, self.reloads = [], 0
+
+    def probe_key(self, now):
+        code = self.key_codes.pop(0) if self.key_codes else "200"
+        self.key_probes.append(code)
+        detail = "invalid_request_error: Your credit balance is too low" if code == "400" else ""
+        return code, detail, "org-1"
+
+    def reload_bot(self):
+        self.reloads += 1
+        self.events.append("reload")
+        return True
+
+
+@pytest.fixture
+def key_rig(tmp_path):
+    def make(key_codes=(), log="", live="clear", usage=None):
+        bot = make_bot(tmp_path, KEY, usage)
+        state_dir = tmp_path / "state"
+        host = KeyHost(bot, str(state_dir / "anthropic-failover.test-limit"), (), log, live, key_codes=key_codes)
+        fo = af.Failover(bot, host, str(state_dir))
+        on_key(fo, at(40, 18), last_probe=at(41, 18))
+        return fo, bot, host
+    return make
+
+
+def disabled(until):
+    return {SUB: {"errorCount": 0}, KEY: {"errorCount": 1, "disabledUntil": until * 1000, "disabledReason": "billing",
+                                          "failureCounts": {"billing": 1}, "lastFailureAt": 7}}
+
+
+def test_billing_until_reads_openclaws_disable_cooldown_and_block():
+    now = T0
+    assert af.billing_until({"disabledReason": "billing", "disabledUntil": (now + 600) * 1000}, now) == now + 600
+    assert af.billing_until({"cooldownReason": "billing", "cooldownUntil": (now + 60) * 1000}, now) == now + 60
+    assert af.billing_until({"disabledReason": "billing", "disabledUntil": (now - 1) * 1000}, now) == 0   # over
+    assert af.billing_until({"cooldownReason": "rate_limit", "cooldownUntil": (now + 60) * 1000}, now) == 0
+    assert af.billing_until({}, now) == 0
+
+
+def test_billing_lines_find_anthropic_billing_classifications_only():
+    assert len(af.billing_lines(BILLING_LOG)) == 1
+    assert af.billing_lines(BILLING_LOG.replace("provider=anthropic", "provider=openai")) == []
+    assert af.billing_lines(LIMIT_LOG) == []
+
+
+def test_no_billing_signal_no_key_probe(key_rig):
+    fo, bot, host = key_rig()
+    fo.run(at(43, 18))
+    assert host.key_probes == [] and not host.alerts
+
+
+def test_a_working_key_gets_the_bots_billing_block_cleared_and_the_bot_restarted(key_rig):
+    fo, bot, host = key_rig(key_codes=["200"], usage=disabled(at(52, 18)))
+    st = fo.run(at(43, 18))
+    assert host.key_probes == ["200"] and host.reloads == 1 and not host.alerts
+    u = usage(bot, KEY)
+    assert "disabledUntil" not in u and "disabledReason" not in u and u["errorCount"] == 0 and u["lastFailureAt"] == 7
+    assert st.key_reload == at(43, 18) and "billing block on it cleared" in open(fo.log_file).read()
+    fo.run(at(44, 18))                                   # nothing left: no more probes
+    assert host.key_probes == ["200"]
+
+
+def test_a_block_about_to_end_is_cleared_without_a_restart(key_rig):
+    fo, bot, host = key_rig(key_codes=["200"], usage=disabled(at(43, 18) + 60))
+    fo.run(at(43, 18))
+    assert host.reloads == 0 and "disabledUntil" not in usage(bot, KEY)
+
+
+def test_no_restart_during_a_live_call_or_twice_in_half_an_hour(key_rig):
+    fo, bot, host = key_rig(key_codes=["200"], usage=disabled(at(55, 18)), live="live")
+    fo.run(at(43, 18))
+    assert host.reloads == 0 and "disabledUntil" not in usage(bot, KEY)
+    st = af.State.load(fo.state_file)
+    st.key_reload = at(30, 18)
+    st.save(fo.state_file)
+    host.live = "clear"
+    with sqlite3.connect(bot.state_db) as db:
+        db.execute("UPDATE config_machine_state SET value_json = ? WHERE state_key = 'authProfiles.state'",
+                   (json.dumps({"version": 1, "usageStats": disabled(at(58, 18))}),))
+    fo.run(at(44, 18))
+    assert host.reloads == 0 and "less than 30 min ago" in open(fo.log_file).read()
+
+
+def test_a_refused_key_alerts_the_owner_once_and_the_recovery_once(key_rig):
+    fo, bot, host = key_rig(key_codes=["400", "400", "400", "200"], log=BILLING_LOG, usage=disabled(at(53, 18)))
+    st = fo.run(at(43, 18))
+    assert host.key_probes == ["400"] and st.key_alerted == at(43, 18)
+    (alert,) = host.alerts
+    assert "HTTP 400" in alert and "credit balance is too low" in alert and "org-1" in alert
+    assert "disabledUntil" in usage(bot, KEY)                    # refused: the bot's block stays
+    fo.run(at(44, 18))
+    fo.run(at(45, 18))
+    assert host.key_probes == ["400", "400", "400"] and len(host.alerts) == 1
+    st = fo.run(at(46, 18))
+    assert host.key_probes[-1] == "200" and st.key_alerted == 0 and "disabledUntil" not in usage(bot, KEY)
+    assert len(host.alerts) == 2 and "works again" in host.alerts[1]
+
+
+def test_a_billing_line_in_the_log_alone_triggers_the_probe(key_rig):
+    fo, bot, host = key_rig(key_codes=["200"], log=BILLING_LOG)
+    fo.run(at(43, 18))
+    assert host.key_probes == ["200"] and host.reloads == 0 and not host.alerts
+
+
+@pytest.mark.parametrize("code", ["429", "529", "err"])
+def test_transient_key_answers_neither_alert_nor_clear(key_rig, code):
+    fo, bot, host = key_rig(key_codes=[code], usage=disabled(at(55, 18)))
+    fo.run(at(43, 18))
+    assert host.key_probes == [code] and not host.alerts and "disabledUntil" in usage(bot, KEY)
+
+
+def test_the_key_is_not_watched_on_the_subscription(rig):
+    fo, bot, host = rig(usage=disabled(T0 + 600))
+    host.probe_key = lambda now: pytest.fail("the key was probed on the subscription")
+    fo.run(T0)
