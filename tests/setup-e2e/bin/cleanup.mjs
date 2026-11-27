@@ -5,7 +5,7 @@
 // Token from E2E_HCLOUD_TOKEN. Exit 0 clean, 1 if anything failed or remains, 2 on bad usage.
 // A sweep never takes less than MIN_SWEEP_HOURS, which is above the 90 min a setup-e2e job may
 // run, so it cannot delete the servers of a run in progress. --any-age deletes everything in the
-// test project whatever its age: only for the cancel drill (docs/RELEASE_DAY.md), never while a
+// test project whatever its age: only for the cancel drill (the release-day runbook in the maintainers' private repository), never while a
 // setup-e2e run is active. Everything printed is redacted of the tokens.
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';

@@ -151,9 +151,9 @@ setup/dist/
 setup/e2e/node_modules/
 setup/e2e/test-results/
 
-# linkedin-mcp: the owner's logged-in LinkedIn browser profile and the MCP bearer token
-openclaw/linkedin-mcp/session/
-openclaw/linkedin-mcp/token
+# linkedin-mcp: the first host's image files (kept in the maintainers' private repository and copied here),
+# its logged-in LinkedIn browser profile and the MCP bearer token
+openclaw/linkedin-mcp/
 
 # linkedin-relogin.sh run state
 .linkedin-relogin.*

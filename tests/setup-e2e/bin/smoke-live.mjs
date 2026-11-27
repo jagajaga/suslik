@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // node bin/smoke-live.mjs --url https://jagajaga.github.io/suslik/ --tag vX [--repo jagajaga/suslik]
 //
-// Release day, step 7 (docs/RELEASE_DAY.md): static checks of the live setup page, everything
+// Release day, step 7 (the release-day runbook in the maintainers' private repository): static checks of the live setup page, everything
 // fetched as a stranger (no token). Exit 0 only when:
 //   - the served page is byte for byte the release's suslik-setup.html (pages.yml deploys it, never
 //     a rebuild), and SHA256SUMS of the release lists it and setup.sh with their true hashes;

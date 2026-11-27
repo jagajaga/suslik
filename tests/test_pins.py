@@ -74,10 +74,10 @@ def test_the_line_reader_agrees_with_a_yaml_parser():
 
 def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
     built = {os.path.join(m["context"], m["dockerfile"]) for m in pins.build_matrix()}
-    # the A/B feeder image and the first host's browser image belong to its own compose file; the
-    # first host's LinkedIn MCP image is built by its openclaw/linkedin-mcp/setup.sh
+    # the A/B feeder image and the first host's browser image belong to its own compose file (the
+    # first host's LinkedIn MCP image is built from the maintainers' private repository)
     assert {d for d in pins.dockerfiles() if not d.startswith(pins.OWN_PROJECTS)} - built <= {
-        "graphiti-feeder/Dockerfile.anthropic", "openclaw-browser/Dockerfile", "openclaw/linkedin-mcp/Dockerfile"}
+        "graphiti-feeder/Dockerfile.anthropic", "openclaw-browser/Dockerfile"}
     # the graph's MCP server and feeders run graphiti-core patched for Memgraph, built here
     assert "graphiti/memgraph/Dockerfile" in built
     # the Suslik server's two images are built by suslik/deploy/deploy.sh, and their bases are pinned

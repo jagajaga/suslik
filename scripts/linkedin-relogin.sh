@@ -12,7 +12,8 @@
 #   4. linkedin-mcp is started again and checked; the owner hears about it on Telegram either way.
 # A verification code or captcha cannot be passed automatically: the owner is told to run `setup.sh login`, and no
 # further automatic attempt is made for 12 hours, so LinkedIn does not see a loop of failed logins.
-# Installed as a user unit: openclaw/linkedin-mcp/linkedin-relogin.{service,timer} in ~/.config/systemd/user.
+# Installed as a user unit: openclaw/linkedin-mcp/linkedin-relogin.{service,timer} in ~/.config/systemd/user
+# (those files are kept in the maintainers' private repository and copied into the checkout on the first host).
 set -u
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
 LOG=linkedin-relogin.log

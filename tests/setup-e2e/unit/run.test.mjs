@@ -338,7 +338,9 @@ test('a server whose labelling fails is deleted at once, not at the end of the r
 });
 
 test('the Linux VM is the cheapest current x86 type orderable at the location, never ARM or deprecated', {skip, timeout: 120_000}, async () => {
-  const {code, fakes, log} = await dry(['--scenarios', 'linux']);
+  // At nbg1, where the cheaper cx-fsn-only is priced but not orderable: the default location rotates
+  // by day, and on an fsn1 day cx-fsn-only is the right answer.
+  const {code, fakes, log} = await dry(['--scenarios', 'linux'], {env: {E2E_HCLOUD_LOCATION: 'nbg1'}});
   assert.equal(code, 0, log);
   const vm = fakes.hetzner.state.created.find((s) => s.name.startsWith('suslik-e2e-vm-'));
   assert.equal(vm.server_type.name, 'cx22');

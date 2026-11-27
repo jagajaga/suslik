@@ -7,7 +7,7 @@
 #   scripts/publish-export.sh --tar            write the tree as a tar stream to stdout (no git)
 #
 # It then scans the result for secrets with gitleaks and fails when it finds one.
-# Never push the source repository itself: docs/PUBLISH_CHECKLIST.md.
+# Never push the source repository itself: the publish checklist in the maintainers' private repository.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 LIST="$ROOT/config/publish-exclude.txt"

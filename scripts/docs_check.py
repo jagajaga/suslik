@@ -24,7 +24,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = "python3 scripts/docs_check.py --write"
 # Documents written to a date and kept as they were (they say so at the top).
-HISTORICAL = ("docs/superpowers/",)
+HISTORICAL: tuple[str, ...] = ()
 # Paths a runbook names before the code lands. Each must not exist yet: once it does, the check asks for
 # its line here to go, so this never outlives the gap.
 NOT_YET: set[str] = set()

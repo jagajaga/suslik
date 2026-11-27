@@ -118,9 +118,6 @@ PROGRAMS = {
             "not linked into this project's code"),
     "voyage": ("Apache-2.0", "https://huggingface.co/MongoDB/voyage-4-nano",
                "model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image"),
-    "stickerdaniel/linkedin-mcp-server": ("Apache-2.0", "https://github.com/stickerdaniel/linkedin-mcp-server",
-                                          "base of the LinkedIn MCP image; three files replaced "
-                                          "(openclaw/linkedin-mcp/)"),
     "bridge": ("none declared", "https://github.com/vrtmrz/livesync-bridge",
                "cloned and patched when the sync module's image is built; see docs/modules/sync.md"),
 }
