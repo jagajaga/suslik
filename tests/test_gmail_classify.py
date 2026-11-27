@@ -49,6 +49,7 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setattr(gb, "_threads", {})
     monkeypatch.setattr(gb, "_THREADS_FILE", str(tmp_path / "thread-kinds.json"))
     monkeypatch.setattr(gb, "KEEP_CONTACTS", set())
+    monkeypatch.setattr(gb, "KEEP_THREADS", set())
     monkeypatch.setattr(gb, "LLM_AVAILABLE", False)
     monkeypatch.setattr(gb, "LLM_ON", False)
 
@@ -200,6 +201,20 @@ def test_a_bill_from_a_saved_contact_or_keep_sender_is_kept():
     assert gb.classify_thread(msgs, ME, {"by_email": {"office@rental.example": "Rental"}})[0] is True
     gb.KEEP_CONTACTS.add("office@rental.example")
     assert gb.classify_thread(msgs, ME, {})[0] is True
+
+
+def test_a_thread_the_owner_chose_to_keep_stays_whatever_the_filter_says(tmp_path):
+    """One-offs the owner reviewed (a support ticket filed under billing, a registration from a
+    sender whose other mail is noise) are kept by thread id; the same sender's other threads are not."""
+    gb._kinds["support@host.example"] = "organisation"
+    gb._threads.update({"t1": "billing", "t2": "billing"})
+    ticket = [_msg("Host <support@host.example>", "[Ticket:VML-41] Re: Delete account", tid="t1")]
+    other = [_msg("Host <support@host.example>", "Your invoice", tid="t2")]
+    keep = tmp_path / "keep-threads.txt"
+    keep.write_text("# reviewed 2026-11-26\nT1  # the support ticket\n")
+    gb.KEEP_THREADS = gb._load_keep(str(keep))
+    assert gb.classify_thread(ticket, ME, {}) == (True, "kept by you")
+    assert gb.classify_thread(other, ME, {}) == (False, "billing or receipt")
 
 
 def test_a_bill_copied_to_a_saved_contact_is_kept():

@@ -775,6 +775,8 @@ def classify_thread(messages, account_email, contacts):
     verdict yet: decide() asks the LLM, or keeps when none is configured."""
     if not messages:
         return False, "empty"
+    if _thread_id(messages).lower() in KEEP_THREADS:
+        return True, "kept by you"
     senders = _senders(messages, account_email)
     parts = participant_emails(messages, account_email)              # non-me from/to/cc addresses
     wrote_to = _owner_recipients(messages, account_email)
@@ -1075,10 +1077,17 @@ except Exception:
 _KEEP_FILE = os.path.join(CKPT_DIR, "keep-senders.txt")   # always-keep contacts, one address per line
 
 
-def _load_keep():
+# One-off threads the owner chose to keep whatever the filter says (a registration, a support ticket),
+# one Gmail thread id per line. For a sender that is always worth keeping, keep-senders.txt (through
+# keep-senders.manual.txt, which its rebuild keeps) is the place.
+_KEEP_THREADS_FILE = os.path.join(CKPT_DIR, "keep-threads.txt")
+
+
+def _load_keep(path=None):
+    path = path or _KEEP_FILE
     s = set()
-    if os.path.exists(_KEEP_FILE):
-        for ln in open(_KEEP_FILE, encoding="utf-8"):
+    if os.path.exists(path):
+        for ln in open(path, encoding="utf-8"):
             ln = ln.split("#", 1)[0].strip().lower()
             if ln:
                 s.add(ln)
@@ -1086,6 +1095,7 @@ def _load_keep():
 
 
 KEEP_CONTACTS = _load_keep()   # addresses the owner writes to (build-keep-senders.py) + saved contacts
+KEEP_THREADS = _load_keep(_KEEP_THREADS_FILE)
 _LLM_PROMPT = (
     "You are the gate on a PERSONAL email archive. This message is from an unknown company/organization "
     "(not a saved contact, not someone the owner replied to).\n"
