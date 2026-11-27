@@ -3,6 +3,7 @@
 import io
 import json
 import urllib.error
+import urllib.parse
 
 import pytest
 
@@ -132,3 +133,129 @@ def test_replaced_oauth_client_says_relink_everything_once(err_name):
     with pytest.raises(G.Fail, match="OAuth client changed"):
         G.access_token("work", env=ENV, http=http, sleep=lambda s: None)
     assert len(http.calls) == 1
+
+
+# ----------------------------------------------------------------------------- every account at once
+
+class Google:
+    """Fake Gmail / Calendar per account: G.call(account, method, path, data=None, params=None)."""
+
+    def __init__(self, mail=None, calendars=None, broken=()):
+        self.mail = mail or {}                  # account -> [(id, internalDate, message_id, subject)]
+        self.calendars = calendars or {}        # account -> {calendar id: [event]}
+        self.broken = set(broken)
+        self.modified = []
+
+    def __call__(self, account, method, path, data=None, params=None, **kw):
+        if account in self.broken:
+            raise G.Fail(f"Google account '{account}' must be linked again in the secrets panel (invalid_grant)")
+        mine = {m[0]: m for m in self.mail.get(account, [])}
+        if path.endswith("/messages"):
+            return {"messages": [{"id": i} for i in mine]}
+        if "/messages/batchModify" in path:
+            self.modified.append((account, data["ids"]))
+            return {}
+        if "/messages/" in path or "/threads/" in path:
+            i = path.rsplit("/", 1)[1]
+            if i not in mine:
+                raise G.Fail("Gmail said HTTP 404 notFound")
+            _, ts, mid, subject = mine[i]
+            msg = {"id": i, "threadId": "t" + i, "internalDate": str(ts), "payload": {"headers": [
+                {"name": "Subject", "value": subject}, {"name": "Message-ID", "value": mid}]}}
+            return {"messages": [msg]} if "/threads/" in path else msg
+        if path.endswith("/calendarList"):
+            return {"items": [{"id": c, "summary": c} for c in self.calendars.get(account, {})]}
+        if "/calendars/" in path:
+            cal = urllib.parse.unquote(path.split("/calendars/")[1].split("/")[0])
+            return {"items": self.calendars[account][cal]}
+        raise AssertionError(path)
+
+
+@pytest.fixture
+def google(monkeypatch):
+    def make(**kw):
+        g = Google(**kw)
+        monkeypatch.setattr(G, "call", g)
+        monkeypatch.setattr(G, "linked", lambda: sorted(set(g.mail) | set(g.calendars) | g.broken))
+        return g
+    return make
+
+
+def run(argv, capsys):
+    assert G.main(argv) == 0
+    out = capsys.readouterr()
+    return json.loads(out.out), out.err
+
+
+MAIL = {"work": [("w1", 300, "<a@x>", "both"), ("w2", 100, "<b@x>", "work only")],
+        "home": [("h1", 300, "<a@x>", "both"), ("h2", 200, "<c@x>", "home only")]}
+
+
+def test_without_account_search_covers_every_account_newest_first_and_once(google, capsys):
+    google(mail=MAIL)
+    out, _ = run(["search", "--q", "x"], capsys)
+    assert [(m["subject"], m["account"]) for m in out] == [("both", "home"), ("home only", "home"), ("work only", "work")]
+    assert out[0]["accounts"] == ["home", "work"]
+
+
+def test_one_account_keeps_the_old_output(google, capsys):
+    google(mail=MAIL)
+    out, _ = run(["search", "--account", "work", "--q", "x"], capsys)
+    assert [m["id"] for m in out] == ["w1", "w2"] and "account" not in out[0]
+
+
+def test_a_broken_account_is_reported_and_the_others_answer(google, capsys):
+    google(mail=MAIL, broken={"old"})
+    out, err = run(["count", "--q", "x"], capsys)
+    assert out == {"q": "x", "messages": 4, "by_account": {"home": 2, "work": 2}}
+    assert "⚠️ account old" in err and "linked again" in err
+
+
+def test_ids_are_found_in_whichever_account_has_them(google, capsys):
+    g = google(mail=MAIL)
+    out, _ = run(["get", "--id", "w2"], capsys)
+    assert out["account"] == "work" and out["subject"] == "work only"
+    out, _ = run(["thread", "--id", "h2"], capsys)
+    assert out["account"] == "home" and out["messages"] == 1
+    out, _ = run(["archive", "--ids", "w2,h2"], capsys)
+    assert out["by_account"] == {"home": 1, "work": 1} and sorted(g.modified) == [("home", ["h2"]), ("work", ["w2"])]
+
+
+def test_archive_by_query_dry_run_counts_every_account_and_touches_none(google, capsys):
+    g = google(mail=MAIL)
+    out, _ = run(["archive", "--q", "x", "--dry-run"], capsys)
+    assert out["messages"] == 4 and out["dry_run"] and not g.modified
+
+
+def test_account_lists_and_api_writes(google, capsys):
+    google(mail=MAIL, broken={"old"})
+    out, _ = run(["count", "--account", "work,home", "--q", "x"], capsys)
+    assert out["by_account"] == {"home": 2, "work": 2}
+    with pytest.raises(G.Fail, match="one --account"):
+        G.main(["api", "--method", "POST", "--path", "/gmail/v1/users/me/labels"])
+
+
+def ev(uid, start, summary, **kw):
+    return {"id": uid + "-id", "iCalUID": uid, "summary": summary, "start": {"dateTime": start}, "end": {"dateTime": start}, **kw}
+
+
+def test_calendar_merges_every_calendar_of_every_account_by_start_once_each(google, capsys):
+    google(calendars={
+        "work": {"work@x": [ev("m1", "2026-11-28T10:00:00+01:00", "standup"), ev("m2", "2026-11-28T08:00:00Z", "shared")],
+                 "en.spanish#holiday@group.v.calendar.google.com": [ev("h", "2026-11-28T00:00:00Z", "holiday")]},
+        "home": {"home@x": [ev("m2", "2026-11-28T08:00:00Z", "shared"), ev("c", "2026-11-28T07:00:00Z", "gone", status="cancelled"),
+                            {"id": "d", "summary": "trip", "start": {"date": "2026-11-28"}, "end": {"date": "2026-11-30"}}]}})
+    out, _ = run(["calendar", "--from", "2026-11-28", "--to", "2026-11-28", "--tz", "Europe/Madrid"], capsys)
+    assert [(e["summary"], e["account"]) for e in out] == [("trip", "home"), ("shared", "home"), ("standup", "work")]
+    assert out[1]["accounts"] == ["home", "work"] and out[0]["all_day"]
+    assert out[1]["local"] == "2026-11-28 09:00" and out[2]["local"] == "2026-11-28 10:00" and "local" not in out[0]
+
+
+def test_when_reads_dates_in_the_zone_and_keeps_offsets():
+    now = G.dt.datetime(2026, 11, 27, tzinfo=G.dt.timezone.utc)
+    assert G.when("2026-11-28", "Europe/Madrid", now) == "2026-11-28T00:00:00+01:00"
+    assert G.when("2026-11-28", "Europe/Madrid", now, end=True) == "2026-11-29T00:00:00+01:00"
+    assert G.when("2026-11-28T09:00:00Z", "Europe/Madrid", now) == "2026-11-28T09:00:00+00:00"
+    assert G.when("", "UTC", now) == now.isoformat()
+    with pytest.raises(G.Fail):
+        G.when("tomorrow", "UTC", now)

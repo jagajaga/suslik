@@ -8,15 +8,22 @@ script reads the credentials from its own environment, refreshes the access toke
 retries and a short private cache), and never prints a token.
 
   gmail.py accounts
-  gmail.py profile  --account A
-  gmail.py search   --account A --q "from:x newer_than:30d" [--max 50]
-  gmail.py count    --account A --q "..."                    exact number of messages
-  gmail.py thread   --account A --id THREAD_ID [--body]      every message of a thread (+ exact count)
-  gmail.py get      --account A --id MESSAGE_ID [--body]
-  gmail.py archive  --account A (--ids a,b,c | --q "...") [--dry-run]   remove from Inbox (reversible)
-  gmail.py mark-read --account A (--ids a,b,c | --q "...") [--dry-run]
-  gmail.py unsubscribe-info --account A --id MESSAGE_ID      List-Unsubscribe targets
-  gmail.py api      --account A --method GET --path /gmail/v1/users/me/labels [--data '{...}']
+  gmail.py profile  [--account A]
+  gmail.py search   [--account A] --q "from:x newer_than:30d" [--max 50]
+  gmail.py count    [--account A] --q "..."                  exact number of messages
+  gmail.py thread   [--account A] --id THREAD_ID [--body]    every message of a thread (+ exact count)
+  gmail.py get      [--account A] --id MESSAGE_ID [--body]
+  gmail.py archive  [--account A] (--ids a,b,c | --q "...") [--dry-run]   remove from Inbox (reversible)
+  gmail.py mark-read [--account A] (--ids a,b,c | --q "...") [--dry-run]
+  gmail.py unsubscribe-info [--account A] --id MESSAGE_ID    List-Unsubscribe targets
+  gmail.py calendar [--account A] [--from WHEN] [--to WHEN] [--tz ZONE] [--q TEXT] [--max N]
+  gmail.py api      [--account A] --method GET --path /gmail/v1/users/me/labels [--data '{...}']
+
+Every linked Google account by default (owner, 2026-11-27: "emails calendars all Google must be from all Google
+connected accounts"). --account narrows it to one label, or a few ("a,b"). Across accounts the answers are merged:
+newest mail first and calendar events by start, each item tagged with its "account"; a mail or event that reached
+several accounts appears once, with all of them in "accounts". An id (thread, get, archive --ids) is looked up in
+every account until one has it. An account that fails is reported on stderr (⚠️) and the others still answer.
 
 Where the credentials are: in this process's environment (the older layout), or - on an install
 made from stack/compose.yml, where the assistant's container holds none - in the google-actions
@@ -27,6 +34,7 @@ google-actions skill, and "delete" means archive. Output is JSON; failures are o
 """
 import argparse
 import base64
+import datetime as dt
 import html
 import json
 import os
@@ -36,6 +44,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com"
@@ -248,13 +258,192 @@ def modify(account: str, ids: list[str], remove: list[str], dry: bool, **kw) -> 
     return {"messages": len(ids), "removed_labels": remove, "dry_run": dry}
 
 
+# ----------------------------------------------------------------------------- every account at once
+
+CAL_API = "https://www.googleapis.com/calendar/v3"
+# Calendars Google generates for an account (public holidays, contacts' birthdays, week numbers) live under this
+# domain whatever their language: none of them holds an event of the owner's (as in scripts/calendar-export.py).
+GENERATED_CALENDAR_DOMAIN = "@group.v.calendar.google.com"
+WORKERS = 6
+
+
+def linked() -> list[str]:
+    """Every linked account label: from this environment, or from the google-actions service."""
+    side = sidecar_url()
+    return sorted(via_sidecar(side, "/accounts")) if side else accounts()
+
+
+def chosen(account: str | None) -> list[str]:
+    """The labels a command runs on: --account as given (one, or several split by , / or space), else all linked."""
+    names = [a.strip().lower() for a in re.split(r"[,/\s]+", account or "") if a.strip() and a.strip().lower() != "all"]
+    return names or linked()
+
+
+def warn(account: str, e: Exception) -> None:
+    print(f"⚠️ account {account}: {e}", file=sys.stderr)
+
+
+def each(labels: list[str], fn) -> dict:
+    """fn(label) for every label (in parallel); {label: result} of those that answered, failures warned."""
+    out = {}
+    with ThreadPoolExecutor(max_workers=min(WORKERS, max(1, len(labels)))) as pool:
+        futures = {a: pool.submit(fn, a) for a in labels}
+        for a, f in futures.items():
+            try:
+                out[a] = f.result()
+            except Fail as e:
+                warn(a, e)
+    if labels and not out:
+        raise Fail("no Google account answered" + (f" ({', '.join(labels)})" if len(labels) > 1 else ""))
+    return out
+
+
+def merge(tagged: list[tuple[str, dict]], key) -> list[dict]:
+    """Items from several accounts, one per key(item) (None = always kept), each with "account" (where it was
+    first seen) and "accounts" (every account that has it) when more than one."""
+    out, seen = [], {}
+    for account, item in tagged:
+        k = key(item)
+        if k and k in seen:
+            first = seen[k]
+            first.setdefault("accounts", [first["account"]])
+            if account not in first["accounts"]:
+                first["accounts"].append(account)
+            continue
+        item = {"account": account, **item}
+        if k:
+            seen[k] = item
+        out.append(item)
+    return out
+
+
+SEARCH_HEADERS = ["Subject", "From", "To", "Date", "Message-ID"]
+
+
+def search(labels: list[str], q: str, limit: int) -> list[dict]:
+    """Newest first across the accounts, one entry per message (Message-ID) however many accounts got it."""
+    meta = {"format": "metadata", "metadataHeaders": SEARCH_HEADERS}
+
+    def one(a):
+        return [call(a, "GET", f"/gmail/v1/users/me/messages/{i}", params=meta) for i in list_ids(a, q, limit)]
+    found = each(labels, one)
+    tagged = [(a, m) for a in labels for m in found.get(a, [])]
+    tagged.sort(key=lambda am: int(am[1].get("internalDate") or 0), reverse=True)
+    items = merge([(a, {**_brief(m), "message_id": _headers(m).get("message-id", "")}) for a, m in tagged],
+                  lambda b: b.get("message_id") or None)
+    return items[:limit]
+
+
+def count(labels: list[str], q: str) -> dict:
+    per = each(labels, lambda a: len(list_ids(a, q)))
+    out = {"q": q, "messages": sum(per.values())}
+    if len(labels) > 1:
+        out["by_account"] = per
+    return out
+
+
+def find(labels: list[str], fn) -> tuple[str, dict]:
+    """(account, fn(account)) of the first account that has the id fn asks for (Gmail answers 404 elsewhere)."""
+    errors = []
+    for a in labels:
+        try:
+            return a, fn(a)
+        except Fail as e:
+            errors.append(f"{a}: {e}")
+    raise Fail("not found in " + "; ".join(errors) if errors else "no linked Google account")
+
+
+def owners(labels: list[str], ids: list[str]) -> dict:
+    """{account: [ids it has]} for message ids given without an account."""
+    out = {}
+    for i in ids:
+        a, _ = find(labels, lambda a, i=i: call(a, "GET", f"/gmail/v1/users/me/messages/{i}", params={"format": "minimal"}))
+        out.setdefault(a, []).append(i)
+    return out
+
+
+def when(value: str | None, tz: str, default: dt.datetime, end: bool = False) -> str:
+    """An RFC 3339 instant for Calendar: ISO with an offset as given; a bare date is that day's start (or, for the end
+    of a range, the next day's start) in tz; nothing -> default."""
+    if not value:
+        return default.isoformat()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            day = dt.datetime.fromisoformat(value).replace(tzinfo=ZoneInfo(tz))
+            return (day + dt.timedelta(days=1 if end else 0)).isoformat()
+        t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Fail(f"not a date or ISO time: {value}") from None
+    return (t if t.tzinfo else t.replace(tzinfo=ZoneInfo(tz))).isoformat()
+
+
+def event_item(cal: str, e: dict) -> dict:
+    start, end = e.get("start") or {}, e.get("end") or {}
+    me = next((x for x in e.get("attendees") or [] if x.get("self")), {})
+    return {"calendar": cal, "id": e.get("id"), "uid": e.get("iCalUID") or "",
+            "summary": (e.get("summary") or "(no title)").strip(),
+            "start": start.get("dateTime") or start.get("date") or "", "end": end.get("dateTime") or end.get("date") or "",
+            "all_day": "date" in start, "location": (e.get("location") or "").strip(),
+            "self_response": me.get("responseStatus", ""), "organizer": (e.get("organizer") or {}).get("email", ""),
+            "attendees": len([x for x in e.get("attendees") or [] if not x.get("resource")]),
+            "link": e.get("hangoutLink") or "", "status": e.get("status", "")}
+
+
+def instant(item: dict) -> float:
+    """Sort key: an event's start as a timestamp (all-day events at the start of their day, UTC)."""
+    s = item.get("start") or ""
+    try:
+        t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+
+
+def calendar(labels: list[str], start: str, end: str, q: str = "", limit: int = 250, tz: str = "") -> list[dict]:
+    """Events of every calendar of every account between start and end (recurrences expanded, cancelled dropped,
+    Google's generated calendars skipped), by start; an event on several calendars or accounts appears once.
+    With tz, each timed event also has "local": its start in that zone ("YYYY-MM-DD HH:MM")."""
+    def one(a):
+        cals = []
+        page = None
+        while True:
+            d = call(a, "GET", f"{CAL_API}/users/me/calendarList", params={"maxResults": 250, **({"pageToken": page} if page else {})})
+            cals += d.get("items", [])
+            page = d.get("nextPageToken")
+            if not page:
+                break
+        out = []
+        for c in cals:
+            if (c.get("id") or "").endswith(GENERATED_CALENDAR_DOMAIN):
+                continue
+            name = c.get("summaryOverride") or c.get("summary") or c.get("id", "?")
+            p = {"singleEvents": "true", "orderBy": "startTime", "timeMin": start, "timeMax": end, "maxResults": min(limit, 2500)}
+            if q:
+                p["q"] = q
+            try:
+                d = call(a, "GET", f"{CAL_API}/calendars/{urllib.parse.quote(c['id'], safe='')}/events", params=p)
+            except Fail as e:
+                warn(f"{a} / {name}", e)
+                continue
+            out += [event_item(name, e) for e in d.get("items", []) if e.get("status") != "cancelled"]
+        return out
+    found = each(labels, one)
+    tagged = sorted(((a, e) for a in labels for e in found.get(a, [])), key=lambda ae: (instant(ae[1]), ae[1]["summary"]))
+    out = merge(tagged, lambda e: f"{e['uid'] or e['id']}|{e['start']}")[:limit]
+    if tz:
+        for e in out:
+            if not e["all_day"] and instant(e):
+                e["local"] = dt.datetime.fromtimestamp(instant(e), ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M")
+    return out
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="gmail.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     def cmd(name, *flags):
         p = sub.add_parser(name)
         if name != "accounts":
-            p.add_argument("--account", required=True)
+            p.add_argument("--account", default="", help="one label, or a few (a,b); default: every linked account")
         for f in flags:
             p.add_argument(f, action="store_true") if f in ("--body", "--dry-run") else p.add_argument(f)
         return p
@@ -262,35 +451,70 @@ def main(argv: list[str]) -> int:
     cmd("thread", "--id", "--body"); cmd("get", "--id", "--body")
     cmd("archive", "--ids", "--q", "--dry-run"); cmd("mark-read", "--ids", "--q", "--dry-run")
     cmd("unsubscribe-info", "--id"); cmd("api", "--method", "--path", "--data")
+    cmd("calendar", "--from", "--to", "--tz", "--q", "--max")
     a = ap.parse_args(argv)
     if a.cmd == "accounts":
-        out = via_sidecar(sidecar_url(), "/accounts") if sidecar_url() else accounts()
-    elif a.cmd == "profile":
-        out = call(a.account, "GET", "/gmail/v1/users/me/profile")
+        print(json.dumps(linked(), ensure_ascii=False, indent=1))
+        return 0
+    labels = chosen(a.account)
+    one = len(labels) == 1
+    if a.cmd == "profile":
+        per = each(labels, lambda x: call(x, "GET", "/gmail/v1/users/me/profile"))
+        out = per[labels[0]] if one else per
     elif a.cmd == "search":
-        ids = list_ids(a.account, a.q or "", int(a.max or 50))
-        meta = {"format": "metadata", "metadataHeaders": ["Subject", "From", "To", "Date"]}
-        out = [_brief(call(a.account, "GET", f"/gmail/v1/users/me/messages/{i}", params=meta)) for i in ids]
+        out = search(labels, a.q or "", int(a.max or 50))
+        if one:
+            out = [{k: v for k, v in m.items() if k not in ("account", "message_id")} for m in out]
     elif a.cmd == "count":
-        out = {"q": a.q, "messages": len(list_ids(a.account, a.q or ""))}
+        out = count(labels, a.q or "")
     elif a.cmd == "thread":
-        t = call(a.account, "GET", f"/gmail/v1/users/me/threads/{a.id}", params={"format": "full" if a.body else "metadata"})
+        fmt = {"format": "full" if a.body else "metadata"}
+        acc, t = find(labels, lambda x: call(x, "GET", f"/gmail/v1/users/me/threads/{a.id}", params=fmt))
         out = {"thread": a.id, "messages": len(t.get("messages", [])), "items": [_brief(m, a.body) for m in t.get("messages", [])]}
+        if not one:
+            out["account"] = acc
     elif a.cmd == "get":
-        out = _brief(call(a.account, "GET", f"/gmail/v1/users/me/messages/{a.id}", params={"format": "full"}), a.body)
+        acc, m = find(labels, lambda x: call(x, "GET", f"/gmail/v1/users/me/messages/{a.id}", params={"format": "full"}))
+        out = _brief(m, a.body) if one else {"account": acc, **_brief(m, a.body)}
     elif a.cmd in ("archive", "mark-read"):
-        ids = [x for x in (a.ids or "").split(",") if x] or (list_ids(a.account, a.q) if a.q else [])
-        if not ids:
+        remove = ["INBOX"] if a.cmd == "archive" else ["UNREAD"]
+        ids = [x for x in (a.ids or "").split(",") if x]
+        if not ids and not a.q:
             raise Fail("nothing selected: give --ids or --q")
-        out = modify(a.account, ids, ["INBOX"] if a.cmd == "archive" else ["UNREAD"], a.dry_run)
+        if one:
+            ids = ids or list_ids(labels[0], a.q)
+            if not ids:
+                raise Fail("nothing selected: give --ids or --q")
+            out = modify(labels[0], ids, remove, a.dry_run)
+        else:
+            per = owners(labels, ids) if ids else {x: n for x, n in each(labels, lambda x: list_ids(x, a.q)).items() if n}
+            done = each(list(per), lambda x: modify(x, per[x], remove, a.dry_run)) if per else {}
+            out = {"messages": sum(r["messages"] for r in done.values()), "removed_labels": remove, "dry_run": a.dry_run,
+                   "by_account": {x: r["messages"] for x, r in done.items()}}
     elif a.cmd == "unsubscribe-info":
-        m = call(a.account, "GET", f"/gmail/v1/users/me/messages/{a.id}",
-                 params={"format": "metadata", "metadataHeaders": ["List-Unsubscribe", "List-Unsubscribe-Post", "From", "Subject"]})
+        meta = {"format": "metadata", "metadataHeaders": ["List-Unsubscribe", "List-Unsubscribe-Post", "From", "Subject"]}
+        acc, m = find(labels, lambda x: call(x, "GET", f"/gmail/v1/users/me/messages/{a.id}", params=meta))
         h = _headers(m)
         out = {"from": h.get("from"), "subject": h.get("subject"), "one_click": "one-click" in h.get("list-unsubscribe-post", "").lower(),
                "targets": re.findall(r"<([^>]+)>", h.get("list-unsubscribe", ""))}
+        if not one:
+            out["account"] = acc
+    elif a.cmd == "calendar":
+        tz = a.tz or "UTC"
+        try:
+            ZoneInfo(tz)
+        except Exception:  # noqa: BLE001 - any unknown zone name
+            raise Fail(f"unknown time zone: {tz}") from None
+        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        start = when(a.__dict__["from"], tz, now)
+        out = calendar(labels, start, when(a.to, tz, dt.datetime.fromisoformat(start) + dt.timedelta(days=7), end=True),
+                       a.q or "", int(a.max or 250), tz if a.tz else "")
     else:
-        out = call(a.account, a.method or "GET", a.path or "", data=json.loads(a.data) if a.data else None)
+        if not one and (a.method or "GET").upper() != "GET":
+            raise Fail("api calls that change something need one --account (only GET runs on every account)")
+        data = json.loads(a.data) if a.data else None
+        per = each(labels, lambda x: call(x, a.method or "GET", a.path or "", data=data))
+        out = per[labels[0]] if one else per
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
 

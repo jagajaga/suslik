@@ -3,7 +3,8 @@
 """Export PAST Google Calendar events for every linked account into the Obsidian vault.
 
 Accounts come from GOOGLE_REFRESH_TOKEN_<LABEL> entries in secrets.env (linked via the web
-panel's "Connect Google account" flow). For each account: refresh an access token, list all
+panel's "Connect Google account" flow): every linked account, unless --accounts names some. An event
+shown in several calendars or accounts is written once (dedupe()). For each account: refresh an access token, list all
 calendars, pull events with end < now (singleEvents=true → Google expands recurrences
 server-side), then write:
   * vault:  Calendar/<YYYY>/<YYYY-MM-DD>.md   — one human-readable note per day with events
@@ -181,7 +182,23 @@ def event_record(account: str, cal_name: str, ev: dict) -> dict:
         "organizer": (ev.get("organizer") or {}).get("email", ""),
         "organizer_name": (ev.get("organizer") or {}).get("displayName", ""),
         "description": (ev.get("description") or "")[:MAX_DESC].strip(),
+        "uid": ev.get("iCalUID") or "",
     }
+
+
+def dedupe(recs: list[dict]) -> list[dict]:
+    """One record per event however many calendars or accounts show it (an invitation sits in each invitee's
+    calendar under the same iCalUID): the first (accounts in label order) is kept, the others are named in
+    its "also_in" as "account/calendar"."""
+    out, seen = [], {}
+    for r in recs:
+        key = (r.get("uid") or r.get("id") or "", r.get("start") or "")
+        if key[0] and key in seen:
+            seen[key].setdefault("also_in", []).append(f'{r["account"]}/{r["calendar"]}')
+            continue
+        seen[key] = r
+        out.append(r)
+    return out
 
 
 def day_key(rec: dict) -> str:
@@ -270,6 +287,7 @@ def main() -> None:
                 upcoming += [upcoming_record(label, name, e) for e in up]
             time.sleep(0.2)                     # polite pacing; quota is generous
 
+    all_recs, upcoming = dedupe(all_recs), dedupe(upcoming)
     if upcoming_days:
         print(f"upcoming: {len(upcoming)} events in the next {upcoming_days} days")
         if not args.dry_run:

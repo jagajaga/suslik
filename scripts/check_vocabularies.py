@@ -86,7 +86,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graphiti/memgraph/graphiti_memgraph/search.py", "TEXT_FIELDS"): "file extensions, MIME types or file-system names",
     ("openclaw/skills/garmin/garmin_monitor.py", "build_ai_context"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("openclaw/skills/gmail/gmail.py", "main.meta"): "HTTP, Gmail, Docker or OpenClaw protocol names",
-    ("openclaw/skills/gmail/gmail.py", "main.m"): "HTTP, Gmail, Docker or OpenClaw protocol names",
+    ("openclaw/skills/gmail/gmail.py", "SEARCH_HEADERS"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("openclaw/skills/google-actions/sidecar.py", "FIELDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("openclaw/skills/google-actions/sidecar.py", "gmail_call"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("openclaw/skills/people-registry/people.py", "SOURCES"): "interface text shown to the user (i18n output)",

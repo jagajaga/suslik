@@ -374,3 +374,14 @@ def test_calendar_export_skips_googles_generated_calendars_by_id_not_name():
     assert not cal.generated_calendar({"id": "owner@example.com", "summary": "Holidays"})
     assert not cal.generated_calendar({"id": "abc123@group.calendar.google.com"})   # a calendar someone made
     assert not cal.generated_calendar({})
+
+
+def test_dedupe_keeps_one_record_per_event_across_calendars_and_accounts():
+    inv = {"id": "e1", "iCalUID": "u1@google.com", "start": {"dateTime": "2026-11-28T10:00:00Z"}, "end": {}}
+    recs = [cal.event_record("studio", "B", inv), cal.event_record("office", "S", {**inv, "id": "other-id"}),
+            cal.event_record("office", "S", {**inv, "start": {"dateTime": "2026-12-05T10:00:00Z"}}),
+            cal.event_record("home", "P", {"id": "e2", "start": {"date": "2026-11-28"}, "end": {}})]
+    out = cal.dedupe(recs)
+    assert [(r["account"], r["start"]) for r in out] == [
+        ("studio", "2026-11-28T10:00:00Z"), ("office", "2026-12-05T10:00:00Z"), ("home", "2026-11-28")]
+    assert out[0]["also_in"] == ["office/S"] and "also_in" not in out[1]
