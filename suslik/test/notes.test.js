@@ -107,6 +107,10 @@ test('notes API: owner session, errors as statuses', async () => {
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/note?path=..%2Fx.md', headers: h })).statusCode, 400);
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/note?path=Nope.md', headers: h })).statusCode, 404);
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/search?q=greg', headers: h })).json().notes.length >= 1, true);
+  const page1 = (await app.inject({ method: 'GET', url: '/api/v1/notes/search?q=greg&limit=1', headers: h })).json();
+  const page2 = (await app.inject({ method: 'GET', url: '/api/v1/notes/search?q=greg&limit=1&offset=1', headers: h })).json();
+  assert.equal(page1.hasMore, true);
+  assert.notEqual(page2.notes[0].path, page1.notes[0].path, 'the route passes offset on');
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/notes/person/p_greg', headers: h })).json().mentions.length, 2);
 });
 

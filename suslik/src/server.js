@@ -733,7 +733,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       return !!s && !s.startsWith('/') && s.split('/').every((x) => x && !x.startsWith('.'));
     };
     api.get('/api/v1/notes', async (req) => needVault(req).browse(req.query.dir));
-    api.get('/api/v1/notes/search', async (req) => needVault(req).search(req.query.q, { limit: req.query.limit }));
+    api.get('/api/v1/notes/search', async (req) => needVault(req).search(req.query.q, { limit: req.query.limit, offset: req.query.offset }));
     // A note link's path is the bot's: a vault path, or one it got wrong (an absolute path, "../../home/node/...")
     // that workspace-docs.js resolves into its workspace (a workspace document) or the vault, else 400.
     api.get('/api/v1/notes/note', async (req) => {

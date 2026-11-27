@@ -54,6 +54,29 @@ export function wikiLinks (body) {
 const INDEX_VERSION = 2;
 const FTS_SCHEMA = "notes_fts USING fts5(path UNINDEXED, title, body, tokenize = 'unicode61 remove_diacritics 2')";
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+/**
+ * A line of `body` around the first word that starts with one of `terms` (case-insensitive), the matching words
+ * marked «so», about `words` words long, with … where it was cut; the note's start when no word matches as written
+ * (the index also folds diacritics). The same shape FTS5's snippet() gave, made for one page of results only.
+ */
+export function snippetOf (body, terms, { words = 12 } = {}) {
+  const text = String(body || '');
+  const re = terms.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${terms.map(escapeRe).join('|')})[\\p{L}\\p{N}]*`, 'iu') : null;
+  const hit = re ? re.exec(text) : null;
+  const at = hit ? hit.index : 0;
+  const before = hit ? text.slice(Math.max(0, at - 200), at).split(/\s+/).filter(Boolean).slice(-Math.floor(words / 3)) : [];
+  const head = text.slice(Math.max(0, at - 200), at);
+  const after = text.slice(at, at + 40 * words).split(/\s+/).filter(Boolean).slice(0, words - before.length);
+  if (!before.length && !after.length) return '';
+  const shown = [...before, ...after].join(' ');
+  const cutBefore = at > 0 && (at > 200 || head.trim().split(/\s+/).filter(Boolean).length > before.length);
+  const cutAfter = text.slice(at).trim().split(/\s+/, words + 1).length > after.length;
+  const marked = re ? shown.replace(new RegExp(re.source, 'giu'), '«$&»') : shown;
+  return `${cutBefore ? '…' : ''}${marked}${cutAfter ? '…' : ''}`;
+}
+
 export class Vault {
   constructor ({ root, indexFile = ':memory:', log = () => {} }) {
     this.root = path.resolve(root);
@@ -201,15 +224,29 @@ export class Vault {
     };
   }
 
-  search (q, { limit = 30 } = {}) {
+  /**
+   * Notes matching every word (as a word prefix), best first: title hits weigh 5, body hits 1 (bm25). One page of
+   * `limit` (1-100) from `offset`; `hasMore` when more follow. Only the page is ranked into rows and given excerpts:
+   * FTS5's snippet() in the ranked query was made for every match before LIMIT (live, a common word:
+   * thousands of matches, seconds with the gateway's thread held), while ranking alone takes a few ms.
+   */
+  search (q, { limit = 30, offset = 0 } = {}) {
     const terms = String(q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 8)
       .map((t) => t.replace(/["*^():]/g, '')).filter(Boolean);
-    if (!terms.length) return { notes: [] };
+    if (!terms.length) return { notes: [], hasMore: false };
     const match = terms.map((t) => `"${t}"*`).join(' ');
-    const n = Math.max(1, Math.min(Number(limit) || 30, 100));
-    const rows = this.db.prepare(`SELECT n.*, snippet(notes_fts, 2, '«', '»', '…', 12) AS snip FROM notes_fts f JOIN notes n ON n.path = f.path
-      WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts, 0, 5, 1) LIMIT ?`).all(match, n);
-    return { notes: rows.map((r) => ({ ...this.row(r), snippet: r.snip })) };
+    const n = Math.max(1, Math.min(Math.floor(Number(limit)) || 30, 100));
+    const from = Math.min(Math.floor(Number(offset)) || 0, 10_000); // a negative OFFSET is 0 to SQLite
+    const page = this.db.prepare('SELECT rowid AS id FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts, 0, 5, 1) LIMIT ? OFFSET ?')
+      .all(match, n + 1, from);
+    const note = this.db.prepare('SELECT * FROM notes WHERE rowid = ?');
+    const body = this.db.prepare('SELECT body FROM notes_fts WHERE rowid = ?');
+    const notes = [];
+    for (const { id } of page.slice(0, n)) {
+      const r = note.get(id);
+      if (r) notes.push({ ...this.row(r), snippet: snippetOf(body.get(id)?.body || '', terms) });
+    }
+    return { notes, hasMore: page.length > n };
   }
 
   /** One note: markdown without frontmatter, frontmatter keys, wiki-links resolved to paths, backlinks. */

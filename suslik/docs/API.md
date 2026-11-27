@@ -267,6 +267,12 @@ Owner only (anyone else 403), read-only. Errors are `{ error, code }` with `code
   frontmatter; `text`: the file in one fenced code block; `file`: anything else, `markdown: ""`), `size`, `contentType`.
 - `GET /api/v1/notes/workspace/file?path=` → the file's bytes as a download (`Content-Disposition: attachment`,
   sandboxed, `nosniff`), up to `SUSLIK_BOT_FILE_MAX_MB`.
+- `GET /api/v1/notes/search?q=&limit=&offset=` → `{ notes: [{ path, title, dir, mtime, personId, meetingId, date,
+  snippet }], hasMore }`: notes with every word of `q` (each as a word prefix, diacritics folded), best first (bm25; a
+  title hit weighs 5, the body 1). One page of `limit` (1–100, default 30) from `offset` (0–10 000); `hasMore` when more
+  follow. `snippet` is about a dozen words around the first word that starts with a query word as written, those words
+  marked `«…»`, `…` where cut (the note's start when none matches as written). Only the page gets excerpts, so a common
+  word answers in milliseconds.
 
 Only files whose real path (symlinks followed) is inside the workspace (`SUSLIK_WORKSPACE_DIR`, mounted read-only) or the
 vault are read; hidden segments (`.env`, `.git`) never are. Text is UTF-8 up to 1 MiB; larger or binary files are `file`.
