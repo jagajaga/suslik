@@ -17,6 +17,7 @@ import { pairPage, assetLinks } from './pair-page.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
+import { TidyError } from './tidy.js';
 import { DossierError } from './dossier.js';
 import { LINK_CSP, LINK_PERMISSIONS } from './widgets.js';
 import { nowSec } from './db.js';
@@ -189,7 +190,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -239,6 +240,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   bridge.on('chat.deleted', (d, userId) => broadcast({ type: 'chat.deleted', ...d }, userId));
   bridge.on('messages.deleted', (d, userId) => broadcast({ type: 'messages.deleted', ...d }, userId));
   bridge.on('folders', (view, userId) => broadcast({ type: 'folders', ...view }, userId));
+  // Tidy up (tidy.js): the groups of similar chats and the combines that can be undone, whenever they change.
+  bridge.on('tidy', (view, userId) => broadcast({ type: 'tidy', ...view }, userId));
   // Pins and favourites on every device at once (pins.js): the whole pinned order, one star taken or given.
   bridge.on('pins', (pins, userId) => broadcast({ type: 'pins', ...pins }, userId));
   bridge.on('favourite', (f, userId) => broadcast({ type: 'favourite', ...f }, userId));
@@ -304,6 +307,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       }
       return reply.code(err.status).send(body);
     }
+    if (err instanceof TidyError) return reply.code(err.status).send({ error: err.message, ...(err.body || {}) });
     if (err.validation || err.statusCode === 400) {
       return reply.code(400).send({ error: err.message });
     }
@@ -640,7 +644,18 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       return { chats: previewChats(bridge.listChats(req.device.user_id), previewChars(req.query.preview)), connected: bridge.connected };
     });
 
-    api.post('/api/v1/chats', async (req) => bridge.createChat((req.body || {}).title, req.device.user_id));
+    api.post('/api/v1/chats', async (req) => {
+      const b = req.body || {};
+      const chat = await bridge.createChat(b.title, req.device.user_id);
+      // Started from a folder's tab: the chat goes into that folder, and its first message is matched in it (tidy.js).
+      if (b.folderId != null && folders) {
+        try {
+          folders.addChat(req.device.user_id, b.folderId, chat.id);
+          tidy?.noteFolder(chat.id, b.folderId);
+        } catch (e) { if (!(e instanceof FolderError)) throw e; }
+      }
+      return chat;
+    });
 
     api.patch('/api/v1/chats/:id', async (req) => {
       const b = req.body || {};
@@ -854,6 +869,18 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.delete('/api/v1/folders/:id', async (req) => needFolders().remove(req.device.user_id, req.params.id));
     api.put('/api/v1/folders/:id/chats/:chatId', async (req) => needFolders().addChat(req.device.user_id, req.params.id, req.params.chatId));
     api.delete('/api/v1/folders/:id/chats/:chatId', async (req) => needFolders().removeChat(req.device.user_id, req.params.id, req.params.chatId));
+
+    // Tidy up (src/tidy.js): precomputed groups of similar chats per folder; the owner combines or turns them down.
+    const needTidy = () => { if (!tidy) throw new BridgeError(501, 'Tidy up is not enabled on this server'); return tidy; };
+    api.get('/api/v1/tidy', async (req) => needTidy().view(req.device.user_id));
+    api.post('/api/v1/tidy/groups/:id/dismiss', async (req) => needTidy().dismiss(req.device.user_id, req.params.id));
+    api.post('/api/v1/tidy/groups/:id/combine', async (req) => {
+      const b = req.body || {};
+      return needTidy().combine(req.device.user_id, req.params.id, { chatIds: b.chatIds, folderId: b.folderId ?? null, confirm: b.confirm || [], lang: b.lang, clientKey: b.clientKey || req.headers['idempotency-key'] || '' });
+    });
+    api.post('/api/v1/tidy/combines/:id/undo', async (req) => needTidy().undo(req.device.user_id, req.params.id, { keepNew: (req.body || {}).keepNew === true }));
+    api.post('/api/v1/tidy/hints/:chatId/continue', async (req) => needTidy().continueHint(req.device.user_id, req.params.chatId, { clientId: (req.body || {}).clientId || '' }));
+    api.post('/api/v1/tidy/hints/:chatId/dismiss', async (req) => needTidy().dismissHint(req.device.user_id, req.params.chatId));
     api.get('/api/v1/favourites', async (req) => bridge.favourites(req.device.user_id, { limit: req.query.limit }));
     api.get('/api/v1/files', async (req) => bridge.listFiles(req.device.user_id, { limit: req.query.limit, before: req.query.before, kind: req.query.kind, type: req.query.type, q: req.query.q, chatId: req.query.chatId }));
     api.post('/api/v1/chats/:id/messages/delete', async (req) => bridge.deleteMessages(req.params.id, (req.body || {}).messageIds, req.device.user_id));

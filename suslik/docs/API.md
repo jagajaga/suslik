@@ -105,7 +105,7 @@ that file (setup is then consumed).
 | `GET /api/v1/mentions?q=&type=&chatId=&limit=` | the composer's @-picker, see [Mentions](#mentions) |
 | `GET /api/v1/search?q=| `GET /api/v1/chats` |chatId=| `GET /api/v1/chats` |limit=` | `{ messages: [Message] }` containing q (case-insensitive), newest first |
 | `GET /api/v1/chats?preview=` | `{ chats: [Chat], connected }`. With `preview=<characters>` (clamped to 40–2000) each `lastMessage.text` longer than that is cut to it (never in half a character) and carries `textTruncated: true`: the list is a fraction of the size; the whole message comes with the chat's messages |
-| `POST /api/v1/chats` | `{ title? }` → Chat (creates an OpenClaw session) |
+| `POST /api/v1/chats` | `{ title?, folderId? }` → Chat (creates an OpenClaw session). `folderId`: the folder tab it was started from; the chat goes into that folder and its first message is matched against that folder's recent chats ([Tidy up](#tidy-up-similar-chats)) |
 | `PATCH /api/v1/chats/:id` | `{ title?, archived?, pinned?, muted?, markedUnread? }` → Chat. A non-empty `title` is the user's own name (never auto-renamed); `""` goes back to the automatic one. `muted`: replies of this chat send no Google push (the app shows no notification either). `markedUnread`: the list's unread dot, also cleared by `POST …/read`; the app clears it when the chat is opened |
 | `POST /api/v1/chats/:id/avatar/regenerate` | `{ retitle? }` → Chat; queues a new picture (`retitle: true` also re-runs naming). 409 for the main chat, 429 when today's picture budget is spent |
 | `POST /api/v1/chats/:id/avatar/emoji` | `{ emoji? }` → Chat; emoji avatar only (picture removed), optionally a custom emoji. 409 for the main chat |
@@ -138,7 +138,37 @@ that file (setup is then consumed).
 | `GET /api/v1/background` | `{ items: [Background] }`: the account's background work running now, or finished in the last 24 h, oldest first (helpers included; see "Background work") |
 | `GET /api/v1/chats/:id/background` | `{ items: [Background] }`: the chat's newest 20 background tasks of any age, with their helpers, oldest first |
 | `POST /api/v1/background/:id/cancel` | Stop a running task and its helpers → `{ item: Background }` (still `running` until OpenClaw confirms; the `background` event then says `cancelled`). 404 unknown or another account's, 503 bot unreachable |
+| `GET /api/v1/tidy` | Tidy up: `{ groups: [TidyGroup], recent: [TidyCombine], computedAt, computing }` (see [Tidy up](#tidy-up-similar-chats)) |
+| `POST /api/v1/tidy/groups/:id/combine` | `{ chatIds, folderId?, confirm?: [token], lang?, clientKey? }` → `{ combine: TidyCombine, chat: Chat }`. 409 `{ error, confirm: [{token, chatId, text}] }` or `{ error, blocked: [{chatId, note}] }`; 503 while the bot is unreachable |
+| `POST /api/v1/tidy/groups/:id/dismiss` | "Not these" → the view; remembered |
+| `POST /api/v1/tidy/combines/:id/undo` | `{ keepNew?: bool }` → the view; the originals come back, the new chat is removed unless `keepNew` |
+| `POST /api/v1/tidy/hints/:chatId/continue` / `.../dismiss` | answer a chat's `continueHint`: → `{ chat }` (the earlier chat, to open) / → Chat |
 | `GET /api/v1/events` (WebSocket) | live events, below |
+
+### Tidy up: similar chats
+
+In a folder, chats about one matter ("These 4 chats are all about the Golvik trip") are offered for combining into one
+chat (src/tidy.js). The server precomputes the groups in the background (a local embedding of each chat's title and own
+short summary, clustered per folder; each new candidate set is judged once by the naming model); the app shows them
+from its cache and never waits. Nothing is combined unless the owner taps Combine; "Not these" is remembered.
+
+`TidyGroup`: `{ id, folderIds (the folders holding two or more of its chats: show it there), chatIds, headline ("These 3
+chats are all about the Golvik trip"), about, title (the new chat's name), reason (one line), score, chats: [{ id, title,
+updatedAt, when ("2 days ago"), state: "ok"|"ask"|"blocked", note, confirm: [token], checked }] }`. `blocked` chats (a
+live call, background work running, an automation bound to the chat that cannot move) are unchecked and cannot be
+checked; `ask` chats (a pinned chat, an automation that will move to the new chat) can be combined once the owner
+confirms: send their `confirm` tokens. A group with fewer than two usable chats is left out until they are free.
+
+Combine makes one new chat named `title`, whose first message is a compact digest per source chat (summary, decided,
+open, files, a `suslik://chat/<id>` link to the original; not the transcripts), in `folderId` and every folder holding
+all its sources. The digests also go to the bot ahead of his first message there. The originals are archived (never
+deleted; pinned ones unpinned); automations bound to them by `session:<key>` move to the new chat first (OpenClaw
+disables jobs bound to an archived session). `TidyCombine`: `{ id, chatId, title, sourceIds, text, undo: { question,
+text, removeLabel, keepLabel }, createdAt }`, listed in `recent` for 14 days until undone.
+
+`Chat.continueHint`: `{ chatId, title, text, continueLabel, dismissLabel }` or null: the first message of a new chat
+clearly matches a recent chat (the folder's when it was started from one). Continue sends what he wrote there to that
+chat and archives the new one. Event `tidy` carries the whole view whenever it changes.
 
 Pins and favourites are the server's, the same on every device. `at` is when the change was made
 on the device (ms since 1970; now when absent, never later than the server's clock): per chat and per message the
@@ -943,7 +973,8 @@ JSON file); without it push is off and apps keep their own background connection
 `{type:"pins", chatIds}` (the whole pinned order after any pin, unpin or reorder; the `chat` events of the chats that
 changed come first) · `{type:"favourite", chatId, messageId, favourite, favouritedAt, entry?}` (a star given or taken;
 `entry` is the `GET /api/v1/favourites` item when given) · `{type:"draft", draft}` (a chat's draft set or cleared, to
-every device of the account, the one that typed it included: compare `updatedAt`) · `{type:"drafts", drafts}` (sent once
+every device of the account, the one that typed it included: compare `updatedAt`) · `{type:"tidy", groups, recent, computedAt, computing}`
+(the [Tidy up](#tidy-up-similar-chats) view, whenever it changes) · `{type:"drafts", drafts}` (sent once
 on every connect, after the other snapshots: the `GET /api/v1/drafts` list). After (re)connecting an app reads `GET /api/v1/chats` (with
 `pinOrder`) and `GET /api/v1/favourites`: that is the snapshot the events then keep current.
 

@@ -74,6 +74,8 @@ services:
       SUSLIK_AGENT_VAULT_DIR: /vault
       # Graphs (src/graphs.js): graph-tools' JSON routes on the bot's compose network (read-only views).
       GRAPH_TOOLS_URL: http://graph-tools:8000
+      # Tidy up (src/tidy.js): the graph's local embedder on the same network, for grouping similar chats.
+      SUSLIK_EMBEDDER_URL: http://embedder:8000
       # Settings → Secrets (src/secrets.js): the web panel's internal JSON API on the auth-gateway network; its bearer
       # token is made by the host (the bot's scripts/refresh-secrets-status.py) and copied to keys/secrets-panel.token.
       SECRETS_PANEL_URL: http://secrets-panel:8001

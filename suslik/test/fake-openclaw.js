@@ -85,6 +85,20 @@ export class FakeOpenClaw extends EventEmitter {
         if (!row) throw Object.assign(new Error(`Session not found: ${params.key}`), { code: 'INVALID_REQUEST' });
         return { session: { key: params.key, ...row } };
       }
+      // Automations (cron jobs): `cronJobs` as cron.list pages them; cron.update applies the patch (tidy.test.js).
+      case 'cron.list': {
+        const all = (this.cronJobs || []).filter((j) => params.includeDisabled !== false || j.enabled !== false);
+        const off = Number(params.offset) || 0;
+        const jobs = all.slice(off, off + (params.limit || 50));
+        return { jobs, total: all.length, hasMore: off + jobs.length < all.length };
+      }
+      case 'cron.update': {
+        if (this.failCronUpdate) throw Object.assign(new Error(this.failCronUpdate), { code: 'INVALID_REQUEST' });
+        const j = (this.cronJobs || []).find((x) => x.id === params.id);
+        if (!j) throw Object.assign(new Error('unknown cron job id: ' + params.id), { code: 'INVALID_REQUEST' });
+        Object.assign(j, params.patch);
+        return { ok: true, job: j };
+      }
       default:
         throw Object.assign(new Error('unknown method ' + method), { code: 'INVALID_REQUEST' });
     }

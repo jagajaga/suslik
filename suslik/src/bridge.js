@@ -440,7 +440,8 @@ export class Bridge extends EventEmitter {
 
   /** `backgroundRunning`: how many tasks the bot is working on in the background for the chat. */
   withBackground (json) {
-    return { ...json, backgroundRunning: this.background?.runningCount(json.id) ?? 0 };
+    // continueHint: a new chat whose first message matches a recent chat (tidy.js), until he answers it.
+    return { ...json, backgroundRunning: this.background?.runningCount(json.id) ?? 0, continueHint: this.tidyHint?.(json.id) ?? null };
   }
 
   /** Account that owns a chat (events go only to that account's devices). */

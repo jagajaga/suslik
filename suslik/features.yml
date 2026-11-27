@@ -108,6 +108,16 @@ features:
     mac: done
     android_notes: "long press selects, taps add or remove; the header counts the rows: Select all, Accept, Move to folder…, New folder…, Dismiss (several ask first); no drag (Move to folder… instead)"
     mac_notes: "⌘-click / ⇧-click / ⌘A; N Suggestions Selected panel, context menu, ⏎ ⌫; rows drag onto a sidebar folder; the count is rows, not suggestions"
+  - id: chats.folders.tidy
+    title: "Tidy up a folder: groups of similar chats (precomputed by the server), Combine into one chat with a digest per source, Not these, Undo"
+    android: done
+    mac: done
+    notes: "gateway src/tidy.js (GET /api/v1/tidy, combine/dismiss/undo); originals archived, automations moved only when confirmed, pinned chats asked; the button shows only when the folder has groups, from cache; combining needs the server"
+  - id: chats.tidy.hint
+    title: "Continue in an earlier chat? A dismissible hint on a new chat whose first message matches a recent chat in its folder"
+    android: done
+    mac: done
+    notes: "gateway Chat.continueHint (tidy.js); POST /api/v1/chats {folderId} from a folder tab; never blocks sending"
   - id: chats.auto_rename
     title: "Space renames the selected chat; a name of only spaces, or several chats selected, lets Suslik name them from the conversation"
     android: missing

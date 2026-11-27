@@ -18,6 +18,7 @@ import { AutheliaClient } from './authelia.js';
 import { Namer, oneEmoji } from './naming.js';
 import { Avatars } from './avatars.js';
 import { Folders } from './folders.js';
+import { Tidy } from './tidy.js';
 import { Dossiers } from './dossier.js';
 import { TelegramIndex } from './telegram-index.js';
 import { Graphs } from './graphs.js';
@@ -66,6 +67,7 @@ const widgets = new Widgets({ store, bridge, config, log });
 const namer = new Namer({ store, bridge, config, log });
 const avatars = new Avatars({ store, files, bridge, namer, config, log });
 const folders = new Folders({ store, bridge, config, log });
+const tidy = new Tidy({ store, bridge, folders, config, log });
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
 const fcmKey = loadServiceAccount(config.fcmDir);
 const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, log });
@@ -132,7 +134,7 @@ const markPaired = () => {
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, tidy, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -153,6 +155,7 @@ if (config.ai.backfill) {
   namer.startBackfill();
   avatars.startBackfill();
   folders.start();
+  tidy.start();
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });

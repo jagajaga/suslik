@@ -97,6 +97,14 @@ export function loadConfig (env = process.env) {
       url: meetingsEnv(env, 'URL') || '',
       token: keyFile(meetingsEnv(env, 'TOKEN'), meetingsEnv(env, 'TOKEN_FILE')),
     },
+    /**
+     * Tidy up (src/tidy.js): the local embedder (voyage-4-nano behind OpenAI's /v1/embeddings, the graph's own) and the
+     * cheap model's calls per day (judging candidate groups, digests when combining, the new-chat hint). Empty URL = off.
+     */
+    tidy: {
+      embedderUrl: env.SUSLIK_EMBEDDER_URL || '',
+      perDay: Number(env.SUSLIK_TIDY_PER_DAY ?? 120),
+    },
     /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. */
     graphTools: { url: env.GRAPH_TOOLS_URL || '' },
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */
