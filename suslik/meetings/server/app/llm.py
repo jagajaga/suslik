@@ -71,7 +71,11 @@ class Claude:
     def client(self, auth: Auth):
         if auth.kind == "subscription":
             # auth_token given explicitly: the SDK then ignores ANTHROPIC_API_KEY in the environment.
-            return self.make_client(auth_token=auth.secret, default_headers={"anthropic-beta": OAUTH_BETA})
+            # max_retries=0: a limited subscription answers 429 with Retry-After of up to ~6 days, and the SDK would
+            # sleep that long before raising, so the API-key fallback below never ran and one meeting blocked the
+            # queue (2026-11-26 20:55 UTC: "Retrying request ... in 507851 seconds"). Fail fast and fall back instead.
+            return self.make_client(auth_token=auth.secret, default_headers={"anthropic-beta": OAUTH_BETA},
+                                    max_retries=0)
         return self.make_client(api_key=auth.secret)
 
     def message(self, *, stream: bool = False, what: str = "claude", **kw):

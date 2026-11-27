@@ -85,7 +85,7 @@ def test_token_present_uses_the_subscription_with_identity_and_oauth_beta(tmp_pa
         ask(claude, betas=["server-side-fallback-2026-07-01"])
     assert f.used == ["subscription"]
     cred = f.clients[0]["cred"]
-    assert cred == {"auth_token": TOKEN, "default_headers": {"anthropic-beta": "oauth-2025-04-20"}}
+    assert cred == {"auth_token": TOKEN, "default_headers": {"anthropic-beta": "oauth-2025-04-20"}, "max_retries": 0}
     kw = f.clients[0]["calls"][0]
     assert kw["system"] == [{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."},
                             {"type": "text", "text": "Real instructions."}]
@@ -100,6 +100,16 @@ def test_real_sdk_client_for_the_subscription_never_sends_the_api_key(tmp_path, 
     assert client.api_key is None and client.auth_token == TOKEN
     assert client.auth_headers == {"Authorization": f"Bearer {TOKEN}"}
     assert client.default_headers["anthropic-beta"] == "oauth-2025-04-20"
+
+
+def test_real_sdk_subscription_client_never_waits_out_a_retry_after(tmp_path):
+    """A limited subscription answers 429 with Retry-After of days; the SDK must not sleep on it before we fall back.
+
+    2026-11-26: the summary call slept 507851 s ("Retrying request ... in 507851 seconds") and blocked the queue."""
+    claude = llm.Claude(llm.TokenStore(openclaw_db(tmp_path / "openclaw.sqlite")), "sk-ant-api-capped", user_id=1)
+    auths = claude.auths()
+    assert claude.client(auths[0]).max_retries == 0
+    assert claude.client(auths[1]).max_retries > 0  # the API key keeps the SDK's normal retries
 
 
 @pytest.mark.parametrize("db", ["missing-file", "no-profile", "expired"])
