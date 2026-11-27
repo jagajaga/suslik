@@ -118,6 +118,11 @@ features:
     android: done
     mac: done
     notes: "gateway Chat.continueHint (tidy.js); POST /api/v1/chats {folderId} from a folder tab; never blocks sending"
+  - id: chats.new_thread
+    title: "Make it a new thread: continue a chat, or one part of it, in a new chat in the same folder that starts with a digest and links back; asked of the bot in words, or Continue in new chat on a message"
+    android: done
+    mac: done
+    notes: "gateway src/new-thread.js (POST /api/v1/chats/:id/continue {fromMessageId}; the bot's suslik_new_chat tool on the bot listener); the source gets a → Continued in line; automations bound to the source are listed and move only after the owner says yes; needs the server (the apps say so offline)"
   - id: chats.auto_rename
     title: "Space renames the selected chat; a name of only spaces, or several chats selected, lets Suslik name them from the conversation"
     android: missing

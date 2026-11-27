@@ -19,6 +19,7 @@ import { Namer, oneEmoji } from './naming.js';
 import { Avatars } from './avatars.js';
 import { Folders } from './folders.js';
 import { Tidy } from './tidy.js';
+import { NewThread } from './new-thread.js';
 import { Dossiers } from './dossier.js';
 import { TelegramIndex } from './telegram-index.js';
 import { Graphs } from './graphs.js';
@@ -68,6 +69,7 @@ const namer = new Namer({ store, bridge, config, log });
 const avatars = new Avatars({ store, files, bridge, namer, config, log });
 const folders = new Folders({ store, bridge, config, log });
 const tidy = new Tidy({ store, bridge, folders, config, log });
+const newThread = new NewThread({ store, bridge, folders, namer, config, log });
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
 const fcmKey = loadServiceAccount(config.fcmDir);
 const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, log });
@@ -134,7 +136,7 @@ const markPaired = () => {
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, tidy, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -159,7 +161,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, macTools, macToolsToken: config.macToolsToken, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

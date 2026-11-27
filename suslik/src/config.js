@@ -105,6 +105,8 @@ export function loadConfig (env = process.env) {
       embedderUrl: env.SUSLIK_EMBEDDER_URL || '',
       perDay: Number(env.SUSLIK_TIDY_PER_DAY ?? 120),
     },
+    /** New threads (src/new-thread.js): the naming model's digest calls per day. */
+    newThread: { perDay: Number(env.SUSLIK_NEW_THREAD_PER_DAY ?? 60) },
     /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. */
     graphTools: { url: env.GRAPH_TOOLS_URL || '' },
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */

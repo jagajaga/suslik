@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// suslik-cards: the bot's `suslik_card` and `suslik_widget` tools, the Telegram button handler for Suslik's cards, and
+// suslik-cards: the bot's `suslik_card`, `suslik_widget` and `suslik_new_chat` tools, the Telegram button handler for Suslik's cards, and
 // the owner-only gate for the owner's Mac's local tools (before_tool_call).
 // All only forward to suslik-gateway's bot listener (internal Docker network); the gateway does the rest
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
@@ -107,6 +107,45 @@ Make it good on a phone: fluid width (360 dp and narrower, no fixed widths or ho
 
 window.suslik: suslik.save(key, value) and suslik.load(key) keep its state on the phone (strings up to 200 KB in total; objects are stored as JSON, load gives the string back). Save after every change and restore on load: the page is released when it scrolls off screen and comes back from that state, so a game must survive it. localStorage works too and is the same store. suslik.send(text), from a tap on a button such as "Send result to chat", offers text like "I solved it in 4:12" to the owner, who confirms it; it arrives as his message. Links open in the system browser after he confirms.`;
 
+const NEW_CHAT_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    part: { type: 'string', description: 'When he names a part ("the Golvik hotel part"): that part in 2-6 words, in the chat\'s language (e.g. "the Golvik hotel"). Empty: the whole conversation continues.' },
+    title: { type: 'string', description: 'Optional name for the new chat, 2-5 words in the chat\'s language, no emoji. Empty: Suslik names it.' },
+    lang: { type: 'string', enum: ['en', 'ru'], description: 'Language of the chat (for the digest\'s labels).' },
+    moveAutomations: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'Only after the owner said yes to moving automations listed by an earlier call: moves them to that new chat. Never set it without his yes.',
+      properties: {
+        chatId: { type: 'integer', description: 'The new chat\'s id from the earlier call.' },
+        jobIds: { type: 'array', items: { type: 'string' }, description: 'The automations he agreed to move.' },
+      },
+      required: ['chatId', 'jobIds'],
+    },
+  },
+};
+
+const NEW_CHAT_DESCRIPTION = 'Continue the current Suslik chat, or one part of it, in a new chat: use it when the owner asks to make it a new thread, start a new chat for something, or move a part of this chat to a new chat. Suslik makes the chat in the same folder, names it, starts it with a compact digest (what it is about, decisions, open questions, files, a link back here; not the transcript), gives you that digest as context there, and adds a "→ Continued in …" line to this chat. Call it once, then reply in one short sentence with the link it returns. If the result lists automations that report to this chat, ask the owner whether to move each one to the new chat; never move one without his yes; when he says yes, call again with moveAutomations. Only for Suslik chats; elsewhere it fails and you say so.';
+
+function newChatText (r, moving) {
+  if (moving) {
+    if (!r.moved) return `Not moved: ${r.error || `error ${r.status}`}`;
+    const names = r.moved.map((j) => `“${j.name}”`).join(', ');
+    return `Moved ${names} to the new chat${r.chat ? ` “${r.chat.title}” (suslik://chat/${r.chat.id})` : ''}. Tell the owner in one short sentence.`;
+  }
+  if (!r.chat) return `No new chat: ${r.error || `error ${r.status}`}`;
+  const link = `[${String(r.chat.title).replace(/[[\]]/g, '')}](suslik://chat/${r.chat.id})`;
+  const autos = (r.automations || []);
+  const movable = autos.filter((j) => j.movable);
+  const fixed = autos.filter((j) => !j.movable);
+  return `New chat ${link} made (chat ${r.chat.id}), starting with the digest; this chat already shows "→ Continued in" with the link. Reply in one short sentence with the link ${link}.`
+    + (r.reused ? ' (It was made by an earlier call for the same request.)' : '')
+    + (movable.length ? ` Automations that report to this chat: ${movable.map((j) => `“${j.name}” (id ${j.id})`).join(', ')}. Ask the owner whether to move them to the new chat; only if he says yes, call suslik_new_chat with moveAutomations {chatId: ${r.chat.id}, jobIds: [...]}.` : '')
+    + (fixed.length ? ` Automations that report here and cannot be moved (they stay with this chat; mention it): ${fixed.map((j) => `“${j.name}”`).join(', ')}.` : '');
+}
+
 export default definePluginEntry({
   id: 'suslik-cards',
   name: 'Suslik cards',
@@ -143,6 +182,32 @@ export default definePluginEntry({
         return { content: [{ type: 'text', text }], details: r.ok ? { ok: true, id: r.id } : { ok: false, error: r.error || String(r.status) } };
       },
     }), { name: 'suslik_widget' });
+
+    // feature: chats.new_thread
+    // "Make it a new thread": the chat is the one this session belongs to (OpenClaw's key, not one the model names).
+    api.registerTool((ctx) => ({
+      name: 'suslik_new_chat',
+      description: NEW_CHAT_DESCRIPTION,
+      parameters: NEW_CHAT_PARAMETERS,
+      async execute (toolCallId, params) {
+        const moving = !!params?.moveAutomations;
+        let r;
+        try {
+          r = moving
+            ? await post('/internal/chats/continue/automations', { sessionKey: ctx?.sessionKey || '', chatId: params.moveAutomations.chatId, jobIds: params.moveAutomations.jobIds })
+            : await post('/internal/chats/continue', { sessionKey: ctx?.sessionKey || '', toolCallId, part: params?.part || '', title: params?.title || '', lang: params?.lang || 'en' });
+        } catch (e) {
+          r = { status: 503, error: `Suslik is unreachable (${e.message}); say so in plain text.` };
+        }
+        const ok = moving ? !!r.moved : !!r.chat;
+        const text = newChatText(r, moving);
+        // Called from code mode the model sees only `details`: everything it needs to answer goes there too.
+        const details = ok
+          ? { ok: true, chatId: r.chat?.id ?? null, title: r.chat?.title ?? '', link: r.chat ? `suslik://chat/${r.chat.id}` : '', automations: r.automations || [], ...(moving ? { moved: r.moved } : {}), next: text }
+          : { ok: false, error: r.error || String(r.status), next: text };
+        return { content: [{ type: 'text', text }], details };
+      },
+    }), { name: 'suslik_new_chat' });
 
     // feature: local_mcp.relay
     // The owner's Mac's local tools (MCP server "suslik-mac", the gateway's relay): each call is claimed with the

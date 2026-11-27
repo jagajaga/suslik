@@ -127,6 +127,8 @@ that file (setup is then consumed).
 | `GET /api/v1/favourites?limit=` | `{ favourites: [{ chatId, chatTitle, favouritedAt, message }] }`, newest star first; deleted chats and messages left out |
 | `GET /api/v1/files?limit=&before=&kind=&q=&chatId=` | `{ files: [{ fileId, name, mimeType, size, kind, width, height, duration, missing, index, chatId, chatTitle, messageId, date, from }], next }`: every file in the owner's chats both ways (`from`: owner or bot), newest message first; `kind` photo, video, document, audio (with voice notes) or voice; `q` matches the name; `type` (comma-separated) keeps those types; `before` is the previous page's `next`; hidden messages and deleted chats left out. Each file also has `type`: image, pdf, document, audio, video, archive or other (src/file-types.js; images, video and audio by MIME type, attachment kind or extension first, then pdf, archive, document) |
 | `POST /api/v1/chats/merge` | `{ chatIds: [id…] (2–10, own chats), lang?: "en"\|"ru", clientKey? }` → Chat (with `sourceChatIds`) + `context: { chats, trimmed, chars }`. "Chat about these": a new chat titled from the sources ("A + B + N more"), whose context (each chat's Owner/Bot turns, oldest first, within 120 000 characters shared fairly; a long chat keeps its newest turns; see src/chat-merge.js) goes to OpenClaw ahead of his first message. Its first bot line lists the sources as `suslik://chat/<id>` links and says when chats were shortened. Same `clientKey` again: the same chat |
+| `POST /api/v1/chats/:id/continue` | `{ fromMessageId?, lang?: "en"\|"ru", clientKey? }` → `{ chat: Chat (with sourceChatIds [id]), sourceChatId, continueId, automations: [{ id, name, movable }], reused? }`. "Continue in new chat" on a message (see [New threads](#new-threads-continue-in-a-new-chat)). Needs the server (the apps say so when offline); the bot need not be reachable. 404 unknown chat or message, 409 nothing to continue. Same `clientKey` (or `Idempotency-Key`) again: the same chat |
+| `POST /api/v1/chats/:id/continue/automations` | `{ chatId, jobIds: [id…] }` → `{ moved: [{ id, name }], chat, automations }`: the owner said yes to moving automations bound to chat `:id` to `chatId`, a chat continued from it. 409 when one is not (any more) bound there or cannot move, 503 bot unreachable |
 | `POST /api/v1/discussions` | owner only: `{ recordingIds: [id…] (1–20), lang?: "en"\|"ru" }` → Chat + `context: { meetings, trimmed, chars }`. A chat about those recordings, named after them ("A + B", "N meetings"); its session `agent:<id>:suslik:meeting:<topic>` gets the recordings' summaries on every turn (meeting-discuss-context hook), and the gateway's context block (titles, dates, participants, summaries, transcripts within `SUSLIK_MEETING_CONTEXT_CHARS`, default 150 000; see src/meeting-context.js) goes to OpenClaw ahead of the first message. Its first bot line lists the meetings as `suslik://meeting/<id>` links and says when transcripts were trimmed |
 | `GET /api/v1/chats/:id/export` | `{ filename, markdown }`: the whole chat as one Markdown document |
 | `POST /api/v1/devices/diagnostics` / `GET` | the app's own report (version, Play services, FCM token obtained, last push error, notification permission, foreground service…) / every device of this account with its last report and whether a push token is stored |
@@ -169,6 +171,24 @@ text, removeLabel, keepLabel }, createdAt }`, listed in `recent` for 14 days unt
 `Chat.continueHint`: `{ chatId, title, text, continueLabel, dismissLabel }` or null: the first message of a new chat
 clearly matches a recent chat (the folder's when it was started from one). Continue sends what he wrote there to that
 chat and archives the new one. Event `tidy` carries the whole view whenever it changes.
+
+### New threads: continue in a new chat
+
+A chat, or one part of it, continues in a new chat (src/new-thread.js). Two ways in: the owner asks the bot in any chat
+("make it a new thread", "move the Golvik hotel part to a new chat"; the bot understands the request and calls its
+`suslik_new_chat` tool, see [Bot listener](#new-threads-bot-listener)), or "Continue in new chat" on a message in the
+apps (`POST /api/v1/chats/:id/continue {fromMessageId}`: that message and what follows it).
+
+The new chat joins every folder the source chat is in, is named by the bot or by the digest model, and starts with one
+bot message: "Continued from **[source](suslik://chat/<id>)**", what it is about, Decided, Open, Files (not the
+transcript; with a part, only that part). The same digest goes to the bot ahead of the owner's first message there.
+The source chat stays as it is and gets a line "→ Continued in [name](suslik://chat/<new id>)". Without the naming model
+(or over its daily budget, `SUSLIK_NEW_THREAD_PER_DAY`, default 60) the digest is the owner's own first and last
+questions and the chat is named after the part or the source.
+
+Automations (OpenClaw cron jobs) bound to the source chat's session are listed in `automations`, never moved by
+themselves: `movable` ones (`sessionTarget: "session:<key>"`) move to the new chat only when the owner says yes
+(`POST …/continue/automations`); the others report to the source chat in a way OpenClaw keeps, and stay.
 
 Pins and favourites are the server's, the same on every device. `at` is when the change was made
 on the device (ms since 1970; now when absent, never later than the server's clock): per chat and per message the
@@ -1272,6 +1292,17 @@ All / None and the submit button; a form shows its fields with their current val
 to the `suslik-cards` plugin's interactive handler, which forwards it to `POST /internal/cards/telegram`. Only the
 owner's taps count. Answering on either side freezes both copies (the Telegram message gets the answer line and
 loses its buttons).
+
+### New threads (bot listener)
+
+The suslik-cards plugin's `suslik_new_chat` tool posts to the bot listener (Bearer: the notify token). The chat is the
+one whose OpenClaw session made the tool call (`sessionKey` from the tool's context, not the model), for that chat's
+account; any other session is 404.
+
+| Route | |
+|---|---|
+| `POST /internal/chats/continue` | `{ sessionKey, toolCallId?, part?, title?, lang? }` → as `POST /api/v1/chats/:id/continue`. `part`: only that part of the chat; `title`: the bot's name for it. Same `toolCallId` again: the same chat |
+| `POST /internal/chats/continue/automations` | `{ sessionKey, chatId, jobIds }` → as `POST /api/v1/chats/:id/continue/automations`, and 409 unless the owner has written in the chat since the new chat was made (the bot asked him first) |
 
 ### Reading a card's answer (bot listener)
 

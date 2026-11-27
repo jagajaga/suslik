@@ -18,6 +18,7 @@ import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
 import { TidyError } from './tidy.js';
+import { NewThreadError } from './new-thread.js';
 import { DossierError } from './dossier.js';
 import { LINK_CSP, LINK_PERMISSIONS } from './widgets.js';
 import { nowSec } from './db.js';
@@ -190,7 +191,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -307,7 +308,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       }
       return reply.code(err.status).send(body);
     }
-    if (err instanceof TidyError) return reply.code(err.status).send({ error: err.message, ...(err.body || {}) });
+    if (err instanceof TidyError || err instanceof NewThreadError) return reply.code(err.status).send({ error: err.message, ...(err.body || {}) });
     if (err.validation || err.statusCode === 400) {
       return reply.code(400).send({ error: err.message });
     }
@@ -793,6 +794,20 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       const b = req.body || {};
       return bridge.mergeChats(b.chatIds, req.device.user_id, { lang: b.lang, clientKey: b.clientKey });
     });
+    // "Continue in new chat" on a message (src/new-thread.js): a new chat in the same folders that starts with a digest
+    // of that message and what follows it; the source gets a "→ Continued in" line. Automations are listed, not moved.
+    const needNewThread = () => { if (!newThread) throw new BridgeError(501, 'New threads are not enabled on this server'); return newThread; };
+    api.post('/api/v1/chats/:id/continue', async (req) => {
+      const b = req.body || {};
+      return needNewThread().start(req.device.user_id, req.params.id, {
+        fromMessageId: Number(b.fromMessageId) || 0, lang: b.lang, clientKey: b.clientKey || req.headers['idempotency-key'] || '', via: 'app',
+      });
+    });
+    // The owner said yes to moving automations bound to the source chat (`jobIds`) to the chat continued from it.
+    api.post('/api/v1/chats/:id/continue/automations', async (req) => {
+      const b = req.body || {};
+      return needNewThread().moveAutomations(req.device.user_id, req.params.id, b.chatId, b.jobIds);
+    });
     // Meetings → "Discuss": a Suslik chat bound to the recordings (see Bridge.discussMeetings).
     api.post('/api/v1/discussions', async (req) => {
       const b = req.body || {};
@@ -1050,7 +1065,7 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = null, widgets = null, macTools = null, macToolsToken = '', log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
@@ -1061,7 +1076,7 @@ export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = 
     if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
   });
   app.setErrorHandler((err, req, reply) => {
-    if (err instanceof InboxError || err instanceof BridgeError) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof InboxError || err instanceof BridgeError || err instanceof NewThreadError) return reply.code(err.status).send({ error: err.message });
     if (err.validation || err.statusCode === 400) return reply.code(400).send({ error: err.message });
     if (err.statusCode === 413) return reply.code(413).send({ error: 'Too large' });
     log(`bot notify: ${err.message}`);
@@ -1080,6 +1095,22 @@ export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = 
     if (!widgets) throw new BridgeError(501, 'Widgets are not enabled');
     const b = req.body || {};
     return { ok: true, ...widgets.create({ sessionKey: b.sessionKey, toolCallId: b.toolCallId, widget: b.widget }) };
+  });
+  // suslik-cards plugin: the bot's suslik_new_chat tool ("make it a new thread", src/new-thread.js). The chat is the one
+  // whose session made the tool call (OpenClaw's, not the model's, key), for that chat's account.
+  const needNewThread = () => { if (!newThread || !bridge) throw new BridgeError(501, 'New threads are not enabled'); return newThread; };
+  app.post('/internal/chats/continue', async (req) => {
+    const b = req.body || {};
+    const chat = needNewThread().chatForSession(b.sessionKey);
+    return newThread.start(chat.user_id, chat.id, {
+      part: String(b.part || ''), title: String(b.title || ''), lang: b.lang, clientKey: b.toolCallId ? `bot:${String(b.toolCallId)}` : '', via: 'bot',
+    });
+  });
+  // suslik_new_chat with moveAutomations: only after the owner has answered in the chat (the bot asked him).
+  app.post('/internal/chats/continue/automations', async (req) => {
+    const b = req.body || {};
+    const chat = needNewThread().chatForSession(b.sessionKey);
+    return newThread.moveAutomations(chat.user_id, chat.id, b.chatId, b.jobIds, { afterOwner: true });
   });
   // Tools that act on the owner's answer to a card (telegram-chats send) read it here.
   app.get('/internal/cards/:id', async (req, reply) => {

@@ -29,6 +29,9 @@ import { claudeMessages, hasClaude } from './claude.js';
 import { isMainChat, displayTitle } from './chat-look.js';
 import { realTurns, tokenCost } from './naming.js';
 import { DIGEST_SYSTEM, DIGEST_SCHEMA, digestInput, parseDigest, buildDigestContext } from './chat-merge.js';
+import { boundJobs, listCronJobs } from './automations.js';
+
+export { boundJobs, topicOf } from './automations.js';
 
 export const TIDY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tidy_vectors (
@@ -201,32 +204,6 @@ export function cluster (items, { sim = CLUSTER_SIM, max = MAX_GROUP } = {}) {
   return cl.filter((c) => c.length > 1)
     .map((c) => ({ ids: c.map((i) => items[i].id), score: c.length > 1 ? avg(c, c) : 1 }))
     .sort((a, b) => b.score - a.score);
-}
-
-/** The Telegram topic of a mirrored chat's session (agent:main:main:thread:<chat>:<topic>), else ''. */
-export function topicOf (sessionKey) {
-  const m = /:thread:[^:]+:(\d+)$/.exec(String(sessionKey || ''));
-  return m ? m[1] : '';
-}
-
-/**
- * Enabled OpenClaw automations bound to a chat with this session key: [{id, name, movable}]. A job targeting the session
- * ("session:<key>") can be moved to another session; one bound to the conversation that created it (its sessionKey) or
- * delivering to the chat's Telegram topic cannot (OpenClaw keeps that binding).
- */
-export function boundJobs (jobs, sessionKey) {
-  if (!sessionKey || sessionKey.startsWith('draft:')) return [];
-  const topic = topicOf(sessionKey);
-  const out = [];
-  for (const j of jobs || []) {
-    if (!j || j.enabled === false) continue;
-    const name = clip(j.displayName || j.name || 'automation', 60);
-    if (j.sessionTarget === `session:${sessionKey}`) { out.push({ id: j.id, name, movable: true }); continue; }
-    const d = j.delivery || {};
-    const toTopic = topic && (String(d.threadId ?? '') === topic || new RegExp(`:topic:${topic}$`).test(String(d.to || '')));
-    if (j.sessionKey === sessionKey || toTopic) out.push({ id: j.id, name, movable: false });
-  }
-  return out;
 }
 
 function parseJson (raw) {
@@ -495,14 +472,7 @@ export class Tidy {
       if (fresh) throw new TidyError(503, 'The bot is not reachable right now, so its automations cannot be checked. Try again in a minute.');
       return this.cron.jobs;
     }
-    const jobs = [];
-    for (let offset = 0; offset < 5000;) {
-      const r = await this.bridge.oc.request('cron.list', { includeDisabled: false, limit: 200, offset });
-      const page = Array.isArray(r) ? r : (r?.jobs || []);
-      jobs.push(...page);
-      if (page.length < 200 || r?.hasMore === false) break;
-      offset += page.length;
-    }
+    const jobs = await listCronJobs(this.bridge.oc);
     this.cron = { at: Date.now(), jobs };
     return jobs;
   }
