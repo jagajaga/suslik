@@ -62,7 +62,7 @@ works as well.
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
 | `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
-| `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
+| `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac"\|"ios", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
 | `POST /api/v1/auth/passkey/options` | → `{ requestId, options }` (WebAuthn request options) |
 | `POST /api/v1/auth/passkey/verify` | `{ requestId, response, deviceName }` → same as login |
 

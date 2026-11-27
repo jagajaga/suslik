@@ -151,7 +151,7 @@ test('POST /api/v1/pair: wrong code and malformed bodies are 401 pair_invalid, n
   }
   const { pairing } = serverCtx;
   const good = pairing.mint().code;
-  for (const platform of [undefined, 'ios', 'ANDROID', 5]) {
+  for (const platform of [undefined, 'windows', 'IOS', 'ANDROID', 5]) {
     const r = await post(app, '/api/v1/pair', { code: good, device_name: 'x', platform, device_id: dev(9) });
     assert.equal(r.statusCode, 401, `platform ${platform}`);
     assert.deepEqual(r.json(), { code: 'pair_invalid' });
@@ -196,4 +196,15 @@ test('POST /internal/pair/codes mints a code', async () => {
   assert.equal(r.statusCode, 200);
   assert.match(r.json().pair_code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/);
   await internal.close();
+});
+
+test('POST /api/v1/pair: each app pairs with its own platform', async () => {
+  const { app, pairing, auth } = serverSetup();
+  const { code } = pairing.mint();
+  for (const [i, platform] of ['android', 'mac', 'ios'].entries()) {
+    const r = await post(app, '/api/v1/pair', { code, device_name: `Device ${platform}`, platform, device_id: dev(40 + i) });
+    assert.equal(r.statusCode, 200, platform);
+    assert.equal(auth.authenticate(r.json().token).name, `Device ${platform}`);
+  }
+  await app.close();
 });

@@ -11,6 +11,8 @@ const CODE_LENGTH = 8;
 const VALID_MS = 15 * 60_000;
 const MAX_DEVICES = 5;
 const MAX_FAILURES = 10;
+/** The apps that pair: Android, the Mac and the iPhone (suslik-mac iOS/). */
+const PLATFORMS = new Set(['android', 'mac', 'ios']);
 const FAILURE_WINDOW_MS = 10 * 60_000;
 const KEEP_MS = 24 * 3600_000;
 const DEVICE_ID = /^[A-Za-z0-9-]{16,64}$/;
@@ -65,7 +67,7 @@ export class Pairing {
       return new PairError(401, 'pair_invalid');
     };
     const clean = typeof code === 'string' ? code.toUpperCase().replace(/[\s-]/g, '') : '';
-    if (!clean || (platform !== 'android' && platform !== 'mac') || typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)) throw fail();
+    if (!clean || !PLATFORMS.has(platform) || typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)) throw fail();
     const row = this.db.prepare('SELECT * FROM pair_codes WHERE code_hash = ?').get(tokenHash(clean));
     if (!row || row.expires_at * 1000 <= now) throw fail();
     const devices = JSON.parse(row.devices);
