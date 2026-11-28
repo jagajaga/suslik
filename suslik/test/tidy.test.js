@@ -16,7 +16,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
 
 // Vectors by topic: chats about one thing point the same way (a little apart), different things are orthogonal.
-const TOPICS = ['golvik', 'acme', 'sudoku', 'lamp'];
+const TOPICS = ['golvik', 'northwind', 'sudoku', 'lamp'];
 function fakeVector (text) {
   const t = text.toLowerCase();
   const i = TOPICS.findIndex((k) => t.includes(k));

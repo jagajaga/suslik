@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Nickname detection: mine a DM transcript for how the OWNER addresses / refers to one person.
 
-WHY this exists (and why the old comma-vocative pipeline failed): a real chat like «Kirill Vetrov»
+WHY this exists (and why the old comma-vocative pipeline failed): a chat with an (invented) «Kirill Vetrov»
 addresses the person as «Кирилл», «Кирыч», «Кирюня», «Кирилл Отчествович» — but the
 diminutives appear ONCE each and never in `Name,`-comma position, so a comma-vocative regex never saw
 them; meanwhile that regex captured every sentence-opening filler word (нет, хорошо, спасибо…), and
