@@ -15,7 +15,7 @@ import { FakeOpenClaw } from './fake-openclaw.js';
 const TOKEN = 'publish-token-xyz';
 const SIG = 'A'.repeat(86) + '==';
 
-async function setup (env = { SUSLIK_PUBLISH_TOKEN: TOKEN }) {
+async function setup (env = { SUSLIK_PUBLISH_TOKEN: TOKEN }, requestLog = null) {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-mac-'));
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_APP_DIR: appDir, ...env });
   const db = openDb(':memory:');
@@ -23,7 +23,7 @@ async function setup (env = { SUSLIK_PUBLISH_TOKEN: TOKEN }) {
   const auth = new Auth({ db, config });
   const oc = new FakeOpenClaw();
   const bridge = new Bridge({ store, oc, config });
-  const app = buildServer({ config, auth, bridge, store });
+  const app = buildServer({ config, auth, bridge, store, requestLog });
   return { app, appDir };
 }
 
@@ -114,5 +114,26 @@ test('a Mac build downloads whole or by range, and only zips by their published 
   for (const bad of ['/app/mac/builds.json', '/app/mac/Suslik-0.2-12.zip', '/app/mac/..%2Fversion.json', '/app/mac/Other-1.zip']) {
     assert.equal((await app.inject({ url: bad })).statusCode, 404, bad);
   }
+  await app.close();
+});
+
+test('every feed read and zip download is logged with its status and Sparkle\'s User-Agent, never the address', async () => {
+  const lines = [];
+  const { app } = await setup({ SUSLIK_PUBLISH_TOKEN: TOKEN }, (l) => lines.push(l));
+  const ua = 'Suslik/20261124065042 Sparkle/2.10.1';
+  assert.equal((await app.inject({ url: '/app/mac/appcast.xml', headers: { 'user-agent': ua } })).statusCode, 404);
+  assert.equal((await publish(app, { build: 20261127174458, version: '2.1.82' })).statusCode, 201);
+  assert.equal((await app.inject({ url: '/app/mac/appcast.xml?x=1', headers: { 'user-agent': ua } })).statusCode, 200);
+  const zipName = 'Suslik-2.1.82_20261127174458.zip';
+  assert.equal((await app.inject({ url: `/app/mac/${zipName}`, headers: { 'user-agent': ua, range: 'bytes=0-9' } })).statusCode, 206);
+  await app.inject({ url: '/app/mac/Suslik-9_9.zip', headers: { 'user-agent': 'x\u0007y' } });
+  const mac = lines.filter((l) => l.startsWith('mac update'));
+  assert.deepEqual(mac, [
+    `mac update GET /app/mac/appcast.xml status=404 ua="${ua}"`,
+    `mac update GET /app/mac/appcast.xml status=200 ua="${ua}"`,
+    `mac update GET /app/mac/${zipName} status=206 range ua="${ua}"`,
+    'mac update GET /app/mac/Suslik-9_9.zip status=404 ua="x?y"',
+  ]);
+  assert.ok(!lines.some((l) => /127\.0\.0\.1|remote/.test(l)), 'no address in the log');
   await app.close();
 });

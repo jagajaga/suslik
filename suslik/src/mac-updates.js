@@ -36,7 +36,12 @@ ${items}
 `;
 }
 
-export function registerMacUpdates (app, { config, publishAllowed }) {
+/** A User-Agent cut to what says which app asked ("Suslik/20261124065042 Sparkle/2.10.1"), quoted for a log line. */
+export function userAgent (ua) {
+  return JSON.stringify(String(ua || '-').replace(/[^\x20-\x7e]/g, '?').slice(0, 120));
+}
+
+export function registerMacUpdates (app, { config, publishAllowed, log = null }) {
   const dir = path.join(config.appDir, 'mac');
   const file = (name) => path.join(dir, name);
   const readBuilds = () => {
@@ -47,6 +52,16 @@ export function registerMacUpdates (app, { config, publishAllowed }) {
     fs.renameSync(file(`.${name}.tmp`), file(name));
   };
   let queue = Promise.resolve(); // one publish at a time: each rewrites the build list
+  // One line per feed read and zip download (path, status, Sparkle's User-Agent: the app and the build asking; no
+  // address): whether installed apps check for updates at all is otherwise invisible, as these requests carry no device.
+  if (log) {
+    app.addHook('onResponse', async (req, reply) => {
+      if (req.method !== 'GET' || !String(req.routeOptions?.url || '').startsWith('/app/mac/')) return;
+      const path = (req.url || '').split('?')[0];
+      const range = req.headers.range ? ' range' : '';
+      log(`mac update GET ${path} status=${reply.statusCode}${range} ua=${userAgent(req.headers['user-agent'])}`);
+    });
+  }
 
   app.get('/app/mac/appcast.xml', async (req, reply) => {
     if (!fs.existsSync(file('appcast.xml'))) return reply.code(404).send({ error: 'No Mac release published yet' });

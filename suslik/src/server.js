@@ -490,7 +490,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     return Boolean(expected) && given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
   };
   // The Mac app's Sparkle feed and zips (public) and their CI upload, same token.
-  registerMacUpdates(app, { config, publishAllowed });
+  registerMacUpdates(app, { config, publishAllowed, log: requestLog });
   app.post('/api/v1/app/publish', async (req, reply) => {
     if (!publishAllowed(req)) throw new AuthError(401, 'Not allowed');
     const versionCode = Number(req.query.versionCode);
