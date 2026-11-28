@@ -113,6 +113,16 @@ features:
     android: done
     mac: done
     notes: "gateway src/tidy.js (GET /api/v1/tidy, combine/dismiss/undo); originals archived, automations moved only when confirmed, pinned chats asked; the button shows only when the folder has groups, from cache; combining needs the server"
+  - id: chats.folders.tidy.combine_all
+    title: "Tidy up: Combine all, every group listed with its ticks; one Before combining for every pinned chat and automation that needs his OK"
+    android: done
+    mac: done
+    notes: "gateway POST /api/v1/tidy/combine-all; the button says how many groups and chats; needs the server (the apps say so offline)"
+  - id: chats.folders.tidy.background
+    title: "Tidy up: Combine runs in the background; the sheet stays usable and can be closed, rows show Combining… then Combined into … · Open · Undo, failures per group with Retry, the new chat listed at once as summarising…"
+    android: done
+    mac: done
+    notes: "gateway tidy_jobs (one job per group, resumed after a restart, everything put back on failure); TidyGroup.job, view.activity, Chat.combining; live tidy events, polling while the live connection is down"
   - id: chats.tidy.hint
     title: "Continue in an earlier chat? A dismissible hint on a new chat whose first message matches a recent chat in its folder"
     android: done

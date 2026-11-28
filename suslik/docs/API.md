@@ -140,8 +140,12 @@ that file (setup is then consumed).
 | `GET /api/v1/background` | `{ items: [Background] }`: the account's background work running now, or finished in the last 24 h, oldest first (helpers included; see "Background work") |
 | `GET /api/v1/chats/:id/background` | `{ items: [Background] }`: the chat's newest 20 background tasks of any age, with their helpers, oldest first |
 | `POST /api/v1/background/:id/cancel` | Stop a running task and its helpers → `{ item: Background }` (still `running` until OpenClaw confirms; the `background` event then says `cancelled`). 404 unknown or another account's, 503 bot unreachable |
-| `GET /api/v1/tidy` | Tidy up: `{ groups: [TidyGroup], recent: [TidyCombine], computedAt, computing }` (see [Tidy up](#tidy-up-similar-chats)) |
-| `POST /api/v1/tidy/groups/:id/combine` | `{ chatIds, folderId?, confirm?: [token], clientKey? }` → `{ combine: TidyCombine, chat: Chat }`. 409 `{ error, confirm: [{token, chatId, text}] }` or `{ error, blocked: [{chatId, note}] }`; 503 while the bot is unreachable |
+| `GET /api/v1/tidy` | Tidy up: `{ groups: [TidyGroup], recent: [TidyCombine], jobs: [TidyJob], activity, computedAt, computing }` (see [Tidy up](#tidy-up-similar-chats)) |
+| `POST /api/v1/tidy/groups/:id/combine` | `{ chatIds, folderId?, confirm?: [token], clientKey?, background? }`. With `background: true` → `{ job: TidyJob, view }` at once (see [Combining in the background](#combining-in-the-background)); without it (older apps) the answer waits for the job: `{ combine: TidyCombine, chat: Chat }`. 409 `{ error, title: "Before combining", confirm: [{token, chatId, groupId, text}] }` or `{ error, blocked: [{chatId, groupId, note}] }`; 503 while the bot is unreachable (its automations are checked first) |
+| `POST /api/v1/tidy/combine-all` | `{ groups: [{ id, chatIds }], folderId?, confirm?: [token], clientKey? }` → `{ jobs: [TidyJob], skipped: [{ groupId, error }], view }`: Combine all, one job per group. 409 as above, with every group's confirmations in ONE `confirm` list (and `text`, e.g. "2 chats need your OK before 3 groups are combined:"), or `blocked` when a chat of any group is held back; nothing starts then. A group with a job under way is not asked about again and its job comes back in `jobs` |
+| `GET /api/v1/tidy/jobs/:id` | `{ job: TidyJob }` (polling, when the live events are down) |
+| `POST /api/v1/tidy/jobs/:id/retry` | a failed job again, from the start → `{ job, view }`; 409 as for combine when something needs confirming now |
+| `POST /api/v1/tidy/jobs/:id/dismiss` | a failed (or finished) job's row leaves the sheet → the view; 409 while it runs |
 | `POST /api/v1/tidy/groups/:id/dismiss` | "Not these" → the view; remembered |
 | `POST /api/v1/tidy/combines/:id/undo` | `{ keepNew?: bool }` → the view; the originals come back, the new chat is removed unless `keepNew` |
 | `POST /api/v1/tidy/hints/:chatId/continue` / `.../dismiss` | answer a chat's `continueHint`: → `{ chat }` (the earlier chat, to open) / → Chat |
@@ -167,6 +171,34 @@ all its sources. The digests also go to the bot ahead of his first message there
 deleted; pinned ones unpinned); automations bound to them by `session:<key>` move to the new chat first (OpenClaw
 disables jobs bound to an archived session). `TidyCombine`: `{ id, chatId, title, sourceIds, text, undo: { question,
 text, removeLabel, keepLabel }, createdAt }`, listed in `recent` for 14 days until undone.
+
+### Combining in the background
+
+Combine and Combine all answer at once: the request is checked (held-back chats, what to confirm: 409 before anything
+changes), then each group becomes a job (`tidy_jobs`), its new chat is made and listed right away (in its folders, its
+first message the plain digest: the owner's own questions, with links), and the rest runs on the server, one job at a
+time: the digests (each kept as it comes), the automations (checked again, moved one by one, each noted), the originals
+archived, the combine recorded. A gateway restart goes on where it stopped; nothing is done twice. A job that cannot
+finish puts everything back (the originals, their pins, the automations; the new chat is removed unless the owner
+already wrote in it) and its group shows why, with Retry. While the bot is unreachable and automations must move, the
+job waits up to 10 minutes ("Waiting for the bot to come back…").
+
+`TidyJob`: `{ id, groupId, state: "queued"|"running"|"done"|"failed", step: "queued"|"summarising"|"automations"|
+"archiving"|"done", text ("Summarising 3 chats…", "Combined into “Cabin trip”", "Couldn’t combine: …. Nothing was lost:
+the chats are as they were."), chatId (the new chat; 0 until it exists or after a failure removed it), title, chatIds,
+combineId, combine: TidyCombine|null (once done: Undo), error, retryLabel ("Retry" when failed), createdAt, updatedAt }`.
+
+`TidyGroup.job`: the group's newest job (null when none): while it runs and for 10 minutes after it is done the group
+stays listed in its place as it was when Combine was pressed (show `job.text`: "Combining…", then "Combined into
+‘…’" with Open and Undo); that combine is left out of `recent` meanwhile. A failed job's group is listed as it is now
+(ticks, Combine, Not these) with `job.text` and Retry. `view.jobs`: every job shown. `view.activity`: `{ active,
+failed, done, text }` ("Combining 2 groups… · 1 done", "Combined 3 groups", "1 group couldn’t be combined") for a small
+indicator while the sheet is closed, null when there is nothing to say.
+
+`Chat.combining`: `{ jobId, state: "summarising"|"finishing", text: "summarising…" }` on a chat a job is still making,
+else null: the list shows `text` under its name. Every step change sends `tidy` (the whole view) and, for the new chat,
+`chat`; the first message's text changes (event `message`) when the digests are in. Apps poll `GET /api/v1/tidy` (or
+`/jobs/:id`) while a job runs and the live connection is down.
 
 `Chat.continueHint`: `{ chatId, title, text, continueLabel, dismissLabel }` or null: the first message of a new chat
 clearly matches a recent chat (the folder's when it was started from one). Continue sends what he wrote there to that

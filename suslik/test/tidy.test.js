@@ -7,7 +7,7 @@ import { Bridge } from '../src/bridge.js';
 import { Folders } from '../src/folders.js';
 import { Auth, totpAt } from '../src/auth.js';
 import { buildServer } from '../src/server.js';
-import { Tidy, cluster, boundJobs, topicOf, parseVerify, chatText, headline, namesIn, CLUSTER_SIM } from '../src/tidy.js';
+import { Tidy, cluster, boundJobs, topicOf, parseVerify, chatText, headline, namesIn, CLUSTER_SIM, DONE_SHOW_SEC } from '../src/tidy.js';
 import { buildDigestContext, digestInput, parseDigest, plainDigest } from '../src/chat-merge.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -25,7 +25,7 @@ function fakeVector (text) {
   return v;
 }
 
-function setup ({ verify = null, digest = null, hint = true } = {}) {
+function setup ({ verify = null, digest = null, hint = true, retryMs = 5 } = {}) {
   const store = new Store(openDb(':memory:'));
   const oc = new FakeOpenClaw();
   oc.cronJobs = [];
@@ -49,9 +49,9 @@ function setup ({ verify = null, digest = null, hint = true } = {}) {
   };
   const embed = async (texts) => { embedded.push(...texts); return texts.map(fakeVector); };
   const folders = new Folders({ store, bridge, ask: async () => '{}' });
-  const tidy = new Tidy({ store, bridge, folders, config, ask, embed });
+  const tidy = new Tidy({ store, bridge, folders, config, ask, embed, retryMs });
   const folder = folders.create(1, { title: 'Travel', emoji: '✈️' });
-  return { store, oc, bridge, folders, tidy, folder, calls, embedded, config };
+  return { store, oc, bridge, folders, tidy, folder, calls, embedded, config, ask, embed };
 }
 
 async function chat (s, title, lines, { folder = true, userId = 1 } = {}) {
@@ -211,6 +211,10 @@ test('combine: one new chat with a digest per source, in the folder; the origina
   // The same tap again: the same result.
   assert.equal((await s.tidy.combine(1, g.id, { chatIds: [a, b], clientKey: 'k1' })).chat.id, made.id);
   await assert.rejects(s.tidy.combine(1, g.id, { chatIds: [a, b] }), /already combined/);
+  const shown = await s.tidy.view(1);
+  assert.deepEqual(shown.groups.map((x) => [x.id, x.job?.state, x.job?.text]), [[g.id, 'done', 'Combined into “Golvik trip”']], 'done: in its place for a while');
+  assert.deepEqual(shown.recent, [], 'not twice on the sheet');
+  s.store.db.prepare('UPDATE tidy_jobs SET updated_at = updated_at - ?').run(DONE_SHOW_SEC + 1);
   const v = await s.tidy.view(1);
   assert.deepEqual(v.groups, [], 'done: no longer suggested');
   assert.equal(v.recent.length, 1);
@@ -340,6 +344,272 @@ test('held back: an automation that cannot move, background work or a live call 
   assert.ok(!s.store.chatById(a).archived && s.store.chatById(b).archived);
 });
 
+// ---------------------------------------------------------------- combining in the background, Combine all
+
+/** Golvik chats and lamp chats: two groups in the folder (the verify model groups each topic). */
+const byTopic = (text) => {
+  const rows = [...text.matchAll(/#(\d+) "([^"]*)"/g)];
+  const groups = [];
+  for (const [k, about] of [['golvik', 'the Golvik trip'], ['lamp', 'the reading lamp']]) {
+    const ids = rows.filter((m) => m[2].toLowerCase().includes(k)).map((m) => Number(m[1]));
+    if (ids.length > 1) groups.push({ ids, about, title: k === 'lamp' ? 'Reading lamp' : 'Golvik trip', reason: 'Same thing' });
+  }
+  return { groups };
+};
+
+async function twoGroups (s) {
+  const trip = await golvik(s);
+  const l1 = await chat(s, 'Lamp for the reading nook', [['user', 'Which lamp for the reading nook?'], ['assistant', 'A warm 2700K one']]);
+  const l2 = await chat(s, 'Lamp bulb sizes', [['user', 'What bulb fits the nook lamp?'], ['assistant', 'E14']]);
+  await s.tidy.compute(1);
+  const v = await s.tidy.view(1);
+  const lamp = v.groups.find((g) => g.title === 'Reading lamp');
+  const trips = v.groups.find((g) => g.title === 'Golvik trip');
+  return { ...trip, l1, l2, lamp, trips };
+}
+
+const until = async (cond, ms = 3000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+test('background combine: answers at once; the new chat is listed "summarising…" until its digest is in, then done in place', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const s = setup({ digest: (text) => ({ summary: `About ${/Chat "([^"]+)"/.exec(text)[1]}`, decisions: ['Booked'], open: [] }) });
+  const slowAsk = s.tidy.ask;
+  s.tidy.ask = async (...a) => { if (a[3].purpose === 'digest') await gate; return slowAsk(...a); };
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const events = [];
+  s.bridge.on('tidy', (v) => events.push(v));
+  const chatEvents = [];
+  s.bridge.on('chat', (c) => chatEvents.push(c));
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], folderId: s.folder.id, background: true });
+  assert.ok(['queued', 'running'].includes(r.job.state), r.job.state);
+  assert.ok(r.job.chatId > 0, 'the new chat is made before the answer');
+  const listed = s.bridge.listChats(1).find((c) => c.id === r.job.chatId);
+  assert.ok(listed, 'in the chat list at once');
+  assert.deepEqual(listed.combining, { jobId: r.job.id, state: 'summarising', text: 'summarising…' });
+  assert.ok(s.folders.members(s.folder.id).includes(r.job.chatId), 'in its folder at once');
+  assert.ok(!s.store.chatById(a).archived, 'the originals stay until the end');
+  await settle();
+  const during = await s.tidy.view(1);
+  assert.equal(during.groups[0].job.text, 'Summarising 2 chats…');
+  assert.equal(during.activity.text, 'Combining 1 group…');
+  assert.ok(events.length >= 1, 'progress comes as tidy events');
+  // Pressed again (another device, a double tap): the same job.
+  assert.equal((await s.tidy.combine(1, g.id, { chatIds: [a, b], background: true })).job.id, r.job.id);
+  await assert.rejects(s.tidy.dismiss(1, g.id), (e) => e.status === 409);
+  release();
+  await until(() => s.tidy.jobRow(r.job.id).state === 'done');
+  await settle();
+  const made = s.store.chatById(r.job.chatId);
+  assert.ok(s.store.chatById(a).archived && s.store.chatById(b).archived);
+  assert.match(s.store.messagesBefore(made.id, 0, 10)[0].text, /About Flights to Golvik/, 'the first message now has the digests');
+  assert.match(made.meeting_context, /About Flights to Golvik/, 'and so does what the bot gets');
+  assert.equal(s.bridge.chatView(made).combining, null);
+  assert.ok(chatEvents.some((c) => c.id === made.id && c.combining === null), 'the list hears it is done');
+  const after = await s.tidy.view(1);
+  assert.equal(after.groups[0].job.state, 'done');
+  assert.equal(after.groups[0].job.chatId, made.id);
+  assert.ok(after.groups[0].job.combine.undo.question, 'Undo from the row');
+  assert.equal(after.activity.text, 'Combined 1 group');
+});
+
+test('combine all: one "Before combining" for every group, then one job per group; groups decided meanwhile are skipped', async () => {
+  const s = setup({ verify: byTopic });
+  s.oc.connect();
+  await settle();
+  const { a, b, c, l1, l2, lamp, trips } = await twoGroups(s);
+  assert.ok(lamp && trips);
+  await s.bridge.updateChat(a, { pinned: true }, 1);
+  s.oc.cronJobs = [{ id: 'job1', name: 'Bulb restock', enabled: true, sessionTarget: `session:${s.store.chatById(l1).session_key}` }];
+  const ask = [{ id: trips.id, chatIds: [a, b, c] }, { id: lamp.id, chatIds: [l1, l2] }];
+  await assert.rejects(s.tidy.combineAll(1, { groups: ask }), (e) => {
+    assert.equal(e.status, 409);
+    assert.equal(e.body.title, 'Before combining');
+    assert.deepEqual(e.body.confirm.map((x) => [x.token, x.groupId]).sort(), [[`automation:${l1}`, lamp.id], [`pinned:${a}`, trips.id]].sort());
+    assert.match(e.body.text, /2 chats need your OK before 2 groups are combined/);
+    return true;
+  });
+  assert.ok(!s.store.chatById(a).archived && s.oc.cronJobs[0].sessionTarget.includes(s.store.chatById(l1).session_key), 'nothing changed');
+  const r = await s.tidy.combineAll(1, { groups: ask, folderId: s.folder.id, confirm: [`pinned:${a}`, `automation:${l1}`], clientKey: 'all-1' });
+  assert.equal(r.jobs.length, 2);
+  assert.ok(r.jobs.every((j) => j.chatId > 0), 'both new chats listed at once');
+  // The same tap again: the same jobs.
+  assert.deepEqual((await s.tidy.combineAll(1, { groups: ask, clientKey: 'all-1' })).jobs.map((j) => j.id), r.jobs.map((j) => j.id));
+  await until(() => r.jobs.every((j) => s.tidy.jobRow(j.id).state === 'done'));
+  await settle();
+  assert.ok([a, b, c, l1, l2].every((id) => s.store.chatById(id).archived));
+  assert.ok(!s.store.chatById(a).pinned);
+  const lampChat = s.store.chatById(r.jobs.find((j) => j.groupId === lamp.id).chatId);
+  assert.equal(s.oc.cronJobs[0].sessionTarget, `session:${lampChat.session_key}`, 'the automation moved with its OK');
+  const v = await s.tidy.view(1);
+  assert.deepEqual(v.groups.map((g) => g.job.state), ['done', 'done']);
+  assert.equal(v.activity.text, 'Combined 2 groups');
+  // Decided meanwhile: skipped, said so.
+  await assert.rejects(s.tidy.combineAll(1, { groups: ask }), (e) => e.status === 409 && /already combined/.test(e.message));
+});
+
+test('combine all: a chat held back anywhere refuses the lot before anything changes', async () => {
+  const s = setup({ verify: byTopic });
+  s.oc.connect();
+  await settle();
+  const { a, b, l1, l2, lamp, trips } = await twoGroups(s);
+  s.oc.cronJobs = [{ id: 'w', name: 'Watchdog', enabled: true, sessionTarget: 'current', sessionKey: s.store.chatById(l2).session_key }];
+  await assert.rejects(s.tidy.combineAll(1, { groups: [{ id: trips.id, chatIds: [a, b] }, { id: lamp.id, chatIds: [l1, l2] }] }),
+    (e) => e.status === 409 && e.body.blocked[0].chatId === l2 && e.body.blocked[0].groupId === lamp.id && /Uncheck it/.test(e.message));
+  assert.equal(s.store.db.prepare('SELECT COUNT(*) AS n FROM tidy_jobs').get().n, 0);
+  assert.ok(!s.store.chatById(a).archived);
+});
+
+test('a combine that fails puts everything back, says why on its group, and Retry finishes it', async () => {
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  await s.bridge.updateChat(b, { pinned: true }, 1);
+  s.oc.cronJobs = [{ id: 'job1', name: 'Check', enabled: true, sessionTarget: `session:${s.store.chatById(a).session_key}` }];
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const before = s.store.chats(1).filter((c) => !c.deleted).length;
+  s.oc.failCronUpdate = 'nope';
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], confirm: [`automation:${a}`, `pinned:${b}`], background: true });
+  await until(() => s.tidy.jobRow(r.job.id).state === 'failed');
+  await settle();
+  assert.ok(!s.store.chatById(a).archived && !s.store.chatById(b).archived && s.store.chatById(b).pinned, 'the chats as they were');
+  assert.equal(s.store.chats(1).filter((c) => !c.deleted).length, before, 'the new chat is gone again');
+  const v = await s.tidy.view(1);
+  assert.equal(v.groups.length, 1);
+  assert.equal(v.groups[0].job.state, 'failed');
+  assert.match(v.groups[0].job.text, /^Couldn’t combine: The automations could not be moved \(nope\)\. Nothing was lost/);
+  assert.equal(v.groups[0].job.retryLabel, 'Retry');
+  assert.equal(v.groups[0].chats.length, 3, 'the group as it is now, ticks and all');
+  assert.match(v.activity.text, /1 group couldn’t be combined/);
+  delete s.oc.failCronUpdate;
+  const again = await s.tidy.retry(1, r.job.id);
+  assert.equal(again.job.id, r.job.id);
+  await until(() => s.tidy.jobRow(r.job.id).state === 'done');
+  assert.ok(s.store.chatById(a).archived && s.store.chatById(b).archived);
+  assert.equal(s.store.chats(1).filter((c) => !c.deleted).length, before + 1, 'one new chat, not two');
+});
+
+test('a combine that fails while archiving brings back the chats it had archived, and their pins', async () => {
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  await s.bridge.updateChat(a, { pinned: true }, 1);
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const real = s.bridge.updateChat.bind(s.bridge);
+  s.bridge.updateChat = async (id, fields, u) => {
+    if (id === b && fields.archived === true) throw Object.assign(new Error('disk full'), { status: 500 });
+    return real(id, fields, u);
+  };
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], confirm: [`pinned:${a}`], background: true });
+  await until(() => s.tidy.jobRow(r.job.id).state === 'failed');
+  s.bridge.updateChat = real;
+  assert.ok(!s.store.chatById(a).archived, 'the chat archived before the failure is back');
+  assert.ok(s.store.chatById(a).pinned, 'with its pin');
+  assert.equal(s.store.db.prepare('SELECT COUNT(*) AS n FROM tidy_combines WHERE undone_at = 0').get().n, 0);
+  assert.equal((await s.tidy.view(1)).groups[0].job.state, 'failed');
+});
+
+test('a failed combine keeps the new chat when he already wrote in it', async () => {
+  let fail;
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  s.oc.cronJobs = [{ id: 'job1', name: 'Check', enabled: true, sessionTarget: `session:${s.store.chatById(a).session_key}` }];
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const gate = new Promise((r) => { fail = r; });
+  const real = s.tidy.ask;
+  s.tidy.ask = async (...x) => { if (x[3].purpose === 'digest') await gate; return real(...x); };
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], confirm: [`automation:${a}`], background: true });
+  s.store.addMessage(r.job.chatId, { role: 'user', text: 'and the ferry?' });
+  s.oc.failCronUpdate = 'nope';
+  fail();
+  await until(() => s.tidy.jobRow(r.job.id).state === 'failed');
+  assert.ok(s.store.chatById(r.job.chatId), 'kept: it has his message');
+  assert.ok(!s.store.chatById(a).archived);
+});
+
+test('the bot away while automations move: the job waits, says so, and goes on when it is back', async () => {
+  const s = setup({ retryMs: 20 });
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  s.oc.cronJobs = [{ id: 'job1', name: 'Check', enabled: true, sessionTarget: `session:${s.store.chatById(a).session_key}` }];
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], confirm: [`automation:${a}`], background: true });
+  s.oc.disconnect();
+  await until(() => JSON.parse(s.tidy.jobRow(r.job.id).progress).waitingSince > 0);
+  assert.equal((await s.tidy.view(1)).groups[0].job.text, 'Waiting for the bot to come back…');
+  assert.ok(!s.store.chatById(a).archived);
+  s.oc.connect();
+  await until(() => s.tidy.jobRow(r.job.id).state === 'done');
+  assert.ok(s.store.chatById(a).archived);
+  s.tidy.stop();
+});
+
+test('a gateway restart mid-combine goes on where it stopped: one new chat, digests not made twice', async () => {
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  s.oc.cronJobs = [{ id: 'job1', name: 'Check', enabled: true, sessionTarget: `session:${s.store.chatById(a).session_key}` }];
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  // The first gateway: one digest comes back, the second never does (it is stopped there).
+  let n = 0;
+  const real = s.tidy.ask;
+  s.tidy.ask = async (...x) => { if (x[3].purpose === 'digest' && n++ > 0) return new Promise(() => {}); return real(...x); };
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], confirm: [`automation:${a}`], background: true });
+  await until(() => Object.keys(JSON.parse(s.tidy.jobRow(r.job.id).progress).digests).length === 1);
+  s.tidy.stop();
+  // The next gateway on the same database.
+  const digests = [];
+  const ask2 = async (system, text, schema, opts) => { if (opts.purpose === 'digest') digests.push(text); return s.ask(system, text, schema, opts); };
+  const t2 = new Tidy({ store: s.store, bridge: s.bridge, folders: s.folders, config: s.config, ask: ask2, embed: s.embed, retryMs: 5 });
+  t2.start({ firstDelayMs: 3600_000, everyMs: 3600_000 });
+  await until(() => t2.jobRow(r.job.id).state === 'done');
+  assert.equal(digests.length, 1, 'only the digest still missing');
+  assert.equal(s.store.chats(1).filter((c) => !c.deleted && c.source_chat_ids).length, 1, 'one new chat');
+  assert.equal(s.oc.cronJobs[0].sessionTarget, `session:${s.store.chatById(r.job.chatId).session_key}`);
+  assert.ok(s.store.chatById(a).archived && s.store.chatById(b).archived);
+  assert.equal(s.store.db.prepare('SELECT COUNT(*) AS n FROM tidy_combines').get().n, 1);
+  t2.stop();
+});
+
+test('undo of a combine done in the background: the row goes, the group comes back', async () => {
+  const s = setup();
+  s.oc.connect();
+  await settle();
+  const { a, b } = await golvik(s);
+  await s.tidy.compute(1);
+  const g = (await s.tidy.view(1)).groups[0];
+  const r = await s.tidy.combine(1, g.id, { chatIds: [a, b], background: true });
+  await until(() => s.tidy.jobRow(r.job.id).state === 'done');
+  const job = (await s.tidy.view(1)).groups[0].job;
+  await s.tidy.undo(1, job.combineId);
+  const v = await s.tidy.view(1);
+  assert.equal(v.groups.length, 1);
+  assert.equal(v.groups[0].job, null, 'a plain suggestion again');
+  assert.deepEqual(v.jobs, []);
+  assert.equal(v.activity, null);
+});
+
 // ---------------------------------------------------------------- the hint
 
 test('a new chat whose first message matches a recent chat gets a "continue there?" hint; continuing moves it', async () => {
@@ -426,6 +696,56 @@ test('HTTP: the view, combine with confirmations as 409, a chat started in a fol
   assert.equal(bad.statusCode, 200, 'an unknown folder does not stop the chat');
   const dismissed = await app.inject({ method: 'POST', url: `/api/v1/tidy/groups/${g.id}/dismiss`, headers: h });
   assert.deepEqual(dismissed.json().groups, []);
+  await app.close();
+});
+
+test('HTTP: Combine in the background, Combine all, a job, Retry and dismissing a failed one', async () => {
+  const SECRET = Buffer.from('12345678901234567890');
+  const s = setup({ verify: byTopic });
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex') });
+  const auth = new Auth({ db: s.store.db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const app = buildServer({ config, auth, bridge: s.bridge, store: s.store, folders: s.folders, tidy: s.tidy });
+  s.oc.connect();
+  await settle();
+  const login = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)), deviceName: 'Pixel' } });
+  const h = { authorization: `Bearer ${login.json().token}` };
+  const { a, b, c, l1, l2, lamp, trips } = await twoGroups(s);
+  await s.bridge.updateChat(l1, { pinned: true }, 1);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const real = s.tidy.ask;
+  s.tidy.ask = async (...x) => { if (x[3].purpose === 'digest') await gate; return real(...x); };
+  const one = await app.inject({ method: 'POST', url: `/api/v1/tidy/groups/${trips.id}/combine`, headers: h, payload: { chatIds: [a, b, c], folderId: s.folder.id, background: true } });
+  assert.equal(one.statusCode, 200, one.body);
+  assert.ok(one.json().job.id && one.json().view.groups.find((x) => x.id === trips.id).job);
+  const chats = (await app.inject({ url: '/api/v1/chats', headers: h })).json();
+  const list = chats.chats || chats;
+  assert.equal(list.find((x) => x.id === one.json().job.chatId).combining.text, 'summarising…');
+  const no = await app.inject({ method: 'POST', url: '/api/v1/tidy/combine-all', headers: h, payload: { groups: [{ id: trips.id, chatIds: [a, b, c] }, { id: lamp.id, chatIds: [l1, l2] }] } });
+  assert.equal(no.statusCode, 409);
+  assert.deepEqual(no.json().confirm.map((x) => x.token), [`pinned:${l1}`], 'the group already under way is not asked about again');
+  const yes = await app.inject({ method: 'POST', url: '/api/v1/tidy/combine-all', headers: h, payload: { groups: [{ id: trips.id, chatIds: [a, b, c] }, { id: lamp.id, chatIds: [l1, l2] }], confirm: [`pinned:${l1}`], folderId: s.folder.id } });
+  assert.equal(yes.statusCode, 200, yes.body);
+  assert.deepEqual(yes.json().jobs.map((j) => j.groupId).sort(), [trips.id, lamp.id].sort());
+  assert.equal(yes.json().jobs.find((j) => j.groupId === trips.id).id, one.json().job.id, 'the one under way, not a second');
+  const lampJob = yes.json().jobs.find((j) => j.groupId === lamp.id);
+  release();
+  await until(() => s.tidy.jobRow(lampJob.id).state === 'done' && s.tidy.jobRow(one.json().job.id).state === 'done');
+  const polled = await app.inject({ url: `/api/v1/tidy/jobs/${lampJob.id}`, headers: h });
+  assert.equal(polled.json().job.state, 'done');
+  assert.equal((await app.inject({ url: '/api/v1/tidy/jobs/9999', headers: h })).statusCode, 404);
+  // Undo the lamp, then make it fail, dismiss the failure, retry is gone.
+  await app.inject({ method: 'POST', url: `/api/v1/tidy/combines/${polled.json().job.combineId}/undo`, headers: h, payload: {} });
+  s.oc.failCronUpdate = 'nope';
+  s.oc.cronJobs = [{ id: 'j', name: 'Bulb restock', enabled: true, sessionTarget: `session:${s.store.chatById(l2).session_key}` }];
+  const f = await app.inject({ method: 'POST', url: `/api/v1/tidy/groups/${lamp.id}/combine`, headers: h, payload: { chatIds: [l1, l2], confirm: [`pinned:${l1}`, `automation:${l2}`], background: true } });
+  await until(() => s.tidy.jobRow(f.json().job.id).state === 'failed');
+  const gone = await app.inject({ method: 'POST', url: `/api/v1/tidy/jobs/${f.json().job.id}/dismiss`, headers: h });
+  assert.equal(gone.statusCode, 200, gone.body);
+  assert.equal(gone.json().groups.find((x) => x.id === lamp.id).job, null);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/v1/tidy/jobs/${f.json().job.id}/retry`, headers: h })).statusCode, 404);
   await app.close();
 });
 

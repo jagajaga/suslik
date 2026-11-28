@@ -897,8 +897,28 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/tidy/groups/:id/dismiss', async (req) => needTidy().dismiss(req.device.user_id, req.params.id));
     api.post('/api/v1/tidy/groups/:id/combine', async (req) => {
       const b = req.body || {};
-      return needTidy().combine(req.device.user_id, req.params.id, { chatIds: b.chatIds, folderId: b.folderId ?? null, confirm: b.confirm || [], clientKey: b.clientKey || req.headers['idempotency-key'] || '' });
+      const t = needTidy();
+      const r = await t.combine(req.device.user_id, req.params.id, { chatIds: b.chatIds, folderId: b.folderId ?? null, confirm: b.confirm || [], clientKey: b.clientKey || req.headers['idempotency-key'] || '', background: b.background === true });
+      return b.background === true ? { ...r, view: await t.view(req.device.user_id) } : r;
     });
+    // Combine all: every listed group with its ticks, one background job each (409: one list to confirm for all).
+    api.post('/api/v1/tidy/combine-all', async (req) => {
+      const b = req.body || {};
+      const t = needTidy();
+      const r = await t.combineAll(req.device.user_id, { groups: b.groups, folderId: b.folderId ?? null, confirm: b.confirm || [], clientKey: b.clientKey || req.headers['idempotency-key'] || '' });
+      return { ...r, view: await t.view(req.device.user_id) };
+    });
+    api.get('/api/v1/tidy/jobs/:id', async (req) => {
+      const t = needTidy();
+      const job = t.jobRow(req.params.id);
+      if (!job || job.user_id !== req.device.user_id) throw new TidyError(404, 'No such job');
+      return { job: t.jobJson(job) };
+    });
+    api.post('/api/v1/tidy/jobs/:id/retry', async (req) => {
+      const t = needTidy();
+      return { ...(await t.retry(req.device.user_id, req.params.id)), view: await t.view(req.device.user_id) };
+    });
+    api.post('/api/v1/tidy/jobs/:id/dismiss', async (req) => needTidy().dismissJob(req.device.user_id, req.params.id));
     api.post('/api/v1/tidy/combines/:id/undo', async (req) => needTidy().undo(req.device.user_id, req.params.id, { keepNew: (req.body || {}).keepNew === true }));
     api.post('/api/v1/tidy/hints/:chatId/continue', async (req) => needTidy().continueHint(req.device.user_id, req.params.chatId, { clientId: (req.body || {}).clientId || '' }));
     api.post('/api/v1/tidy/hints/:chatId/dismiss', async (req) => needTidy().dismissHint(req.device.user_id, req.params.chatId));

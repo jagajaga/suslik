@@ -13,7 +13,9 @@
 //                sets mostly inside it are never offered again. Nothing is combined by itself.
 //   combine      one new chat whose first message is a compact digest per source chat (chat-merge.js: summary, decided,
 //                open, files, a link to the original), in the folder it was combined from. The originals are archived,
-//                never deleted. Undo restores them and removes or keeps the new chat (the owner says which).
+//                never deleted. Undo restores them and removes or keeps the new chat (the owner says which). Combine
+//                (one group) and Combine all (every group listed, one confirmation for all) answer at once: each group
+//                is a background job (tidy_jobs) that survives a restart; its new chat is listed at once, "summarising…".
 //   held back    a chat in a live call or with background work running is never combined. An enabled OpenClaw
 //                automation bound to a chat's session is either moved to the new chat (sessionTarget "session:<key>"
 //                jobs, only with the owner's confirmation) or, when it cannot be moved (bound to the conversation that
@@ -23,7 +25,7 @@
 //                which, embeddings first, then one cheap model check) gets a dismissible "continue in …?" hint.
 //
 // Wording the apps show (headlines, reasons, what holds a chat back, the questions to confirm) comes from here.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Budget, SerialQueue, AiError } from './ai.js';
 import { claudeMessages, hasClaude } from './claude.js';
 import { isMainChat, displayTitle } from './chat-look.js';
@@ -78,6 +80,30 @@ CREATE TABLE IF NOT EXISTS tidy_hints (
   folder_id INTEGER NOT NULL DEFAULT 0,
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tidy_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  client_key TEXT NOT NULL DEFAULT '',
+  batch TEXT NOT NULL DEFAULT '',             -- the Combine all it came with ('' alone)
+  chat_ids TEXT NOT NULL,                     -- JSON: the chats to combine, in the group's order
+  title TEXT NOT NULL DEFAULT '',             -- the new chat's name
+  snapshot TEXT NOT NULL DEFAULT '{}',        -- JSON: the group as the sheet showed it (its row while combining)
+  state TEXT NOT NULL DEFAULT 'queued',       -- queued | running | done | failed
+  step TEXT NOT NULL DEFAULT 'queued',        -- queued | summarising | automations | archiving | done
+  chat_id INTEGER NOT NULL DEFAULT 0,         -- the new chat, once made
+  seed_id INTEGER NOT NULL DEFAULT 0,         -- its first message (the digests)
+  progress TEXT NOT NULL DEFAULT '{}',        -- JSON: what is done (digests, automations moved, chats archived, pins)
+  combine_id INTEGER NOT NULL DEFAULT 0,      -- tidy_combines, once done (Undo)
+  error TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,          -- dismissed, retried as another, or undone: not shown
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tidy_jobs_user ON tidy_jobs (user_id, hidden, state);
+CREATE INDEX IF NOT EXISTS tidy_jobs_chat ON tidy_jobs (chat_id);
+CREATE INDEX IF NOT EXISTS tidy_jobs_group ON tidy_jobs (group_id);
 CREATE TABLE IF NOT EXISTS tidy_state (
   user_id INTEGER PRIMARY KEY,
   computed_at INTEGER NOT NULL DEFAULT 0
@@ -99,6 +125,10 @@ export const HINT_RECENT_SEC = 21 * 24 * 3600;
 export const HINT_SIM = 0.72;
 /** The hint is looked for only in a chat this young (its first message). */
 export const HINT_NEW_SEC = 15 * 60;
+/** A finished combine stays in its group's place (Combined into … · Open · Undo) this long, then only in Recent. */
+export const DONE_SHOW_SEC = 10 * 60;
+/** A combine waits this long for the bot to come back (it moves automations) before it gives up and puts all back. */
+export const BOT_WAIT_SEC = 10 * 60;
 /** Cron jobs are read from OpenClaw at most this often for the view (always fresh before combining). */
 const CRON_TTL_MS = 60_000;
 
@@ -293,7 +323,7 @@ export class Tidy {
    * @param ask      (system, text, schema, {maxTokens, purpose, userId}) => model text; injectable for tests
    * @param embed    (texts) => [Float32Array|number[]]; injectable for tests, else the embedder at config.tidy.embedderUrl
    */
-  constructor ({ store, bridge, folders = null, config = null, fetch: fetchImpl = globalThis.fetch, log = () => {}, ask = null, embed = null }) {
+  constructor ({ store, bridge, folders = null, config = null, fetch: fetchImpl = globalThis.fetch, log = () => {}, ask = null, embed = null, retryMs = 5_000 }) {
     this.store = store;
     this.db = store.db;
     this.bridge = bridge;
@@ -309,10 +339,14 @@ export class Tidy {
     this.injected = !!(ask && embed);
     this.queue = new SerialQueue((key) => this.job(key), log);
     this.cron = { at: 0, jobs: [] };
-    this.inFlight = new Map();
+    this.jobs = new SerialQueue((key) => this.runJob(key), log);
+    this.waiters = new Map();
+    this.retryTimers = new Set();
+    this.retryMs = retryMs;
     this.onMessage = (m) => { if (m?.role === 'user') this.noteFirstMessage(m.chatId); };
     bridge?.on?.('message', this.onMessage);
     if (bridge) bridge.tidyHint = (chatId) => this.hintJson(chatId);
+    if (bridge) bridge.tidyCombining = (chatId) => this.combiningJson(chatId);
   }
 
   get enabled () { return this.injected || (!!this.embedderUrl && hasClaude(this.ai, 1)); }
@@ -339,11 +373,22 @@ export class Tidy {
   /** The chats Tidy looks at: the account's own, alive, not archived, not the main chat, with real turns. */
   candidates (userId) {
     const out = [];
+    const busy = this.busyChats(userId);
     for (const c of this.store.chats(userId)) {
-      if (c.deleted || c.archived || isMainChat(c)) continue;
+      if (c.deleted || c.archived || isMainChat(c) || busy.has(c.id)) continue;
       const turns = realTurns(this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id').all(c.id));
       if (!turns.length) continue;
       out.push({ chat: c, turns, title: displayTitle(c) });
+    }
+    return out;
+  }
+
+  /** The chats a combine under way is making or combining: left alone until it is done. */
+  busyChats (userId) {
+    const out = new Set();
+    for (const j of this.db.prepare("SELECT chat_id, chat_ids FROM tidy_jobs WHERE user_id = ? AND hidden = 0 AND state IN ('queued', 'running')").all(userId)) {
+      out.add(j.chat_id);
+      for (const id of JSON.parse(j.chat_ids)) out.add(id);
     }
     return out;
   }
@@ -439,7 +484,7 @@ export class Tidy {
           const set = new Set(g.ids);
           const overlapping = this.db.prepare("SELECT id, chat_ids FROM tidy_groups WHERE user_id = ? AND status = 'pending'").all(userId)
             .filter((p) => JSON.parse(p.chat_ids).some((id) => set.has(id)));
-          if (overlapping.some((p) => !JSON.parse(p.chat_ids).every((id) => set.has(id)))) continue;
+          if (overlapping.some((p) => !JSON.parse(p.chat_ids).every((id) => set.has(id)) || this.activeJob(p.id))) continue;
           for (const p of overlapping) this.db.prepare("UPDATE tidy_groups SET status = 'replaced', decided_at = ? WHERE id = ?").run(nowSec(), p.id);
           const gk = keyOf(g.ids);
           const ordered = [...g.ids].sort((a, b) => (vec.get(b).chat.updated_at - vec.get(a).chat.updated_at));
@@ -542,14 +587,54 @@ export class Tidy {
     return this.viewWith(userId, jobs);
   }
 
+  folderSets (userId) {
+    return this.folderRows(userId).map((f) => ({ id: f.id, members: new Set(this.folderMembers(f.id)) }));
+  }
+
+  /** The combine jobs the sheet shows: under way, failed (until retried or dismissed), done in the last DONE_SHOW_SEC. */
+  shownJobs (userId, now = nowSec()) {
+    return this.db.prepare(`SELECT * FROM tidy_jobs WHERE user_id = ? AND hidden = 0
+      AND (state IN ('queued', 'running', 'failed') OR (state = 'done' AND updated_at >= ?)) ORDER BY id`).all(userId, now - DONE_SHOW_SEC);
+  }
+
   viewWith (userId, jobs) {
-    const folders = this.folderRows(userId).map((f) => ({ id: f.id, members: new Set(this.folderMembers(f.id)) }));
-    const groups = this.db.prepare("SELECT * FROM tidy_groups WHERE user_id = ? AND status = 'pending' ORDER BY score DESC, id").all(userId)
-      .map((g) => this.groupJson(g, { jobs, folders })).filter(Boolean);
-    const recent = this.db.prepare('SELECT * FROM tidy_combines WHERE user_id = ? AND undone_at = 0 AND created_at >= ? ORDER BY id DESC').all(userId, nowSec() - UNDO_SEC)
-      .map((r) => this.combineJson(r)).filter(Boolean);
+    const now = nowSec();
+    const folders = this.folderSets(userId);
+    const shown = this.shownJobs(userId, now);
+    const byGroup = new Map(shown.map((j) => [j.group_id, j]));          // the newest job of each group
+    const groups = [];
+    // Pending groups, and those combined a moment ago (in their place, as "Combined into …"), in one order.
+    for (const g of this.db.prepare("SELECT * FROM tidy_groups WHERE user_id = ? AND status IN ('pending', 'combined') ORDER BY score DESC, id").all(userId)) {
+      const job = byGroup.get(g.id);
+      if (g.status !== 'pending' && job?.state !== 'done') continue;
+      // Under way or done: the group as it was when Combine was pressed (its chats are being archived). Else as now.
+      let json = !job || job.state === 'failed' ? this.groupJson(g, { jobs, folders, now }) : null;
+      if (!json && job) json = JSON.parse(job.snapshot || '{}');
+      if (!json?.id) continue;
+      groups.push({ ...json, job: job ? this.jobJson(job) : null });
+    }
+    const inPlace = new Set(shown.filter((j) => j.state === 'done' && j.combine_id).map((j) => j.combine_id));
+    const recent = this.db.prepare('SELECT * FROM tidy_combines WHERE user_id = ? AND undone_at = 0 AND created_at >= ? ORDER BY id DESC').all(userId, now - UNDO_SEC)
+      .filter((r) => !inPlace.has(r.id)).map((r) => this.combineJson(r)).filter(Boolean);
     const st = this.db.prepare('SELECT computed_at FROM tidy_state WHERE user_id = ?').get(userId);
-    return { groups, recent, computedAt: st?.computed_at || 0, computing: this.queue.has(`compute:${userId}`) };
+    return { groups, recent, jobs: shown.map((j) => this.jobJson(j)), activity: this.activity(shown, now), computedAt: st?.computed_at || 0, computing: this.queue.has(`compute:${userId}`) };
+  }
+
+  /**
+   * The small indicator the apps show while the sheet is closed: combines under way, failed ones, or (a minute after
+   * the last one finished) how many were combined. null when there is nothing to say.
+   */
+  activity (shown, now = nowSec()) {
+    const active = shown.filter((j) => j.state === 'queued' || j.state === 'running').length;
+    const failed = shown.filter((j) => j.state === 'failed').length;
+    const done = shown.filter((j) => j.state === 'done' && j.updated_at >= now - 60).length;
+    if (!active && !failed && !done) return null;
+    const parts = [];
+    if (active) parts.push(`Combining ${plural(active, 'group', 'groups')}…`);
+    if (done && active) parts.push(`${done} done`);
+    if (!active && done) parts.push(`Combined ${plural(done, 'group', 'groups')}`);
+    if (failed) parts.push(`${plural(failed, 'group', 'groups')} couldn’t be combined`);
+    return { active, failed, done, text: parts.join(' · ') };
   }
 
   combineJson (r) {
@@ -586,7 +671,9 @@ export class Tidy {
   /** "Not these": remembered, so this set (and sets mostly inside it) is not suggested again. */
   async dismiss (userId, groupId) {
     const g = this.requireGroup(userId, groupId);
+    if (this.activeJob(g.id)) throw new TidyError(409, 'These chats are being combined right now');
     if (g.status === 'pending') this.db.prepare("UPDATE tidy_groups SET status = 'dismissed', decided_at = ? WHERE id = ?").run(nowSec(), g.id);
+    this.db.prepare("UPDATE tidy_jobs SET hidden = 1 WHERE group_id = ? AND state = 'failed'").run(g.id);
     await this.emit(userId);
     return this.view(userId);
   }
@@ -603,25 +690,22 @@ export class Tidy {
     }
   }
 
-  /**
-   * Combine: `chatIds` (the checked ones, two or more of the group), `folderId` (where it was opened; the new chat goes
-   * there), `confirm` (the tokens of what the owner agreed to: moving automations, archiving pinned chats). Refused
-   * (409, with what to confirm) while anything is unconfirmed or blocked. Idempotent per `clientKey`.
-   */
-  async combine (userId, groupId, { chatIds, folderId = null, confirm = [], clientKey = '' } = {}) {
-    const ck = String(clientKey || '').slice(0, 64);
-    if (ck) {
-      const prior = this.db.prepare('SELECT * FROM tidy_combines WHERE user_id = ? AND client_key = ?').get(userId, ck);
-      if (prior) return { combine: this.combineJson(prior), chat: this.bridge.chatView(this.store.chatById(prior.chat_id)), reused: true };
-    }
-    const flight = `${userId}:${groupId}`;
-    if (this.inFlight.has(flight)) return this.inFlight.get(flight);
-    const p = this.combineOnce(userId, groupId, { chatIds, folderId, confirm, clientKey: ck }).finally(() => this.inFlight.delete(flight));
-    this.inFlight.set(flight, p);
-    return p;
-  }
+  // ------------------------------------------------------------------ combining, as background jobs
+  //
+  // Combine (one group) and Combine all (every group listed) answer at once: what the owner asked is checked (blocked
+  // chats, what he must confirm: 409 before anything changes), then one job per group is stored (tidy_jobs) and its new
+  // chat made right away, so it is in the list with "summarising…" while the rest runs here: the digests (the model;
+  // each kept as it comes), the automations (moved one by one, each noted), the originals archived (each noted), the
+  // combine recorded. Every step is noted in the job's row, so a gateway restart goes on where it stopped and nothing
+  // is done twice. A job that cannot finish puts everything back (the originals, their pins, the automations; the new
+  // chat goes unless he already wrote in it) and says why, with Retry. Each step change is a `tidy` event.
 
-  async combineOnce (userId, groupId, { chatIds, folderId, confirm, clientKey }) {
+  /**
+   * What combining `chatIds` of group `groupId` needs, without changing anything: the group, the chats, each one's
+   * state, the chats held back and the confirmations still missing (given `confirm`). Throws for what no confirmation
+   * fixes (unknown, decided, archived, fewer than two).
+   */
+  checkGroup (userId, groupId, chatIds, confirm, jobs) {
     const g = this.requireGroup(userId, groupId);
     if (g.status !== 'pending') throw new TidyError(409, g.status === 'combined' ? 'These chats were already combined' : 'This suggestion was turned down');
     const inGroup = new Set(JSON.parse(g.chat_ids));
@@ -631,80 +715,464 @@ export class Tidy {
     if (chats.some((c) => !c || c.deleted || c.user_id !== userId)) throw new TidyError(404, 'Chat not found');
     if (chats.some((c) => c.archived)) throw new TidyError(409, 'One of these chats is already archived');
     if (chats.length < 2) throw new TidyError(400, 'Pick two or more chats to combine');
-    if (!this.bridge.connected) throw new TidyError(503, 'The bot is not reachable right now. Combining needs it; try again in a minute.');
-    // Fresh: an automation made a minute ago must not be archived away.
-    const jobs = await this.cronJobs({ fresh: true });
     const states = chats.map((c) => ({ c, s: this.chatState(c, jobs) }));
-    const blocked = states.filter(({ s }) => s.state === 'blocked');
-    if (blocked.length) {
-      throw new TidyError(409, `“${displayTitle(blocked[0].c)}” can’t be combined now: ${blocked[0].s.note.charAt(0).toLowerCase()}${blocked[0].s.note.slice(1)}. Uncheck it.`,
-        { body: { blocked: blocked.map(({ c, s }) => ({ chatId: c.id, note: s.note })) } });
-    }
+    const blocked = states.filter(({ s }) => s.state === 'blocked').map(({ c, s }) => ({ chatId: c.id, groupId: g.id, note: s.note, title: displayTitle(c) }));
     const agreed = new Set(Array.isArray(confirm) ? confirm.map(String) : []);
-    const missing = states.flatMap(({ c, s }) => (s.confirm || []).filter((t) => !agreed.has(t)).map((t) => ({ token: t, chatId: c.id, text: `${displayTitle(c)}: ${s.note}` })));
-    if (missing.length) throw new TidyError(409, 'Confirm first', { body: { confirm: missing } });
+    const missing = states.flatMap(({ c, s }) => (s.confirm || []).filter((t) => !agreed.has(t))
+      .map((t) => ({ token: t, chatId: c.id, groupId: g.id, text: `${displayTitle(c)}: ${s.note}` })));
+    return { g, ids, chats, states, blocked, missing };
+  }
+
+  static blockedError (blocked) {
+    const b = blocked[0];
+    return new TidyError(409, `“${b.title}” can’t be combined now: ${b.note.charAt(0).toLowerCase()}${b.note.slice(1)}. Uncheck it.`,
+      { body: { blocked: blocked.map(({ chatId, groupId, note }) => ({ chatId, groupId, note })) } });
+  }
+
+  /** The active job of a group, if one is queued or running. */
+  activeJob (groupId) {
+    return this.db.prepare("SELECT * FROM tidy_jobs WHERE group_id = ? AND hidden = 0 AND state IN ('queued', 'running') ORDER BY id DESC LIMIT 1").get(groupId);
+  }
+
+  jobRow (id) { return this.db.prepare('SELECT * FROM tidy_jobs WHERE id = ?').get(Number(id)); }
+
+  /** Writes a job's changed fields (and its progress, when given) and tells the apps. */
+  saveJob (job, fields = {}, { emit = true } = {}) {
+    Object.assign(job, fields, { updated_at: nowSec() });
+    const progress = typeof job.progress === 'string' ? job.progress : JSON.stringify(job.progress);
+    this.db.prepare(`UPDATE tidy_jobs SET state = ?, step = ?, chat_id = ?, seed_id = ?, progress = ?, combine_id = ?, error = ?, attempts = ?,
+      hidden = ?, updated_at = ? WHERE id = ?`)
+      .run(job.state, job.step, job.chat_id, job.seed_id, progress, job.combine_id, job.error, job.attempts, job.hidden, job.updated_at, job.id);
+    if (emit) this.emitSoon(job.user_id);
+  }
+
+  /** One `tidy` event per tick, however many steps changed in it. */
+  emitSoon (userId) {
+    this.emitPending ??= new Set();
+    if (this.emitPending.has(userId)) return;
+    this.emitPending.add(userId);
+    setImmediate(() => { this.emitPending.delete(userId); this.emit(userId); });
+  }
+
+  progressOf (job) {
+    if (typeof job.progress === 'string') job.progress = JSON.parse(job.progress || '{}');
+    return job.progress;
+  }
+
+  /**
+   * Stores a job for one checked group and makes its new chat now (the list shows it at once); the rest runs in the
+   * background. A group with a job under way gets that job back; so does the same `clientKey`.
+   */
+  enqueue (userId, check, { folderId, confirm, clientKey, batch = '' }) {
+    const { g, ids, states } = check;
+    const running = this.activeJob(g.id);
+    if (running) return running;
+    if (clientKey) {
+      const prior = this.db.prepare('SELECT * FROM tidy_jobs WHERE user_id = ? AND client_key = ? ORDER BY id DESC LIMIT 1').get(userId, clientKey);
+      if (prior) return prior;
+    }
+    // A failed try of this group gives way to the new one.
+    this.db.prepare("UPDATE tidy_jobs SET hidden = 1 WHERE group_id = ? AND state = 'failed'").run(g.id);
     const folder = folderId != null ? this.db.prepare('SELECT id FROM folders WHERE id = ? AND user_id = ? AND deleted = 0').get(Number(folderId), userId) : null;
+    const snapshot = this.groupJson(g, { jobs: this.cron.jobs, folders: this.folderSets(userId) }) || { id: g.id, headline: headline(ids.length, g.about), title: g.title };
+    const toMove = states.flatMap(({ c, s }) => (s.automations || []).filter((j) => j.movable).map((j) => ({ id: j.id, name: j.name, from: c.session_key })));
+    const progress = { confirm: [...new Set((confirm || []).map(String))], toMove, moved: [], archived: [], digests: {}, folder: folder?.id ?? null };
+    const now = nowSec();
+    const r = this.db.prepare(`INSERT INTO tidy_jobs (user_id, group_id, client_key, batch, chat_ids, title, snapshot, progress, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(userId, g.id, clientKey || '', batch, JSON.stringify(ids), g.title.slice(0, 128), JSON.stringify(snapshot), JSON.stringify(progress), now, now);
+    const job = this.jobRow(r.lastInsertRowid);
+    try { this.makeChat(job); } catch (e) { this.log(`tidy job ${job.id}: making the chat: ${e.message}`); }
+    this.jobs.push(`job:${job.id}`);
+    this.emitSoon(userId);
+    return this.jobRow(job.id);
+  }
 
-    // Digests first (a few seconds, nothing changed yet).
-    const sources = await Promise.all(chats.map(async (c) => {
-      const messages = this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id').all(c.id);
-      return { id: c.id, title: displayTitle(c), messages, digest: await this.digest(userId, c, messages) };
-    }));
+  /**
+   * Combine one group: `chatIds` (the checked ones, two or more of the group), `folderId` (where it was opened; the new
+   * chat goes there), `confirm` (the tokens of what the owner agreed to: moving automations, archiving pinned chats).
+   * Refused (409, with what to confirm) while anything is unconfirmed or blocked; idempotent per `clientKey`. With
+   * `background` the answer is the job at once ({ job }); without it (older apps) it waits for the job and answers
+   * { combine, chat } as before.
+   */
+  async combine (userId, groupId, { chatIds, folderId = null, confirm = [], clientKey = '', background = false } = {}) {
+    const ck = String(clientKey || '').slice(0, 64);
+    if (ck) {
+      const prior = this.db.prepare('SELECT * FROM tidy_combines WHERE user_id = ? AND client_key = ?').get(userId, ck);
+      if (prior) {
+        const done = { combine: this.combineJson(prior), chat: this.bridge.chatView(this.store.chatById(prior.chat_id)), reused: true };
+        if (!background) return done;
+        const job = this.db.prepare('SELECT * FROM tidy_jobs WHERE combine_id = ?').get(prior.id);
+        return { job: job ? this.jobJson(job) : null, ...done };
+      }
+      const pj = this.db.prepare('SELECT * FROM tidy_jobs WHERE user_id = ? AND client_key = ? ORDER BY id DESC LIMIT 1').get(userId, ck);
+      if (pj) return background ? { job: this.jobJson(pj), reused: true } : this.waitFor(pj.id);
+    }
+    const running = this.activeJob(Number(groupId));
+    if (running && running.user_id === userId) return background ? { job: this.jobJson(running), reused: true } : this.waitFor(running.id);
+    // Fresh: an automation made a minute ago must not be archived away.
+    this.requireGroup(userId, groupId);
+    const jobs = await this.cronJobs({ fresh: true });
+    const check = this.checkGroup(userId, groupId, chatIds, confirm, jobs);
+    if (check.blocked.length) throw Tidy.blockedError(check.blocked);
+    if (check.missing.length) throw new TidyError(409, 'Confirm first', { body: { title: 'Before combining', confirm: check.missing } });
+    const job = this.enqueue(userId, check, { folderId, confirm, clientKey: ck });
+    return background ? { job: this.jobJson(job) } : this.waitFor(job.id);
+  }
+
+  /**
+   * Combine all: every group in `groups` ([{ id, chatIds }]: those listed, each with its ticks), one job each. Checked
+   * together first: chats held back anywhere refuse the lot (409 `blocked`); everything still to confirm in any of them
+   * comes back as ONE list (409 `confirm`, each with its groupId) for one "Before combining". Groups decided meanwhile
+   * (on another device) are skipped and named in `skipped`.
+   */
+  async combineAll (userId, { groups = [], folderId = null, confirm = [], clientKey = '' } = {}) {
+    const asked = (Array.isArray(groups) ? groups : []).map((x) => ({ id: Number(x?.id), chatIds: x?.chatIds })).filter((x) => x.id > 0);
+    if (!asked.length) throw new TidyError(400, 'Nothing to combine');
+    if (asked.length > 50) throw new TidyError(400, 'Too many groups at once');
+    const ck = String(clientKey || '').slice(0, 48);
+    if (ck) {
+      const prior = this.db.prepare('SELECT * FROM tidy_jobs WHERE user_id = ? AND batch = ? ORDER BY id').all(userId, ck);
+      if (prior.length) return { jobs: prior.map((j) => this.jobJson(j)), skipped: [], reused: true };
+    }
+    const jobs = await this.cronJobs({ fresh: true });
+    const checks = [];
+    const skipped = [];
+    const already = [];
+    for (const a of asked) {
+      const running = this.activeJob(a.id);
+      if (running && running.user_id === userId) { already.push(running); continue; }
+      try {
+        checks.push(this.checkGroup(userId, a.id, a.chatIds, confirm, jobs));
+      } catch (e) {
+        if (!(e instanceof TidyError) || e.status >= 500) throw e;
+        skipped.push({ groupId: a.id, error: e.message });
+      }
+    }
+    const blocked = checks.flatMap((c) => c.blocked);
+    if (blocked.length) throw Tidy.blockedError(blocked);
+    const missing = checks.flatMap((c) => c.missing);
+    if (missing.length) {
+      throw new TidyError(409, 'Confirm first', { body: {
+        title: 'Before combining',
+        text: `${plural(new Set(missing.map((m) => m.chatId)).size, 'chat needs', 'chats need')} your OK before ${plural(checks.length, 'group is', 'groups are')} combined:`,
+        confirm: missing,
+      } });
+    }
+    if (!checks.length && !already.length) throw new TidyError(409, skipped[0]?.error || 'Nothing to combine', { body: { skipped } });
+    const made = checks.map((c, i) => this.enqueue(userId, c, { folderId, confirm, clientKey: ck ? `${ck}:${i}` : '', batch: ck }));
+    this.log(`tidy: user ${userId} combine all: ${made.length} job(s)${skipped.length ? `, ${skipped.length} skipped` : ''}`);
+    return { jobs: [...already, ...made].map((j) => this.jobJson(this.jobRow(j.id))), skipped };
+  }
+
+  /** Retry a failed job from the start (what it put back stays put back). */
+  async retry (userId, jobId) {
+    const job = this.jobRow(jobId);
+    if (!job || job.user_id !== userId || job.hidden) throw new TidyError(404, 'Nothing to retry');
+    if (job.state !== 'failed') return { job: this.jobJson(job) };
+    const g = this.requireGroup(userId, job.group_id);
+    if (g.status !== 'pending') throw new TidyError(409, g.status === 'combined' ? 'These chats were already combined' : 'This suggestion was turned down');
+    const other = this.activeJob(g.id);
+    if (other) return { job: this.jobJson(other) };
+    const p = this.progressOf(job);
+    const cron = await this.cronJobs({ fresh: true });
+    const check = this.checkGroup(userId, g.id, JSON.parse(job.chat_ids), p.confirm, cron);
+    if (check.blocked.length) throw Tidy.blockedError(check.blocked);
+    if (check.missing.length) throw new TidyError(409, 'Confirm first', { body: { title: 'Before combining', confirm: check.missing } });
+    const toMove = check.states.flatMap(({ c, s }) => (s.automations || []).filter((j) => j.movable).map((j) => ({ id: j.id, name: j.name, from: c.session_key })));
+    this.saveJob(job, { state: 'queued', step: 'queued', chat_id: 0, seed_id: 0, combine_id: 0, error: '', attempts: 0,
+      progress: { ...p, toMove, moved: [], archived: [], pins: undefined, digests: p.digests || {}, waitingSince: 0 } });
+    try { this.makeChat(job); } catch (e) { this.log(`tidy job ${job.id}: making the chat: ${e.message}`); }
+    this.jobs.push(`job:${job.id}`);
+    return { job: this.jobJson(this.jobRow(job.id)) };
+  }
+
+  /** A failed (or finished) job's row leaves the sheet; the group shows as before. */
+  async dismissJob (userId, jobId) {
+    const job = this.jobRow(jobId);
+    if (!job || job.user_id !== userId) throw new TidyError(404, 'Nothing here');
+    if (job.state === 'queued' || job.state === 'running') throw new TidyError(409, 'Still combining');
+    this.saveJob(job, { hidden: 1 }, { emit: false });
+    await this.emit(userId);
+    return this.view(userId);
+  }
+
+  /** Resolves when job `id` is done ({ combine, chat }); rejects with why it failed (older apps wait for the answer). */
+  waitFor (id) {
+    const job = this.jobRow(id);
+    if (job?.state === 'done') return Promise.resolve(this.doneAnswer(job));
+    if (job?.state === 'failed') return Promise.reject(new TidyError(502, job.error || 'Combining failed'));
+    return new Promise((resolve, reject) => {
+      const list = this.waiters.get(id) || [];
+      list.push({ resolve, reject });
+      this.waiters.set(id, list);
+    });
+  }
+
+  settle (job) {
+    const list = this.waiters.get(job.id);
+    if (!list) return;
+    this.waiters.delete(job.id);
+    for (const w of list) {
+      if (job.state === 'done') w.resolve(this.doneAnswer(job));
+      else w.reject(new TidyError(job.status || 502, job.error || 'Combining failed'));
+    }
+  }
+
+  doneAnswer (job) {
+    const row = this.db.prepare('SELECT * FROM tidy_combines WHERE id = ?').get(job.combine_id);
+    return { combine: this.combineJson(row), chat: this.bridge.chatView(this.store.chatById(row.chat_id)) };
+  }
+
+  /** The sources as they are now, in the job's order (archived ones too: a restart can come after archiving some). */
+  jobChats (job) {
+    return JSON.parse(job.chat_ids).map((id) => this.store.chatById(id)).filter(Boolean);
+  }
+
+  /** Step 1, at once: the new chat, named, in its folders, with the plain digest (the owner's own questions) first. */
+  makeChat (job) {
+    if (job.chat_id && this.store.chatById(job.chat_id)) return;
+    const p = this.progressOf(job);
+    const chats = this.jobChats(job);
+    const sources = chats.map((c) => ({ id: c.id, title: displayTitle(c), messages: this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id').all(c.id), digest: null }));
     const ctx = buildDigestContext(sources);
-
-    // The new chat. With automations to move it needs its session now.
-    const view = await this.bridge.createChat('', userId);
-    let chat = this.store.updateChat(view.id, { title: g.title.slice(0, 128), title_locked: 1, source_chat_ids: JSON.stringify(ids), meeting_context: ctx.prompt });
+    const userId = job.user_id;
+    const chat = this.store.createChat({ sessionKey: `draft:${randomUUID()}`, sessionId: null, title: job.title, origin: 'app', userId });
+    this.store.updateChat(chat.id, { synced: 1, title_locked: 1, source_chat_ids: JSON.stringify(chats.map((c) => c.id)), meeting_context: ctx.prompt });
     const first = chats.find((c) => c.emoji || c.custom_emoji);
     if (first) this.store.updateChat(chat.id, { emoji: first.custom_emoji || first.emoji, category: first.category || '' });
     const seed = this.store.addMessage(chat.id, { role: 'assistant', text: ctx.message });
-    chat = this.store.updateChat(chat.id, { last_read_id: seed.id, updated_at: nowSec() });
-    const toMove = states.flatMap(({ c, s }) => (s.automations || []).filter((j) => j.movable).map((j) => ({ ...j, from: c.session_key })));
-    const moved = [];
-    try {
-      if (toMove.length) {
-        chat = await this.bridge.ensureSession(chat, null, g.title);
-        for (const j of toMove) {
-          await this.bridge.oc.request('cron.update', { id: j.id, patch: { sessionTarget: `session:${chat.session_key}` } });
-          moved.push({ id: j.id, name: j.name, from: j.from, to: chat.session_key });
-        }
-        // Checked, not assumed: archiving a session disables every job still bound to it.
-        this.cron.at = 0;
-        const after = await this.cronJobs({ fresh: true });
-        const stuck = chats.flatMap((c) => boundJobs(after, c.session_key));
-        if (stuck.length) throw new TidyError(502, `Automation “${stuck[0].name}” did not move, so nothing was combined`);
-      }
-    } catch (e) {
-      for (const m of moved.reverse()) {
-        await this.bridge.oc.request('cron.update', { id: m.id, patch: { sessionTarget: `session:${m.from}` } }).catch((x) => this.log(`tidy: moving ${m.id} back: ${x.message}`));
-      }
-      await this.bridge.deleteChat(chat.id, userId, { deleteTranscript: true }).catch(() => {});
-      this.cron.at = 0;
-      throw e instanceof TidyError ? e : new TidyError(502, `The automations could not be moved, so nothing was combined (${e.message})`);
-    }
-
-    // Archive the originals (never deleted); pinned ones lose their pin first.
-    const pins = [];
-    for (const c of chats) {
-      if (c.pinned) { pins.push(c.id); await this.bridge.updateChat(c.id, { pinned: false }, userId); }
-      await this.bridge.updateChat(c.id, { archived: true }, userId);
-    }
+    this.store.updateChat(chat.id, { last_read_id: seed.id, updated_at: nowSec() });
     const folderIds = [];
     for (const f of this.folderRows(userId)) {
       const mem = new Set(this.folderMembers(f.id));
-      if ((folder && f.id === folder.id) || chats.every((c) => mem.has(c.id))) folderIds.push(f.id);
+      if (f.id === p.folder || chats.every((c) => mem.has(c.id))) folderIds.push(f.id);
     }
     for (const fid of folderIds) this.folders?.addChat(userId, fid, chat.id, { emit: false });
-    const undo = { title: g.title, archived: ids, pins, moved, folders: folderIds };
-    const r = this.db.prepare('INSERT INTO tidy_combines (user_id, group_id, chat_id, client_key, undo, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(userId, g.id, chat.id, clientKey, JSON.stringify(undo), nowSec());
-    this.db.prepare("UPDATE tidy_groups SET status = 'combined', decided_at = ? WHERE id = ?").run(nowSec(), g.id);
+    p.folders = folderIds;
+    this.saveJob(job, { chat_id: chat.id, seed_id: seed.id, step: 'summarising', progress: p });
     this.bridge.emitChat(this.store.chatById(chat.id));
     this.folders?.emit(userId);
-    await this.emit(userId);
-    this.log(`tidy: user ${userId} combined chats ${ids.join(',')} into ${chat.id}${moved.length ? `, moved ${moved.length} automation(s)` : ''}`);
-    const row = this.db.prepare('SELECT * FROM tidy_combines WHERE id = ?').get(r.lastInsertRowid);
-    return { combine: this.combineJson(row), chat: this.bridge.chatView(this.store.chatById(chat.id)) };
+  }
+
+  /** The background part of job `key` ("job:<id>"): the steps not done yet, in order. */
+  async runJob (key) {
+    const job = this.jobRow(key.split(':')[1]);
+    if (!job || job.hidden || job.state === 'done' || job.state === 'failed') return;
+    this.saveJob(job, { state: 'running', attempts: job.attempts + 1 });
+    try {
+      this.makeChat(job);
+      if (job.step === 'summarising') await this.summarise(job);
+      if (job.step === 'automations') await this.moveAutomations(job);
+      if (job.step === 'archiving') await this.archive(job);
+      const p = this.progressOf(job);
+      p.waitingSince = 0;
+      this.saveJob(job, { state: 'done', step: 'done', error: '', progress: p });
+      this.log(`tidy: user ${job.user_id} combined chats ${JSON.parse(job.chat_ids).join(',')} into ${job.chat_id} (job ${job.id})${p.moved.length ? `, moved ${p.moved.length} automation(s)` : ''}`);
+      this.bridge.emitChat(this.store.chatById(job.chat_id));
+      this.folders?.emit(job.user_id);
+      this.settle(job);
+    } catch (e) {
+      const p = this.progressOf(job);
+      // The bot away (it moves automations): wait for it a while, saying so, before giving up.
+      if (e.status === 503 && (!p.waitingSince || nowSec() - p.waitingSince < BOT_WAIT_SEC)) {
+        p.waitingSince ||= nowSec();
+        this.saveJob(job, { state: 'running', progress: p });
+        const t = setTimeout(() => this.jobs.push(key), Math.min(60_000, this.retryMs * job.attempts));
+        t.unref?.();
+        this.retryTimers.add(t);
+        return;
+      }
+      this.log(`tidy job ${job.id}: ${e.message}; putting everything back`);
+      await this.putBack(job);
+      this.saveJob(job, { state: 'failed', error: clip(e.message, 300) });
+      job.status = e.status;
+      this.settle(job);
+    }
+  }
+
+  /** Step 2: each chat's digest (each kept as it comes), then the first message and the bot's context get them. */
+  async summarise (job) {
+    const p = this.progressOf(job);
+    const chats = this.jobChats(job);
+    const sources = await Promise.all(chats.map(async (c) => {
+      const messages = this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id').all(c.id);
+      if (!(String(c.id) in p.digests)) {
+        p.digests[String(c.id)] = await this.digest(job.user_id, c, messages);
+        this.saveJob(job, { progress: p }, { emit: false });
+      }
+      return { id: c.id, title: displayTitle(c), messages, digest: p.digests[String(c.id)] };
+    }));
+    const ctx = buildDigestContext(sources);
+    const chat = this.store.chatById(job.chat_id);
+    if (chat) {
+      // Not yet handed to the bot (he has not written there yet): it gets the digests instead of his own questions.
+      if (chat.meeting_context) this.store.updateChat(chat.id, { meeting_context: ctx.prompt });
+      const seed = job.seed_id && this.store.message(chat.id, job.seed_id);
+      if (seed) this.bridge.emitMessage(this.store.updateMessage(chat.id, seed.id, { text: ctx.message }));
+    }
+    this.saveJob(job, { step: 'automations', progress: p });
+  }
+
+  /**
+   * Step 3: checked again (a call may have started, an automation been made), then the automations bound to the
+   * sources move to the new chat, each noted; checked after, not assumed (archiving disables jobs still bound).
+   */
+  async moveAutomations (job) {
+    const p = this.progressOf(job);
+    const sources = this.jobChats(job).filter((c) => !c.archived);
+    const cron = await this.cronJobs({ fresh: !!(p.toMove.length || this.bridge?.connected) }).catch((e) => {
+      if (p.toMove.length) throw e;
+      return this.cron.jobs;
+    });
+    const agreed = new Set(p.confirm);
+    for (const c of sources) {
+      const s = this.chatState(c, cron);
+      if (s.state === 'blocked') throw new TidyError(409, `“${displayTitle(c)}” can’t be combined now: ${s.note.charAt(0).toLowerCase()}${s.note.slice(1)}`);
+      const fresh = (s.confirm || []).filter((t) => !agreed.has(t));
+      if (fresh.length) throw new TidyError(409, `“${displayTitle(c)}” needs your OK first: ${s.note.charAt(0).toLowerCase()}${s.note.slice(1)}`);
+      for (const j of (s.automations || []).filter((x) => x.movable)) {
+        if (!p.toMove.some((m) => m.id === j.id)) p.toMove.push({ id: j.id, name: j.name, from: c.session_key });
+      }
+    }
+    if (p.toMove.length) {
+      if (!this.bridge.connected) throw new TidyError(503, 'The bot is not reachable right now');
+      let chat = this.store.chatById(job.chat_id);
+      if (!chat) throw new TidyError(410, 'The new chat is gone');
+      chat = await this.bridge.ensureSession(chat, null, job.title);
+      const target = `session:${chat.session_key}`;
+      for (const m of p.toMove) {
+        if (p.moved.some((x) => x.id === m.id)) continue;
+        const now = cron.find((x) => x.id === m.id);
+        if (!now) continue;                                     // deleted meanwhile: nothing to move
+        if (now.sessionTarget !== target) {
+          try {
+            await this.bridge.oc.request('cron.update', { id: m.id, patch: { sessionTarget: target } });
+          } catch (e) {
+            throw new TidyError(e.status === 503 ? 503 : 502, `The automations could not be moved (${e.message})`);
+          }
+        }
+        p.moved.push({ id: m.id, name: m.name, from: m.from, to: chat.session_key });
+        this.saveJob(job, { progress: p }, { emit: false });
+      }
+      this.cron.at = 0;
+      const after = await this.cronJobs({ fresh: true });
+      const stuck = sources.flatMap((c) => boundJobs(after, c.session_key));
+      if (stuck.length) throw new TidyError(502, `Automation “${stuck[0].name}” did not move`);
+    }
+    this.saveJob(job, { step: 'archiving', progress: p });
+  }
+
+  /** Step 4: the originals archived (pinned ones unpinned first, each noted), the combine recorded for Undo. */
+  async archive (job) {
+    const p = this.progressOf(job);
+    const userId = job.user_id;
+    const chats = this.jobChats(job);
+    if (!p.pins) { p.pins = chats.filter((c) => c.pinned).map((c) => c.id); this.saveJob(job, { progress: p }, { emit: false }); }
+    for (const c of chats) {
+      if (c.pinned) await this.bridge.updateChat(c.id, { pinned: false }, userId);
+      if (!c.archived) {
+        await this.bridge.updateChat(c.id, { archived: true }, userId);
+        if (!p.archived.includes(c.id)) p.archived.push(c.id);
+        this.saveJob(job, { progress: p }, { emit: false });
+      }
+    }
+    if (!job.combine_id) {
+      const ids = JSON.parse(job.chat_ids);
+      const undo = { title: job.title, archived: ids, pins: p.pins, moved: p.moved, folders: p.folders || [] };
+      const r = this.db.prepare('INSERT INTO tidy_combines (user_id, group_id, chat_id, client_key, undo, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(userId, job.group_id, job.chat_id, job.client_key, JSON.stringify(undo), nowSec());
+      this.db.prepare("UPDATE tidy_groups SET status = 'combined', decided_at = ? WHERE id = ?").run(nowSec(), job.group_id);
+      this.saveJob(job, { combine_id: Number(r.lastInsertRowid), progress: p }, { emit: false });
+    }
+  }
+
+  /** A job that cannot finish: the originals back (archive, pins), automations back, the new chat gone unless used. */
+  async putBack (job) {
+    const p = this.progressOf(job);
+    const userId = job.user_id;
+    for (const m of [...p.moved].reverse()) {
+      await this.bridge.oc.request('cron.update', { id: m.id, patch: { sessionTarget: `session:${m.from}` } })
+        .then(() => { p.moved = p.moved.filter((x) => x.id !== m.id); })
+        .catch((x) => this.log(`tidy: moving ${m.id} back: ${x.message}`));
+    }
+    for (const id of p.archived) {
+      const c = this.store.chatById(id);
+      if (c?.archived) await this.bridge.updateChat(id, { archived: false }, userId).catch((x) => this.log(`tidy: unarchiving ${id}: ${x.message}`));
+    }
+    for (const id of p.pins || []) {
+      const c = this.store.chatById(id);
+      if (c && !c.pinned) await this.bridge.updateChat(id, { pinned: true }, userId).catch((x) => this.log(`tidy: pinning ${id} again: ${x.message}`));
+    }
+    p.archived = [];
+    if (job.combine_id) {
+      this.db.prepare('UPDATE tidy_combines SET undone_at = ? WHERE id = ?').run(nowSec(), job.combine_id);
+      this.db.prepare("UPDATE tidy_groups SET status = 'pending', decided_at = 0 WHERE id = ? AND status = 'combined'").run(job.group_id);
+    }
+    const chat = job.chat_id && this.store.chatById(job.chat_id);
+    let kept = false;
+    if (chat) {
+      kept = this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND role = 'user'").get(chat.id).n > 0;
+      if (kept) this.bridge.emitChat(chat);                                  // he wrote there: it stays, as a chat of its own
+      else await this.bridge.deleteChat(chat.id, userId, { deleteTranscript: true }).catch((x) => this.log(`tidy: removing chat ${chat.id}: ${x.message}`));
+    }
+    this.cron.at = 0;
+    this.saveJob(job, { chat_id: kept ? job.chat_id : 0, combine_id: 0, progress: p }, { emit: false });
+    this.folders?.emit(userId);
+  }
+
+  /** What the apps show of a job (TidyJob). */
+  jobJson (job) {
+    const p = this.progressOf({ ...job });
+    const ids = JSON.parse(job.chat_ids);
+    const chat = job.chat_id ? this.store.chatById(job.chat_id) : null;
+    const title = chat ? displayTitle(chat) : job.title;
+    const waiting = job.state === 'running' && p.waitingSince > 0;
+    const text = {
+      queued: 'Combining…',
+      summarising: `Summarising ${plural(ids.length, 'chat', 'chats')}…`,
+      automations: p.toMove?.length ? `Moving ${plural(p.toMove.length, 'automation', 'automations')}…` : 'Archiving the originals…',
+      archiving: 'Archiving the originals…',
+      done: `Combined into “${title}”`,
+    }[job.step] || 'Combining…';
+    const combineRow = job.combine_id ? this.db.prepare('SELECT * FROM tidy_combines WHERE id = ? AND undone_at = 0').get(job.combine_id) : null;
+    return {
+      id: job.id,
+      groupId: job.group_id,
+      state: job.state,
+      step: job.step,
+      text: job.state === 'failed' ? `Couldn’t combine: ${job.error.replace(/[.\s]+$/, '')}. Nothing was lost: the chats are as they were.`
+        : waiting ? 'Waiting for the bot to come back…' : job.state === 'done' ? `Combined into “${title}”` : text,
+      chatId: chat ? chat.id : 0,
+      title,
+      chatIds: ids,
+      combineId: combineRow ? combineRow.id : 0,
+      combine: combineRow ? this.combineJson(combineRow) : null,
+      error: job.state === 'failed' ? job.error : '',
+      retryLabel: job.state === 'failed' ? 'Retry' : '',
+      createdAt: job.created_at,
+      updatedAt: job.updated_at,
+    };
+  }
+
+  /** Chat.combining on the new chat while its job runs: the list says "summarising…" under it. */
+  combiningJson (chatId) {
+    const job = this.db.prepare("SELECT * FROM tidy_jobs WHERE chat_id = ? AND hidden = 0 AND state IN ('queued', 'running') ORDER BY id DESC LIMIT 1").get(chatId);
+    if (!job) return null;
+    const summarising = job.step === 'queued' || job.step === 'summarising';
+    return { jobId: job.id, state: summarising ? 'summarising' : 'finishing', text: summarising ? 'summarising…' : 'finishing…' };
+  }
+
+  /** Jobs to resume after a restart: the ones queued or running when the gateway stopped. */
+  resumeJobs () {
+    const rows = this.db.prepare("SELECT * FROM tidy_jobs WHERE hidden = 0 AND state IN ('queued', 'running') ORDER BY id").all();
+    for (const r of rows) {
+      const p = this.progressOf(r);
+      if (p.waitingSince) { p.waitingSince = 0; this.saveJob(r, { progress: p }, { emit: false }); }   // the wait starts again
+      this.jobs.push(`job:${r.id}`);
+    }
+    if (rows.length) this.log(`tidy: resuming ${rows.length} combine job(s)`);
+    return rows.length;
   }
 
   /** Undo: the originals come back (pins, automations too); the new chat is removed unless `keepNew`. */
@@ -729,6 +1197,7 @@ export class Tidy {
     const fresh = this.store.chatById(row.chat_id);
     if (!keepNew && fresh && !fresh.deleted) await this.bridge.deleteChat(row.chat_id, userId);
     this.db.prepare('UPDATE tidy_combines SET undone_at = ? WHERE id = ?').run(nowSec(), row.id);
+    this.db.prepare('UPDATE tidy_jobs SET hidden = 1 WHERE combine_id = ?').run(row.id);
     // The suggestion comes back as it was: he may want it another way.
     this.db.prepare("UPDATE tidy_groups SET status = 'pending', decided_at = 0 WHERE id = ? AND status = 'combined'").run(row.group_id);
     this.cron.at = 0;
@@ -862,6 +1331,7 @@ export class Tidy {
 
   /** Soon after start, then hourly: only changed chats are embedded, only new candidate sets cost a model call. */
   start ({ firstDelayMs = 5 * 60_000, everyMs = 3600_000 } = {}) {
+    if (!this.resumed) { this.resumed = true; this.resumeJobs(); }
     if (!this.enabled || this.ticker) return;
     const tick = () => {
       const users = this.db.prepare('SELECT DISTINCT user_id FROM folders WHERE deleted = 0').all().map((r) => r.user_id);
@@ -877,6 +1347,8 @@ export class Tidy {
     clearTimeout(this.firstTimer);
     clearInterval(this.ticker);
     this.ticker = null;
+    for (const t of this.retryTimers) clearTimeout(t);
+    this.retryTimers.clear();
     this.bridge?.off?.('message', this.onMessage);
   }
 
