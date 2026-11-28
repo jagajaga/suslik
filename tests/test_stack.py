@@ -1092,3 +1092,35 @@ def test_stack_init_makes_the_connectors_directories_before_docker_does(tmp_path
     assert "suslik/connectors/_registry:/connectors:ro" in text
     src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
     assert "make_connector_dirs(" in src[src.index("def main("):]
+
+
+def test_the_state_directories_above_a_bind_belong_to_the_installation_not_root(tmp_path, monkeypatch):
+    """graph-tools mounts connectors/_registry on every installation. Before this, an installation without the
+    connector module had none of DATA_DIR/home/.local/state/suslik, Docker made the whole chain as root, and the
+    scheduler (PUID) could not make its own directory there: PermissionError, restarting for ever. Every directory
+    between DATA_DIR/home and the state directory is made, and as root handed over when it is root's."""
+    home = tmp_path / "home"
+    home.mkdir()
+    state = home / ".local" / "state" / "suslik"
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    init.make_connector_dirs(str(state), 1000, 1000, home=str(home))
+    chain = [home / ".local", home / ".local" / "state", state, state / "connectors", state / "connectors" / "_registry"]
+    assert all(p.is_dir() for p in chain)
+    assert all(owners[str(p)] == (1000, 1000) for p in chain), owners
+    # a directory Docker already made as root on an earlier run is handed over too; another user's is left alone
+    owners.clear()
+    real_stat = init.os.stat
+    monkeypatch.setattr(init.os, "stat", lambda p, *a, **k: type("S", (), {
+        "st_uid": 0 if str(p).endswith("state") else 1000, "st_mode": real_stat(p).st_mode})())
+    init.make_connector_dirs(str(state), 1000, 1000, home=str(home))
+    assert str(home / ".local" / "state") in owners and str(home / ".local") not in owners
+    with pytest.raises(ValueError):
+        init.make_connector_dirs(str(tmp_path / "elsewhere"), 1000, 1000, home=str(home))
+    # and main() calls it whatever the modules: outside the connector module's own block
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    body = src[src.index("def main("):]
+    call = body.index("make_connector_dirs(")
+    assert 'home=os.path.join(get("DATA_DIR"), "home")' in body[call:call + 300]
+    assert body.rfind('if "suslik" in modules', 0, call) < body.rfind("    for d in (get(\"VAULT_HOST_DIR\")", 0, call)

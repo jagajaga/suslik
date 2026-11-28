@@ -482,12 +482,30 @@ def make_paired_dir(setup_dir: str, uid: int, gid: int) -> str:
     return path
 
 
-def make_connector_dirs(state: str, uid: int, gid: int) -> list[str]:
+def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None) -> list[str]:
     """`<state>/connectors` (700: sealed secrets and the owner's definitions live under it) and its
     `_registry` (755: a copy of registry.json alone, mounted read-only by graph-tools, which runs as another
     user). Docker would create a missing bind source as root, and the connector service could then not write
-    registry.json; as root they are handed to uid:gid. Returns the directories it looked after."""
+    registry.json; as root they are handed to uid:gid. Returns the directories it looked after.
+
+    graph-tools mounts `_registry` on every installation, the connector module or not, so when Docker made it,
+    it also made every missing directory above it as root: `<home>/.local/state/suslik` among them, where the
+    scheduler then could not make its own directory and restarted for ever. With `home` (DATA_DIR/home), each
+    directory between it and `state` is made too (755) and, as root, handed to uid:gid when it is root's."""
     out = []
+    if home:
+        rel = os.path.relpath(state, home)
+        if rel.startswith(os.pardir):
+            raise ValueError(f"{state} is not under {home}")
+        path = home
+        for part in rel.split(os.sep):
+            path = os.path.join(path, part)
+            made = not os.path.isdir(path)
+            if made:
+                os.mkdir(path, 0o755)
+                os.chmod(path, 0o755)
+            if os.getuid() == 0 and (made or os.stat(path).st_uid == 0):
+                os.chown(path, uid, gid)
     for sub, mode in (("connectors", 0o700), ("connectors/_registry", 0o755)):
         path = os.path.join(state, sub)
         os.makedirs(path, mode=mode, exist_ok=True)
@@ -604,8 +622,6 @@ def main(argv: list[str]) -> int:
             d = os.path.join(data, "home", ".local", "state", "suslik", sub)
             os.makedirs(d, mode=0o700, exist_ok=True)
             os.chmod(d, 0o700)
-        make_connector_dirs(os.path.join(data, "home", ".local", "state", "suslik"),
-                            int(get("PUID") or 1000), int(get("PGID") or 1000))
         keys = write_suslik_keys(os.path.join(data, "suslik", "keys"), env_values(ROOT),
                                  os.path.join(oc_dir, "credentials", "suslik-notify.token"))
         print(f"suslik: {len(keys)} key file(s) written")
@@ -632,6 +648,10 @@ def main(argv: list[str]) -> int:
               # the memory import's books, which the scheduler's jobs write and the gateway reads
               os.path.join(ROOT, "data", "memory-import")):
         os.makedirs(d, exist_ok=True)
+    # graph-tools mounts connectors/_registry on every installation: made here, with every directory above it,
+    # before Docker makes the missing ones as root (make_connector_dirs)
+    make_connector_dirs(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
+                        int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
         made = make_openclaw_bind_dirs(f.read(), compose_lookup(get), ROOT,
