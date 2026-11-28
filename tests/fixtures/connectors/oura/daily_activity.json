@@ -1,0 +1,38 @@
+{
+ "data": [
+  {
+   "id": "da-0000-24",
+   "day": "2026-11-24",
+   "score": 81,
+   "steps": 8421,
+   "active_calories": 510,
+   "total_calories": 2310,
+   "high_activity_time": 900,
+   "medium_activity_time": 2700,
+   "low_activity_time": 14400
+  },
+  {
+   "id": "da-0000-25",
+   "day": "2026-11-25",
+   "score": 77,
+   "steps": 6310,
+   "active_calories": 457,
+   "total_calories": 2257,
+   "high_activity_time": 900,
+   "medium_activity_time": 2700,
+   "low_activity_time": 14400
+  },
+  {
+   "id": "da-0000-26",
+   "day": "2026-11-26",
+   "score": 88,
+   "steps": 11204,
+   "active_calories": 580,
+   "total_calories": 2380,
+   "high_activity_time": 900,
+   "medium_activity_time": 2700,
+   "low_activity_time": 14400
+  }
+ ],
+ "next_token": null
+}

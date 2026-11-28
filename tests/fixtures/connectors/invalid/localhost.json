@@ -1,0 +1,42 @@
+{
+  "id": "my-weather",
+  "version": 1,
+  "title": "Weather",
+  "blurb": "The last week's highs, lows and rain where you live, from Open-Meteo.",
+  "domains": [
+    "localhost"
+  ],
+  "auth": [
+    {
+      "kind": "none"
+    }
+  ],
+  "fetch": [
+    {
+      "id": "daily",
+      "url": "https://localhost/v1/forecast",
+      "query": {
+        "latitude": "52.52",
+        "longitude": "13.41",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+        "past_days": "7",
+        "timezone": "UTC"
+      },
+      "zip": "daily",
+      "key": "{time}",
+      "every": "6h"
+    }
+  ],
+  "episodes": [
+    {
+      "from": "daily",
+      "name": "Weather · {time}",
+      "when": "{time}",
+      "body": "High {temperature_2m_max|round1} °C, low {temperature_2m_min|round1} °C, rain {precipitation_sum|round1} mm."
+    }
+  ],
+  "memory": {
+    "group": "cx_my_weather",
+    "kind": "weather"
+  }
+}

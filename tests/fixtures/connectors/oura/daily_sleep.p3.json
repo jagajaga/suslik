@@ -1,0 +1,124 @@
+{
+ "data": [
+  {
+   "id": "ds-0000-19",
+   "day": "2026-11-19",
+   "score": 80,
+   "contributors": {
+    "deep_sleep": 76,
+    "efficiency": 81,
+    "latency": 86,
+    "rem_sleep": 81,
+    "restfulness": 81,
+    "timing": 91,
+    "total_sleep": 86
+   },
+   "timestamp": "2026-11-19T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-20",
+   "day": "2026-11-20",
+   "score": 77,
+   "contributors": {
+    "deep_sleep": 77,
+    "efficiency": 82,
+    "latency": 87,
+    "restfulness": 82,
+    "timing": 92,
+    "total_sleep": 87
+   },
+   "timestamp": "2026-11-20T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-21",
+   "day": "2026-11-21",
+   "score": null,
+   "contributors": {
+    "deep_sleep": 78,
+    "efficiency": 83,
+    "latency": 88,
+    "rem_sleep": 83,
+    "restfulness": 83,
+    "timing": 93,
+    "total_sleep": 88
+   },
+   "timestamp": "2026-11-21T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-22",
+   "day": "2026-11-22",
+   "score": 80,
+   "contributors": {
+    "deep_sleep": 79,
+    "efficiency": 84,
+    "latency": 89,
+    "rem_sleep": 84,
+    "restfulness": 84,
+    "timing": 94,
+    "total_sleep": 89
+   },
+   "timestamp": "2026-11-22T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-23",
+   "day": "2026-11-23",
+   "score": 81,
+   "contributors": {
+    "deep_sleep": 80,
+    "efficiency": 85,
+    "latency": 70,
+    "rem_sleep": 85,
+    "restfulness": 75,
+    "timing": 85,
+    "total_sleep": 70
+   },
+   "timestamp": "2026-11-23T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-24",
+   "day": "2026-11-24",
+   "score": 78,
+   "contributors": {
+    "deep_sleep": 81,
+    "efficiency": 86,
+    "latency": 71,
+    "rem_sleep": 86,
+    "restfulness": 76,
+    "timing": 86,
+    "total_sleep": 71
+   },
+   "timestamp": "2026-11-24T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-25",
+   "day": "2026-11-25",
+   "score": 83,
+   "contributors": {
+    "deep_sleep": 82,
+    "efficiency": 87,
+    "latency": 72,
+    "rem_sleep": 87,
+    "restfulness": 77,
+    "timing": 87,
+    "total_sleep": 72
+   },
+   "timestamp": "2026-11-25T00:00:00+00:00"
+  },
+  {
+   "id": "ds-0000-26",
+   "day": "2026-11-26",
+   "score": 82,
+   "contributors": {
+    "deep_sleep": 83,
+    "efficiency": 88,
+    "latency": 73,
+    "rem_sleep": 88,
+    "restfulness": 78,
+    "timing": 88,
+    "total_sleep": 73
+   },
+   "timestamp": "2026-11-26T00:00:00+00:00"
+  }
+ ],
+ "next_token": null
+}

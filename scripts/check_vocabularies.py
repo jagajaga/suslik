@@ -46,8 +46,12 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
+# The word-like test is shared with the connector definition loader, which refuses word lists in
+# definitions by the same rule (connectors/engine/wordlike.py).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from connectors.engine.wordlike import MIN_WORDS, wordlike  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-MIN_WORDS = 4
 MIN_TABLE_LETTERS = 16
 
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
@@ -367,19 +371,6 @@ ALLOWED: dict[tuple[str, str], str] = {
 # Fixtures and expected values of the test suites are inputs, not matchers.
 TEST_PARTS = ("tests/", "test/", "/tests/", "/test/")
 SKIP_PARTS = ("node_modules/", "/vendor/", "vendor/")
-
-_WORDLIKE = re.compile(r"^[^\W\d_]+(?:[-'’ ][^\W\d_]+)*$")
-_CAMEL = re.compile(r"[a-z][A-Z]")
-
-
-def wordlike(s: str, caps: bool = False) -> bool:
-    """Letters only, any script; a phrase of up to three words (a longer one is a message). Not an
-    identifier (camelCase) and, in a collection, not a protocol constant in capitals (GET, EUR,
-    HIGH); an alternative of a pattern in capitals (NFT|HR) still counts."""
-    s = s.strip()
-    return (bool(s) and bool(_WORDLIKE.match(s)) and not _CAMEL.search(s) and len(s.split()) <= 3
-            and (caps or not (len(s) > 1 and s.upper() == s)))
-
 
 def char_table(s: str) -> list[str]:
     """The characters of `s` when it is a character table (see the module docstring), else []."""

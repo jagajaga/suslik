@@ -3,6 +3,7 @@
 # transliteration library (`anyascii`, names in any script), at the versions the images install.
 anyascii==0.3.3
 babel==2.19.0          # CLDR names (scripts/maps_timeline.py), at the version the images install
+cryptography==50.0.2   # the connector vault (scripts/connector_vault.py), at the version the scheduler image installs
 neo4j==5.28.8
 pytest==9.2.0
 PyYAML==6.0.4

@@ -118,11 +118,11 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
 | `certifi` | 2026.10.18, 2026.11.20 | MPL-2.0 | graph-tools, stack/scheduler, whatsapp-importer |
-| `cffi` | 2.1.1 | MIT-0 | graph-tools, stack/scheduler |
+| `cffi` | 2.1.1 | MIT-0 | development, graph-tools, stack/scheduler |
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
 | `cloudpickle` | 3.1.3 | BSD-3-Clause | embedder |
-| `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | graph-tools |
+| `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `curl-cffi` | 0.17.0 | MIT | stack/scheduler |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
 | `fastapi` | 0.143.0, 0.165.0 | MIT | suslik/meetings/server, telegram-backup |
@@ -165,7 +165,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pluggy` | 1.6.0 | MIT | development |
 | `protobuf` | 5.27.5 | BSD-3-Clause | whatsapp-importer |
 | `ptyprocess` | 0.7.0 | ISC | telegram-backup |
-| `pycparser` | 3.11, 3.12 | BSD-3-Clause | graph-tools, stack/scheduler |
+| `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pycryptodomex` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pydantic` | 2.13.4, 2.14.0, 2.14.4 | MIT | embedder, graph-tools, telegram-backup |

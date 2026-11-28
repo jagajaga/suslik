@@ -77,3 +77,9 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)tests/test_setup_boot\.py$''']
 regexes = ['''^sk\-xabcdef123456$''']
+
+[[allowlists]]
+description = "a connector definition fixture whose URL names a refused port (tests/fixtures/connectors/invalid/port.json)"
+condition = "AND"
+paths = ['''(^|/)tests/fixtures/connectors/invalid/port\.json$''']
+regexes = ['''^8443/v1/forecast$''']

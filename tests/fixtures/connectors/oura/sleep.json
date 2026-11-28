@@ -1,0 +1,53 @@
+{
+ "data": [
+  {
+   "id": "sl-0000-a",
+   "day": "2026-11-25",
+   "bedtime_start": "2026-11-24T23:10:00+01:00",
+   "bedtime_end": "2026-11-25T07:05:00+01:00",
+   "total_sleep_duration": 25920,
+   "deep_sleep_duration": 5460,
+   "rem_sleep_duration": 6480,
+   "light_sleep_duration": 13980,
+   "awake_time": 2580,
+   "average_hrv": 47.6,
+   "lowest_heart_rate": 51,
+   "average_heart_rate": 56.25,
+   "efficiency": 91,
+   "type": "long_sleep"
+  },
+  {
+   "id": "sl-0000-b",
+   "day": "2026-11-25",
+   "bedtime_start": "2026-11-25T14:00:00+01:00",
+   "bedtime_end": "2026-11-25T14:30:00+01:00",
+   "total_sleep_duration": 1500,
+   "deep_sleep_duration": 0,
+   "rem_sleep_duration": 0,
+   "light_sleep_duration": 1500,
+   "awake_time": 300,
+   "average_hrv": 40.0,
+   "lowest_heart_rate": 58,
+   "average_heart_rate": 62.0,
+   "efficiency": 83,
+   "type": "sleep"
+  },
+  {
+   "id": "sl-0000-c",
+   "day": "2026-11-26",
+   "bedtime_start": "2026-11-25T23:40:00+01:00",
+   "bedtime_end": "2026-11-26T06:55:00+01:00",
+   "total_sleep_duration": 24300,
+   "deep_sleep_duration": 4800,
+   "rem_sleep_duration": 5900,
+   "light_sleep_duration": 13600,
+   "awake_time": 1800,
+   "average_hrv": 44.2,
+   "lowest_heart_rate": 53,
+   "average_heart_rate": 57.8,
+   "efficiency": 93,
+   "type": "long_sleep"
+  }
+ ],
+ "next_token": null
+}

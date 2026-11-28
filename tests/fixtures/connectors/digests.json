@@ -1,0 +1,22 @@
+{
+  "my-weather.json": [
+    {
+      "transform": null,
+      "digest": "1a84cd123bf6e127a7654c822bd5d4eb963e8cbbf46c44dd379daa1de258932e"
+    },
+    {
+      "transform": "def transform(fetched, ctx):\n    return [{\"name\": \"Météo\", \"body\": \"ok\", \"when\": \"2026-11-26\", \"key\": \"k\"}]\n",
+      "digest": "bfe94b8cecd16af3990a6a4d92a53aba33a2a60c7b7b9696d9d4a893fb99ea29"
+    }
+  ],
+  "oura.json": [
+    {
+      "transform": null,
+      "digest": "830f1f56312268786dc38a6fb3804b2f4bae7dd447bb72a111e809b63c1fc115"
+    },
+    {
+      "transform": "def transform(fetched, ctx):\n    return [{\"name\": \"Météo\", \"body\": \"ok\", \"when\": \"2026-11-26\", \"key\": \"k\"}]\n",
+      "digest": "6d213e3fd1593bf182a0959fe13149ed717e20bedac886f0b36deb17708b075f"
+    }
+  ]
+}

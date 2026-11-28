@@ -10,6 +10,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 COPY assets ./assets
+# The connector definition schema (src/connector-def.js): a copy of the repository's
+# connectors/schema.json, kept identical by test/connector-def.test.js, because this image is
+# built from suslik/ alone.
+COPY connectors ./connectors
 RUN ln -s /app/src/cli.js /usr/local/bin/suslik-admin && chmod +x /app/src/cli.js
 USER node
 ENV SUSLIK_DATA_DIR=/data \

@@ -1,0 +1,53 @@
+{
+ "data": [
+  {
+   "id": "dr-0000-24",
+   "day": "2026-11-24",
+   "score": 74,
+   "temperature_deviation": -0.2,
+   "contributors": {
+    "activity_balance": 80,
+    "body_temperature": 95,
+    "hrv_balance": 74,
+    "previous_day_activity": 85,
+    "previous_night": 78,
+    "recovery_index": 88,
+    "resting_heart_rate": 90,
+    "sleep_balance": 82
+   }
+  },
+  {
+   "id": "dr-0000-25",
+   "day": "2026-11-25",
+   "score": 79,
+   "temperature_deviation": 0.1,
+   "contributors": {
+    "activity_balance": 80,
+    "body_temperature": 95,
+    "hrv_balance": 70,
+    "previous_day_activity": 85,
+    "previous_night": 78,
+    "recovery_index": 88,
+    "resting_heart_rate": 90,
+    "sleep_balance": 82
+   }
+  },
+  {
+   "id": "dr-0000-26",
+   "day": "2026-11-26",
+   "score": 76,
+   "temperature_deviation": 0.3,
+   "contributors": {
+    "activity_balance": 80,
+    "body_temperature": 95,
+    "hrv_balance": 71,
+    "previous_day_activity": 85,
+    "previous_night": 78,
+    "recovery_index": 88,
+    "resting_heart_rate": 90,
+    "sleep_balance": 82
+   }
+  }
+ ],
+ "next_token": null
+}

@@ -15,6 +15,7 @@ Refuses to run unless STACK_LAYOUT=hardened, so it cannot touch a host on the le
 What goes where (STATE_DIR defaults to <checkout>/state):
     .env                              bootstrap passwords compose interpolates (the graph, CouchDB, ...)
     STATE_DIR/secrets/<scope>.env     the subset of secrets.env one service may see (SCOPES)
+    STATE_DIR/secrets/connector-vault.key  the key sealing connector secrets (scripts/connector_vault.py), made once
     STATE_DIR/auth/Caddyfile          from stack/auth/Caddyfile.<AUTH_MODE>.tmpl
     STATE_DIR/auth/authelia/          configuration.yml, users_database.yml, secrets/, data/
     STATE_DIR/sync/livesync.ini       from stack/sync/livesync.ini.tmpl
@@ -29,6 +30,7 @@ import re
 import secrets as pysecrets
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
@@ -36,6 +38,7 @@ sys.path.insert(1, os.path.join(ROOT, "scripts"))
 import instance_settings as settings  # noqa: E402
 
 import pins  # noqa: E402
+from connector_vault import fsync_dir  # noqa: E402
 
 # The helpers below run the same pinned images the stack runs (stack/compose.yml, scripts/pins.py).
 CADDY_IMAGE = pins.compose_image("edge")
@@ -242,6 +245,46 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -
             changed.append(scope)
         report.append(f"{scope}: {len(kept)} key(s)")
     return report, changed
+
+
+def ensure_vault_key(state: str) -> bool:
+    """The connector vault's key (scripts/connector_vault.py): 32 random bytes, mode 600, in the secrets
+    scope directory, made once. Never replaced: a new key would leave every sealed connector secret unopenable.
+    Returns whether it was made now."""
+    path = os.path.join(state, "secrets", "connector-vault.key")
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    # Leftovers of interrupted runs (key bytes nobody uses) go, also when the key exists. Only old ones: a
+    # younger temporary file may be another run's, between its write and its link.
+    for name in os.listdir(d):
+        if name.startswith("connector-vault.key.tmp"):
+            try:
+                if time.time() - os.lstat(os.path.join(d, name)).st_mtime > 600:
+                    os.unlink(os.path.join(d, name))
+            except OSError:
+                pass
+    if os.path.lexists(path):
+        return False
+    tmp = f"{path}.tmp-{pysecrets.token_hex(8)}"     # random: runs never share, a leftover blocks nobody
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(pysecrets.token_bytes(32))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        if os.getuid() == 0:
+            # as write_private: the scheduler (the installation's user) must be able to read it
+            owner = os.stat(d)
+            os.chown(tmp, owner.st_uid, owner.st_gid)
+        os.link(tmp, path)                  # fails rather than replace a key another run made meanwhile
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+    fsync_dir(d)
+    return True
 
 
 def _holds_its_line(path: str, name: str) -> bool:
@@ -498,6 +541,8 @@ def main(argv: list[str]) -> int:
     report, changed = write_secret_scopes(state, google)
     for line in report:
         print(f"secrets/{line}")
+    if ensure_vault_key(state):
+        print("secrets/connector-vault.key: made")
     if "suslik" in modules:
         data = get("DATA_DIR")
         oc_dir = get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw")

@@ -1,0 +1,30 @@
+{
+  "backfill-too-long.json": [
+    "fetch[0].backfillDays must be at most 730."
+  ],
+  "every-too-often.json": [
+    "fetch[0].every is 5m; it must be between 30m and 7d."
+  ],
+  "http-url.json": [
+    "fetch[0].url must be an https:// address (it is \"http://api.open-meteo.com/v1/forecast\")."
+  ],
+  "ip-literal.json": [
+    "domains[0] must be a host name such as api.example.com, or one wildcard level such as *.example.com (it is \"1.2.3.4\")."
+  ],
+  "localhost.json": [
+    "domains[0] must be a host name such as api.example.com, or one wildcard level such as *.example.com (it is \"localhost\")."
+  ],
+  "port.json": [
+    "fetch[0].url uses port 8443; connectors reach the internet on port 443 only."
+  ],
+  "unknown-key.json": [
+    "colour is not a field a connector definition has."
+  ],
+  "wildcard-two-levels.json": [
+    "domains[0] must be a host name such as api.example.com, or one wildcard level such as *.example.com (it is \"*.*.open-meteo.com\")."
+  ],
+  "word-list-template.json": [
+    "episodes[0].tags is not a field a connector definition has.",
+    "episodes[0].tags is a list of words (sunny, cloudy, rainy, windy); a connector says what it fetches, it does not classify by lists of words (docs/NO_VOCABULARIES.md)."
+  ]
+}
