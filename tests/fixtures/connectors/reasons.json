@@ -2,6 +2,9 @@
   "backfill-too-long.json": [
     "fetch[0].backfillDays must be at most 730."
   ],
+  "custom-oauth2.json": [
+    "auth[0] is oauth2: signing in through OAuth is for the catalog's connectors only; the owner's own connectors paste a token."
+  ],
   "every-too-often.json": [
     "fetch[0].every is 5m; it must be between 30m and 7d."
   ],

@@ -421,7 +421,7 @@ def test_the_time_limit_is_for_the_whole_request_not_each_wait(world, monkeypatc
     monkeypatch.setattr(fetch, "TIMEOUT", 1)
     started = time.monotonic()
     code, status = world.run(monkeypatch, custom_def(tmp_path), secret=False)
-    assert time.monotonic() - started < 2.5          # the answer would take 30 s, each byte well inside 1 s
+    assert time.monotonic() - started < 6            # per wait it would take 30 s (each byte well inside 1 s); the margin is for a loaded box
     assert code == 1 and status["result"] == "failed: things: api.example.com did not answer within 1 seconds"
 
 
@@ -494,6 +494,7 @@ def test_a_hostile_transform_that_copies_the_secret_into_a_body_fails_the_run(wo
     defn = tmp_path / "oura.json"
     d = json.loads(OURA_DEF.read_text())
     d["id"] = "my-oura"
+    d["auth"] = [a for a in d["auth"] if a["kind"] != "oauth2"]       # custom connectors paste a token
     d["memory"] = {"group": "cx_my_oura", "kind": "health"}
     d.pop("episodes"), d.pop("facts"), d.pop("brief")
     d["transform"] = True

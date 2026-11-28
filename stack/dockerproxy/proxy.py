@@ -18,6 +18,10 @@ proxy holds the socket instead and lets through only:
     own (PROXY_SUBNETS, the installation's STACK_NET), so a module switched on from the apps can bring the
     network it is the first to use, and no network can take an address the host routes elsewhere.
 
+A container on the connector sandbox network (or labelled as a connector run) must have the exact
+sandbox shape (Policy.sandbox_ok): read-only root, user 65534, limits, one network, only its own
+connector's directories and the engine, read-only where they must be.
+
 Everything else is answered 403 and logged (method, path and the reason, which names a refused
 mount's source: a path, never a value).
 
@@ -53,15 +57,39 @@ ALLOWED_CAPS = {"NET_BIND_SERVICE", "CAP_NET_BIND_SERVICE"}
 # The bridge options stack/compose.yml sets (egress: members cannot reach each other).
 NETWORK_OPTIONS = {"com.docker.network.bridge.enable_icc"}
 
+# The connector sandbox (docs/superpowers/specs/2026-11-27-connectors-design.md §6): a container on
+# `<project>_cx-sandbox`, or one labelled as a connector run, must have exactly this shape. The
+# orchestrator (scripts/connectors_run.py) builds it; this policy refuses anything looser, so a bug
+# there cannot loosen the sandbox.
+SANDBOX_NETWORK = "cx-sandbox"
+SANDBOX_LABEL = "suslik.connector"
+SANDBOX_USER = "65534:65534"
+SANDBOX_MEMORY_MAX = 256 * 1024 * 1024
+SANDBOX_NANO_CPUS_MAX = 500_000_000
+SANDBOX_PIDS_MAX = 64
+# What a connector's own directory may put in the sandbox: leaf name -> (path in the container, read-only?).
+SANDBOX_OWN_BINDS = {"definition.json": ("/def/connector.json", True), "transform.py": ("/def/transform.py", True),
+                     "state": ("/state", False), "out": ("/out", False)}
+SANDBOX_ENGINE_TARGET = "/app/connectors/"
+# A catalog connector's Python modules (its adapter and what that imports), copied by the orchestrator beside the
+# definition: any `<name>.py` of its own directory, read-only, at /def/<name>.py.
+SANDBOX_MODULE = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
+
 
 class Policy:
-    def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = ()):
+    def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = (),
+                 connectors_root: str = "", engine_paths: list[str] = ()):
         if not project:
             raise ValueError("project name is required")
         self.project = project
         self.roots = [os.path.normpath(r) for r in bind_roots if r and os.path.isabs(r)]
         self.realpath = realpath
         self.subnets = [ipaddress.ip_network(n) for n in subnets if n]
+        # where connectors keep their directories, and the engine files a sandbox may see (read-only)
+        # resolved once here, as bind sources are when checked, so a link in the configured paths cannot make
+        # the comparison miss
+        self.connectors_root = self.realpath(os.path.normpath(connectors_root)) if connectors_root else ""
+        self.engine_paths = [self.realpath(os.path.normpath(p)) for p in engine_paths if p]
 
     # -- pieces -------------------------------------------------------------------------
     def own(self, labels) -> bool:
@@ -124,7 +152,67 @@ class Policy:
             if kind == "bind" and self.bind_ok(source):
                 continue
             return f"mount outside the installation's directories: {source[:200]}"
+        return self.sandbox_ok(body, hc)
+
+    def sandbox_ok(self, body: dict, hc: dict) -> str:
+        """'' unless this is (or claims to be) a connector sandbox that is not exactly the sandbox."""
+        sandbox_net = f"{self.project}_{SANDBOX_NETWORK}"
+        endpoints = list(((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}))
+        labelled = SANDBOX_LABEL in (body.get("Labels") or {})
+        if not labelled and str(hc.get("NetworkMode") or "") != sandbox_net and sandbox_net not in endpoints:
+            return ""
+        if str(hc.get("NetworkMode") or "") != sandbox_net or endpoints not in ([], [sandbox_net]):
+            return "a connector sandbox joins cx-sandbox and no other network"
+        if not self.connectors_root:
+            return "connector sandboxes are not configured (PROXY_CONNECTORS_ROOT)"
+        cid = str((body.get("Labels") or {}).get(SANDBOX_LABEL) or "")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", cid):
+            return "a connector sandbox names its connector"
+        if hc.get("ReadonlyRootfs") is not True:
+            return "a connector sandbox has a read-only root"
+        if body.get("User") != SANDBOX_USER:
+            return "a connector sandbox runs as 65534:65534"
+        memory = hc.get("Memory")
+        if not isinstance(memory, int) or isinstance(memory, bool) or not 0 < memory <= SANDBOX_MEMORY_MAX:
+            return "a connector sandbox has at most 256 MB"
+        if hc.get("MemorySwap") != memory:
+            return "a connector sandbox has no swap"
+        cpus = hc.get("NanoCpus")
+        if not isinstance(cpus, int) or isinstance(cpus, bool) or not 0 < cpus <= SANDBOX_NANO_CPUS_MAX:
+            return "a connector sandbox has at most half a CPU"
+        pids = hc.get("PidsLimit")
+        if not isinstance(pids, int) or isinstance(pids, bool) or not 0 < pids <= SANDBOX_PIDS_MAX:
+            return "a connector sandbox has at most 64 processes"
+        if "ALL" not in [str(c).upper() for c in hc.get("CapDrop") or []]:
+            return "a connector sandbox drops every capability"
+        if hc.get("Mounts") or hc.get("PortBindings") or hc.get("PublishAllPorts") or hc.get("ExtraHosts") \
+                or hc.get("Dns") or hc.get("VolumesFrom"):
+            return "a connector sandbox has only the binds of its own directory"
+        if body.get("Volumes") or body.get("ExposedPorts"):
+            return "a connector sandbox has only the binds of its own directory"
+        tmpfs = hc.get("Tmpfs") or {}
+        if not isinstance(tmpfs, dict) or set(tmpfs) - {"/tmp"} or "noexec" not in str(tmpfs.get("/tmp", "noexec")):
+            return "a connector sandbox has /tmp, not executable, and no other memory-backed directory"
+        for bind in hc.get("Binds") or []:
+            parts = str(bind).split(":")
+            if len(parts) != 3 or not self.sandbox_bind_ok(cid, parts[0], parts[1], parts[2]):
+                return f"a connector sandbox bind that is not its own: {str(bind).split(':')[0][:200]}"
         return ""
+
+    def sandbox_bind_ok(self, cid: str, source: str, target: str, mode: str) -> bool:
+        if not source.startswith("/") or ".." in source.split("/"):
+            return False
+        real = self.realpath(os.path.normpath(source))
+        if real in self.engine_paths:
+            return mode == "ro" and target.startswith(SANDBOX_ENGINE_TARGET) and ".." not in target
+        base = os.path.join(self.connectors_root, cid)
+        if os.path.dirname(real) != base:
+            return False
+        leaf = os.path.basename(real)
+        want = SANDBOX_OWN_BINDS.get(leaf)
+        if want is None and SANDBOX_MODULE.fullmatch(leaf):
+            want = (f"/def/{leaf}", True)
+        return want is not None and target == want[0] and mode == ("ro" if want[1] else "rw")
 
     def inside(self, value: str) -> bool:
         try:
@@ -377,7 +465,9 @@ def main() -> int:
         print("docker-proxy: PROXY_PROJECT and PROXY_BIND_ROOTS are required", file=sys.stderr)
         return 2
     subnets = [n for n in os.environ.get("PROXY_SUBNETS", "").split(",") if n]
-    Handler.policy = Policy(project, roots, subnets=subnets)
+    engine = [p for p in os.environ.get("PROXY_ENGINE_PATHS", "").split(":") if p]
+    Handler.policy = Policy(project, roots, subnets=subnets, engine_paths=engine,
+                            connectors_root=os.environ.get("PROXY_CONNECTORS_ROOT", ""))
     port = int(os.environ.get("PROXY_PORT", "2375"))
     with Server(("0.0.0.0", port), Handler) as server:
         print(f"docker-proxy: project {project}, {len(roots)} bind root(s), {len(subnets)} subnet(s), port {port}", flush=True)

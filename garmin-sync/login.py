@@ -3,13 +3,15 @@
 """Sign garmin-sync in to the owner's Garmin Connect account, for the apps (Settings ▸ Connections ▸ Garmin,
 through scripts/connectors_more.py). Run by the connector, never by hand:
 
-    login.py --state DIR       DIR = where sync.py reads the login (GARMIN_STATE_DIR)
+    login.py --state DIR       DIR = the Garmin connector's state directory (MYBOT_STATE_DIR/connectors/garmin/state)
 
 stdin, one JSON line: {"email": ..., "password": ...}; then, only when Garmin emails a code, one more line: the code.
 stdout, one JSON line per step: {"state": "code"} (waiting for the emailed code), {"state": "done"} or
-{"state": "failed", "message": ...}. The password and the code are never printed. On success the login is kept the way
-sync.py reads it: DIR/credentials.json (mode 600: Garmin's saved session expires, and the password signs it in again)
-and the session in DIR/tokens/.
+{"state": "failed", "message": ...}. The password and the code are never printed.
+
+Only Garmin's saved session is written, to DIR/tokens/ (readable and writable by the connector's sandbox, which
+refreshes it). No file holds the email or the password: the caller has them from its own request and seals them in
+the connector vault once this says "done" (connectors spec §7).
 """
 from __future__ import annotations
 
@@ -26,12 +28,16 @@ def say(**step) -> None:
     sys.stdout.flush()
 
 
-def write_private(path: str, data: str) -> None:
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(data)
-    os.replace(tmp, path)
+def open_to_sandbox(root: str) -> None:
+    """The session as the sandbox's user must find it: it reads it and writes the refreshed one back. state/ is 777
+    behind a 700 parent, so the session is 777/666 inside it; nothing is followed through a link."""
+    os.chmod(root, 0o777)
+    for d, subdirs, files in os.walk(root, followlinks=False):
+        for name in subdirs:
+            os.chmod(os.path.join(d, name), 0o777)
+        for name in files:
+            if not os.path.islink(os.path.join(d, name)):
+                os.chmod(os.path.join(d, name), 0o666)
 
 
 def failure(e: Exception) -> str:
@@ -58,8 +64,9 @@ def main(argv: list[str]) -> int:
         say(state="failed", message="bad request")
         return 2
     os.makedirs(a.state, mode=0o700, exist_ok=True)
-    tokens = os.path.join(a.state, "tokens")
-    shutil.rmtree(tokens, ignore_errors=True)      # always a fresh sign-in: an old session would be taken as is
+    final = os.path.join(a.state, "tokens")
+    tokens = f"{final}.new"                        # a fresh sign-in: an old session would be taken as is; the old
+    shutil.rmtree(tokens, ignore_errors=True)      # one stays until the new one works
     os.makedirs(tokens, mode=0o700)
 
     def ask_code() -> str:
@@ -72,9 +79,17 @@ def main(argv: list[str]) -> int:
         # a fresh tokens directory: the library signs in with the password (and the code) and keeps the session there
         client.login(tokens)
     except Exception as e:  # noqa: BLE001
+        shutil.rmtree(tokens, ignore_errors=True)
         say(state="failed", message=failure(e))
         return 1
-    write_private(os.path.join(a.state, "credentials.json"), json.dumps({"email": email, "password": password}))
+    try:
+        open_to_sandbox(tokens)
+        shutil.rmtree(final, ignore_errors=True)
+        os.rename(tokens, final)
+    except OSError:
+        shutil.rmtree(tokens, ignore_errors=True)
+        say(state="failed", message="The Garmin session could not be saved; try again")
+        return 1
     say(state="done")
     return 0
 

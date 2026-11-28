@@ -827,6 +827,8 @@ def scan(paths: list[str]) -> list[Finding]:
         if is_test(rel) or any(p in rel for p in SKIP_PARTS):
             continue
         full = ROOT / rel
+        if full.is_symlink():
+            continue  # a link to a tracked file inside the tree: the file is scanned at its own path
         if rel.endswith(".py"):
             findings += scan_python(rel, full.read_text(encoding="utf-8", errors="replace"), js)
         elif rel.endswith((".js", ".mjs", ".cjs")):

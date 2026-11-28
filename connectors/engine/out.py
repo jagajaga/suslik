@@ -37,6 +37,7 @@ def write_text(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
+            os.fchmod(f.fileno(), 0o644)    # the sandbox runs as another user than its readers: they must be able to read
             os.fsync(f.fileno())
         os.replace(tmp, path)
         _sync_dir(path.parent)

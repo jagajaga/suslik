@@ -13,7 +13,12 @@ A run fetches each fetch's window (first run: backfillDays back; later: from the
 end minus overlapDays; always up to today, UTC), keeps the items with a day in out/days.sqlite,
 turns items into episodes (or hands them to the owner's transform.py), adds the facts of complete
 weeks and months, and writes only what is new or changed to out/episodes/<UTC time>.jsonl. It
-always writes out/status.json, and exits 0 (ok), 1 (failed) or 3 (needs sign-in)."""
+always writes out/status.json, and exits 0 (ok), 1 (failed) or 3 (needs sign-in).
+
+A catalog connector with an `adapter` (--adapter /def/adapter.py, a module next to its definition) fetches in
+its own code instead: `fetch(ctx)` returns {collection: [items with a "day"]}, which then go through the same
+episodes, facts and dedup as fetched items do. Its secret (a form's fields) may be absent: the adapter signs in
+from what it saved in state/, and asks for needs-sign-in when that fails (spec §7)."""
 from __future__ import annotations
 
 import argparse
@@ -27,13 +32,14 @@ import sys
 from pathlib import Path
 
 from connectors.engine import definition, facts, out, store, template
-from connectors.engine.fetch import Client, Failed, NeedsSignin, fetch_all
+from connectors.engine.fetch import Client, Failed, NeedsSignin, fetch_all, proxy_hostport
 
 EXIT_OK, EXIT_FAILED, EXIT_SIGNIN = 0, 1, 3
 NAME_MAX = 200
 BODY_MAX = 8000
 KEY_MAX = 300
 MAX_TRANSFORM_EPISODES = 20000
+MAX_ADAPTER_ITEMS = 50_000
 _ISO_DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -106,6 +112,75 @@ def read_secret(stream, defn: dict) -> tuple[dict[str, str], tuple[str, ...]]:
     raise NeedsSignin(f"{defn['title']} is not signed in.")
 
 
+class AdapterContext:
+    """What an adapter's fetch(ctx) gets: its state/ and out/ directories, the stdin secret (a copy; empty when
+    the run had none) and the two ways to stop."""
+
+    def __init__(self, state: Path, outdir: Path, secret: dict, sandboxed: bool = False):
+        self.state, self.out, self._secret = state, outdir, secret
+        self.sandboxed = sandboxed          # True only in the sandbox container (the adapter may widen modes there)
+
+    def secret(self) -> dict:
+        return dict(self._secret)
+
+    def needs_signin(self, sentence: str):
+        raise NeedsSignin(sentence)
+
+    def fail(self, sentence: str):
+        raise Failed(sentence)
+
+
+def read_adapter_secret(stream, defn: dict) -> tuple[dict, tuple[str, ...]]:
+    """The secret on stdin for an adapter: one JSON object of the form's fields, or an empty line (the
+    adapter then signs in from its saved session). `needles` are the values of the fields the form marks secret."""
+    line = stream.readline()
+    if not line.strip():
+        return {}, ()
+    try:
+        secret = json.loads(line)
+    except ValueError:
+        raise Failed("the secret on stdin is not one line of JSON.") from None
+    if not isinstance(secret, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in secret.items()):
+        raise Failed("the secret on stdin is not a JSON object of text.")
+    secret_names = {f["name"] for a in defn["auth"] if a["kind"] == "form" for f in a["fields"] if f.get("secret")}
+    return secret, tuple(v for k, v in secret.items() if k in secret_names and v)
+
+
+def adapter_specs(defn: dict) -> list[dict]:
+    """The collections an adapter's episodes, facts and brief read: each keyed by its items' day."""
+    ids = [e["from"] for e in defn.get("episodes", [])] + [f["from"] for f in defn.get("facts", [])]
+    ids += defn.get("brief", {}).get("from", [])
+    return [{"id": i, "key": "{day}"} for i in dict.fromkeys(ids)]
+
+
+def run_adapter(path: str, ctx: AdapterContext, proxy: str, proxy_token: str) -> dict[str, list]:
+    """The adapter's fetch(ctx), its collections checked. Its libraries find the egress proxy (with this run's
+    credential) in the environment, as they would anywhere; whatever it raises other than the two ways to stop
+    ends the run naming only the exception's class."""
+    token = f"run:{proxy_token}@" if proxy_token else ""
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        os.environ[name] = f"http://{token}{proxy_hostport(proxy)}"
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
+        os.environ.pop(name, None)
+    here = str(Path(path).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        spec = importlib.util.spec_from_file_location("cx_adapter", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        result = module.fetch(ctx)
+    except Failed:
+        raise
+    except (Exception, SystemExit) as e:
+        raise Failed(f"the connector's adapter stopped on an unexpected {type(e).__name__}.") from None
+    if not isinstance(result, dict) or not all(
+            isinstance(k, str) and isinstance(v, list) and len(v) <= MAX_ADAPTER_ITEMS and all(isinstance(i, dict) for i in v)
+            for k, v in result.items()):
+        raise Failed("the adapter returned something other than lists of items.")
+    return result
+
+
 def windows(defn: dict, cursors: dict, now: dt.date) -> dict[str, dict]:
     result = {}
     for f in defn["fetch"]:
@@ -144,10 +219,11 @@ def episode(key: str, name: str, body: str, when: str) -> dict:
     return {"key": key[:KEY_MAX], "name": name[:NAME_MAX], "body": body[:BODY_MAX], "when": when}
 
 
-def from_definition(defn: dict, fetched: dict[str, list], wins: dict, connector: dict, now: dt.date) -> list[dict]:
+def from_definition(defn: dict, fetched: dict[str, list], wins: dict, connector: dict, now: dt.date,
+                    specs: list[dict]) -> list[dict]:
     eps = []
     for i, e in enumerate(defn.get("episodes", [])):
-        f = next(x for x in defn["fetch"] if x["id"] == e["from"])
+        f = next(x for x in specs if x["id"] == e["from"])
         for item in fetched.get(e["from"], []):
             data = item_data(item, wins[f["id"]], connector)
             key = resolved(e["key"], data) if "key" in e else item_key(f, data, item)
@@ -252,12 +328,19 @@ def _run(args, counts: Counts) -> tuple[int, str]:
         raise Failed("the definition is not valid JSON.") from None
     except definition.Invalid as e:
         raise Failed(f"the definition is refused: {e.reasons[0]}") from None
-    if "fetch" not in defn:
+    if "fetch" not in defn and not defn.get("adapter"):
         raise Failed("this connector has nothing the engine fetches.")
+    if bool(defn.get("adapter")) != bool(args.adapter):
+        raise Failed("the definition and the run disagree about its adapter.")
     if bool(defn.get("transform")) != bool(args.transform):
         raise Failed("the definition and the run disagree about its transform script.")
 
-    headers, needles = read_secret(sys.stdin, defn)
+    adapter_secret: dict = {}
+    if args.adapter:
+        adapter_secret, needles = read_adapter_secret(sys.stdin, defn)
+        headers = {}
+    else:
+        headers, needles = read_secret(sys.stdin, defn)
     proxy_token = os.environ.pop("CX_PROXY_TOKEN", "")       # a transform must not find it in its environment
     needles += (proxy_token,) if proxy_token else ()
     state, outdir = Path(args.state), Path(args.out)
@@ -265,15 +348,24 @@ def _run(args, counts: Counts) -> tuple[int, str]:
     cutoff = now - dt.timedelta(days=store.RETAIN_DAYS)
     connector = {"id": defn["id"], "title": defn["title"]}
     cursors = store.load_cursors(state / "cursors.json")
-    wins = windows(defn, cursors, now)
-    client = Client(proxy=proxy, proxy_token=proxy_token, domains=defn["domains"],
-                    headers=headers, title=defn["title"], cafile=os.environ.get("CX_CA_FILE") or None)
-
+    specs = defn["fetch"] if "fetch" in defn else adapter_specs(defn)
+    wins = windows(defn, cursors, now) if "fetch" in defn else {
+        s["id"]: {"start": now.isoformat(), "end": now.isoformat()} for s in specs}
     fetched: dict[str, list] = {}
     complete: list[str] = []
     problems: list[str] = []
+    if args.adapter:
+        try:
+            fetched = run_adapter(args.adapter, AdapterContext(state, outdir, adapter_secret, sandboxed=True), proxy, proxy_token)
+        finally:
+            proxy_token = adapter_secret = None
+        counts.items = sum(len(v) for v in fetched.values())
+        client = None
+    else:
+        client = Client(proxy=proxy, proxy_token=proxy_token, domains=defn["domains"],
+                        headers=headers, title=defn["title"], cafile=os.environ.get("CX_CA_FILE") or None)
     try:
-        for f in defn["fetch"]:
+        for f in defn.get("fetch", []) if client else []:
             try:
                 items, problem = fetch_all(client, f, wins[f["id"]])
             except NeedsSignin:
@@ -288,7 +380,7 @@ def _run(args, counts: Counts) -> tuple[int, str]:
             else:
                 complete.append(f["id"])
     finally:
-        counts.requests = client.requests
+        counts.requests = client.requests if client else 0
         client = headers = proxy_token = None               # nothing that holds a credential outlives the fetches
 
     if args.transform:
@@ -296,12 +388,12 @@ def _run(args, counts: Counts) -> tuple[int, str]:
             raise Failed(problems[0])
         eps = run_transform(args.transform, fetched, wins, connector)
     else:
-        eps = from_definition(defn, fetched, wins, connector, now)
+        eps = from_definition(defn, fetched, wins, connector, now, specs)
     refuse_secrets(eps, needles)
 
     days = store.Days(outdir / "days.sqlite")
     try:
-        for f in defn["fetch"]:
+        for f in specs:
             rows = []
             for item in fetched.get(f["id"], []):
                 data = item_data(item, wins[f["id"]], connector)
@@ -309,7 +401,7 @@ def _run(args, counts: Counts) -> tuple[int, str]:
                 if key is not None and day is not None and day >= cutoff.isoformat():
                     rows.append((key, day, item if isinstance(item, dict) else {"value": item}))
             days.put(f["id"], rows)
-        days.prune([f["id"] for f in defn["fetch"]], cutoff)
+        days.prune([f["id"] for f in specs], cutoff)
         days.commit()
         eps += from_facts(defn, days, connector, now, cutoff)
         refuse_secrets(eps, needles)
@@ -355,6 +447,7 @@ def parse_args(argv):
     ap.add_argument("--state", required=True, help="the connector's state directory (cursors, seen keys)")
     ap.add_argument("--out", required=True, help="where episodes, the brief and the status go")
     ap.add_argument("--transform", help="the owner's transform.py, for a definition that has one")
+    ap.add_argument("--adapter", help="the catalog connector's adapter module, for a definition that names one")
     return ap.parse_args(argv)
 
 

@@ -94,6 +94,7 @@ Installed from the base image's Debian release, unmodified; each image's
 | `libpango-1.0-0` | LGPL-2.0-or-later | suslik/meetings/server |
 | `libpangoft2-1.0-0` | LGPL-2.0-or-later | suslik/meetings/server |
 | `perl` | GPL-1.0-or-later OR Artistic-1.0-Perl | telegram-backup |
+| `publicsuffix` | MPL-2.0 | stack/scheduler |
 | `python3` | PSF-2.0 | stack/sync/bridge |
 | `python3-pip` | MIT | stack/gateway |
 | `rsync` | GPL-3.0-or-later | stack/scheduler, telegram-backup |

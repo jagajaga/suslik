@@ -146,9 +146,11 @@ def host_name(raw: str) -> str | None:
 
 
 def load_psl():
-    """The system's public suffix list (selfadmin/domains.py reads the same copy), or None."""
+    """The system's public suffix list (selfadmin/domains.py reads the same copy), or None: a missing
+    file means no wildcards, never a crash. The fixed system path, not selfadmin's MYBOT_PSL override:
+    nothing in this service's environment may point the check at another list."""
     try:
-        return psl_list.suffixes()
+        return psl_list.suffixes(psl_list.PSL_PATHS[0])
     except (psl_list.Refused, OSError):
         return None
 

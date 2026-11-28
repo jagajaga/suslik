@@ -526,7 +526,7 @@ def test_no_service_reads_the_whole_secrets_file():
 def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
-                                                                              "connect"}
+                                                                              "connect", "cx-sandbox"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -1044,3 +1044,15 @@ def test_each_more_features_key_reaches_only_the_service_that_uses_it():
     assert not where["selfadmin"] and not where["graph-ui"]
     # read aloud: the Suslik server reads ElevenLabs from its own key file
     assert init.GATEWAY_KEYS["ELEVENLABS_API_KEY"] == "elevenlabs.key"
+
+
+def test_stack_init_refuses_the_hosts_own_public_address_in_the_egress_proxy():
+    """cx-egress must not connect to this host's public IP (spec §6 threat notes): known from an <ip>.sslip.io name."""
+    ask = lambda **v: (lambda key, default="": v.get(key, default))      # noqa: E731
+    got = init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203-0-113-7.sslip.io"), set())
+    assert got == {"CX_EGRESS_REFUSE": "203.0.113.7/32"}
+    assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203.0.113.7.nip.io"), set()) == got
+    assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="bot.example.org"), set()) == {}          # cannot tell: built-ins only
+    assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-999-0-113-7.sslip.io"), set()) == {}
+    assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203-0-113-7.sslip.io", CX_EGRESS_REFUSE="1.2.3.4/32"), set()) == {}
+    assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203-0-113-7.sslip.io"), {"CX_EGRESS_REFUSE"}) == {}

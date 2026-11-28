@@ -224,6 +224,12 @@ def migrate(state_dir: str, vault: Vault, connectors_root: str, sync: Callable[[
     if not ok:
         return fail(step, "did not succeed")
 
+    # The connector is on from here: a crash after the plain login is deleted must not leave the sync silently off.
+    on = os.open(os.path.join(home, "on"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fsync(on)
+    finally:
+        os.close(on)
     # The vault-backed run worked. Before the last plain copy goes, the new ones must be on disk, files and
     # directory entries alike: a power cut after the unlink must not leave neither.
     if os.path.isdir(new_tokens):

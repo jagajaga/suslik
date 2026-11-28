@@ -5,7 +5,9 @@ Description=garmin-sync: the owner's Garmin data into the assistant's store (sus
 
 [Service]
 Type=oneshot
+# this host has no stack network and no sandbox: the adapter runs in the process (scripts/garmin_run.py)
+Environment=SUSLIK_GARMIN_HOST_MODE=1
 WorkingDirectory=%h/suslik
-ExecStart=%h/suslik/garmin-sync/.venv/bin/python %h/suslik/garmin-sync/sync.py
+ExecStart=%h/suslik/scripts/garmin-sync.sh
 TimeoutStartSec=1800
 Nice=10

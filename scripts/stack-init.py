@@ -185,6 +185,22 @@ def missing_bootstrap(existing: set[str], modules: set[str]) -> dict[str, str]:
     return out
 
 
+PUBLIC_IP_NAME = re.compile(r"(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})\.(?:sslip|nip)\.io$")
+
+
+def egress_refuse(get, existing: set[str]) -> dict[str, str]:
+    """`CX_EGRESS_REFUSE=<ip>/32` for .env when the public name is `<prefix>-<ip>.sslip.io` (or nip.io) and
+    nothing sets the key yet: the connector sandbox's egress proxy (stack/cxegress/proxy.py) refuses the host's
+    own public address, so an approved name cannot point back at this server's public edge. Empty (no entry)
+    when the address cannot be told; the proxy then refuses only its built-in private ranges."""
+    if "CX_EGRESS_REFUSE" in existing or get("CX_EGRESS_REFUSE"):
+        return {}
+    m = PUBLIC_IP_NAME.search((get("SUSLIK_PUBLIC_NAME") or "").lower())
+    if not m or any(int(o) > 255 for o in m.groups()):
+        return {}
+    return {"CX_EGRESS_REFUSE": ".".join(str(int(o)) for o in m.groups()) + "/32"}
+
+
 def site_values(get, modules: set[str]) -> dict[str, str]:
     """Template values that follow from the settings (no secrets)."""
     domain = get("DOMAIN")
@@ -530,7 +546,10 @@ def main(argv: list[str]) -> int:
     google = get("GATEWAY_GOOGLE_ACTIONS", "off").lower() in ("on", "1", "true", "yes")
 
     env_path = os.path.join(ROOT, ".env")
-    add = missing_bootstrap(set(read_env_lines(env_path)), modules)
+    known = set(read_env_lines(env_path))
+    add = missing_bootstrap(known, modules)
+    if "suslik" in modules:
+        add.update(egress_refuse(get, known))
     if add and "--secrets" not in argv:
         old = open(env_path, encoding="utf-8").read() if os.path.exists(env_path) else ""
         if old and not old.endswith("\n"):
@@ -548,6 +567,9 @@ def main(argv: list[str]) -> int:
         oc_dir = get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw")
         for sub in ("data", "keys"):
             os.makedirs(os.path.join(data, "suslik", sub), exist_ok=True)
+        # cx-egress's control socket (mode 600, made by the proxy): only the scheduler and suslik-connect, which
+        # run as the same user, can ask it to grant a run its domains. Made here so Docker does not make it as root.
+        os.makedirs(os.path.join(data, "cxegress"), mode=0o700, exist_ok=True)
         os.makedirs(os.path.join(oc_dir, "media", "inbound", "suslik"), exist_ok=True)
         # the connectors proxy's routes and keys (scripts/connectors_more.py writes them, the proxy mounts them)
         for sub in ("slack", "mcp-custom", "garmin"):

@@ -360,6 +360,9 @@ def _rules(d: dict, custom: bool, props: dict, templates: list[tuple[str, str]],
         if _private(dom):
             out.append(f"domains[{i}] names {dom}, a private network name.")
     for i, a in enumerate(d.get("auth", [])):
+        if custom and a.get("kind") == "oauth2":
+            out.append(f"auth[{i}] is oauth2: signing in through OAuth is for the catalog's connectors only; "
+                       "the owner's own connectors paste a token.")
         for key in ("authorize", "token"):
             if a.get("kind") == "oauth2":
                 _check_url(a[key], f"auth[{i}].{key}", domains, out)

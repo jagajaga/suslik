@@ -70,7 +70,8 @@ INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-
                     "config/", "stack/", "tests/e2e/", "selfadmin/vaults/", "secrets.template.env",
                     "suslik/meetings/server/Dockerfile", "suslik/meetings/server/requirements",
                     ".github/workflows/install.yml", "scripts/ci-containers.sh", "scripts/dev", "Makefile")
-COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env")
+COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/engine/", "scripts/connectors_run.py",
+                    "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",

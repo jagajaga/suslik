@@ -267,3 +267,83 @@ def test_an_image_pulled_by_digest_may_be_tagged_with_its_own_repository_only():
     assert decide("POST", "/images/evil:latest/tag", None, {"repo": "evil", "tag": "v2"}) != ""
     assert decide("POST", "/images/ghcr.io/jagajaga/suslik-scheduler:v1/tag", None,
                   {"repo": "ghcr.io/jagajaga/suslik-scheduler", "tag": "v2"}) != ""
+
+
+# ── the connector sandbox (spec §6): a container on <project>_cx-sandbox has exactly one shape ──────
+SB = proxy.Policy("bot", ["/opt/bot", "/srv/data"], realpath=lambda p: p, connectors_root="/srv/data/connectors",
+                  engine_paths=["/opt/bot/connectors/engine", "/opt/bot/connectors/schema.json"])
+
+
+def sandbox(**over):
+    body = {"Image": "x", "User": "65534:65534", "Labels": {**OWN, "suslik.connector": "oura"},
+            "NetworkingConfig": {"EndpointsConfig": {"bot_cx-sandbox": {}}},
+            "HostConfig": {"ReadonlyRootfs": True, "SecurityOpt": ["no-new-privileges:true"], "CapDrop": ["ALL"],
+                           "NetworkMode": "bot_cx-sandbox", "Memory": 268435456, "MemorySwap": 268435456,
+                           "NanoCpus": 500000000, "PidsLimit": 64, "Tmpfs": {"/tmp": "rw,noexec,size=16m"},
+                           "Binds": ["/opt/bot/connectors/engine:/app/connectors/engine:ro",
+                                     "/opt/bot/connectors/schema.json:/app/connectors/schema.json:ro",
+                                     "/srv/data/connectors/oura/definition.json:/def/connector.json:ro",
+                                     "/srv/data/connectors/oura/state:/state:rw",
+                                     "/srv/data/connectors/oura/out:/out:rw"]}}
+    for key, value in over.items():
+        if key in body["HostConfig"] or key in ("Binds", "PidsLimit", "Memory", "ReadonlyRootfs", "NetworkMode"):
+            body["HostConfig"][key] = value
+        else:
+            body[key] = value
+    return body
+
+
+def test_the_connector_sandbox_shape_is_allowed():
+    assert SB.decide("POST", "/containers/create", {}, sandbox(), labels) == ""
+
+
+@pytest.mark.parametrize("over", [
+    {"ReadonlyRootfs": False},
+    {"User": "0:0"}, {"User": "nobody"},
+    {"PidsLimit": 0}, {"PidsLimit": 65},
+    {"Memory": 536870912}, {"Memory": 0},
+    {"NetworkMode": "bot_graph"},
+    {"Binds": ["/srv/data/connectors/oura/state:/state:rw", "/srv/data/other:/x:rw"]},
+    {"Binds": ["/srv/data/connectors/oura/sealed:/sealed:rw"]},
+    {"Binds": ["/srv/data/connectors/other/state:/state:rw"]},
+    {"Binds": ["/srv/data/connectors/oura/state:/state:ro"]},
+    {"Binds": ["/opt/bot/connectors/engine:/app/connectors/engine:rw"]},
+    {"Binds": ["/opt/bot/secrets.env:/app/secrets.env:ro"]},
+])
+def test_a_looser_connector_sandbox_is_refused(over):
+    assert SB.decide("POST", "/containers/create", {}, sandbox(**over), labels) != ""
+
+
+def test_a_second_network_and_missing_no_new_privileges_are_refused_for_a_sandbox():
+    body = sandbox()
+    body["NetworkingConfig"]["EndpointsConfig"]["bot_graph"] = {}
+    assert SB.create_ok(body) != ""
+    body = sandbox()
+    body["HostConfig"]["SecurityOpt"] = []
+    assert SB.create_ok(body) != ""
+
+
+def test_the_proxy_without_connector_roots_creates_no_sandbox():
+    assert "not configured" in P.create_ok(sandbox())
+
+
+def test_a_catalog_connectors_own_modules_are_allowed_read_only_under_def():
+    body = sandbox()
+    body["HostConfig"]["Binds"] += ["/srv/data/connectors/oura/adapter.py:/def/adapter.py:ro",
+                                    "/srv/data/connectors/oura/garmin_monitor.py:/def/garmin_monitor.py:ro"]
+    assert SB.decide("POST", "/containers/create", {}, body, labels) == ""
+
+
+@pytest.mark.parametrize("bind", [
+    "/srv/data/connectors/oura/adapter.py:/def/adapter.py:rw",                 # writable
+    "/srv/data/connectors/oura/adapter.py:/app/adapter.py:ro",                 # not under /def
+    "/srv/data/connectors/oura/adapter.py:/def/other.py:ro",                   # a name that is not its own
+    "/srv/data/connectors/other/adapter.py:/def/adapter.py:ro",                # another connector's
+    "/srv/data/connectors/oura/sealed/adapter.py:/def/adapter.py:ro",          # not in its own directory
+    "/srv/data/connectors/oura/Adapter.py:/def/Adapter.py:ro",                 # not a module name
+    "/srv/data/connectors/oura/adapter.sh:/def/adapter.sh:ro",
+])
+def test_no_other_module_bind_is_allowed_for_a_sandbox(bind):
+    body = sandbox()
+    body["HostConfig"]["Binds"] += [bind]
+    assert SB.decide("POST", "/containers/create", {}, body, labels) != ""

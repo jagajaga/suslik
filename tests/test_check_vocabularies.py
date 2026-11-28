@@ -93,3 +93,12 @@ def test_a_vocabulary_put_back_into_a_real_file_fails(tmp_path):
     mutated = src + '\n\nSTOP = {"the", "a", "and", "of", "to"}\n'
     found = CV.scan_python("graph-tools/ask.py", mutated, CV._js_parser())
     assert [f.symbol for f in found if ("graph-tools/ask.py", f.symbol) not in CV.ALLOWED] == ["STOP"]
+
+
+def test_a_symlink_is_judged_at_its_target(tmp_path, monkeypatch):
+    """connectors/catalog/garmin/garmin_monitor.py links to the skill's file: one file, one finding, one allowance."""
+    target = tmp_path / "real.py"
+    target.write_text('WORDS = ["apple", "pear", "plum", "fig"]\n')
+    (tmp_path / "link.py").symlink_to(target)
+    monkeypatch.setattr(CV, "ROOT", tmp_path)
+    assert [f.path for f in CV.scan(["real.py", "link.py"])] == ["real.py"]

@@ -12,8 +12,9 @@ Where the secrets go (docs/SECURITY.md "Each service gets only its own secrets")
 assistant. A Slack token and a custom server's header value are files (mode 600) under MYBOT_STATE_DIR that only the
 connectors proxy (stack/connectors/proxy.Caddyfile, service connectors-proxy) mounts; it adds them to each request.
 The assistant's gateway gets an MCP server entry without credentials (http://connectors-proxy:8000/...), set with
-`openclaw config set` (OpenClaw reloads MCP servers without a restart). The Garmin login sits in
-MYBOT_STATE_DIR/garmin, which only the scheduler's job (and this connector) reads; the assistant reads the synced store.
+`openclaw config set` (OpenClaw reloads MCP servers without a restart). Garmin's email and password are sealed in
+the connector vault (scripts/connector_vault.py) and its saved session is in MYBOT_STATE_DIR/connectors/garmin/state,
+which only the scheduler's job and this connector reach; no file holds the password. The assistant reads the synced store.
 
 Nothing here logs or answers back a value: a token, a password or a header value comes in once and goes to its file.
 Stdlib only; every effect on the machine goes through the connector's Host (tests/test_connectors_more.py).
@@ -267,6 +268,7 @@ class More:
             self.host.settings().get("DATA_DIR", "/nonexistent"), "home", ".local", "state", "suslik")
         self.lock = threading.Lock()
         self.garmin_proc = None        # a Garmin sign-in waiting for the code from Garmin's email
+        self.garmin_login = None       # (email, password) of that sign-in: in memory only, until sealed or dropped
         self.problems: dict[str, tuple[str, float]] = {}   # connector -> (why the last try failed, when)
         self._slack = None
 
@@ -278,7 +280,24 @@ class More:
         return os.path.join(self.base, "mcp-custom")
 
     def garmin_dir(self) -> str:
+        """The old layout's directory (plain login, session): only read to clean up, never written."""
         return os.path.join(self.base, "garmin")
+
+    def garmin_home(self) -> str:
+        return os.path.join(self.base, "connectors", "garmin")
+
+    def garmin_state(self) -> str:
+        return os.path.join(self.garmin_home(), "state")
+
+    def vault(self):
+        """The connector vault, opened with the key the stack gives this service (CX_VAULT_KEY)."""
+        import sys
+        scripts = os.path.dirname(os.path.abspath(__file__))
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from connector_vault import Vault
+        key = os.environ.get("CX_VAULT_KEY") or os.path.join(self.base, "secrets", "connector-vault.key")
+        return Vault(key, os.path.join(self.base, "connectors"))
 
     def slack(self):
         if self._slack is None:
@@ -306,6 +325,9 @@ class More:
                     waiting = self.garmin_proc is not None
                 if waiting:
                     c.update(state="waiting", fields=GARMIN_CODE, detail="Garmin sent you a code: enter it to finish")
+                elif email and self.garmin_needs_signin():
+                    c.update(state="failed", accounts=[{"label": "account", "name": email}], fields=GARMIN_FIELDS,
+                             detail="Sign in to Garmin again")
                 elif email:
                     c.update(state="connected", accounts=[{"label": "account", "name": email}], detail=self.garmin_detail(email))
                 else:
@@ -327,11 +349,26 @@ class More:
         return self.slack().create_app_link("", name)
 
     def garmin_email(self) -> str:
+        """The signed-in account: the sealed email, or, until the first run of the new code has moved it, the old
+        login file's."""
+        try:
+            sealed = self.vault().open("garmin", "email")
+        except Exception:  # noqa: BLE001 - no key yet, or one that does not open: not signed in as far as we can tell
+            sealed = None
+        if sealed:
+            return sealed.decode("utf-8", "replace")
         try:
             with open(os.path.join(self.garmin_dir(), "credentials.json"), encoding="utf-8") as f:
                 return str(json.load(f).get("email") or "")
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError):
             return ""
+
+    def garmin_needs_signin(self) -> bool:
+        try:
+            with open(os.path.join(self.garmin_home(), "out", "status.json"), encoding="utf-8") as f:
+                return str(json.load(f).get("result", "")).startswith("needs_signin")
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def garmin_detail(self, email: str) -> str:
         oc = self.host.settings().get("OPENCLAW_CONFIG_DIR") or os.path.join(self.host.root, "openclaw")
@@ -396,12 +433,19 @@ class More:
                 proc, self.garmin_proc = self.garmin_proc, None
             if proc:
                 proc.kill()
-            for name in ("credentials.json", "tokens"):
+            self.garmin_login = None
+            for name in ("credentials.json", "credentials.json.pre-vault", "tokens"):
                 p = os.path.join(self.garmin_dir(), name)
                 if os.path.isdir(p):
                     shutil.rmtree(p, ignore_errors=True)
                 else:
                     self.host.remove(p)
+            shutil.rmtree(os.path.join(self.garmin_state(), "tokens"), ignore_errors=True)
+            self.host.remove(os.path.join(self.garmin_home(), "on"))
+            try:
+                self.vault().forget("garmin")
+            except Exception:  # noqa: BLE001 - without its key there is nothing of ours to open, but the blobs go
+                shutil.rmtree(os.path.join(self.garmin_home(), "sealed"), ignore_errors=True)
             self._module("garmin", False)
             self.conn.log("more: garmin disconnected (its synced data is kept)")
         else:
@@ -458,11 +502,35 @@ class More:
             raise Refused(400, "bad_value", "Garmin password: type it")
         self._dirs()
         proc = self.host.spawn(self.garmin_argv())
+        with self.lock:
+            self.garmin_login = (email, password)
         proc.write(json.dumps({"email": email, "password": password}) + "\n")
         self._garmin_follow(proc)
 
     def garmin_argv(self) -> list[str]:
-        return ["python3", os.path.join(self.host.root, "garmin-sync", "login.py"), "--state", self.garmin_dir()]
+        return ["python3", os.path.join(self.host.root, "garmin-sync", "login.py"), "--state", self.garmin_state()]
+
+    def _garmin_seal(self) -> None:
+        """The sign-in worked: seal the email and password (they come from the request, held in memory only), mark the
+        session as one a run may keep, and switch the connector on. No file ever holds the password."""
+        with self.lock:
+            login, self.garmin_login = self.garmin_login, None
+        if login is None:
+            raise Refused(422, "refused", "The Garmin sign-in lost its details; try again")
+        vault = self.vault()
+        vault.seal("garmin", "email", login[0].encode())
+        vault.seal("garmin", "password", login[1].encode())
+        # sealed: an old plain login must not outlive this one, or a later migration would put it back over the new login
+        for name in ("credentials.json", "credentials.json.pre-vault"):
+            self.host.remove(os.path.join(self.garmin_dir(), name))
+        shutil.rmtree(os.path.join(self.garmin_dir(), "tokens"), ignore_errors=True)
+        self.host.remove(os.path.join(self.garmin_home(), "needs-signin"))     # a password run may be tried again
+        tokens = os.path.join(self.garmin_state(), "tokens")
+        if os.path.isdir(tokens):
+            fd = os.open(os.path.join(tokens, ".from-vault-sync"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+            os.close(fd)
+        fd = os.open(os.path.join(self.garmin_home(), "on"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
 
     def _garmin_follow(self, proc) -> None:
         """Read the helper's lines until it is done, fails, or asks for the emailed code."""
@@ -488,13 +556,22 @@ class More:
                     with self.lock:
                         self.garmin_proc = None
                     proc.wait(10)
+                    try:
+                        self._garmin_seal()
+                    except Refused:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - the class only: nothing of the login may reach a log
+                        why = "The login could not be kept safely (the connector vault is not ready); try again"
+                        self.problems["garmin"] = (why, self.host.now())
+                        self.conn.log(f"more: garmin sign-in not sealed ({e.__class__.__name__})")
+                        raise Refused(500, "connector_error", why) from None
                     self._module("garmin", True)
                     self.conn.log("more: garmin signed in")
                     threading.Thread(target=self._garmin_first_sync, daemon=True).start()
                     return
                 if state == "failed":
                     with self.lock:
-                        self.garmin_proc = None
+                        self.garmin_proc, self.garmin_login = None, None
                     proc.wait(10)
                     why = str(step.get("message") or "Garmin did not sign in")[:200]
                     self.problems["garmin"] = (why, self.host.now())
@@ -502,7 +579,7 @@ class More:
             if self.host.now() > end:
                 break
         with self.lock:
-            self.garmin_proc = None
+            self.garmin_proc, self.garmin_login = None, None
         proc.kill()
         self.problems["garmin"] = ("Garmin did not answer in time; try again", self.host.now())
         raise Refused(422, "unreachable", "Garmin did not answer in time; try again")
@@ -577,9 +654,13 @@ class More:
 
     # -- the machine
     def _dirs(self) -> None:
-        for d in (self.slack_dir(), self.custom_dir(), self.garmin_dir()):
+        for d in (self.slack_dir(), self.custom_dir(), os.path.dirname(self.garmin_home()), self.garmin_home()):
             os.makedirs(d, mode=0o700, exist_ok=True)
             os.chmod(d, 0o700)
+        # state/ and out/ are the sandbox's: 777 behind the 700 parent (scripts/connectors_run.py prepare())
+        for d in (self.garmin_state(), os.path.join(self.garmin_home(), "out")):
+            os.makedirs(d, exist_ok=True)
+            os.chmod(d, 0o777)
 
     @staticmethod
     def write_private(path: str, data: str) -> None:

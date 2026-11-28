@@ -29,6 +29,7 @@ Each is asserted by a test (`tests/test_stack.py`, `tests/test_dockerproxy.py`,
 
 | Default | Detail |
 |---|---|
+| Connectors run in a sandbox with enforced egress | each run is a fresh container on `cx-sandbox` (`internal: true`: no route out, no Docker socket, no `DOCKER_HOST`, no secret in its environment; the connector's one secret arrives on stdin). Its only peer is `cx-egress`, which accepts `CONNECT host:443` with a one-run token for that run's domains and refuses private, loopback, link-local, CGNAT, the stack's own and the host's public addresses (`CX_EGRESS_REFUSE`), and a TLS name that differs from the CONNECT name. Asserted by `tests/test_connectors_run.py`, `tests/test_cxegress.py`, `tests/test_dockerproxy.py` and, against a real daemon, the escape tests `tests/test_cx_sandbox_live.py` (CI's compose job) |
 | Nothing is published except the auth proxy, and that on `127.0.0.1` | Memgraph, CouchDB, the gateway, the panels and the tool servers have no host port. Opening the proxy to the network requires domain mode; the installer refuses the combination "local mode + public bind" |
 | The bot answers one Telegram id | `dmPolicy: allowlist`, groups disabled. A stranger's message is dropped before the model sees it |
 | A password, and in domain mode a second factor, in front of every web page | the control UI trusts exactly one address (the proxy's) to vouch for a signed-in user, and the proxy strips `Remote-*` headers sent by clients |
@@ -112,6 +113,13 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 - image pulls; this project's plain volumes;
 - this project's networks, as plain local bridges inside the stack's own subnet (`STACK_NET`),
   so a module switched on from the apps can bring the network it is the first to use.
+
+A container on the connector sandbox network (`<project>_cx-sandbox`), or labelled `suslik.connector`, is
+refused unless it has exactly the sandbox's shape: read-only root, user `65534:65534`, all capabilities dropped,
+`no-new-privileges`, at most 256 MB with no swap, half a CPU and 64 processes, exactly that one network, `/tmp`
+as a non-executable tmpfs and no other mount than its own connector's `definition.json`, `transform.py` (read-only),
+`state/` and `out/` (read-write) and the engine files (read-only). Its `sealed/` directory is never mountable.
+So a bug in the orchestrator cannot loosen the sandbox.
 
 No build: on a server that builds its own images (a pre-release, a git checkout), setup builds
 the images of the modules the apps switch on as well, one at a time (the Telegram backup's from

@@ -407,27 +407,76 @@ def test_a_wrong_slack_form_or_token_is_refused(conn, slack, monkeypatch):
 
 # -- Garmin --------------------------------------------------------------------------------------------------------
 
-def test_garmin_signs_in_with_the_emailed_code_and_switches_its_module_on(conn, host, tmp_path):
+@pytest.fixture
+def vault_key(tmp_path, monkeypatch):
+    key = tmp_path / "vault.key"
+    key.write_bytes(os.urandom(32))
+    key.chmod(0o600)
+    monkeypatch.setenv("CX_VAULT_KEY", str(key))
+    return key
+
+
+def assert_no_bytes(root, secret: bytes):
+    found = [os.path.join(d, f) for d, _, files in os.walk(root) for f in files
+             if not os.path.islink(os.path.join(d, f)) and secret in open(os.path.join(d, f), "rb").read()]
+    assert not found, f"the secret is on disk in {found}"
+
+
+def test_garmin_signs_in_with_the_emailed_code_and_seals_the_login(conn, host, tmp_path, vault_key):
     proc = Proc({"state": "code"}, "WAIT", 'garmin: some library line\n', {"state": "done"})
     host.procs.append(proc)
+    state = tmp_path / "state"
     c = conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
     assert c["state"] == "waiting" and [f["name"] for f in c["fields"]] == ["code"]
     assert json.loads(proc.written[0]) == {"email": "ann@example.com", "password": "hunter2-secret"}
-    assert host.ran[0][1].endswith("garmin-sync/login.py") and host.ran[0][-2:] == ["--state", str(tmp_path / "state" / "garmin")]
-    # the helper wrote the login; the connector only reads the email back
-    (tmp_path / "state" / "garmin" / "credentials.json").write_text(json.dumps({"email": "ann@example.com", "password": "x"}))
+    assert host.ran[0][1].endswith("garmin-sync/login.py")
+    assert host.ran[0][-2:] == ["--state", str(state / "connectors" / "garmin" / "state")]
+    assert not (state / "connectors" / "garmin" / "on").exists()          # not on until the sign-in is done
+    # the helper kept the session only (it prints "done" and writes tokens/)
+    tokens = state / "connectors" / "garmin" / "state" / "tokens"
+    tokens.mkdir(parents=True, exist_ok=True)
+    (tokens / "garmin_tokens.json").write_text('{"di_token": "t"}')
     c = conn.more.connect("garmin", {"code": "123456"})
     assert proc.written[1] == "123456\n"
     assert c["state"] == "connected" and c["accounts"] == [{"label": "account", "name": "ann@example.com"}]
     assert "garmin" in host.settings()["MODULES"].split(",")
+    assert (state / "connectors" / "garmin" / "on").exists() and (tokens / ".from-vault-sync").exists()
+    from connector_vault import Vault
+    vault = Vault(str(vault_key), str(state / "connectors"))
+    assert vault.open("garmin", "email") == b"ann@example.com" and vault.open("garmin", "password") == b"hunter2-secret"
+    assert not (state / "garmin" / "credentials.json").exists()
+    assert_no_bytes(tmp_path, b"hunter2-secret")                          # no file holds the password: the sealed blob is not it
     assert "hunter2" not in json.dumps([conn.logs, c, conn.state(), host.ran])
-    # disconnected: the login and the session are gone, the module off
-    (tmp_path / "state" / "garmin" / "tokens").mkdir()
-    (tmp_path / "state" / "garmin" / "tokens" / "oauth.json").write_text("{}")
+    # disconnected: the sealed login and the session are gone, the module off
+    (state / "garmin").mkdir(exist_ok=True)
+    (state / "garmin" / "tokens").mkdir()
     c = conn.more.disconnect("garmin")
-    assert not (tmp_path / "state" / "garmin" / "tokens").exists()
+    assert not tokens.exists() and not (state / "garmin" / "tokens").exists()
     assert c["state"] == "off" and "garmin" not in host.settings()["MODULES"].split(",")
-    assert not (tmp_path / "state" / "garmin" / "credentials.json").exists()
+    assert vault.open("garmin", "password") is None and not (state / "connectors" / "garmin" / "on").exists()
+
+
+def test_garmin_that_needs_a_new_sign_in_says_so(conn, host, tmp_path, vault_key):
+    from connector_vault import Vault
+    Vault(str(vault_key), str(tmp_path / "state" / "connectors")).seal("garmin", "email", b"ann@example.com")
+    out = tmp_path / "state" / "connectors" / "garmin" / "out"
+    out.mkdir(parents=True)
+    (out / "status.json").write_text(json.dumps({"result": "needs_signin: Sign in to Garmin again"}))
+    c = next(x for x in conn.state()["more"]["connectors"] if x["id"] == "garmin")
+    assert c["state"] == "failed" and c["detail"] == "Sign in to Garmin again"
+    assert [f["name"] for f in c["fields"]] == ["email", "password"]
+    (out / "status.json").write_text(json.dumps({"result": "ok"}))
+    assert next(x for x in conn.state()["more"]["connectors"] if x["id"] == "garmin")["state"] == "connected"
+
+
+def test_a_login_that_cannot_be_sealed_is_not_kept_anywhere(conn, host, tmp_path, monkeypatch):
+    monkeypatch.setenv("CX_VAULT_KEY", str(tmp_path / "no-such.key"))
+    host.procs.append(Proc({"state": "done"}))
+    with pytest.raises(M.Refused) as e:
+        conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
+    assert e.value.status == 500 and "hunter2" not in str(e.value)
+    assert "garmin" not in host.settings()["MODULES"].split(",")
+    assert_no_bytes(tmp_path, b"hunter2-secret")
 
 
 def test_a_refused_garmin_sign_in_says_why_and_shows_as_failed(conn, host):
@@ -481,13 +530,15 @@ def test_the_garmin_helper_never_prints_the_password(tmp_path, monkeypatch, caps
     assert L.main(["--state", str(state)]) == 1
     out = capsys.readouterr().out
     assert [json.loads(x)["state"] for x in out.splitlines()] == ["code", "failed"] and "pw-secret" not in out
-    assert not (state / "credentials.json").exists()
+    assert not (state / "credentials.json").exists() and not (state / "tokens").exists()
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"email": "ann@example.com", "password": "pw-secret"}\n654321\n'))
     assert L.main(["--state", str(state)]) == 0
     out = capsys.readouterr().out
     assert [json.loads(x)["state"] for x in out.splitlines()] == ["code", "done"] and "pw-secret" not in out
-    assert mode(state / "credentials.json") == 0o600 and mode(state / "tokens") == 0o700
-    assert json.loads((state / "credentials.json").read_text()) == {"email": "ann@example.com", "password": "pw-secret"}
+    # only the session is written, readable and writable by the connector's sandbox; no file has the login
+    assert not (state / "credentials.json").exists() and mode(state / "tokens") == 0o777
+    assert mode(state / "tokens" / "session.json") == 0o666
+    assert_no_bytes(tmp_path, b"pw-secret")
 
 
 # -- the pieces around it -------------------------------------------------------------------------------------------
@@ -549,3 +600,24 @@ def test_the_connector_routes_the_more_calls(conn, host, slack):
         assert status == 200 and c == {"ok": True}
     finally:
         srv.shutdown()
+
+
+def test_a_new_app_sign_in_removes_an_old_plain_login(conn, host, tmp_path, vault_key):
+    old = tmp_path / "state" / "garmin"
+    (old / "tokens").mkdir(parents=True)
+    (old / "credentials.json").write_text(json.dumps({"email": "old@example.com", "password": "old-pw-secret"}))
+    (old / "credentials.json.pre-vault").write_text("{}")
+    host.procs.append(Proc({"state": "done"}))
+    conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
+    assert not (old / "credentials.json").exists() and not (old / "credentials.json.pre-vault").exists()
+    assert not (old / "tokens").exists()
+    assert not (tmp_path / "state" / "connectors" / "garmin" / "needs-signin").exists()
+
+
+def test_a_new_app_sign_in_clears_the_needs_signin_block(conn, host, tmp_path, vault_key):
+    home = tmp_path / "state" / "connectors" / "garmin"
+    home.mkdir(parents=True)
+    (home / "needs-signin").write_text("")
+    host.procs.append(Proc({"state": "done"}))
+    conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
+    assert not (home / "needs-signin").exists()

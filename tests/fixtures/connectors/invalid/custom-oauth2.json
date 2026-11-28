@@ -1,0 +1,53 @@
+{
+  "id": "my-weather",
+  "version": 1,
+  "title": "Weather",
+  "blurb": "The last week's highs, lows and rain where you live, from Open-Meteo.",
+  "domains": [
+    "api.open-meteo.com"
+  ],
+  "auth": [
+    {
+      "kind": "oauth2",
+      "label": "Sign in",
+      "authorize": "https://api.open-meteo.com/authorize",
+      "token": "https://api.open-meteo.com/token",
+      "scopes": [
+        "daily"
+      ],
+      "pkce": true,
+      "clientKeys": {
+        "id": "OPENAI_API_KEY",
+        "secret": "ANTHROPIC_API_KEY"
+      }
+    }
+  ],
+  "fetch": [
+    {
+      "id": "daily",
+      "url": "https://api.open-meteo.com/v1/forecast",
+      "query": {
+        "latitude": "52.52",
+        "longitude": "13.41",
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+        "past_days": "7",
+        "timezone": "UTC"
+      },
+      "zip": "daily",
+      "key": "{time}",
+      "every": "6h"
+    }
+  ],
+  "episodes": [
+    {
+      "from": "daily",
+      "name": "Weather \u00b7 {time}",
+      "when": "{time}",
+      "body": "High {temperature_2m_max|round1} \u00b0C, low {temperature_2m_min|round1} \u00b0C, rain {precipitation_sum|round1} mm."
+    }
+  ],
+  "memory": {
+    "group": "cx_my_weather",
+    "kind": "weather"
+  }
+}

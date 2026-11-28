@@ -1,0 +1,35 @@
+{
+  "id": "my-hostile-memory",
+  "version": 1,
+  "title": "Hostile memory",
+  "blurb": "A test connector that tries to get out of its sandbox.",
+  "domains": [
+    "api.open-meteo.com"
+  ],
+  "auth": [
+    {
+      "kind": "none"
+    }
+  ],
+  "transform": true,
+  "fetch": [
+    {
+      "id": "daily",
+      "url": "https://api.open-meteo.com/v1/forecast",
+      "query": {
+        "latitude": "52.52",
+        "longitude": "13.41",
+        "daily": "temperature_2m_max",
+        "past_days": "1",
+        "timezone": "UTC"
+      },
+      "zip": "daily",
+      "key": "{time}",
+      "every": "6h"
+    }
+  ],
+  "memory": {
+    "group": "cx_my_hostile_memory",
+    "kind": "test"
+  }
+}

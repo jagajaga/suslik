@@ -341,3 +341,18 @@ def test_a_set_aside_session_is_swept_on_the_backup_only_path(tmp_path):
     (tmp_path / "cx/garmin/state/tokens.prev-ab12").mkdir(parents=True)
     assert garmin_migrate.migrate(str(old), v, str(tmp_path / "cx"), sync=lambda: 1 / 0) == "migrated"
     assert not (tmp_path / "cx/garmin/state/tokens.prev-ab12").exists()
+
+
+def test_the_connector_is_switched_on_before_the_plain_login_goes(tmp_path):
+    old_login(tmp_path)
+    seen = {}
+    real = os.unlink
+
+    def spy(path, *a, **k):
+        if str(path).endswith("credentials.json"):
+            seen["on"] = os.path.exists(tmp_path / "cx/garmin/on")
+        return real(path, *a, **k)
+    import unittest.mock as m
+    with m.patch.object(os, "unlink", spy):
+        assert garmin_migrate.migrate(str(tmp_path / "garmin"), vault(tmp_path), str(tmp_path / "cx"), lambda: True) == "migrated"
+    assert seen == {"on": True}

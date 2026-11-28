@@ -1,0 +1,1 @@
+../../../openclaw/skills/garmin/garmin_monitor.py

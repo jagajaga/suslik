@@ -329,6 +329,9 @@ function rules (d, custom, props, templates, out) {
   const domains = d.domains || [];
   domains.forEach((dom, i) => { if (isPrivate(dom)) out.push(`domains[${i}] names ${dom}, a private network name.`); });
   (d.auth || []).forEach((a, i) => {
+    if (custom && a.kind === 'oauth2') {
+      out.push(`auth[${i}] is oauth2: signing in through OAuth is for the catalog's connectors only; the owner's own connectors paste a token.`);
+    }
     for (const key of ['authorize', 'token']) if (a.kind === 'oauth2') checkUrl(a[key], `auth[${i}].${key}`, domains, out);
     const fields = has(a, 'field') ? [a.field] : (a.fields || []);
     fields.forEach((f, j) => {

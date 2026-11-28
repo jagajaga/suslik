@@ -323,6 +323,12 @@ services:
       HOME: ${DATA_DIR}/home
       SCHEDULER: container
       DOCKER_HOST: tcp://docker-proxy:2375
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+      CX_IMAGE: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+      CX_CONTROL: ${DATA_DIR}/cxegress/control.sock
+      CX_VAULT_KEY: /run/cx/connector-vault.key
+      STACK_NET: ${STACK_NET:-10.213.7}
+      CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
@@ -330,6 +336,7 @@ services:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}:${DATA_DIR}
+      - ${STATE_DIR:-./state}/secrets/connector-vault.key:/run/cx/connector-vault.key:ro
     cap_drop:
       - ALL
     depends_on:
@@ -367,6 +374,10 @@ services:
       PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${VAULT_HOST_DIR}:${DATA_DIR}:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d
       # the networks it may create (a module switched on from the apps may be the first to use one): the stack's own
       PROXY_SUBNETS: ${STACK_NET:-10.213.7}.0/24
+      # the connector sandbox (docs/SECURITY.md): a container on cx-sandbox may bind only its own connector's
+      # directory under the first path and, read-only, the engine files named by the second
+      PROXY_CONNECTORS_ROOT: ${DATA_DIR}/home/.local/state/suslik/connectors
+      PROXY_ENGINE_PATHS: ${PROJECT_ROOT}/connectors/engine:${PROJECT_ROOT}/connectors/schema.json
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./stack/dockerproxy/proxy.py:/proxy.py:ro
@@ -742,6 +753,12 @@ services:
       MYBOT_STATE_DIR: ${DATA_DIR}/home/.local/state/suslik
       HOME: ${DATA_DIR}/home
       DOCKER_HOST: tcp://docker-proxy:2375
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+      CX_IMAGE: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+      CX_CONTROL: ${DATA_DIR}/cxegress/control.sock
+      CX_VAULT_KEY: /run/cx/connector-vault.key
+      STACK_NET: ${STACK_NET:-10.213.7}
+      CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
@@ -749,6 +766,7 @@ services:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}:${DATA_DIR}
+      - ${STATE_DIR:-./state}/secrets/connector-vault.key:/run/cx/connector-vault.key:ro
     cap_drop:
       - ALL
     depends_on:
@@ -765,6 +783,48 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+
+  # ── connector sandbox: the only way out of cx-sandbox (docs/SECURITY.md, stack/cxegress/proxy.py) ──
+  # Connector runs (scripts/connectors_run.py) start on `cx-sandbox`, which has no route out; this proxy is its
+  # one peer. It accepts CONNECT host:443 only, with a one-run token the orchestrator grants over a control
+  # socket in ${DATA_DIR}/cxegress (scheduler and suslik-connect see it through their DATA_DIR mount; the
+  # sandbox does not), for the domains of that run, and refuses private addresses, the stack's own and the
+  # host's public ones. CX_EGRESS_REFUSE: the host's public addresses as space-separated CIDRs (scripts/stack-init.py
+  # fills it when it can tell; empty means only the built-in private ranges). It runs the scheduler image
+  # (Python and the publicsuffix list) with only the files it imports mounted.
+  cx-egress:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    profiles: ["suslik"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    working_dir: /app
+    volumes:
+      - ./stack/cxegress/proxy.py:/app/stack/cxegress/proxy.py:ro
+      - ./selfadmin/domains.py:/app/selfadmin/domains.py:ro
+      - ./connectors/engine:/app/connectors/engine:ro
+      - ./connectors/schema.json:/app/connectors/schema.json:ro
+      - ${DATA_DIR}/cxegress:/run/cxegress
+    cap_drop:
+      - ALL
+    networks:
+      - cx-sandbox
+      - egress
+    # CX_EGRESS_REFUSE becomes one --refuse per address (the proxy itself reads nothing from its environment).
+    command: ["sh", "-c", 'for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --listen 0.0.0.0:3128 --control /run/cxegress/control.sock --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    tmpfs:
+      - /tmp:size=1m
+    healthcheck:
+      test: ["CMD", "python3", "stack/cxegress/proxy.py", "--check", "/tmp/heartbeat"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # ── connectors: the owner's Slack workspaces and his own MCP servers, for the assistant ──
   # Their keys stay here: the connector (scripts/connectors_more.py) writes one route file and one key
@@ -1188,6 +1248,13 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.120/29
+  # The connector sandbox <-> cx-egress, nothing else. No route out: internal, so a run reaches only the
+  # proxy (and, with icc on, a sandbox beside it, which runs never are: one at a time).
+  cx-sandbox:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.128/28
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:
