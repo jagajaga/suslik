@@ -42,6 +42,13 @@ test('release build has no github token field', () => {
   for (const s of TOKEN_FIELD) assert.ok(pre.includes(s), s);
 });
 
+// setup-e2e tags its pre-releases v<version>-e2e.<run id>-<attempt>: a hyphen inside the suffix is a valid
+// pre-release identifier (semver, and setup/src/linux.js), so such a page builds.
+test('a pre-release suffix may hold a hyphen, as the e2e run tags have', () => {
+  const pre = buildTo('e2e.html', ['--release', 'v1.2.3-e2e.46106328349-1', ...RELEASE.slice(2), '--prerelease']);
+  for (const s of TOKEN_FIELD) assert.ok(pre.includes(s), s);
+});
+
 // The field can only ever reach a pre-release: a full release version, or no release, with --prerelease fails the build.
 test('--prerelease is refused for a full release and for a build with no release', () => {
   for (const extra of [[...RELEASE, '--prerelease'], ['--release', 'v1.2.3+build.5', ...RELEASE.slice(2), '--prerelease'], ['--prerelease']]) {

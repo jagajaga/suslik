@@ -185,13 +185,13 @@ export function build(argv) {
   const args = parseArgs(argv);
   const release = args.release ?? null;
   if (release !== null) {
-    if (!/^v\d+\.\d+\.\d+([-+][\w.]+)?$/.test(release)) fail(`--release must look like v1.2.3, got ${release}`);
+    if (!/^v\d+\.\d+\.\d+([-+][\w.-]+)?$/.test(release)) fail(`--release must look like v1.2.3, got ${release}`);
     if (!/^[0-9a-f]{64}$/.test(args['setup-sha256'] ?? '')) fail('--release needs --setup-sha256 (64 hex digits)');
     if (!/^https:\/\/\S+$/.test(args['setup-url'] ?? '')) fail('--release needs --setup-url (an https URL)');
   } else if (args['setup-sha256'] || args['setup-url']) fail('--setup-sha256 and --setup-url need --release');
   // The token field and the token in the answers (src/prerelease.js) are for testers of a pre-release
   // only: a full release (vX.Y.Z, no suffix) can never be built with them, nor can a build with no release.
-  if (args.prerelease && !/^v\d+\.\d+\.\d+-[\w.]+$/.test(release ?? '')) {
+  if (args.prerelease && !/^v\d+\.\d+\.\d+-[\w.-]+$/.test(release ?? '')) {
     fail(`--prerelease needs a pre-release version (--release vX.Y.Z-suffix), got ${release ?? 'none'}`);
   }
 
