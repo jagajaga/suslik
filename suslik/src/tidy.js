@@ -217,7 +217,7 @@ const WORD = /[\p{L}][\p{L}\p{N}]*(?:['’][\p{L}]+)?/gu;
 /**
  * The names in `source` (the chats as the model was given them), by their lower case: words written with a capital
  * and never all in lower case there, where the capital is no sentence's start (mid-sentence "my Northwind inbox", or
- * capitals inside the word: "Skyway", "iPhone"), or the first word of two or more of the chat titles ("Northwind inbox",
+ * capitals inside the word: "EU", "iPhone"), or the first word of two or more of the chat titles ("Northwind inbox",
  * "Northwind triage"). A sentence's or a title's first word alone ("Dinner in Golvik") is no name.
  */
 export function namesIn (source) {
