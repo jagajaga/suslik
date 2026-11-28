@@ -390,12 +390,12 @@ def test_slots_cap_how_many_feeders_run_at_once(tmp_path):
     assert again.stdout.split() == ["got", "1", "got", "1"]          # released slots are free again
 
 
-def _proc(tmp_path, avail_kb, load="1.00", swapin=(100, 100), psi60="0.00"):
+def _proc(tmp_path, avail_kb, load="1.00", swapin=(100, 100), psi60="0.00", total_kb=32000000):
     p = tmp_path / "proc"
     (p / "pressure").mkdir(parents=True, exist_ok=True)
     (p / "pressure" / "memory").write_text(f"some avg10=1.00 avg60={psi60} avg300=1.00 total=1\n"
                                            "full avg10=0.00 avg60=0.00 avg300=0.00 total=1\n")
-    (p / "meminfo").write_text(f"MemTotal: 32000000 kB\nMemAvailable: {avail_kb} kB\n")
+    (p / "meminfo").write_text(f"MemTotal: {total_kb} kB\nMemAvailable: {avail_kb} kB\n")
     (p / "loadavg").write_text(f"{load} 1.00 1.00 1/100 1\n")
     (p / "vmstat").write_text(f"pswpin {swapin[0]}\npswpout 0\n")
     return p
@@ -415,6 +415,20 @@ def test_a_pass_waits_while_the_host_is_short_of_memory(tmp_path):
               dict(env, FEEDER_RESOURCES_POLL_S="0.2"))
     assert r.stdout.strip() == "gave-up"
 
+
+
+def test_a_small_server_needs_a_quarter_of_its_memory_free_not_3_gb(tmp_path):
+    """A 4 GB server runs the whole stack with about 1.2 GB available (setup-e2e, 2026-11-28): with a fixed 3 GB the
+    feeders waited for ever there and nothing a source or a connector had ever reached memory."""
+    env = {"FEEDER_SWAP_SAMPLE_S": "0.1", "FEEDER_MAX_LOAD": "32"}
+    check = 'feeder_resources_ok && echo ok || echo "wait: $FEEDER_RESOURCES_WHY"'
+    small = dict(env, FEEDER_PROC=str(_proc(tmp_path, 1_293_000, total_kb=3_905_000)))      # ~1263 of ~3813 MB
+    assert _bash(check, tmp_path, small).stdout.strip() == "ok"
+    tight = dict(env, FEEDER_PROC=str(_proc(tmp_path, 700_000, total_kb=3_905_000)))
+    assert _bash(check, tmp_path, tight).stdout.startswith("wait: only 683 MB available (need 953)")
+    big = dict(env, FEEDER_PROC=str(_proc(tmp_path, 2_000_000)))                            # 32 GB: still 3 GB
+    assert "(need 3072)" in _bash(check, tmp_path, big).stdout
+    assert _bash(check, tmp_path, dict(small, FEEDER_MIN_AVAIL_MB="2048")).stdout.startswith("wait:")   # setting wins
 
 
 # The lane script, run for real with docker stubbed (bash functions win over PATH, and the script sets its own

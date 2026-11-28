@@ -10,7 +10,7 @@
 #                                     is held until that pass ends even if the wrapper dies.
 #   feeder_slot_release               give it back.
 #   feeder_resources_ok               0 when the host can take one more feeder: MemAvailable at least
-#                                     FEEDER_MIN_AVAIL_MB (default 3072), swap-in below FEEDER_MAX_SWAPIN_KBS
+#                                     FEEDER_MIN_AVAIL_MB (default 3072, or a quarter of MemTotal when less), swap-in below FEEDER_MAX_SWAPIN_KBS
 #                                     (default 2048 KiB/s over 2 s), memory pressure (PSI "some", last 60 s)
 #                                     below FEEDER_MAX_MEM_PSI % (default 25) and the 1-min load below
 #                                     FEEDER_MAX_LOAD (default 2 x CPUs); else 1, with the reason in
@@ -75,8 +75,12 @@ feeder_slot_release() {
 }
 
 feeder_resources_ok() {
-  local proc="${FEEDER_PROC:-/proc}" avail_mb swap1 swap2 swapin_kbs load max_load psi
+  local proc="${FEEDER_PROC:-/proc}" avail_mb min_mb swap1 swap2 swapin_kbs load max_load psi
   avail_mb=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' "$proc/meminfo")
+  # what must stay free: FEEDER_MIN_AVAIL_MB, else 3 GB, or a quarter of the machine when that is less. A 4 GB
+  # server runs the whole stack with about 1.2 GB free: 3 GB would hold every feeder back for ever there.
+  min_mb="${FEEDER_MIN_AVAIL_MB:-$(awk '/^MemTotal:/ { q = int($2 / 4096); print (q > 0 && q < 3072) ? q : 3072 }' "$proc/meminfo")}"
+  min_mb="${min_mb:-3072}"
   swap1=$(awk '/^pswpin / {print $2}' "$proc/vmstat")
   sleep "${FEEDER_SWAP_SAMPLE_S:-2}"
   swap2=$(awk '/^pswpin / {print $2}' "$proc/vmstat")
@@ -87,8 +91,8 @@ feeder_resources_ok() {
     "$proc/pressure/memory" 2>/dev/null)
   max_load="${FEEDER_MAX_LOAD:-$(( $(nproc 2>/dev/null || echo 4) * 2 ))}"
   FEEDER_RESOURCES_WHY=""
-  if [ "${avail_mb:-0}" -lt "${FEEDER_MIN_AVAIL_MB:-3072}" ]; then
-    FEEDER_RESOURCES_WHY="only ${avail_mb} MB available (need ${FEEDER_MIN_AVAIL_MB:-3072})"
+  if [ "${avail_mb:-0}" -lt "$min_mb" ]; then
+    FEEDER_RESOURCES_WHY="only ${avail_mb} MB available (need ${min_mb})"
   elif [ "$swapin_kbs" -ge "${FEEDER_MAX_SWAPIN_KBS:-2048}" ]; then
     FEEDER_RESOURCES_WHY="swapping in ${swapin_kbs} KiB/s"
   elif [ "${psi:-0}" -ge "${FEEDER_MAX_MEM_PSI:-25}" ]; then
