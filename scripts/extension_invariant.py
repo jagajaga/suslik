@@ -7,9 +7,13 @@ for a sign-in again.
     extension_invariant.py snapshot > before.json      what the installation looks like now, as JSON
     extension_invariant.py compare before.json         the differences since, one sentence each; exit 1 on any
 
-Exit 2 means inconclusive: something it checks could not be read (sealed secrets with a vault key that does not
-open, a feeder state directory that cannot be listed, a watermark file that cannot be read); a sentence on stderr
-says what. That is never a pass.
+Exit 2 means inconclusive: something it checks could not be read (the installation's instance.env, or MODULES in it,
+sealed secrets with a vault key that does not open, a feeder state directory that cannot be listed, a watermark file
+that cannot be read); a sentence on stderr says what. That is never a pass. The installation's settings are
+MYBOT_INSTANCE_ENV, else <MYBOT_ROOT>/config/instance.env, and its rule files MYBOT_RULES_DIR, else
+<MYBOT_ROOT>/config/rules, whichever checkout the code runs from; a backup plan with a problem is inconclusive too. snapshot warns (on
+stderr, exit 0) about an extension that reads as off while a credential of its own opens: an owner may keep a sign-in
+of a service he turned off, so it is not a failure, but it is worth a look before the snapshot is a baseline.
 
 Around a deploy: `snapshot` runs before it, from the checkout that is deployed now (the old revision, so the snapshot
 is what the old code shows), and `compare` runs after it, from the new revision once it is deployed (what the new
@@ -50,6 +54,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backup  # noqa: E402
 import connectors_more  # noqa: E402
 import connectors_registry as cr  # noqa: E402
+import extension_api  # noqa: E402
 import jobs as manifest_module  # noqa: E402
 import memory_import  # noqa: E402
 import sources  # noqa: E402
@@ -86,6 +91,18 @@ class Env:
     def checkout(self) -> str:
         return self.environ.get("MYBOT_ROOT") or ROOT
 
+    @property
+    def instance_env(self) -> str:
+        """The installation's settings: MYBOT_INSTANCE_ENV, else <MYBOT_ROOT>/config/instance.env (also when this code
+        runs from another checkout, which has an instance.env of its own)."""
+        return self.environ.get("MYBOT_INSTANCE_ENV") or os.path.join(self.checkout, "config", "instance.env")
+
+    @property
+    def rules_dir(self) -> str:
+        """The installation's rule files (the backup's additions, backup-extra.json, among them): MYBOT_RULES_DIR,
+        else <MYBOT_ROOT>/config/rules, not the code's own."""
+        return self.environ.get("MYBOT_RULES_DIR") or os.path.join(self.checkout, "config", "rules")
+
     def settings(self) -> dict[str, str]:
         """config/instance.env with the environment winning, as the sources code reads it."""
         with installed(self):
@@ -113,6 +130,8 @@ def installed(env: Env):
     saved = dict(os.environ)
     os.environ.clear()
     os.environ.update(env.environ)
+    os.environ["MYBOT_INSTANCE_ENV"] = env.instance_env
+    os.environ["MYBOT_RULES_DIR"] = env.rules_dir
     _reload_instance()
     try:
         yield
@@ -180,8 +199,9 @@ class Seen:
         self.sources_dir = sources.sources_dir(self.settings)
         self.registry = cr.Registry(self.root, env.catalog, roots=env.roots(), sources=cr.Sources(self.sources_dir),
                                     modules=lambda: None if self.modules is None else set(self.modules), switch=None)
-        self.view = cr.Registry(self.root, env.catalog, roots=env.roots(), sources=cr.Sources(self.sources_dir),
-                                modules=None, switch=None).registry_doc()
+        self.unseeded = cr.Registry(self.root, env.catalog, roots=env.roots(), sources=cr.Sources(self.sources_dir),
+                                    modules=None, switch=None)
+        self.view = self.unseeded.registry_doc()
         names: set = set()
         for d in self.cat.extensions + self.cat.destinations:
             orch.location_settings(d, names)
@@ -190,6 +210,35 @@ class Seen:
                                          root=self.root, environ=held, key=env.vault_key)
         self.spec = sources.spec(self.settings)
         self.unread: list[str] = []
+        if _read(env.instance_env, 1) is None:
+            why = "is a symlink, which is not followed" if os.path.islink(env.instance_env) else "cannot be read"
+            self.unread.append(f"the installation's settings {env.instance_env} {why}; set MYBOT_INSTANCE_ENV to its "
+                               "instance.env (the one its services read, in MYBOT_CONFIG_DIR when they set it), or "
+                               "MYBOT_ROOT to the installation")
+        elif self.modules is None:
+            self.unread.append(f"the installation's settings {env.instance_env} have no MODULES, so what was on "
+                               "before the extensions cannot be read")
+        self._usable: dict | None = None
+        self.usable_read = False
+
+    def usable(self) -> dict[str, bool]:
+        """Per extension, `on` as the API shows it (scripts/extension_api.py, with connectors_more's rows of the
+        sign-ins it keeps): for a kind without an on-switch, whether it is usable (a key set, a sign-in held)."""
+        if self._usable is None:
+            try:
+                more = connectors_more.More(_Conn(self), base=self.state_dir)
+                more.registry = self.unseeded
+                ctx = extension_api.Context(secrets=lambda: dict.fromkeys(self.secrets(), True),
+                                            settings=lambda: self.settings, more=more, state_dir=self.state_dir)
+                view = extension_api.ExtensionApi(self.unseeded, ctx).overview()["extensions"]
+                self._usable = {e["id"]: e["on"] for e in view}
+                self.usable_read = True
+            except Exception as e:  # noqa: BLE001 - whatever stops the view, the snapshot is partial: said, exit 2
+                where = getattr(e, "filename", None)   # the class and the path only: an error's text could hold a value
+                self.unread.append("the extensions' usable on-state cannot be read "
+                                   f"({e.__class__.__name__}{f': {where}' if where else ''})")
+                self._usable = {}
+        return self._usable
 
     def secrets(self) -> set[str]:
         """The names secrets.env has a value for (the values are not kept)."""
@@ -222,13 +271,54 @@ class Seen:
             f"/var/lib/docker/volumes/{project}_graphiti_feeder_state/_data"
 
 
+class _Host:
+    """What connectors_more reads of the connector service's host, read-only: the settings, the names secrets.env
+    has a value for (never a value), and the checkout."""
+
+    def __init__(self, seen: Seen):
+        self.seen, self.root = seen, seen.env.checkout
+
+    def settings(self) -> dict:
+        return dict(self.seen.settings)
+
+    def secrets(self) -> dict:
+        return dict.fromkeys(self.seen.secrets(), True)
+
+
+class _Conn:
+    """The connector service as connectors_more.More reads it, without its effects (no module switch, no run)."""
+
+    def __init__(self, seen: Seen):
+        self.host = _Host(seen)
+
+    @staticmethod
+    def key_labels() -> dict:
+        return {}
+
+    @staticmethod
+    def load_script(name: str, rel: str):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
 # ── the collectors ───────────────────────────────────────────────────────────────────────────────
 def extensions_on(seen: Seen) -> dict:
-    """Every extension's on-state as the registry's first read gives it, and every module of MODULES: a module an
-    extension took over (legacy.module) is on while all of those extensions are, any other while MODULES has it."""
+    """Every extension's on-state as the registry's first read gives it (one without an on-switch, a keys or token
+    kind: whether it is usable, as the API shows it), and every module of MODULES: a module an extension took over
+    (legacy.module) is on while all of those extensions are, any other while MODULES has it."""
     out, claimed = {}, {}
     for d in seen.cat.extensions:
-        on = seen.registry.ext_on(d["id"], seen.cat, seed=False)
+        if extension_api.on_switch(d):
+            on = seen.registry.ext_on(d["id"], seen.cat, seed=False)
+        else:
+            usable = seen.usable()
+            on = usable.get(d["id"], False)
+            if d["id"] not in usable and seen.usable_read:
+                seen.unread.append(f"{d['id']} has no on-switch and the API's view does not list it, so whether it "
+                                   "is in use cannot be read")
         out[d["id"]] = on
         module = (d.get("legacy") or {}).get("module")
         if module:
@@ -391,7 +481,7 @@ def backup_lists(seen: Seen) -> dict:
     values["HOME"] = os.environ.get("HOME") or os.path.expanduser("~")
     lists = backup.lists(values, values["HOME"], seen.cat, backup.rules_dir())
     out = {f"samples:{p}": kind for p, kind in lists.pop("samples")}
-    lists.pop("problems")
+    seen.unread += [f"the backup plan cannot be trusted: {problem}" for problem in lists.pop("problems")]
     for key, values in lists.items():
         out.update({f"{key}:{p}": True for p in values})
     return out
@@ -517,6 +607,16 @@ def snapshot(env: Env | dict | None = None) -> dict:
         return json.loads(json.dumps(snap))
 
 
+def off_but_signed_in(snap: dict) -> list[str]:
+    """The extensions that read as off (or are not listed) while a credential of theirs opens: the owner may have
+    turned one off and kept its sign-in, or the snapshot misread it; said, not failed."""
+    on = snap.get("extensions_on", {})
+    ids = sorted({k.partition("/")[0] for k, v in snap.get("credentials", {}).items()
+                  if v is True and not k.startswith("secrets.env/")})
+    return [f"{cid} reads as {'off' if cid in on else 'not listed'} while its credentials open"
+            for cid in ids if on.get(cid) is not True]
+
+
 def inconclusive(*snaps: dict) -> list[str]:
     """What the snapshots could not read: a comparison over them proves nothing."""
     return list(dict.fromkeys(line for snap in snaps for line in snap.get(UNREAD, [])))
@@ -552,6 +652,8 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["snapshot"] and len(argv) == 1:
         snap = snapshot()
         print(json.dumps(snap, indent=1, sort_keys=True))
+        for line in off_but_signed_in(snap):
+            print(f"extension_invariant: warning: {line}", file=sys.stderr)
         return _inconclusive(inconclusive(snap)) or 0
     if argv[:1] == ["compare"] and len(argv) == 2:
         data = _read(argv[1])

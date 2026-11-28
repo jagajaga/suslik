@@ -112,6 +112,13 @@ def signin_kind(d: dict) -> str:
     return ways[0]["kind"] if ways else "none"
 
 
+def on_switch(d: dict) -> bool:
+    """It has an on-switch: the engine's (root/<id>/on) or the registry's (own_switch, or a kind that needs nothing).
+    Without one (a keys or a token kind the engine does not run) it is on while it is usable: a key is set, a sign-in
+    is held (_view's `on`)."""
+    return engine(d) or own_switch(d) or signin_kind(d) == "none"
+
+
 def several(d: dict) -> bool:
     """It takes one sign-in for each of several accounts (a Slack workspace each)."""
     return d.get("multiple") is True

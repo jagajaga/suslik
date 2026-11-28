@@ -1,0 +1,13 @@
+{
+  "label": "team",
+  "team_id": "T0EXAMPLE",
+  "team": "Example Workspace",
+  "user_id": "U0EXAMPLE",
+  "user": "owner",
+  "scopes": ["channels:history", "search:read"],
+  "write_scopes": [],
+  "linked_at": 1795000000,
+  "expires_in": null,
+  "has_refresh_token": false,
+  "refresh_token": ""
+}

@@ -2,7 +2,7 @@
 """G11, the owner invariant (docs: the one extension standard, §10 G11, §11.2 step 7, §11.5, D49): for anyone already
 running Suslik nothing changes. tests/fixtures/owner-shape is a synthetic installation shaped like a long-running one
 (every value invented): MODULES with every service, memory on for every source but one paused, Garmin signed in with
-its password sealed and its session saved, a registry.json from before the standard (the bare v1 list), feeder
+its password sealed and its session saved, a Slack-style workspace whose token opens, a registry.json from before the standard (the bare v1 list), feeder
 watermarks. The test snapshots it, runs the migration (the registry's first read, Garmin's move-and-verify, the
 generators and registry.json), snapshots again and asserts nothing differs; each mutant plants one change an owner
 would notice and asserts the comparison names it. scripts/extension_invariant.py is the same check, read-only, for a
@@ -29,6 +29,7 @@ import extension_invariant as ei  # noqa: E402
 import garmin_migrate  # noqa: E402
 import jobs  # noqa: E402
 import memory_import  # noqa: E402
+import extension_api as ext_api  # noqa: E402
 import sources  # noqa: E402
 from connector_vault import Vault  # noqa: E402
 
@@ -40,7 +41,8 @@ SCRIPT = os.path.join(ROOT, "scripts", "extension_invariant.py")
 @pytest.fixture
 def install(tmp_path):
     """A copy of the fixture, with a fresh vault key and, for every connector that is on there and signs in with a
-    form (Garmin), each of its fields sealed with an invented value: no key file is committed."""
+    form (Garmin), each of its fields sealed with an invented value, and a token for each workspace the fixture has
+linked (state/slack/<label>.json): no key or token file is committed."""
     home = tmp_path / "install"
     shutil.copytree(FIXTURE, home, symlinks=True)
     key = home / "state" / "secrets" / "connector-vault.key"
@@ -55,6 +57,10 @@ def install(tmp_path):
             for a in d["auth"]:
                 for f in a.get("fields", []):
                     vault.seal(d["id"], f["name"], f"invented {d['id']} {f['name']} {os.urandom(4).hex()}".encode())
+    for meta in (home / "state" / "slack").glob("*.json"):      # each linked workspace's token, which opens
+        fd = os.open(meta.with_suffix(".token"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, f"invented-workspace-token-{os.urandom(8).hex()}".encode())
+        os.close(fd)
     return home
 
 
@@ -167,6 +173,8 @@ def test_the_snapshot_sees_the_installation_as_it_is(install):
               for n in os.listdir(install / "state" / "connectors" / cid / "sealed")}
     assert sealed and all(snap["credentials"][name] for name in sealed)
     assert set(snap["jobs"]) >= set(jobs.load(jobs.MANIFEST))
+    home = environ_of(install)["HOME"]                  # the installation's own backup additions (config/rules)
+    assert snap["backup"][f"sources:{home}/apps/example-sync/data"] is True
     # every source of before the descriptions took some over (captured from that code) is still a memory source
     today = json.loads((pathlib.Path(__file__).parent / "fixtures/extensions/golden/sources/ids.json").read_text())
     assert set(snap["memory"]) >= set(today) and set(snap["namespaces"]) >= set(today)
@@ -181,6 +189,7 @@ def test_no_secret_is_in_the_snapshot(install):
               for n in os.listdir(install / "state" / "connectors" / cid / "sealed")]
     values += [line.partition("=")[2].encode() for line in (install / "secrets.env").read_text().splitlines()
                if "=" in line and not line.startswith("#")]
+    values += [p.read_bytes() for p in (install / "state" / "slack").glob("*.token")]
     assert values and all(v and v not in text for v in values)
 
 
@@ -330,6 +339,23 @@ def test_a_service_that_was_on_and_is_off_is_a_difference(install):
     assert any("garmin" in line and "off" in line for line in ei.compare(before, ei.snapshot(env)))
 
 
+def test_a_workspace_token_that_no_longer_opens_is_a_difference(install):
+    """An extension whose sign-in kind has no on-switch (a token, one per workspace) is on while it is usable, as the
+    API shows it: the fixture's workspace token opens, so it is on; without the token it is off, and that is named."""
+    env = env_of(install)
+    before = ei.snapshot(env)
+    cat = cr.catalogue(env.roots())
+    tokened = [d["id"] for d in cat.extensions if connectors_more.has_accounts({**d, "facets": ext_api.facets(d)})
+               and not ext_api.on_switch(d)]
+    assert tokened and all(before["extensions_on"][cid] for cid in tokened), before["extensions_on"]
+    migrate(env)
+    for cid in tokened:
+        for token in (install / "state" / cid).glob("*.token"):
+            token.unlink()
+    diff = ei.compare(before, ei.snapshot(env))
+    assert all(f"{cid} was on and is now off" in diff for cid in tokened), diff
+
+
 def test_a_new_sign_in_is_a_difference(install):
     env = env_of(install)
     before = ei.snapshot(env)
@@ -418,9 +444,11 @@ def tree_state(root) -> dict:
     return out
 
 
-def run_cli(install, *args, cwd=None):
+def run_cli(install, *args, cwd=None, script=SCRIPT, drop=()):
     environ = {**{k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}, **environ_of(install)}
-    return subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, env=environ, cwd=cwd,
+    for k in drop:
+        environ.pop(k)
+    return subprocess.run([sys.executable, script, *args], capture_output=True, text=True, env=environ, cwd=cwd,
                           timeout=120)
 
 
@@ -446,3 +474,86 @@ def test_the_command_line_snapshots_and_compares(install, tmp_path):
     changed = run_cli(install, "compare", str(saved))
     assert changed.returncode == 1 and name in changed.stdout
 
+
+
+# ── the installation's own settings, and a snapshot that is whole ───────────────────────────────
+def copied_code(tmp_path) -> str:
+    """The code, copied elsewhere (as a deploy's checkout of another revision), with an instance.env and backup
+    additions of its own that are not the installation's (invented: a different owner, no MODULES, another path)."""
+    code = tmp_path / "elsewhere"
+    shutil.copytree(ROOT, code, ignore=shutil.ignore_patterns(".git", "node_modules", "__pycache__", "tests", "docs"))
+    (code / "config" / "instance.env").write_text("# Invented: the code copy's own settings, not the installation's.\n"
+                                                  "OWNER_NAME=Someone Else\nSTACK_LAYOUT=legacy\n")
+    (code / "config" / "rules" / "backup-extra.json").write_text('{"sources": ["~/apps/not-this-installation"]}')
+    return str(code / "scripts" / "extension_invariant.py")
+
+
+def test_the_settings_are_the_installations_when_the_code_runs_from_elsewhere(install, tmp_path):
+    """Only MYBOT_ROOT names the installation: its config/instance.env is read, not the code copy's."""
+    script = copied_code(tmp_path)
+    out = run_cli(install, "snapshot", script=script, drop=("MYBOT_INSTANCE_ENV",))
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == json.loads(json.dumps(ei.snapshot(env_of(install))))
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_no_settings_is_inconclusive(install, tmp_path, named):
+    """No instance.env where the installation's should be (MYBOT_INSTANCE_ENV, else <MYBOT_ROOT>/config): exit 2."""
+    script = copied_code(tmp_path)
+    saved = tmp_path / "before.json"
+    saved.write_text(run_cli(install, "snapshot").stdout)
+    os.unlink(install / "config" / "instance.env")
+    drop = () if named else ("MYBOT_INSTANCE_ENV",)
+    out = run_cli(install, "snapshot", script=script, drop=drop)
+    assert out.returncode == 2 and "inconclusive" in out.stderr and "instance.env cannot be read" in out.stderr, out.stderr
+    again = run_cli(install, "compare", str(saved), script=script, drop=drop)
+    assert again.returncode == 2 and "instance.env cannot be read" in again.stderr, again.stdout + again.stderr
+
+
+def test_settings_without_modules_are_inconclusive(install):
+    path = install / "config" / "instance.env"
+    path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                            if not line.startswith("MODULES=")))
+    out = run_cli(install, "snapshot")
+    assert out.returncode == 2 and "inconclusive" in out.stderr and "MODULES" in out.stderr, out.stderr
+
+
+def test_an_extension_off_with_credentials_that_open_is_a_warning(install):
+    """The owner may turn a service off and keep its sign-in: the snapshot says so (a warning naming it), and is
+    still a baseline (exit 0). The fixture as it is has none."""
+    out = run_cli(install, "snapshot")
+    assert out.returncode == 0 and "warning" not in out.stderr, out.stderr
+    os.unlink(install / "state" / "connectors" / "garmin" / "on")
+    out = run_cli(install, "snapshot")
+    assert out.returncode == 0, out.stderr
+    assert any("warning" in line and "garmin" in line for line in out.stderr.splitlines()), out.stderr
+
+
+def test_a_backup_plan_with_a_problem_is_inconclusive(install):
+    """The backup plan says why it cannot be trusted (here: its additions are not JSON): so is the snapshot."""
+    (install / "config" / "rules" / "backup-extra.json").write_text("{not json")
+    out = run_cli(install, "snapshot")
+    assert out.returncode == 2 and "inconclusive" in out.stderr and "backup-extra.json" in out.stderr, out.stderr
+
+
+def test_a_symlinked_settings_file_is_said_to_be_one(install):
+    path = install / "config" / "instance.env"
+    os.rename(path, install / "config" / "real.env")
+    os.symlink("real.env", path)
+    out = run_cli(install, "snapshot", drop=("MYBOT_INSTANCE_ENV",))
+    assert out.returncode == 2 and "is a symlink" in out.stderr and "MYBOT_CONFIG_DIR" in out.stderr, out.stderr
+
+
+def test_a_usable_view_that_cannot_be_read_is_inconclusive(install, monkeypatch):
+    def refuse(*a, **k):
+        raise PermissionError("planted")
+    monkeypatch.setattr(connectors_more, "More", refuse)
+    lines = ei.inconclusive(ei.snapshot(env_of(install)))
+    assert any("usable" in line and "PermissionError" in line for line in lines), lines
+
+
+def test_an_unlisted_extension_without_an_on_switch_is_inconclusive(install, monkeypatch):
+    listed = ext_api.listed
+    monkeypatch.setattr(ext_api, "listed", lambda d: listed(d) and d["id"] != "slack")
+    lines = ei.inconclusive(ei.snapshot(env_of(install)))
+    assert any("slack" in line and "does not list" in line for line in lines), lines

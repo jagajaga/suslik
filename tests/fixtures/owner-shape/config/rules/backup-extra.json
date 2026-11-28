@@ -1,0 +1,6 @@
+{
+  "sources": ["~/apps/example-sync/data", "~/.config/example-sync"],
+  "exclude": ["~/apps/example-sync/data/cache"],
+  "check": [{"path": "~/apps/example-sync/data/index.json", "is": "json"}],
+  "sqlite": ["~/apps/example-sync/data"]
+}
