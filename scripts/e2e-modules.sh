@@ -33,7 +33,7 @@ print(sum(c["kind"] == "llm" and c["method"] == "messages" and sys.argv[1] in c[
 # job_at ISO JOB: run a job with the proactive jobs' clock set (they send inside time windows).
 # The running scheduler also starts these jobs on the real clock; while one of its runs holds the
 # job, --once answers busy, so try again (as run_job does).
-job_at() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do sh_in "docker exec -e PROACTIVE_NOW=$1 mybot-scheduler-1 python3 stack/scheduler/scheduler.py --once $2" >/dev/null 2>&1 && return 0; sleep 10; done; return 1; }
+job_at() { once "docker exec -e PROACTIVE_NOW=$1 mybot-scheduler-1 python3 stack/scheduler/scheduler.py --once $2"; }
 seed() { sh_in "python3 tests/e2e/seed_modules.py $* && chown -R 1000:1000 $IN $VAULT $DATA"; }
 add_module() { if sh_in "./install module add $1" >/dev/null 2>&1; then ok "module add $1"; else bad "module add $1"; fi; }
 # setting KEY VALUE: change one line of config/instance.env the way the installer does.

@@ -101,6 +101,14 @@ jobs:
           ip="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$MIRROR")"
           echo "E2E_REGISTRY_MIRROR=http://$ip:5000" >> "$GITHUB_ENV"
 
+      # The quick profile (pull requests, main) builds on the box's kept BuildKit, so it rebuilds only the
+      # layers a change touched; the nested daemon still starts empty and the installer still builds and
+      # loads every image (scripts/ci-buildkit.sh). The full profile (nightly, tags) builds from nothing.
+      - name: The kept BuildKit (quick profile)
+        if: env.FULL != '1'
+        timeout-minutes: 5
+        run: scripts/ci-buildkit.sh ensure >> "$GITHUB_ENV"
+
       - name: make e2e
         run: |
           if [ "$FULL" = 1 ]; then make e2e-full; else make e2e; fi

@@ -10,7 +10,7 @@
   "bin": { "suslik-admin": "src/cli.js" },
   "scripts": {
     "start": "node src/main.js",
-    "test": "node --test --test-concurrency=1 --test-timeout=30000 test/*.test.js"
+    "test": "node --test --test-concurrency=6 --test-timeout=30000 test/*.test.js"
   },
   "dependencies": {
     "@fastify/websocket": "11.3.4",

@@ -463,6 +463,26 @@ def test_a_write_by_the_skill_during_a_run_is_not_overwritten(stack):
     assert sqlite3.connect(stack.skill / "garmin.sqlite").execute("SELECT count(*) FROM daily_summary").fetchone()[0] > 0
 
 
+def test_a_write_within_one_tick_of_the_clock_is_still_seen(stack):
+    """A write by the skill of the same size, within one tick of the file system's clock (same inode, size and
+    time: put back here, as a fast disk leaves it), is still a write: the run's store is not published over it."""
+    seal_login(stack)
+    save_session(stack)
+    orch.run("garmin", reason="test", env=stack.env)
+    db = stack.skill / "garmin.sqlite"
+    base = str(stack.state.parent)
+    seen = orch.hand_in_store(stack.paths, base)
+    before = os.stat(db)
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO user_notes (note, added_at) VALUES ('written meanwhile', '2026-11-02')")
+    c.commit()
+    c.close()
+    os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert os.stat(db).st_size == before.st_size, "the case: a write that leaves the size as it was"
+    orch.publish_store(stack.paths, base, "ok", {"result": "ok"}, seen)
+    assert sqlite3.connect(db).execute("SELECT note FROM user_notes").fetchall() == [("written meanwhile",)]
+
+
 def test_a_store_that_is_a_link_or_too_big_is_not_published(stack, monkeypatch):
     seal_login(stack)
     save_session(stack)

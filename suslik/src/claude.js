@@ -22,9 +22,21 @@ const PROFILE = 'anthropic:manual';
 /** Path -> { sig, token }: the token is read again only when the database or its WAL changed. */
 const cache = new Map();
 
+/** SQLite's file change counter (header bytes 24-27, raised by every write outside WAL mode), or ''. */
+function changeCounter (file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const b = Buffer.alloc(4);
+    return fs.readSync(fd, b, 0, 4, 24) === 4 ? String(b.readUInt32BE(0)) : '';
+  } catch { return ''; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+// The time and size alone miss a rewrite of the same size within one tick of the file system's clock
+// (milliseconds apart on a fast disk); the change counter does not.
 function signature (file) {
-  const part = (f) => { try { const s = fs.statSync(f); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
-  return `${part(file)}|${part(`${file}-wal`)}`;
+  const part = (f, more = () => '') => { try { const s = fs.statSync(f); return `${s.mtimeMs}:${s.size}${more()}`; } catch { return '-'; } };
+  return `${part(file, () => `:${changeCounter(file)}`)}|${part(`${file}-wal`)}`;
 }
 
 function expired (expires, now) {

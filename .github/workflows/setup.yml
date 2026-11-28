@@ -105,7 +105,8 @@ jobs:
     needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 30
+    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28)
+    timeout-minutes: 45
     steps:
       # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
       # workspace, which actions/checkout cannot delete; every job of this repository on the box
@@ -182,13 +183,17 @@ jobs:
           node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure \
             --page-dir "$page" --summary "$RUNNER_TEMP/harness-summary.json"
 
-  # Playwright against the built page (setup/e2e, with its own package.json), in the three engines.
+  # Playwright against the built page (setup/e2e, with its own package.json), in the three engines. It needs
+  # only the gate's module (the page job's checks are its own), so it starts with the page job. One job: the
+  # motion screenshots take the box's CPU (software GL), and split across jobs they starved each other into
+  # timeouts (scripts/ci-browsers.sh runs them alone first, then the other browsers).
   browsers:
     name: browsers (chromium, firefox, webkit; screenshots)
-    needs: page
+    needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 30
+    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28)
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: setup/e2e

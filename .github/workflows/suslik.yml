@@ -47,8 +47,15 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: suslik/package-lock.json
+      # The tests' SQLite files in memory: on the build server's shared disk each restart test waited 15 to 26 s
+      # for its file syncs, under a second here (scripts/ci-tmpfs.sh).
+      - name: Scratch files of this job, in memory
+        run: scripts/ci-tmpfs.sh make "gateway-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: scripts/dev suslik gateway
         run: scripts/dev suslik gateway
+      - name: Remove the scratch files
+        if: always()
+        run: scripts/ci-tmpfs.sh remove
       - name: Container image builds
         run: docker build -t suslik-gateway:ci suslik
       - name: The image has the OS's keyboard layouts (keyboard.js, wrong-layout search)
@@ -82,8 +89,13 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Scratch files of this job, in memory
+        run: scripts/ci-tmpfs.sh make "meetings-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: scripts/dev suslik meetings
         run: scripts/dev suslik meetings
         env:
           PYTHON: python
           SUSLIK_MEETINGS_VENV: none   # the runner's python is already this job's own
+      - name: Remove the scratch files
+        if: always()
+        run: scripts/ci-tmpfs.sh remove

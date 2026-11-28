@@ -16,6 +16,13 @@
 #   E2E_REUSE=1 ...                        reuse a kept container's image cache (not a clean proof)
 #   E2E_REGISTRY_MIRROR=http://HOST:PORT   the nested daemon pulls Docker Hub images through this
 #                                          pull-through mirror (CI keeps its layers between runs)
+#   E2E_BUILDKIT=tcp://HOST:PORT           the installer's `docker compose build` runs on this BuildKit
+#                                          daemon (CI keeps one with its build cache, scripts/ci-buildkit.sh),
+#                                          so a change rebuilds only the layers it touches. The nested daemon
+#                                          still starts empty and the installer still builds and loads every
+#                                          image; only unchanged build steps come from the cache. Not a proof
+#                                          that a first build works: the nightly full run goes without it.
+#   E2E_NETWORK=NAME                       a Docker network the nested daemon joins as well (the BuildKit's)
 #
 # Needs on the host: docker (able to run --privileged), git. Publishes no ports.
 # What a pass proves and what it does not: docs/INSTALL.md, "What the install test proves".
@@ -66,11 +73,20 @@ else
   docker run -d ${rm_on_exit:+"$rm_on_exit"} --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= \
     -v "$NAME-docker:/var/lib/docker" "$DIND_IMAGE" \
     ${E2E_REGISTRY_MIRROR:+--registry-mirror "$E2E_REGISTRY_MIRROR"} >/dev/null
+  # The kept BuildKit's network (E2E_BUILDKIT): the only way to reach it.
+  [ -z "${E2E_NETWORK:-}" ] || docker network connect "$E2E_NETWORK" "$NAME"
   for _ in $(seq 1 60); do inside docker info >/dev/null 2>&1 && break; sleep 2; done
   inside docker info >/dev/null
   inside apk add --no-cache bash git python3 curl >/dev/null
   check "no image, container or volume to begin with" \
     inside sh -c '[ -z "$(docker image ls -q)$(docker ps -aq)$(docker volume ls -q)" ]'
+fi
+if [ -n "${E2E_BUILDKIT:-}" ]; then
+  # The nested daemon's CLI builds on the kept BuildKit (made the current builder for root, who runs the installer).
+  inside docker buildx inspect e2e-cache >/dev/null 2>&1 || inside docker buildx create --name e2e-cache --driver remote "$E2E_BUILDKIT" >/dev/null
+  inside docker buildx use e2e-cache
+  inside docker buildx inspect --bootstrap e2e-cache >/dev/null
+  say "  images are built on the kept BuildKit at $E2E_BUILDKIT (unchanged steps come from its cache)"
 fi
 
 say "== 2. the public tree at HEAD, and nothing else =="
@@ -182,7 +198,17 @@ say "== 7. the scheduler and its jobs on an empty installation =="
 sched() { sh_in "docker exec mybot-scheduler-1 $1"; }
 # A job the scheduler is running at this moment (its catch-up at start) refuses a second
 # instance; that is correct, so try again shortly.
-run_job() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do sched "python3 stack/scheduler/scheduler.py --once $1" >/dev/null 2>&1 && return 0; sleep 10; done; return 1; }
+# Only that refusal is retried: a job that fails fails at once, with the end of its output.
+run_job() { once "docker exec mybot-scheduler-1 python3 stack/scheduler/scheduler.py --once $1"; }
+once() {
+  local out
+  for _ in $(seq 1 60); do
+    out="$(sh_in "$1" 2>&1)" && return 0
+    printf '%s\n' "$out" | grep -q 'previous run still going; skipped' || { printf '%s\n' "$out" | tail -n 8 | sed 's/^/      | /'; return 1; }
+    sleep 2
+  done
+  return 1
+}
 for job in vault-snapshot link-people openclaw-watch health-monitor secrets-apply; do
   if run_job "$job"; then ok "job $job succeeds"; else bad "job $job"; fi
 done

@@ -891,16 +891,30 @@ def _copy_file(src: str, dst: str, mode: int) -> os.stat_result | None:
     return st
 
 
+def _change_counter(path: str) -> int | None:
+    """SQLite's file change counter (header bytes 24-27, raised by every write outside WAL mode), or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(24)
+            b = f.read(4)
+    except OSError:
+        return None
+    return int.from_bytes(b, "big") if len(b) == 4 else None
+
+
 def hand_in_store(paths: Paths, base: str) -> tuple | None:
     """Before a run: the skill's last garmin.sqlite as state/host.sqlite, which the adapter takes the skill's notes
-    and saved reports from. Returns what identifies that file (to see whether the skill wrote during the run)."""
+    and saved reports from. Returns what identifies that file (to see whether the skill wrote during the run): its
+    inode, size and time, and its change counter, since a write of the same size within one tick of the file
+    system's clock leaves the other three as they were."""
     src, dst = os.path.join(paths.garmin_dir, STORE), os.path.join(base, "state", "host.sqlite")
+    counter = _change_counter(src)
     st = _copy_file(src, dst, 0o644)
     if st is None:
         with contextlib.suppress(OSError):
             os.unlink(dst)
         return None
-    return (st.st_ino, st.st_size, st.st_mtime_ns)
+    return (st.st_ino, st.st_size, st.st_mtime_ns, counter)
 
 
 def publish_store(paths: Paths, base: str, state: str, status: dict | None, seen: tuple | None) -> None:
@@ -911,7 +925,7 @@ def publish_store(paths: Paths, base: str, state: str, status: dict | None, seen
     if state == "ok":
         try:
             now = os.stat(target)
-            current = (now.st_ino, now.st_size, now.st_mtime_ns)
+            current = (now.st_ino, now.st_size, now.st_mtime_ns, _change_counter(target))
             mode = stat.S_IMODE(now.st_mode)
         except OSError:
             current, mode = None, 0o644

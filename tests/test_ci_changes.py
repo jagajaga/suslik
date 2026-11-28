@@ -68,13 +68,15 @@ def test_the_scan_gate_or_images_workflow_rebuilds_every_image():
 
 def test_the_install_surface_runs_the_install():
     for f in ("install", "scripts/installer.py", "scripts/stack-init.py", "scripts/e2e-install-test.sh",
-              "config/instance.example.env", "tests/e2e/mock_services.py", ".github/workflows/install.yml"):
+              "config/instance.example.env", "tests/e2e/mock_services.py", ".github/workflows/install.yml",
+              "scripts/ci-buildkit.sh"):
         assert plan(f)["install"], f
     assert not plan("selfadmin/execute.py")["install"]
 
 
 def test_ci_plumbing_runs_every_cheap_job():
-    for f in (".github/workflows/test.yml", ".github/workflows/setup.yml", "scripts/ci-changes.py", "scripts/dev"):
+    for f in (".github/workflows/test.yml", ".github/workflows/setup.yml", "scripts/ci-changes.py", "scripts/dev",
+              "scripts/ci-tmpfs.sh"):
         assert {"gateway", "meetings", "compose", "go", "setup"} <= ran(plan(f)), f
 
 
@@ -92,6 +94,15 @@ def test_the_setup_ci_scripts_run_setup():
 def test_the_setup_e2e_harness_runs_setup():
     assert "setup" in ran(plan("tests/setup-e2e/lib/page.mjs"))
     assert "setup" in ran(plan("tests/setup-e2e/fixtures/fake-page/fake.js"))
+
+
+# The harness's own tests run when it or what it reads changed, and not for other code.
+def test_the_harness_tests_run_for_the_harness_and_what_it_reads():
+    for f in ("tests/setup-e2e/lib/page.mjs", "setup/src/app.js", "scripts/release-assets.sh", "suslik/package.json",
+              ".github/workflows/test.yml"):
+        assert plan(f)["harness"], f
+    for f in ("scripts/installer.py", "suslik/src/server.js", "docs/INSTALL.md"):
+        assert not plan(f)["harness"], f
 
 
 # The page is built with the server's look and mascot, and setup/test/look.test.mjs holds the pairing page to it.
@@ -125,7 +136,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
     out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push"],
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
-    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "install", "images"}
+    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "harness", "install", "images"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():

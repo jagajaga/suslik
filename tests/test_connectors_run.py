@@ -424,16 +424,26 @@ def test_runs_are_serialized(paths):
 def test_a_tick_stops_at_a_busy_sandbox(paths):
     os.makedirs(paths.root + "/oura")
     open(paths.root + "/oura/on", "w").close()
-    holder = FakeDocker(on_run=status_writer(), delay=0.8)
+    # The holder's container runs until the test lets it end: the checks below happen while it runs, however
+    # slow the machine (conditions, not the clock).
+    running, release = threading.Event(), threading.Event()
+    write = status_writer()
+
+    def hold(body):
+        running.set()
+        assert release.wait(60), "the test never let the holder end"
+        write(body)
+    holder = FakeDocker(on_run=hold)
     t = threading.Thread(target=lambda: orch.run("oura", reason="t", env=env_for(paths, docker=holder)))
     t.start()
-    time.sleep(0.3)
     other = FakeDocker(on_run=status_writer())
     try:
+        assert running.wait(60), "the holder's container never started"
         assert orch.tick(env_for(paths, docker=other)) == []
         with pytest.raises(orch.Busy):
             orch.run("oura", reason="t", env=env_for(paths, docker=other), wait=False)
     finally:
+        release.set()
         t.join()
     assert other.created == []
 

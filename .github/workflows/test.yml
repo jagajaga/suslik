@@ -3,8 +3,8 @@
 # against the synthetic persona in tests/fixtures/. Every job runs a `make` target or a
 # scripts/dev command, so the same command works on a laptop (docs/DEVELOPMENT.md).
 #
-# Every pull request: lint, the publish guards (`make guard`: gitleaks on the exported tree, pins,
-# licences), gitleaks on the new commits, the unit tests in shards.
+# Every pull request: lint, the publish guards (`make reuse`, `make guard`: gitleaks on the exported tree,
+# pins, licences), gitleaks on the new commits, the unit tests in shards.
 # The rest only when the pull request touches it (scripts/ci-changes.py decides, and says what
 # and why in the run's summary): the suslik/ suites (suslik.yml), `make compose`, `make go`, the
 # setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and scan of each changed image.
@@ -65,6 +65,7 @@ jobs:
       compose: ${{ steps.plan.outputs.compose }}
       go: ${{ steps.plan.outputs.go }}
       setup: ${{ steps.plan.outputs.setup }}
+      harness: ${{ steps.plan.outputs.harness }}
       install: ${{ steps.plan.outputs.install }}
       images: ${{ steps.plan.outputs.images }}
     steps:
@@ -88,7 +89,7 @@ jobs:
         run: python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:
-    name: lint (pins, ruff, shellcheck, actionlint, reuse)
+    name: lint (pins, ruff, shellcheck, actionlint)
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 20
@@ -118,38 +119,6 @@ jobs:
         env:
           PYTHON: python
           DEV_TOOLS: docker   # shellcheck and actionlint from the pinned images, as on a laptop
-      - name: make reuse (copyright and licence of every file of the exported tree)
-        run: make reuse
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: tests/setup-e2e/package-lock.json
-      # The harness's browser tests (page driver, dry run, destinations, secrets in the log) run
-      # here too: E2E_REQUIRE_BROWSER=1 fails them instead of skipping when Chromium is missing.
-      # Chromium lives in this job's own runner.temp, never in ~/.cache/ms-playwright: every runner
-      # on the box shares that HOME, and a job untarring the cache there rewrote the files another
-      # job's Chromium was starting from ("Failed to initialize ICU", 2026-11-24).
-      - name: Install the setup-e2e harness
-        working-directory: tests/setup-e2e
-        run: npm ci
-      - name: Restore the Playwright browser cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
-      - name: Install Chromium for the harness
-        working-directory: tests/setup-e2e
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
-      - name: scripts/dev setup-e2e unit
-        timeout-minutes: 8
-        env:
-          E2E_REQUIRE_BROWSER: "1"
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-        run: scripts/dev setup-e2e unit
 
   # The publish guards, on every change: they need gitleaks, not a graph.
   guard:
@@ -180,10 +149,55 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-dev.txt -r stack/scheduler/requirements.txt
       - name: There are no instance settings here
         run: test ! -e config/instance.env && test ! -e secrets.env && test ! -e .env
+      # in this job, not lint's: the two run side by side, each about half of what lint took with it
+      - name: make reuse (copyright and licence of every file of the exported tree)
+        run: make reuse
       - name: make guard (public-tree export with its gitleaks scan, pins, licences)
         run: make guard
         env:
           PYTHON: python
+
+  # The setup-e2e harness's own tests (page driver, dry run, destinations, secrets in the log), only when what
+  # they read changed (scripts/ci-changes.py: harness): Chromium for them takes a minute and they took the rest
+  # of lint's time on every pull request. E2E_REQUIRE_BROWSER=1 fails them instead of skipping when Chromium is
+  # missing. Chromium lives in this job's own runner.temp, never in ~/.cache/ms-playwright: every runner on the
+  # box shares that HOME, and a job untarring the cache there rewrote the files another job's Chromium was
+  # starting from ("Failed to initialize ICU", 2026-11-24).
+  harness:
+    name: setup-e2e harness (unit tests in Chromium)
+    needs: changes
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.harness == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/setup-e2e/package-lock.json
+      - name: Install the setup-e2e harness
+        working-directory: tests/setup-e2e
+        run: npm ci
+      - name: Restore the Playwright browser cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
+      - name: Install Chromium for the harness
+        working-directory: tests/setup-e2e
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
+      - name: scripts/dev setup-e2e unit
+        timeout-minutes: 8
+        env:
+          E2E_REQUIRE_BROWSER: "1"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: scripts/dev setup-e2e unit
 
   # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); both Pythons when code
   # changed, the newest only when the change is docs, suslik/ or the Go tools.
@@ -224,7 +238,26 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-dev.txt -r stack/scheduler/requirements.txt
       # A scratch graph for tests/test_people_graph.py, which loads its own synthetic data: the
       # Memgraph stack/compose.yml pins. A step, not a service container: it needs its flags.
+      # Only the shard holding the tests that read it (tests/conftest.py deals whole files to shards): the
+      # others skip its start and stop, a minute on a busy box.
+      - name: Does this shard hold the tests that need the scratch graph
+        id: graph
+        env:
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import importlib.util, os, pathlib, re
+          spec = importlib.util.spec_from_file_location("ci_conftest", "tests/conftest.py")
+          conftest = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(conftest)
+          index, total = (int(x) for x in os.environ["PYTEST_SHARD"].split("/"))
+          # a module that reads the variable (`NAME = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")`), not one naming it
+          reads = re.compile(r'^[A-Z_]+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', re.M)
+          files = sorted(str(p) for p in pathlib.Path("tests").rglob("test_*.py") if reads.search(p.read_text(errors="replace")))
+          print("need=" + ("true" if any(conftest.shard_of(f, total) == index for f in files) else "false"))
+          PY
       - name: Start a scratch Memgraph
+        if: steps.graph.outputs.need == 'true'
         env:
           IMAGE: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
         run: |
@@ -243,14 +276,21 @@ jobs:
           done
           docker logs "$name"
           exit 1
+      # The tests' scratch files (tmp_path, SQLite files) in memory: on the build server's shared disk
+      # every file sync waited seconds (scripts/ci-tmpfs.sh).
+      - name: Scratch files and a home of this job, in memory
+        run: scripts/ci-tmpfs.sh make "unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" >> "$GITHUB_ENV"
       - name: make test
-        run: mkdir -p "$HOME" && make test
+        run: make test
         env:
           PYTHON: python
           # A home of this job: the CI box's runners share one user, and tests keep state under ~.
-          HOME: ${{ runner.temp }}/home
+          HOME: ${{ env.CI_HOME }}
           PYTEST_SHARD: ${{ matrix.shard }}
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
+      - name: Remove the scratch files
+        if: always()
+        run: scripts/ci-tmpfs.sh remove
       - name: Stop the scratch Memgraph
         if: always()
         timeout-minutes: 3
@@ -474,7 +514,7 @@ jobs:
   verdict:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
-    needs: [changes, lint, guard, history, unit, compose, go, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, go, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 5
     steps:

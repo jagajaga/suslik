@@ -2,8 +2,11 @@
 """The promises the workflows make, checked on their text: nothing is published by default,
 no secret is needed, every action is pinned, every command is one a contributor can run
 (.github/workflows/, docs/DEVELOPMENT.md)."""
+import importlib.util
 import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -211,6 +214,26 @@ def test_the_unit_job_runs_both_pythons_with_the_pinned_scratch_graph():
         assert 'os.environ.get("PEOPLE_GRAPH_TEST_BOLT")' in f.read()
 
 
+def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
+    unit = _load("test.yml")["jobs"]["unit"]
+    names = [s.get("name") for s in unit["steps"]]
+    decide = next(s for s in unit["steps"] if s.get("id") == "graph")
+    assert names.index(decide["name"]) < names.index("Start a scratch Memgraph")
+    assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == "steps.graph.outputs.need == 'true'"
+    script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
+    for total in (3, 4):
+        said = []
+        for index in range(1, total + 1):
+            r = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True,
+                               env={**os.environ, "PYTEST_SHARD": f"{index}/{total}"})
+            said.append(r.stdout.strip())
+        assert said.count("need=true") == 1 and said.count("need=false") == total - 1, said
+        spec = importlib.util.spec_from_file_location("conftest_for_workflows", os.path.join(ROOT, "tests", "conftest.py"))
+        conftest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(conftest)
+        assert said[conftest.shard_of("tests/test_people_graph.py", total) - 1] == "need=true", said
+
+
 def test_dependabot_covers_every_place_a_pin_lives():
     with open(os.path.join(ROOT, ".github", "dependabot.yml"), encoding="utf-8") as f:
         conf = yaml.safe_load(f)
@@ -342,19 +365,22 @@ def _step(wf, name):
     return next(s for _j, s in _steps(wf) if s.get("name") == name)
 
 
-def test_the_setup_e2e_browser_tests_run_in_the_lint_job_and_fail_without_chromium():
-    lint = _load("test.yml")["jobs"]["lint"]
-    runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in lint["steps"]]
+def test_the_setup_e2e_browser_tests_run_in_the_harness_job_and_fail_without_chromium():
+    jobs = _load("test.yml")["jobs"]
+    harness = jobs["harness"]
+    assert "needs.changes.outputs.harness == 'true'" in harness["if"] and harness["needs"] == "changes"
+    assert not any("setup-e2e" in s.get("run", "") for s in jobs["lint"]["steps"]), "not in lint any more"
+    runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in harness["steps"]]
     assert ("npm ci", "tests/setup-e2e", {}) in runs
     assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
     unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
     assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright"}
 
 
-def test_the_lint_job_keeps_chromium_in_its_own_temp_directory():
+def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
     # Every runner on the CI box shares one HOME: a job restoring the cache into ~/.cache/ms-playwright
     # rewrote the files another job's Chromium was starting from (2026-11-24).
-    steps = _load("test.yml")["jobs"]["lint"]["steps"]
+    steps = _load("test.yml")["jobs"]["harness"]["steps"]
     own = "${{ runner.temp }}/ms-playwright"
     cache = next(s for s in steps if s.get("name") == "Restore the Playwright browser cache")
     assert cache["with"]["path"] == own
