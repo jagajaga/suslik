@@ -397,6 +397,8 @@ test('background combine: answers at once; the new chat is listed "summarisingâ€
   const listed = s.bridge.listChats(1).find((c) => c.id === r.job.chatId);
   assert.ok(listed, 'in the chat list at once');
   assert.deepEqual(listed.combining, { jobId: r.job.id, state: 'summarising', text: 'summarisingâ€¦' });
+  assert.equal(listed.unreadCount, 0, 'it arrives read: its first message is the digest, not news');
+  assert.equal(listed.lastReadId, s.store.messagesBefore(r.job.chatId, 0, 10)[0].id);
   assert.ok(s.folders.members(s.folder.id).includes(r.job.chatId), 'in its folder at once');
   assert.ok(!s.store.chatById(a).archived, 'the originals stay until the end');
   await settle();
@@ -415,6 +417,8 @@ test('background combine: answers at once; the new chat is listed "summarisingâ€
   assert.match(s.store.messagesBefore(made.id, 0, 10)[0].text, /About Flights to Golvik/, 'the first message now has the digests');
   assert.match(made.meeting_context, /About Flights to Golvik/, 'and so does what the bot gets');
   assert.equal(s.bridge.chatView(made).combining, null);
+  assert.equal(s.bridge.chatView(made).unreadCount, 0, 'the digests replace the first message: still read');
+  assert.equal(s.store.messagesBefore(made.id, 0, 10).length, 1, 'replaced, not a second message');
   assert.ok(chatEvents.some((c) => c.id === made.id && c.combining === null), 'the list hears it is done');
   const after = await s.tidy.view(1);
   assert.equal(after.groups[0].job.state, 'done');
