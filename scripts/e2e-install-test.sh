@@ -120,6 +120,8 @@ WAIT_SECONDS=900
 EOF
 if sh_in './install --answers /root/answers.env'; then ok "installer finished with every service healthy"; else bad "installer exit status"; fi
 sh_in 'scripts/stack ps --format "table {{.Service}}\t{{.State}}\t{{.Health}}"' || true
+# a service that is not up: its own last words, for the person reading the run (names and errors, no secrets)
+sh_in 'for s in $(scripts/stack ps -a --format "{{.Service}} {{.State}}" | awk "\$2 != \"running\" {print \$1}"); do echo "== $s (last 40 lines)"; scripts/stack logs --no-color --tail 40 "$s" 2>&1; done' || true
 # Only an Anthropic key: Claude extracts and the stack's own embedder embeds, so the graph is on.
 check "the graph is on with only an Anthropic key (GRAPH_STATE=on)" sh_in 'grep -qx GRAPH_STATE=on config/instance.env'
 check "no OpenAI key was needed (none in secrets.env)" sh_in '! grep -Eq "^OPENAI_API_KEY=." secrets.env'

@@ -4,6 +4,7 @@ the guarantee that the systemd units of a hand-installed host say the same as th
 import datetime as dt
 import importlib.util
 import os
+import shlex
 import sys
 import time
 
@@ -98,6 +99,23 @@ def test_manifest_loads_and_is_consistent():
             for a in argv[:2]:
                 if "/" in a or a.endswith((".py", ".sh")):
                     assert os.path.exists(os.path.join(ROOT, j.cwd, a)), f"{j.name}: {a}"
+
+
+def test_every_command_starts_with_something_that_runs():
+    """Each element of a job's `run` is one command line (jobs.load shlex-splits each on its own): its first word
+    must be a program the scheduler finds on PATH or a file in the checkout it may execute. A list like
+    ["python3", "scripts/x.py", "tick"] is three commands, the second a script without its interpreter."""
+    import shutil
+    for j in jobs.load().values():
+        for argv in j.run:
+            prog = argv[0]
+            if "/" in prog:
+                path = os.path.join(ROOT, j.cwd, prog)
+                assert os.path.isfile(path) and os.access(path, os.X_OK), f"{j.name}: {shlex.join(argv)} is not executable"
+            else:
+                assert shutil.which(prog), f"{j.name}: {shlex.join(argv)}: no program {prog!r} on PATH"
+                if prog.startswith("python") or prog in ("bash", "sh"):
+                    assert len(argv) > 1, f"{j.name}: {prog!r} alone is not a command (one string per command)"
 
 
 def test_manifest_rejects_bad_entries():

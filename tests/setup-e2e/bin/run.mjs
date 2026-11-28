@@ -395,7 +395,11 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   if (connections) {
     const dev = connect.ownerDevice(d.serverUrl, tokens.android, result.owner);
     const co = {...o, log, ...(X.dry ? {pollMs: 20, applyTimeoutMs: 5000, switchTimeoutMs: 5000, loginTimeoutMs: 5000, importTimeoutMs: 5000, importPollMs: 20} : {})};
-    await allChecks(step, log, [
+    // the Linux scenario runs the connector check only: it is the scenario whose server can be looked into over ssh
+    // when a check fails (diagnose), which the connector's chain (sandbox, feeder, graph) needs
+    await allChecks(step, log, connections === 'connector' ? [
+      ['connector-custom', () => connect.connectorCustom(dev, co)],
+    ] : [
       ['imports-off', () => connect.importsOff(dev, co)],
       ['connect-secret', () => connect.secretRoundTrip(dev, co)],
       ['connect-module', () => connect.moduleToggle(dev, co)],
@@ -519,7 +523,7 @@ async function scenarioLinux(X, {step, log, shot}) {
       throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
     }
     await during;
-    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot});
+    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot, connections: 'connector'});
     if (!X.dry) {
       // where the time went: the setup steps, the install's commands, the assistant's first turns
       const text = await timings({ip: vm.ipv4, keyPath}).catch((t) => `timings failed: ${t?.name ?? 'error'}`);

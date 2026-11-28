@@ -198,7 +198,7 @@ asks for the last week's daily values, and says one sentence a day:
     {"id": "daily", "url": "https://api.open-meteo.com/v1/forecast",
      "query": {"latitude": "52.52", "longitude": "13.41",
                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
-               "past_days": "7", "timezone": "UTC"},
+               "past_days": "7", "forecast_days": "1", "timezone": "UTC"},
      "zip": "daily", "key": "{time}", "every": "6h"}
   ],
   "episodes": [

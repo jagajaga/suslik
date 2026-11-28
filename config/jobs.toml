@@ -298,7 +298,7 @@ systemd = "proactive-promises"
 [jobs.connectors]
 module = "suslik"
 every = "5m"
-run = ["python3", "scripts/connectors_run.py", "tick"]
+run = ["python3 scripts/connectors_run.py tick"]
 timeout = "30m"
 
 # Episodes of the connectors whose memory the owner turned on -> the knowledge graph (connectors_feeder.py), each pass

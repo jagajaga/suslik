@@ -118,6 +118,9 @@ export const DIAGNOSTICS = [
   'echo "== status from the machine"; curl -sk -o /dev/null -w "%{http_code}\\n" --max-time 10 https://127.0.0.1/setup/status || true',
   'for s in public-edge setup-status setup-edge; do c=$(docker ps -a --format "{{.Names}}" | grep -m1 -- "$s"); [ -n "$c" ] && { echo "== $c (last 25 lines)"; docker logs --tail 25 "$c" 2>&1; }; done',
   'for f in /var/lib/suslik-setup.private/logs/*.log; do [ -f "$f" ] && { echo "== $f (last 25 lines)"; tail -n 25 "$f"; }; done',
+  // the connector framework's chain: what each connector's last run wrote (out/status.json: counts and hosts, never
+  // a value), the feeder's log, and the scheduler's lines about either
+  'cd /opt/suslik 2>/dev/null && { d=$(sed -n "s/^DATA_DIR=\\"\\{0,1\\}\\([^\\"]*\\)\\"\\{0,1\\}$/\\1/p" config/instance.env | head -n 1); echo "== connectors (registry and last runs)"; cat "$d/home/.local/state/suslik/connectors/registry.json" 2>/dev/null; echo; for f in "$d"/home/.local/state/suslik/connectors/*/out/status.json; do [ -f "$f" ] && { echo "-- $f"; cat "$f"; echo; }; done; echo "== connectors-incremental.log (last 40 lines)"; tail -n 40 connectors-incremental.log 2>/dev/null; c=$(docker ps -a --format "{{.Names}}" | grep -m1 -- "-scheduler-"); [ -n "$c" ] && { echo "== $c (connector lines)"; docker logs --tail 400 "$c" 2>&1 | grep -iE "connector|feed" | tail -n 30; }; }',
 ].join('; ');
 
 export async function diagnose({ssh: sshFn = ssh, ip, keyPath}) {
