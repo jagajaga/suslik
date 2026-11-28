@@ -45,35 +45,9 @@ export const LIMITS = { title: 120, text: 600, label: 64, detail: 200, meta: 24,
 const DEFAULT_SUBMIT = { choice: 'Choose', checklist: 'Submit', form: 'Send', confirm: 'Confirm' };
 const LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
 
-// The words the gateway adds to a card itself (the answer line, the Telegram copy's count, default labels), in the
-// card's own language: "✓ Набросать 4 of 24" mixed English into a Russian card. English for any
-// language without its own words here.
-const WORDS = {
-  en: { of: 'of', selected: (n, total) => `${n} of ${total} selected`, all: 'All', none: 'None', cancel: 'Cancel', edited: 'edited',
-    submit: DEFAULT_SUBMIT },
-  ru: { of: 'из', selected: (n, total) => `Выбрано ${n} из ${total}`, all: 'Все', none: 'Ничего', cancel: 'Отмена', edited: 'изменено',
-    submit: { choice: 'Выбрать', checklist: 'Готово', form: 'Отправить', confirm: 'Подтвердить' } },
-};
-
-const letters = (s, re) => (String(s || '').match(re) || []).length;
-
-/**
- * The card's language: its `lang` when the bot gave one ("ru", "en-GB" → "en"), else Russian when the bot's own words
- * on it (title, text, the action labels) are mostly Cyrillic. Item and option labels count only when those have no
- * letters: they are often the data (email subjects, names), not the bot speaking.
- */
-export function cardLang (card) {
-  if (card.lang) return String(card.lang).toLowerCase().split(/[-_]/)[0];
-  const count = (parts) => {
-    const s = parts.filter(Boolean).join(' ');
-    return { cyr: letters(s, /[\u0400-\u04FF]/g), lat: letters(s, /[A-Za-z]/g) };
-  };
-  let n = count([card.title, card.text, card.submit, card.cancel]);
-  if (!n.cyr && !n.lat) n = count([...(card.items || []).map((i) => i.label), ...(card.options || []).map((o) => o.label)]);
-  return n.cyr > n.lat ? 'ru' : 'en';
-}
-
-const words = (card) => WORDS[cardLang(card)] || WORDS.en;
+// The words the gateway adds to a card itself (the answer line, the Telegram copy's count, default labels).
+const WORDS = { of: 'of', selected: (n, total) => `${n} of ${total} selected`, all: 'All', none: 'None', cancel: 'Cancel', edited: 'edited',
+  submit: DEFAULT_SUBMIT };
 
 const bad = (msg) => new CardError(400, msg);
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -178,10 +152,10 @@ export function normalizeCard (input) {
     card.lang = input.lang.toLowerCase().replace('_', '-');
   }
   if (kind !== 'buttons') {
-    card.submit = str(input.submit, 'submit', LIMITS.label) || words(card).submit[kind];
+    card.submit = str(input.submit, 'submit', LIMITS.label) || WORDS.submit[kind];
   }
   if (kind === 'confirm' || (kind === 'form' && input.cancel)) {
-    card.cancel = str(input.cancel, 'cancel', LIMITS.label) || words(card).cancel;
+    card.cancel = str(input.cancel, 'cancel', LIMITS.label) || WORDS.cancel;
   }
   return card;
 }
@@ -275,16 +249,15 @@ export function validateAnswer (card, body = {}) {
 }
 
 /**
- * The owner's answer bubble: "Yes", "✓ Archive 12 of 40", "✓ Send", "✕ Cancel"; in the card's language ("✓ Набросать
- * 4 из 24"). Only words for people: the bot reads the answer from the JSON line of answerPrompt.
+ * The owner's answer bubble: "Yes", "✓ Archive 12 of 40", "✓ Send", "✕ Cancel". Only words for people: the bot reads the answer from the JSON line of answerPrompt.
  */
 export function answerSummary (card, a) {
   if (a.action === 'cancel') return `✕ ${card.cancel}`;
   if (a.action === 'option') {
     const label = card.options.find((o) => o.id === a.option)?.label || a.option;
-    return a.text ? `${label} · ${words(card).edited}` : label;
+    return a.text ? `${label} · ${WORDS.edited}` : label;
   }
-  if (card.kind === 'checklist') return `✓ ${card.submit} ${a.selected.length} ${words(card).of} ${card.items.length}`;
+  if (card.kind === 'checklist') return `✓ ${card.submit} ${a.selected.length} ${WORDS.of} ${card.items.length}`;
   return `✓ ${card.submit}`;
 }
 
@@ -328,7 +301,7 @@ export function telegramView (id, card, { state = 'open', answer = null, draft =
   const values = state === 'answered' && answer?.values ? answer.values : null;
   if (card.kind === 'form') lines.push(card.fields.map((f) => `${escapeHtml(f.label)}: ${escapeHtml(fmtValue(f, values ? values[f.id] : f.value))}`).join('\n'));
   const selected = new Set(state === 'answered' ? (answer?.selected || []) : (draft || card.items?.filter((i) => i.checked).map((i) => i.id) || []));
-  if (card.kind === 'checklist') lines.push(`<i>${words(card).selected(selected.size, card.items.length)}</i>`);
+  if (card.kind === 'checklist') lines.push(`<i>${WORDS.selected(selected.size, card.items.length)}</i>`);
   if (state === 'answered' && answer) {
     lines.push(`<b>${escapeHtml(answer.summary)}</b>`);
     return { html: lines.join('\n\n'), keyboard: null };
@@ -344,7 +317,7 @@ export function telegramView (id, card, { state = 'open', answer = null, draft =
     card.options.forEach((o, i) => rows.push([{ text: o.label, callback_data: cb(`o${i}`) }]));
   } else if (card.kind === 'checklist') {
     card.items.forEach((it, i) => rows.push([{ text: `${selected.has(it.id) ? '☑️' : '⬜'} ${cut(it.label, 48)}`, callback_data: cb(`t${i}`) }]));
-    rows.push([{ text: words(card).all, callback_data: cb('a') }, { text: words(card).none, callback_data: cb('n') }]);
+    rows.push([{ text: WORDS.all, callback_data: cb('a') }, { text: WORDS.none, callback_data: cb('n') }]);
     rows.push([{ text: `✓ ${card.submit} (${selected.size})`, callback_data: cb('s') }]);
   } else if (card.kind === 'form') {
     rows.push([...(card.cancel ? [{ text: card.cancel, callback_data: cb('x') }] : []), { text: `✓ ${card.submit} these`, callback_data: cb('s') }]);

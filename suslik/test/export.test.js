@@ -18,16 +18,16 @@ test('chatMarkdown writes a titled transcript with who, when, text and files', (
   ], { now: NOW });
   assert.equal(md, [
     '# Trip to Madrid', '',
-    '_Exported from Суслик on 2026-10-31 22:30 UTC._', '',
+    '_Exported from Suslik on 2026-10-31 22:30 UTC._', '',
     '---', '', '**You** · 2026-10-31 22:28', '', 'Plan my trip', '',
-    '---', '', '**Суслик** · 2026-10-31 22:29', '', 'Day 1: **Retiro**', '', '| a | b |', '|---|---|', '| 1 | 2 |', '',
+    '---', '', '**Suslik** · 2026-10-31 22:29', '', 'Day 1: **Retiro**', '', '| a | b |', '|---|---|', '| 1 | 2 |', '',
     '- 📎 map.pdf (2.4 MB)', '',
   ].join('\n'));
 });
 
 test('chats that came from Telegram say so', () => {
   const md = chatMarkdown({ title: 'Main', origin: 'telegram' }, [], { now: NOW });
-  assert.match(md, /^_Exported from Суслик on 2026-10-31 22:30 UTC\. This conversation was started in Telegram\._$/m);
+  assert.match(md, /^_Exported from Suslik on 2026-10-31 22:30 UTC\. This conversation was started in Telegram\._$/m);
 });
 
 test('exportFileName is safe and dated', () => {

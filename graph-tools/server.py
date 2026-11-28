@@ -254,7 +254,7 @@ def graph_view(mode: str = "person", subject: str | None = None, source: str | N
     he wants to SEE it: 'show/draw how I know X' (mode=connection, subject=X; source=Y for 'how are
     X and Y connected'), 'show my circles' (mode=circles), 'draw my network around X' / 'X's circle'
     (mode=person, subject=X), 'what meetings connect to this one' (mode=meeting, subject=words of the
-    title and/or YYYY-MM-DD). limit = nodes (3-60, default 40); lang = 'en' or 'ru' (the chat's).
+    title and/or YYYY-MM-DD). limit = nodes (3-60, default 40); lang is ignored (the widget is in English).
 
     Returns {ok, summary, widget: {title, html, height}, graph}. Pass `widget` to suslik_widget
     unchanged and do NOT read or print the html (it is ~25 KB): in code mode

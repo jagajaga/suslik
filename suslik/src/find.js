@@ -32,7 +32,7 @@ const RRF_K = 60;
 const POOL = 300; // candidates per retriever
 const OWNER = 1;
 
-export const GROUP_TITLES = TYPE_LABELS.en;
+export const GROUP_TITLES = TYPE_LABELS;
 /** Index types per group: transcript lines ("line") show among meetings. */
 const INDEX_TYPES = { meeting: ['meeting', 'line'] };
 const groupOf = (type) => (type === 'line' ? 'meeting' : type);
@@ -86,26 +86,25 @@ const MEETING_DOC = 'summary-2';
 const MOMENT_SHARE = 0.3;
 
 /**
- * The apps' own places and commands. Deep links: suslik://settings/<page>, suslik://chat/new, … (docs/API.md). `keys`: the
- * same place's title in the apps' other UI language (their own strings), so it is found in either.
+ * The apps' own places and commands. Deep links: suslik://settings/<page>, suslik://chat/new, … (docs/API.md).
  */
 export const ACTIONS = [
-  { id: 'new-chat', title: 'New chat', keys: 'Новый чат', link: 'suslik://chat/new' },
-  { id: 'new-folder', title: 'New folder', keys: 'Новая папка', link: 'suslik://folder/new' },
-  { id: 'inbox', title: 'Inbox', keys: TYPE_LABELS.ru.inbox, link: 'suslik://inbox' },
-  { id: 'meetings', title: 'Meetings', keys: TYPE_LABELS.ru.meeting, link: 'suslik://meetings' },
-  { id: 'people', title: 'People', keys: TYPE_LABELS.ru.person, link: 'suslik://people' },
-  { id: 'notes', title: 'Notes', keys: TYPE_LABELS.ru.note, link: 'suslik://notes' },
-  { id: 'files', title: 'Files', keys: TYPE_LABELS.ru.file, link: 'suslik://files' },
-  { id: 'settings', title: 'Settings', keys: 'Настройки', link: 'suslik://settings' },
-  { id: 'settings-notifications', title: 'Notifications settings', keys: 'Уведомления Настройки', link: 'suslik://settings/notifications' },
-  { id: 'settings-appearance', title: 'Appearance', keys: 'Оформление', link: 'suslik://settings/appearance' },
-  { id: 'settings-read-aloud', title: 'Read aloud', keys: 'Чтение вслух', link: 'suslik://settings/read-aloud' },
-  { id: 'settings-devices', title: 'Devices', keys: 'Устройства', link: 'suslik://settings/devices' },
-  { id: 'settings-passkeys', title: 'Passkeys', keys: 'Ключи доступа', link: 'suslik://settings/passkeys' },
-  { id: 'settings-secrets', title: 'Secrets & payments', keys: 'Секреты', link: 'suslik://settings/secrets' },
-  { id: 'settings-updates', title: 'Updates', keys: 'Обновления', link: 'suslik://settings/updates' },
-  { id: 'settings-diagnostics', title: 'Diagnostics', keys: 'Диагностика', link: 'suslik://settings/diagnostics' },
+  { id: 'new-chat', title: 'New chat', link: 'suslik://chat/new' },
+  { id: 'new-folder', title: 'New folder', link: 'suslik://folder/new' },
+  { id: 'inbox', title: 'Inbox', link: 'suslik://inbox' },
+  { id: 'meetings', title: 'Meetings', link: 'suslik://meetings' },
+  { id: 'people', title: 'People', link: 'suslik://people' },
+  { id: 'notes', title: 'Notes', link: 'suslik://notes' },
+  { id: 'files', title: 'Files', link: 'suslik://files' },
+  { id: 'settings', title: 'Settings', link: 'suslik://settings' },
+  { id: 'settings-notifications', title: 'Notifications settings', link: 'suslik://settings/notifications' },
+  { id: 'settings-appearance', title: 'Appearance', link: 'suslik://settings/appearance' },
+  { id: 'settings-read-aloud', title: 'Read aloud', link: 'suslik://settings/read-aloud' },
+  { id: 'settings-devices', title: 'Devices', link: 'suslik://settings/devices' },
+  { id: 'settings-passkeys', title: 'Passkeys', link: 'suslik://settings/passkeys' },
+  { id: 'settings-secrets', title: 'Secrets & payments', link: 'suslik://settings/secrets' },
+  { id: 'settings-updates', title: 'Updates', link: 'suslik://settings/updates' },
+  { id: 'settings-diagnostics', title: 'Diagnostics', link: 'suslik://settings/diagnostics' },
 ];
 
 const SCHEMA = `
@@ -1052,7 +1051,7 @@ export class Find {
     if (d.type === 'message') {
       const chat = this.store.chatById(d.chat_id);
       title = chat ? displayTitle(chat) : 'Chat';
-      subtitle = x.role === 'user' ? 'You' : 'Суслик';
+      subtitle = x.role === 'user' ? 'You' : 'Suslik';
     } else if (d.type === 'meeting') subtitle = (x.participants || []).join(', ') || null;
     else if (d.type === 'file') subtitle = x.mime || null;
     else if (d.type === 'note') subtitle = x.dir || null;

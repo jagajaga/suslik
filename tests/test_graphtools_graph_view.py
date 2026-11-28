@@ -122,9 +122,9 @@ def test_connection_between_two_other_people_offers_how_i_know_each():
     g.add(ANNA.id, BORIS.id, 1, NW.FACT, "tgchat_5")
     g.add(VERA.id, BORIS.id, 1, NW.FACT, "tgchat_5")
     r = _engine(g, {}).graph_view("connection", "Vera", source="Anna", lang="ru")
-    assert r["widget"]["title"] == "Anna и Vera"
+    assert r["widget"]["title"] == "Anna and Vera", "an older caller's lang='ru' gets English"
     vera = next(n for n in r["graph"]["nodes"] if n["id"] == VERA.id)
-    assert ["Как я связан", "Как я связан с: Vera?"] in vera["a"]
+    assert ["How I know", "How do I know Vera?"] in vera["a"]
 
 
 # ── circles ─────────────────────────────────────────────────────────────────────────────────────
@@ -260,12 +260,12 @@ def test_the_inline_script_parses_like_the_gateway_checks_it():
     assert p.returncode == 0, p.stderr
 
 
-def test_titles_fit_the_gateway_limit_and_the_language_follows_lang():
+def test_titles_fit_the_gateway_limit_and_the_page_is_english():
     long = "A" * 200
     v = GV.View("person", GV.strings("ru")["t_person"].format(name=long), "ru")
     assert len(v.title) <= GV.TITLE_MAX
     html = GV.render(v)
-    assert '<html lang="ru">' in html and _data(html)["s"]["hint"] == "нажми на точку"
+    assert '<html lang="en">' in html and _data(html)["s"]["hint"] == "tap a dot"
 
 
 def test_render_refuses_a_template_without_the_placeholder():

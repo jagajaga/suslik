@@ -27,7 +27,7 @@
    people or its matching transcript moment, a file's chat, a note's folder), match highlights. Fed by
    `GET /api/v1/mentions` (below), which runs the universal search (fuzzy, typo, layout, translit, stems) restricted to
    mentionable types. Type filter: a chip row (All · People · Meetings · Chats · Files · Notes · Folders · Inbox);
-   typed as a prefix (`@meeting:`, `@m:`, `@встр:`, `@p:`…), Tab / Shift-Tab on the Mac, a tap on Android.
+   typed as a prefix (`@meeting:`, `@m:`, `@p:`…), Tab / Shift-Tab on the Mac, a tap on Android.
 3. **Types.** person, meeting (optionally at a moment: a meeting found through its transcript is inserted with `t`),
    chat, file, note, folder, inbox item. Not messages (Reply and comments on selected text cover them), not actions
    (commands, not context).
@@ -63,10 +63,9 @@
 ### Picker: `GET /api/v1/mentions?q=&type=&chatId=&limit=`
 
 - `q`: the text after `@` (may be empty). A leading `word:` sets the type when the word is the type id
-  (`person:`, `meeting:`…) or a case-insensitive prefix of the type's label in a UI language (People/Люди,
-  Meetings/Встречи, Chats/Чаты, Files/Файлы, Notes/Заметки, Folders/Папки, Inbox/Входящие) that no other mentionable
-  type shares: `p:`, `meet:`, `m:`, `встр:`, `fi:`, `fo:`, `ч:`. `f:` (Files, Folders) and `в:` (Встречи, Входящие)
-  name no type. No synonyms: the apps apply the same rule.
+  (`person:`, `meeting:`…) or a case-insensitive prefix of the type's label (People, Meetings, Chats, Files, Notes,
+  Folders, Inbox) that no other mentionable type shares: `p:`, `meet:`, `m:`, `fi:`, `fo:`, `c:`. `f:` (Files, Folders)
+  names no type. No synonyms: the apps apply the same rule.
 - `type`: one of `person|meeting|chat|file|note|folder|inbox` (the chip); `chatId`: the chat being written in
   (context ranking); `limit`: 1–20, default 8.
 

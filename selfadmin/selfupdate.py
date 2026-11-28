@@ -744,8 +744,8 @@ def report(ops, job: dict, out: dict) -> None:
         words.append("--deliver")
     rc, reply = cli(ops.host, *words, timeout=480)
     woke = rc == 0 and (first_json(reply) or {}).get("status") == "ok"
-    title = (f"Обновился: OpenClaw {out['from']} → {out['to']}" if out["outcome"] == "updated"
-             else f"Обновление до OpenClaw {out['to']} не удалось, работаю на {out['from']}")
+    title = (f"Updated: OpenClaw {out['from']} → {out['to']}" if out["outcome"] == "updated"
+             else f"Update to OpenClaw {out['to']} failed, still on {out['from']}")
     if job.get("via") == "suslik" or not woke:              # his phone hears it even if the chat is closed
         chat = payments.suslik_owner_chat(key)
         argv = ["docker", "exec", gateway(), "python3", "/home/node/.openclaw/skills/suslik-notify/notify.py",

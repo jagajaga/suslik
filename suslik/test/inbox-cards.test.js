@@ -141,7 +141,7 @@ test('the card answer in that chat goes to the bot of that session, with the not
   const ans = await t.app.inject({ method: 'POST', url: `/api/v1/chats/${res.chatId}/cards/${cardId}/answer`, headers: t.owner, payload: { clientId: 'a1', action: 'submit', selected: ['m1', 'm3'] } });
   assert.equal(ans.statusCode, 200, ans.body);
   assert.equal(ans.json().card.state, 'answered');
-  assert.equal(ans.json().message.text, '✓ Архивировать 2 из 3');
+  assert.equal(ans.json().message.text, '✓ Архивировать 2 of 3');
   await t.done();
   const s = sends(t.oc);
   assert.equal(s.length, 1);
@@ -149,7 +149,7 @@ test('the card answer in that chat goes to the bot of that session, with the not
   const msg = s[0].params.message;
   assert.match(msg, /notification[\s\S]*Входящие: 3 новых письма[\s\S]*Сводка\./, 'the bot learns what he answers to');
   assert.match(msg, new RegExp(`card ${cardId}: checklist «Архивировать\\?»[\\s\\S]*- m2: Person B`), 'and what the card listed');
-  assert.match(msg, /\[Suslik card answer\] ✓ Архивировать 2 из 3\n\{"card":"c_[0-9a-f]+","kind":"checklist"[^\n]*"selected":\["m1","m3"\]/);
+  assert.match(msg, /\[Suslik card answer\] ✓ Архивировать 2 of 3\n\{"card":"c_[0-9a-f]+","kind":"checklist"[^\n]*"selected":\["m1","m3"\]/);
   // Later messages are plain.
   await t.bridge.sendText(res.chatId, { clientId: 'q2', text: 'И Bryan тоже' }, 1);
   await t.done();
@@ -283,5 +283,5 @@ test('the bot away: the chat is made and listed now, its session comes with his 
   assert.equal(ans.statusCode, 200, ans.body);
   await t.done();
   assert.ok(!t.store.chatById(res.chatId).session_key.startsWith('draft:'), 'its session now');
-  assert.match(sends(t.oc)[0].params.message, /\[Suslik card answer\] ✓ Архивировать 1 из 3/);
+  assert.match(sends(t.oc)[0].params.message, /\[Suslik card answer\] ✓ Архивировать 1 of 3/);
 });

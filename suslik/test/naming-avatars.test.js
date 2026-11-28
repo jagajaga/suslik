@@ -265,7 +265,7 @@ test('daily budgets: naming and pictures stop at the limit', async () => {
   assert.equal(t.db.prepare("SELECT calls FROM ai_usage WHERE kind = 'naming'").get().calls, 3);
 });
 
-test('the main chat gets the shipped Суслик picture: never named, never drawn or redrawn', async () => {
+test('the main chat gets the shipped Suslik picture: never named, never drawn or redrawn', async () => {
   const t = setup();
   const asset = MAIN_ASSET;
   const avatars = new Avatars({ store: t.store, files: t.files, bridge: t.bridge, namer: t.namer, config: t.config, fetch: t.ai.fetch, mainAsset: asset });

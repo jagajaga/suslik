@@ -49,21 +49,6 @@ STRINGS = {
         "s_how": "How do I know {name}?", "s_meet": "What was the meeting «{name}» about?",
         "s_rel": "What meetings connect to «{name}»?",
     },
-    "ru": {
-        "you": "Ты", "hint": "нажми на точку", "other": "другие", "close": "Закрыть",
-        "zin": "Приблизить", "zout": "Отдалить", "fit": "Целиком",
-        "people": "людей: {n}", "circle": "Круг {i}", "bridge": "связывает круги {c}",
-        "mutual": "общие знакомые", "places": "чаты, группы, встречи", "ends": "ты и {name}",
-        "chain": "цепочка людей", "via": "через {names}", "meeting": "встреча", "related": "похожие встречи",
-        "persons": "люди", "topics": "темы", "focus": "эта встреча", "shared": "общее: {x}",
-        "mentioned": "встреч с упоминанием: {n}", "related_n": "похожих встреч: {n}",
-        "t_person": "Связи: {name}", "t_conn": "Как ты связан с: {name}", "t_conn2": "{a} и {b}",
-        "t_circles": "Твои круги", "t_meeting": "Встречи вокруг «{name}»",
-        "b_about": "Спросить", "b_net": "Его связи", "b_how": "Как я связан", "b_meet": "О чём была", "b_rel": "Похожие",
-        "s_about": "Расскажи про {name}", "s_net": "Покажи мою сеть вокруг: {name}",
-        "s_how": "Как я связан с: {name}?", "s_meet": "О чём была встреча «{name}»?",
-        "s_rel": "Какие встречи связаны с «{name}»?",
-    },
 }
 PAGE_KEYS = ("hint", "other", "close", "zin", "zout", "fit")
 
@@ -76,8 +61,7 @@ def meeting_title(name: str) -> str:
     return _MEETING_PREFIX.sub("", name or "").strip() or (name or "")
 
 
-_MONTHS = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(),
-           "ru": "янв фев мар апр мая июн июл авг сен окт ноя дек".split()}
+_MONTHS = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()}
 
 
 def day(iso: str, lang: str = "en") -> str:
@@ -406,7 +390,6 @@ def render(view: View, template: str | None = None) -> str:
         raise ValueError("graph_view.html has no data placeholder")
     data = view.to_dict()
     data["s"] = {k: strings(view.lang)[k] for k in PAGE_KEYS}
-    page = page.replace('<html lang="en">', f'<html lang="{"ru" if view.lang == "ru" else "en"}">', 1)
     return page.replace(_DATA, _json_for_html(data), 1)
 
 

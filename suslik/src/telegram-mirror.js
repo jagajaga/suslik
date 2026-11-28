@@ -214,7 +214,7 @@ export class TelegramMirror {
   }
 
   static topicName (title) {
-    const t = String(title || '').replace(/\s+/g, ' ').trim() || 'Суслик';
+    const t = String(title || '').replace(/\s+/g, ' ').trim() || 'Suslik';
     return t.length > 128 ? t.slice(0, 127) + '…' : t;
   }
 
@@ -272,8 +272,8 @@ export class TelegramMirror {
     }
     const forked = await this.tryFork(chat, threadId, bridge);
     const note = forked
-      ? `📱 <b>Mirroring started</b> for the Суслик chat «${escapeHtml(title || 'Untitled')}». Earlier messages stay in Суслик; you can continue here.`
-      : `📱 <b>Mirroring started</b> for the Суслик chat «${escapeHtml(title || 'Untitled')}». Earlier messages stay in Суслик. Messages written here start a separate conversation; reply in Суслик to continue this one.`;
+      ? `📱 <b>Mirroring started</b> for the Suslik chat «${escapeHtml(title || 'Untitled')}». Earlier messages stay in Suslik; you can continue here.`
+      : `📱 <b>Mirroring started</b> for the Suslik chat «${escapeHtml(title || 'Untitled')}». Earlier messages stay in Suslik. Messages written here start a separate conversation; reply in Suslik to continue this one.`;
     await this.post(threadId, [note]).catch((e) => this.log(`telegram mirror: note for chat ${chat.id}: ${e.message}`));
     return forked || chat;
   }
@@ -288,7 +288,7 @@ export class TelegramMirror {
     const forked = await this.tryFork(chat, t.thread_id, bridge);
     if (!forked || !announce) return forked || chat;
     const title = displayTitle(forked);
-    await this.post(t.thread_id, [`📱 This topic now continues the Суслик chat «${escapeHtml(title || 'Untitled')}»: write here or in Суслик, it is one conversation.`])
+    await this.post(t.thread_id, [`📱 This topic now continues the Suslik chat «${escapeHtml(title || 'Untitled')}»: write here or in Suslik, it is one conversation.`])
       .catch((e) => this.log(`telegram mirror: note for chat ${chat.id}: ${e.message}`));
     return forked;
   }
@@ -670,7 +670,7 @@ export class TelegramMirror {
     const abs = row && this.files ? this.files.absPath(row) : null;
     const size = row?.size ?? a.size ?? 0;
     if (!abs || a.missing || !fs.existsSync(abs) || size > MEDIA_UPLOAD_MAX) {
-      const why = size > MEDIA_UPLOAD_MAX ? 'too large for Telegram, open it in Суслик' : 'not available';
+      const why = size > MEDIA_UPLOAD_MAX ? 'too large for Telegram, open it in Suslik' : 'not available';
       const r = await this.post(threadId, [`${caption ? caption + '\n' : ''}📎 ${escapeHtml(a.name || 'file')} (${why})`], replyToTg);
       return r[0];
     }

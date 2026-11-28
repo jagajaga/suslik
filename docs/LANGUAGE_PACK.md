@@ -44,14 +44,15 @@ Likewise: `docs/NO_VOCABULARIES.md` (a name in two scripts), `config/graph_backe
 `openclaw/skills/telegram-chats/SKILL.md`, `openclaw/skills/tennis-cut/SKILL.md`,
 `secrets-panel/app.py` (the owner's words in chat that a skill or a page quotes),
 `selfadmin/payments.py` (the sentences it suggests the owner say, e.g. "поставь лимит 200 за платёж";
-what he says is read by the host's model, not matched), `proactive/promises_sync.py` (examples in the
+what he says is read by the host's model, not matched), `selfadmin/selfupdate.py` (the owner's
+"обновись" in the update tool's description), `proactive/promises_sync.py` (examples in the
 prompts that decide which of his messages are promises).
 
 `selfadmin/domains.py` and `docs/modules/logins.md` contain Cyrillic letters only as look-alike
 addresses ("rес.us" with Cyrillic е and с) that logins must refuse: not language at all.
 
-`graph-tools/graph_view.py` is localised: its labels come in English and in Russian (the `ru`
-table), picked by its `lang` argument.
+`graph-tools/graph_view.py` contains Cyrillic only in the pattern that takes the "Встреча:" prefix off a
+recorded meeting's name (data from the meetings service); its labels are English.
 
 ## Russian-only interface text
 
@@ -61,18 +62,17 @@ Russian:
 | File | What |
 |---|---|
 | `telegram-backup/restore-app/app.py` | the web form a friend uses to restore their side of an old chat is written in Russian |
-| `selfadmin/selfupdate.py` | the note after an update ("Обновился: …") is written in Russian |
 | `openclaw/skills/flight-search/scripts/google_flights.py`, `openclaw/skills/flight-search/scripts/aviasales.py`, and the sample output in `openclaw/skills/flight-search/SKILL.md` | durations and stops are printed with Russian unit letters ("ч", "м", "ст") |
 
 ## The Suslik server (suslik/)
 
-The gateway of the Suslik apps and its meetings service speak to a Russian- and English-speaking
-owner the same way:
+The gateway of the Suslik apps and its meetings service show English interface text only: the apps ship no
+other UI language. What Cyrillic remains is the owner's language, not the interface's:
 
 | Kind | Files |
 |---|---|
-| **Russian-only interface text**: the app's Russian name (Суслик), card and picker labels, the Russian titles of the search groups and the apps' places (the same strings the apps show; a search or mention type prefix is matched against them), a meeting chat's Russian date and count words, the notes it writes into a merged or mirrored chat, the read-aloud voices' descriptions, the live assistant's Russian quick-action words ("Решения:", nothing said yet) and its check for a Russian label | `suslik/src/avatars.js`, `suslik/src/find-text.js`, `suslik/src/find.js`, `suslik/src/meeting-context.js`, `suslik/src/live.js`, `suslik/src/bridge.js`, `suslik/src/cards.js`, `suslik/src/chat-merge.js`, `suslik/src/config.js`, `suslik/src/db.js`, `suslik/src/export.js`, `suslik/src/server.js`, `suslik/src/telegram-mirror.js`, `suslik/src/tts.js`, `suslik/src/widgets.js`, `suslik/docs/ARCHITECTURE.md` |
-| **Examples** in prompts, docstrings, sample settings and API documentation; every person in them is invented | `suslik/src/naming.js`, `suslik/src/mentions.js`, `suslik/src/circle-names.js`, `suslik/scripts/naming-probe.mjs`, `suslik/scripts/avatar-sheet.mjs`, `suslik/meetings/server/app/match.py`, `suslik/meetings/server/app/suggest.py`, `suslik/meetings/server/app/voice_eval.py`, `suslik/meetings/server/app/lines.py`, `suslik/meetings/server/app/people.py`, `suslik/meetings/server/app/vault.py`, `suslik/meetings/server/app/config.py`, `suslik/deploy/meetings.env.example`, `suslik/meetings/README.md`, `suslik/docs/API.md`, `suslik/docs/MENTIONS.md` |
+| **Answering in the owner's language**: the live assistant's quick-action words for a Russian session ("Решения:") and its "nothing said yet" in the question's language; read-aloud's language detection, its two-language voice preview and its "code block skipped" in the answer's language | `suslik/src/live.js`, `suslik/src/tts.js` |
+| **Examples** in prompts, docstrings, sample settings and API documentation; every person in them is invented | `suslik/src/naming.js`, `suslik/src/circle-names.js`, `suslik/src/find-text.js`, `suslik/src/find.js`, `suslik/src/bridge.js`, `suslik/scripts/naming-probe.mjs`, `suslik/scripts/avatar-sheet.mjs`, `suslik/meetings/server/app/match.py`, `suslik/meetings/server/app/suggest.py`, `suslik/meetings/server/app/voice_eval.py`, `suslik/meetings/server/app/lines.py`, `suslik/meetings/server/app/people.py`, `suslik/meetings/server/app/vault.py`, `suslik/meetings/server/app/config.py`, `suslik/deploy/meetings.env.example`, `suslik/meetings/README.md`, `suslik/docs/API.md`, `suslik/docs/MENTIONS.md` |
 
 Its tests (`suslik/test/`, `suslik/meetings/server/tests/`) are treated like `tests/` below.
 

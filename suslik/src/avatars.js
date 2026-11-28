@@ -103,7 +103,7 @@ export function imageCost (model, usage) {
   return ((usage.input_tokens ?? 0) * p[0] + (usage.output_tokens ?? 0) * p[1]) / 1e6;
 }
 
-/** The owner's official Суслик picture (512×512 JPEG), the main chat's fixed avatar. */
+/** The owner's official Suslik picture (512×512 JPEG), the main chat's fixed avatar. */
 export const MAIN_ASSET = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'suslik-main.jpg');
 const RETRY_MS = 60 * 60_000;
 

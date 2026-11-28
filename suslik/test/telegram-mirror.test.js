@@ -425,7 +425,7 @@ test('an old one-way meeting chat is bound and forked into its topic on its next
   assert.equal(oc.calls.filter((c) => c.method === 'chat.send').at(-1).params.sessionKey, 'agent:main:main:thread:1:500');
   assert.equal(store.chatById(chat.id).mirror_since > 0, true);
   await done();
-  assert.ok(tg.sent(500).some((c) => /now continues the Суслик chat «2 meetings»/.test(c.params.text)));
+  assert.ok(tg.sent(500).some((c) => /now continues the Suslik chat «2 meetings»/.test(c.params.text)));
   assert.equal(tg.sent(500).at(-1).params.text, '📱 and the budget?');
 });
 

@@ -181,15 +181,15 @@ test('who may mention what: the owner everything of his; a test account only its
   assert.ok(!mayMention(store, 1, 'folder:99'));
 });
 
-test('type prefixes: the type id or an unambiguous prefix of its label in a UI language, no synonyms', () => {
+test('type prefixes: the type id or an unambiguous prefix of its label, no synonyms', () => {
   assert.deepEqual(parseTypePrefix('meeting:weekly'), { type: 'meeting', text: 'weekly' });
   assert.deepEqual(parseTypePrefix('m: greg'), { type: 'meeting', text: 'greg' }, 'Meetings: the only mentionable type starting with m');
-  assert.deepEqual(parseTypePrefix('встр:грег'), { type: 'meeting', text: 'грег' });
-  assert.deepEqual(parseTypePrefix('Люди:'), { type: 'person', text: '' });
-  assert.deepEqual(parseTypePrefix('файл:plan'), { type: 'file', text: 'plan' });
+  assert.deepEqual(parseTypePrefix('meet:грег'), { type: 'meeting', text: 'грег' });
+  assert.deepEqual(parseTypePrefix('People:'), { type: 'person', text: '' });
+  assert.deepEqual(parseTypePrefix('file:plan'), { type: 'file', text: 'plan' });
   assert.deepEqual(parseTypePrefix('p:greg'), { type: 'person', text: 'greg' });
   assert.deepEqual(parseTypePrefix('f:plan'), { type: null, text: 'f:plan' }, 'Files and Folders');
-  assert.deepEqual(parseTypePrefix('в:x'), { type: null, text: 'в:x' }, 'Встречи and Входящие');
+  assert.deepEqual(parseTypePrefix('встр:x'), { type: null, text: 'встр:x' }, 'no labels but English ones');
   for (const w of ['who', 'call', 'кто', 'созвон', 'встреча', 'doc']) assert.equal(parseTypePrefix(`${w}:x`).type, null, w);
   assert.deepEqual(parseTypePrefix('greg'), { type: null, text: 'greg' });
   assert.deepEqual(parseTypePrefix('http://x'), { type: null, text: 'http://x' }, 'an unknown word before ":" is text');

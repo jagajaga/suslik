@@ -113,7 +113,6 @@ const NEW_CHAT_PARAMETERS = {
   properties: {
     part: { type: 'string', description: 'When he names a part ("the Golvik hotel part"): that part in 2-6 words, in the chat\'s language (e.g. "the Golvik hotel"). Empty: the whole conversation continues.' },
     title: { type: 'string', description: 'Optional name for the new chat, 2-5 words in the chat\'s language, no emoji. Empty: Suslik names it.' },
-    lang: { type: 'string', enum: ['en', 'ru'], description: 'Language of the chat (for the digest\'s labels).' },
     moveAutomations: {
       type: 'object',
       additionalProperties: false,
@@ -195,7 +194,7 @@ export default definePluginEntry({
         try {
           r = moving
             ? await post('/internal/chats/continue/automations', { sessionKey: ctx?.sessionKey || '', chatId: params.moveAutomations.chatId, jobIds: params.moveAutomations.jobIds })
-            : await post('/internal/chats/continue', { sessionKey: ctx?.sessionKey || '', toolCallId, part: params?.part || '', title: params?.title || '', lang: params?.lang || 'en' });
+            : await post('/internal/chats/continue', { sessionKey: ctx?.sessionKey || '', toolCallId, part: params?.part || '', title: params?.title || '' });
         } catch (e) {
           r = { status: 503, error: `Suslik is unreachable (${e.message}); say so in plain text.` };
         }

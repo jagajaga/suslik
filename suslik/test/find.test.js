@@ -40,12 +40,10 @@ test('transliteration to Latin (Unicode, any-ascii): other scripts only', () => 
   assert.deepEqual(nameVariants('Гриша Petrov'), ['grisha']);
 });
 
-test('a type is its id or an unambiguous prefix of its label in a UI language', () => {
+test('a type is its id or an unambiguous prefix of its label', () => {
   assert.equal(typeNamed('meeting', FIND_TYPES), 'meeting');
   assert.equal(typeNamed('Meet', FIND_TYPES), 'meeting');
-  assert.equal(typeNamed('встр', FIND_TYPES), 'meeting');
   assert.equal(typeNamed('people', FIND_TYPES), 'person');
-  assert.equal(typeNamed('Люди', FIND_TYPES), 'person');
   assert.equal(typeNamed('m', FIND_TYPES), null, 'Meetings and Messages');
   assert.equal(typeNamed('f', FIND_TYPES), null, 'Files and Folders');
   assert.equal(typeNamed('m', ['meeting', 'file']), 'meeting', 'unambiguous among the types asked');
@@ -75,8 +73,8 @@ test('query syntax: filters, phrases, exclusions, chips', () => {
   assert.deepEqual(p.chips.map((c) => c.kind), ['person', 'folder', 'type', 'has', 'date', 'after']);
   assert.deepEqual(parseQuery('type:bogus x').terms, ['type', 'bogus', 'x'], 'unknown values stay words');
   assert.deepEqual(parseQuery('type:call x').terms, ['type', 'call', 'x'], 'no synonyms');
-  assert.deepEqual(parseQuery('is:встречи').types, ['meeting']);
-  assert.equal(parseQuery('has:файлы').hasFile, true);
+  assert.deepEqual(parseQuery('is:meetings').types, ['meeting']);
+  assert.equal(parseQuery('has:files').hasFile, true);
   assert.equal(parseQuery('has:attachments').hasFile, false);
   assert.deepEqual(parseQuery('url:http').terms, ['url', 'http']);
   assert.deepEqual(dateRange('2026'), [Date.UTC(2026, 0, 1) / 1000, Date.UTC(2027, 0, 1) / 1000]);

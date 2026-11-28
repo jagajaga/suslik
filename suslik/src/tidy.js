@@ -608,7 +608,7 @@ export class Tidy {
    * there), `confirm` (the tokens of what the owner agreed to: moving automations, archiving pinned chats). Refused
    * (409, with what to confirm) while anything is unconfirmed or blocked. Idempotent per `clientKey`.
    */
-  async combine (userId, groupId, { chatIds, folderId = null, confirm = [], lang = 'en', clientKey = '' } = {}) {
+  async combine (userId, groupId, { chatIds, folderId = null, confirm = [], clientKey = '' } = {}) {
     const ck = String(clientKey || '').slice(0, 64);
     if (ck) {
       const prior = this.db.prepare('SELECT * FROM tidy_combines WHERE user_id = ? AND client_key = ?').get(userId, ck);
@@ -616,12 +616,12 @@ export class Tidy {
     }
     const flight = `${userId}:${groupId}`;
     if (this.inFlight.has(flight)) return this.inFlight.get(flight);
-    const p = this.combineOnce(userId, groupId, { chatIds, folderId, confirm, lang, clientKey: ck }).finally(() => this.inFlight.delete(flight));
+    const p = this.combineOnce(userId, groupId, { chatIds, folderId, confirm, clientKey: ck }).finally(() => this.inFlight.delete(flight));
     this.inFlight.set(flight, p);
     return p;
   }
 
-  async combineOnce (userId, groupId, { chatIds, folderId, confirm, lang, clientKey }) {
+  async combineOnce (userId, groupId, { chatIds, folderId, confirm, clientKey }) {
     const g = this.requireGroup(userId, groupId);
     if (g.status !== 'pending') throw new TidyError(409, g.status === 'combined' ? 'These chats were already combined' : 'This suggestion was turned down');
     const inGroup = new Set(JSON.parse(g.chat_ids));
@@ -646,12 +646,11 @@ export class Tidy {
     const folder = folderId != null ? this.db.prepare('SELECT id FROM folders WHERE id = ? AND user_id = ? AND deleted = 0').get(Number(folderId), userId) : null;
 
     // Digests first (a few seconds, nothing changed yet).
-    lang = lang === 'ru' ? 'ru' : 'en';
     const sources = await Promise.all(chats.map(async (c) => {
       const messages = this.db.prepare('SELECT * FROM messages WHERE chat_id = ? AND hidden = 0 ORDER BY id').all(c.id);
       return { id: c.id, title: displayTitle(c), messages, digest: await this.digest(userId, c, messages) };
     }));
-    const ctx = buildDigestContext(sources, { lang });
+    const ctx = buildDigestContext(sources);
 
     // The new chat. With automations to move it needs its session now.
     const view = await this.bridge.createChat('', userId);

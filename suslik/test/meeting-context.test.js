@@ -27,16 +27,11 @@ test('transcript lines carry the time and the speaker', () => {
 
 test('dates and titles', () => {
   assert.equal(meetingDate('2026-10-29T14:05:00'), 'Oct 29, 14:05');
-  assert.equal(meetingDate('2026-10-29T14:05:00', 'ru'), '29 окт., 14:05');
   assert.equal(meetingDate(null), '');
-  assert.equal(meetingDate('2026-10-29T14:05:00', 'en', { time: false }), 'Oct 29');
+  assert.equal(meetingDate('2026-10-29T14:05:00', { time: false }), 'Oct 29');
   assert.equal(chatTitle([rec('a', 'Weekly sync')]), 'Weekly sync');
   assert.equal(chatTitle([rec('a', 'Pitch'), rec('b', 'Retro')]), 'Pitch + Retro');
   assert.equal(chatTitle([rec('a', 'A'), rec('b', 'B'), rec('c', 'C')]), '3 meetings');
-  assert.equal(chatTitle([rec('a', 'A'), rec('b', 'B'), rec('c', 'C')], 'ru'), '3 встречи');
-  assert.equal(chatTitle(Array.from({ length: 5 }, (_, i) => rec(`r${i}`, 'T')), 'ru'), '5 встреч');
-  assert.equal(chatTitle(Array.from({ length: 11 }, (_, i) => rec(`r${i}`, 'T')), 'ru'), '11 встреч');
-  assert.equal(chatTitle(Array.from({ length: 21 }, (_, i) => rec(`r${i}`, 'T')), 'ru'), '21 встреча');
 });
 
 test('shares: short transcripts keep everything, long ones split the rest equally', () => {
@@ -82,7 +77,7 @@ test('everything fits: full transcripts, nothing said about trimming', () => {
 test('over the budget: summaries stay whole, transcripts are trimmed to fit, and the message says so', () => {
   const recs = [rec('rec-00000001', 'Short'), rec('rec-00000002', 'Long'), rec('rec-00000003', 'Longer')];
   const details = { 'rec-00000001': detail(10, 40, 'short'), 'rec-00000002': detail(400, 120, 'long'), 'rec-00000003': detail(900, 120, 'longer') };
-  const ctx = buildMeetingContext(recs, details, { budget: 30_000, lang: 'ru' });
+  const ctx = buildMeetingContext(recs, details, { budget: 30_000 });
   assert.ok(ctx.prompt.length <= 30_000, `${ctx.prompt.length} > 30000`);
   assert.equal(ctx.trimmed, true);
   for (const r of recs) assert.ok(ctx.prompt.includes(`summary: Summary of ${r.title}.`), r.title);
@@ -92,8 +87,8 @@ test('over the budget: summaries stay whole, transcripts are trimmed to fit, and
   assert.ok(l.kept < l.total && xl.kept < xl.total);
   assert.ok(Math.abs(l.kept - xl.kept) < 1500, 'the long ones get about the same share');
   assert.match(ctx.prompt, /long 0 [\s\S]*\[… \d+ lines [\s\S]*long 399 /);
-  assert.match(ctx.message, /^📎 \*\*Контекст: 3 встречи\*\*/);
-  assert.match(ctx.message, /✂️ Расшифровки вместе слишком длинные: я вижу сводки целиком и расшифровки, сокращённые до \d+%/);
+  assert.match(ctx.message, /^📎 \*\*Context: 3 meetings\*\*/);
+  assert.match(ctx.message, /✂️ The transcripts are too long together: I have the summaries in full and the transcripts trimmed to \d+%/);
 });
 
 test('a budget too small for excerpts gives summaries only; a missing transcript is named', () => {
@@ -172,7 +167,7 @@ test('POST discussions: a transcript that fails to load leaves its meeting with 
   const ctx = store.chatById(chat.id).meeting_context;
   assert.match(ctx, /## \[1\] Retro[\s\S]*summary: Summary of Retro\.[\s\S]*\(transcript could not be loaded/);
   assert.match(ctx, /pitchline 4 /);
-  assert.match(chat.lastMessage.text, /^📎 \*\*Контекст: 2 встречи\*\*/);
+  assert.match(chat.lastMessage.text, /^📎 \*\*Context: 2 meetings\*\*/);
 });
 
 test('discussMeetings refuses other accounts, bad ids and a server without meetings', async () => {

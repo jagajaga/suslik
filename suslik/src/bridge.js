@@ -1439,7 +1439,7 @@ export class Bridge extends EventEmitter {
   }
 
   /**
-   * "Discuss" / "Ask Суслик" on recordings in Meetings: a Suslik chat about them. With the Telegram mirror on, its
+   * "Discuss" / "Ask Suslik" on recordings in Meetings: a Suslik chat about them. With the Telegram mirror on, its
    * OpenClaw session is its forum topic's own session (agent:<id>:main:thread:<chat>:<topic>, as for any app chat),
    * and the meetings service is told that topic is about the recordings, so the meeting-discuss-context hook loads their
    * summaries into every turn, whether he writes in the app or in the topic. Without the mirror the session key
@@ -1452,12 +1452,11 @@ export class Bridge extends EventEmitter {
    * Idempotent: `clientKey` (one per tap in the app) returns the chat that key made, and a request already running
    * for it is joined; without a key, the same selection again within DISCUSS_REPEAT_S gets the same chat.
    */
-  async discussMeetings (recordingIds, userId, meetingsApi, { lang = 'en', clientKey = null } = {}) {
+  async discussMeetings (recordingIds, userId, meetingsApi, { clientKey = null } = {}) {
     if (userId !== 1) throw new BridgeError(403, 'Meetings are only available to the owner');
     if (!meetingsApi) throw new BridgeError(501, 'Meetings are not enabled on this server');
     const ids = [...new Set((Array.isArray(recordingIds) ? recordingIds : []).map(String))].filter((s) => /^[0-9A-Za-z-]{8,64}$/.test(s)).slice(0, 20);
     if (!ids.length) throw new BridgeError(400, 'recordingIds required');
-    lang = lang === 'ru' ? 'ru' : 'en';
     const ck = String(clientKey || '').slice(0, 64);
     const reqKey = ck ? `key:${ck}` : `ids:${[...ids].sort().join(',')}`;
     this.discussInFlight ??= new Map();
@@ -1468,7 +1467,7 @@ export class Bridge extends EventEmitter {
       .get(userId, reqKey, ck ? 0 : nowSec() - DISCUSS_REPEAT_S);
     const priorChat = prior && this.store.chatById(prior.chat_id);
     if (priorChat && !priorChat.deleted && priorChat.user_id === userId) return { ...this.chatView(priorChat), reused: true };
-    const p = this.discussMeetingsOnce(ids, userId, meetingsApi, lang).then((r) => {
+    const p = this.discussMeetingsOnce(ids, userId, meetingsApi).then((r) => {
       this.store.db.prepare('INSERT OR REPLACE INTO discussion_requests (user_id, req_key, chat_id, created_at) VALUES (?, ?, ?, ?)').run(userId, reqKey, r.id, nowSec());
       return r;
     }).finally(() => this.discussInFlight.delete(flight));
@@ -1476,7 +1475,7 @@ export class Bridge extends EventEmitter {
     return p;
   }
 
-  async discussMeetingsOnce (ids, userId, meetingsApi, lang) {
+  async discussMeetingsOnce (ids, userId, meetingsApi) {
     const minted = await meetingsApi('POST', '/v1/discussions', { recording_ids: ids });
     const view = await this.createChat('', userId);
     // The meetings service keeps topic ids below 2^31 (Telegram's range); Suslik's start high in it, clear of real topics.
@@ -1503,7 +1502,7 @@ export class Bridge extends EventEmitter {
         }
       }
     }));
-    const ctx = buildMeetingContext(rows, details, { lang, budget: this.config.meetingContextChars || DEFAULT_BUDGET });
+    const ctx = buildMeetingContext(rows, details, { budget: this.config.meetingContextChars || DEFAULT_BUDGET });
     let chat = this.store.updateChat(view.id, { title: ctx.title.slice(0, 128), title_locked: 1, meeting_ids: JSON.stringify(rows.map((r) => r.id)) });
     chat = (await this.meetingTopicSession(chat, meetingsApi, ctx.title)) || await this.ensureSession(chat, `agent:${this.agentId}:suslik:meeting:${topic}`);
     this.store.updateChat(chat.id, { meeting_context: ctx.prompt });
@@ -1521,12 +1520,11 @@ export class Bridge extends EventEmitter {
    * chats; the chat's first (bot) line names the source chats, each a suslik://chat link. Telegram chats count too
    * (read, never written). Idempotent like discussMeetings: `clientKey` returns the chat that key made.
    */
-  async mergeChats (chatIds, userId, { lang = 'en', clientKey = null } = {}) {
+  async mergeChats (chatIds, userId, { clientKey = null } = {}) {
     const ids = [...new Set((Array.isArray(chatIds) ? chatIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (ids.length < MERGE_MIN || ids.length > MERGE_MAX) throw new BridgeError(400, `Pick ${MERGE_MIN} to ${MERGE_MAX} chats`);
     const rows = ids.map((id) => this.store.chatById(id));
     if (rows.some((c) => !c || c.deleted || c.user_id !== userId)) throw new BridgeError(404, 'Chat not found');
-    lang = lang === 'ru' ? 'ru' : 'en';
     const ck = String(clientKey || '').slice(0, 64);
     const reqKey = ck ? `chats-key:${ck}` : `chats:${[...ids].sort((a, b) => a - b).join(',')}`;
     this.discussInFlight ??= new Map();
@@ -1542,7 +1540,7 @@ export class Bridge extends EventEmitter {
         id: c.id, title: displayTitle(c), origin: c.origin,
         messages: this.store.messagesBefore(c.id, 0, MERGE_MESSAGES_MAX),
       }));
-      const ctx = buildChatsContext(sources, { lang, budget: this.config.mergeContextChars || MERGE_BUDGET });
+      const ctx = buildChatsContext(sources, { budget: this.config.mergeContextChars || MERGE_BUDGET });
       const view = await this.createChat('', userId);
       let chat = this.store.updateChat(view.id, { title: ctx.title, title_locked: 1, source_chat_ids: JSON.stringify(ids), meeting_context: ctx.prompt });
       const seed = this.store.addMessage(chat.id, { role: 'assistant', text: ctx.message });

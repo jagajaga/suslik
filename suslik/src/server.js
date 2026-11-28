@@ -476,9 +476,9 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     try { v = JSON.parse(fs.readFileSync(appFile('version.json'), 'utf8')); } catch { /* none yet */ }
     const apk = `${config.basePath}/app/suslik.apk`;
     reply.type('text/html; charset=utf-8');
-    return `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Суслик</title>
+    return `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Suslik</title>
 <body style="font-family:system-ui,sans-serif;max-width:32em;margin:3em auto;padding:0 1em;line-height:1.5">
-<h1>Суслик</h1><p>Private messenger for ${escapeHtml(config.botName)}.</p>
+<h1>Suslik</h1><p>Private messenger for ${escapeHtml(config.botName)}.</p>
 ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — version ${escapeHtml(String(v.versionName))}</p>` : '<p>No release published yet.</p>'}
 <p>Server address for the app: <code>${escapeHtml(config.publicOrigin + config.basePath)}</code></p></body>`;
   });
@@ -798,7 +798,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Chats → "Chat about these": a new chat with the selected chats' conversations as context (Bridge.mergeChats).
     api.post('/api/v1/chats/merge', async (req) => {
       const b = req.body || {};
-      return bridge.mergeChats(b.chatIds, req.device.user_id, { lang: b.lang, clientKey: b.clientKey });
+      return bridge.mergeChats(b.chatIds, req.device.user_id, { clientKey: b.clientKey });
     });
     // "Continue in new chat" on a message (src/new-thread.js): a new chat in the same folders that starts with a digest
     // of that message and what follows it; the source gets a "→ Continued in" line. Automations are listed, not moved.
@@ -806,7 +806,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/chats/:id/continue', async (req) => {
       const b = req.body || {};
       return needNewThread().start(req.device.user_id, req.params.id, {
-        fromMessageId: Number(b.fromMessageId) || 0, lang: b.lang, clientKey: b.clientKey || req.headers['idempotency-key'] || '', via: 'app',
+        fromMessageId: Number(b.fromMessageId) || 0, clientKey: b.clientKey || req.headers['idempotency-key'] || '', via: 'app',
       });
     });
     // The owner said yes to moving automations bound to the source chat (`jobIds`) to the chat continued from it.
@@ -817,7 +817,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Meetings → "Discuss": a Suslik chat bound to the recordings (see Bridge.discussMeetings).
     api.post('/api/v1/discussions', async (req) => {
       const b = req.body || {};
-      return bridge.discussMeetings(b.recordingIds, req.device.user_id, meetingsApiCall, { lang: b.lang, clientKey: b.clientKey });
+      return bridge.discussMeetings(b.recordingIds, req.device.user_id, meetingsApiCall, { clientKey: b.clientKey });
     });
 
     // Interactive cards (cards.js): the owner's answer; 409 with the card when it was answered already.
@@ -897,7 +897,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/tidy/groups/:id/dismiss', async (req) => needTidy().dismiss(req.device.user_id, req.params.id));
     api.post('/api/v1/tidy/groups/:id/combine', async (req) => {
       const b = req.body || {};
-      return needTidy().combine(req.device.user_id, req.params.id, { chatIds: b.chatIds, folderId: b.folderId ?? null, confirm: b.confirm || [], lang: b.lang, clientKey: b.clientKey || req.headers['idempotency-key'] || '' });
+      return needTidy().combine(req.device.user_id, req.params.id, { chatIds: b.chatIds, folderId: b.folderId ?? null, confirm: b.confirm || [], clientKey: b.clientKey || req.headers['idempotency-key'] || '' });
     });
     api.post('/api/v1/tidy/combines/:id/undo', async (req) => needTidy().undo(req.device.user_id, req.params.id, { keepNew: (req.body || {}).keepNew === true }));
     api.post('/api/v1/tidy/hints/:chatId/continue', async (req) => needTidy().continueHint(req.device.user_id, req.params.chatId, { clientId: (req.body || {}).clientId || '' }));
@@ -1112,7 +1112,7 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     const b = req.body || {};
     const chat = needNewThread().chatForSession(b.sessionKey);
     return newThread.start(chat.user_id, chat.id, {
-      part: String(b.part || ''), title: String(b.title || ''), lang: b.lang, clientKey: b.toolCallId ? `bot:${String(b.toolCallId)}` : '', via: 'bot',
+      part: String(b.part || ''), title: String(b.title || ''), clientKey: b.toolCallId ? `bot:${String(b.toolCallId)}` : '', via: 'bot',
     });
   });
   // suslik_new_chat with moveAutomations: only after the owner has answered in the chat (the bot asked him).

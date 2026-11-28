@@ -114,7 +114,7 @@ const LINK_HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=de
 html:root{color-scheme:light dark;--bg:#fff;--surface:#f4f4f6;--card:#fff;--text:#111;--muted:#6b6f76;--border:#d9dbe0;--accent:#2f7fd6;--accent-fg:#fff;--ok:#2e9e5b;--warn:#c98a00;--danger:#d33b3b}
 @media (prefers-color-scheme:dark){html:root{--bg:#10151c;--surface:#1a2029;--card:#1f2630;--text:#eef1f5;--muted:#8f98a5;--border:#323a46;--accent:#5aa7f2;--accent-fg:#08121d;--ok:#4cc27f;--warn:#e0a92e;--danger:#ef6461}}
 html:root{background:var(--bg);color:var(--text);font-family:Roboto,system-ui,sans-serif}
-</style><script>${LINK_GUARD}</script><script>(function(){var m=new Map();var s={getItem:function(k){return m.has(String(k))?m.get(String(k)):null},setItem:function(k,v){m.set(String(k),String(v))},removeItem:function(k){m.delete(String(k))},clear:function(){m.clear()},key:function(i){return Array.from(m.keys())[i]||null},get length(){return m.size}};try{Object.defineProperty(window,'localStorage',{value:s})}catch(e){}window.suslik=Object.freeze({save:function(k,v){m.set(String(k),typeof v==='string'?v:JSON.stringify(v))},load:function(k){return m.has(String(k))?m.get(String(k)):null},send:function(){alert('Open it in Суслик to send this to the chat.')},theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'})})()</script>`;
+</style><script>${LINK_GUARD}</script><script>(function(){var m=new Map();var s={getItem:function(k){return m.has(String(k))?m.get(String(k)):null},setItem:function(k,v){m.set(String(k),String(v))},removeItem:function(k){m.delete(String(k))},clear:function(){m.clear()},key:function(i){return Array.from(m.keys())[i]||null},get length(){return m.size}};try{Object.defineProperty(window,'localStorage',{value:s})}catch(e){}window.suslik=Object.freeze({save:function(k,v){m.set(String(k),typeof v==='string'?v:JSON.stringify(v))},load:function(k){return m.has(String(k))?m.get(String(k)):null},send:function(){alert('Open it in Suslik to send this to the chat.')},theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'})})()</script>`;
 
 /** Inserted before anything of the bot's, after a doctype (so the page keeps its standards mode). */
 export function withHead (html, head) {
@@ -234,6 +234,6 @@ export class Widgets {
 
   /** Telegram's text for a widget: its title and the link. */
   telegramHtml (w, escapeHtml) {
-    return `🧩 <b>${escapeHtml(w.title)}</b>\n<a href="${escapeHtml(this.link(w))}">Open</a> (read-only, nothing is saved) · play it in Суслик`;
+    return `🧩 <b>${escapeHtml(w.title)}</b>\n<a href="${escapeHtml(this.link(w))}">Open</a> (read-only, nothing is saved) · play it in Suslik`;
   }
 }

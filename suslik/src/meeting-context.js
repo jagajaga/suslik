@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// The context of a chat started from meetings ("Discuss", "Ask Суслик" on several selected recordings):
+// The context of a chat started from meetings ("Discuss", "Ask Suslik" on several selected recordings):
 // what the bot is given (titles, dates, participants, summaries and transcripts, inside a character budget)
 // and the visible first message that names the meetings, each a suslik://meeting link.
 //
@@ -27,41 +27,31 @@ export function clock (seconds) {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
-/** "Oct 29, 14:05" / "29 окт., 14:05" (CLDR's day and short month through Intl) from the meetings service's local ISO time. */
-export function meetingDate (iso, lang = 'en', { time = true } = {}) {
+/** "Oct 29, 14:05" (CLDR's day and short month through Intl) from the meetings service's local ISO time. */
+export function meetingDate (iso, { time = true } = {}) {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(String(iso || ''));
   if (!m) return '';
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   if (Number.isNaN(d.getTime()) || d.getUTCMonth() !== Number(m[2]) - 1) return '';
-  let day;
-  try { day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d); } catch { day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d); }
+  const day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d);
   return m[4] && time ? `${day}, ${m[4]}:${m[5]}` : day;
 }
 
-function minutes (durationS, lang) {
+function minutes (durationS) {
   const n = Math.round((Number(durationS) || 0) / 60);
-  return n > 0 ? (lang === 'ru' ? `${n} мин` : `${n} min`) : '';
+  return n > 0 ? `${n} min` : '';
 }
 
-/** Russian count words: 1 встреча, 2 встречи, 5 встреч. */
-function ruPlural (n, one, few, many) {
-  const d = n % 10;
-  const h = n % 100;
-  if (d === 1 && h !== 11) return one;
-  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return few;
-  return many;
-}
-
-export function countMeetings (n, lang = 'en') {
-  return lang === 'ru' ? `${n} ${ruPlural(n, 'встреча', 'встречи', 'встреч')}` : `${n} meeting${n === 1 ? '' : 's'}`;
+export function countMeetings (n) {
+  return `${n} meeting${n === 1 ? '' : 's'}`;
 }
 
 /** The chat's name: the meeting's title, two short titles joined, else "N meetings". */
-export function chatTitle (recordings, lang = 'en') {
+export function chatTitle (recordings) {
   const titles = recordings.map((r) => String(r.title || '').trim()).filter(Boolean);
   if (recordings.length === 1 && titles.length === 1) return titles[0].slice(0, 80);
   if (recordings.length === 2 && titles.length === 2 && titles[0].length + titles[1].length <= 50) return `${titles[0]} + ${titles[1]}`;
-  return countMeetings(recordings.length, lang);
+  return countMeetings(recordings.length);
 }
 
 /** Transcript lines "[m:ss] Speaker: text" from the meetings service's /v1/recordings/<id>/detail. */
@@ -138,7 +128,7 @@ function list (label, items) {
 
 /** A meeting's header and summary for the prompt (summary capped at SUMMARY_MAX). */
 export function meetingHeader (r, i) {
-  const when = [meetingDate(r.meeting_start), minutes(r.duration_s, 'en')].filter(Boolean).join(' · ');
+  const when = [meetingDate(r.meeting_start), minutes(r.duration_s)].filter(Boolean).join(' · ');
   const out = [`## [${i + 1}] ${r.title || 'Untitled'}${when ? ` — ${when}` : ''}`, `id: ${r.id}`];
   const where = [r.event, r.place].filter(Boolean).join(' · ');
   if (where) out.push(`where: ${where}`);
@@ -161,8 +151,7 @@ export function meetingHeader (r, i) {
  * /detail (turns, speakers), missing when it could not be loaded.
  * Returns { prompt, message, title, trimmed, stats: [{id, kept, total}] }.
  */
-export function buildMeetingContext (recordings, details, { lang = 'en', budget = DEFAULT_BUDGET } = {}) {
-  const ru = lang === 'ru';
+export function buildMeetingContext (recordings, details, { budget = DEFAULT_BUDGET } = {}) {
   const n = recordings.length;
   const intro = [
     `# Context of this chat: ${countMeetings(n)} (recordings)`,
@@ -198,27 +187,23 @@ export function buildMeetingContext (recordings, details, { lang = 'en', budget 
   });
   const prompt = parts.join('\n\n');
   const trimmed = stats.some((s) => s.total > 0 && s.kept < s.total);
-  return { prompt, message: contextMessage(), title: chatTitle(recordings, lang), trimmed, stats };
+  return { prompt, message: contextMessage(), title: chatTitle(recordings), trimmed, stats };
 
   function contextMessage () {
     const rows = recordings.map((r, i) => {
       // Day only: Telegram X breaks lines at ':' and a wrapped "16:\n08" reads badly.
-      const when = [meetingDate(r.meeting_start, lang, { time: false }), minutes(r.duration_s, lang)].filter(Boolean).join(' · ');
-      const title = String(r.title || (ru ? 'Без названия' : 'Untitled')).replace(/[[\]]/g, '');
+      const when = [meetingDate(r.meeting_start, { time: false }), minutes(r.duration_s)].filter(Boolean).join(' · ');
+      const title = String(r.title || 'Untitled').replace(/[[\]]/g, '');
       return `${i + 1}. [${title}](suslik://meeting/${encodeURIComponent(r.id)})${when ? ` — ${when}` : ''}`;
     });
-    const out = [`📎 **${ru ? 'Контекст' : 'Context'}: ${countMeetings(n, lang)}**`, '', ...rows, ''];
+    const out = [`📎 **Context: ${countMeetings(n)}**`, '', ...rows, ''];
     if (trimmed) {
       const total = stats.reduce((s, x) => s + x.total, 0);
       const kept = stats.reduce((s, x) => s + x.kept, 0);
       const pct = total ? Math.max(1, Math.round(kept / total * 100)) : 0;
-      out.push(ru
-        ? `✂️ Расшифровки вместе слишком длинные: я вижу сводки целиком и расшифровки, сокращённые до ${pct}% (недостающее дочитаю, если понадобится).`
-        : `✂️ The transcripts are too long together: I have the summaries in full and the transcripts trimmed to ${pct}% (I can read the rest when a question needs it).`);
+      out.push(`✂️ The transcripts are too long together: I have the summaries in full and the transcripts trimmed to ${pct}% (I can read the rest when a question needs it).`);
     } else {
-      out.push(ru
-        ? `Я вижу ${n === 1 ? 'её' : 'их'} участников, ${n === 1 ? 'сводку' : 'сводки'} и полные расшифровки. Спрашивайте.`
-        : 'I have their participants, summaries and full transcripts. Ask away.');
+      out.push('I have their participants, summaries and full transcripts. Ask away.');
     }
     return out.join('\n');
   }

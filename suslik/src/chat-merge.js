@@ -23,9 +23,9 @@ export const MAX_CHATS = 10;
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n).trimEnd()} […]` : s);
 
-function day (sec, lang) {
+function day (sec) {
   const d = new Date(sec * 1000);
-  return d.toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
 /** One message as a transcript line ("Owner: …" / "Bot: …"), files named; null for nothing to show. */
@@ -40,12 +40,12 @@ export function turnLine (m) {
   return `${who}: ${body}${files.length ? `${body ? ' ' : ''}[files: ${files.join(', ')}]` : ''}`;
 }
 
-/** "A + B" / "A + B + 3 more" (RU: "ещё 3"), at most 128 characters. */
-export function mergedTitle (titles, lang = 'en') {
+/** "A + B" / "A + B + 3 more", at most 128 characters. */
+export function mergedTitle (titles) {
   const t = titles.map((s) => String(s || '').trim() || '…');
   const head = t.slice(0, 2).join(' + ');
   const more = t.length - 2;
-  const out = more > 0 ? `${head} + ${lang === 'ru' ? `ещё ${more}` : `${more} more`}` : head;
+  const out = more > 0 ? `${head} + ${more} more` : head;
   return out.length > 128 ? `${out.slice(0, 127)}…` : out;
 }
 
@@ -53,13 +53,12 @@ export function mergedTitle (titles, lang = 'en') {
  * sources: [{ id, title, origin, messages: [rows oldest first] }] → { title, prompt, message, trimmed }.
  * `prompt` is the hidden context (sent before his first message), `message` the bot's visible first line.
  */
-export function buildChatsContext (sources, { lang = 'en', budget = DEFAULT_BUDGET } = {}) {
-  const ru = lang === 'ru';
+export function buildChatsContext (sources, { budget = DEFAULT_BUDGET } = {}) {
   const chats = sources.map((s) => {
     const lines = s.messages.map(turnLine).filter(Boolean);
     const first = s.messages[0]?.date;
     const last = s.messages[s.messages.length - 1]?.date;
-    const when = first ? (day(first, lang) === day(last, lang) ? day(first, lang) : `${day(first, lang)} – ${day(last, lang)}`) : '';
+    const when = first ? (day(first) === day(last) ? day(first) : `${day(first)} – ${day(last)}`) : '';
     const head = `## Chat "${s.title}"${s.origin === 'telegram' ? ' (a Telegram chat)' : ''} — ${s.messages.length} messages${when ? `, ${when}` : ''}`;
     return { ...s, lines, head };
   });
@@ -84,13 +83,9 @@ export function buildChatsContext (sources, { lang = 'en', budget = DEFAULT_BUDG
   });
   const prompt = `${intro}\n\n${blocks.join('\n\n')}`;
   const list = chats.map((c, i) => `${i + 1}. [${c.title.replace(/[[\]]/g, '')}](suslik://chat/${c.id})`).join('\n');
-  const note = trimmed
-    ? (ru ? '\n\nДлинные чаты пришлось сократить: я вижу их последние сообщения.' : '\n\nLong chats had to be shortened: I see their latest messages.')
-    : '';
-  const message = ru
-    ? `Этот чат объединяет ${chats.length} ${chats.length < 5 ? 'чата' : 'чатов'}:\n${list}\n\nСпрашивайте о них вместе.${note}`
-    : `This chat brings together ${chats.length} chats:\n${list}\n\nAsk me about them together.${note}`;
-  return { title: mergedTitle(chats.map((c) => c.title), lang), prompt, message, trimmed };
+  const note = trimmed ? '\n\nLong chats had to be shortened: I see their latest messages.' : '';
+  const message = `This chat brings together ${chats.length} chats:\n${list}\n\nAsk me about them together.${note}`;
+  return { title: mergedTitle(chats.map((c) => c.title)), prompt, message, trimmed };
 }
 
 // ---------------------------------------------------------------- combining similar chats (tidy.js)
@@ -172,15 +167,12 @@ export function chatFiles (messages, max = 8) {
  * `message`: the new chat's visible first line (one block per source chat, a suslik://chat link each); `prompt`: the
  * same digests for the bot, sent before his first message.
  */
-export function buildDigestContext (sources, { lang = 'en' } = {}) {
-  const ru = lang === 'ru';
-  const L = ru
-    ? { decided: 'Решено', open: 'Открыто', files: 'Файлы', head: (n) => `Я объединил ${n} ${n < 5 ? 'чата' : 'чатов'} в этот. Оригиналы в архиве, ссылки ниже.`, tail: 'Продолжайте здесь.' }
-    : { decided: 'Decided', open: 'Open', files: 'Files', head: (n) => `I combined ${n} chats into this one. The originals are archived and linked below.`, tail: 'Carry on here.' };
+export function buildDigestContext (sources) {
+  const L = { decided: 'Decided', open: 'Open', files: 'Files', head: (n) => `I combined ${n} chats into this one. The originals are archived and linked below.`, tail: 'Carry on here.' };
   const blocks = sources.map((s) => {
     const first = s.messages[0]?.date;
     const last = s.messages[s.messages.length - 1]?.date;
-    const when = first ? (day(first, lang) === day(last, lang) ? day(first, lang) : `${day(first, lang)} – ${day(last, lang)}`) : '';
+    const when = first ? (day(first) === day(last) ? day(first) : `${day(first)} – ${day(last)}`) : '';
     const files = chatFiles(s.messages);
     const d = s.digest || plainDigest(s.messages);
     const lines = [`**[${String(s.title).replace(/[[\]]/g, '')}](suslik://chat/${s.id})**${when ? ` · ${when}` : ''}`, d.summary];
@@ -253,10 +245,7 @@ export function parseContinueDigest (raw) {
   return { ...d, title, decisions: d.decisions.slice(0, 6), open: d.open.slice(0, 5) };
 }
 
-const L_CONTINUE = {
-  en: { decided: 'Decided', open: 'Open', files: 'Files', from: 'Continued from', part: 'Part', tail: 'Carry on here.', to: 'Continued in' },
-  ru: { decided: 'Решено', open: 'Открыто', files: 'Файлы', from: 'Продолжение чата', part: 'Часть', tail: 'Продолжайте здесь.', to: 'Продолжение в' },
-};
+const L_CONTINUE = { decided: 'Decided', open: 'Open', files: 'Files', from: 'Continued from', part: 'Part', tail: 'Carry on here.', to: 'Continued in' };
 
 const linkText = (s) => String(s || '').replace(/[[\]]/g, '');
 
@@ -265,8 +254,8 @@ const linkText = (s) => String(s || '').replace(/[[\]]/g, '');
  * part: what part of the chat this is ('' for all of it) → { message, prompt }.
  * `message`: the new chat's visible first (bot) message; `prompt`: the same for the bot, sent before his first message.
  */
-export function buildContinueContext ({ source, messages, digest, part = '', lang = 'en' }) {
-  const L = L_CONTINUE[lang === 'ru' ? 'ru' : 'en'];
+export function buildContinueContext ({ source, messages, digest, part = '' }) {
+  const L = L_CONTINUE;
   const raw = digest || plainDigest(messages);
   // Items are joined with "; " in the visible line: a model's full stops would make ".;".
   const bare = (list) => list.map((x) => x.replace(/[.;]+$/, ''));
@@ -288,7 +277,6 @@ export function buildContinueContext ({ source, messages, digest, part = '', lan
 }
 
 /** The line the source chat gets: "→ Continued in [title](suslik://chat/<id>)". */
-export function continuedInLine (chat, lang = 'en') {
-  const L = L_CONTINUE[lang === 'ru' ? 'ru' : 'en'];
-  return `→ ${L.to} [${linkText(chat.title)}](suslik://chat/${chat.id})`;
+export function continuedInLine (chat) {
+  return `→ ${L_CONTINUE.to} [${linkText(chat.title)}](suslik://chat/${chat.id})`;
 }

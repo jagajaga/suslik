@@ -96,7 +96,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS messages_client ON messages(chat_id, client_id
 -- Owner messages stored but not yet taken by OpenClaw (it was down or restarting), delivered in order per chat
 -- when it is back (bridge.js, outbox). A row goes when OpenClaw accepts the message; 'failed' rows stay so a
 -- Resend keeps the same idempotency key. Times in ms.
--- "Ask Суслик" on meetings: which chat a request made (POST /api/v1/discussions is idempotent).
+-- "Ask Suslik" on meetings: which chat a request made (POST /api/v1/discussions is idempotent).
 CREATE TABLE IF NOT EXISTS discussion_requests (
   user_id INTEGER NOT NULL,
   req_key TEXT NOT NULL,

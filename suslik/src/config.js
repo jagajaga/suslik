@@ -165,7 +165,7 @@ export function loadConfig (env = process.env) {
       asksPerMinute: Number(env.SUSLIK_LIVE_ASKS_PER_MIN || 6),
       asksPerHour: Number(env.SUSLIK_LIVE_ASKS_PER_HOUR || 60),
     },
-    botName: env.SUSLIK_BOT_NAME || 'Суслик Ассистант',
+    botName: env.SUSLIK_BOT_NAME || 'Suslik Assistant',
     /** XKB keyboard layouts the owner types on ("us,ru"): search reads a word typed on the wrong one (keyboard.js). */
     keyboardLayouts: (env.SUSLIK_KEYBOARD_LAYOUTS || '').split(',').map((s) => s.trim()).filter(Boolean),
     /** Times the bot reads in a reply's quote line ("12:06"); an IANA zone, UTC by default. */

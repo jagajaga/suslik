@@ -126,7 +126,6 @@ test('digests: the first question and the newest turns go in, the answer is clea
   assert.match(ctx.message, /\*\*\[Flights Skyway\]\(suslik:\/\/chat\/7\)\*\*[^\n]*\nFlights booked\.\nDecided: Skyway 3 March\nFiles: ticket\.pdf/);
   assert.match(ctx.message, /suslik:\/\/chat\/9\)[\s\S]*\nhotel/);
   assert.match(ctx.prompt, /digest of each \(not the transcript\)[\s\S]*Chat "Flights \[Skyway\]" \(chat 7/);
-  assert.match(buildDigestContext([{ id: 1, title: 'A', messages: [m('user', 'x')], digest: null }], { lang: 'ru' }).message, /Я объединил 1 чата/);
 });
 
 // ---------------------------------------------------------------- computing

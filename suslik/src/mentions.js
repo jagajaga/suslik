@@ -182,8 +182,8 @@ export function mentionsForSend (store, userId, text, raw) {
 
 /**
  * "meeting:weekly" → { type: 'meeting', text: 'weekly' }; anything else → { type: null, text }. The word before the colon
- * names a type by find-text.js typeNamed: the type id, or a prefix of the type's label in a UI language ("meet:",
- * "встр:", "p:") that no other mentionable type shares.
+ * names a type by find-text.js typeNamed: the type id, or a prefix of the type's label ("meet:", "p:") that no other
+ * mentionable type shares.
  */
 export function parseTypePrefix (q) {
   const s = String(q ?? '').replace(/^\s+/, '');

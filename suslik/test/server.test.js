@@ -50,7 +50,7 @@ test('login, then the chat API end to end over HTTP', async () => {
 
   const { token, owner, bot } = await login(app);
   assert.equal(owner.name, 'Owner');
-  assert.equal(bot.name, 'Суслик Ассистант');
+  assert.equal(bot.name, 'Suslik Assistant');
   const h = { authorization: `Bearer ${token}` };
 
   const created = await app.inject({ method: 'POST', url: '/api/v1/chats', headers: h, payload: { title: 'Madrid' } });

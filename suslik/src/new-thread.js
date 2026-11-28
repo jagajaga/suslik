@@ -100,7 +100,7 @@ export class NewThread {
    * Continue `sourceId` in a new chat. → { chat, sourceChatId, continueId, automations: [{id, name, movable}], reused? }.
    * `fromMessageId`: start at that message (apps); `part`: only this part (the bot); `title`: the bot's name for it.
    */
-  async start (userId, sourceId, { fromMessageId = 0, part = '', title = '', lang = 'en', clientKey = '', via = 'app' } = {}) {
+  async start (userId, sourceId, { fromMessageId = 0, part = '', title = '', clientKey = '', via = 'app' } = {}) {
     const source = this.requireChat(sourceId, userId);
     const ck = String(clientKey || '').slice(0, 80);
     if (ck) {
@@ -111,13 +111,13 @@ export class NewThread {
     const flight = `${userId}:${ck || `${source.id}:${fromMessageId}:${part}`}`;
     const running = this.inFlight.get(flight);
     if (running) return running;
-    const p = this.startOnce(userId, source, { fromMessageId: Number(fromMessageId) || 0, part: oneLine(part, 160), title, lang: lang === 'ru' ? 'ru' : 'en', clientKey: ck, via })
+    const p = this.startOnce(userId, source, { fromMessageId: Number(fromMessageId) || 0, part: oneLine(part, 160), title, clientKey: ck, via })
       .finally(() => this.inFlight.delete(flight));
     this.inFlight.set(flight, p);
     return p;
   }
 
-  async startOnce (userId, source, { fromMessageId, part, title, lang, clientKey, via }) {
+  async startOnce (userId, source, { fromMessageId, part, title, clientKey, via }) {
     let messages = this.store.messagesBefore(source.id, 0, SOURCE_MESSAGES_MAX);
     if (fromMessageId) {
       const at = messages.findIndex((m) => m.id === fromMessageId);
@@ -140,7 +140,7 @@ export class NewThread {
     // to leave it out; the plain digest and the file list leave it out here).
     const last = messages[messages.length - 1];
     const covered = via === 'bot' && messages.length > 1 && last.role === 'user' ? messages.slice(0, -1) : messages;
-    const ctx = buildContinueContext({ source: { id: source.id, title: sourceTitle }, messages: covered, digest, part, lang });
+    const ctx = buildContinueContext({ source: { id: source.id, title: sourceTitle }, messages: covered, digest, part });
 
     const view = await this.bridge.createChat(name, userId);
     let chat = this.store.updateChat(view.id, { title_locked: 1, source_chat_ids: JSON.stringify([source.id]), meeting_context: ctx.prompt });
@@ -149,7 +149,7 @@ export class NewThread {
     this.copyFolders(userId, source.id, chat.id);
 
     // The source chat's pointer to the new one (a line of its own; the bot's answer in that chat comes after it).
-    const line = this.store.addMessage(source.id, { role: 'assistant', text: continuedInLine({ id: chat.id, title: displayTitle(chat) }, lang) });
+    const line = this.store.addMessage(source.id, { role: 'assistant', text: continuedInLine({ id: chat.id, title: displayTitle(chat) }) });
     const src = this.store.updateChat(source.id, { updated_at: nowSec() });
     this.bridge.emitMessage(line);
 

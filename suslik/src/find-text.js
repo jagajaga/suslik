@@ -123,24 +123,20 @@ export function typoBudget (w) {
 // ------------------------------------------------------------------ query syntax
 
 /**
- * What each type is called in the apps (their group titles, in every UI language they ship: suslik-android
- * SusStrings / tr(), suslik-mac Localizable.xcstrings). UI strings: the apps show these words.
+ * What each type is called in the apps (their group titles). UI strings: the apps show these words.
  */
-export const TYPE_LABELS = {
-  en: { person: 'People', folder: 'Folders', chat: 'Chats', meeting: 'Meetings', file: 'Files', note: 'Notes', inbox: 'Inbox', message: 'Messages', action: 'Actions' },
-  ru: { person: 'Люди', folder: 'Папки', chat: 'Чаты', meeting: 'Встречи', file: 'Файлы', note: 'Заметки', inbox: 'Входящие', message: 'Сообщения', action: 'Действия' },
-};
+export const TYPE_LABELS = { person: 'People', folder: 'Folders', chat: 'Chats', meeting: 'Meetings', file: 'Files', note: 'Notes', inbox: 'Inbox', message: 'Messages', action: 'Actions' };
 
 /**
  * The type a word names among `types`: the type id itself ("meeting"), or a case-insensitive prefix of the type's
- * own label in a UI language ("meet", "Встр", "p") that no other of `types` shares. null otherwise. The apps
+ * own label ("meet", "p") that no other of `types` shares. null otherwise. The apps
  * (Mentions.swift, the Android picker) apply the same rule.
  */
 export function typeNamed (word, types) {
   const w = fold(word).trim();
   if (!w) return null;
   if (types.includes(w)) return w;
-  const hits = types.filter((t) => Object.values(TYPE_LABELS).some((l) => l[t] && fold(l[t]).startsWith(w)));
+  const hits = types.filter((t) => TYPE_LABELS[t] && fold(TYPE_LABELS[t]).startsWith(w));
   return hits.length === 1 ? hits[0] : null;
 }
 export const FIND_TYPES = ['person', 'folder', 'chat', 'meeting', 'file', 'note', 'inbox', 'message', 'action'];
@@ -159,7 +155,7 @@ export function dateRange (s) {
 /**
  * The query: free words, "quoted phrases", -excluded words and the filters
  *   from:/with: person · in: folder · type:meeting|file|note|person|chat|message|inbox|folder|action (comma-separated)
- *   before:/after: date (YYYY, YYYY-MM, YYYY-MM-DD; after: from its start on, before: up to its start) · a bare YYYY-MM or YYYY-MM-DD · has:file (the type rule of typeNamed: has:f, has:файл)
+ *   before:/after: date (YYYY, YYYY-MM, YYYY-MM-DD; after: from its start on, before: up to its start) · a bare YYYY-MM or YYYY-MM-DD · has:file (the type rule of typeNamed: has:f)
  * Unknown key:value tokens stay plain words. `chips` is what the apps show above the results.
  */
 export function parseQuery (q) {

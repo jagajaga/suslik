@@ -17,11 +17,11 @@ export const OWNER_ID = 1;
  * same voice, so a Russian answer with English terms stays one speaker. The first is the default.
  */
 export const TTS_VOICES = [
-  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah', gender: 'female', description: 'Warm, calm, clear', descriptionRu: 'Тёплый, спокойный, чёткий' },
-  { id: 'Xb7hH8MSUJpSbSDYk0k2', name: 'Alice', gender: 'female', description: 'Confident, British', descriptionRu: 'Уверенный, британский' },
-  { id: 'pFZP5JQG7iQjIQuC4Bku', name: 'Lily', gender: 'female', description: 'Soft, velvety', descriptionRu: 'Мягкий, бархатный' },
-  { id: 'nPczCjzI2devNBz1zQrb', name: 'Brian', gender: 'male', description: 'Deep, steady', descriptionRu: 'Низкий, ровный' },
-  { id: 'onwK4e9ZLuTAKqWW03F9', name: 'Daniel', gender: 'male', description: 'Measured, newsreader', descriptionRu: 'Размеренный, дикторский' },
+  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah', gender: 'female', description: 'Warm, calm, clear' },
+  { id: 'Xb7hH8MSUJpSbSDYk0k2', name: 'Alice', gender: 'female', description: 'Confident, British' },
+  { id: 'pFZP5JQG7iQjIQuC4Bku', name: 'Lily', gender: 'female', description: 'Soft, velvety' },
+  { id: 'nPczCjzI2devNBz1zQrb', name: 'Brian', gender: 'male', description: 'Deep, steady' },
+  { id: 'onwK4e9ZLuTAKqWW03F9', name: 'Daniel', gender: 'male', description: 'Measured, newsreader' },
 ];
 
 /** The voice preview: both languages, so the picker shows how a mixed answer sounds. */

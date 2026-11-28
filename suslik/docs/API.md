@@ -126,14 +126,14 @@ that file (setup is then consumed).
 | `DELETE /api/v1/drafts/:chatId?at=` | clears it → `{ draft, changed }`. Event `draft` |
 | `GET /api/v1/favourites?limit=` | `{ favourites: [{ chatId, chatTitle, favouritedAt, message }] }`, newest star first; deleted chats and messages left out |
 | `GET /api/v1/files?limit=&before=&kind=&q=&chatId=` | `{ files: [{ fileId, name, mimeType, size, kind, width, height, duration, missing, index, chatId, chatTitle, messageId, date, from }], next }`: every file in the owner's chats both ways (`from`: owner or bot), newest message first; `kind` photo, video, document, audio (with voice notes) or voice; `q` matches the name; `type` (comma-separated) keeps those types; `before` is the previous page's `next`; hidden messages and deleted chats left out. Each file also has `type`: image, pdf, document, audio, video, archive or other (src/file-types.js; images, video and audio by MIME type, attachment kind or extension first, then pdf, archive, document) |
-| `POST /api/v1/chats/merge` | `{ chatIds: [id…] (2–10, own chats), lang?: "en"\|"ru", clientKey? }` → Chat (with `sourceChatIds`) + `context: { chats, trimmed, chars }`. "Chat about these": a new chat titled from the sources ("A + B + N more"), whose context (each chat's Owner/Bot turns, oldest first, within 120 000 characters shared fairly; a long chat keeps its newest turns; see src/chat-merge.js) goes to OpenClaw ahead of his first message. Its first bot line lists the sources as `suslik://chat/<id>` links and says when chats were shortened. Same `clientKey` again: the same chat |
-| `POST /api/v1/chats/:id/continue` | `{ fromMessageId?, lang?: "en"\|"ru", clientKey? }` → `{ chat: Chat (with sourceChatIds [id]), sourceChatId, continueId, automations: [{ id, name, movable }], reused? }`. "Continue in new chat" on a message (see [New threads](#new-threads-continue-in-a-new-chat)). Needs the server (the apps say so when offline); the bot need not be reachable. 404 unknown chat or message, 409 nothing to continue. Same `clientKey` (or `Idempotency-Key`) again: the same chat |
+| `POST /api/v1/chats/merge` | `{ chatIds: [id…] (2–10, own chats), clientKey? }` → Chat (with `sourceChatIds`) + `context: { chats, trimmed, chars }`. "Chat about these": a new chat titled from the sources ("A + B + N more"), whose context (each chat's Owner/Bot turns, oldest first, within 120 000 characters shared fairly; a long chat keeps its newest turns; see src/chat-merge.js) goes to OpenClaw ahead of his first message. Its first bot line lists the sources as `suslik://chat/<id>` links and says when chats were shortened. Same `clientKey` again: the same chat |
+| `POST /api/v1/chats/:id/continue` | `{ fromMessageId?, clientKey? }` → `{ chat: Chat (with sourceChatIds [id]), sourceChatId, continueId, automations: [{ id, name, movable }], reused? }`. "Continue in new chat" on a message (see [New threads](#new-threads-continue-in-a-new-chat)). Needs the server (the apps say so when offline); the bot need not be reachable. 404 unknown chat or message, 409 nothing to continue. Same `clientKey` (or `Idempotency-Key`) again: the same chat |
 | `POST /api/v1/chats/:id/continue/automations` | `{ chatId, jobIds: [id…] }` → `{ moved: [{ id, name }], chat, automations }`: the owner said yes to moving automations bound to chat `:id` to `chatId`, a chat continued from it. 409 when one is not (any more) bound there or cannot move, 503 bot unreachable |
-| `POST /api/v1/discussions` | owner only: `{ recordingIds: [id…] (1–20), lang?: "en"\|"ru" }` → Chat + `context: { meetings, trimmed, chars }`. A chat about those recordings, named after them ("A + B", "N meetings"); its session `agent:<id>:suslik:meeting:<topic>` gets the recordings' summaries on every turn (meeting-discuss-context hook), and the gateway's context block (titles, dates, participants, summaries, transcripts within `SUSLIK_MEETING_CONTEXT_CHARS`, default 150 000; see src/meeting-context.js) goes to OpenClaw ahead of the first message. Its first bot line lists the meetings as `suslik://meeting/<id>` links and says when transcripts were trimmed |
+| `POST /api/v1/discussions` | owner only: `{ recordingIds: [id…] (1–20) }` → Chat + `context: { meetings, trimmed, chars }`. A chat about those recordings, named after them ("A + B", "N meetings"); its session `agent:<id>:suslik:meeting:<topic>` gets the recordings' summaries on every turn (meeting-discuss-context hook), and the gateway's context block (titles, dates, participants, summaries, transcripts within `SUSLIK_MEETING_CONTEXT_CHARS`, default 150 000; see src/meeting-context.js) goes to OpenClaw ahead of the first message. Its first bot line lists the meetings as `suslik://meeting/<id>` links and says when transcripts were trimmed |
 | `GET /api/v1/chats/:id/export` | `{ filename, markdown }`: the whole chat as one Markdown document |
 | `POST /api/v1/devices/diagnostics` / `GET` | the app's own report (version, Play services, FCM token obtained, last push error, notification permission, foreground service…) / every device of this account with its last report and whether a push token is stored |
 | `POST /api/v1/tts` | Read aloud (owner only; test accounts with `suslik-admin tts grant <id>`). `{ chatId, messageId, voice? }`, `messageId` = the answer's last bot message: its bot messages back to the owner's last one, as speech (markdown stripped, links and chips by title, code blocks skipped). `audio/mpeg` streamed as ElevenLabs makes it; headers `X-Tts-Cache: hit\|miss`, `X-Tts-Chars`, `X-Tts-Truncated`, `X-Tts-Voice`; `Range` on cache hits. Errors before any audio as `{ error, code }`: 403 `tts_forbidden`, 404, 409 `tts_streaming`, 422 `tts_empty`, 429 `tts_day_limit`/`tts_busy`, 402 `tts_quota`, 502 `tts_key`/`tts_upstream`, 503 `tts_off` |
-| `GET /api/v1/tts/voices` / `POST /api/v1/tts/preview` | `{ available, model, format, defaultVoice, voices: [{id, name, gender, description, descriptionRu}], limits: {perRequest, perDay}, usedToday }` / `{ voice }` → the voice's fixed Russian + English sample (cached like any other) |
+| `GET /api/v1/tts/voices` / `POST /api/v1/tts/preview` | `{ available, model, format, defaultVoice, voices: [{id, name, gender, description}], limits: {perRequest, perDay}, usedToday }` / `{ voice }` → the voice's fixed Russian + English sample (cached like any other) |
 | `GET /api/v1/settings` / `PATCH /api/v1/settings` | `{ telegramMirror: { available, enabled } }` / `{ telegramMirror: true\|false }` (409 when not available: not configured, or not the owner). The owner's switch for the Telegram copy of his chats (on by default) |
 | `GET /api/v1/push` | `{ fcm, registered }`: whether this server sends Google push, and whether this device has a token |
 | `PUT /api/v1/push/fcm` / `DELETE /api/v1/push/fcm` | `{ token }`: this device's FCM token / forget it (also dropped on logout and device sign-out) |
@@ -141,7 +141,7 @@ that file (setup is then consumed).
 | `GET /api/v1/chats/:id/background` | `{ items: [Background] }`: the chat's newest 20 background tasks of any age, with their helpers, oldest first |
 | `POST /api/v1/background/:id/cancel` | Stop a running task and its helpers → `{ item: Background }` (still `running` until OpenClaw confirms; the `background` event then says `cancelled`). 404 unknown or another account's, 503 bot unreachable |
 | `GET /api/v1/tidy` | Tidy up: `{ groups: [TidyGroup], recent: [TidyCombine], computedAt, computing }` (see [Tidy up](#tidy-up-similar-chats)) |
-| `POST /api/v1/tidy/groups/:id/combine` | `{ chatIds, folderId?, confirm?: [token], lang?, clientKey? }` → `{ combine: TidyCombine, chat: Chat }`. 409 `{ error, confirm: [{token, chatId, text}] }` or `{ error, blocked: [{chatId, note}] }`; 503 while the bot is unreachable |
+| `POST /api/v1/tidy/groups/:id/combine` | `{ chatIds, folderId?, confirm?: [token], clientKey? }` → `{ combine: TidyCombine, chat: Chat }`. 409 `{ error, confirm: [{token, chatId, text}] }` or `{ error, blocked: [{chatId, note}] }`; 503 while the bot is unreachable |
 | `POST /api/v1/tidy/groups/:id/dismiss` | "Not these" → the view; remembered |
 | `POST /api/v1/tidy/combines/:id/undo` | `{ keepNew?: bool }` → the view; the originals come back, the new chat is removed unless `keepNew` |
 | `POST /api/v1/tidy/hints/:chatId/continue` / `.../dismiss` | answer a chat's `continueHint`: → `{ chat }` (the earlier chat, to open) / → Chat |
@@ -234,7 +234,7 @@ The owner can @-mention people, meetings (at a moment), chats, files, notes, fol
 Research, decisions and the full contract: [MENTIONS.md](MENTIONS.md). In short:
 
 - Picker: `GET /api/v1/mentions?q=&type=&chatId=&limit=` → `{ query: { text, type }, types, items: [MentionItem] }`.
-  `q` is the text after `@` (a leading type id or an unambiguous prefix of its group title in a UI language, `meeting:`, `m:`, `встр:`…, sets the type), `type` the chip
+  `q` is the text after `@` (a leading type id or an unambiguous prefix of its group title, `meeting:`, `m:`…, sets the type), `type` the chip
   (`person|meeting|chat|file|note|folder|inbox`), `chatId` the chat being written in (its mentions, meetings and
   their people rank first), `limit` 1–20 (8). Empty `q`: suggestions. `MentionItem` is a [Find](#find-universal-search)
   item plus `label` (what to insert after `@`), `t` (a meeting found through its transcript: insert at that moment)
@@ -340,7 +340,7 @@ the same keys on another of the install's layouts, `SUSLIK_KEYBOARD_LAYOUTS`, as
 Query syntax (parsed on the server; `query.filters.chips` lists what to show as chips):
 `from:greg` / `with:greg` (a person: their meetings, notes and anything naming them), `in:"Harbor Foundation"` (a
 folder's chats and messages), `type:meeting|file|note|person|chat|message|inbox|folder|action` (comma-separated; a type is its id or an unambiguous
-prefix of its group title in a UI language, as for mentions: `type:meet`, `type:встр`),
+prefix of its group title, as for mentions: `type:meet`),
 `after:2026-10` / `before:2026-11-03` (YYYY, YYYY-MM or YYYY-MM-DD; after = from its start on, before = up to its
 start), a bare `2026-10` (that month), `has:file`, `"exact phrase"`, `-word` (exclude).
 
@@ -361,7 +361,7 @@ Item = { type: person|folder|chat|meeting|file|note|inbox|message|action, kind (
 Moment = { t (seconds into the recording), snippet, highlights: [[start, end]] (in moment.snippet) }
 ```
 
-Messages carry their chat's title as `title` and `You`/`Суслик` as `subtitle`. A meeting is found by what it was about:
+Messages carry their chat's title as `title` and `You`/`Suslik` as `subtitle`. A meeting is found by what it was about:
 its `snippet` and `highlights` come from its summary (the meetings service's: description, key points, decisions, action items
 with their owners; else the Summary section of its vault note), then `With <attendees>`; a meeting with neither shows
 only that line. `subtitle` is its named participants. A match in a transcript is never a result of its own (there is no
@@ -1327,7 +1327,7 @@ Answer = { action: "option"|"submit"|"cancel", option?, selected?: [itemId], val
   `send:<draft>` and `edit:<draft>`, telegram-chats' tgreply) lets the owner edit the text in the app: its Edit opens
   the text in an editor instead of answering, and Send there answers `send:<draft>` with `text`, his version
   (≤ 4096 chars). The answer keeps `text` only when it differs from the card's; the summary then reads
-  "Send · edited" ("· изменено"), the bot's JSON line has `text`, and the Telegram copy shows that text once
+  "Send · edited", the bot's JSON line has `text`, and the Telegram copy shows that text once
   answered. Editing is app-only: Edit in Telegram answers `edit:<draft>` as before.
 - `choice`: 2–12 options with descriptions as a radio list; `submit` (default "Choose") answers with the picked one.
 - `checklist`: 1–90 items with checkboxes, Select all / none, and `submit` (default "Submit") answering with the
@@ -1344,8 +1344,7 @@ Limits: title ≤ 120 chars, text ≤ 600, labels ≤ 64, descriptions/details �
 
 `summary` is the text of the owner's answer bubble: the option's label; "✓ <submit> <n> of <total>" for a
 checklist; "✓ <submit>" for a form or a confirm; "✕ <cancel>" for cancel. The words the gateway adds (the "of", the
-Telegram copy's count and All / None, default submit/cancel labels) are in the card's language: its optional `lang`
-("ru", "en") or else Russian when the title, text and action labels are mostly Cyrillic ("✓ Набросать 4 из 24").
+Telegram copy's count and All / None, default submit/cancel labels) are English.
 `summary` is for people; the bot reads `selected` / `option` / `values` from the answer's JSON line, unchanged.
 
 | | |
@@ -1377,7 +1376,7 @@ account; any other session is 404.
 
 | Route | |
 |---|---|
-| `POST /internal/chats/continue` | `{ sessionKey, toolCallId?, part?, title?, lang? }` → as `POST /api/v1/chats/:id/continue`. `part`: only that part of the chat; `title`: the bot's name for it. Same `toolCallId` again: the same chat |
+| `POST /internal/chats/continue` | `{ sessionKey, toolCallId?, part?, title? }` → as `POST /api/v1/chats/:id/continue`. `part`: only that part of the chat; `title`: the bot's name for it. Same `toolCallId` again: the same chat |
 | `POST /internal/chats/continue/automations` | `{ sessionKey, chatId, jobIds }` → as `POST /api/v1/chats/:id/continue/automations`, and 409 unless the owner has written in the chat since the new chat was made (the bot asked him first) |
 
 ### Reading a card's answer (bot listener)

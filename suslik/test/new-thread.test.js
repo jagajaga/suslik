@@ -79,11 +79,10 @@ test('the digest message links back, names the part, and the bot gets the same a
   assert.match(message, /Files: map\.pdf/);
   assert.match(prompt, /one part of his chat "Golvik \[trip\]" \(chat 7/);
   assert.match(prompt, /Part: the hotel\nSummary: Hotel\.\nDecided:\n- Budget 2000\n- Nordlys or Fjord Lodge\nOpen:\n- Which one\?\nFiles: map\.pdf$/);
-  const ru = buildContinueContext({ source: { id: 7, title: 'Голвик' }, messages: msgs, digest: null, lang: 'ru' });
-  assert.match(ru.message, /^Продолжение чата \*\*\[Голвик\]/);
-  assert.match(ru.message, /Продолжайте здесь\.$/);
+  const ru = buildContinueContext({ source: { id: 7, title: 'Голвик' }, messages: msgs, digest: null });
+  assert.match(ru.message, /^Continued from \*\*\[Голвик\]/, 'a Russian title, English words around it');
+  assert.match(ru.message, /Carry on here\.$/);
   assert.equal(continuedInLine({ id: 9, title: 'Golvik hotel' }), '→ Continued in [Golvik hotel](suslik://chat/9)');
-  assert.equal(continuedInLine({ id: 9, title: 'Отель' }, 'ru'), '→ Продолжение в [Отель](suslik://chat/9)');
 });
 
 test('names are one clean line; a digest without a summary is no digest', () => {

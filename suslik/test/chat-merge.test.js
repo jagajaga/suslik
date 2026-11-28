@@ -22,7 +22,6 @@ test('a turn is a line: who, text, files named; a long answer is clipped', () =>
 test('the title names the first two chats and counts the rest', () => {
   assert.equal(mergedTitle(['A', 'B']), 'A + B');
   assert.equal(mergedTitle(['A', 'B', 'C', 'D']), 'A + B + 2 more');
-  assert.equal(mergedTitle(['A', 'B', 'C'], 'ru'), 'A + B + ещё 1');
 });
 
 test('everything fits: every chat whole, the visible line links each chat, nothing said about cuts', () => {

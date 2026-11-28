@@ -31,9 +31,9 @@ function size (bytes) {
  * @param rows    messages oldest first: { role, text, date, attachments: [{ name, size }] }
  * @param opts    { botName, now }
  */
-export function chatMarkdown (chat, rows, { botName = 'Суслик', now = Math.floor(Date.now() / 1000) } = {}) {
+export function chatMarkdown (chat, rows, { botName = 'Suslik', now = Math.floor(Date.now() / 1000) } = {}) {
   const out = [`# ${String(chat.title || 'Chat').replace(/\s+/g, ' ').trim()}`, ''];
-  const note = [`Exported from Суслик on ${stamp(now)} UTC.`];
+  const note = [`Exported from Suslik on ${stamp(now)} UTC.`];
   if (chat.origin === 'telegram') note.push('This conversation was started in Telegram.');
   out.push(`_${note.join(' ')}_`, '');
   for (const m of rows) {

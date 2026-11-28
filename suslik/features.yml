@@ -576,11 +576,6 @@ features:
     mac: done
     android_notes: "own updater"
     mac_notes: "Sparkle from the gateway's appcast"
-  - id: i18n.ru
-    title: "Russian UI"
-    android: done
-    mac: done
-    android_notes: "Suslik's own strings RU/EN; Telegram X's from its Russian pack (values-ru, 62 Suslik-changed strings stay English: scripts/ru-english-only.txt)"
   - id: share_in
     title: "Share files and text from other apps into a new chat"
     android: done
