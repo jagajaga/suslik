@@ -120,11 +120,11 @@ test('a Mac build downloads whole or by range, and only zips by their published 
 test('every feed read and zip download is logged with its status and Sparkle\'s User-Agent, never the address', async () => {
   const lines = [];
   const { app } = await setup({ SUSLIK_PUBLISH_TOKEN: TOKEN }, (l) => lines.push(l));
-  const ua = 'Suslik/20261124065042 Sparkle/2.10.1';
+  const ua = 'Suslik/20300105101500 Sparkle/2.10.1';
   assert.equal((await app.inject({ url: '/app/mac/appcast.xml', headers: { 'user-agent': ua } })).statusCode, 404);
-  assert.equal((await publish(app, { build: 20261127174458, version: '2.1.82' })).statusCode, 201);
+  assert.equal((await publish(app, { build: 20300112093000, version: '1.4.3' })).statusCode, 201);
   assert.equal((await app.inject({ url: '/app/mac/appcast.xml?x=1', headers: { 'user-agent': ua } })).statusCode, 200);
-  const zipName = 'Suslik-2.1.82_20261127174458.zip';
+  const zipName = 'Suslik-1.4.3_20300112093000.zip';
   assert.equal((await app.inject({ url: `/app/mac/${zipName}`, headers: { 'user-agent': ua, range: 'bytes=0-9' } })).statusCode, 206);
   await app.inject({ url: '/app/mac/Suslik-9_9.zip', headers: { 'user-agent': 'x\u0007y' } });
   const mac = lines.filter((l) => l.startsWith('mac update'));
