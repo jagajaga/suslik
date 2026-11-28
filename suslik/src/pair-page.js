@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // The pairing landing page (contract §5): the QR code on the setup page opens <server>/pair?code=… in the phone's
-// camera app, and this page hands the code to the app. Static HTML: no script, no third-party load, one hashed inline
+// camera app, and this page hands the code to the app: Android's through an intent:// link, the iPhone's and the Mac's
+// through suslik:// (both register the scheme; a universal link cannot be, as every server has its own domain). An
+// iPhone (by its User-Agent) gets suslik:// as its Open in Suslik: Safari cannot open an intent:// link. Static HTML: no script, no third-party load, one hashed inline
 // style, the mascot as a data: image. It never checks or spends the code (a link preview must not), and nothing here
 // is logged. It looks like the setup page that sent the user here: the same look (../assets/look.css, which the setup
 // page is built with too), THE card and THE buttons, the still aurora instead of the setup page's live one.
@@ -14,6 +16,10 @@ export const ANDROID_PACKAGE = 'me.jagajaga.suslik';
 export const ANDROID_CERT_SHA256 = '91:D0:30:23:2D:27:CF:CB:7F:C0:9A:59:CF:5A:2A:6E:9C:5C:5D:77:17:52:79:C7:1E:D5:F0:4E:C2:10:BD:E6';
 export const APK_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
+/** The iPhone app's TestFlight public link (https://testflight.apple.com/join/…); '' while testers join by invite. */
+export const TESTFLIGHT_URL = '';
+/** Shown instead of the TestFlight button while there is no public link. */
+export const IPHONE_INVITE_TEXT = 'Suslik for iPhone is in TestFlight beta: ask for an invite.';
 
 const CODE_RE = new RegExp(`^[${PAIR_ALPHABET}]{8}$`);
 
@@ -64,7 +70,12 @@ ${body}
 `,
 });
 
-export function pairPage ({ origin, code }) {
+/** iPhone, iPod or an iPad that says so: Safari there cannot open Android's intent:// link. */
+export function isIos (userAgent) {
+  return /\b(iPhone|iPad|iPod)\b/.test(String(userAgent || ''));
+}
+
+export function pairPage ({ origin, code, userAgent = '' }) {
   const c = normalizeCode(code);
   if (!CODE_RE.test(c)) {
     return shell('Suslik pairing', `<h1>This link is incomplete</h1>
@@ -73,16 +84,29 @@ export function pairPage ({ origin, code }) {
   const server = encodeURIComponent(origin);
   const intent = `intent://pair?server=${server}&code=${c}#Intent;scheme=suslik;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
   const appLink = `suslik://pair?server=${server}&code=${c}`;
+  const iphoneApp = TESTFLIGHT_URL ? `<a class="button quiet" href="${esc(TESTFLIGHT_URL)}">Get the iPhone app</a>` : `<p class="note">${esc(IPHONE_INVITE_TEXT)}</p>`;
+  const note = '<p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>';
+  if (isIos(userAgent)) {
+    return shell('Open Suslik', `<h1>Pair Suslik</h1>
+<p>Open the app on this device to connect it to your server.</p>
+<a class="button" href="${esc(appLink)}">Open in Suslik</a>
+<section class="more">
+<h2>No app yet</h2>
+${iphoneApp}
+</section>
+${note}`);
+  }
   return shell('Open Suslik', `<h1>Pair Suslik</h1>
 <p>Open the app on this device to connect it to your server.</p>
 <a class="button" href="${esc(intent)}">Open in Suslik</a>
-<a class="button quiet" href="${esc(appLink)}">Open in Suslik for Mac</a>
+<a class="button quiet" href="${esc(appLink)}">Open on iPhone or Mac</a>
 <section class="more">
 <h2>No app yet</h2>
 <a class="button quiet" href="${esc(APK_URL)}">Get the Android app</a>
 <a class="button quiet" href="${esc(MAC_URL)}">Get the Mac app</a>
+${iphoneApp}
 </section>
-<p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>`);
+${note}`);
 }
 
 /** A one-message page in the same look (the end of "Link account" in the browser): a heading, a line, one button. */

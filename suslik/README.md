@@ -3,7 +3,7 @@
 The gateway (`suslik-gateway`) and meetings service of the Suslik apps, part of this repository; every path
 below is relative to this folder.
 
-Server for the Suslik apps (Android and macOS): a private messenger between one person (the owner) and
+Server for the Suslik apps (Android, macOS and iPhone): a private messenger between one person (the owner) and
 their AI assistant running on OpenClaw. It handles owner sign-in
 (password + TOTP, passkeys, or an existing Authelia account), keeps chats as OpenClaw sessions, streams
 replies live, and adds files, search, notes, meetings, graphs, push and app self-update around them.

@@ -10,7 +10,7 @@ import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { Pairing } from '../src/pairing.js';
 import { readFileSync } from 'node:fs';
-import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, LOOK, pairPage, assetLinks } from '../src/pair-page.js';
+import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, TESTFLIGHT_URL, IPHONE_INVITE_TEXT, LOOK, pairPage, isIos, assetLinks } from '../src/pair-page.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -20,7 +20,7 @@ const CERT = 'AA:BB:CC:DD';
 const unescapeHtml = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const hrefs = (html) => [...html.matchAll(/href="([^"]*)"/g)].map((m) => unescapeHtml(m[1]));
 
-test('the page hands off to both apps', () => {
+test('the page hands off to every app', () => {
   const { html } = pairPage({ origin: ORIGIN, code: 'k7m2-qx9p' });
   const enc = encodeURIComponent(ORIGIN);
   const intent = `intent://pair?server=${enc}&code=K7M2QX9P#Intent;scheme=suslik;package=me.jagajaga.suslik;S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
@@ -29,8 +29,30 @@ test('the page hands off to both apps', () => {
   assert.ok(links.includes(`suslik://pair?server=${enc}&code=K7M2QX9P`));
   assert.ok(links.includes(APK_URL));
   assert.ok(links.includes(MAC_URL));
+  // The iPhone app registers suslik:// as the Mac app does (suslik-mac iOS/Info.plist): the same button opens either.
+  assert.match(html, /href="suslik:\/\/pair\?[^"]*">Open on iPhone or Mac<\/a>/);
+  if (TESTFLIGHT_URL) assert.ok(links.includes(TESTFLIGHT_URL) && html.includes('>Get the iPhone app</a>'));
+  else assert.ok(html.includes(`<p class="note">${IPHONE_INVITE_TEXT}</p>`));
   assert.ok(html.includes('Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.'));
   assert.equal(ANDROID_PACKAGE, 'me.jagajaga.suslik');
+});
+
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1';
+const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36';
+
+// Safari cannot open Android's intent:// link: on an iPhone, Open in Suslik is the app link the iPhone app registers.
+test('on an iPhone, Open in Suslik opens the iPhone app', () => {
+  const { html } = pairPage({ origin: ORIGIN, code: 'K7M2QX9P', userAgent: IPHONE_UA });
+  const enc = encodeURIComponent(ORIGIN);
+  assert.match(html, new RegExp(`<a class="button" href="suslik://pair\\?server=${enc.replace(/[.%]/g, '\\$&')}&amp;code=K7M2QX9P">Open in Suslik</a>`));
+  assert.ok(!html.includes('intent://'));
+  assert.ok(!hrefs(html).includes(APK_URL) && !hrefs(html).includes(MAC_URL), 'no download this phone cannot use');
+  if (TESTFLIGHT_URL) assert.deepEqual(hrefs(html).slice(1), [TESTFLIGHT_URL]);
+  else assert.ok(html.includes(`<p class="note">${IPHONE_INVITE_TEXT}</p>`));
+  assert.ok(html.includes('tap Open in Suslik again'));
+  for (const ua of [IPHONE_UA, 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', 'Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X)']) assert.ok(isIos(ua), ua);
+  for (const ua of [ANDROID_UA, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 Safari/605.1.15', '', undefined]) assert.ok(!isIos(ua), String(ua));
+  assert.equal(pairPage({ origin: ORIGIN, code: 'K7M2QX9P', userAgent: ANDROID_UA }).html, pairPage({ origin: ORIGIN, code: 'K7M2QX9P' }).html);
 });
 
 // Neither app has a field to type a pairing code into, so the page must not offer the code as text: only the links carry it.
@@ -48,13 +70,14 @@ test('the page never shows the pairing code as text', () => {
 });
 
 test('the page has no script and no third-party load', () => {
-  for (const code of ['K7M2QX9P', 'bad']) {
-    const { html } = pairPage({ origin: ORIGIN, code });
+  for (const [code, userAgent] of [['K7M2QX9P', ''], ['bad', ''], ['K7M2QX9P', IPHONE_UA]]) {
+    const { html } = pairPage({ origin: ORIGIN, code, userAgent });
     // the one image is the mascot, inline; the one url() is the look's grain, inline
     const inline = html.replace(/ src="data:image\/webp;base64,[A-Za-z0-9+/=]+"/g, '').replace(/url\(data:image\/png;base64,[A-Za-z0-9+/=]+\)/g, '');
     for (const bad of ['<script', 'src=', '<link', 'url(', '@import', 'http://']) assert.ok(!inline.includes(bad), bad);
     assert.equal((html.match(/<img /g) || []).length, 1);
-    const allowed = [(h) => h.startsWith('intent://pair?'), (h) => h.startsWith('suslik://pair?'), (h) => h === APK_URL, (h) => h === MAC_URL];
+    const allowed = [(h) => h.startsWith('intent://pair?'), (h) => h.startsWith('suslik://pair?'), (h) => h === APK_URL, (h) => h === MAC_URL,
+      (h) => Boolean(TESTFLIGHT_URL) && h === TESTFLIGHT_URL];
     for (const h of hrefs(html)) assert.ok(allowed.some((f) => f(h)), h);
     assert.equal((html.match(/<style>/g) || []).length, 1);
   }
@@ -73,7 +96,10 @@ test('the page wears the look the setup page is built with', () => {
   }
   const { html } = pairPage({ origin: ORIGIN, code: 'K7M2QX9P' });
   const classes = [...html.matchAll(/<a class="([^"]*)"/g)].map((m) => m[1]);
-  assert.deepEqual(classes, ['button', 'button quiet', 'button quiet', 'button quiet'], 'one primary action, then quiet ones');
+  const quiet = TESTFLIGHT_URL ? 4 : 3;
+  assert.deepEqual(classes, ['button', ...Array(quiet).fill('button quiet')], 'one primary action, then quiet ones');
+  const ios = [...pairPage({ origin: ORIGIN, code: 'K7M2QX9P', userAgent: IPHONE_UA }).html.matchAll(/<a class="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(ios, TESTFLIGHT_URL ? ['button', 'button quiet'] : ['button'], 'on an iPhone too');
 });
 
 test('a bad code gets the incomplete-link page', () => {
@@ -137,6 +163,10 @@ test('GET /pair serves the page with the locked-down headers and leaves the code
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
   assert.equal(r.headers['cache-control'], 'no-store');
   assert.equal(r.headers['x-content-type-options'], 'nosniff');
+  assert.equal(r.headers.vary, 'User-Agent');
+  assert.ok(r.body.includes('intent://pair?'));
+  const fromIphone = await app.inject({ url: `/pair?code=${code}`, headers: { 'user-agent': IPHONE_UA } });
+  assert.ok(!fromIphone.body.includes('intent://') && fromIphone.body.includes('>Open in Suslik</a>'));
   assert.ok(r.body.includes(`code=${code}`));
   assert.ok(!visibleText(r.body).includes(code));
   assert.ok(r.body.includes(encodeURIComponent(ORIGIN)));

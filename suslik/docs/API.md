@@ -60,7 +60,7 @@ works as well.
 | `GET /app/suslik.apk` | the signed APK |
 | `POST /api/v1/app/publish?versionCode=&versionName=` | CI only: raw APK body, `Bearer <publish token>` |
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
-| `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged |
+| `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged. Offers Android's `intent://` link, `suslik://pair` for the iPhone and Mac apps, and each app's download (the iPhone's TestFlight link, or an ask-for-an-invite line while it has no public link) |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
 | `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac"\|"ios", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
 | `POST /api/v1/auth/passkey/options` | → `{ requestId, options }` (WebAuthn request options) |

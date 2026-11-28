@@ -8,6 +8,10 @@ import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
+// The iPhone app's TestFlight public link (https://testflight.apple.com/join/…); '' while testers join by invite
+// (suslik/src/pair-page.js TESTFLIGHT_URL holds the same).
+export const DONE_IPHONE_URL = '';
+export const DONE_IPHONE_INVITE_TEXT = 'Suslik for iPhone is in TestFlight beta: ask for an invite.';
 export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
@@ -20,7 +24,7 @@ export const DONE_FEATURES_OFF_TEXT = 'These stay off until you add their keys: 
 export const DONE_EXPIRED_TEXT =
   'This pairing code has expired. Sign in on your phone with the username and password below and the code from your authenticator app.';
 
-// The app link (contract §5): opens the Mac app.
+// The app link (contract §5): opens the Mac app, or the iPhone app (it registers suslik:// too).
 export function pairLink(serverUrl, pairCode) {
   return `suslik://pair?server=${encodeURIComponent(serverUrl)}&code=${pairCode}`;
 }
@@ -62,6 +66,7 @@ export function doneModel(result, nowMs, provider = null) {
     graphOffText: result.graph === 'off-small-machine' ? DONE_GRAPH_SMALL_TEXT : DONE_GRAPH_OFF_TEXT,
     androidUrl: DONE_ANDROID_URL,
     macUrl: DONE_MAC_URL,
+    iphoneUrl: DONE_IPHONE_URL,
     tokenConsole: DONE_TOKEN_CONSOLES[provider] || null,
     // the server's `features_off` (key names it has no value for); absent from an older server
     featuresOff: featuresOff(result.features_off),
@@ -155,15 +160,20 @@ export function renderDone(model, deps) {
     }, 1000);
   }
 
-  // The apps, and the Mac app's own pairing link.
+  // The apps, and the pairing link the Mac and iPhone apps open.
   const appsSection = doneSection('Get the apps');
   const apps = doneEl('p');
   apps.appendChild(deps.anchor('Suslik for Android', model.androidUrl));
   apps.appendChild(document.createTextNode(' · '));
   apps.appendChild(deps.anchor('Suslik for Mac', model.macUrl));
+  if (model.iphoneUrl) {
+    apps.appendChild(document.createTextNode(' · '));
+    apps.appendChild(deps.anchor('Suslik for iPhone', model.iphoneUrl));
+  }
   appsSection.appendChild(apps);
-  const onMac = doneEl('p', 'Suslik for Mac already installed? ');
-  const pair = deps.anchor('Open in Suslik for Mac', model.pairLink);
+  if (!model.iphoneUrl) appsSection.appendChild(doneEl('p', DONE_IPHONE_INVITE_TEXT, 'done-iphone'));
+  const onMac = doneEl('p', 'Suslik already installed on this Mac or iPhone? ');
+  const pair = deps.anchor('Open in Suslik', model.pairLink);
   pair.setAttribute('data-testid', 'done-pair-link');
   onMac.appendChild(pair);
   appsSection.appendChild(onMac);

@@ -345,11 +345,12 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {
-    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code });
+    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code, userAgent: req.headers['user-agent'] });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
+      .header('Vary', 'User-Agent')
       .header('X-Content-Type-Options', 'nosniff')
       .type('text/html; charset=utf-8')
       .send(html);

@@ -53,7 +53,13 @@ test('cloud token console link only for cloud providers', () => {
   assert.equal(doneModel(result(), 0).tokenConsole, null);
 });
 
-import { renderDone, doneForgetSaved } from '../src/done.js';
+import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT } from '../src/done.js';
+import { readFileSync as readPairPage } from 'node:fs';
+
+// The pair page's iPhone values, read from its source: importing it would need the gateway's packages, which this
+// job does not install.
+const pairSource = readPairPage(new URL('../../suslik/src/pair-page.js', import.meta.url), 'utf8');
+const pairConst = (name) => pairSource.match(new RegExp(`export const ${name} = '([^']*)';`))?.[1];
 
 function fakeEl(tag) {
   const el = {
@@ -130,4 +136,21 @@ test('an overlong totp uri skips its qr but keeps the text', () => {
   assert.ok(!flat.includes('done-totp-qr'));
   assert.ok(flat.includes('JBSWY3DPEHPK3PXP'));
   dispose();
+});
+
+// Every app is offered: the iPhone's TestFlight link once there is a public one, the invite line until then. The pair
+// page says the same (suslik/src/pair-page.js), and the suslik:// link opens the iPhone app as it does the Mac's.
+test('the done screen offers the iPhone app, as the pair page does', () => {
+  doneForgetSaved();
+  const h = harness();
+  const { element, dispose } = renderDone(doneModel(result(), 0), h.deps);
+  const flat = JSON.stringify(element);
+  for (const app of ['Suslik for Android', 'Suslik for Mac']) assert.ok(flat.includes(app), app);
+  if (DONE_IPHONE_URL) assert.ok(flat.includes('Suslik for iPhone'));
+  else assert.ok(flat.includes(DONE_IPHONE_INVITE_TEXT) && flat.includes('done-iphone'));
+  assert.ok(flat.includes('Suslik already installed on this Mac or iPhone? ') && flat.includes('"Open in Suslik"'));
+  assert.equal(DONE_IPHONE_URL, pairConst('TESTFLIGHT_URL'));
+  assert.equal(DONE_IPHONE_INVITE_TEXT, pairConst('IPHONE_INVITE_TEXT'));
+  dispose();
+  doneForgetSaved();
 });

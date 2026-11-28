@@ -1,7 +1,7 @@
 # suslik
 
-A personal assistant that runs on your own server, talks to you in the Suslik apps (Android
-and Mac) and, if you like, on Telegram, and remembers your life: chats, mail, calendar,
+A personal assistant that runs on your own server, talks to you in the Suslik apps (Android,
+Mac and iPhone; the iPhone app is in TestFlight beta, by invite) and, if you like, on Telegram, and remembers your life: chats, mail, calendar,
 contacts, meetings and notes. Everything it imports is kept as plain Markdown in an
 Obsidian-compatible vault and as a knowledge graph it can reason over. One page or one command
 sets it up; every piece of data is a file you can read, every periodic job
