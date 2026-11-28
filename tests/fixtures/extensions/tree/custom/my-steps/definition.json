@@ -1,0 +1,9 @@
+{
+  "id": "my-steps", "version": 1, "title": "My steps",
+  "blurb": "Steps from a pedometer.",
+  "domains": ["steps.example.net"],
+  "auth": [{"kind": "token", "label": "Token", "header": "Authorization", "format": "Bearer {token}",
+            "field": {"label": "Pedometer token", "pattern": "^[A-Za-z0-9_-]{20,200}$"}}],
+  "fetch": [{"id": "days", "url": "https://steps.example.net/v1/days", "items": "data", "key": "{day}", "every": "1d"}],
+  "episodes": [{"from": "days", "name": "Steps · {day}", "when": "{day}", "body": "{steps} steps."}]
+}

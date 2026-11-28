@@ -1,0 +1,12 @@
+{
+  "id": "stepcount", "version": 1, "title": "Step counter",
+  "blurb": "Your daily steps.",
+  "adapter": "adapter",
+  "domains": ["api.example.com"],
+  "auth": [{"kind": "form", "label": "Sign in", "fields": [{"name": "email", "label": "Email"},
+                                                            {"name": "password", "label": "Password", "secret": true}]}],
+  "memory": {"source": "stepcount", "how": "Synced every 30 minutes for Suslik to read.", "listed": "named",
+             "notes": ["Memory gets one short daily summary, and only once you turn this on."],
+             "unfed": ["Not fed into memory: Suslik reads your steps directly."]},
+  "legacy": {"systemd": "stepcount-sync"}
+}

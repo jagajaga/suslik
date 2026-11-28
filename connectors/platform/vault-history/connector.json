@@ -1,0 +1,7 @@
+{
+  "id": "vault-history", "kind": "platform", "version": 1, "title": "Vault history",
+  "blurb": "An hourly history of the vault, kept outside it.",
+  "icon": {"sf": "clock.arrow.circlepath", "material": "history"},
+  "stores": [{"name": "history", "what": "The vault's hourly history", "at": "data:home/.vault-snapshots.git"}],
+  "backup": {"stores": ["history"], "consistency": "plain", "schedule": "daily"}
+}

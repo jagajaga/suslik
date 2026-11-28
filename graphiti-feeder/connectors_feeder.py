@@ -78,7 +78,8 @@ def _read_regular(name, dir_fd, limit):
 
 
 def load_registry(root=None):
-    """[{id, title, namespace, memory_on}] from registry.json, each entry checked; [] when there is none."""
+    """[{id, title, namespace, memory_on}] from registry.json, each entry checked; [] when there is none. The file is
+    v2 ({v, extensions, connectors}: these are its `connectors`) or, from an older connector service, the bare list."""
     root = root or ROOT_DIR
     try:
         rfd = _open_dir(root)
@@ -92,6 +93,8 @@ def load_registry(root=None):
         items = json.loads(raw) if raw else []
     except ValueError:
         return []
+    if isinstance(items, dict):
+        items = items.get("connectors")
     out = []
     for e in items if isinstance(items, list) else []:
         if not isinstance(e, dict):

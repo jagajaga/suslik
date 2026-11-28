@@ -37,6 +37,7 @@ def old_state_dir() -> str:
         os.environ.get("MYBOT_STATE_DIR") or os.path.expanduser("~/.local/state/suslik"), "garmin")
 
 
+GARMIN = "garmin"                      # this module is the one connector's: its id
 HOST_MODE = "SUSLIK_GARMIN_HOST_MODE"
 
 
@@ -53,7 +54,7 @@ def in_stack(env: "cr.Env") -> bool:
     raise RuntimeError("the sandbox is not available")
 
 
-def run_once(env: "cr.Env", state_dir: str | None = None, wait: bool = False) -> "cr.RunResult | None":
+def run_once(env: "cr.Env", state_dir: str | None = None, wait: bool = False, cid: str = GARMIN) -> "cr.RunResult | None":
     """One locked sync; None when another sync holds the lock, or the owner paused it in the apps."""
     state_dir = state_dir or old_state_dir()
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
@@ -63,16 +64,16 @@ def run_once(env: "cr.Env", state_dir: str | None = None, wait: bool = False) ->
         except BlockingIOError:
             print("garmin-sync: another sync is running")
             return None
-        if env.is_paused(cr.GARMIN):
+        if env.is_paused(cid):
             return None
         if os.path.exists(os.path.join(state_dir, garmin_migrate.CREDS)) or os.path.exists(
                 os.path.join(state_dir, garmin_migrate.BACKUP)):
-            if migrate(env, state_dir) != 0:
+            if migrate(env, state_dir, cid) != 0:
                 return cr.RunResult("failed")
         try:
             if in_stack(env):
-                return cr.run(cr.GARMIN, reason="schedule", env=env, wait=wait)
-            return run_host(env)
+                return cr.run(cid, reason="schedule", env=env, wait=wait)
+            return run_host(env, cid)
         except RuntimeError as e:
             print(f"garmin-sync: {e}" if str(e) == "the sandbox is not available" else
                   "garmin-sync: RuntimeError: the run could not be made", file=sys.stderr)
@@ -82,12 +83,12 @@ def run_once(env: "cr.Env", state_dir: str | None = None, wait: bool = False) ->
             return cr.RunResult("failed")
 
 
-def migrate(env: "cr.Env", state_dir: str) -> int:
+def migrate(env: "cr.Env", state_dir: str, cid: str = GARMIN) -> int:
     """Move the plain login into the vault (0 on success). A failed attempt has put everything back: the login file
     and its session are as they were, and the next run tries again."""
     def sync() -> bool:
-        return (cr.run(cr.GARMIN, reason="migration", env=env).state == "ok" if in_stack(env)
-                else run_host(env).state == "ok")
+        return (cr.run(cid, reason="migration", env=env).state == "ok" if in_stack(env)
+                else run_host(env, cid).state == "ok")
 
     try:
         result = garmin_migrate.migrate(state_dir, Vault(env.paths.key, env.paths.root), env.paths.root, sync)
@@ -97,16 +98,16 @@ def migrate(env: "cr.Env", state_dir: str) -> int:
     return 1 if result.startswith("kept-old") else 0
 
 
-def run_host(env: "cr.Env") -> "cr.RunResult":
+def run_host(env: "cr.Env", cid: str = GARMIN) -> "cr.RunResult":
     """The Garmin adapter in this process (no sandbox), under the orchestrator's run lock, with the orchestrator's rules
     for the sealed login and for publishing the store."""
     paths = env.paths
     with cr.flocked(os.path.join(paths.root, ".run.lock"), wait=True, timeout=cr.TIMEOUT_S + 120):
-        defn = cr.load_definition(cr.GARMIN, paths, sandbox=False)    # no sandbox user to open the session to
-        base = os.path.join(paths.root, cr.GARMIN)
+        defn = cr.load_definition(cid, paths, sandbox=False)    # no sandbox user to open the session to
+        base = os.path.join(paths.root, cid)
         started = out.iso(out.utc_now())
-        seen = cr.hand_in_store(paths, base)
-        spec = importlib.util.spec_from_file_location("cx_garmin_adapter", os.path.join(paths.catalog, cr.GARMIN, "adapter.py"))
+        seen = cr.hand_in_store(paths, base, defn)
+        spec = importlib.util.spec_from_file_location("cx_garmin_adapter", os.path.join(paths.catalog, cid, "adapter.py"))
         adapter = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(adapter)
 
@@ -125,7 +126,7 @@ def run_host(env: "cr.Env") -> "cr.RunResult":
         state, result = attempt({})
         if state == "needs_signin" and not cr.signin_blocked(base):
             try:
-                line = cr.login_line(cr.GARMIN, defn, env)
+                line = cr.login_line(cid, defn, env)
             except VaultError:
                 line = None
             if line:
@@ -134,7 +135,7 @@ def run_host(env: "cr.Env") -> "cr.RunResult":
                 if state == "needs_signin":
                     cr.block_signin(base)
         cr.write_status(base, result, [], at=started)
-        cr.publish_store(paths, base, state, {"result": result}, seen)
+        cr.publish_store(paths, base, state, {"result": result}, seen, defn)
         return cr.RunResult(state)
 
 

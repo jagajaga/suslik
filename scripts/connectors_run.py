@@ -130,14 +130,57 @@ class Paths:
     docker_host: str = "tcp://docker-proxy:2375"
     stack_net: str = "10.213.7"                 # the stack's /24: never a place a token call may go
     refuse: tuple = ()                          # the host's public addresses (CX_EGRESS_REFUSE)
-    garmin_dir: str = ""                        # the garmin skill's directory: where garmin.sqlite is published
+    repo: str = ""                              # the checkout: where config/instance.env and the default directories are
+    environ: dict = dataclasses.field(default_factory=dict, repr=False)        # the environment the path settings are read from
+    setting_dirs: dict = dataclasses.field(default_factory=dict)   # a path setting -> its directory, when given outright
+
+    def setting(self, name: str) -> str | None:
+        """A path setting's directory: given outright, else the environment's, else the instance's (config/instance.env),
+        else the checkout's own default for it (SETTING_DEFAULTS); None when it has none."""
+        value = self.setting_dirs.get(name) or self.environ.get(name)
+        if not value and self.repo:
+            value = _instance_setting(self.repo, name)
+            if not value and name in SETTING_DEFAULTS:
+                value = os.path.join(self.repo, SETTING_DEFAULTS[name])
+        return value or None
+
+    def place(self, to) -> str | None:
+        """The directory a description's location names: a string is its default, `{setting, default}` is that path
+        setting's directory, else the default. A default is `setting:NAME/dir` (a directory under another path
+        setting), `data:dir` (under DATA_DIR) or `checkout:dir` (in the checkout, `repo`); `checkout` is the checkout
+        itself and `vault:folder` a folder of the vault (VAULT_HOST_DIR). None when it cannot be told here (`state`
+        is the extension's own: <root>/<id>/state); the run then publishes nowhere."""
+        default = to
+        if isinstance(to, dict):
+            default = to.get("default")
+            # a location's own setting is read from the environment only, not instance.env; the setting its default
+            # names is read from both (today's behaviour)
+            given = self.setting_dirs.get(to.get("setting")) or self.environ.get(to.get("setting"))
+            if given:
+                return given
+        if not isinstance(default, str):
+            return None
+        kind, _, rest = default.partition(":")
+        if kind == "setting":
+            name, _, sub = rest.partition("/")
+            base = self.setting(name)
+            return os.path.join(base, sub) if base else None
+        if kind == "data":
+            base = self.setting("DATA_DIR")
+            return os.path.join(base, rest) if base else None
+        if kind == "checkout":
+            return (os.path.join(self.repo, rest) if rest else self.repo) if self.repo else None
+        if kind == "vault":
+            base = self.setting("VAULT_HOST_DIR")
+            return os.path.join(base, rest) if base else None
+        return None
 
     @classmethod
     def from_env(cls, environ=os.environ) -> "Paths":
         repo = environ.get("MYBOT_ROOT") or str(ROOT)
         state = environ.get("MYBOT_STATE_DIR") or os.path.expanduser("~/.local/state/suslik")
         return cls(
-            garmin_dir=environ.get("GARMIN_DATA_DIR") or os.path.join(_openclaw_dir(environ, repo), "garmin"),
+            repo=repo, environ=_held(environ, os.path.join(repo, "connectors", "catalog")),
             root=os.path.join(state, "connectors"),
             engine=os.path.join(repo, "connectors", "engine"),
             schema=os.path.join(repo, "connectors", "schema.json"),
@@ -153,29 +196,59 @@ class Paths:
             refuse=tuple((environ.get("CX_EGRESS_REFUSE") or "").split()))
 
 
-def _openclaw_dir(environ, repo: str) -> str:
-    """OPENCLAW_CONFIG_DIR: the environment's, else the instance's setting (config/instance.env), else the checkout's."""
-    value = environ.get("OPENCLAW_CONFIG_DIR")
-    if not value:
+def location_settings(node, out: set) -> None:
+    """The path-setting names the locations in a description use: each {setting, default}'s setting, the setting a
+    `setting:NAME/dir` default names, and DATA_DIR for a `data:` default."""
+    if isinstance(node, dict):
+        if isinstance(node.get("setting"), str) and isinstance(node.get("default"), str):
+            out.add(node["setting"])
+            kind, _, rest = node["default"].partition(":")
+            out.add(rest.partition("/")[0] if kind == "setting" else "DATA_DIR" if kind == "data" else node["setting"])
+        for v in node.values():
+            location_settings(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            location_settings(v, out)
+
+
+def _held(environ, catalog: str) -> dict:
+    """Only the environment variables the catalog's locations name; the rest of the process environment is not kept."""
+    names: set = set()
+    try:
+        ids = sorted(os.listdir(catalog))
+    except OSError:
+        ids = []
+    for cid in ids:
         try:
-            for line in Path(repo, "config", "instance.env").read_text(encoding="utf-8").splitlines():
-                key, eq, rest = line.partition("=")
-                if eq and key.strip() == "OPENCLAW_CONFIG_DIR":
-                    value = rest.strip().strip('"')
-        except OSError:
-            pass
-    return value or os.path.join(repo, "openclaw")
+            location_settings(json.loads(Path(catalog, cid, "connector.json").read_text(encoding="utf-8")), names)
+        except (OSError, ValueError):
+            continue
+    return {k: environ[k] for k in names if k in environ}
+
+
+SETTING_DEFAULTS = {"OPENCLAW_CONFIG_DIR": "openclaw"}      # a path setting's directory in the checkout, when nothing sets it
+
+
+def _instance_setting(repo: str, name: str) -> str | None:
+    """`name` in the instance's settings (config/instance.env), unquoted; None when it is not there."""
+    value = None
+    try:
+        for line in Path(repo, "config", "instance.env").read_text(encoding="utf-8").splitlines():
+            key, eq, rest = line.partition("=")
+            if eq and key.strip() == name:
+                value = rest.strip().strip('"')
+    except OSError:
+        pass
+    return value or None
 
 
 # ── the sandbox's container spec ─────────────────────────────────────────────────────────────────
-# What a catalog adapter imports besides itself, by connector: each is copied beside the definition and shown to the
-# sandbox read-only. Garmin's is the skill's one fetcher module (nothing else of the checkout).
-ADAPTER_LIBS = {"garmin": ("garmin_monitor.py",)}
-
-
 def modules(cid: str, defn: dict) -> list[str]:
-    """The Python files a catalog connector's sandbox is shown: its adapter and what that imports."""
-    return [f"{defn['adapter']}.py", *ADAPTER_LIBS.get(cid, ())] if defn.get("adapter") else []
+    """The Python files a catalog connector's sandbox is shown: its adapter and what that imports (its description's
+    adapterModules, each beside it in connectors/catalog/<id>/; nothing else of the checkout)."""
+    if not defn.get("adapter"):
+        return []
+    return [f"{defn['adapter']}.py", *(f"{m}.py" for m in defn.get("adapterModules", []))]
 
 
 def spec(cid: str, defn: dict, run_no: int, paths: Paths, *, token: str = "") -> dict:
@@ -283,7 +356,9 @@ class Docker:
             conn.close()
 
     def create(self, name: str, body: dict) -> str:
-        status, data = self.request("POST", f"/containers/create?name={urllib.parse.quote(name)}", body)
+        # the daemon's heaviest call (it lays out the container's root): as long as the others on a busy box
+        status, data = self.request("POST", f"/containers/create?name={urllib.parse.quote(name)}", body,
+                                    timeout=SLOW_CALL_S)
         if status != 201 or not isinstance(data, dict) or not data.get("Id"):
             note = (data or {}).get("message", "") if isinstance(data, dict) else ""
             raise RuntimeError(f"the sandbox could not be created ({status}) {note[:200]}")
@@ -338,7 +413,7 @@ class Docker:
     def leftovers(self) -> list[str]:
         labels = [CONNECTOR_LABEL] + ([f"{PROJECT_LABEL}={self.project}"] if self.project else [])
         flt = urllib.parse.quote(json.dumps({"label": labels}))
-        status, data = self.request("GET", f"/containers/json?all=1&filters={flt}")
+        status, data = self.request("GET", f"/containers/json?all=1&filters={flt}", timeout=SLOW_CALL_S)
         if status != 200 or not isinstance(data, list):
             return []
         return [c["Id"] for c in data if isinstance(c, dict) and c.get("Id")
@@ -503,9 +578,9 @@ class Env:
 
 
     def is_paused(self, cid: str) -> bool:
-        """The owner paused this connector's sync in the apps (Memory page; scripts/sources.py). Garmin keeps its
-        source id "garmin", the others are "cx-<id>". A settings file that cannot be read pauses nothing."""
-        source = cid if cid == GARMIN else f"cx-{cid}"
+        """The owner paused this connector's sync in the apps (Memory page; scripts/sources.py). The source is the one
+        its description names (`memory.source`), else "cx-<id>". A settings file that cannot be read pauses nothing."""
+        source = source_of(catalog_definition(self.paths, cid) or {"id": cid})
         if self.paused is not None:
             return bool(self.paused(source))
         try:
@@ -596,6 +671,16 @@ def open_to_sandbox(root: str) -> None:
                 one(full, 0o666, False)
 
 
+class NotEngine(ValueError):
+    """A description the engine does not run (no fetch or adapter facet): an extension of the one extension
+    standard whose `on` lives beside the connectors' but whose runs are hosted elsewhere."""
+
+
+def runs_in_engine(defn: dict) -> bool:
+    """A connector the engine runs: kind fetch, with its fetch or its adapter (run in the sandbox)."""
+    return defn.get("kind", "fetch") == "fetch" and ("fetch" in defn or "adapter" in defn)
+
+
 def load_definition(cid: str, paths: Paths, *, sandbox: bool = True) -> dict:
     """The definition to run, checked. A custom connector's definition.json is the registry's; a catalog
     one is copied from the repository to definition.json (the file the sandbox mounts read-only), so the
@@ -611,6 +696,8 @@ def load_definition(cid: str, paths: Paths, *, sandbox: bool = True) -> dict:
         defn = definition.load(text, custom=custom)
     except (ValueError, definition.Invalid) as e:
         raise ValueError(f"{cid}'s definition is refused: {str(e)[:200]}") from None
+    if not runs_in_engine(defn):
+        raise NotEngine(f"{cid} is not run by the engine")
     prepare(cid, paths, sandbox=sandbox)
     if not custom and defn.get("adapter"):
         _copy_modules(os.path.join(paths.catalog, cid), base, modules(cid, defn))
@@ -808,8 +895,8 @@ def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
     except VaultError:
         write_status(base, "failed: the saved sign-in cannot be opened", [], at=at)
         return RunResult("failed")
-    garmin = cid == GARMIN
-    seen = hand_in_store(paths, base) if garmin else None
+    published = defn.get("publish")
+    seen = hand_in_store(paths, base, defn) if published else None
     timed_out, code, requests, state_info, created = _sandbox_run(cid, defn, env, line, status_path)
     line = b""
     if code == 3 and defn.get("adapter") and not timed_out and not signin_blocked(base):
@@ -832,8 +919,8 @@ def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
         write_status(base, "", requests, kept=kept, at=at)
         state = {0: "ok", 1: "failed", 3: "needs_signin"}[code]
         result = RunResult(state, kept.get("episodes", 0), requests)
-    if garmin:
-        publish_store(paths, base, result.state, read_status(status_path), seen)
+    if published:
+        publish_store(paths, base, result.state, read_status(status_path), seen, defn)
     return result
 
 
@@ -852,9 +939,37 @@ def block_signin(base: str) -> None:
         os.close(os.open(os.path.join(base, BLOCK), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
 
 
-# ── Garmin: the skill's store (spec §7, §8) ───────────────────────────────────────────────────────
-GARMIN = "garmin"
-STORE = "garmin.sqlite"
+# ── a connector's published store (spec §4.6: `publish`) ──────────────────────────────────────────
+def source_of(defn: dict) -> str:
+    """The memory source of a description: the one it names (`memory.source`, for a source that was there before the
+    framework), else cx-<id>."""
+    source = (defn.get("memory") or {}).get("source")
+    return source if isinstance(source, str) and source else f"cx-{defn['id']}"
+
+
+def catalog_definition(paths: Paths, cid: str) -> dict | None:
+    """The catalog's description of `cid`, read as JSON (checked elsewhere, when it is loaded to run); None when there
+    is none or it cannot be read."""
+    if not ID_RE.fullmatch(cid):
+        return None
+    try:
+        d = json.loads(Path(paths.catalog, cid, "connector.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("id") == cid else None
+
+
+def _targets(paths: Paths, base: str, defn: dict | None) -> list[tuple[str, str]]:
+    """[(file in out/, the file it is published as)] for each `publish` entry whose directory this host knows. The
+    published name is the connector's id with the extension of the file in out/."""
+    cid = os.path.basename(base)
+    defn = defn if defn is not None else catalog_definition(paths, cid)
+    out_files = []
+    for entry in (defn or {}).get("publish") or []:
+        directory = paths.place(entry.get("to"))
+        if directory:
+            out_files.append((entry["from"], os.path.join(directory, cid + os.path.splitext(entry["from"])[1])))
+    return out_files
 
 
 def _copy_file(src: str, dst: str, mode: int) -> os.stat_result | None:
@@ -902,12 +1017,15 @@ def _change_counter(path: str) -> int | None:
     return int.from_bytes(b, "big") if len(b) == 4 else None
 
 
-def hand_in_store(paths: Paths, base: str) -> tuple | None:
-    """Before a run: the skill's last garmin.sqlite as state/host.sqlite, which the adapter takes the skill's notes
-    and saved reports from. Returns what identifies that file (to see whether the skill wrote during the run): its
+def hand_in_store(paths: Paths, base: str, defn: dict | None = None) -> tuple | None:
+    """Before a run: the reader's last published store as state/host.sqlite, which the adapter takes the reader's notes
+    and saved reports from. Returns what identifies that file (to see whether the reader wrote during the run): its
     inode, size and time, and its change counter, since a write of the same size within one tick of the file
     system's clock leaves the other three as they were."""
-    src, dst = os.path.join(paths.garmin_dir, STORE), os.path.join(base, "state", "host.sqlite")
+    targets = _targets(paths, base, defn)
+    if not targets:
+        return None
+    src, dst = targets[0][1], os.path.join(base, "state", "host.sqlite")
     counter = _change_counter(src)
     st = _copy_file(src, dst, 0o644)
     if st is None:
@@ -917,11 +1035,16 @@ def hand_in_store(paths: Paths, base: str) -> tuple | None:
     return (st.st_ino, st.st_size, st.st_mtime_ns, counter)
 
 
-def publish_store(paths: Paths, base: str, state: str, status: dict | None, seen: tuple | None) -> None:
-    """After a Garmin run: out/store.sqlite becomes the skill's garmin.sqlite (when the run was good and the skill
-    did not write to its copy meanwhile: the next run takes that up first), and sync-status.json, the file the skill
-    and the apps read, says how it went."""
-    target = os.path.join(paths.garmin_dir, STORE)
+def publish_store(paths: Paths, base: str, state: str, status: dict | None, seen: tuple | None,
+                  defn: dict | None = None) -> None:
+    """After a run of a connector that publishes: out/<from> becomes the reader's file (when the run was good and the
+    reader did not write to its copy meanwhile: the next run takes that up first), and sync-status.json, the file the
+    reader and the apps read, says how it went."""
+    targets = _targets(paths, base, defn)
+    if not targets:
+        return
+    directory = os.path.dirname(targets[0][1])
+    target = targets[0][1]
     if state == "ok":
         try:
             now = os.stat(target)
@@ -931,8 +1054,8 @@ def publish_store(paths: Paths, base: str, state: str, status: dict | None, seen
             current, mode = None, 0o644
         if current == seen:
             with contextlib.suppress(OSError):
-                _copy_file(os.path.join(base, "out", "store.sqlite"), target, mode)
-    path = os.path.join(paths.garmin_dir, "sync-status.json")
+                _copy_file(os.path.join(base, "out", targets[0][0]), target, mode)
+    path = os.path.join(directory, "sync-status.json")
     prev = {}
     with contextlib.suppress(OSError, ValueError):
         prev = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -974,21 +1097,23 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
         names = set(os.listdir(env.paths.root))
     except OSError:
         names = set()
-    if os.path.exists(os.path.join(os.path.dirname(env.paths.root), GARMIN, "credentials.json")):
-        names.add(GARMIN)                       # the old layout's login: its first run here moves it into the vault
+    legacy = old_login(env.paths)
+    names.update(legacy)                        # the old layout's login: its first run here moves it into the vault
     for cid in sorted(names):
         try:
             if not ID_RE.fullmatch(cid) or not (os.path.isfile(os.path.join(env.paths.root, cid, "on"))
-                                                or (cid == GARMIN and cid in old_login(env.paths))):
+                                                or cid in legacy):
                 continue
             defn = load_definition(cid, env.paths)
             if not due(cid, defn, env.paths, now) or env.is_paused(cid):
                 continue
-            result = run_garmin(env) if cid == GARMIN else run(cid, reason="schedule", env=env, wait=False)
+            result = run_published(env, cid) if defn.get("publish") else run(cid, reason="schedule", env=env, wait=False)
             if result is None:
                 continue
         except Busy:
             break
+        except NotEngine:
+            continue                            # an extension switched on in the registry: its runs are not ours
         except ValueError as e:
             print(f"connectors: {cid}: skipped, {e}", file=sys.stderr)
             continue
@@ -1003,25 +1128,35 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
 
 def write_registry(env: Env) -> None:
     """registry.json beside the connectors, for the feeder, the sources page and the memory import (a switch the owner
-    flipped in the apps shows up here at the next tick at the latest). Never stops a tick."""
+    flipped in the apps shows up here at the next tick at the latest). Never stops a tick. The platform's parts and
+    the destinations are read beside the catalog. The scheduler does not know MODULES (modules=None), so it never
+    seeds a legacy extension's on-state, and it never switches anything (switch=None): the connector service does."""
     try:
         import connectors_registry
-        connectors_registry.Registry(env.paths.root, env.paths.catalog, env=env).write_registry_json()
+        connectors_registry.Registry(env.paths.root, env.paths.catalog, env=env, modules=None, switch=None,
+                                     fragments_file=connectors_registry.fragments_file(os.environ, env.paths.repo)
+                                     ).write_registry_json()
     except Exception as e:                                      # noqa: BLE001
         print(f"connectors: registry.json not written ({e.__class__.__name__})", file=sys.stderr)
 
 
 def old_login(paths: Paths) -> list[str]:
-    """["garmin"] while the old layout's plain login file is still there (the migration is pending), else []."""
-    ok = os.path.exists(os.path.join(os.path.dirname(paths.root), GARMIN, "credentials.json"))
-    return [GARMIN] if ok else []
+    """The ids of the catalog connectors that publish a store and whose old layout's plain login file is still there
+    (the migration is pending); [] when there are none."""
+    try:
+        names = sorted(os.listdir(paths.catalog))
+    except OSError:
+        return []
+    return [cid for cid in names
+            if (catalog_definition(paths, cid) or {}).get("publish")
+            and os.path.exists(os.path.join(os.path.dirname(paths.root), cid, "credentials.json"))]
 
 
-def run_garmin(env: Env) -> "RunResult | None":
-    """Garmin's scheduled run: under the old sync's lock, the migration of the plain login if it is pending, then
-    the run (scripts/garmin_run.py). None when another sync holds the lock."""
+def run_published(env: Env, cid: str) -> "RunResult | None":
+    """The scheduled run of a connector with a skill store (`publish`): under the old sync's lock, the migration of the
+    plain login if it is pending, then the run (scripts/garmin_run.py). None when another sync holds the lock."""
     import garmin_run
-    return garmin_run.run_once(env, os.path.join(os.path.dirname(env.paths.root), GARMIN), wait=False)
+    return garmin_run.run_once(env, os.path.join(os.path.dirname(env.paths.root), cid), wait=False, cid=cid)
 
 
 # ── OAuth (spec §7) ──────────────────────────────────────────────────────────────────────────────

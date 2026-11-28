@@ -1,0 +1,3 @@
+{"id": "skyfeed", "version": 1, "title": "Sky feed", "blurb": "An invented feed read by its own adapter.",
+ "domains": ["api.example.com"], "auth": [{"kind": "none"}],
+ "adapter": "adapter", "adapterModules": ["helper", "parser"]}

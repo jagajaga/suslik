@@ -1,0 +1,17 @@
+{
+  "id": "mailbox", "version": 2, "account": "mailco", "scopes": ["mail.readonly", "mail.compose"],
+  "title": "Mailbox", "blurb": "Your mail in the vault and in memory; drafts from the assistant.",
+  "owns": ["mail-importer/", "mail-incremental.sh", "graphiti-feeder/mail_feeder.py"],
+  "stores": [{"name": "mail", "what": "Your mail as notes", "at": "vault:Mail"},
+             {"name": "state", "what": "What was fetched", "at": "data:mail"}],
+  "egress": [{"tls": "mail.example.com"}, {"tls": "oauth2.example.com"}],
+  "runs": [{"id": "sync", "role": "copy", "job": "mail-incremental", "run": ["./mail-incremental.sh"],
+            "schedule": {"cron": ["30 13 * * *"]}, "catch_up": true, "feeds": true,
+            "legacy": {"systemd": "mail-incremental"}}],
+  "memory": {"source": "mailbox", "prefixes": ["mail_"], "feeder": "sync",
+             "state": ["mail-feeder-state.json", "mail-feeder-state-shard-*.json"], "priority": true, "default": "carry"},
+  "backup": {"stores": ["mail", "state"], "consistency": "sqlite", "schedule": "daily"},
+  "settings": [{"key": "MAILBOX_ACCOUNTS", "type": "accounts", "account": "mailco"}],
+  "publish": [{"from": "mailbox.sqlite", "to": {"setting": "MAILBOX_READER_DIR", "default": "setting:OPENCLAW_CONFIG_DIR/mail-reader"}}],
+  "legacy": {"module": "mailbox"}
+}

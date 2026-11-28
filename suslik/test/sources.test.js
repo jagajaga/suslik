@@ -13,11 +13,19 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
-import { Sources, SPEC, cleanSettings, isConnector } from '../src/sources.js';
+import { Sources, LEGACY_SPEC, DESCRIBED, cleanSettings, describedView, isConnector } from '../src/sources.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const NOW = Date.parse('2026-11-26T10:00:00Z');
 const ROOT = path.dirname(path.dirname(path.dirname(new URL(import.meta.url).pathname)));
+
+// The sources that moved into their descriptions, as they were before (tests/fixtures/extensions/golden/sources);
+// their views ship as connectors/source-views.json (tests/test_extension_sources.py regenerates it).
+const GOLD = path.join(ROOT, 'tests', 'fixtures', 'extensions', 'golden', 'sources');
+const gold = (id) => JSON.parse(fs.readFileSync(path.join(GOLD, `${id}.json`), 'utf8'));
+const MOVED = fs.readdirSync(GOLD).map((n) => n.replace(/\.json$/, '')).filter((id) => !['ids', 'order'].includes(id));
+const LISTED = (id) => ({ connector: { id, title: id } });
+const withoutConnector = (v) => Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'connector'));
 
 const HEALTH = {
   generatedAt: '2026-11-26T09:59:00Z',
@@ -207,15 +215,16 @@ test('settings are cleaned the same way on both sides', () => {
 
 test('this server and the host list the same sources and offer the same things', () => {
   const py = fs.readFileSync(path.join(ROOT, 'scripts', 'sources.py'), 'utf8');
-  const block = py.slice(py.indexOf('SPEC: dict[str, dict] = {'), py.indexOf('ACTIONS = ('));
+  const block = py.slice(py.indexOf('LEGACY_SPEC: dict[str, dict] = {'), py.indexOf('ACTIONS = ('));
   const hostIds = [...block.matchAll(/^ {4}"([a-z]+)": \{/gm)].map((m) => m[1]);
-  assert.deepEqual(hostIds.sort(), Object.keys(SPEC).sort());
+  assert.ok(hostIds.length > 0);
+  assert.deepEqual(hostIds.sort(), Object.keys(LEGACY_SPEC).sort());
   for (const id of hostIds) {
     const part = block.slice(block.indexOf(`    "${id}": {`)).split(/\n {4}"[a-z]+": \{/)[0];
-    assert.equal(/"backup":/.test(part), !!SPEC[id].backup, `${id}: backup on both sides`);
-    assert.equal(/"memory":/.test(part), !!SPEC[id].memory, `${id}: memory on both sides`);
-    assert.equal(/"since": True/.test(part), !!SPEC[id].memory?.since, `${id}: since`);
-    assert.equal(/"priority": True/.test(part), !!SPEC[id].memory?.priority, `${id}: priority`);
+    assert.equal(/"backup":/.test(part), !!LEGACY_SPEC[id].backup, `${id}: backup on both sides`);
+    assert.equal(/"memory":/.test(part), !!LEGACY_SPEC[id].memory, `${id}: memory on both sides`);
+    assert.equal(/"since": True/.test(part), !!LEGACY_SPEC[id].memory?.since, `${id}: since`);
+    assert.equal(/"priority": True/.test(part), !!LEGACY_SPEC[id].memory?.priority, `${id}: priority`);
   }
 });
 
@@ -307,9 +316,29 @@ test('without the registry Garmin stays a source that is read directly', async (
 test('connector settings clean to memory off by default on both sides', () => {
   assert.deepEqual(cleanSettings('cx-oura', {}), { memory: false, since: null, priority: 'normal', backup: true });
   assert.equal(cleanSettings('cx-oura', { memory: true }).memory, true);
-  assert.equal(cleanSettings('garmin', {}).memory, false);
+  assert.equal(cleanSettings('garmin', {}, describedView('garmin', LISTED('garmin'))).memory, false);
   assert.equal(cleanSettings('telegram', {}).memory, true);
   assert.equal(isConnector('cx-my-weather'), true);
   assert.equal(isConnector('cx-'), false);
   assert.equal(isConnector('calendar'), false);
+});
+
+test('a described source offers what it offered before it moved into its description, whatever the host runs', () => {
+  const s = new Sources({ dir: dir() });
+  assert.ok(MOVED.length > 0);
+  for (const id of MOVED) {
+    assert.equal(LEGACY_SPEC[id], undefined, `${id} is not written here any more`);
+    assert.ok(DESCRIBED[id], `${id} ships in connectors/source-views.json`);
+    for (const listed of [true, false]) {
+      const want = (!listed && gold(id).viewUnlisted) || gold(id).view;
+      const status = { sources: listed ? { [id]: LISTED(id) } : { [id]: {} } };
+      const got = s.specOf(id, status);
+      assert.deepEqual(withoutConnector(got), want, `${id} (${listed ? 'listed' : 'unlisted'})`);
+      assert.equal(isConnector(id, got), !!gold(id).memoryImport, `${id}: a connector's`);
+    }
+    // an older host (no entry for it at all, or no status) still shows it, as the registry does not list it
+    const older = (!gold(id).memoryImport && gold(id).view) || gold(id).viewUnlisted || gold(id).view;
+    assert.deepEqual(withoutConnector(s.specOf(id, { sources: {} })), older, `${id}: with an older host`);
+    assert.deepEqual(withoutConnector(s.specOf(id, null)), older, `${id}: with no host status`);
+  }
 });

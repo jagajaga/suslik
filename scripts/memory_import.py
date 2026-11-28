@@ -25,10 +25,12 @@ scripts/feeder_budget.py, over every window that applies at once):
     memory_import.py status [--write]                                  the JSON GET /api/v1/memory-import serves
     memory_import.py connectors                                        "<id> <source>" of every connector whose memory
                                                                        is on (connectors-incremental.sh's loop)
+    memory_import.py feeder ID                                         "<source> <lock>" of the extension's feeder run
+                                                                       (scripts/extension-feed.sh); exit 1: it has none
 
 The connectors (scripts/connectors_registry.py) are sources of the import too: each one whose memory the owner
-turned on is listed from the registry file MYBOT_STATE_DIR/connectors/registry.json, as source `cx-<id>` (Garmin's
-is `garmin`), fed by the connectors-feed job. Nothing from a connector is counted before its memory is on.
+turned on is listed from the registry file MYBOT_STATE_DIR/connectors/registry.json, as the source its description
+names (`cx-<id>`, or its own id for a source that was there before the framework), fed by the connectors-feed job. Nothing from a connector is counted before its memory is on.
 
 On a subscription, or with no feeder module on, `reserve` grants what was asked (the subscription cap stops the
 feeders by itself). Files: data/memory-import/{ledger,progress,status}.json. Stdlib only: the wrappers run it on
@@ -71,11 +73,13 @@ EPISODES_PER_DAY = 2000
 # A subscription's rate (episodes per week) is measured, never assumed: plans differ by 20x. The import's own share
 # of the week must have moved this much (two of its 0.01 steps), and 20 episodes been sent, before it says a time.
 MIN_MEASURED_SHARE = 0.02
-# The sources the apps list, with the module that turns each on and its job (config/jobs.toml).
-SOURCES = {"telegram": ("telegram", "telegram-incremental"), "whatsapp": ("whatsapp", "whatsapp-graph"),
-           "gmail": ("gmail", "gmail-incremental")}
-# The connectors' memory feed: one job for all of them (connectors-incremental.sh), under the suslik module.
-CONNECTOR_MODULE, CONNECTOR_JOB = "suslik", "connectors-feed"
+# The sources not yet described (shrink-only: a source that moves into its description leaves here), with the module
+# that turns each on and its job (config/jobs.toml). The described ones come from registry.json (sources_from).
+LEGACY_SOURCES = {"telegram": ("telegram", "telegram-incremental"), "whatsapp": ("whatsapp", "whatsapp-graph"),
+                  "gmail": ("gmail", "gmail-incremental")}
+# The connectors' memory feed: one job for all of them (connectors-incremental.sh, one scripts/extension-feed.sh per
+# connector), under the suslik module, holding one lock (relative to the checkout).
+CONNECTOR_MODULE, CONNECTOR_JOB, CONNECTOR_LOCK = "suslik", "connectors-feed", ".connectors-incremental.lock"
 REGISTRY_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 REGISTRY_NAMESPACE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 
@@ -148,13 +152,23 @@ def registry_path(s: dict[str, str] | None = None) -> Path:
     return Path(state or Path.home() / ".local" / "state" / "suslik") / "connectors" / "registry.json"
 
 
-def connector_registry(s: dict[str, str] | None = None) -> list[dict]:
-    """Every connector the registry lists, each checked: {id, title, memory_on, namespace, source}. The file is
-    written by another service, so a malformed entry is left out rather than trusted; a missing file is none."""
+def registry_doc(s: dict[str, str] | None = None):
+    """registry.json as it is (v2 {v, extensions, connectors, ...} or the bare v1 list); None when there is none."""
     try:
-        raw = json.loads(registry_path(s).read_text(encoding="utf-8"))
+        return json.loads(registry_path(s).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return None
+
+
+def connector_registry(s: dict[str, str] | None = None, doc=None) -> list[dict]:
+    """Every connector the registry lists, each checked: {id, title, memory_on, namespace, source}. The file is
+    written by another service, so a malformed entry is left out rather than trusted; a missing file is none. The
+    file is v2 ({v, extensions, connectors}: these are its `connectors`) or, from an older connector service, the
+    bare v1 list. `source` is the one the entry names (its description's memory.source) when that is the connector's
+    own id or cx-<id>; anything else is cx-<id>, so an entry can never claim another source's memory."""
+    raw = registry_doc(s) if doc is None else doc
+    if isinstance(raw, dict):
+        raw = raw.get("connectors")
     out = []
     for e in raw if isinstance(raw, list) else []:
         if not isinstance(e, dict):
@@ -164,22 +178,38 @@ def connector_registry(s: dict[str, str] | None = None) -> list[dict]:
                 and isinstance(ns, str) and REGISTRY_NAMESPACE.match(ns)
                 and isinstance(title, str) and title.strip()):
             continue
+        named = e.get("source")
         out.append({"id": cid, "title": title.strip()[:80], "memory_on": e.get("memory_on") is True, "namespace": ns,
-                    "source": cid if cid == "garmin" else f"cx-{cid}"})
+                    "source": named if named in (cid, f"cx-{cid}") else f"cx-{cid}"})
     return out
 
 
+def sources_from(doc) -> dict[str, tuple[str, str]]:
+    """{source: (module, job)} of the sources registry.json describes: each connector's, fed by the connectors' job
+    under its module. (An extension with a feeder run of its own joins here when one is described.)"""
+    return {e["source"]: (CONNECTOR_MODULE, CONNECTOR_JOB) for e in connector_registry(doc=doc if doc is not None else [])}
+
+
+def all_sources(doc) -> dict[str, tuple[str, str]]:
+    """{source: (module, job)}: LEGACY_SOURCES, then the ones registry.json describes (sources_from); a legacy
+    source keeps its module and job whatever the registry says (it is listed in LEGACY_SOURCES' place)."""
+    described = sources_from(doc)
+    return {**LEGACY_SOURCES, **{k: v for k, v in described.items() if k not in LEGACY_SOURCES}}
+
+
 def sources_on(s: dict[str, str]) -> list[str]:
+    """The sources whose import is on: their module is on and, for a connector's, the owner turned its memory on."""
     modules = {m.strip() for m in s.get("MODULES", "").split(",") if m.strip()}
-    on = [src for src, (module, _) in SOURCES.items() if module in modules]
-    if CONNECTOR_MODULE in modules:
-        on += [e["source"] for e in connector_registry(s) if e["memory_on"]]
-    return on
+    doc = registry_doc(s)
+    memory_on = {e["source"] for e in connector_registry(doc=doc if doc is not None else []) if e["memory_on"]}
+    return [src for src, (module, _) in all_sources(doc).items()
+            if module in modules and (src in LEGACY_SOURCES or src in memory_on)]
 
 
-def job_of(source: str) -> str | None:
-    """The job that feeds a source; a connector's is connectors-feed."""
-    return SOURCES[source][1] if source in SOURCES else CONNECTOR_JOB
+def job_of(source: str, s: dict[str, str] | None = None) -> str | None:
+    """The job that feeds a source (all_sources); one the registry no longer lists (a deleted connector, whose
+    ledger rows remain) is fed by connectors-feed."""
+    return all_sources(registry_doc(s)).get(source, (CONNECTOR_MODULE, CONNECTOR_JOB))[1]
 
 
 def _float(v, default: float) -> float:
@@ -348,10 +378,10 @@ def next_run(s: dict[str, str], after: float) -> float:
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
         import jobs
-        manifest = jobs.load()
+        manifest = jobs.known()           # the manifest's and the generated ones
     except Exception:                    # noqa: BLE001 - an estimate only
         return after
-    names = [job_of(src) for src in sources_on(s)]
+    names = [job_of(src, s) for src in sources_on(s)]
     cals = [c for n in names if n in manifest for c in manifest[n].calendars]
     if not cals:
         return after
@@ -474,6 +504,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--episodes", type=int, required=True)
     b.add_argument("--in-graph", type=int, default=None, help="episodes the dry run says are in the graph already")
     sub.add_parser("connectors", help="print '<id> <source>' of each connector whose memory is on")
+    f = sub.add_parser("feeder", help="print '<source> <lock>' of an extension's feeder run (exit 1: none)")
+    f.add_argument("id")
     s_ = sub.add_parser("status", help="print the status (and --write it for the gateway)")
     s_.add_argument("--write", action="store_true")
     a = ap.parse_args(argv)
@@ -503,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "backlog":
         record(d, a.source, left=a.episodes, in_graph=a.in_graph, now=now)
         write_status(s, d, now)
+    elif a.cmd == "feeder":
+        e = next((e for e in connector_registry(s) if e["id"] == a.id), None)
+        if e is None:
+            return 1
+        print(e["source"], CONNECTOR_LOCK)
     elif a.cmd == "connectors":
         for e in connector_registry(s):
             if e["memory_on"]:

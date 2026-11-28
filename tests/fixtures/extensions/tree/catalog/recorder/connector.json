@@ -1,0 +1,16 @@
+{
+  "id": "recorder", "version": 1, "order": 50, "title": "Recorder",
+  "blurb": "Recordings you upload become meeting notes.",
+  "icon": {"sf": "mic", "material": "mic"},
+  "keys": ["RECORDER_UPLOAD_TOKEN"],
+  "owns": ["connectors/catalog/recorder/"],
+  "stores": [
+    {"name": "inbox", "what": "Recordings waiting to be transcribed", "at": "state", "seal": "live"},
+    {"name": "notes", "what": "One note per meeting", "at": "vault:Meetings"}
+  ],
+  "image": "recorder",
+  "egress": [{"tls": "api.example.com"}],
+  "service": {"name": "recorder", "compose": "compose.yml",
+              "healthcheck": ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"],
+              "inbound": "/upload"}
+}

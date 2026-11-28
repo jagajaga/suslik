@@ -346,6 +346,15 @@ def test_the_publish_guards_run_on_every_pull_request():
     assert '("changes", "lint", "guard", "history", "unit")' in verdict and '!= "success"' in verdict
 
 
+def test_the_guard_job_checks_the_shrink_only_tables_against_the_merge_base():
+    """tests/extension_guards.py shrink_only needs the history and the base (§10: CI fetches the history it needs)."""
+    guard = _load("test.yml")["jobs"]["guard"]
+    checkout = next(s for s in guard["steps"] if "actions/checkout" in s.get("uses", ""))
+    assert checkout["with"]["fetch-depth"] == 0
+    shrink = next(s for s in guard["steps"] if "tests/test_extension_standard.py -k shrink" in s.get("run", ""))
+    assert shrink["env"]["SHRINK_BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+
+
 def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
     pr = _load("test.yml")["jobs"]["image"]
     assert pr["if"].startswith(GUARD + " && (github.event_name == 'pull_request' || inputs.base != '')")

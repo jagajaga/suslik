@@ -1,0 +1,8 @@
+{
+  "id": "assistant", "kind": "platform", "version": 1, "title": "Assistant",
+  "blurb": "The assistant's own state.",
+  "stores": [{"name": "state", "what": "Its settings and sessions", "at": {"setting": "ASSISTANT_DIR", "default": "checkout:assistant"}},
+             {"name": "checkout", "what": "The checkout", "at": "checkout"}],
+  "backup": {"stores": ["state", "checkout"], "consistency": "plain", "schedule": "daily",
+             "exclude": [{"store": "state", "glob": "cache"}]}
+}

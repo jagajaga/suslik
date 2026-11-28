@@ -157,3 +157,10 @@ openclaw/linkedin-mcp/
 
 # linkedin-relogin.sh run state
 .linkedin-relogin.*
+
+# The owner-invariant fixture (tests/test_owner_invariant.py) is a synthetic installation: its state/ and
+# secrets.env hold invented values and are committed.
+!tests/fixtures/owner-shape/secrets.env
+!tests/fixtures/owner-shape/state/
+!tests/fixtures/owner-shape/state/connectors/garmin/state/
+!tests/fixtures/owner-shape/data/home/.local/state/

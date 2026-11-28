@@ -1,0 +1,838 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://suslik.example.com/schemas/extension.schema.json",
+  "title": "One extension as GET /api/v1/connect and GET /api/v1/connect/ext/:id answer it (one extension standard, section 6)",
+  "description": "Strict: every object lists its fields and allows no other. The enums are connectors/schema.json's $defs (tests check they are equal). summary is present only in the answer for one extension. $defs.overview is the part GET /api/v1/connect adds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "title",
+    "blurb",
+    "icon",
+    "source",
+    "account",
+    "order",
+    "facets",
+    "state",
+    "detail",
+    "on",
+    "needs",
+    "signin",
+    "accounts",
+    "stores",
+    "runs",
+    "memory",
+    "backup",
+    "settings",
+    "actions"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "title": {
+      "type": "string"
+    },
+    "blurb": {
+      "type": "string"
+    },
+    "icon": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sf",
+            "material"
+          ],
+          "properties": {
+            "sf": {
+              "type": "string"
+            },
+            "material": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "builtin",
+        "custom"
+      ]
+    },
+    "account": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/id"
+        }
+      ]
+    },
+    "order": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer"
+        }
+      ]
+    },
+    "facets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/facet"
+      }
+    },
+    "state": {
+      "$ref": "#/$defs/state"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "on": {
+      "type": "boolean"
+    },
+    "needs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/key"
+      }
+    },
+    "signin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ways",
+        "login"
+      ],
+      "properties": {
+        "ways": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "label",
+              "steps",
+              "fields"
+            ],
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/authKind"
+              },
+              "label": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/field"
+                }
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z][A-Z0-9_]{0,99}$"
+                }
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "owner"
+                ]
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                }
+              }
+            },
+            "description": "One way in, drawn by its kind's block. keys: only on a keys way, the names of the keys it declares (never a value). client and checks: only on an oauth2 way whose description has them; client owner is the guided setup of the owner's own client, checks its setup checks (POST .../signin/setup/:check) in order."
+          }
+        },
+        "login": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/login"
+            }
+          ]
+        }
+      }
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "name"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "what",
+          "sealed"
+        ],
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "sealed": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "lastRun",
+          "next"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/role"
+              }
+            ]
+          },
+          "lastRun": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/atOk"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "memory": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "on",
+            "episodes",
+            "ready"
+          ],
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "on": {
+              "type": "boolean"
+            },
+            "episodes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ready": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "backup": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "on",
+            "schedule",
+            "last",
+            "destinations"
+          ],
+          "properties": {
+            "on": {
+              "type": "boolean"
+            },
+            "schedule": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "last": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/atOk"
+                }
+              ]
+            },
+            "destinations": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "label",
+          "type",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,99}$"
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "digits",
+              "number",
+              "switch",
+              "choice",
+              "accounts",
+              "email"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(signin|on|off|[a-z]+-now)$"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,23}$"
+    },
+    "facet": {
+      "type": "string",
+      "enum": [
+        "fetch",
+        "adapter",
+        "runs",
+        "service",
+        "tools",
+        "upload",
+        "memory",
+        "backup",
+        "channel",
+        "skill",
+        "network",
+        "destination"
+      ]
+    },
+    "authKind": {
+      "type": "string",
+      "enum": [
+        "none",
+        "keys",
+        "token",
+        "form",
+        "oauth2",
+        "device-link",
+        "embedded-web"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "off",
+        "needs_keys",
+        "needs_signin",
+        "connecting",
+        "connected",
+        "running",
+        "late",
+        "failed",
+        "unavailable"
+      ]
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "signin",
+        "copy",
+        "sync",
+        "import",
+        "memory",
+        "check"
+      ]
+    },
+    "atOk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "ok"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{0,99}$"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "label",
+        "secret",
+        "placeholder",
+        "pattern",
+        "hint"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9_]{0,31}$"
+        },
+        "label": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      }
+    },
+    "login": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "state",
+        "detail",
+        "fields"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/authKind"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open_url",
+            "input",
+            "qr",
+            "done"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "qr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "size",
+            "rows"
+          ],
+          "properties": {
+            "size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[01]+$"
+              }
+            }
+          }
+        },
+        "link": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9+.-]{0,31}://[^\\s]{1,2048}$"
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "label",
+            "secret"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,31}$"
+            },
+            "label": {
+              "type": "string"
+            },
+            "secret": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "description": "A sign-in under way. open_url: open url. input: send fields (form), or the one input a device-link asks for. qr: draw qr (rows of 0 and 1, 1 dark, size rows of size, no quiet zone) and offer link, the same as the code's text. done: signed in; the extension's own view says as whom."
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fetches",
+        "domains",
+        "every",
+        "stores",
+        "needs",
+        "script"
+      ],
+      "properties": {
+        "fetches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "every": {
+          "type": "string"
+        },
+        "stores": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "label"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "script": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "lines"
+              ],
+              "properties": {
+                "lines": {
+                  "type": "integer"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "state",
+        "accounts",
+        "extensions"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,23}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,23}$"
+          }
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "blurb",
+        "icon",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,23}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "blurb": {
+          "type": "string"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sf",
+                "material"
+              ],
+              "properties": {
+                "sf": {
+                  "type": "string"
+                },
+                "material": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "backupOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyExported",
+        "offServer",
+        "last"
+      ],
+      "properties": {
+        "keyExported": {
+          "type": "boolean"
+        },
+        "offServer": {
+          "type": "boolean"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/atOk"
+            }
+          ]
+        }
+      }
+    },
+    "overview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "extensions",
+        "accounts",
+        "destinations",
+        "backup"
+      ],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#"
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account"
+          }
+        },
+        "destinations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/destination"
+          }
+        },
+        "backup": {
+          "$ref": "#/$defs/backupOverview"
+        }
+      }
+    }
+  }
+}

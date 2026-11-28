@@ -1,0 +1,9 @@
+{
+  "fresh": {},
+  "owner-shape": {"MODULES": "telegram,whatsapp,gmail,calendar,meetings,tailnet,backup,suslik,proactive,people,media,auth,sync,garmin",
+                  "DOMAIN": "bot.example.net", "AUTH_MODE": "domain", "TELEGRAM_OWNER_ID": "100000042",
+                  "BOT_SKILLS": "flight-search", "BOT_SKILLS_OFF": "advise"},
+  "own-model": {"MODULES": "suslik", "BOT_MODEL": "local/example-model", "BOT_LLM_BASE_URL": "http://llm.example.net:8000/v1/",
+                "TELEGRAM_OWNER_ID": "100000043", "TELEGRAM_API_ROOT": "http://bot-api.example.net/", "TELEGRAM_API_PRIVATE": "on",
+                "STACK_NET": "10.9.9", "EXEC_MODE": "deny", "BROWSER_ENABLED": "off"}
+}

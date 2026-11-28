@@ -33,7 +33,7 @@ def test_defaults_and_bad_values(d):
     assert cfg["telegram"] == sources.DEFAULTS                       # every bad value is its default
     assert cfg["meetings"]["since"] is None and cfg["meetings"]["priority"] == "normal"   # not offered there
     assert cfg["meetings"]["backup"] is False
-    assert set(cfg) == set(sources.SPEC)
+    assert set(cfg) == set(sources.static_spec())
 
 
 def test_allowed_memory_and_backup(d):
@@ -239,7 +239,7 @@ def reg(d, tmp_path, monkeypatch):
 
 def test_the_registry_adds_a_source_per_connector_and_garmin_keeps_its_own(reg):
     sp = sources.spec()
-    assert set(sp) - set(sources.SPEC) == {"cx-my-weather"}
+    assert set(sp) - set(sources.static_spec()) == {"cx-my-weather"}
     mem = sp["cx-my-weather"]["memory"]
     assert (mem["job"], mem["namespaces"], mem["state"]) == ("connectors-feed", ("cx_my_weather",),
                                                               ("connectors-feeder-state-my-weather.json",))

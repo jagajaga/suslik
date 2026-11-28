@@ -1,0 +1,3 @@
+{"id": "my-notes-mcp", "version": 1, "title": "My notes tools", "blurb": "The assistant searches my notes.",
+ "tools": {"kind": "mcp", "upstream": "https://mcp.example.com/sse"},
+ "backup": {"none": "Read live; nothing is stored."}}

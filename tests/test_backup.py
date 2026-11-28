@@ -117,7 +117,7 @@ def test_password_and_secrets_never_in_sources():
     assert not any(s.startswith(os.path.dirname(b.PASSWORD_FILE)) for s in b.SOURCES)
     # every irreplaceable store named in the plan is covered by some source
     must = [f"{b.REPO_DIR}/openclaw/people-registry/people.db", f"{b.OBS}/data/vault/x.md",
-            f"{b.HOME}/meeting-sync-deploy/data/voices/bank.json", f"{b.REPO_DIR}/secrets.env",
+            f"{b.settings.get('MEETING_SYNC_DATA')}/voices/bank.json", f"{b.REPO_DIR}/secrets.env",
             f"{b.OBS}/whatsapp-importer-data/whatsapp-messages.jsonl",
             f"{b.OBS}/telegram-backup/config/state.json", f"{b.OBS}/bot-data/vault-snapshots.git/HEAD",  # the real dir; ~/.vault-snapshots.git is a symlink to it
             f"{b.OBS}/bot-data/media/config/hmac.secret", f"{b.STAGING}/memgraph/memgraph.snapshot"]

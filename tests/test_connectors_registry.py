@@ -310,7 +310,7 @@ def test_approve_writes_the_files_seals_the_token_switches_it_on_and_leaves_memo
     entry = next(c for c in parts.reg.view({})["connectors"] if c["id"] == "my-scale")
     assert (entry["source"], entry["state"], entry["on"], entry["digest"]) == ("custom", "connected", True, got["digest"])
     assert entry["memory"]["on"] is False and entry["summary"]["script"] == {"lines": 4} and "needsKeys" in entry
-    assert json.loads((parts.root / "registry.json").read_text()) == [
+    assert json.loads((parts.root / "registry.json").read_text())["connectors"] == [
         {"id": "garmin", "title": "Garmin", "on": False, "memory_on": False, "namespace": "cx_garmin", "source": "garmin", "kind": "catalog"},
         {"id": "oura", "title": "Oura", "on": False, "memory_on": False, "namespace": "cx_oura", "source": "cx-oura", "kind": "catalog"},
         {"id": "my-scale", "title": "Scale", "on": True, "memory_on": False, "namespace": "cx_my_scale", "source": "cx-my-scale",
@@ -352,7 +352,7 @@ def test_set_on_false_stops_tick_from_running_it(parts, monkeypatch, tmp_path):
     assert [c for c, _ in orch.tick(parts.env)] == ["my-scale"] and ran == ["my-scale"]
     parts.reg.set_on("my-scale", False)
     assert not (parts.root / "my-scale" / "on").exists()
-    assert json.loads((parts.root / "registry.json").read_text())[-1]["on"] is False
+    assert json.loads((parts.root / "registry.json").read_text())["connectors"][-1]["on"] is False
     ran.clear()
     assert orch.tick(parts.env, now=orch.out.utc_now() + __import__("datetime").timedelta(days=3)) == [] and ran == []
 
@@ -379,7 +379,7 @@ def test_memory_goes_through_the_sources_settings_by_source_id(parts):
     parts.reg.set_memory("garmin", True)
     parts.reg.set_memory("oura", True)
     assert parts.sources.memory == {"cx-my-scale": True, "garmin": True, "cx-oura": True}
-    entries = {e["id"]: e for e in json.loads((parts.root / "registry.json").read_text())}
+    entries = {e["id"]: e for e in json.loads((parts.root / "registry.json").read_text())["connectors"]}
     assert entries["garmin"]["memory_on"] is True and entries["garmin"]["source"] == "garmin"
 
 
@@ -726,3 +726,52 @@ def test_a_catalog_connector_carries_its_digest_so_a_switched_off_one_can_be_tur
     assert x["digest"] == definition.digest(open(os.path.join(CATALOG, "oura", "connector.json"), encoding="utf-8").read(), None)
     parts.reg.set_on("oura", True, x["digest"])
     assert parts.reg.is_on("oura")
+
+
+# ── one registry over four directories (the one extension standard, §5) ──────────────────────────
+def test_registry_json_is_v2_with_the_old_list_under_connectors_and_the_platform_parts_beside(parts):
+    parts.reg.write_registry_json()
+    doc = json.loads((parts.root / "registry.json").read_text())
+    assert doc["v"] == 2 and doc["connectors"] == parts.reg.entries()
+    assert [e["id"] for e in doc["connectors"]] == ["garmin", "oura"]
+    ext = {e["id"]: e for e in doc["extensions"]}
+    assert {"slack", "garmin", "fireflies", "flights", "oura", "graph", "vault", "backup"} <= set(ext)
+    assert ext["graph"]["place"] == "platform" and ext["graph"]["on"] is True
+    assert ext["oura"]["place"] == "catalog" and ext["oura"]["on"] is False and ext["oura"]["facets"] == ["fetch", "memory"]
+
+
+def test_the_catalog_is_still_the_catalog_place_alone(parts):
+    assert [d["id"] for d in R.catalog_specs(CATALOG)] == [d["id"] for d in parts.reg.catalog()]
+    assert all(d.get("kind") != "platform" and "place" not in d for d in parts.reg.catalog())
+
+
+def test_a_source_is_the_one_the_description_names_else_cx_and_the_id():
+    assert R.source_of({"id": "my-store", "memory": {"source": "store-feed"}}) == "store-feed"
+    assert R.source_of({"id": "oura"}) == "cx-oura"
+    assert R.source_of({"id": "my-scale", "memory": {"group": "cx_my_scale", "kind": "weight"}}) == "cx-my-scale"
+    garmin = definition.load(open(os.path.join(CATALOG, "garmin", "connector.json"), encoding="utf-8").read(), custom=False)
+    assert R.source_of(garmin) == "garmin"
+
+
+def test_only_a_connectors_source_is_off_by_default(tmp_path):
+    s = R.Sources(tmp_path)
+    assert s.memory_on("cx-anything") is False and s.memory_on("telegram") is True
+
+
+def test_the_catalog_descriptions_carry_what_used_to_be_code():
+    def load(cid):
+        return definition.load(open(os.path.join(CATALOG, cid, "connector.json"), encoding="utf-8").read(), custom=False)
+    garmin, slack, flights, fireflies = load("garmin"), load("slack"), load("flights"), load("fireflies")
+    assert garmin["memory"]["source"] == "garmin" and garmin["publish"][0]["from"] == "store.sqlite"
+    assert "tools" in definition.facets(slack) and slack["multiple"] is True and slack["tools"]["service"] == "connectors-proxy"
+    assert next(a for a in slack["auth"] if a["kind"] == "token")["field"]["pattern"].startswith("^xoxp-")
+    assert (flights["skill"]["scope"], fireflies["skill"]["scope"]) == ("gateway", "meetings")
+    assert flights["skill"]["keys"] == flights["keys"] and fireflies["skill"]["keys"] == fireflies["keys"]
+    for cid in ("garmin", "slack", "flights", "fireflies", "oura"):
+        assert set(load(cid)["icon"]) == {"sf", "material"}
+
+
+def test_registry_json_keeps_the_kind_slack_always_had(parts):
+    kinds = {e["id"]: e["kind"] for e in parts.reg.extension_entries()}
+    assert kinds["slack"] == "mcp" and kinds["flights"] == "keys" and kinds["garmin"] == "fetch" and kinds["oura"] == "fetch"
+    assert definition.kind_of({"id": "x", "runs": []}) == "fetch"

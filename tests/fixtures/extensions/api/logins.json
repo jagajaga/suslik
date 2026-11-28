@@ -1,0 +1,27 @@
+{
+  "description": "Sign-in progress (signin.login, as GET and POST /api/v1/connect/ext/:id/signin answer it) checked against extension.schema.json $defs.login by the server's and the gateway's tests. valid: each has the shape and the gateway passes it on unchanged. invalid: each breaks the shape in one place. Every value is invented.",
+  "valid": [
+    {"kind": "oauth2", "state": "open_url", "detail": "", "fields": [], "url": "https://accounts.example.com/authorize?state=s1"},
+    {"kind": "form", "state": "input", "detail": "Enter the code the service emailed you", "fields": [
+      {"name": "code", "label": "Code", "secret": false, "placeholder": "123456", "pattern": "^[0-9]{6}$", "hint": ""}]},
+    {"kind": "device-link", "state": "qr", "detail": "Scan the code with your phone", "fields": [],
+     "qr": {"size": 5, "rows": ["11111", "10001", "10101", "10001", "11111"]},
+     "link": "chat://login?token=invented-link"},
+    {"kind": "device-link", "state": "qr", "detail": "", "fields": [],
+     "qr": {"size": 3, "rows": ["101", "010", "101"]}},
+    {"kind": "device-link", "state": "input", "detail": "Your account has a two-step password", "fields": [],
+     "input": {"name": "password", "label": "Two-step password", "secret": true}},
+    {"kind": "device-link", "state": "done", "detail": "Linked as Ann Example", "fields": []}
+  ],
+  "invalid": [
+    {"kind": "device-link", "state": "waiting", "detail": "", "fields": []},
+    {"kind": "device-link", "state": "qr", "detail": "", "fields": [], "qr": {"size": 2, "rows": ["12", "01"]}},
+    {"kind": "device-link", "state": "qr", "detail": "", "fields": [], "qr": {"rows": ["10", "01"]}},
+    {"kind": "device-link", "state": "qr", "detail": "", "fields": [], "qr": {"size": 2, "rows": ["10", "01"]},
+     "link": "not a link"},
+    {"kind": "device-link", "state": "input", "detail": "", "fields": [],
+     "input": {"name": "Pass Word", "label": "Two-step password", "secret": true}},
+    {"kind": "device-link", "state": "input", "detail": "", "fields": [], "input": {"name": "password", "label": "Two-step password"}},
+    {"kind": "device-link", "state": "done", "detail": "", "fields": [], "account": "Ann Example"}
+  ]
+}

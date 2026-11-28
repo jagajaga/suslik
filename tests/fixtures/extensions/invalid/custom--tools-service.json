@@ -1,0 +1,2 @@
+{"id": "my-notes-mcp", "version": 1, "title": "My notes tools", "blurb": "The assistant searches my notes.",
+ "tools": {"kind": "mcp", "service": "notes-mcp"}}

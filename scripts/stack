@@ -79,11 +79,33 @@ if [ -n "${SUSLIK_PUBLIC_NAME:-}" ] && instance_list MODULES | grep -qx suslik; 
 # graph off with GRAPH_STATE=off-small-machine and says so).
 if [ "${GRAPH_STATE:-on}" != off-small-machine ]; then profiles+=(--profile embedder); fi
 
+# The compose fragments of the service extensions that are on (the connectors' registry lists them in
+# STATE_DIR/extensions.compose.yml, one "- path" line each): each is a catalog extension's own
+# connectors/catalog/<id>/compose.yml, a file in that directory, and comes with its profile ext-<id>.
+# Anything else listed is refused (said on stderr) and left out.
+fragments=()
+fragment_list="${STATE_DIR:-$ROOT/state}/extensions.compose.yml"
+if [ -f "$fragment_list" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "- "*) entry="${line#- }" ;; *) continue ;; esac
+    ext=
+    if [[ $entry =~ ^connectors/catalog/([a-z][a-z0-9-]{0,63})/compose\.yml$ ]]; then ext="${BASH_REMATCH[1]}"; fi
+    file="$ROOT/$entry"
+    if [ -z "$ext" ] || [ -L "$file" ] || [ ! -f "$file" ] \
+       || [ "$(cd "$ROOT/connectors/catalog/$ext" 2>/dev/null && pwd -P)" != "$(cd "$ROOT" && pwd -P)/connectors/catalog/$ext" ]; then
+      echo "stack: refused compose fragment ${entry:0:200} (only an existing connectors/catalog/<id>/compose.yml)" >&2
+      continue
+    fi
+    fragments+=(-f "$file")
+    profiles+=(--profile "ext-$ext")
+  done < "$fragment_list"
+fi
+
 if [ "${1:-}" = profiles ]; then printf '%s\n' "${profiles[@]}" | grep -v '^--profile$' || true; exit 0; fi
 
 env_files=(--env-file "$(instance_settings_file)")
 [ -f "$ROOT/.env" ] && env_files+=(--env-file "$ROOT/.env")
 
 cd "$ROOT"
-exec "${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" \
+exec "${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" ${fragments[@]+"${fragments[@]}"} \
   "${env_files[@]}" "${profiles[@]}" "$@"

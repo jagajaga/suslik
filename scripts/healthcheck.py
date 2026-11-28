@@ -217,6 +217,14 @@ def scheduler_problems(jobs: dict, states: dict, now: float, heartbeat: float | 
     return out
 
 
+def generated_jobs_problems(left_out: list[str]) -> list[Problem]:
+    """While some service's jobs are not scheduled (the registry unreadable, a description refused, a name taken):
+    one problem naming them all."""
+    if not left_out:
+        return []
+    return [Problem("registry:jobs", "some service jobs are not scheduled — " + "; ".join(left_out))]
+
+
 def module_filter(problems: list[Problem], modules: set[str] | None) -> list[Problem]:
     """Drop problems of modules that are switched off. modules=None (no MODULES key: a host
     that predates modules) keeps everything."""
@@ -338,6 +346,9 @@ def backup_problems(st: dict, now: float) -> list[Problem]:
     if st.get("graph_dump_skipped") and st.get("last_backup_result") == "partial":
         out.append(Problem("backup:graph", "last backup skipped the graph dump: "
                            + st["graph_dump_skipped"][:200]))
+    if st.get("plan_error"):               # part of what to back up could not be told: it was left out
+        out.append(Problem("backup:plan", "BACKUP INCOMPLETE, its plan has a problem: " + st["plan_error"][:300],
+                           "critical"))
     if st.get("mirror_error"):
         out.append(Problem("backup:mirror", "Dropbox mirror of the backup failed: "
                            + st["mirror_error"][-200:]))
@@ -477,14 +488,15 @@ def load_json(path: str) -> dict:
 def check_scheduler(now: float) -> list[Problem]:
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import jobs as manifest
-    todo = manifest.active(manifest.load(), set(settings.get_list("MODULES")))
+    left_out: list[str] = []
+    todo = manifest.running(set(settings.get_list("MODULES")), problems=left_out)   # the manifest's and generated
     states = {n: load_json(os.path.join(SCHEDULER_STATE, f"{n}.json")) for n in todo}
     try:
         with open(os.path.join(SCHEDULER_STATE, "heartbeat")) as f:
             beat = float(f.read().strip())
     except (OSError, ValueError):
         beat = None
-    return scheduler_problems(todo, states, now, beat)
+    return scheduler_problems(todo, states, now, beat) + generated_jobs_problems(left_out)
 
 
 def stack_containers() -> list[str]:

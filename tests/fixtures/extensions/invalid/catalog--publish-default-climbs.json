@@ -1,0 +1,4 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, copied daily.",
+ "memory": {"source": "notes"},
+ "runs": [{"id": "copy", "role": "copy", "run": ["./copy.sh"]}],
+ "publish": [{"from": "notes.sqlite", "to": {"setting": "NOTES_READER_DIR", "default": "setting:OPENCLAW_CONFIG_DIR/../notes"}}]}

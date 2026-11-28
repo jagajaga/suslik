@@ -1,0 +1,9 @@
+{
+  "id": "notebook", "kind": "platform", "version": 1, "title": "Notebook",
+  "blurb": "The notes the assistant keeps.",
+  "icon": {"sf": "book.closed", "material": "menu_book"},
+  "owns": ["notebook/", "scripts/notebook-snapshot.sh"],
+  "stores": [{"name": "pages", "what": "Every page of the notebook", "at": "data:notebook"}],
+  "backup": {"stores": ["pages"], "consistency": "plain", "schedule": "daily",
+             "check": [{"store": "pages", "path": "index.json", "is": "json"}]}
+}

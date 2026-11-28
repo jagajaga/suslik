@@ -102,6 +102,15 @@ then tune them.
 A module is on when its name is in `MODULES` (`config/instance.env`). A module that is off has
 no container, no job, no health check and no required setting. §7 maps modules to services.
 
+**Modules and extensions.** After the migrations, `MODULES` keeps only the platform's modules (`auth`, `sync`, `media`, `people`, `proactive`,
+`backup`, `selfadmin`, `suslik`, `logins`); in step 1 nothing has moved yet. A service that is its own extension (one `connector.json` under
+`connectors/catalog/<id>/`, [modules/connectors.md](modules/connectors.md)) is switched on and off in the registry
+instead: from the apps, or by the registry's on-marker `MYBOT_STATE_DIR/connectors/<id>/on`. While such an extension
+still has a `legacy.module`, its first on-state is read from `MODULES` once, and every later switch is written to both
+places, so going back to older code finds `MODULES` as it was left. When an installation is on the standard layout the
+`legacy` block goes, and the extension is switched in the registry alone. An extension that is off has no container,
+no job and no required setting, like a module that is off.
+
 ## 5. The guards: nothing of one installation in the code
 
 An installation's own values (names, ids, addresses, domain, paths, account labels) live in
@@ -239,6 +248,19 @@ never refused because a scheduled start is waiting. A job that has never run is 
 up: it waits for its first scheduled time (so switching the backup module on does not start a
 backup there and then, and a first start sends no health summary of a stack still coming up).
 The scheduler re-reads `MODULES` and the manifest every minute.
+
+**Generated jobs.** The jobs of an extension are not in `config/jobs.toml`: each run of its description that has a
+time schedule becomes a job, with module `ext:<id>`, name `<job>` (default `<id>-<run id>`) and the schedule,
+timeout, jitter, catch-up and failure route the run declares (a migrated service keeps today's exactly, and a golden
+test compares each field). `scripts/jobs.py` reads `jobs.toml` (the platform's own jobs) and these together, so the
+scheduler and the health monitor see one list; a generated job runs while its extension is on, and a `memory` run
+also while its source is not paused. A generated job whose name `jobs.toml` already has is left out, not replaced, and the health monitor
+reports it (`registry:jobs`).
+
+**Backup additions.** What is backed up comes from the descriptions' `backup` blocks. A host adds its own folders,
+which are not Suslik's, in the optional instance file `config/rules/backup-extra.json` (paths only; the format is
+`config/rules/backup-extra.example.json`). Nothing of one installation goes into a description or the tracked code
+(§5). No file means no additions.
 
 Worth knowing: interval jobs run on minute ticks; in the hour a clock change skips, a job
 scheduled in it does not run (and runs twice in a repeated hour).

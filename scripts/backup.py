@@ -7,6 +7,7 @@
     backup.py init           create the bucket + restic repository (once)
     backup.py restic ARGS..  run restic against the repository (snapshots, ls, restore, ...)
     backup.py recover        record a backup that was killed mid-run as failed (hardened layout)
+    backup.py plan           print what is backed up, left out, read back and waited for, as JSON
 
 Where it goes: one restic repository (client-side AES-256 + Poly1305, content-defined dedup,
 zstd) in a PRIVATE object storage bucket (BACKUP_REMOTE in config/instance.env), mirrored nightly
@@ -28,6 +29,12 @@ stack's `backup` container and the restore test in a `memgraph-restore` containe
 (stack/compose.yml), both started through the socket proxy; the sources are the checkout,
 the vault and the data directory, and everything the backup itself writes is under DATA_DIR/backups.
 
+What is backed up is the plan scripts/extension_gen.py generates from every description's `backup` block
+(docs: the one extension standard, §9.1, §9.2), plus, on the legacy layout, the host's own extras in the instance
+file config/rules/backup-extra.json (D35; config/rules/backup-extra.example.json shows the format), plus
+LEGACY_PARTS below: the paths of the services that have no description yet, and the legacy layout's own places of
+the described parts. SOURCES, EXCLUDES, RESTORE_SAMPLES, SQLITE_SCAN_ROOTS and GRAPH_WRITER_* are that plan's lists.
+
 Results go to STATUS_FILE, which scripts/healthcheck.py turns into alerts. This script never
 messages the owner itself: one alert channel, with dedupe and quiet hours, lives in the monitor.
 Stdlib only.
@@ -47,6 +54,10 @@ import time
 
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import connectors_registry  # noqa: E402
+import extension_gen  # noqa: E402
 
 HOME = os.path.expanduser("~")
 PROJECT = settings.get("COMPOSE_PROJECT_NAME", "suslik")
@@ -75,11 +86,7 @@ MEMGRAPH_IMAGE = "memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3
 MEMGRAPH_DIR = f"{settings.get('DATA_DIR')}/memgraph"      # data/ (snapshots, wal), log/; never backed up as files
 MEMGRAPH_SNAPSHOT = "memgraph.snapshot"
 FEEDER_STATE_VOLUME = f"{PROJECT}_graphiti_feeder_state"
-# Units/containers that write to the graph: the snapshot is only taken when none is running.
-GRAPH_WRITER_UNITS = ("telegram-incremental.service", "gmail-incremental.service",
-                      "meetings-incremental.service", "link-people.service",
-                      "telegram-backfill.service", "telegram-backfill-shards.service",
-                      "telegram-grounded-shards.service", "gmail-backfill.service")
+# Containers that write to the graph (the units and jobs are the plan's): the snapshot waits until none runs.
 GRAPH_WRITER_CONTAINER_MARKERS = ("feeder", "-run-")   # compose `run` containers: link-people etc.
 QUIET_WAIT_S = 45 * 60
 
@@ -91,59 +98,8 @@ COUNT_QUERIES = {
     "relationships": "MATCH ()-[r]->() RETURN count(r)",
 }
 
-SOURCES = [
-    # STAGING (graph snapshot, SQLite copies, feeder state, manifest) is inside OBS below.
-    REPO_DIR,                                 # code (local-only git!), secrets.env, roster, voice corpus
-    f"{HOME}/meeting-sync-deploy/data",       # voice bank, transcripts (JSON), places
-    f"{HOME}/meeting-sync-deploy/.env",
-    f"{HOME}/meeting-sync-deploy/keystore",   # Android signing key: losing it = no app updates
-    f"{OBS}/bot-data/vault-snapshots.git",  # hourly vault history (~/.vault-snapshots.git is a symlink to it; restic would store only the link)
-    OBS,                                      # vault, Telegram/WhatsApp/Gmail/maps state, media keys
-    f"{HOME}/.config/rclone/rclone.conf",
-    f"{HOME}/.config/systemd/user",           # many units are not in any repo
-]
-
-EXCLUDES = [
-    # rebuildable bulk
-    f"{REPO_DIR}/.venv", "node_modules", "__pycache__", ".pytest_cache",
-    f"{REPO_DIR}/openclaw/workspace/toolchain",     # 5.3G Android/JDK toolchain
-    f"{REPO_DIR}/openclaw/browser",                  # Chromium profile cache
-    f"{REPO_DIR}/openclaw/cache", f"{REPO_DIR}/openclaw/tmp", f"{REPO_DIR}/openclaw/npm",
-    f"{HOME}/meeting-sync-deploy/data/incoming",     # audio uploads (the audio lives in the vault)
-    f"{HOME}/meeting-sync-deploy/data/app",          # built APK
-    # derived or already stored elsewhere
-    f"{OBS}/data/couchdb",                           # LiveSync replica of the vault
-    f"{OBS}/lightrag/data",                          # retired, derived index
-    f"{OBS}/whatsapp-importer-data/backups/*/Media",  # media already encrypted to S3
-    f"{OBS}/whatsapp-importer-data/backups/*/thumbnails",
-    f"{OBS}/telegram-backup/data/media", f"{OBS}/telegram-backup/data/media-stage",
-    f"{OBS}/telegram-backup/logs",
-    f"{OBS}/data/vault/.obsidian/workspace*", f"{OBS}/data/vault/.smart-env",
-    f"{OBS}/.claude",
-    # our own working dirs (STAGING itself is a source)
-    RESTORE_DIR, CACHE_DIR,
-    # Memgraph's live files change under restic; STAGING holds a consistent snapshot of it instead
-    MEMGRAPH_DIR,
-    "*.lock", ".~lock.*",
-]
-
-# Files the restore test pulls back besides STAGING: (path, check) — "json" must parse.
-RESTORE_SAMPLES = [
-    (f"{REPO_DIR}/secrets.env", "nonempty"),
-    (f"{REPO_DIR}/graphiti-feeder/roster.json", "json"),
-    (f"{HOME}/meeting-sync-deploy/.env", "nonempty"),
-    (f"{HOME}/meeting-sync-deploy/data/voices/bank.json", "json"),
-    (f"{HOME}/meeting-sync-deploy/keystore/meetingsync.jks", "nonempty"),
-    (f"{OBS}/bot-data/media/config/hmac.secret", "nonempty"),
-    (f"{OBS}/bot-data/media/config/rclone.conf", "nonempty"),
-    (f"{OBS}/telegram-backup/config/state.json", "json"),
-]
-
-SQLITE_SCAN_ROOTS = [REPO_DIR, f"{HOME}/meeting-sync-deploy/data", f"{OBS}/telegram-backup",
-                     f"{OBS}/whatsapp-importer-data", f"{OBS}/bot-data"]
 HARDENED = settings.get("STACK_LAYOUT", "legacy") == "hardened"
 STACK = [os.path.join(REPO_DIR or os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "stack")]
-GRAPH_WRITER_JOBS = ("telegram-incremental", "gmail-incremental", "meetings-incremental", "link-people")
 if HARDENED:
     DATA_DIR = settings.get("DATA_DIR")
     VAULT_DIR = settings.get("VAULT_HOST_DIR")
@@ -157,33 +113,194 @@ if HARDENED:
     PASSWORD_FILE = f"{BASE}/config/restic-password"
     RCLONE_CONF = f"{BASE}/config/rclone.conf"
     GRAPH_WRITER_CONTAINER_MARKERS = ("feeder", "-graph-tools-run-")
-    SOURCES = [REPO_DIR, VAULT_DIR, DATA_DIR]
-    EXCLUDES = [
-        "node_modules", "__pycache__", ".pytest_cache", f"{REPO_DIR}/.venv",
-        f"{REPO_DIR}/openclaw/workspace/toolchain", f"{REPO_DIR}/openclaw/browser",
-        f"{REPO_DIR}/openclaw/cache", f"{REPO_DIR}/openclaw/tmp", f"{REPO_DIR}/openclaw/npm",
-        # media is already in the encrypted store (DATA_DIR/media/store, which IS backed up)
-        f"{settings.get('WHATSAPP_DATA_DIR')}/backups/*/Media", f"{settings.get('WHATSAPP_DATA_DIR')}/backups/*/thumbnails",
-        f"{settings.get('TELEGRAM_BACKUP_DIR')}/data/media", f"{settings.get('TELEGRAM_BACKUP_DIR')}/data/media-stage",
-        f"{settings.get('TELEGRAM_BACKUP_DIR')}/logs",
-        f"{VAULT_DIR}/.obsidian/workspace*", f"{VAULT_DIR}/.smart-env",
-        # the backup's own working area: the password and the remote's credentials (useless inside
-        # the backup they unlock), the restore scratch, the cache, and a repository kept on this disk
-        f"{BASE}/config", RESTORE_DIR, CACHE_DIR, f"{BASE}/repo",
-        *([BUCKET] if BUCKET.startswith("/") else []),
-        # Memgraph's live files change under restic; STAGING holds a consistent snapshot instead
-        MEMGRAPH_DIR,
-        "*.lock", ".~lock.*",
-    ]
-    # Checked by the restore test when they existed at backup time (the manifest lists which did).
-    RESTORE_SAMPLES = [
-        (f"{REPO_DIR}/secrets.env", "nonempty"), (f"{REPO_DIR}/.env", "nonempty"),
-        (f"{REPO_DIR}/config/instance.env", "nonempty"),
-        (f"{REPO_DIR}/graphiti-feeder/roster.json", "json"),
-        (f"{DATA_DIR}/media/config/hmac.secret", "nonempty"), (f"{DATA_DIR}/media/config/rclone.conf", "nonempty"),
-        (f"{settings.get('TELEGRAM_BACKUP_DIR')}/config/state.json", "json"),
-    ]
-    SQLITE_SCAN_ROOTS = [REPO_DIR, DATA_DIR]
+
+# The parts of the backup that are not described yet: {id: {layout: entry}}, an entry's paths templates over the
+# instance's settings ({DATA_DIR}; one that is not set is empty). Shrink-only (tests/test_backup_plan.py): each
+# migration deletes its service's key, the cut-over deletes the legacy layout's. For a described part (assistant,
+# backup, connectors, media, suslik, vault, vault-history) an entry stands in for its description on that layout:
+# the legacy host keeps them in today's places until the cut-over (§11.6). `whole-tree` is the trees the services
+# without a description live in, backed up whole as today. entry: {sources, exclude, check: [[path, is]], sqlite}.
+# On the legacy layout an entry whose settings are not all set is left out and fails the run (never "/.env").
+LEGACY_PARTS = {
+    "assistant": {"legacy": {"exclude": ["{PROJECT_ROOT}/openclaw/workspace/toolchain", "{PROJECT_ROOT}/openclaw/browser",
+                                         "{PROJECT_ROOT}/openclaw/cache", "{PROJECT_ROOT}/openclaw/tmp",
+                                         "{PROJECT_ROOT}/openclaw/npm"]}},
+    "backup": {"legacy": {"sources": ["{HOME}/.config/rclone/rclone.conf"],     # the host's rclone, its remotes
+                          "exclude": ["{OBSIDIAN_DIR}/bot-data/backups/restore-test",
+                                      "{OBSIDIAN_DIR}/bot-data/backups/restic-cache"]}},
+    "connectors": {"legacy": {}},
+    "media": {"legacy": {"check": [["{OBSIDIAN_DIR}/bot-data/media/config/hmac.secret", "nonempty"],
+                                   ["{OBSIDIAN_DIR}/bot-data/media/config/rclone.conf", "nonempty"]]}},
+    "suslik": {"legacy": {"sources": ["{PROJECT_ROOT}", "{HOME}/.config/systemd/user"],   # the host's user units
+                          "exclude": ["{PROJECT_ROOT}/.venv"],
+                          "check": [["{PROJECT_ROOT}/secrets.env", "nonempty"],
+                                    ["{PROJECT_ROOT}/graphiti-feeder/roster.json", "json"]],
+                          "sqlite": ["{PROJECT_ROOT}"]}},
+    "vault": {"legacy": {"exclude": ["{OBSIDIAN_DIR}/data/vault/.obsidian/workspace*", "{OBSIDIAN_DIR}/data/vault/.smart-env"]}},
+    # the real directory: ~/.vault-snapshots.git is a link to it, and restic would store only the link
+    "vault-history": {"legacy": {"sources": ["{OBSIDIAN_DIR}/bot-data/vault-snapshots.git"]}},
+    # the Meetings service: MEETING_SYNC_DATA, its deploy folder (MEETING_SYNC_FOLDER, plan_settings) with its .env
+    # and its Android signing key (losing it means no app updates)
+    "meetings": {"legacy": {"sources": ["{MEETING_SYNC_DATA}", "{MEETING_SYNC_FOLDER}/.env", "{MEETING_SYNC_FOLDER}/keystore"],
+                            "exclude": ["{MEETING_SYNC_DATA}/incoming", "{MEETING_SYNC_DATA}/app"],   # uploads (in the vault), the APK
+                            "check": [["{MEETING_SYNC_FOLDER}/.env", "nonempty"], ["{MEETING_SYNC_DATA}/voices/bank.json", "json"],
+                                      ["{MEETING_SYNC_FOLDER}/keystore/meetingsync.jks", "nonempty"]],
+                            "sqlite": ["{MEETING_SYNC_DATA}"]}},
+    "sync": {"legacy": {"exclude": ["{OBSIDIAN_DIR}/data/couchdb"]}},                   # LiveSync's replica of the vault
+    # media already encrypted in the media store
+    "telegram": {"legacy": {"exclude": ["{OBSIDIAN_DIR}/telegram-backup/data/media", "{OBSIDIAN_DIR}/telegram-backup/data/media-stage",
+                                        "{OBSIDIAN_DIR}/telegram-backup/logs"],
+                            "check": [["{OBSIDIAN_DIR}/telegram-backup/config/state.json", "json"]],
+                            "sqlite": ["{OBSIDIAN_DIR}/telegram-backup"]},
+                 "hardened": {"exclude": ["{TELEGRAM_BACKUP_DIR}/data/media", "{TELEGRAM_BACKUP_DIR}/data/media-stage",
+                                          "{TELEGRAM_BACKUP_DIR}/logs"],
+                              "check": [["{TELEGRAM_BACKUP_DIR}/config/state.json", "json"]]}},
+    "whatsapp": {"legacy": {"exclude": ["{OBSIDIAN_DIR}/whatsapp-importer-data/backups/*/Media",
+                                        "{OBSIDIAN_DIR}/whatsapp-importer-data/backups/*/thumbnails"],
+                            "sqlite": ["{OBSIDIAN_DIR}/whatsapp-importer-data"]},
+                 "hardened": {"exclude": ["{WHATSAPP_DATA_DIR}/backups/*/Media", "{WHATSAPP_DATA_DIR}/backups/*/thumbnails"]}},
+    "whole-tree": {"legacy": {"sources": ["{OBSIDIAN_DIR}"],
+                              "exclude": ["{OBSIDIAN_DIR}/.claude", "{OBSIDIAN_DIR}/lightrag/data"],   # lightrag: retired
+                              "sqlite": ["{OBSIDIAN_DIR}/bot-data"]},
+                   "hardened": {"sources": ["{DATA_DIR}"], "sqlite": ["{DATA_DIR}"]}},
+}
+
+EXTRA_FILE = "backup-extra.json"
+EXTRA_KEYS = ("sources", "exclude", "check", "sqlite")       # the extras file's fields: paths, and checks of paths
+EXTRA_CHECKS = ("json", "sqlite", "nonempty")
+
+
+def rules_dir() -> str:
+    return str(settings.rules_dir())
+
+
+def read_extra(rules: str, home: str, name: str = EXTRA_FILE) -> tuple[dict | None, str | None]:
+    """The host's own additions (D35): {sources, exclude, check: [[path, is]], sqlite} from `rules`/`name`, ~ being
+    `home`, and None. No file: (None, None), there are none. One that cannot be read: None and why. Paths only, each
+    absolute."""
+    path = os.path.join(rules, name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as e:
+        return None, f"{path} cannot be read as JSON ({e.__class__.__name__}): its extras are not backed up"
+
+    def expand(p) -> str:
+        if not isinstance(p, str) or not p:
+            raise ValueError(f"{json.dumps(p)} is not a path")
+        p = home + p[1:] if p == "~" or p.startswith("~/") else p
+        if not p.startswith("/"):
+            raise ValueError(f"{p} is not an absolute path (or one under ~/)")
+        if ".." in p.split("/"):
+            raise ValueError(f"{p} has a .. in it")
+        return p
+    try:
+        if not isinstance(doc, dict):
+            raise ValueError("it is not an object")
+        unknown = sorted(set(doc) - set(EXTRA_KEYS))
+        if unknown:
+            raise ValueError(f"{', '.join(unknown)} is not one of {', '.join(EXTRA_KEYS)}")
+        out = {key: [expand(p) for p in doc.get(key, [])] for key in EXTRA_KEYS if key != "check"}
+        out["check"] = []
+        for c in doc.get("check", []):
+            if not isinstance(c, dict) or c.get("is") not in EXTRA_CHECKS:
+                raise ValueError(f"a check is {{\"path\", \"is\"}} with is one of {', '.join(EXTRA_CHECKS)}, "
+                                 f"not {json.dumps(c)}")
+            out["check"].append([expand(c.get("path")), c["is"]])
+    except (ValueError, TypeError, AttributeError) as e:
+        return None, f"{path}: {e}; its extras are not backed up"
+    return out, None
+
+
+def plan_settings(values: dict | None = None) -> dict:
+    """The settings the plan resolves locations over: `values`, else instance.env with the environment winning and
+    HOME. A path's trailing / is dropped; MEETING_SYNC_FOLDER is the folder MEETING_SYNC_DATA is in (the Meetings
+    deploy folder, its .env and keystore beside the data)."""
+    values = dict({**settings.load(), **os.environ, "HOME": HOME} if values is None else values)
+    for k, v in values.items():
+        if isinstance(v, str) and v.startswith("/") and len(v) > 1:
+            values[k] = v.rstrip("/") or "/"
+    if values.get("MEETING_SYNC_DATA"):
+        values["MEETING_SYNC_FOLDER"] = os.path.dirname(values["MEETING_SYNC_DATA"])
+    return values
+
+
+def _settings_named(entry: dict) -> set[str]:
+    import string
+    texts = [p for key in ("sources", "exclude", "sqlite") for p in entry.get(key, [])] + \
+        [p for p, _ in entry.get("check", [])]
+    return {name for t in texts for _, name, _, _ in string.Formatter().parse(t) if name}
+
+
+def _legacy_parts(layout: str, values: dict, problems: list[str]) -> dict:
+    """LEGACY_PARTS as the plan reads it. On the legacy layout an entry naming a setting that is not set is left
+    out (its paths would be wrong, such as /.env) and said in `problems`, which fails the run."""
+    if layout != "legacy":
+        return LEGACY_PARTS
+    out = {}
+    for pid, layouts in LEGACY_PARTS.items():
+        entry = layouts.get(layout)
+        unset = sorted(n for n in _settings_named(entry or {}) if not values.get(n))
+        if unset:
+            problems.append(f"{pid}: {', '.join(unset)} is not set in config/instance.env, so its paths are not known")
+            out[pid] = {**layouts, layout: {}}
+        else:
+            out[pid] = layouts
+    return out
+
+
+def refused_problems(cat) -> list[str]:
+    """The descriptions left out of `cat` that the backup needs: every refused platform part, and every refused
+    catalog or destination description whose own file has a backup block (or cannot be read as JSON to tell)."""
+    out = []
+    for r in cat.refusals:
+        if r.place not in ("platform", "catalog", "destination"):
+            continue
+        needed = r.place == "platform"
+        if not needed:
+            try:
+                with open(r.path or "", encoding="utf-8") as f:
+                    doc = json.load(f)
+                needed = not isinstance(doc, dict) or "backup" in doc
+            except (OSError, ValueError):
+                needed = True
+        if needed:
+            out.append(f"the description {r.place}/{r.name} is left out ({r.reason})")
+    return out
+
+
+def lists(values: dict, home: str, cat, rules: str) -> dict:
+    """What is backed up on this installation: the plan of its layout from the descriptions in `cat`, the host's
+    own additions in `rules` (legacy layout) and LEGACY_PARTS, as {sources, excludes, samples, sqlite_roots,
+    writer_jobs, writer_units} plus problems (why the plan cannot be trusted; any fails the run)."""
+    values = plan_settings(values)
+    layout = "hardened" if values.get("STACK_LAYOUT", "legacy") == "hardened" else "legacy"
+    problems: list[str] = []
+    extra, problem = read_extra(rules, home) if layout == "legacy" else (None, None)
+    if problem:
+        problems.append(problem)
+    legacy = _legacy_parts(layout, values, problems)
+    plan = extension_gen.backup_plan(cat, layout=layout, settings=values, extra=extra).merged_with_legacy(layout, legacy)
+    excludes = list(plan.excludes)
+    bucket = values.get("BACKUP_REMOTE", "")
+    if layout == "hardened" and bucket.startswith("/"):
+        excludes.append(bucket)                  # a repository on this disk is the backup's own, as data:backups/repo
+    return {"sources": plan.sources, "excludes": excludes, "samples": [tuple(s) for s in plan.samples],
+            "sqlite_roots": plan.sqlite_roots, "writer_jobs": plan.writer_jobs, "writer_units": plan.writer_units,
+            "problems": problems}
+
+
+_CATALOGUE = connectors_registry.catalogue(connectors_registry.Roots())
+_LISTS = lists(plan_settings(), HOME, _CATALOGUE, rules_dir())
+SOURCES = _LISTS["sources"]
+EXCLUDES = _LISTS["excludes"]
+RESTORE_SAMPLES = _LISTS["samples"]        # checked by the restore test (hardened: when the manifest lists them)
+SQLITE_SCAN_ROOTS = _LISTS["sqlite_roots"]
+GRAPH_WRITER_JOBS = tuple(_LISTS["writer_jobs"])
+GRAPH_WRITER_UNITS = tuple(_LISTS["writer_units"])
+PLAN_PROBLEMS = _LISTS["problems"] + refused_problems(_CATALOGUE)
 SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 SQLITE_MAGIC = b"SQLite format 3\x00"
 
@@ -815,22 +932,29 @@ def cmd_run(only_restore: bool = False) -> int:
         save_status(st)
         try:
             stats = do_backup(st, dt.date.today().weekday())
+            failures = st.get("consecutive_failures", 0)
             st.update(last_backup_ok=time.time(), last_backup_result="ok", consecutive_failures=0,
                       last_backup_stats=stats)
             st.pop("last_backup_error", None)
             if st.get("graph_dump_skipped"):
                 st["last_backup_result"] = "partial"
             log(f"backup ok: {json.dumps(stats)}")
+            if plan_failed(st, failures):    # what resolves is backed up; the run still fails, and the monitor alerts
+                rc = 1
         except Exception as e:  # noqa: BLE001 — record any failure for the monitor
             st.update(last_backup_result="failed", last_backup_error=f"{type(e).__name__}: {e}"[:1000],
                       consecutive_failures=st.get("consecutive_failures", 0) + 1,
                       last_backup_failed=time.time())
             log(f"BACKUP FAILED: {e}")
-            rc = 1
+            if PLAN_PROBLEMS:
+                st["plan_error"] = "; ".join(PLAN_PROBLEMS)[:1000]
+            else:
+                st.pop("plan_error", None)    # a stale mark from an earlier run must not outlive its problem
+            st.pop("running_since", None)
+            save_status(st)
+            return 1
         st.pop("running_since", None)
         save_status(st)
-        if rc:
-            return rc
     try:
         res = do_restore_test()
         st["last_restore_test"] = {**res, "at": time.time()}
@@ -853,8 +977,32 @@ def cmd_run(only_restore: bool = False) -> int:
     return rc
 
 
+def plan_failed(st: dict, failures: int = 0) -> bool:
+    """A plan with a problem (an unreadable backup-extra.json, a legacy part whose setting is not set, a refused
+    description the backup needs) still backs up every part that resolves, but the run is recorded as failed, with
+    the problem, and the monitor alerts at once (backup:plan, critical). True when it is so; called after a backup
+    that succeeded (`failures`: the failed runs before it), it clears the mark when there is none."""
+    if not PLAN_PROBLEMS:
+        st.pop("plan_error", None)
+        return False
+    st["plan_error"] = "; ".join(PLAN_PROBLEMS)[:1000]
+    st.update(last_backup_result="failed", last_backup_error=f"the backup plan has a problem: {st['plan_error']}"[:1000],
+              consecutive_failures=failures + 1, last_backup_failed=time.time())
+    log(f"BACKUP INCOMPLETE: {st['plan_error']}")
+    return True
+
+
+def cmd_plan() -> int:
+    print(json.dumps({"sources": SOURCES, "excludes": EXCLUDES, "samples": RESTORE_SAMPLES,
+                      "sqlite_roots": SQLITE_SCAN_ROOTS, "writer_jobs": list(GRAPH_WRITER_JOBS),
+                      "writer_units": list(GRAPH_WRITER_UNITS), "problems": PLAN_PROBLEMS}, indent=1))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else "run"
+    if cmd == "plan":
+        return cmd_plan()
     if cmd == "init":
         cmd_init()
         return 0

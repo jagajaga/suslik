@@ -366,6 +366,37 @@ def test_switching_meetings_on_adds_what_it_needs_and_starts_only_the_new_servic
     assert conn.switch("meetings", True) == {"started": False}
 
 
+def test_the_registry_switches_an_extensions_legacy_module_through_its_connection(host, conn):
+    """connectors_registry.set_ext_on writes MODULES through this (the one extension standard §5.3)."""
+    host._secrets = {"ANTHROPIC_API_KEY": "sk-ant-xxxxxxxxxxxx", "ELEVENLABS_API_KEY": "el-xxxxxxxxxxxx"}
+    assert conn.more.registry.switch == conn.switch_module and conn.more.registry.modules == conn.installed_modules
+    answers = []
+    conn.switch_module("meetings", True, answers.append)
+    wait_for(lambda: conn.busy is None and answers)
+    assert answers == [True] and conn.switched["meetings"]["ok"] and "meetings" in conn.installed_modules()
+    conn.switch_module("meetings", True, answers.append)          # nothing to switch: answered at once
+    assert answers == [True, True]
+    with pytest.raises(C.Refused) as e:
+        conn.switch_module("nothing", True)
+    assert e.value.status == 404
+
+
+def test_a_legacy_module_switch_that_fails_after_it_started_answers_false(host, conn):
+    host.answers["stack"] = (0, "")
+    host.answers["render-openclaw.py"] = (1, "boom")
+    answers = []
+    conn.switch_module("tailnet", True, answers.append)
+    wait_for(lambda: conn.busy is None and answers)
+    assert answers == [False] and host._settings["MODULES"] == "suslik"
+
+
+def test_without_modules_in_instance_env_the_installed_modules_are_unknown(host, conn):
+    host._settings.pop("MODULES", None)
+    assert conn.installed_modules() is None
+    host._settings["MODULES"] = ""
+    assert conn.installed_modules() == set()
+
+
 def test_a_switch_that_fails_is_undone_and_reported(host, conn):
     host.answers["stack"] = (0, "")
     host.answers["render-openclaw.py"] = (1, "boom")

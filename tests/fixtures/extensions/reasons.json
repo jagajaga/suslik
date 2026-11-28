@@ -1,0 +1,132 @@
+{
+  "catalog--account-memory.json": [
+    "memory has no meaning for a connector of kind 'account', which runs elsewhere."
+  ],
+  "catalog--account-no-auth.json": [
+    "auth is required for a description of kind 'account': it holds the sign-in the extensions using it share."
+  ],
+  "catalog--adapter-modules-no-adapter.json": [
+    "adapterModules names what an adapter imports: it needs adapter."
+  ],
+  "catalog--after-unknown-run.json": [
+    "runs[1].after names 'fetch', which is not the id of any entry in runs."
+  ],
+  "catalog--auth-keys-no-keys.json": [
+    "keys is required for an auth of kind 'keys': the names of the secrets it needs."
+  ],
+  "catalog--backup-both.json": [
+    "backup has both stores and none: it names what is kept, or says why nothing is."
+  ],
+  "catalog--backup-counts-plain.json": [
+    "backup.check[0] is counts, which only a snapshot's copy is checked by: consistency must be snapshot."
+  ],
+  "catalog--backup-empty.json": [
+    "backup needs stores, or none saying in one sentence why nothing is kept."
+  ],
+  "catalog--bad-store-at.json": [
+    "stores[0].at must be state, data: and a directory, vault: and a folder, or checkout (optionally checkout: and a directory) (it is \"/etc/x\")."
+  ],
+  "catalog--cron-and-every.json": [
+    "runs[0].schedule has both cron and every: a run keeps one clock, and on may go with either."
+  ],
+  "catalog--cron-day-of-month.json": [
+    "runs[0].schedule.cron[0] is \"0 12 1 * *\"; its day of the month and its month must be *: a run fires by minute, hour and weekday."
+  ],
+  "catalog--cron-out-of-range.json": [
+    "runs[0].schedule.cron[0] is \"0 25 * * *\"; the hour must be *, a number, a range or a step, each within 0-23."
+  ],
+  "catalog--destination-kind.json": [
+    "kind 'destination' is for the backup destinations' descriptions (place destination)."
+  ],
+  "catalog--duplicate-run.json": [
+    "runs[1].id 'copy' is used twice; each entry in runs has its own id."
+  ],
+  "catalog--every-too-often.json": [
+    "runs[0].schedule.every is 30s; it must be at least 1m."
+  ],
+  "catalog--exclude-glob-and-why.json": [
+    "backup.exclude[0] has a glob inside its store, or why the whole store is left out (one of the two).",
+    "backup.exclude[1] has a glob inside its store, or why the whole store is left out (one of the two)."
+  ],
+  "catalog--exclude-whole-named.json": [
+    "backup.exclude[0] leaves out the whole store archive, which backup.stores names."
+  ],
+  "catalog--feeder-unknown.json": [
+    "memory.feeder names 'feed', which is not the id of any entry in runs."
+  ],
+  "catalog--job-twice.json": [
+    "runs[1] has the job name notes-sync, as runs[0] has: each run has its own job."
+  ],
+  "catalog--legacy-memory-default-off.json": [
+    "memory.default must be carry with legacy.module: a service that is already running keeps its memory."
+  ],
+  "catalog--legacy-no-memory-default.json": [
+    "memory.default is required with legacy.module: carry keeps the memory a running installation has."
+  ],
+  "catalog--memory-mixed.json": [
+    "memory has both source and group or kind: an engine connector gives group and kind, a catalog extension gives source."
+  ],
+  "catalog--mount-unknown-store.json": [
+    "runs[0].mounts[0] names 'cache', which is not the name of any entry in stores."
+  ],
+  "catalog--on-failure-unknown.json": [
+    "runs[0].on_failure must be one of: health, notify."
+  ],
+  "catalog--platform-kind.json": [
+    "kind 'platform' is for the platform's own descriptions (place platform)."
+  ],
+  "catalog--provision-not-destination.json": [
+    "provision is for destination descriptions only."
+  ],
+  "catalog--publish-default-climbs.json": [
+    "publish[0].to.default climbs out of its directory (a part of it is . or ..)."
+  ],
+  "catalog--publish-default-lowercase.json": [
+    "publish[0].to.default must be data: and a directory, checkout: and a directory, or setting: and another path setting with a directory under it (it is \"setting:openclaw/notes\")."
+  ],
+  "catalog--range-missing.json": [
+    "egress[0].tcp names the range set 'chat-missing', but there is no chat-missing.json next to the description."
+  ],
+  "catalog--store-climbs.json": [
+    "stores[0].at climbs out of its directory (a part of it is . or ..)."
+  ],
+  "catalog--store-in-checkout.json": [
+    "stores[0].at is in the checkout, where only the platform's own parts keep anything."
+  ],
+  "catalog--tools-nowhere.json": [
+    "tools needs service or upstream: where the assistant reaches the MCP server."
+  ],
+  "custom--backup.json": [
+    "backup is for the catalog's connectors only."
+  ],
+  "custom--embedded-web.json": [
+    "auth[0] is for the catalog's connectors only."
+  ],
+  "custom--memory-notes.json": [
+    "memory.notes is for the catalog's connectors only."
+  ],
+  "custom--runs.json": [
+    "runs is for the catalog's connectors only."
+  ],
+  "custom--tcp.json": [
+    "egress is for the catalog's connectors only."
+  ],
+  "custom--tools-service.json": [
+    "tools.service is for the catalog's connectors only."
+  ],
+  "destination--not-destination.json": [
+    "kind must be 'destination' for a description of a backup destination."
+  ],
+  "platform--checkout-climbs.json": [
+    "stores[0].at.default climbs out of its directory (a part of it is . or ..)."
+  ],
+  "platform--memory-listed.json": [
+    "memory.listed must be one of: data, named."
+  ],
+  "platform--not-platform.json": [
+    "kind must be 'platform' for a description of the platform's own parts."
+  ],
+  "platform--with-auth.json": [
+    "auth has no place in a platform description, which may have only id, version, title, blurb, kind, memory, icon, owns, stores, runs, backup and health."
+  ]
+}

@@ -38,6 +38,7 @@ import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
 import { ConnectError, registerConnect, registerGoogleCallback } from './connect.js';
 import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
+import { Extensions, registerExtensions } from './extensions.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
 import { registerConditionalGet } from './conditional.js';
@@ -791,6 +792,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerConnect(api, connect);
     // The connector framework's routes (connectors.js): proposals, sign-in, off, memory, a pasted token.
     registerConnectors(api, connectors);
+    // Every service as one extension (extensions.js): /api/v1/connect/ext/…; the routes above stay as aliases.
+    registerExtensions(api, connect ? new Extensions({ connect, connectors }) : null);
 
     // Read aloud with ElevenLabs (tts.js): audio streamed as it is made, cached per text and voice.
     if (tts) registerTts(api, tts);

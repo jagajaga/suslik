@@ -130,6 +130,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the shrink-only tables are compared with the merge base (tests/extension_guards.py)
+          fetch-depth: 0
       # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
       # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
       # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
@@ -152,6 +154,13 @@ jobs:
       # in this job, not lint's: the two run side by side, each about half of what lint took with it
       - name: make reuse (copyright and licence of every file of the exported tree)
         run: make reuse
+      # The extension standard's tables that may only shrink (LEGACY_*, installer.MODULES, jobs.toml's job names,
+      # compose profiles) and G2's branches, each against the merge base with this change's base.
+      - name: The extension standard's shrink-only tables, against the merge base
+        env:
+          SHRINK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m pytest -q -p no:cacheprovider tests/test_extension_standard.py -k shrink
       - name: make guard (public-tree export with its gitleaks scan, pins, licences)
         run: make guard
         env:

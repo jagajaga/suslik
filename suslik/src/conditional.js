@@ -15,6 +15,7 @@ export const SECRET_ROUTES = [
   /^\/api\/v1\/secrets(\/|$)/,
   /^\/api\/v1\/secure(\/|$)/,
   /^\/api\/v1\/connect\/[^/]+\/login(\/|$)/,
+  /^\/api\/v1\/connect\/ext\/[^/]+\/signin(\/|$)/, // a running sign-in: its address to open, what it waits for
   /^\/api\/v1\/connect\/google\/setup(\/|$)/, // carries the running sign-in's consent link (its state); the apps keep their own copy without it
   /^\/api\/v1\/meetings\/v1\/speedtest(\/|$)/, // the upload speed test's link carries its key
 ];

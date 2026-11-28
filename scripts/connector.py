@@ -34,6 +34,12 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/<id>/oauth {device, redirect}   the sign-in address to open; POST /v1/connectors/oauth/finish
                                            {state, code, device?} when the service sends the owner back
     POST   /v1/connectors/<id>/token {token}   a pasted token, sealed in the connector vault
+    GET    /v1/ext                      {extensions, accounts, destinations, backup}: every extension in one shape
+                                           (scripts/extension_api.py; /v1/state carries the same four fields)
+    GET|PUT /v1/ext/<id>  {on} | {settings} | {memory: {on}}   one extension; its unsigned changes (§8.5, step 1)
+    POST|GET|DELETE /v1/ext/<id>/signin {way, values?, label?, device?, redirect?}   start, show, cancel a sign-in
+    POST   /v1/ext/<id>/signin/input {values}   what it waits for;  POST /v1/ext/<id>/signin/setup/<check>
+    DELETE /v1/ext/<id>/accounts/<label>   remove one account;  POST /v1/ext/<id>/run/<run>   start a run now
     POST   /v1/google/client {id, clientId, clientSecret, type, callback, by}   the OAuth client, once Google
                                            confirmed the pair; then which redirect addresses it has
     POST   /v1/google/redirects {callback}  check the client's redirect addresses again
@@ -80,6 +86,8 @@ def _load(name: str, rel: str):
 
 installer = _load("suslik_installer", "scripts/installer.py")
 more_mod = _load("suslik_connectors_more", "scripts/connectors_more.py")
+sys.path.insert(0, HERE)
+import extension_api as ext_mod  # noqa: E402  (one module: its dataclasses and Refused are the registry's own)
 sys.path.insert(0, ROOT)
 from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
@@ -627,6 +635,10 @@ class Connector:
         self._tailnet: tuple[float, str] = (0.0, "")
         self.settle_s = 1.5                       # after restarting a proxy, before the first request through it
         self.more = more_mod.More(self, base=more_dir)
+        self.ext = ext_mod.ExtensionApi(self.more.registry, ext_mod.Context(
+            secrets=self.host.secrets, settings=self.host.settings, set_settings=self.host.set_settings, more=self.more,
+            switching=self.switching, state_dir=self.more.base, run_job=self.run_job, key_labels=dict(KEY_LABELS),
+            log=lambda text: self.log(text)))
 
     # -- paths and small reads
     def _stack(self) -> str:
@@ -740,6 +752,7 @@ class Connector:
             switched = {k: dict(v) for k, v in self.switched.items()}
         session = self._telegram_session()
         token = self._whatsapp_token()
+        more = self.more.state()
         return {
             "keys": keys, "catalog": catalog(settings),
             "modules": csv(settings.get("MODULES", "")),
@@ -751,8 +764,32 @@ class Connector:
             "bot": {"token": bool(have.get("TELEGRAM_BOT_TOKEN")), "owner": bool(settings.get("TELEGRAM_OWNER_ID")),
                     "username": settings.get("TELEGRAM_BOT_USERNAME", "")},
             "tailnet": {"state": self.tailnet_state()},
-            "more": self.more.state(),
+            "more": more,
+            **self.extensions(more["connectors"]),
         }
+
+    def extensions(self, rows: list[dict] | None = None) -> dict:
+        """{extensions, accounts, destinations, backup} (scripts/extension_api.py), or nothing when the descriptions
+        cannot be read: the apps then use the old fields, as with an older connector."""
+        try:
+            return self.ext.overview(rows)
+        except Exception as e:  # noqa: BLE001 - the class only; the old fields still answer
+            self.log(f"extensions: the overview failed ({e.__class__.__name__})")
+            return {}
+
+    def switching(self, module: str) -> bool:
+        """The module switch running now is the one of `module` (an extension's legacy.module)."""
+        with self.lock:
+            busy = dict(self.busy) if self.busy else None
+        return bool(busy) and module in MODULES.get(busy["id"], ())
+
+    def run_job(self, job: str) -> None:
+        """Run one scheduler job now, in the background, as "Copy now" does (the next runs follow its schedule)."""
+        def run() -> None:
+            rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3",
+                                   "stack/scheduler/scheduler.py", "--once", job], timeout=12 * 3600)
+            self.log(f"run {job}: exit {rc}")
+        threading.Thread(target=run, daemon=True).start()
 
     # -- keys
     def set_keys(self, rid: str, changes: dict, by: str = "") -> dict:
@@ -869,6 +906,27 @@ class Connector:
                          "message": f"Switching {TITLES[conn]} {'on' if on else 'off'}…"}
         threading.Thread(target=self._switch, args=(conn, on, then), daemon=True).start()
         return {"started": True}
+
+    def switch_module(self, module: str, on: bool, done=None) -> None:
+        """The MODULES half of switching an extension that still has a `legacy.module` (scripts/connectors_registry.py
+        set_ext_on, the one extension standard §5.3): the connection whose modules hold it is switched as
+        `./install module add|remove` would, so going back to older code finds MODULES as the registry left it.
+        The switch runs in the background; done(ok) is called when it has finished (at once when there was nothing
+        to switch), so the registry records only what MODULES now says."""
+        conn = next((c for c, mods in MODULES.items() if module in mods), None)
+        if conn is None:
+            raise Refused(404, "unknown", "this connection has no module")
+        if (set(MODULES[conn]) <= set(csv(self.host.settings().get("MODULES", "")))) == on:
+            if done:
+                done(True)
+            return
+        self.switch(conn, on, then=(lambda ok, message: done(ok)) if done else None)
+
+    def installed_modules(self) -> set[str] | None:
+        """MODULES as this server has it now (the registry seeds a legacy extension's on-state from it, once). None
+        when instance.env has no MODULES: an empty answer there is not trusted to mean that nothing is installed."""
+        settings = self.host.settings()
+        return set(csv(settings["MODULES"])) if "MODULES" in settings else None
 
     def _switch(self, conn: str, on: bool, then) -> None:
         ok, message = False, ""
@@ -1596,6 +1654,36 @@ def make_handler(conn: Connector, token: callable):
                 return {"ok": True}
             raise Refused(404, "not_found", "not found")
 
+        def _ext(self, method: str, rest: list[str]) -> dict:
+            """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
+            ext = conn.ext
+            if not rest:
+                if method == "GET":
+                    return ext.overview()
+            elif len(rest) == 1:
+                if method == "GET":
+                    return ext.one(rest[0])
+                if method == "PUT":
+                    return ext.put(rest[0], self._body())
+            elif rest[1] == "signin" and len(rest) == 2:
+                if method == "POST":
+                    return ext.signin_start(rest[0], self._body())
+                if method == "GET":
+                    return ext.signin(rest[0])
+                if method == "DELETE":
+                    return ext.signin_cancel(rest[0])
+            elif rest[1:] == ["signin", "input"] and method == "POST":
+                return ext.signin_input(rest[0], self._body())
+            elif rest[1:3] == ["signin", "setup"] and len(rest) == 4 and method == "POST":
+                return ext.signin_setup(rest[0], rest[3], self._body())
+            elif rest[1] == "accounts" and len(rest) == 3 and method == "DELETE":
+                return ext.remove_account(rest[0], urllib.parse.unquote(rest[2]))
+            elif rest[1] == "run" and len(rest) == 3 and method == "POST":
+                return ext.run(rest[0], rest[2])
+            elif rest[1:] == ["upload"] and method == "POST":
+                return ext.upload(rest[0])
+            raise Refused(404, "not_found", "not found")
+
         def _route(self, method: str) -> None:
             want = token()
             got = self.headers.get("authorization", "")
@@ -1643,6 +1731,8 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.more.disconnect(parts[2], account))
                 if parts[:2] == ["v1", "connectors"]:
                     return self._send(200, self._connectors(method, parts[2:]))
+                if parts[:2] == ["v1", "ext"]:
+                    return self._send(200, self._ext(method, parts[2:]))
                 if parts[:2] == ["v1", "custom"]:
                     if method == "POST" and len(parts) == 2:
                         return self._send(200, conn.more.add_custom(self._body()))

@@ -1,0 +1,9 @@
+{
+  "id": "disk", "kind": "destination", "version": 1, "title": "This server's disk",
+  "blurb": "Backups on this server's own disk: quick to restore, lost with the server.",
+  "icon": {"sf": "externaldrive", "material": "hard_drive"},
+  "fields": [{"name": "path", "label": "Folder under backups", "placeholder": "repo"}],
+  "provision": ["repository", "first-backup", "test-restore"],
+  "price": {"amount": 0, "currency": "EUR", "per": "month", "includes": "Uses the disk this server already has.",
+            "checked": "2026-11-28"}
+}

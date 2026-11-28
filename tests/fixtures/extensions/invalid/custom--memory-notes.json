@@ -1,0 +1,4 @@
+{"id": "my-weather", "version": 1, "title": "My weather", "blurb": "The weather where I live.",
+ "domains": ["api.example.com"], "auth": [{"kind": "none"}],
+ "fetch": [{"id": "today", "url": "https://api.example.com/today", "every": "6h"}],
+ "memory": {"group": "cx_my_weather", "kind": "weather", "notes": ["Fed once a day."]}}

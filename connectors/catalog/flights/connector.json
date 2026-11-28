@@ -8,6 +8,8 @@
   "reads": "Searches flights for you; books nothing.",
   "multiple": false,
   "keys": ["SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],
+  "icon": {"sf": "airplane", "material": "flight"},
+  "skill": {"name": "flight-search", "keys": ["SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"], "scope": "gateway"},
   "steps": ["Get a SerpApi key (serpapi.com) for live prices, a Travelpayouts token for the cheapest days, or both.",
             "Set them in Settings ▸ Secrets."]
 }

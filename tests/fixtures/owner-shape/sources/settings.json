@@ -1,0 +1,6 @@
+{"sources": {"telegram": {"memory": true, "since": "2019-03-01", "priority": "high", "backup": true},
+             "whatsapp": {"memory": true, "priority": "normal"},
+             "gmail": {"memory": false, "priority": "low"},
+             "meetings": {"memory": true},
+             "garmin": {"memory": true}},
+ "at": 1795000000, "by": "app:example-phone"}

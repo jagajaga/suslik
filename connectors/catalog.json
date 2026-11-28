@@ -1,0 +1,296 @@
+{
+  "accounts": [],
+  "destinations": [],
+  "extensions": [
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [
+        "signin"
+      ],
+      "backup": null,
+      "blurb": "Search and read your Slack; it writes only after you approve the text.",
+      "detail": "",
+      "facets": [
+        "tools"
+      ],
+      "icon": {
+        "material": "tag",
+        "sf": "number"
+      },
+      "id": "slack",
+      "memory": null,
+      "needs": [],
+      "on": false,
+      "order": 10,
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "fields": [
+              {
+                "hint": "a-z, 0-9 and _, starting with a letter",
+                "label": "Nickname for this account",
+                "name": "label",
+                "pattern": "^[a-z][a-z0-9_]{0,15}$",
+                "placeholder": "work",
+                "secret": false
+              },
+              {
+                "hint": "starts with xoxp-",
+                "label": "User OAuth Token",
+                "name": "token",
+                "pattern": "^xoxp-[A-Za-z0-9-]{20,250}$",
+                "placeholder": "xoxp-…",
+                "secret": true
+              }
+            ],
+            "kind": "token",
+            "label": "Slack User OAuth Token",
+            "steps": [
+              "Open the link: Slack makes a small app for your workspace from Suslik's manifest.",
+              "Install it to your workspace.",
+              "In OAuth & Permissions, copy the User OAuth Token (xoxp-…) and paste it here."
+            ]
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Slack"
+    },
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [
+        "signin"
+      ],
+      "backup": null,
+      "blurb": "Your sleep, HRV, workouts and a daily health report.",
+      "detail": "",
+      "facets": [
+        "adapter",
+        "memory"
+      ],
+      "icon": {
+        "material": "monitor_heart",
+        "sf": "heart.text.square"
+      },
+      "id": "garmin",
+      "memory": {
+        "episodes": 0,
+        "on": false,
+        "ready": 0,
+        "source": "garmin"
+      },
+      "needs": [],
+      "on": false,
+      "order": 20,
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "fields": [
+              {
+                "hint": "The email you sign in to Garmin Connect with.",
+                "label": "Garmin email",
+                "name": "email",
+                "pattern": "",
+                "placeholder": "you@example.com",
+                "secret": false
+              },
+              {
+                "hint": "",
+                "label": "Garmin password",
+                "name": "password",
+                "pattern": "",
+                "placeholder": "",
+                "secret": true
+              }
+            ],
+            "kind": "form",
+            "label": "Sign in to Garmin Connect",
+            "steps": [
+              "Sign in with your Garmin Connect email and password.",
+              "If Garmin sends you a code, enter it on the next screen."
+            ]
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Garmin"
+    },
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [],
+      "backup": null,
+      "blurb": "Meetings Fireflies recorded become notes.",
+      "detail": "",
+      "facets": [
+        "skill"
+      ],
+      "icon": {
+        "material": "graphic_eq",
+        "sf": "waveform"
+      },
+      "id": "fireflies",
+      "memory": null,
+      "needs": [
+        {
+          "key": "FIREFLIES_API_KEY",
+          "label": "Fireflies API key"
+        }
+      ],
+      "on": false,
+      "order": 30,
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "fields": [],
+            "keys": [
+              "FIREFLIES_API_KEY"
+            ],
+            "kind": "keys",
+            "label": "",
+            "steps": [
+              "In Fireflies, open Integrations ▸ Fireflies API and copy the API key.",
+              "Set it in Settings ▸ Secrets."
+            ]
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Fireflies"
+    },
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [],
+      "backup": null,
+      "blurb": "Live flight prices and the cheapest days to fly.",
+      "detail": "",
+      "facets": [
+        "skill"
+      ],
+      "icon": {
+        "material": "flight",
+        "sf": "airplane"
+      },
+      "id": "flights",
+      "memory": null,
+      "needs": [
+        {
+          "key": "SERPAPI_KEY",
+          "label": "SerpApi key"
+        },
+        {
+          "key": "TRAVELPAYOUTS_TOKEN",
+          "label": "Travelpayouts API token"
+        }
+      ],
+      "on": false,
+      "order": 40,
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "fields": [],
+            "keys": [
+              "SERPAPI_KEY",
+              "TRAVELPAYOUTS_TOKEN"
+            ],
+            "kind": "keys",
+            "label": "",
+            "steps": [
+              "Get a SerpApi key (serpapi.com) for live prices, a Travelpayouts token for the cheapest days, or both.",
+              "Set them in Settings ▸ Secrets."
+            ]
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Flight prices"
+    },
+    {
+      "account": null,
+      "accounts": [],
+      "actions": [
+        "signin"
+      ],
+      "backup": null,
+      "blurb": "Your sleep, readiness and activity, and how they trend.",
+      "detail": "",
+      "facets": [
+        "fetch",
+        "memory"
+      ],
+      "icon": {
+        "material": "radio_button_unchecked",
+        "sf": "circle.dotted"
+      },
+      "id": "oura",
+      "memory": {
+        "episodes": 0,
+        "on": false,
+        "ready": 0,
+        "source": "cx-oura"
+      },
+      "needs": [],
+      "on": false,
+      "order": 50,
+      "runs": [],
+      "settings": [],
+      "signin": {
+        "login": null,
+        "ways": [
+          {
+            "fields": [],
+            "kind": "oauth2",
+            "label": "Sign in with Oura",
+            "steps": [
+              "Register an Oura API application at cloud.ouraring.com/oauth/applications.",
+              "Set its redirect address to the one Suslik shows, then paste the client id and secret in Settings ▸ Secrets."
+            ]
+          },
+          {
+            "fields": [
+              {
+                "hint": "Make one at cloud.ouraring.com/personal-access-tokens.",
+                "label": "Personal access token",
+                "name": "token",
+                "pattern": "^[A-Za-z0-9_-]{20,200}$",
+                "placeholder": "ABCDEFGHIJKLMNOPQRSTUVWX",
+                "secret": true
+              }
+            ],
+            "kind": "token",
+            "label": "Use a personal token",
+            "steps": []
+          }
+        ]
+      },
+      "source": "builtin",
+      "state": "off",
+      "stores": [],
+      "title": "Oura"
+    }
+  ],
+  "v": 1
+}

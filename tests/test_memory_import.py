@@ -262,6 +262,17 @@ def test_connectors_with_memory_on_are_sources_of_the_import(tmp_path, monkeypat
     assert mi.job_of("cx-oura") == "connectors-feed" and mi.job_of("telegram") == "telegram-incremental"
 
 
+def test_the_v2_registry_is_read_by_its_connectors_list_and_a_bare_list_is_v1(tmp_path, monkeypatch):
+    """registry.json v2 is {v, extensions, connectors}; a server not yet updated still writes the bare v1 list."""
+    entries = [_entry("oura", True), _entry("my-weather", False)]
+    _registry(tmp_path, monkeypatch, {"v": 2, "extensions": [{"id": "graph", "on": True}], "connectors": entries})
+    assert [e["id"] for e in mi.connector_registry()] == ["oura", "my-weather"]
+    _registry(tmp_path, monkeypatch, entries)
+    assert [e["id"] for e in mi.connector_registry()] == ["oura", "my-weather"]
+    _registry(tmp_path, monkeypatch, {"v": 2, "connectors": "junk"})
+    assert mi.connector_registry() == []
+
+
 def test_a_connector_counts_toward_the_same_cap_and_pauses_with_it(tmp_path, monkeypatch):
     _registry(tmp_path, monkeypatch, [_entry("oura", True)])
     s = {**KEY, "MODULES": "suslik", "MEMORY_IMPORT_CAP": "1/day"}

@@ -366,6 +366,25 @@ def test_a_create_that_timed_out_is_removed_by_its_name(paths):
     assert len(docker.removed) == 1 and docker.removed[0].startswith("cx-run-oura-")
 
 
+def test_every_docker_call_of_a_run_waits_as_long_as_a_busy_daemon_takes():
+    """Creating the container is the daemon's heaviest call (it lays out the container's root): on a box under load it
+    answers in more than a minute, so it waits as long as start, inspect, kill and remove do (SLOW_CALL_S)."""
+    docker = orch.Docker("tcp://127.0.0.1:9")
+    seen = []
+
+    def request(method, path, body=None, timeout=60):
+        seen.append((method, path.split("?")[0], timeout))
+        return (201, {"Id": "c1"}) if path.startswith("/containers/create") else (204, {})
+    docker.request = request
+    assert docker.create("cx-run-oura-1", {}) == "c1"
+    docker.start("c1")
+    docker.inspect_state("c1")
+    docker.kill("c1")
+    docker.remove("c1")
+    docker.leftovers()
+    assert [s for s in seen if s[2] < orch.SLOW_CALL_S] == []
+
+
 def test_remove_tries_again_when_the_daemon_is_too_busy_to_answer():
     docker = orch.Docker("tcp://127.0.0.1:9")
     answers = [TimeoutError("timed out"), (500, None), (204, None)]
@@ -913,3 +932,119 @@ def test_what_the_sandbox_writes_is_readable_by_the_trusted_side(tmp_path):
     path = tmp_path / "x" / "status.json"
     out.write_json(path, {"a": 1})
     assert oct(path.stat().st_mode & 0o777) == "0o644"
+
+
+# ── a store another reader expects is a description field (`publish`), not a connector's id ────────
+def _publishing_catalog(tmp_path, paths, publish):
+    """A catalog holding one copy of a real connector under the id keepsake, with `publish` and a memory source."""
+    import dataclasses
+    import shutil
+    cat = tmp_path / "catalog"
+    shutil.copytree(os.path.join(paths.catalog, "oura"), cat / "keepsake")
+    d = json.loads((cat / "keepsake" / "connector.json").read_text())
+    d["id"] = "keepsake"
+    d["memory"] = {"group": "cx_keepsake", "kind": "note"}
+    if publish:
+        d["publish"] = publish
+    (cat / "keepsake" / "connector.json").write_text(json.dumps(d))
+    return dataclasses.replace(paths, catalog=str(cat), setting_dirs={"KEEPSAKE_DIR": str(tmp_path / "reader")})
+
+
+def _store_writer(content=b"store-bytes"):
+    play = status_writer()
+
+    def go(body):
+        play(body)
+        out = [b.split(":")[0] for b in body["HostConfig"]["Binds"] if b.endswith(":/out:rw")][0]
+        with open(os.path.join(out, "store.sqlite"), "wb") as f:
+            f.write(content)
+    return go
+
+
+def test_a_connector_with_publish_is_handed_its_file_and_published_like_garmin(paths, tmp_path, monkeypatch):
+    paths = _publishing_catalog(tmp_path, paths, [{"from": "store.sqlite", "to": {"setting": "KEEPSAKE_DIR", "default": "data:keepsake"}}])
+    reader = tmp_path / "reader"
+    reader.mkdir()
+    (reader / "keepsake.sqlite").write_bytes(b"the reader's last copy")
+    calls = []
+    hand, publish = orch.hand_in_store, orch.publish_store
+    monkeypatch.setattr(orch, "hand_in_store", lambda *a, **k: calls.append("hand_in") or hand(*a, **k))
+    monkeypatch.setattr(orch, "publish_store", lambda *a, **k: calls.append("publish") or publish(*a, **k))
+    orch.Vault(paths.key, paths.root).seal("keepsake", "token", SECRET.encode())
+    assert orch.run("keepsake", reason="test", env=env_for(paths, docker=FakeDocker(on_run=_store_writer()))).state == "ok"
+    assert calls == ["hand_in", "publish"]
+    assert (reader / "keepsake.sqlite").read_bytes() == b"store-bytes"
+    assert (tmp_path / "state" / "connectors" / "keepsake" / "state" / "host.sqlite").read_bytes() == b"the reader's last copy"
+    assert json.loads((reader / "sync-status.json").read_text())["result"] == "ok"
+
+
+def test_a_connector_without_publish_is_never_handed_or_published(paths, tmp_path, monkeypatch):
+    paths = _publishing_catalog(tmp_path, paths, None)
+    monkeypatch.setattr(orch, "hand_in_store", lambda *a, **k: pytest.fail("handed in"))
+    monkeypatch.setattr(orch, "publish_store", lambda *a, **k: pytest.fail("published"))
+    orch.Vault(paths.key, paths.root).seal("keepsake", "token", SECRET.encode())
+    assert orch.run("keepsake", reason="test", env=env_for(paths, docker=FakeDocker(on_run=_store_writer()))).state == "ok"
+    assert not (tmp_path / "reader").exists()
+
+
+def test_the_pause_asks_for_the_source_the_description_names(paths, tmp_path):
+    asked = []
+    withsrc = _publishing_catalog(tmp_path, paths, None)
+    d = json.loads((tmp_path / "catalog" / "keepsake" / "connector.json").read_text())
+    d["memory"] = {"source": "my-feed"}
+    (tmp_path / "catalog" / "keepsake" / "connector.json").write_text(json.dumps(d))
+    env = env_for(withsrc, paused=lambda source: asked.append(source) or False)
+    env.is_paused("keepsake")
+    env.is_paused("oura")
+    assert asked == ["my-feed", "cx-oura"]
+
+
+def test_an_old_login_is_found_for_a_connector_that_publishes_a_store(paths, tmp_path):
+    paths = _publishing_catalog(tmp_path, paths, [{"from": "store.sqlite", "to": {"setting": "KEEPSAKE_DIR", "default": "data:keepsake"}}])
+    assert orch.old_login(paths) == []
+    legacy = os.path.join(os.path.dirname(paths.root), "keepsake")
+    os.makedirs(legacy)
+    open(os.path.join(legacy, "credentials.json"), "w").close()
+    assert orch.old_login(paths) == ["keepsake"]
+
+
+def test_a_publish_directory_without_its_setting_is_the_default_the_description_names(tmp_path):
+    garmin = json.load(open(os.path.join(ROOT, "connectors/catalog/garmin/connector.json")))["publish"][0]["to"]
+    repo = tmp_path / "checkout"
+    (repo / "config").mkdir(parents=True)
+    import shutil
+    shutil.copytree(os.path.join(ROOT, "connectors", "catalog", "garmin"), repo / "connectors" / "catalog" / "garmin")
+    # nothing sets either setting: the checkout's own openclaw directory, then garmin under it
+    p = orch.Paths.from_env({"MYBOT_ROOT": str(repo), "MYBOT_STATE_DIR": str(tmp_path / "state")})
+    assert p.place(garmin) == str(repo / "openclaw" / "garmin")
+    # the instance's setting for the directory it sits under
+    (repo / "config" / "instance.env").write_text('OPENCLAW_CONFIG_DIR="/home/example/assistant"\n')
+    assert orch.Paths.from_env({"MYBOT_ROOT": str(repo)}).place(garmin) == "/home/example/assistant/garmin"
+    # the environment's wins over the instance's
+    assert orch.Paths.from_env({"MYBOT_ROOT": str(repo), "OPENCLAW_CONFIG_DIR": "/srv/example/oc"}).place(garmin) == "/srv/example/oc/garmin"
+    # the store's own setting wins over every default
+    env = {"MYBOT_ROOT": str(repo), "OPENCLAW_CONFIG_DIR": "/srv/example/oc", "GARMIN_DATA_DIR": "/srv/example/skill"}
+    assert orch.Paths.from_env(env).place(garmin) == "/srv/example/skill"
+    assert orch.Paths.from_env({"MYBOT_ROOT": str(repo)}).place({"setting": "UNSET_DIR", "default": "setting:UNKNOWN_DIR/x"}) is None
+
+
+def test_the_tick_runs_a_publishing_connector_under_its_own_id(paths, tmp_path):
+    paths = _publishing_catalog(tmp_path, paths, [{"from": "store.sqlite", "to": {"setting": "KEEPSAKE_DIR", "default": "data:keepsake"}}])
+    os.makedirs(f"{paths.root}/keepsake")
+    open(f"{paths.root}/keepsake/on", "w").close()
+    orch.Vault(paths.key, paths.root).seal("keepsake", "token", SECRET.encode())
+    asked = []
+    docker = FakeDocker(on_run=_store_writer(b"ticked"))
+    done = orch.tick(env_for(paths, docker=docker, paused=lambda source: asked.append(source) or False))
+    assert [(c, r.state) for c, r in done] == [("keepsake", "ok")]
+    assert set(asked) == {"cx-keepsake"} and len(docker.created) == 1
+    assert (tmp_path / "reader" / "keepsake.sqlite").read_bytes() == b"ticked"
+    assert os.path.isfile(os.path.join(os.path.dirname(paths.root), "keepsake", "sync.lock"))
+
+
+def test_paths_keep_only_the_settings_the_catalogs_locations_name(tmp_path):
+    env = {"MYBOT_ROOT": ROOT, "MYBOT_STATE_DIR": str(tmp_path), "GARMIN_DATA_DIR": "/srv/example/skill",
+           "OPENCLAW_CONFIG_DIR": "/srv/example/oc", "UNRELATED_TOKEN": "not-held", "HOME": "/home/example"}
+    held = orch.Paths.from_env(env).environ
+    assert held["GARMIN_DATA_DIR"] == "/srv/example/skill" and held["OPENCLAW_CONFIG_DIR"] == "/srv/example/oc"
+    assert "UNRELATED_TOKEN" not in held and "HOME" not in held and "MYBOT_ROOT" not in held

@@ -1,0 +1,22 @@
+{
+  "spec": {
+    "memory": {
+      "job": null,
+      "exact": true
+    }
+  },
+  "view": {
+    "memory": {
+      "feed": false
+    },
+    "notes": [
+      "Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."
+    ]
+  },
+  "health": null,
+  "bucket": {
+    "label": "Other namespaces",
+    "days": null
+  },
+  "memoryImport": null
+}

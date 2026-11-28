@@ -1,0 +1,54 @@
+{
+  "spec": {
+    "memory": {
+      "job": "connectors-feed",
+      "lock": ".connectors-incremental.lock",
+      "namespaces": [
+        "cx_garmin"
+      ],
+      "state": [
+        "connectors-feeder-state-garmin.json"
+      ]
+    },
+    "backup": {
+      "job": "garmin-sync",
+      "schedule": "every 30 minutes",
+      "unit": "garmin-sync"
+    }
+  },
+  "view": {
+    "memory": {
+      "feed": true
+    },
+    "backup": {
+      "word": "sync"
+    },
+    "connection": "more:garmin",
+    "connectionTitle": "Garmin",
+    "notes": [
+      "Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on."
+    ]
+  },
+  "viewUnlisted": {
+    "backup": {
+      "word": "sync"
+    },
+    "notes": [
+      "Not fed into memory: Suslik reads health numbers directly."
+    ]
+  },
+  "health": {
+    "id": "garmin",
+    "label": "Garmin",
+    "module": "extra",
+    "graph": [],
+    "vault": null,
+    "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.",
+    "days": null
+  },
+  "bucket": null,
+  "memoryImport": [
+    "suslik",
+    "connectors-feed"
+  ]
+}

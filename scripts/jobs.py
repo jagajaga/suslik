@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The jobs manifest (config/jobs.toml): one definition of every periodic job.
+"""The jobs manifest (config/jobs.toml): one definition of every periodic job of the platform, plus the jobs
+generated from the extensions' descriptions (scripts/extension_gen.py; load_all).
 
-    jobs.py list [--all]       the jobs this installation runs (module on, runner = scheduler)
+    jobs.py list [--all]       the jobs this installation runs (module or extension on, runner = scheduler)
     jobs.py check-systemd      compare the manifest with deploy/systemd/ and the installed units
     jobs.py crontab            the same schedule as crontab lines (for reading; nothing uses it)
 
 Library for stack/scheduler/scheduler.py, scripts/healthcheck.py and tests/test_jobs_manifest.py.
 Schedules are cron lines or intervals; systemd calendar expressions are parsed here only to
-compare a unit with its manifest entry. Stdlib only (tomllib: Python 3.11+).
+compare a unit with its manifest entry. Stdlib only (tomllib: Python 3.11+); the generated jobs read the
+registry's own modules (scripts/connectors_registry.py, scripts/sources.py), imported only when asked for.
 """
 from __future__ import annotations
 
@@ -25,6 +27,9 @@ MANIFEST = os.path.join(ROOT, "config", "jobs.toml")
 UNIT_DIR = os.path.join(ROOT, "deploy", "systemd")
 # A module that is always on; every other one must be named in MODULES (config/instance.env).
 ALWAYS_ON = {"core"}
+# The module of a job generated from an extension's description (scripts/extension_gen.py): ext:<id>. It runs while
+# the registry has that extension on, not by MODULES.
+EXT_PREFIX = "ext:"
 DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 SPAN_UNITS = {"": 1, "s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
 KNOWN = {"module", "cron", "every", "run", "cwd", "keep_going", "timeout", "jitter", "catch_up",
@@ -193,6 +198,13 @@ class Job:
         return max(gaps) * 60
 
 
+class ExtensionJob(Job):
+    """A job generated from a description: exactly a Job (the same fields, so a migrated job is field by field the
+    entry it replaces), plus the memory source whose pause stops it. `paused_by` is not a field: None for a run that
+    does not feed memory."""
+    paused_by: str | None = None
+
+
 def _job(name: str, raw: dict) -> Job:
     unknown = set(raw) - KNOWN
     if unknown:
@@ -229,10 +241,111 @@ def retired(path: str = MANIFEST) -> list[str]:
         return list(tomllib.load(f).get("retired", {}).get("units", []))
 
 
-def active(jobs: dict[str, Job], modules: set[str], runner: str = "scheduler") -> dict[str, Job]:
-    """The jobs one runner starts: module switched on and runner matches."""
+def load_all(path: str | os.PathLike = MANIFEST, cat=None, *, base: dict[str, Job] | None = None,
+             strict: bool = True, refused: list[str] | None = None) -> dict[str, Job]:
+    """The manifest's jobs (`base`, when already loaded from `path`) and the ones generated from the descriptions in
+    `cat` (a connectors_registry.Catalogue; None: the checkout's own). Strict: a generated job that cannot be made,
+    or takes a name the manifest has, raises ManifestError. Otherwise only that job (or that description's jobs) is
+    left out, the manifest's wins, and `refused` gets a line saying so."""
+    import extension_gen
+    if cat is None:
+        import connectors_registry
+        cat = connectors_registry.catalogue(connectors_registry.Roots())
+    base = load(path) if base is None else base
+    try:
+        generated = extension_gen.jobs(cat, taken=frozenset(base), strict=strict, refused=refused)
+    except ManifestError as e:
+        raise ManifestError(f"generated jobs for {os.path.basename(path)}: {e}") from None
+    return {**base, **generated}
+
+
+def active(jobs: dict[str, Job], modules: set[str], runner: str = "scheduler", ext_on: frozenset[str] = frozenset(),
+           paused: frozenset[str] = frozenset()) -> dict[str, Job]:
+    """The jobs one runner starts: runner matches, and the module is switched on; for an ext:<id> job, the extension
+    is in `ext_on` (the registry's) and, for a run that feeds memory, its source is not in `paused`."""
     on = set(modules) | ALWAYS_ON
-    return {n: j for n, j in jobs.items() if j.module in on and j.runner == runner}
+
+    def runs(j: Job) -> bool:
+        if j.module.startswith(EXT_PREFIX):
+            source = getattr(j, "paused_by", None)
+            return j.module[len(EXT_PREFIX):] in ext_on and (source is None or source not in paused)
+        return j.module in on
+    return {n: j for n, j in jobs.items() if runs(j) and j.runner == runner}
+
+
+# ----------------------------------------------------------------------------- the registry's side
+
+_said: set[str] = set()           # the lines said about the generated jobs, until they are no longer true
+
+
+def _report(lines: list[str]) -> None:
+    """Say each line once while it holds, and once when it no longer does."""
+    for line in lines:
+        if line not in _said:
+            print(f"jobs: {line}", file=sys.stderr)
+    for line in sorted(_said - set(lines)):
+        print(f"jobs: resolved: {line}", file=sys.stderr)
+    _said.clear()
+    _said.update(lines)
+
+
+def registry_state(root: str | None = None, roots=None):
+    """(catalogue, ids of the extensions that are on) as the scheduler reads the registry: root is
+    MYBOT_STATE_DIR/connectors. It does not know MODULES, so it never seeds a legacy extension's on-state (the
+    connector service does) and reads its on file as it is."""
+    import connectors_registry as cr
+    paths = cr.orch.Paths.from_env()
+    reg = cr.Registry(root or paths.root, paths.catalog, roots=roots, modules=None, switch=None)
+    cat = reg.catalogue()
+    return cat, frozenset(e["id"] for e in cat.extensions if reg.ext_on(e["id"], cat))
+
+
+def paused_sources() -> frozenset[str]:
+    """The memory sources the owner paused on the Memory page (scripts/sources.py: feeding into memory off). A
+    settings file that cannot be read pauses nothing, as everywhere else (the feeders' own guard still asks)."""
+    try:
+        import sources
+        return frozenset(sid for sid, c in sources.settings().items() if not c["memory"])
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
+def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], frozenset[str], list[str]]:
+    """Every job, the extensions that are on, and what keeps generated jobs out (said once, see _report): a registry
+    that cannot be read leaves the manifest's jobs only; a description that is refused, or whose jobs cannot be
+    made, leaves out its own; a name that clashes leaves out that job. The platform's jobs keep running."""
+    path = MANIFEST if path is None else path
+    base = load(path)
+    problems: list[str] = []
+    try:
+        cat, on = registry_state()
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"the extension registry cannot be read ({type(e).__name__}: {e}); no generated jobs")
+        _report(problems)
+        return base, frozenset(), problems
+    problems += list(getattr(cat, "refused", []))
+    try:
+        every = load_all(path, cat, base=base, strict=False, refused=problems)
+    except Exception as e:  # noqa: BLE001 — an unexpected failure while generating: the manifest's jobs only
+        problems.append(f"the generated jobs cannot be made ({type(e).__name__}: {e}); no generated jobs")
+        every, on = base, frozenset()
+    _report(problems)
+    return every, on, problems
+
+
+def known(path: str | os.PathLike | None = None) -> dict[str, Job]:
+    """Every job there is, whether on or not: the manifest's and the generated ones."""
+    return _with_extensions(path)[0]
+
+
+def running(modules: set[str], runner: str = "scheduler", path: str | os.PathLike | None = None,
+            problems: list[str] | None = None) -> dict[str, Job]:
+    """The jobs `runner` starts now: the manifest's by MODULES, the generated ones by the registry and the pauses.
+    `problems` gets a line for each generated job, or description, left out (the health monitor reports them)."""
+    every, on, left_out = _with_extensions(path)
+    if problems is not None:
+        problems += left_out
+    return active(every, modules, runner, ext_on=on, paused=paused_sources())
 
 
 # ----------------------------------------------------------------------------- systemd comparison
@@ -376,9 +489,9 @@ def _modules() -> set[str]:
 
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else "list"
-    jobs = load()
+    jobs = known()
     if cmd == "list":
-        shown = jobs if "--all" in argv else active(jobs, _modules())
+        shown = jobs if "--all" in argv else running(_modules())
         for j in shown.values():
             when = f"every {j.every}s" if j.every else "; ".join(j.cron)
             print(f"{j.name:22} {j.module:10} {j.runner:9} {when}")

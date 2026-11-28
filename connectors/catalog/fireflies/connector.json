@@ -8,6 +8,8 @@
   "reads": "Reads your Fireflies transcripts.",
   "multiple": false,
   "keys": ["FIREFLIES_API_KEY"],
+  "icon": {"sf": "waveform", "material": "graphic_eq"},
+  "skill": {"keys": ["FIREFLIES_API_KEY"], "scope": "meetings"},
   "link": {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"},
   "steps": ["In Fireflies, open Integrations ▸ Fireflies API and copy the API key.", "Set it in Settings ▸ Secrets."]
 }

@@ -1,0 +1,1 @@
+{"id": "graph", "version": 1, "title": "Memory graph", "blurb": "What the assistant remembers.", "stores": [{"name": "graph", "what": "The memory graph", "at": "data:graph"}], "backup": {"stores": ["graph"], "consistency": "snapshot"}, "runs": [{"id": "snapshot", "run": ["scripts/graph-snapshot.sh"]}]}

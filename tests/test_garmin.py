@@ -121,12 +121,8 @@ from connector_vault import Vault  # noqa: E402
 
 def assert_no_bytes(root, secret: bytes):
     """Every file under root (sealed blobs, backups, temporaries, tokens, stores) must be free of the secret's bytes."""
-    found = []
-    for d, _, files in os.walk(root):
-        for f in files:
-            p = os.path.join(d, f)
-            if not os.path.islink(p) and secret in open(p, "rb").read():
-                found.append(os.path.relpath(p, root))
+    from extension_guards import files_holding          # G10's scan (tests/extension_guards.py)
+    found = files_holding(root, secret)
     assert not found, f"the secret is on disk in {found}"
 
 
@@ -267,7 +263,7 @@ def stack(tmp_path, monkeypatch):
                        catalog=os.path.join(ROOT, "connectors/catalog"), image="bot/scheduler:t", project="bot",
                        proxy_url="http://cx-egress:3128", control="/nonexistent", key=str(key),
                        secrets_env=str(tmp_path / "secrets.env"), docker_host="tcp://127.0.0.1:1",
-                       garmin_dir=str(tmp_path / "openclaw" / "garmin"))
+                       setting_dirs={"GARMIN_DATA_DIR": str(tmp_path / "openclaw" / "garmin")})
     vault = SpyVault(str(key), str(root))
     box = Sandbox()
     env = orch.Env(paths, docker=box, control=Control(), vault=vault)

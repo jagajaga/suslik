@@ -22,6 +22,13 @@ A container on the connector sandbox network (or labelled as a connector run) mu
 sandbox shape (Policy.sandbox_ok): read-only root, user 65534, limits, one network, only its own
 connector's directories and the engine, read-only where they must be.
 
+A container labelled as an extension's (`suslik.extension=<id>`) must have the extension shape
+(Policy.extension_ok, docs: the one extension standard §8.1, D8): read-only root, /tmp not executable,
+the sandbox's user (the installation's own only when it binds a vault store), no capability, no
+docker socket, cx-sandbox (and edge only for a service with an inbound path), binds only of its own
+stores, the exports it reads (read-only) and its own key files, no declared key in its environment,
+and limits within those of a job or a service. Its stores are read from registry.json.
+
 Everything else is answered 403 and logged (method, path and the reason, which names a refused
 mount's source: a path, never a value).
 
@@ -75,10 +82,47 @@ SANDBOX_ENGINE_TARGET = "/app/connectors/"
 # definition: any `<name>.py` of its own directory, read-only, at /def/<name>.py.
 SANDBOX_MODULE = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
 
+# An extension's own containers (the one extension standard §8.1): its jobs, and its service (the container compose
+# makes for the service its description names). Limits: (memory bytes, nano-CPUs, processes, words for a refusal).
+EXTENSION_LABEL = "suslik.extension"
+COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
+COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
+EXTENSION_INBOUND_NETWORK = "edge"
+EXTENSION_LIMITS = {"job": (2 * 1024 ** 3, 2_000_000_000, 256, "2 GB, 2 CPU and 256 processes"),
+                    "service": (4 * 1024 ** 3, 2_000_000_000, 512, "4 GB, 2 CPU and 512 processes")}
+EXTENSION_SECRET_TARGET = "/run/secrets/"
+EXTENSION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
+COMPOSE_ONEOFF_LABEL = "com.docker.compose.oneoff"
+NETWORK_NAME = "network-name"            # labels_of(NETWORK_NAME, id) -> {"Name": the network's own name}
+
+
+def tmp_ok(tmpfs) -> bool:
+    """No memory-backed directory but /tmp, and /tmp (when there) mounted noexec (its options, parsed)."""
+    if not tmpfs:
+        return True
+    if not isinstance(tmpfs, dict) or set(tmpfs) - {"/tmp"}:
+        return False
+    return "noexec" in [o.strip() for o in str(tmpfs["/tmp"]).split(",")]
+
+
+def registry_extensions(path: str):
+    """A reader of registry.json's `extensions` (v2), read at each call: the list, or None when the file is missing,
+    unreadable or not v2 (no extension container is then allowed)."""
+    def read():
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            return None
+        entries = doc.get("extensions") if isinstance(doc, dict) else None
+        return entries if isinstance(entries, list) else None
+    return read
+
 
 class Policy:
     def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = (),
-                 connectors_root: str = "", engine_paths: list[str] = ()):
+                 connectors_root: str = "", engine_paths: list[str] = (), extensions=None, puid: str = "",
+                 ext_secrets: str = ""):
         if not project:
             raise ValueError("project name is required")
         self.project = project
@@ -90,6 +134,11 @@ class Policy:
         # the comparison miss
         self.connectors_root = self.realpath(os.path.normpath(connectors_root)) if connectors_root else ""
         self.engine_paths = [self.realpath(os.path.normpath(p)) for p in engine_paths if p]
+        # the extensions (registry.json's entries, read per call; None: no extension container is allowed), the
+        # installation's own user:group (a container that binds a vault store runs as it), and STATE_DIR/secrets
+        self.extensions = extensions
+        self.puid = puid
+        self.ext_secrets = self.realpath(os.path.normpath(ext_secrets)) if ext_secrets else ""
 
     # -- pieces -------------------------------------------------------------------------
     def own(self, labels) -> bool:
@@ -152,6 +201,12 @@ class Policy:
             if kind == "bind" and self.bind_ok(source):
                 continue
             return f"mount outside the installation's directories: {source[:200]}"
+        entries = self._entries()
+        why = self.live_ok(body, hc, entries)
+        if why:
+            return why
+        if EXTENSION_LABEL in (body.get("Labels") or {}):
+            return self.extension_ok(body, hc, entries)
         return self.sandbox_ok(body, hc)
 
     def sandbox_ok(self, body: dict, hc: dict) -> str:
@@ -190,8 +245,7 @@ class Policy:
             return "a connector sandbox has only the binds of its own directory"
         if body.get("Volumes") or body.get("ExposedPorts"):
             return "a connector sandbox has only the binds of its own directory"
-        tmpfs = hc.get("Tmpfs") or {}
-        if not isinstance(tmpfs, dict) or set(tmpfs) - {"/tmp"} or "noexec" not in str(tmpfs.get("/tmp", "noexec")):
+        if not tmp_ok(hc.get("Tmpfs")):
             return "a connector sandbox has /tmp, not executable, and no other memory-backed directory"
         for bind in hc.get("Binds") or []:
             parts = str(bind).split(":")
@@ -213,6 +267,231 @@ class Policy:
         if want is None and SANDBOX_MODULE.fullmatch(leaf):
             want = (f"/def/{leaf}", True)
         return want is not None and target == want[0] and mode == ("ro" if want[1] else "rw")
+
+    # -- an extension's containers (§8.1, §8.2) ------------------------------------------
+    def _entries(self):
+        """registry.json's extensions, read once for the request being decided (None: not configured, or unreadable)."""
+        return self.extensions() if self.extensions is not None else None
+
+    def _extension(self, labels, entries) -> tuple[dict | None, str]:
+        """(registry entry, '') of the catalog extension a container's label names, else (None, the reason)."""
+        if self.extensions is None:
+            return None, "extension containers are not configured (PROXY_CONNECTORS_ROOT)"
+        if entries is None:
+            return None, "an extension container needs the registry (registry.json), which does not read"
+        eid = str((labels or {}).get(EXTENSION_LABEL) or "")
+        if not EXTENSION_ID.fullmatch(eid):
+            return None, "an extension container names its extension"
+        entry = next((e for e in entries if isinstance(e, dict) and e.get("id") == eid), None)
+        if entry is None or entry.get("place") != "catalog":
+            return None, "an extension container is a catalog extension's that the registry lists"
+        return entry, ""
+
+    def _allowed_networks(self, entry: dict) -> set[str]:
+        nets = {SANDBOX_NETWORK}
+        if (entry.get("service") or {}).get("inbound"):
+            nets.add(EXTENSION_INBOUND_NETWORK)
+        return nets
+
+    def _real(self, path: str) -> str:
+        return self.realpath(os.path.normpath(path))
+
+    @staticmethod
+    def _under(real: str, base: str) -> bool:
+        return real == base or real.startswith(base.rstrip("/") + "/")
+
+    def _store_roots(self, entry: dict) -> list[tuple[str, dict]]:
+        """(resolved path, store) of an entry's stores that may be bound: a path that resolves, absolute, and neither
+        equal to nor holding a bind root, the connectors' root or the key files (a store that broad is no boundary)."""
+        out = []
+        broad = [*self.roots, self.connectors_root, self.ext_secrets]
+        for s in entry.get("stores") or []:
+            path = s.get("path") if isinstance(s, dict) else None
+            if not isinstance(path, str) or not path.startswith("/") or ".." in path.split("/"):
+                continue
+            real = self._real(path)
+            if any(b and self._under(self._real(b) if b in self.roots else b, real) for b in broad):
+                continue
+            out.append((real, s))
+        return out
+
+    def _others_hold(self, real: str, mine: str, entry: dict, entries: list, read_only: bool) -> bool:
+        """Whether `real` (inside the bound store `mine`) is also inside a store of another extension, other than a
+        platform part's tree that holds `mine` whole and an export it reads (read-only)."""
+        eid = entry["id"]
+        for other in entries:
+            if not isinstance(other, dict) or other.get("id") == eid:
+                continue
+            for s in other.get("stores") or []:
+                path = s.get("path") if isinstance(s, dict) else None
+                if not isinstance(path, str) or not path.startswith("/"):
+                    continue
+                theirs = self._real(path)
+                if not self._under(real, theirs):
+                    continue
+                if other.get("place") == "platform" and theirs != mine and self._under(mine, theirs):
+                    continue                    # a platform tree around the store (the vault around a vault folder)
+                if read_only and self._exported_to(eid, other, s):
+                    continue
+                return True
+        return False
+
+    @staticmethod
+    def _exported_to(eid: str, other: dict, store: dict) -> bool:
+        """Whether `other` (a catalog or platform extension) exports `store` to the extension `eid`."""
+        if other.get("place") not in ("catalog", "platform"):
+            return False
+        return any(e.get("store") == store.get("name") and eid in [str(r).split(":")[0] for r in e.get("readers") or []]
+                   for e in other.get("exports") or [] if isinstance(e, dict))
+
+    def _bind_ok(self, entry: dict, entries: list, source: str, target: str, read_only: bool) -> str:
+        """'' when an extension's container may have this bind, else the reason: its own key file at /run/secrets/<KEY>
+        (read-only); else a place inside one of its own stores or a store another extension exports to it (read-only),
+        and inside no other extension's store, no other extension's connectors directory and no sealed/ directory."""
+        if not source.startswith("/") or ".." in source.split("/"):
+            return "not its own"
+        real = self._real(source)
+        eid = entry["id"]
+        if self.ext_secrets and self._under(real, self.ext_secrets):
+            key = os.path.basename(real)
+            ok = read_only and os.path.dirname(real) == os.path.join(self.ext_secrets, f"ext-{eid}") \
+                and key in (entry.get("keys") or []) and target == EXTENSION_SECRET_TARGET + key
+            return "" if ok else "not its own (a key file of another, or writable)"
+        if "sealed" in real.split("/"):
+            return "not its own (a sealed directory)"
+        if self.connectors_root and self._under(real, self.connectors_root):
+            rest = real[len(self.connectors_root):].strip("/").split("/")
+            if rest[0] != eid:
+                return "not its own (another extension's directory)"
+        for mine, _ in self._store_roots(entry):
+            if self._under(real, mine):
+                return "not its own (inside another extension's store)" \
+                    if self._others_hold(real, mine, entry, entries, read_only) else ""
+        if read_only:
+            for other in entries:
+                if not isinstance(other, dict) or other.get("id") == eid:
+                    continue
+                for theirs, s in self._store_roots(other):
+                    if self._under(real, theirs) and self._exported_to(eid, other, s) \
+                            and not self._others_hold(real, theirs, other, [e for e in entries if e is not entry], True):
+                        return ""
+        return "not its own"
+
+    def live_ok(self, body: dict, hc: dict, entries) -> str:
+        """§8.2.1: a `live` store (a service's session) is bound into its own extension's containers only."""
+        if not entries:
+            return ""
+        mine = str((body.get("Labels") or {}).get(EXTENSION_LABEL) or "")
+        sources = [str(b).split(":")[0] for b in hc.get("Binds") or []]
+        sources += [str(m.get("Source") or "") for m in hc.get("Mounts") or [] if m.get("Type") == "bind"]
+        for source in sources:
+            if not source.startswith("/"):
+                continue
+            real = self._real(source)
+            for e in entries:
+                if not isinstance(e, dict) or e.get("id") == mine:
+                    continue
+                for s in e.get("stores") or []:
+                    path = s.get("path") if isinstance(s, dict) else None
+                    if s.get("seal") == "live" and isinstance(path, str) and path.startswith("/") \
+                            and (self._under(real, self._real(path)) or self._under(self._real(path), real)):
+                        return f"a live store of {e.get('id')} is bound only into its own containers: {source[:200]}"
+        return ""
+
+    def extension_ok(self, body: dict, hc: dict, entries=None) -> str:
+        """'' when a container labelled as an extension's has the extension shape (§8.1), else the reason."""
+        labels = body.get("Labels") or {}
+        if SANDBOX_LABEL in labels:
+            return "a container is a connector sandbox or an extension's, not both"
+        entries = self._entries() if entries is None else entries
+        entry, why = self._extension(labels, entries)
+        if entry is None:
+            return why
+        service = entry.get("service") or {}
+        kind = "service" if (service.get("name") and labels.get(COMPOSE_SERVICE_LABEL) == service["name"]
+                             and str(labels.get(COMPOSE_ONEOFF_LABEL) or "").lower() != "true"
+                             and self.own(labels)) else "job"
+        if hc.get("ReadonlyRootfs") is not True:
+            return "an extension container has a read-only root"
+        if not tmp_ok(hc.get("Tmpfs")):
+            return "an extension container has /tmp, not executable, and no other memory-backed directory"
+        if "ALL" not in [str(c).upper() for c in hc.get("CapDrop") or []] or hc.get("CapAdd"):
+            return "an extension container drops every capability and adds none"
+        if hc.get("GroupAdd"):
+            return "an extension container joins no other group"
+        if hc.get("PortBindings") or hc.get("PublishAllPorts") or body.get("ExposedPorts"):
+            return "an extension container publishes no port"
+        # networks: cx-sandbox, and edge only for a service with an inbound path
+        allowed = {f"{self.project}_{n}" for n in self._allowed_networks(entry)}
+        mode = str(hc.get("NetworkMode") or "")
+        endpoints = set((body.get("NetworkingConfig") or {}).get("EndpointsConfig") or {})
+        joined = endpoints | ({mode} if mode else set())
+        if not joined <= allowed or f"{self.project}_{SANDBOX_NETWORK}" not in joined:
+            return "an extension container's networks are cx-sandbox, and edge only for a service with an inbound path"
+        # binds: its own stores, exports it reads (read-only), its own key files
+        binds = []
+        for bind in hc.get("Binds") or []:
+            parts = str(bind).split(":")
+            opts = parts[2].split(",") if len(parts) > 2 else []
+            binds.append((parts[0], parts[1] if len(parts) > 1 else "", "ro" in opts))
+        for mount in hc.get("Mounts") or []:
+            if mount.get("Type") != "bind":
+                return f"an extension container bind that is not its own: {str(mount.get('Source') or '')[:200]}"
+            binds.append((str(mount.get("Source") or ""), str(mount.get("Target") or ""), mount.get("ReadOnly") is True))
+        if hc.get("VolumesFrom") or body.get("Volumes"):
+            return "an extension container has only the binds of its own stores"
+        vault_rw = False
+        for source, target, read_only in binds:
+            if source.endswith("docker.sock") or target.endswith("docker.sock"):
+                return "an extension container has no docker socket"
+            why = self._bind_ok(entry, entries, source, target, read_only)
+            if why:
+                return f"an extension container bind that is {why}: {source[:200]}"
+            if not read_only:
+                real = self._real(source)
+                vault_rw = vault_rw or any(str(s.get("at") or "").startswith("vault:") and self._under(real, mine)
+                                           for mine, s in self._store_roots(entry))
+        users = {SANDBOX_USER} | ({self.puid} if vault_rw and self.puid else set())
+        if body.get("User") not in users:
+            return ("an extension container runs as 65534:65534, or as the installation's user only when it writes "
+                    "a vault store")
+        keys = {k for e in entries if isinstance(e, dict) for k in e.get("keys") or [] if isinstance(k, str)}
+        for item in body.get("Env") or []:
+            if str(item).split("=", 1)[0] in keys:
+                return "an extension container has no declared key in its environment (keys are files)"
+        memory_max, cpus_max, pids_max, words = EXTENSION_LIMITS[kind]
+        memory, cpus, pids = hc.get("Memory"), hc.get("NanoCpus"), hc.get("PidsLimit")
+        for value, top in ((memory, memory_max), (cpus, cpus_max), (pids, pids_max)):
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= top:
+                return f"an extension's {kind} has at most {words}"
+        if kind == "service":
+            test = (body.get("Healthcheck") or {}).get("Test") or []
+            if not test or str(test[0]).upper() == "NONE":
+                return "an extension's service has a healthcheck"
+            if (hc.get("RestartPolicy") or {}).get("Name") != "unless-stopped":
+                return "an extension's service restarts unless-stopped"
+        return ""
+
+    def connect_ok(self, network: str, container: str, labels_of) -> str:
+        """'' when this project's container may join this project's network later. Nothing joins cx-sandbox later
+        but an extension's container, a connector sandbox joins nothing later, and an extension's container joins
+        only the networks its shape allows (told by the network's own name, not its labels)."""
+        if not self.own(labels_of("networks", network)):
+            return "not a network of this project"
+        clabels = labels_of("containers", container) if container else None
+        if not self.own(clabels):
+            return "not a container of this project"
+        name = str((labels_of(NETWORK_NAME, network) or {}).get("Name") or "")
+        if SANDBOX_LABEL in clabels:
+            return "a connector sandbox joins no network later"
+        if EXTENSION_LABEL not in clabels:
+            return "nothing joins cx-sandbox later" if name == f"{self.project}_{SANDBOX_NETWORK}" else ""
+        entry, why = self._extension(clabels, self._entries())
+        if entry is None:
+            return why
+        if name not in {f"{self.project}_{n}" for n in self._allowed_networks(entry)}:
+            return "an extension container's networks are cx-sandbox, and edge only for a service with an inbound path"
+        return ""
 
     def inside(self, value: str) -> bool:
         try:
@@ -276,9 +555,11 @@ class Policy:
                 return self.network_ok(body)
             m = re.fullmatch(r"/networks/([^/]+)/(connect|disconnect)", path)
             if m:
+                cid = body.get("Container") if isinstance(body, dict) else None
+                if m.group(2) == "connect":
+                    return self.connect_ok(m.group(1), str(cid or ""), labels_of)
                 if not self.own(labels_of("networks", m.group(1))):
                     return "not a network of this project"
-                cid = body.get("Container") if isinstance(body, dict) else None
                 return "" if cid and own_container(str(cid)) else "not a container of this project"
             if path == "/volumes/create":
                 if not isinstance(body, dict) or not self.own(body.get("Labels")):
@@ -330,9 +611,11 @@ def _upstream() -> socket.socket:
 
 
 def labels_of(kind: str, ident: str):
-    """Labels of a container or network, asked from the daemon itself."""
+    """Labels of a container or network, asked from the daemon itself; for NETWORK_NAME, {"Name": the network's name}."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", ident):
         return None
+    want_name = kind == NETWORK_NAME
+    kind = "networks" if want_name else kind
     s = _upstream()
     try:
         s.sendall(f"GET /{kind}/{ident}{'/json' if kind == 'containers' else ''} HTTP/1.0\r\n"
@@ -349,6 +632,8 @@ def labels_of(kind: str, ident: str):
         info = json.loads(payload)
     except ValueError:
         return None
+    if want_name:
+        return {"Name": info.get("Name")}
     return (info.get("Config") or {}).get("Labels") if kind == "containers" else info.get("Labels")
 
 
@@ -466,8 +751,13 @@ def main() -> int:
         return 2
     subnets = [n for n in os.environ.get("PROXY_SUBNETS", "").split(",") if n]
     engine = [p for p in os.environ.get("PROXY_ENGINE_PATHS", "").split(":") if p]
-    Handler.policy = Policy(project, roots, subnets=subnets, engine_paths=engine,
-                            connectors_root=os.environ.get("PROXY_CONNECTORS_ROOT", ""))
+    connectors_root = os.environ.get("PROXY_CONNECTORS_ROOT", "")
+    # the extensions' stores: registry.json beside the connectors (PROXY_REGISTRY to name another file)
+    registry = os.environ.get("PROXY_REGISTRY") or (os.path.join(connectors_root, "registry.json") if connectors_root else "")
+    Handler.policy = Policy(project, roots, subnets=subnets, engine_paths=engine, connectors_root=connectors_root,
+                            extensions=registry_extensions(registry) if registry else None,
+                            puid=f"{os.getuid()}:{os.getgid()}",
+                            ext_secrets=os.environ.get("PROXY_EXTENSION_SECRETS", ""))
     port = int(os.environ.get("PROXY_PORT", "2375"))
     with Server(("0.0.0.0", port), Handler) as server:
         print(f"docker-proxy: project {project}, {len(roots)} bind root(s), {len(subnets)} subnet(s), port {port}", flush=True)

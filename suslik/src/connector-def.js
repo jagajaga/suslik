@@ -9,7 +9,8 @@
 // The schema is connectors/schema.json at the repository root. The gateway's image is built from
 // suslik/ alone, so suslik/connectors/schema.json is a copy of it (COPY connectors ./connectors in
 // the Dockerfile), and test/connector-def.test.js fails when the copy drifts from the source.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -17,12 +18,14 @@ export const SCHEMA_PATH = fileURLToPath(new URL('../connectors/schema.json', im
 const CUSTOM_PREFIX = 'my-';
 const EVERY_MIN_MINUTES = 30;
 const EVERY_MAX_MINUTES = 7 * 24 * 60;
+const RUN_EVERY_MIN_MINUTES = 1; // a catalog run's schedule.every; the owner's own: EVERY_MIN_MINUTES
 const MIN_WORDS = 4;
 // Top-level names that end a host name only on a private network (see the engine).
 const PRIVATE_SUFFIXES = ['local', 'internal', 'localhost'];
 const LIST_SEPARATORS = /[,;|.:!?]/;
 const HOST = /^[a-z0-9.-]+$/;
 const EVERY = /^([0-9]+)([mhd])$/;
+const DURATION = /^([0-9]+)([smhd])$/;
 const UNIT_MINUTES = { m: 1, h: 60, d: 24 * 60 };
 const PLACEHOLDER = /\{([a-zA-Z0-9_.]+)(\|[a-z0-9]+)?\}/g;
 // Python's [^\W\d_] (letters of any script, and numerals that are not digits) and its \s.
@@ -97,6 +100,19 @@ function schema () {
   return schemaCache;
 }
 
+/** The facets an extension can have (§3) and the places a description is read at, in the schema's order. */
+export const FACETS = Object.freeze([...schema().$defs.facet.enum]);
+export const PLACES = Object.freeze([...schema().$defs.place.enum]);
+
+/** The facets `d` has, in the schema's order (twin of definition.facets): a top-level field of the facet's
+ * name, or the kind the schema's x-facets says stands for one. */
+export function facetsOf (d) {
+  const aliases = schema().properties.kind['x-facets'];
+  const have = new Set(Object.keys(d).filter((k) => FACETS.includes(k)));
+  if (typeof d.kind === 'string' && Object.hasOwn(aliases, d.kind)) have.add(aliases[d.kind]);
+  return FACETS.filter((f) => have.has(f));
+}
+
 /** A refused definition: `reasons` are plain sentences, one per problem. */
 export class InvalidDefinition extends Error {
   constructor (reasons) {
@@ -166,6 +182,7 @@ function filterNames (tpl) {
 class Types {
   static string (v) { return typeof v === 'string' ? null : 'text'; }
   static integer (v) { return Number.isInteger(v) ? null : 'a whole number'; }
+  static number (v) { return typeof v === 'number' ? null : 'a number'; }
   static boolean (v) { return typeof v === 'boolean' ? null : 'true or false'; }
   static object (v) { return isObject(v) ? null : 'an object'; }
   static array (v) { return Array.isArray(v) ? null : 'a list'; }
@@ -200,7 +217,16 @@ class Walker {
   constructor (root) {
     this.root = root;
     this.templates = []; // [path, text] of every string marked x-template
+    this.refs = []; // [path, name, x-refers] of every name that must resolve
+    this.regexes = []; // [path, pattern] of every string marked x-regex
+    this.catalog = []; // paths of nested fields and shapes marked x-catalog
+    this.paths = []; // [path, value] of every string marked x-path
   }
+
+  lists () { return [this.templates, this.refs, this.regexes, this.catalog, this.paths]; }
+  found () { return this.lists().map((l) => l.length); }
+  // Drop what a shape that did not match recorded.
+  forget (saved) { this.lists().forEach((l, i) => { l.length = saved[i]; }); }
 
   resolve (node) {
     while (has(node, '$ref')) {
@@ -244,6 +270,9 @@ class Walker {
         : `${w} is not in the form it must have (it is ${shown}).`);
     }
     if (node['x-template']) this.templates.push([path, value]);
+    if (has(node, 'x-refers')) this.refs.push([path, value, node['x-refers']]);
+    if (node['x-regex']) this.regexes.push([path, value]);
+    if (node['x-path']) this.paths.push([path, value]);
   }
 
   array (node, value, path, out) {
@@ -266,8 +295,10 @@ class Walker {
     const extra = has(node, 'additionalProperties') ? node.additionalProperties : true;
     for (const [key, item] of Object.entries(value)) {
       if (has(node, 'propertyNames')) this.check(node.propertyNames, key, `${child(path, key)} (its name)`, out);
-      if (has(props, key)) this.check(props[key], item, child(path, key), out);
-      else if (extra === false) {
+      if (has(props, key)) {
+        if (path && this.resolve(props[key])['x-catalog']) this.catalog.push(child(path, key));
+        this.check(props[key], item, child(path, key), out);
+      } else if (extra === false) {
         out.push(`${child(path, key)} is not a field a connector definition has.`);
         scanWords(item, child(path, key), out);
       } else if (isObject(extra)) this.check(extra, item, child(path, key), out);
@@ -277,27 +308,44 @@ class Walker {
   oneOf (branches, value, path, out) {
     const results = branches.map((b) => {
       const errs = [];
-      const saved = this.templates.length;
+      const saved = this.found();
       this.check(b, value, path, errs);
-      if (errs.length) this.templates.length = saved;
+      if (errs.length) this.forget(saved);
       return errs;
     });
     const passing = results.filter((r) => !r.length);
-    if (passing.length === 1) return;
+    if (passing.length === 1) {
+      if (this.resolve(branches[results.indexOf(passing[0])])['x-catalog']) this.catalog.push(path);
+      return;
+    }
     if (passing.length) { out.push(`${where(path)} matches more than one shape it may take.`); return; }
     // Name the branch the value means by its constants (auth's `kind`), and report its problems.
     const consts = new Map();
     const meant = [];
     branches.forEach((b, i) => {
-      const props = this.resolve(b).properties || {};
-      const fixed = Object.entries(props).map(([k, p]) => [k, this.resolve(p)]).filter(([, p]) => has(p, 'const'))
+      // Only the constants a branch requires pick it: an optional one (oauth2's client) does not.
+      const node = this.resolve(b);
+      const props = node.properties || {};
+      const required = node.required || [];
+      const fixed = Object.entries(props).filter(([k]) => required.includes(k)).map(([k, p]) => [k, this.resolve(p)])
+        .filter(([, p]) => has(p, 'const'))
         .map(([k, p]) => [k, p.const]);
       for (const [k, c] of fixed) consts.set(k, [...(consts.get(k) || []), c]);
       if (fixed.length && isObject(value) && fixed.every(([k, c]) => value[k] === c)) meant.push(results[i]);
     });
     if (meant.length === 1) out.push(...meant[0]);
     else if (consts.size) for (const [k, cs] of consts) out.push(`${child(path, k)} must be one of: ${cs.join(', ')}.`);
-    else out.push(`${where(path)} does not match any shape it may take.`);
+    else {
+      // Without constants, the value means the one shape of its type whose fields it uses.
+      const fitting = results.filter((errs, i) => this.fits(this.resolve(branches[i]), value));
+      if (fitting.length === 1) out.push(...fitting[0]);
+      else out.push(`${where(path)} does not match any shape it may take.`);
+    }
+  }
+
+  fits (node, value) {
+    if (has(node, 'type') && Types[node.type](value)) return false;
+    return !isObject(value) || Object.keys(value).every((k) => has(node.properties || {}, k));
   }
 }
 
@@ -362,7 +410,192 @@ export const namespaceFor = (cid) => `cx_${cid.replace(/-/g, '_')}`;
 /** Why another memory.group is refused: the same words as the engine's group_reason. */
 export const groupReason = (cid) => `memory.group must be ${namespaceFor(cid)}: a connector's memory namespace is cx_ and its own id.`;
 
-function rules (d, custom, props, templates, out) {
+// a, b and c.
+const joinNames = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+// A run's cron line: minute hour * * weekday, as the scheduler reads it (twin of _CRON_FIELDS): per field its name,
+// its bounds, and the highest number it takes (a weekday's 7 is Sunday again).
+const CRON_FIELDS = [['the minute', 0, 59, 59], ['the hour', 0, 23, 23], null, null, ['the weekday', 0, 6, 7]];
+const CRON_PART = /^(\*|[0-9]+(?:-[0-9]+)?)(?:\/([0-9]+))?$/;
+
+function cronFieldOk (spec, lo, hi, top) {
+  return spec.split(',').every((part) => {
+    const m = CRON_PART.exec(part);
+    if (!m || (m[2] !== undefined && Number(m[2]) < 1)) return false;
+    if (m[1] === '*') return true;
+    const [x, y] = m[1].split('-');
+    const a = Number(x);
+    const b = y !== undefined ? Number(y) : (m[2] !== undefined ? hi : a);
+    return lo <= a && a <= top && lo <= b && b <= top && a <= b;
+  });
+}
+
+// Why a run's cron line cannot be scheduled, or null (twin of _cron_reason).
+function cronReason (line, where) {
+  const f = line.split(/\s+/).filter(Boolean);
+  if (f.length !== 5) return null; // the schema's pattern says so
+  if (f[2] !== '*' || f[3] !== '*') {
+    return `${where} is "${line}"; its day of the month and its month must be *: a run fires by minute, hour and weekday.`;
+  }
+  for (let k = 0; k < 5; k++) {
+    const rule = CRON_FIELDS[k];
+    if (rule && !cronFieldOk(f[k], rule[1], rule[2], rule[3])) {
+      return `${where} is "${line}"; ${rule[0]} must be *, a number, a range or a step, each within ${rule[1]}-${rule[2]}.`;
+    }
+  }
+  return null;
+}
+
+function runMinutes (every) {
+  const m = DURATION.exec(every);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return m[2] === 's' ? n / 60 : n * UNIT_MINUTES[m[2]];
+}
+
+// A relative path, or a location's part after data: or vault:, that steps out of where it is rooted (twin of _climbs).
+function climbs (path) {
+  const i = path.indexOf(':');
+  return (i < 0 ? path : path.slice(i + 1)).split('/').some((part) => part === '.' || part === '..');
+}
+
+// A pattern matched against what a person types or a service prints (twin of _check_pattern).
+function checkPattern (pattern, at, out) {
+  try { new RegExp(pattern); } catch (e) { // eslint-disable-line no-new
+    out.push(`${at} is not a regular expression (${e.message}).`);
+    return;
+  }
+  if (pattern.length > PATTERN_MAX) {
+    out.push(`${at} is longer than ${PATTERN_MAX} characters.`);
+  } else if (slowPattern(pattern)) {
+    out.push(`${at} could take very long to check: a part that repeats must not itself repeat or choose between options (it is ${JSON.stringify(pattern.slice(0, 80))}).`);
+  }
+}
+
+const isFile = (p) => Boolean(statSync(p, { throwIfNoEntry: false })?.isFile());
+
+// The one extension standard's rules: names resolve, paths stay inside, schedules and grants hold (twin of _extension_rules).
+function extensionRules (d, custom, walker, baseDir, out) {
+  for (const [path, name, ref] of walker.refs) {
+    const have = new Set((d[ref.in] || []).filter(isObject).map((e) => e[ref.by]));
+    if (!have.has(name)) out.push(`${path} names '${name}', which is not the ${ref.by} of any entry in ${ref.in}.`);
+  }
+  for (const ref of Object.values(walker.root.$defs).filter((v) => has(v, 'x-refers')).map((v) => v['x-refers'])) {
+    const seen = new Set();
+    (d[ref.in] || []).forEach((e, i) => {
+      if (seen.has(e[ref.by])) {
+        out.push(`${ref.in}[${i}].${ref.by} '${e[ref.by]}' is used twice; each entry in ${ref.in} has its own ${ref.by}.`);
+      }
+      seen.add(e[ref.by]);
+    });
+  }
+  for (const [path, value] of walker.paths) {
+    if (climbs(value)) out.push(`${path} climbs out of its directory (a part of it is . or ..).`);
+  }
+  for (const [path, value] of walker.regexes) checkPattern(value, path, out);
+
+  const floor = custom ? EVERY_MIN_MINUTES : RUN_EVERY_MIN_MINUTES;
+  const jobsOf = new Map();
+  (d.runs || []).forEach((r, i) => {
+    const schedule = r.schedule || {};
+    const every = schedule.every;
+    const minutes = every === undefined ? null : runMinutes(every);
+    if (minutes !== null && minutes < floor) out.push(`runs[${i}].schedule.every is ${every}; it must be at least ${floor}m.`);
+    if (has(schedule, 'cron') && has(schedule, 'every')) {
+      out.push(`runs[${i}].schedule has both cron and every: a run keeps one clock, and on may go with either.`);
+    }
+    (schedule.cron || []).forEach((line, j) => {
+      const why = typeof line === 'string' ? cronReason(line, `runs[${i}].schedule.cron[${j}]`) : null;
+      if (why) out.push(why);
+    });
+    const job = r.job || `${d.id}-${r.id}`;
+    if (d.runs.slice(0, i).some((x) => x.id === r.id)) return; // an id used twice is said above
+    if (jobsOf.has(job)) out.push(`runs[${i}] has the job name ${job}, as runs[${jobsOf.get(job)}] has: each run has its own job.`);
+    if (!jobsOf.has(job)) jobsOf.set(job, i);
+  });
+
+  (d.egress || []).forEach((e, i) => {
+    if (has(e, 'tls') && isPrivate(e.tls)) out.push(`egress[${i}].tls names ${e.tls}, a private network name.`);
+    if (has(e, 'tcp') && baseDir !== null && baseDir !== undefined && !isFile(join(baseDir, `${e.tcp}.json`))) {
+      out.push(`egress[${i}].tcp names the range set '${e.tcp}', but there is no ${e.tcp}.json next to the description.`);
+    }
+  });
+
+  if (has(d, 'backup')) {
+    const b = d.backup;
+    if (has(b, 'stores') && has(b, 'none')) {
+      out.push('backup has both stores and none: it names what is kept, or says why nothing is.');
+    } else if (!has(b, 'stores') && !has(b, 'none')) {
+      out.push('backup needs stores, or none saying in one sentence why nothing is kept.');
+    }
+    (Array.isArray(b.check) ? b.check : []).forEach((c, i) => {
+      if (isObject(c) && c.is === 'counts' && b.consistency !== 'snapshot') {
+        out.push(`backup.check[${i}] is counts, which only a snapshot's copy is checked by: consistency must be snapshot.`);
+      }
+    });
+    (Array.isArray(b.exclude) ? b.exclude : []).forEach((e, i) => {
+      if (!isObject(e)) return;
+      if (has(e, 'glob') === has(e, 'why')) {
+        out.push(`backup.exclude[${i}] has a glob inside its store, or why the whole store is left out (one of the two).`);
+      } else if (has(e, 'why') && Array.isArray(b.stores) && b.stores.includes(e.store)) {
+        out.push(`backup.exclude[${i}] leaves out the whole store ${e.store}, which backup.stores names.`);
+      }
+    });
+  }
+
+  if (has(d, 'adapterModules') && !has(d, 'adapter')) out.push('adapterModules names what an adapter imports: it needs adapter.');
+
+  if (has(d, 'tools')) {
+    const t = d.tools;
+    if (has(t, 'service') && has(t, 'upstream')) {
+      out.push("tools has both service and upstream: the MCP server is the extension's own service or one https upstream.");
+    } else if (!has(t, 'service') && !has(t, 'upstream')) {
+      out.push('tools needs service or upstream: where the assistant reaches the MCP server.');
+    }
+    if (has(t, 'upstream')) urlHost(t.upstream, 'tools.upstream', out);
+  }
+
+  if (has(d, 'memory')) {
+    const m = d.memory;
+    if (has(m, 'source')) {
+      if (has(m, 'group') || has(m, 'kind')) {
+        out.push('memory has both source and group or kind: an engine connector gives group and kind, a catalog extension gives source.');
+      }
+    } else {
+      for (const key of ['group', 'kind']) if (!has(m, key)) out.push(`memory.${key} is required.`);
+    }
+    // A service that already runs somewhere (legacy.module) keeps the memory its owner has: D25, G11.
+    if (has(m, 'source') && isObject(d.legacy) && d.legacy.module) {
+      if (!has(m, 'default')) out.push('memory.default is required with legacy.module: carry keeps the memory a running installation has.');
+      else if (m.default !== 'carry') out.push('memory.default must be carry with legacy.module: a service that is already running keeps its memory.');
+    }
+  }
+
+  (d.auth || []).forEach((a, i) => {
+    if (a.kind === 'keys' && !has(d, 'keys')) {
+      out.push("keys is required for an auth of kind 'keys': the names of the secrets it needs.");
+    }
+    if (a.kind === 'embedded-web') urlHost(a.url, `auth[${i}].url`, out);
+  });
+  if (isObject(d.price) && has(d.price, 'url')) urlHost(d.price.url, 'price.url', out);
+}
+
+// (path, location) of every store's `at` and every publish's `to` (twin of _locations).
+function locations (d) {
+  const of = (key, field, name) => (Array.isArray(d[key]) ? d[key] : [])
+    .map((e, i) => [`${name}[${i}].${field}`, isObject(e) ? e[field] : undefined]).filter(([, at]) => at !== undefined);
+  return [...of('stores', 'at', 'stores'), ...of('publish', 'to', 'publish')];
+}
+
+// A location (or a location's default) in the Suslik checkout: checkout, or checkout:<dir> (twin of _in_checkout).
+function inCheckout (at) {
+  const value = isObject(at) ? at.default : at;
+  return typeof value === 'string' && value.split(':')[0] === 'checkout';
+}
+
+function rules (d, custom, place, walker, baseDir, out) {
+  const props = walker.root.properties;
+  const templates = walker.templates;
   const kind = has(d, 'kind') ? d.kind : 'fetch';
   if (custom) {
     if (!d.id.startsWith(CUSTOM_PREFIX)) {
@@ -370,6 +603,7 @@ function rules (d, custom, props, templates, out) {
     }
     if (kind !== 'fetch') out.push(`kind '${kind}' is for the catalog; the owner's own connectors fetch.`);
     for (const key of marked(props, 'x-catalog')) if (has(d, key)) out.push(`${key} is for the catalog's connectors only.`);
+    for (const path of walker.catalog) out.push(`${path} is for the catalog's connectors only.`);
   } else {
     if (d.id.startsWith(CUSTOM_PREFIX)) {
       out.push(`id must not start with '${CUSTOM_PREFIX}': that prefix is for the owner's own connectors.`);
@@ -377,24 +611,67 @@ function rules (d, custom, props, templates, out) {
     for (const key of marked(props, 'x-custom')) if (d[key]) out.push(`${key} is for the owner's own connectors only.`);
   }
 
+  // Where a description is read, and the kinds that belong there.
+  if (kind === 'platform' && place !== 'platform') out.push("kind 'platform' is for the platform's own descriptions (place platform).");
+  if (place === 'platform' && kind !== 'platform') out.push("kind must be 'platform' for a description of the platform's own parts.");
+  if (kind === 'destination' && place !== 'destination') {
+    out.push("kind 'destination' is for the backup destinations' descriptions (place destination).");
+  }
+  if (place === 'destination' && kind !== 'destination') out.push("kind must be 'destination' for a description of a backup destination.");
+  if (kind === 'platform') {
+    const allowed = marked(props, 'x-platform');
+    for (const key of Object.keys(d)) {
+      if (!allowed.includes(key)) out.push(`${key} has no place in a platform description, which may have only ${joinNames(allowed)}.`);
+    }
+  }
+  if (kind !== 'platform') {
+    for (const [path, at] of locations(d)) {
+      if (inCheckout(at)) out.push(`${path} is in the checkout, where only the platform's own parts keep anything.`);
+    }
+  }
+  if (kind !== 'destination') {
+    for (const key of marked(props, 'x-destination')) if (has(d, key)) out.push(`${key} is for destination descriptions only.`);
+  }
+
   const group = isObject(d.memory) ? d.memory.group : undefined;
   if (group !== undefined && group !== namespaceFor(d.id)) out.push(groupReason(d.id));
 
+  extensionRules(d, custom, walker, baseDir, out);
+
   if (kind !== 'fetch') {
+    // An engine field means something for another kind only where the schema's x-kinds says so; a platform
+    // description's other fields were refused above, with the fields it may have.
     for (const key of marked(props, 'x-engine')) {
-      if (has(d, key)) out.push(`${key} has no meaning for a connector of kind '${kind}', which runs elsewhere.`);
+      if (!has(d, key) || (props[key]['x-kinds'] || []).includes(kind)) continue;
+      if (kind === 'platform' && !props[key]['x-platform']) continue;
+      out.push(`${key} has no meaning for a connector of kind '${kind}', which runs elsewhere.`);
     }
     if (kind === 'keys' && !has(d, 'keys')) {
       out.push("keys is required for a connector of kind 'keys': the names of the secrets it needs.");
     }
+    if (kind === 'account') {
+      if (!has(d, 'auth')) {
+        out.push("auth is required for a description of kind 'account': it holds the sign-in the extensions using it share.");
+      }
+    }
+    (d.auth || []).forEach((a, i) => {
+      for (const key of ['authorize', 'token']) if (a.kind === 'oauth2') urlHost(a[key], `auth[${i}].${key}`, out);
+    });
     return;
   }
-  if (has(d, 'keys')) out.push("keys belongs to connectors of kind 'keys' only.");
-  for (const key of ['domains', 'auth']) if (!has(d, key)) out.push(`${key} is required for a connector that fetches.`);
-  if (!has(d, 'fetch') && !has(d, 'adapter')) {
-    out.push('fetch is required: a connector says what it fetches (or, in the catalog, names its adapter).');
+  // An extension with a facet hosted outside the engine (runs, a service, tools, …) need not fetch; one that
+  // fetches (or names an adapter) still says its domains and how it signs in.
+  const hosted = marked(props, 'x-hosted').some((k) => has(d, k));
+  if (!hosted) {
+    if (has(d, 'keys') && !(d.auth || []).some((a) => a.kind === 'keys')) out.push("keys belongs to connectors of kind 'keys' only.");
+    for (const key of ['domains', 'auth']) if (!has(d, key)) out.push(`${key} is required for a connector that fetches.`);
+    if (!has(d, 'fetch') && !has(d, 'adapter')) {
+      out.push('fetch is required: a connector says what it fetches (or, in the catalog, names its adapter).');
+    }
+  } else if (has(d, 'fetch') || has(d, 'adapter')) {
+    for (const key of ['domains', 'auth']) if (!has(d, key)) out.push(`${key} is required for a connector that fetches.`);
   }
-  if (d.transform && !has(d, 'fetch')) out.push('transform needs fetch: it turns what was fetched into episodes.');
+  if (d.transform && !has(d, 'fetch') && !has(d, 'upload')) out.push('transform needs fetch: it turns what was fetched into episodes.');
 
   const domains = d.domains || [];
   domains.forEach((dom, i) => { if (isPrivate(dom)) out.push(`domains[${i}] names ${dom}, a private network name.`); });
@@ -402,21 +679,11 @@ function rules (d, custom, props, templates, out) {
     if (custom && a.kind === 'oauth2') {
       out.push(`auth[${i}] is oauth2: signing in through OAuth is for the catalog's connectors only; the owner's own connectors paste a token.`);
     }
-    for (const key of ['authorize', 'token']) if (a.kind === 'oauth2') checkUrl(a[key], `auth[${i}].${key}`, domains, out);
-    const fields = has(a, 'field') ? [a.field] : (a.fields || []);
-    fields.forEach((f, j) => {
-      if (!has(f, 'pattern')) return;
-      const at = has(a, 'field') ? `auth[${i}].field.pattern` : `auth[${i}].fields[${j}].pattern`;
-      try { new RegExp(f.pattern); } catch (e) { // eslint-disable-line no-new
-        out.push(`${at} is not a regular expression (${e.message}).`);
-        return;
-      }
-      if (f.pattern.length > PATTERN_MAX) {
-        out.push(`${at} is longer than ${PATTERN_MAX} characters.`);
-      } else if (slowPattern(f.pattern)) {
-        out.push(`${at} could take very long to check: a part that repeats must not itself repeat or choose between options (it is ${JSON.stringify(f.pattern.slice(0, 80))}).`);
-      }
-    });
+    for (const key of ['authorize', 'token']) {
+      if (a.kind !== 'oauth2') continue;
+      if (hosted && !has(d, 'domains')) urlHost(a[key], `auth[${i}].${key}`, out);
+      else checkUrl(a[key], `auth[${i}].${key}`, domains, out);
+    }
   });
   if (has(d, 'link')) urlHost(d.link.url, 'link.url', out);
 
@@ -450,8 +717,13 @@ function rules (d, custom, props, templates, out) {
 }
 
 // ── entry points ──────────────────────────────────────────────────────────────────────────────
-/** The definition in `text`, checked; throws InvalidDefinition with every reason it is refused. */
-export function loadDefinition (text, { custom }) {
+/** The definition in `text`, checked; throws InvalidDefinition with every reason it is refused (twin of
+ * definition.load). `place` is where it is read ($defs.place); custom means place custom. `baseDir` is the
+ * description's directory: when given, the range sets egress tcp grants name must exist there. */
+export function loadDefinition (text, { custom = false, place = 'catalog', baseDir = null } = {}) {
+  if (custom) place = 'custom';
+  if (!PLACES.includes(place)) throw new TypeError(`place must be one of ${PLACES.join(', ')}, not ${JSON.stringify(place)}`);
+  custom = place === 'custom';
   let d;
   try { d = JSON.parse(text); } catch (e) {
     throw new InvalidDefinition([`The definition is not valid JSON (${e.message}).`]);
@@ -460,7 +732,7 @@ export function loadDefinition (text, { custom }) {
   const out = [];
   walker.check(walker.root, d, '', out);
   for (const [path, t] of walker.templates) if (!t.startsWith('https://')) wordsInTemplate(t, path, out);
-  if (!out.length) rules(d, custom, walker.root.properties, walker.templates, out);
+  if (!out.length) rules(d, custom, place, walker, baseDir, out);
   if (out.length) throw new InvalidDefinition([...new Set(out)]);
   return d;
 }

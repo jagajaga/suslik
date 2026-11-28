@@ -1,0 +1,6 @@
+{
+  "id": "my-notes-mcp", "version": 1, "title": "My notes tools",
+  "blurb": "The assistant searches my notes through their MCP server.",
+  "icon": {"sf": "note.text", "material": "sticky_note_2"},
+  "tools": {"kind": "mcp", "upstream": "https://mcp.example.com/sse"}
+}

@@ -1,0 +1,37 @@
+{
+  "spec": {
+    "memory": {
+      "job": null,
+      "prefixes": [
+        "notes_"
+      ],
+      "state": [
+        "notes-feeder-state.json"
+      ]
+    }
+  },
+  "view": {
+    "memory": {
+      "feed": false
+    },
+    "notes": [
+      "Notes go into memory by hand (notes-feeder): there is no daily job to switch."
+    ]
+  },
+  "health": {
+    "id": "notes",
+    "label": "Notes and diary",
+    "module": null,
+    "graph": [
+      "notes"
+    ],
+    "vault": null,
+    "how": "Fed into the graph by hand (notes-feeder); no daily job.",
+    "days": null
+  },
+  "bucket": {
+    "label": "Notes and diary",
+    "days": null
+  },
+  "memoryImport": null
+}

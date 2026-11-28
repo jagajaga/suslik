@@ -1,0 +1,6 @@
+{
+  "id": "notebook", "kind": "platform", "version": 1, "title": "Notebook",
+  "blurb": "Your notes, kept in one folder.",
+  "memory": {"source": "jottings", "how": "Fed into the graph by hand.", "listed": "always"},
+  "backup": {"none": "Nothing is kept here."}
+}

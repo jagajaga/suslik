@@ -1,0 +1,48 @@
+{
+  "authKind": [
+    "none",
+    "keys",
+    "token",
+    "form",
+    "oauth2",
+    "device-link",
+    "embedded-web"
+  ],
+  "facet": [
+    "fetch",
+    "adapter",
+    "runs",
+    "service",
+    "tools",
+    "upload",
+    "memory",
+    "backup",
+    "channel",
+    "skill",
+    "network",
+    "destination"
+  ],
+  "role": [
+    "signin",
+    "copy",
+    "sync",
+    "import",
+    "memory",
+    "check"
+  ],
+  "state": [
+    "off",
+    "needs_keys",
+    "needs_signin",
+    "connecting",
+    "connected",
+    "running",
+    "late",
+    "failed",
+    "unavailable"
+  ],
+  "storeSeal": [
+    "at-rest",
+    "live"
+  ]
+}

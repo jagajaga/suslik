@@ -1,0 +1,97 @@
+{
+ "sources": [
+  "/opt/suslik",
+  "/home/example/meetings/data",
+  "/home/example/meetings/.env",
+  "/home/example/meetings/keystore",
+  "/srv/bot/bot-data/vault-snapshots.git",
+  "/srv/bot",
+  "/home/example/.config/rclone/rclone.conf",
+  "/home/example/.config/systemd/user"
+ ],
+ "excludes": [
+  "/opt/suslik/.venv",
+  "node_modules",
+  "__pycache__",
+  ".pytest_cache",
+  "/opt/suslik/openclaw/workspace/toolchain",
+  "/opt/suslik/openclaw/browser",
+  "/opt/suslik/openclaw/cache",
+  "/opt/suslik/openclaw/tmp",
+  "/opt/suslik/openclaw/npm",
+  "/home/example/meetings/data/incoming",
+  "/home/example/meetings/data/app",
+  "/srv/bot/data/couchdb",
+  "/srv/bot/lightrag/data",
+  "/srv/bot/whatsapp-importer-data/backups/*/Media",
+  "/srv/bot/whatsapp-importer-data/backups/*/thumbnails",
+  "/srv/bot/telegram-backup/data/media",
+  "/srv/bot/telegram-backup/data/media-stage",
+  "/srv/bot/telegram-backup/logs",
+  "/srv/bot/data/vault/.obsidian/workspace*",
+  "/srv/bot/data/vault/.smart-env",
+  "/srv/bot/.claude",
+  "/srv/bot/bot-data/backups/restore-test",
+  "/srv/bot/bot-data/backups/restic-cache",
+  "/srv/bot/data/memgraph",
+  "*.lock",
+  ".~lock.*"
+ ],
+ "samples": [
+  [
+   "/opt/suslik/secrets.env",
+   "nonempty"
+  ],
+  [
+   "/opt/suslik/graphiti-feeder/roster.json",
+   "json"
+  ],
+  [
+   "/home/example/meetings/.env",
+   "nonempty"
+  ],
+  [
+   "/home/example/meetings/data/voices/bank.json",
+   "json"
+  ],
+  [
+   "/home/example/meetings/keystore/meetingsync.jks",
+   "nonempty"
+  ],
+  [
+   "/srv/bot/bot-data/media/config/hmac.secret",
+   "nonempty"
+  ],
+  [
+   "/srv/bot/bot-data/media/config/rclone.conf",
+   "nonempty"
+  ],
+  [
+   "/srv/bot/telegram-backup/config/state.json",
+   "json"
+  ]
+ ],
+ "sqlite_roots": [
+  "/opt/suslik",
+  "/home/example/meetings/data",
+  "/srv/bot/telegram-backup",
+  "/srv/bot/whatsapp-importer-data",
+  "/srv/bot/bot-data"
+ ],
+ "writer_jobs": [
+  "telegram-incremental",
+  "gmail-incremental",
+  "meetings-incremental",
+  "link-people"
+ ],
+ "writer_units": [
+  "telegram-incremental.service",
+  "gmail-incremental.service",
+  "meetings-incremental.service",
+  "link-people.service",
+  "telegram-backfill.service",
+  "telegram-backfill-shards.service",
+  "telegram-grounded-shards.service",
+  "gmail-backfill.service"
+ ]
+}

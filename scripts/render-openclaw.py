@@ -11,6 +11,10 @@
 openclaw/openclaw.template.json holds everything that is the same on every installation; the
 settings below fill in the rest. --compare prints key paths only, never values, and ignores the
 sections the gateway writes itself (`meta`, `wizard`). Settings and defaults: docs/PACKAGING.md §7.
+
+The descriptions' part (docs: the one extension standard, §4.8) is merged in: extension_gen.openclaw over the
+checkout's descriptions and the extensions registry.json lists as on (channels, MCP servers, skill switches); the
+settings still win (BOT_SKILLS, BOT_SKILLS_OFF, channels.telegram).
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
 import instance_settings as settings  # noqa: E402
+
+sys.path.insert(1, os.path.join(ROOT, "scripts"))
 
 TEMPLATE = os.path.join(ROOT, "openclaw", "openclaw.template.json")
 RUNTIME_SECTIONS = ("meta", "wizard")          # written by the gateway, not by us
@@ -44,8 +50,57 @@ def control_ui_origins(get, get_list) -> list[str]:
     return [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
 
 
-def render(get=settings.get, get_list=settings.get_list, template: dict | None = None) -> dict:
-    """The config for the given settings accessors. Pure apart from reading the template."""
+def registry_on(get=settings.get) -> set[str]:
+    """The ids registry.json lists as on (MYBOT_STATE_DIR/connectors/registry.json, found as its other readers find
+    it: CONNECTORS_REGISTRY, MYBOT_STATE_DIR, the stack's DATA_DIR home, ~/.local/state/suslik). None there, a v1
+    list, or a file that does not read: nothing is on."""
+    path = os.environ.get("CONNECTORS_REGISTRY")
+    if not path:
+        state = os.environ.get("MYBOT_STATE_DIR") or (
+            os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik") if get("DATA_DIR")
+            else os.path.join(os.path.expanduser("~"), ".local", "state", "suslik"))
+        path = os.path.join(state, "connectors", "registry.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    entries = doc.get("extensions") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        return set()
+    return {e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str) and e.get("on") is True}
+
+
+def extension_fragment(get=settings.get) -> dict:
+    """extension_gen.openclaw over the checkout's descriptions and what registry.json lists as on. Descriptions that do
+    not load leave the descriptions' part empty (said on stderr): the config is then the settings' alone."""
+    try:
+        import connectors_registry
+        import extension_gen
+        return extension_gen.openclaw(connectors_registry.catalogue(connectors_registry.Roots()), registry_on(get))
+    except Exception as e:                                  # noqa: BLE001
+        print(f"render-openclaw: the descriptions did not load ({e.__class__.__name__}); none of them is merged",
+              file=sys.stderr)
+        return {"channels": {}, "mcp": {}, "skills": {}}
+
+
+def _merge_fragment(cfg: dict, ext: dict) -> None:
+    """The descriptions' part: a channel's extension that is off switches it off (on leaves the settings' choice),
+    MCP servers are added, skill switches set (before the settings' BOT_SKILLS and BOT_SKILLS_OFF, which win)."""
+    for name, entry in ext.get("channels", {}).items():
+        node = cfg.setdefault("channels", {}).setdefault(name, {})
+        node["enabled"] = bool(entry["enabled"]) and node.get("enabled", True) is not False
+    for name, entry in ext.get("mcp", {}).items():
+        cfg.setdefault("mcp", {}).setdefault("servers", {})[name] = copy.deepcopy(entry)
+    for name, entry in ext.get("skills", {}).items():
+        cfg["skills"]["entries"][name] = dict(entry)
+
+
+def render(get=settings.get, get_list=settings.get_list, template: dict | None = None, ext: dict | None = None) -> dict:
+    """The config for the given settings accessors. Pure apart from reading the template and, when no fragment `ext`
+    (extension_gen.openclaw) is given, the descriptions and registry.json (extension_fragment)."""
+    if ext is None:
+        ext = extension_fragment(get)
     if template is None:
         with open(TEMPLATE, encoding="utf-8") as f:
             template = json.load(f)
@@ -112,6 +167,7 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
     gw["controlUi"]["basePath"] = get("CONTROL_UI_PATH", "/secure/bot/admin")
     gw["controlUi"]["allowedOrigins"] = control_ui_origins(get, get_list)
 
+    _merge_fragment(cfg, ext)
     skills = cfg["skills"]["entries"]
     skills["exit-node"]["enabled"] = "tailnet" in modules
     for name in get_list("BOT_SKILLS"):
@@ -179,9 +235,19 @@ def _dig(d, path: str):
     return d
 
 
-def update(existing: dict, rendered: dict, get_list=settings.get_list) -> list[str]:
-    """Copy the settings-derived keys of `rendered` into `existing`; returns the paths changed."""
+def fragment_paths(ext: dict) -> list[str]:
+    """The key paths the descriptions' part sets (extension_gen.openclaw)."""
+    return ([f"channels.{n}.enabled" for n in ext.get("channels", {})] + [f"mcp.servers.{n}" for n in ext.get("mcp", {})]
+            + [f"skills.entries.{n}" for n in ext.get("skills", {})])
+
+
+def update(existing: dict, rendered: dict, get_list=settings.get_list, ext: dict | None = None) -> list[str]:
+    """Copy the settings-derived keys of `rendered` into `existing`, and those the descriptions' part `ext` sets
+    (extension_fragment() when not given); returns the paths changed."""
+    if ext is None:
+        ext = extension_fragment()
     paths = list(OWNED_PATHS) + ["skills.entries.exit-node.enabled"]
+    paths += [p for p in fragment_paths(ext) if p not in paths]
     # set by setup, else left to the owner (an unset setting does not remove what is there)
     paths += [p for p in ("agents.defaults.model.fallbacks", "agents.defaults.utilityModel")
               if _dig(rendered, p) is not _MISSING]
@@ -214,11 +280,12 @@ def _write(cfg: dict, path: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    cfg = render()
+    ext = extension_fragment()
+    cfg = render(ext=ext)
     if argv[:1] == ["--update"] and len(argv) == 2:
         with open(argv[1], encoding="utf-8") as f:
             existing = json.load(f)
-        changed = update(existing, cfg)
+        changed = update(existing, cfg, ext=ext)
         if changed:
             _write(existing, argv[1])
         print("\n".join(f"updated {p}" for p in changed) or "up to date")

@@ -1,0 +1,3 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, copied daily.",
+ "stores": [{"name": "archive", "what": "Your notes", "at": "data:notes/../../etc"}],
+ "runs": [{"id": "copy", "role": "copy", "run": ["./copy.sh"]}]}

@@ -288,6 +288,25 @@ OLD_SOURCE_FIELDS = {"id", "label", "namespaces", "episodes", "newest", "lastWri
                      "expectEveryDays", "written24h", "written7d", "status"}
 
 
+def _described() -> list[dict]:
+    """The described sources' health entries as graph-tools reads them: written by the registry
+    (extension_gen.health_catalog over the checkout's descriptions) into registry.json, then checked on the way in."""
+    import os
+    import sys
+    import tempfile
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import connectors_registry
+    import extension_gen
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "registry.json")
+        with open(path, "w") as f:
+            json.dump({"v": 2, "health": extension_gen.health_catalog(connectors_registry.catalogue(connectors_registry.Roots()))}, f)
+        return GA.described_health(path)
+
+
+DESCRIBED = _described()
+
+
 def _catalog_health(**kw):
     now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
     rows = [
@@ -296,7 +315,7 @@ def _catalog_health(**kw):
         {"g": "gmail_a", "c": 5, "newest": "2026-11-18T07:00:00Z", "written": "2026-11-18T12:00:00Z"},
     ]
     args = dict(modules={"telegram", "whatsapp", "gmail", "calendar"}, extra={"garmin"},
-                exports={"calendar": {"where": "vault/Calendar", "lastWrite": "2026-11-19T05:00:00Z"}})
+                exports={"calendar": {"where": "vault/Calendar", "lastWrite": "2026-11-19T05:00:00Z"}}, described=DESCRIBED)
     args.update(kw)
     return GA.health_from(rows, [], set(), now, {}, {}, None, None, **args)
 
@@ -507,7 +526,7 @@ def test_a_source_he_has_not_turned_on_is_never_behind():
 def test_stray_namespaces_are_health_s_other_and_never_a_known_source():
     rows = [{"g": g} for g in ("wa_1", "wachat_2", "tg_3", "tgchat_4", "gmail_x", "notes_d", "meetings", "location",
                                "assistant_ns", "main", "", "scratch")]
-    assert [r["g"] for r in GA.strays_of(rows, {"assistant_ns"})] == ["main", "", "scratch"]
+    assert [r["g"] for r in GA.strays_of(rows, {"assistant_ns"}, GA.source_table(DESCRIBED))] == ["main", "", "scratch"]
 
 
 # ── the connector framework's sources ───────────────────────────────────────────────────────────
@@ -527,7 +546,7 @@ def test_connector_namespaces_are_their_own_source_not_strays():
 def test_the_registry_is_read_and_checked(tmp_path):
     path = _registry_file(tmp_path, [
         {"id": "my-weather", "title": "My weather", "namespace": "cx_my_weather"},
-        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin"},
+        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin", "source": "garmin"},
         {"id": "Bad Id", "title": "X", "namespace": "cx_x"}, {"id": "ok", "title": "", "namespace": "cx_ok"}, "junk"])
     got = GA.connector_sources(path)
     assert [(c["id"], c["source"], c["label"], c["namespace"]) for c in got] == [
@@ -535,18 +554,26 @@ def test_the_registry_is_read_and_checked(tmp_path):
     assert GA.connector_sources(str(tmp_path / "none.json")) == []
 
 
+def test_the_v2_registry_is_read_by_its_connectors_list_and_a_bare_list_is_v1(tmp_path):
+    entries = [{"id": "my-weather", "title": "My weather", "namespace": "cx_my_weather"}]
+    v2 = GA.connector_sources(_registry_file(tmp_path, {"v": 2, "extensions": [{"id": "graph"}], "connectors": entries}))
+    assert [c["id"] for c in v2] == ["my-weather"]
+    assert GA.connector_sources(_registry_file(tmp_path, entries)) == v2
+    assert GA.connector_sources(_registry_file(tmp_path, {"v": 2, "connectors": {"id": "x"}})) == []
+
+
 def test_each_connector_is_a_catalog_source_with_its_own_episodes_and_no_warning(tmp_path):
     reg = GA.connector_sources(_registry_file(tmp_path, [
         {"id": "my-weather", "title": "My weather", "namespace": "cx_my_weather"},
         {"id": "oura", "title": "Oura", "namespace": "cx_oura"},
-        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin"}]))
+        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin", "source": "garmin"}]))
     rows = [{"g": "cx_oura", "c": 7, "newest": "2026-11-18T00:00:00Z", "oldest": "2026-11-01T00:00:00Z",
              "written": "2026-11-19T05:00:00Z"},
             {"g": "cx_garmin", "c": 3, "newest": "2026-11-17T00:00:00Z", "oldest": "2026-11-15T00:00:00Z",
              "written": "2026-11-19T05:00:00Z"}]
     h = GA.health_from(
         rows, [], set(), datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc), {}, {}, None, None,
-        modules=set(), extra={"garmin"}, exports={}, connectors=reg)
+        modules=set(), extra={"garmin"}, exports={}, connectors=reg, described=DESCRIBED)
     cat = {c["id"]: c for c in h["catalog"]}
     assert cat["cx-oura"]["episodes"] == 7 and cat["cx-oura"]["inGraph"] and cat["cx-oura"]["label"] == "Oura"
     assert cat["cx-oura"]["oldest"].startswith("2026-11-01") and cat["cx-oura"]["status"] == "ok"

@@ -23,6 +23,9 @@
   "memory-group-other.json": [
     "memory.group must be cx_my_weather: a connector's memory namespace is cx_ and its own id."
   ],
+  "oauth2-http-authorize.json": [
+    "auth[0].authorize must be an https:// address (it is \"http://login.example.com/authorize\")."
+  ],
   "port.json": [
     "fetch[0].url uses port 8443; connectors reach the internet on port 443 only."
   ],

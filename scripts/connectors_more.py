@@ -72,16 +72,33 @@ def field(name: str, label: str, secret: bool = False, placeholder: str = "", pa
     return {"name": name, "label": label, "secret": secret, "placeholder": placeholder, "pattern": pattern, "hint": hint}
 
 
-SLACK_FIELDS = [
-    field("label", "Workspace nickname", placeholder="work", pattern=LABEL_RE.pattern, hint="a-z, 0-9 and _, starting with a letter"),
-    field("token", "User OAuth Token", secret=True, placeholder="xoxp-…", pattern=r"^xoxp-[A-Za-z0-9-]{20,250}$",
-          hint="starts with xoxp-"),
-]
+ACCOUNT_FIELD = field("label", "Workspace nickname", placeholder="work", pattern=LABEL_RE.pattern, hint="a-z, 0-9 and _, starting with a letter")
 GARMIN_FIELDS = [
     field("email", "Garmin email", placeholder="you@example.com", pattern=EMAIL_RE.pattern, hint="the email you sign in to Garmin Connect with"),
     field("password", "Garmin password", secret=True),
 ]
 GARMIN_CODE = [field("code", "Code from Garmin", placeholder="123456", pattern=CODE_RE.pattern, hint="digits")]
+
+
+
+def account_fields(spec: dict) -> list[dict]:
+    """The sign-in form of a connector that takes several accounts: a nickname for each, and the token's own field
+    from the description's `token` sign-in (its label, pattern, hint and placeholder)."""
+    token = next((a for a in spec.get("auth", []) if a.get("kind") == "token"), None) or {}
+    f = token.get("field") or {}
+    return [ACCOUNT_FIELD, field("token", f.get("label", "Token"), secret=True, placeholder=f.get("placeholder", ""),
+                                 pattern=f.get("pattern", ""), hint=f.get("hint", ""))]
+
+
+def has_form(spec: dict) -> bool:
+    """A connector the owner signs in to with a form the helper drives (a password and the code that may follow)."""
+    return any(a.get("kind") == "form" for a in spec.get("auth", []))
+
+
+def has_accounts(spec: dict) -> bool:
+    """A connector of the `tools` facet that takes one token for each of several accounts."""
+    return "tools" in spec.get("facets", ()) and spec.get("multiple") is True
+
 
 # What each connector is, in the order the apps show them: the checkout's connectors/catalog/*/connector.json
 # (scripts/connectors_registry.py). `blurb` says what it adds, `reads` what it can see.
@@ -259,7 +276,11 @@ class More:
             os.path.join(self.base, "connectors"), CATALOG_DIR, env=registry.orchestrator(
                 os.path.join(self.base, "connectors"), CATALOG_DIR,
                 os.environ.get("CX_VAULT_KEY") or os.path.join(self.base, "secrets", "connector-vault.key")),
-            sources=registry.Sources(settings=self.host.settings), episodes=self.episodes_in_memory)
+            sources=registry.Sources(settings=self.host.settings), episodes=self.episodes_in_memory,
+            # an extension with a legacy module: seeded from MODULES once, and switched in MODULES too (§5.3)
+            modules=getattr(conn, "installed_modules", None), switch=getattr(conn, "switch_module", None),
+            # the compose fragments of the service extensions that are on, for scripts/stack (§4.5)
+            fragments_file=registry.fragments_file(os.environ, os.environ.get("MYBOT_ROOT") or registry.ROOT))
 
     def episodes_in_memory(self, source: str) -> int:
         """How many episodes of a connector's source the feeder has put into memory: the keys of its state file
@@ -313,21 +334,22 @@ class More:
         have = self.host.secrets()
         labels = self.conn.key_labels()
         out = []
-        view = {c["id"]: c for c in self.registry.view(have)["connectors"] if c["id"] != registry.GARMIN}
+        view = {c["id"]: c for c in self.registry.view(have)["connectors"]
+                if not any(has_form(s) for s in CATALOG if s["id"] == c["id"])}
         for spec in CATALOG:
-            if spec["id"] in view:                       # a connector the engine runs, whose sign-in is the registry's (Garmin's is below)
+            if spec["id"] in view:                       # a connector the engine runs, whose sign-in is the registry's (a form's is below)
                 out.append(view.pop(spec["id"]))
                 continue
             c = {k: spec[k] for k in ("id", "title", "kind", "blurb", "reads", "multiple")}
             c.update(state="off", detail="", accounts=[], fields=[], steps=list(spec["steps"]), link=spec.get("link"),
                      needsKeys=[])
-            if spec["id"] == "slack":
+            if has_accounts(spec):
                 accounts = [{"label": label, "name": f"{m.get('team') or m.get('team_id') or '?'} ({m.get('user') or m.get('user_id') or '?'})"}
                             for label, m in sorted(self.slack().public_meta(self.slack_dir()).items())]
-                c.update(accounts=accounts, fields=SLACK_FIELDS, link={"title": "Create the Slack app", "url": self.slack_app_link()})
+                c.update(accounts=accounts, fields=account_fields(spec), link={"title": "Create the Slack app", "url": self.slack_app_link()})
                 if accounts:
                     c.update(state="connected", detail="Connected: " + ", ".join(a["name"] for a in accounts))
-            elif spec["id"] == "garmin":
+            elif has_form(spec):
                 email = self.garmin_email()
                 with self.lock:
                     waiting = self.garmin_proc is not None
@@ -421,9 +443,9 @@ class More:
         if spec["kind"] == "keys":
             raise Refused(400, "bad_request", "Set its key in Settings ▸ Secrets")
         self.problems.pop(cid, None)
-        if cid == "slack":
+        if has_accounts(spec):
             self._slack_link(values)
-        elif cid == "garmin":
+        elif has_form(spec):
             self._garmin(values)
         else:
             self.registry.set_token(cid, values.get("token"))
@@ -433,14 +455,15 @@ class More:
         if cid not in IDS:
             raise Refused(404, "unknown", "No such connector")
         self.problems.pop(cid, None)
-        if cid == "slack":
+        spec = next(c for c in CATALOG if c["id"] == cid)
+        if has_accounts(spec):
             if not LABEL_RE.match(account or ""):
                 raise Refused(400, "bad_request", "Say which workspace")
             self.slack().unlink(account, self.slack_dir())
             self._gateway_server(self.slack().server_name(account), None)
             self._restart_proxy()
             self.conn.log(f"more: slack workspace {account} disconnected")
-        elif cid == "garmin":
+        elif has_form(spec):
             with self.lock:
                 proc, self.garmin_proc = self.garmin_proc, None
             if proc:
@@ -461,7 +484,7 @@ class More:
                 shutil.rmtree(os.path.join(self.garmin_home(), "sealed"), ignore_errors=True)
             self._module("garmin", False)
             self.conn.log("more: garmin disconnected (its synced data is kept)")
-        elif next(c for c in CATALOG if c["id"] == cid)["kind"] == "form":
+        elif spec["kind"] == "form":
             self.registry.disconnect(cid)
             self.conn.log(f"more: {cid} disconnected (its fetched data is kept)")
         else:
@@ -470,6 +493,29 @@ class More:
 
     def one(self, cid: str) -> dict:
         return next(c for c in self.state()["connectors"] if c["id"] == cid)
+
+    # -- for scripts/extension_api.py: its sign-in handlers delegate here
+    @staticmethod
+    def ids() -> list[str]:
+        """The catalog's connectors this module signs in (connect, disconnect)."""
+        return list(IDS)
+
+    def waiting(self, cid: str) -> bool:
+        """A form sign-in of `cid` is waiting for what the service sent (the emailed code)."""
+        spec = next((c for c in CATALOG if c["id"] == cid), None)
+        with self.lock:
+            return spec is not None and has_form(spec) and self.garmin_proc is not None
+
+    def cancel(self, cid: str) -> None:
+        """Stop a form sign-in that is waiting; what is signed in already stays."""
+        spec = next((c for c in CATALOG if c["id"] == cid), None)
+        if spec is None or not has_form(spec):
+            return
+        with self.lock:
+            proc, self.garmin_proc, self.garmin_login = self.garmin_proc, None, None
+        if proc is not None:
+            proc.kill()
+            self.conn.log(f"more: {cid} sign-in cancelled")
 
     def _module(self, name: str, on: bool) -> None:
         mods = [m.strip() for m in self.host.settings().get("MODULES", "").split(",") if m.strip()]

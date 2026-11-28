@@ -1,0 +1,2 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, copied daily.",
+ "runs": [{"id": "copy", "run": ["./copy.sh"]}, {"id": "copy", "run": ["./again.sh"]}]}

@@ -78,7 +78,7 @@ def env(tmp_path_factory):
     key.write_bytes(os.urandom(32))
     key.chmod(0o600)
     paths.key = str(key)
-    paths.garmin_dir = str(tmp_path_factory.mktemp("garmin-skill"))       # where a Garmin run publishes; never the checkout
+    paths.setting_dirs["GARMIN_DATA_DIR"] = str(tmp_path_factory.mktemp("garmin-skill"))       # where a Garmin run publishes; never the checkout
     return orch.Env(paths, control=Recorder(paths.control))
 
 
@@ -224,6 +224,6 @@ def test_a_catalog_connector_with_an_adapter_runs_in_the_real_sandbox(env):
         status = json.load(open(os.path.join(base, "out", "status.json")))
         assert result.state == "needs_signin", status
         assert status["result"] == "needs_signin: Sign in to Garmin again"
-        assert not os.path.exists(os.path.join(env.paths.garmin_dir, "garmin.sqlite"))
+        assert not os.path.exists(os.path.join(env.paths.setting_dirs["GARMIN_DATA_DIR"], "garmin.sqlite"))
     finally:
         shutil.rmtree(base, ignore_errors=True)

@@ -1,0 +1,28 @@
+[
+  {
+    "id": "notes",
+    "label": "Notes and diary",
+    "module": null,
+    "graph": [
+      "notes"
+    ],
+    "vault": null,
+    "how": "Fed into the graph by hand (notes-feeder); no daily job.",
+    "days": null,
+    "prefixes": [
+      "notes_"
+    ],
+    "namespaces": []
+  },
+  {
+    "id": "garmin",
+    "label": "Garmin",
+    "module": "extra",
+    "graph": [],
+    "vault": null,
+    "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.",
+    "days": null,
+    "prefixes": [],
+    "namespaces": []
+  }
+]

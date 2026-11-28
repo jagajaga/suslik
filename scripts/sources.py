@@ -20,7 +20,8 @@ What each setting does, and the jobs that honour it:
     memory    false: nothing new goes into memory from this source (what is there stays). The feeders check it
               before every pass (feeder-guard.sh source_on): telegram-incremental, whatsapp-graph, the feed step
               of gmail-incremental, meetings-incremental, maps-graph, connectors-feed. A connector's source
-              (`cx-<id>`, Garmin's `garmin`) is off until the owner turns it on: fetching is not importing.
+              (`cx-<id>`, or the one its description names) is off until the owner turns it on: fetching is not
+              importing.
     since     YYYY-MM-DD: only days from then on are fed (the Telegram and WhatsApp feeders' --since; the memory
               import's count uses it too). Earlier days already in memory stay.
     priority  high | normal | low, for the sources whose history is imported under the shared AI cap (Telegram,
@@ -58,7 +59,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import memory_import as _mi  # noqa: E402  (the registry reader and the connectors' job name)
 
 CONNECTOR_JOB = _mi.CONNECTOR_JOB
-CONNECTOR_LOCK = ".connectors-incremental.lock"
+CONNECTOR_LOCK = _mi.CONNECTOR_LOCK
 PRIORITIES = ("high", "normal", "low")
 DEFAULTS = {"memory": True, "since": None, "priority": "normal", "backup": True}
 PRIORITY_STALL_H = 48            # a higher source that sent nothing for this long does not hold the others back
@@ -68,14 +69,15 @@ ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
 NS_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-# Every source the apps list (graph-tools' CATALOG ids, plus "other" for the namespaces outside them).
+# The sources not yet described (shrink-only: a source that moves into its description, connectors/catalog/<id> or
+# connectors/platform/<id> with memory.source, leaves here; spec() adds the described ones, extension_gen.sources).
 #   memory.job      the job that feeds it into memory (config/jobs.toml); None: fed by hand
 #   memory.lock     that job's lock file (relative to the checkout), held while it feeds
 #   memory.prefixes / namespaces  its namespaces in the graph (group_id prefixes / exact ids)
 #   memory.state    its feeder's watermark files in the feeder state volume (moved aside on removal)
 #   memory.since / priority       whether the start date / the priority applies
 #   backup.job      the job that backs it up or syncs it; schedule: shown when the manifest does not have it
-SPEC: dict[str, dict] = {
+LEGACY_SPEC: dict[str, dict] = {
     "telegram": {
         "memory": {"job": "telegram-incremental", "lock": ".incremental.lock", "prefixes": ("tg_", "tgchat_"),
                    "assistant": True, "state": ("feeder-state.json",), "since": True, "priority": True},
@@ -101,24 +103,82 @@ SPEC: dict[str, dict] = {
         "memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
                    "state": ("maps-feeder-state.json",)},
     },
-    "notes": {"memory": {"job": None, "prefixes": ("notes_",), "state": ("notes-feeder-state.json",)}},
-    # Garmin's memory is the connector framework's: its daily episodes, fed only once the owner turns it on (spec()
-    # fills the namespace in from the registry).
-    "garmin": {"memory": {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": ("cx_garmin",),
-                          "state": ("connectors-feeder-state-garmin.json",)},
-               "backup": {"job": "garmin-sync", "schedule": "every 30 minutes", "unit": "garmin-sync"}},
     "slack": {},
-    "other": {"memory": {"job": None, "exact": True}},
 }
+LEGACY_SPEC_TAIL = 1             # the described sources go before the last this many (today's order, the apps')
 ACTIONS = ("backup-now", "feed-now", "remove")
+
+class _Described:
+    """The described sources, kept until a description changes (`key`), and the last reason they could not be read."""
+    key = None
+    spec: dict = {}
+    views: dict = {}
+    rest: frozenset = frozenset()    # the ones that take the rest of the namespaces (listed last)
+    said = None
+    failed = False
+
+
+def _description_files() -> tuple:
+    """What the described sources are read from, with each file's change time (the cache's key)."""
+    import connectors_registry as cr
+    out = []
+    for d in (cr.CATALOG_DIR, cr.PLATFORM_DIR):
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                st = os.stat(os.path.join(d, n, "connector.json"))
+            except OSError:
+                continue
+            out.append((d, n, st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def described() -> tuple[dict[str, dict], dict[str, dict]]:
+    """(entries in LEGACY_SPEC's shape, the apps' views) of the sources the checkout's descriptions give
+    (extension_gen.sources and source_views), read again when a description changes. Descriptions that cannot be
+    read give none (said once on stderr): the legacy sources and the registry's connectors still work."""
+    try:
+        key = _description_files()
+        if key != _Described.key:
+            import connectors_registry as cr
+            import extension_gen
+            cat = cr.catalogue(cr.Roots())
+            spec_ = extension_gen.sources(cat)
+            _Described.spec, _Described.views = spec_, extension_gen.source_views(cat)
+            _Described.rest = frozenset(k for k, v in spec_.items() if extension_gen.takes_the_rest(v))
+            _Described.key = key
+        _Described.failed = False
+    except Exception as e:  # noqa: BLE001 - a job must not fail on the descriptions
+        _Described.failed = True
+        why = f"{type(e).__name__}: {e}"
+        if _Described.said != why:
+            _Described.said = why
+            print(f"sources: the described sources cannot be read ({why}); only the legacy ones are listed",
+                  file=sys.stderr)
+        return {}, {}
+    return _Described.spec, _Described.views
+
+
+def static_spec() -> dict[str, dict]:
+    """LEGACY_SPEC with the described sources in it: every source that is there without the registry, in today's
+    order (the described ones before the last LEGACY_SPEC_TAIL, one that takes the rest of the namespaces last)."""
+    mine = described()[0]
+    legacy = list(LEGACY_SPEC.items())
+    cut = len(legacy) - LEGACY_SPEC_TAIL
+    rest = [(k, v) for k, v in mine.items() if k in _Described.rest]
+    named = [(k, v) for k, v in mine.items() if k not in _Described.rest]
+    return dict(legacy[:cut] + named + legacy[cut:] + rest)
 
 
 def spec(s: dict[str, str] | None = None) -> dict[str, dict]:
-    """SPEC plus one source per connector of the registry (scripts/connectors_registry.py): `cx-<id>`, fed into
-    memory by the connectors-feed job from its namespace, with a watermark file of its own (so removing one
-    connector moves only its own aside). Garmin keeps its fixed source `garmin` and gains its namespace. Read at
-    every call: connectors come and go without a restart."""
-    out = dict(SPEC)
+    """static_spec() plus one source per connector of the registry (scripts/connectors_registry.py): `cx-<id>` (or
+    the source its description names), fed into memory by the connectors-feed job from its namespace, with a
+    watermark file of its own (so removing one connector moves only its own aside). Read at every call: connectors
+    come and go without a restart."""
+    out = static_spec()
     for e in _mi.connector_registry(s):
         mem = {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": (e["namespace"],),
                "state": (f"connectors-feeder-state-{e['id']}.json",)}
@@ -146,9 +206,18 @@ def deleted_connector(r) -> dict | None:
     return {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": (ns,), "state": (state,)}
 
 
-def is_connector(source: str) -> bool:
-    """A source that is a connector's (default: not fed into memory until the owner says so): cx-<id> and Garmin."""
-    return source == "garmin" or source.startswith("cx-")
+def registry_sources(s: dict[str, str] | None = None) -> frozenset[str]:
+    """The sources of the connectors the registry lists (registry.json, found through the settings `s`)."""
+    return frozenset(e["source"] for e in _mi.connector_registry(instance() if s is None else s))
+
+
+def is_connector(source: str, listed: frozenset[str] | None = None) -> bool:
+    """A source that is a connector's (default: not fed into memory until the owner says so): cx-<id>, the source an
+    engine connector's description names, and the source of any connector the registry lists (`listed`, read once
+    by the caller; None: read here), so a description that cannot be read never turns a connector's memory on."""
+    if source.startswith("cx-") or (described()[1].get(source) or {}).get("connector") is True:
+        return True
+    return source in (registry_sources() if listed is None else listed)
 
 
 # ----------------------------------------------------------------------------- settings and places
@@ -190,7 +259,7 @@ def _save_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
-def clean(source: str, raw) -> dict:
+def clean(source: str, raw, listed: frozenset[str] | None = None) -> dict:
     """One source's settings with every key at a valid value (a bad or missing one is its default)."""
     raw = raw if isinstance(raw, dict) else {}
     out = dict(DEFAULTS)
@@ -207,9 +276,9 @@ def clean(source: str, raw) -> dict:
             out["since"] = since
         except ValueError:
             pass
-    if is_connector(source) and not isinstance(raw.get("memory"), bool):
+    if is_connector(source, listed) and not isinstance(raw.get("memory"), bool):
         out["memory"] = False           # fetching is not importing: a connector feeds memory only when switched on
-    mem = SPEC.get(source, {}).get("memory") or {}
+    mem = static_spec().get(source, {}).get("memory") or {}
     if not mem.get("since"):
         out["since"] = None
     if not mem.get("priority"):
@@ -221,7 +290,9 @@ def settings(d: Path | None = None) -> dict[str, dict]:
     """Every source's settings, defaults filled in."""
     raw = _load_json((d or sources_dir()) / "settings.json", {}) or {}
     given = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
-    return {sid: clean(sid, given.get(sid)) for sid in spec()}
+    s = instance()
+    listed = registry_sources(s)
+    return {sid: clean(sid, given.get(sid), listed) for sid in spec()}
 
 
 def set_memory_off(d: Path, source: str, by: str) -> None:
@@ -306,9 +377,10 @@ def allowed(kind: str, source: str, d: Path | None = None, now: float | None = N
 # ----------------------------------------------------------------------------- jobs: when, how it went, run now
 
 def manifest() -> dict:
+    """Every job, the manifest's and those generated from the descriptions (scripts/jobs.py)."""
     try:
         import jobs
-        return jobs.load()
+        return jobs.known()
     except Exception:  # noqa: BLE001
         return {}
 
@@ -343,7 +415,7 @@ def systemd_host() -> bool:
 def unit_of(name: str, job) -> str | None:
     if job is not None and job.systemd:
         return job.systemd
-    spec_unit = next((v["backup"].get("unit") for v in SPEC.values() if (v.get("backup") or {}).get("job") == name
+    spec_unit = next((v["backup"].get("unit") for v in static_spec().values() if (v.get("backup") or {}).get("job") == name
                       and v["backup"].get("unit")), None)
     return spec_unit
 
@@ -694,6 +766,9 @@ def check_request(r) -> str | None:
         return "not a request"
     sid, action = r.get("source"), r.get("action")
     sp_all = spec()
+    if action == "remove" and r.get("namespaces") is not None and _Described.failed and not deleted_connector(r):
+        # which namespaces the described sources hold is not known: a stray might be one of theirs
+        return "the described sources cannot be read now; nothing outside the named sources is removed"
     if sid not in sp_all and deleted_connector(r) and action == "remove":
         return None                     # a deleted connector's memory: nothing left in the registry to look it up in
     if sid not in sp_all or action not in ACTIONS:

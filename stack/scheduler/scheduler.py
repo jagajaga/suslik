@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The scheduler: runs the jobs of config/jobs.toml inside one container.
+"""The scheduler: runs the jobs of config/jobs.toml, and those generated from the extensions'
+descriptions (scripts/jobs.py), inside one container.
 
 It replaces the systemd timers and cron lines of a hand-installed host. Per job it gives what
 those gave: the schedule (cron lines or an interval, in OWNER_TZ), one instance at a time, a
@@ -203,10 +204,12 @@ def start(job: manifest.Job) -> None:
 
 
 def current_jobs() -> dict[str, manifest.Job]:
-    """The jobs to run now, read again from the settings and the manifest: a module switched
-    on or off (./install module add) takes effect at the next minute, without a restart."""
+    """The jobs to run now, read again from the settings, the manifest and the registry: a module
+    switched on or off (./install module add), an extension switched on or off and a memory source
+    paused or resumed in the apps take effect at the next minute, without a restart. A registry that
+    cannot be read leaves the manifest's jobs (jobs.running says so once)."""
     settings.reload()
-    return manifest.active(manifest.load(), set(settings.get_list("MODULES")))
+    return manifest.running(set(settings.get_list("MODULES")))
 
 
 def loop() -> None:
@@ -255,9 +258,9 @@ def loop() -> None:
 
 
 def main(argv: list[str]) -> int:
-    all_jobs = manifest.load()
+    all_jobs = manifest.known()
     if argv[:1] == ["--list"]:
-        for j in manifest.active(all_jobs, set(settings.get_list("MODULES"))).values():
+        for j in manifest.running(set(settings.get_list("MODULES"))).values():
             print(f"{j.name:22} {j.module:10} {'every %ss' % j.every if j.every else '; '.join(j.cron)}")
         return 0
     if argv[:1] == ["--once"] and len(argv) == 2:

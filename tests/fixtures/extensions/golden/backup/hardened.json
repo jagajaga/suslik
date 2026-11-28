@@ -1,0 +1,82 @@
+{
+ "sources": [
+  "/opt/suslik",
+  "/srv/bot/vault",
+  "/srv/bot/data"
+ ],
+ "excludes": [
+  "node_modules",
+  "__pycache__",
+  ".pytest_cache",
+  "/opt/suslik/.venv",
+  "/opt/suslik/openclaw/workspace/toolchain",
+  "/opt/suslik/openclaw/browser",
+  "/opt/suslik/openclaw/cache",
+  "/opt/suslik/openclaw/tmp",
+  "/opt/suslik/openclaw/npm",
+  "/srv/bot/whatsapp/backups/*/Media",
+  "/srv/bot/whatsapp/backups/*/thumbnails",
+  "/srv/bot/telegram-backup/data/media",
+  "/srv/bot/telegram-backup/data/media-stage",
+  "/srv/bot/telegram-backup/logs",
+  "/srv/bot/vault/.obsidian/workspace*",
+  "/srv/bot/vault/.smart-env",
+  "/srv/bot/data/backups/config",
+  "/srv/bot/data/backups/restore-test",
+  "/srv/bot/data/backups/restic-cache",
+  "/srv/bot/data/backups/repo",
+  "/srv/bot/data/memgraph",
+  "*.lock",
+  ".~lock.*"
+ ],
+ "samples": [
+  [
+   "/opt/suslik/secrets.env",
+   "nonempty"
+  ],
+  [
+   "/opt/suslik/.env",
+   "nonempty"
+  ],
+  [
+   "/opt/suslik/config/instance.env",
+   "nonempty"
+  ],
+  [
+   "/opt/suslik/graphiti-feeder/roster.json",
+   "json"
+  ],
+  [
+   "/srv/bot/data/media/config/hmac.secret",
+   "nonempty"
+  ],
+  [
+   "/srv/bot/data/media/config/rclone.conf",
+   "nonempty"
+  ],
+  [
+   "/srv/bot/telegram-backup/config/state.json",
+   "json"
+  ]
+ ],
+ "sqlite_roots": [
+  "/opt/suslik",
+  "/srv/bot/data"
+ ],
+ "writer_jobs": [
+  "telegram-incremental",
+  "gmail-incremental",
+  "meetings-incremental",
+  "link-people"
+ ],
+ "writer_units": [
+  "telegram-incremental.service",
+  "gmail-incremental.service",
+  "meetings-incremental.service",
+  "link-people.service",
+  "telegram-backfill.service",
+  "telegram-backfill-shards.service",
+  "telegram-grounded-shards.service",
+  "gmail-backfill.service"
+ ]
+}

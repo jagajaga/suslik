@@ -1,0 +1,4 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, in memory.",
+ "runs": [{"id": "sync", "role": "memory", "run": ["./sync.sh"]}],
+ "memory": {"source": "notes", "prefixes": ["notes_"], "feeder": "sync"},
+ "legacy": {"module": "notes"}}

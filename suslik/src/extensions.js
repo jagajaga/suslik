@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Every service as one extension (the one extension standard §6): the /api/v1/connect/ext family and the fields
+// GET /api/v1/connect gains (extensions, accounts, destinations, backup), for the owner's signed-in devices.
+//
+// This server checks who asks (the owner) and the shape of what is asked, then carries it to the stack's connector
+// (scripts/connector.py /v1/ext, scripts/extension_api.py), which alone signs in, switches and writes. What comes back
+// is passed on in the documented shape only (tests/fixtures/extensions/api/extension.schema.json, which the apps copy):
+// a field the connector adds does not reach the apps. Values (a token, a password, a code, a setting) pass through
+// once and are never logged. Signed changes (turning one of his own on, deleting it) stay connector.on and
+// connector.delete (secrets.js); a backup change arrives with step 2. The old routes are unchanged (aliases, D54).
+// Contract: docs/API.md "Extensions".
+import { readFileSync } from 'node:fs';
+import { ConnectError, shapeQr, shapeSummary, text } from './connect.js';
+import { SCHEMA_PATH } from './connector-def.js';
+
+const SCHEMA = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+const enumOf = (name) => new Set(SCHEMA.$defs[name].enum);
+const STATES = enumOf('state');
+const FACETS = enumOf('facet');
+const KINDS = enumOf('authKind');
+const ROLES = enumOf('role');
+const SETTING_TYPES = new Set(SCHEMA.properties.settings.items.properties.type.enum);
+const ID = /^[a-z][a-z0-9-]{1,23}$/;
+const LABEL = /^[a-z][a-z0-9_]{0,15}$/;
+const RUN = /^[a-z][a-z0-9-]{0,31}$/;
+const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
+const FIELD = /^[a-z][a-zA-Z0-9_]{0,31}$/;
+const ACTION = /^(signin|on|off|[a-z]+-now)$/;
+const HTTPS = /^https:\/\/[^\s]+$/;
+const CHECK = /^[a-z][a-z0-9-]{0,31}$/;
+const INPUT = /^[a-z][a-z0-9_]{0,31}$/;
+// what a device-link's code says (Telegram's tg://login?token=…, a https page): the connector checks it against the
+// description's own `link`; here, that it is one address of a scheme
+const LINK = /^[a-z][a-z0-9+.-]{0,31}:\/\/[^\s]{1,2048}$/;
+const LOGIN_STATES = new Set(['open_url', 'input', 'qr', 'done']);
+const VALUE_MAX = 4096;
+const SLOW_MS = 120_000;            // a sign-in may wait for the service (Slack's check, Garmin's code)
+
+const num = (v) => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0);
+const list = (v) => (Array.isArray(v) ? v : []);
+const nullable = (v, fn) => (v && typeof v === 'object' ? fn(v) : null);
+const atOk = (v) => nullable(v, (x) => ({ at: num(x.at), ok: x.ok === true }));
+const icon = (v) => nullable(v, (x) => ({ sf: text(x.sf, 80), material: text(x.material, 80) }));
+
+function shapeField (f) {
+  if (!f || typeof f !== 'object' || !FIELD.test(String(f.name))) return null;
+  return { name: String(f.name), label: text(f.label, 80), secret: f.secret === true, placeholder: text(f.placeholder, 80),
+    pattern: text(f.pattern, 300), hint: text(f.hint, 160) };
+}
+const fields = (v) => list(v).map(shapeField).filter(Boolean);
+
+// A sign-in under way. qr: the code (connect.js's shape) and its link; input: the one input a device-link asks for
+// (a form's are its fields); done: signed in.
+function shapeLogin (l) {
+  if (!l || typeof l !== 'object' || !KINDS.has(l.kind) || !LOGIN_STATES.has(l.state)) return null;
+  const out = { kind: l.kind, state: l.state, detail: text(l.detail, 300), fields: fields(l.fields) };
+  if (typeof l.url === 'string' && HTTPS.test(l.url)) out.url = l.url.slice(0, 8192);
+  const qr = l.state === 'qr' ? shapeQr(l.qr) : null;
+  if (qr) out.qr = qr;
+  if (l.state === 'qr' && typeof l.link === 'string' && LINK.test(l.link)) out.link = l.link;
+  const i = l.input;
+  if (l.state === 'input' && i && typeof i === 'object' && INPUT.test(String(i.name)) && typeof i.secret === 'boolean') {
+    out.input = { name: String(i.name), label: text(i.label, 80), secret: i.secret };
+  }
+  return out;
+}
+
+/** One way in: its kind's block, the key names of a keys way, an oauth2 way's owner client and setup checks. */
+function shapeWay (w) {
+  const out = { kind: w.kind, label: text(w.label, 80), steps: list(w.steps).slice(0, 8).map((x) => text(x, 300)), fields: fields(w.fields) };
+  if (w.kind === 'keys') out.keys = list(w.keys).filter((k) => KEY.test(String(k))).map(String);
+  if (w.kind === 'oauth2' && w.client === 'owner') out.client = 'owner';
+  if (w.kind === 'oauth2' && Array.isArray(w.checks)) out.checks = w.checks.filter((c) => CHECK.test(String(c))).map(String);
+  return out;
+}
+
+function shapeSignin (s) {
+  const v = s && typeof s === 'object' ? s : {};
+  return {
+    ways: list(v.ways).filter((w) => w && KINDS.has(w.kind)).map(shapeWay),
+    login: shapeLogin(v.login),
+  };
+}
+
+/** One extension in the documented shape; null when it is not one (no usable id). `summary` only when sent. */
+export function shapeExtension (e) {
+  if (!e || typeof e !== 'object' || !ID.test(String(e.id))) return null;
+  const memory = nullable(e.memory, (m) => ({ source: text(m.source, 80), on: m.on === true, episodes: Math.max(0, num(m.episodes)), ready: Math.max(0, num(m.ready)) }));
+  const backup = nullable(e.backup, (b) => ({ on: b.on === true, schedule: typeof b.schedule === 'string' ? text(b.schedule, 80) : null,
+    last: atOk(b.last), destinations: list(b.destinations).filter((d) => ID.test(String(d))).map(String) }));
+  const out = {
+    id: String(e.id), title: text(e.title, 80), blurb: text(e.blurb, 300), icon: icon(e.icon),
+    source: e.source === 'custom' ? 'custom' : 'builtin', account: ID.test(String(e.account)) ? String(e.account) : null,
+    order: Number.isInteger(e.order) ? e.order : null, facets: list(e.facets).filter((f) => FACETS.has(f)),
+    state: STATES.has(e.state) ? e.state : 'off', detail: text(e.detail, 300), on: e.on === true,
+    needs: list(e.needs).filter((n) => KEY.test(String(n?.key))).map((n) => ({ key: String(n.key), label: text(n.label, 80) || 'key' })),
+    signin: shapeSignin(e.signin),
+    accounts: list(e.accounts).map((a) => ({ label: text(a?.label, 40), name: text(a?.name, 120) })),
+    stores: list(e.stores).map((s) => ({ what: text(s?.what, 300), sealed: s?.sealed === true })),
+    runs: list(e.runs).filter((r) => RUN.test(String(r?.id))).map((r) => ({ id: String(r.id), role: ROLES.has(r.role) ? r.role : null,
+      lastRun: atOk(r.lastRun), next: Number.isInteger(r.next) ? r.next : null })),
+    memory, backup,
+    settings: list(e.settings).filter((s) => KEY.test(String(s?.key)) && SETTING_TYPES.has(s.type))
+      .map((s) => ({ key: String(s.key), label: text(s.label, 80), type: s.type, value: text(s.value, 500) })),
+    actions: list(e.actions).filter((a) => ACTION.test(String(a))).map(String),
+  };
+  if (e.summary) out.summary = shapeSummary(e.summary);
+  return out;
+}
+
+/** The fields GET /api/v1/connect gains, each only when the connector sent it (an older one sends none). */
+export function shapeOverview (st) {
+  const out = {};
+  if (Array.isArray(st?.extensions)) out.extensions = st.extensions.map(shapeExtension).filter(Boolean);
+  if (Array.isArray(st?.accounts)) {
+    out.accounts = st.accounts.filter((a) => ID.test(String(a?.id))).map((a) => ({
+      id: String(a.id), title: text(a.title, 80), state: STATES.has(a.state) ? a.state : 'off',
+      accounts: list(a.accounts).map((x) => ({ label: text(x?.label, 40) })), extensions: list(a.extensions).filter((x) => ID.test(String(x))).map(String),
+    }));
+  }
+  if (Array.isArray(st?.destinations)) {
+    out.destinations = st.destinations.filter((d) => ID.test(String(d?.id))).map((d) => ({
+      id: String(d.id), title: text(d.title, 80), blurb: text(d.blurb, 300), icon: icon(d.icon), state: STATES.has(d.state) ? d.state : 'off',
+    }));
+  }
+  if (st?.backup && typeof st.backup === 'object') {
+    out.backup = { keyExported: st.backup.keyExported === true, offServer: st.backup.offServer === true, last: atOk(st.backup.last) };
+  }
+  return out;
+}
+
+const plainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
+
+/** {name: text} of what a sign-in is given; refused here when it is not that. */
+function checkValues (v, what = 'values') {
+  if (v === undefined) return undefined;
+  if (!plainObject(v)) throw new ConnectError(400, 'bad_request', `${what} is an object of texts`);
+  for (const [k, x] of Object.entries(v)) {
+    if (!FIELD.test(k) || typeof x !== 'string' || x.length > VALUE_MAX) throw new ConnectError(400, 'bad_request', `${k} is text`);
+  }
+  return { ...v };
+}
+
+/** The body of PUT /api/v1/connect/ext/:id: exactly one documented change. */
+function checkChange (b) {
+  const body = plainObject(b) ? b : {};
+  if ([body.on, body.memory, body.settings, body.backup].filter((v) => v !== undefined).length > 1) throw new ConnectError(400, 'bad_request', 'Send one of on, settings, memory or backup.');
+  if (typeof body.on === 'boolean') return { on: body.on };
+  if (plainObject(body.memory) && typeof body.memory.on === 'boolean') return { memory: { on: body.memory.on } };
+  if (plainObject(body.settings) && Object.keys(body.settings).length) {
+    for (const [k, v] of Object.entries(body.settings)) {
+      if (!KEY.test(k) || typeof v !== 'string' || v.length > 500) throw new ConnectError(400, 'bad_request', 'settings is {KEY: text}');
+    }
+    return { settings: { ...body.settings } };
+  }
+  if (plainObject(body.backup)) return { backup: { ...body.backup } };
+  throw new ConnectError(400, 'bad_request', 'send {"on": true|false}, {"memory": {"on": true|false}}, {"settings": {KEY: text}} or {"backup": {…}}');
+}
+
+const id = (v) => {
+  if (!ID.test(String(v))) throw new ConnectError(404, 'unknown', 'No such extension');
+  return String(v);
+};
+
+export class Extensions {
+  /** `connect` gives the connector's client; `connectors` the OAuth callback a provider sends the browser back to. */
+  constructor ({ connect, connectors = null, log = null }) {
+    this.client = connect?.client;
+    this.callback = connectors?.callback || '';
+    this.log = log || connect?.log || (() => {});
+  }
+
+  get enabled () { return !!this.client?.enabled; }
+
+  async one (cid) {
+    return shapeExtension(await this.client.call('GET', `/v1/ext/${id(cid)}`));
+  }
+
+  async change (cid, body) {
+    const c = checkChange(body);
+    const out = shapeExtension(await this.client.call('PUT', `/v1/ext/${id(cid)}`, c));
+    this.log(`extensions: ${cid} ${Object.keys(c)[0]}${c.on !== undefined ? ` ${c.on ? 'on' : 'off'}` : ''}`);
+    return out;
+  }
+
+  async signin (cid, body, device) {
+    id(cid);
+    const b = plainObject(body) ? body : {};
+    if (typeof b.way !== 'string' || !KINDS.has(b.way)) throw new ConnectError(400, 'bad_request', 'way is one of the extension\'s ways in');
+    if (b.label !== undefined && (typeof b.label !== 'string' || (b.label && !LABEL.test(b.label)))) throw new ConnectError(400, 'bad_value', 'label: a-z, 0-9 and _, starting with a letter');
+    const values = checkValues(b.values);
+    const out = { way: b.way, ...(b.label ? { label: b.label } : {}), ...(values ? { values } : {}) };
+    if (b.way === 'oauth2') {
+      if (!this.callback) throw new ConnectError(400, 'no_callback', 'This server has no public https address a sign-in could come back to');
+      Object.assign(out, { device: String(device), redirect: this.callback });
+    }
+    this.log(`extensions: ${cid} sign-in (${b.way})`);
+    return shapeExtension(await this.client.call('POST', `/v1/ext/${id(cid)}/signin`, out, { timeoutMs: SLOW_MS }));
+  }
+
+  async login (cid) {
+    return shapeSignin(await this.client.call('GET', `/v1/ext/${id(cid)}/signin`));
+  }
+
+  async cancel (cid) {
+    const out = shapeSignin(await this.client.call('DELETE', `/v1/ext/${id(cid)}/signin`));
+    this.log(`extensions: ${cid} sign-in cancelled`);
+    return out;
+  }
+
+  async input (cid, body) {
+    id(cid);
+    const values = checkValues(plainObject(body) ? body.values : undefined);
+    if (!values) throw new ConnectError(400, 'bad_request', 'values is what the sign-in waits for');
+    this.log(`extensions: ${cid} sign-in input`);
+    return shapeExtension(await this.client.call('POST', `/v1/ext/${id(cid)}/signin/input`, { values }, { timeoutMs: SLOW_MS }));
+  }
+
+  async setup (cid, check) {
+    if (!RUN.test(String(check))) throw new ConnectError(404, 'unknown', 'No such check');
+    await this.client.call('POST', `/v1/ext/${id(cid)}/signin/setup/${check}`, {}, { timeoutMs: SLOW_MS });
+    return { ok: true };            // a check's own answer is documented with its migration (step 1: none passes yet)
+  }
+
+  async removeAccount (cid, label) {
+    if (!LABEL.test(String(label))) throw new ConnectError(404, 'unknown', 'No such account');
+    const out = shapeExtension(await this.client.call('DELETE', `/v1/ext/${id(cid)}/accounts/${label}`, undefined, { timeoutMs: SLOW_MS }));
+    this.log(`extensions: ${cid} account ${label} removed`);
+    return out;
+  }
+
+  async run (cid, run) {
+    if (!RUN.test(String(run))) throw new ConnectError(404, 'unknown', 'No such run');
+    await this.client.call('POST', `/v1/ext/${id(cid)}/run/${run}`, {});
+    this.log(`extensions: ${cid} run ${run}`);
+    return { ok: true };
+  }
+}
+
+/** [method, path, what it does] of every route registerExtensions adds (each is the owner's). */
+export const EXTENSION_ROUTES = [
+  ['get', '/api/v1/connect/ext/:id', (x, req) => x.one(req.params.id)],
+  ['put', '/api/v1/connect/ext/:id', (x, req) => x.change(req.params.id, req.body)],
+  ['post', '/api/v1/connect/ext/:id/signin', (x, req) => x.signin(req.params.id, req.body, req.device.id)],
+  ['get', '/api/v1/connect/ext/:id/signin', (x, req) => x.login(req.params.id)],
+  ['delete', '/api/v1/connect/ext/:id/signin', (x, req) => x.cancel(req.params.id)],
+  ['post', '/api/v1/connect/ext/:id/signin/input', (x, req) => x.input(req.params.id, req.body)],
+  ['post', '/api/v1/connect/ext/:id/signin/setup/:check', (x, req) => x.setup(req.params.id, req.params.check)],
+  ['delete', '/api/v1/connect/ext/:id/accounts/:label', (x, req) => x.removeAccount(req.params.id, req.params.label)],
+  ['post', '/api/v1/connect/ext/:id/run/:run', (x, req) => x.run(req.params.id, req.params.run)],
+];
+
+/** /api/v1/connect/ext/… for the owner's signed-in devices (user 1); 501 without a connector. */
+export function registerExtensions (api, extensions) {
+  const run = (fn) => async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    try {
+      if (!extensions?.enabled) throw new ConnectError(501, 'not_enabled', 'Connections are not set up on this server');
+      if (req.device.user_id !== 1) throw new ConnectError(403, 'owner_only', 'Only the owner can connect accounts');
+      return await fn(extensions, req);
+    } catch (e) {
+      if (!(e instanceof ConnectError)) throw e;
+      return reply.code(e.status).send({ error: e.message, code: e.code, ...e.extra });
+    }
+  };
+  for (const [method, path, fn] of EXTENSION_ROUTES) api[method](path, { bodyLimit: 16 * 1024 }, run(fn));
+}

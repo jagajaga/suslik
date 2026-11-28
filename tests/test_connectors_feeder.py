@@ -217,6 +217,16 @@ def test_a_namespace_outside_cx_is_refused(world):
     assert [e["id"] for e in CF.load_registry()] == ["c"]
 
 
+def test_the_v2_registry_is_read_by_its_connectors_list_and_a_bare_list_is_v1(world):
+    entries = [{"id": "c", "title": "C", "namespace": "cx_c", "memory_on": True}]
+    (world.root / "registry.json").write_text(json.dumps({"v": 2, "extensions": [{"id": "graph"}], "connectors": entries}))
+    assert [e["id"] for e in CF.load_registry()] == ["c"]
+    (world.root / "registry.json").write_text(json.dumps(entries))
+    assert [e["id"] for e in CF.load_registry()] == ["c"]
+    (world.root / "registry.json").write_text(json.dumps({"v": 2, "connectors": "junk"}))
+    assert CF.load_registry() == []
+
+
 def test_a_when_before_1970_or_after_tomorrow_is_skipped_and_counted(world, capsys):
     world.registry(("my-weather", "My weather", True))
     future = (time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5 * 86400)))
@@ -287,7 +297,7 @@ def _wrapper(tmp_path, *, provider="anthropic", settings=None, cap="1/day", regi
     for d in ("config", "scripts", "graphiti-feeder"):
         (repo / d).mkdir(parents=True)
     shutil.copy(os.path.join(ROOT, "connectors-incremental.sh"), repo)
-    for f in ("feeder-guard.sh", "memory_import.py", "sources.py"):
+    for f in ("feeder-guard.sh", "memory_import.py", "sources.py", "extension-feed.sh"):
         shutil.copy(os.path.join(ROOT, "scripts", f), repo / "scripts")
     for f in ("instance_settings.sh", "instance_settings.py"):
         shutil.copy(os.path.join(ROOT, "config", f), repo / "config")

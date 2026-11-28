@@ -1577,7 +1577,7 @@ class Graphs:
             "entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts, "entitiesWithoutFacts": bare,
         }, dict(dates.data()), registry, network, modules=_modules(),
             extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports),
-            connectors=connector_sources())
+            connectors=connector_sources(), described=described_health())
 
     EXPORTS_TTL = 600.0
 
@@ -1585,7 +1585,7 @@ class Graphs:
         """catalog id -> {"where", "lastWrite"}: when each source's export last wrote a note in the vault.
         A source fed by the owner's uploads (Google Maps timeline) has its upload status instead."""
         out = {}
-        for c in CATALOG:
+        for c in catalog():
             if c["vault"] and self.vault_dir:
                 last = vault_last_write(os.path.join(self.vault_dir, c["vault"]))
                 out[c["id"]] = {"where": f"vault/{c['vault']}", "lastWrite": last} if last else None
@@ -1763,7 +1763,8 @@ class Graphs:
                 "MATCH (e:Episodic) WITH e ORDER BY e.created_at DESC "
                 "RETURN e.group_id AS g, count(e) AS c, max(e.created_at) AS last, collect(e.name)[..3] AS names")]
         out = []
-        for r in strays_of(rows, ASSISTANT_NAMESPACES):
+        known = described_health()
+        for r in strays_of(rows, ASSISTANT_NAMESPACES, None if known is None else source_table(known)):
             ns = r["g"] or "(none)"
             out.append(issue(
                 "stray_namespace", ns, "medium" if r["c"] else "low",
@@ -1973,8 +1974,11 @@ def pulse_from(eps, mts, owners: dict, marks: dict, skip: set, pname, today: dat
     }
 
 
-SOURCES = [
-    # id, label, matcher, expected days between imports (None: imported by hand, never "stale")
+# The graph's sources not yet described (shrink-only: one whose description moves in leaves here). Each is (id,
+# label, matcher, expected days between imports (None: imported by hand, never "stale")). The described ones
+# (registry.json `health`, written by scripts/connectors_registry.py) go before the last LEGACY_SOURCES_TAIL entries,
+# the framework's catch-alls: every connector's namespaces, then everything no source has (source_table).
+LEGACY_SOURCES = [
     ("telegram", "Telegram chats", lambda g, a: g.startswith("tg_") and g not in a, 2),
     ("groups", "Telegram groups", lambda g, a: g.startswith("tgchat_"), 2),
     ("whatsapp", "WhatsApp chats", lambda g, a: g.startswith("wa_"), 2),
@@ -1984,17 +1988,18 @@ SOURCES = [
     # the owner's Telegram chat with the assistant: fed by the Telegram import like any chat
     ("assistant", "Assistant's own chat", lambda g, a: g in a, 2),
     ("location", "Location history", lambda g, a: g == "location", None),
-    ("notes", "Notes and diary", lambda g, a: g.startswith("notes_"), None),
     # the connector framework's namespaces (cx_<id>); each connector is its own source in the catalog below
     ("connectors", "Connector data", lambda g, a: g.startswith("cx_"), None),
     ("other", "Other namespaces", lambda g, a: True, None),
 ]
+LEGACY_SOURCES_TAIL = 2
 
-# Every source the bot has, in the graph or not (the design notes §5 Health, `catalog`). module: the
-# MODULES entry it comes with (None: listed when it has graph data or its vault folder exists; "extra": listed
-# when HEALTH_EXTRA_SOURCES names it). graph: the SOURCES ids holding its data (empty: never in the graph).
-# vault: the folder its export writes, for export.lastWrite. how: one plain sentence on how it gets here.
-CATALOG = [
+# Every source the bot has, in the graph or not (the design notes §5 Health, `catalog`), not yet described
+# (shrink-only, as LEGACY_SOURCES; the described ones go before the last LEGACY_CATALOG_TAIL entries, catalog_table).
+# module: the MODULES entry it comes with (None: listed when it has graph data or its vault folder exists; "extra":
+# listed when HEALTH_EXTRA_SOURCES names it). graph: the source_table ids holding its data (empty: never in the
+# graph). vault: the folder its export writes, for export.lastWrite. how: one plain sentence on how it gets here.
+LEGACY_CATALOG = [
     {"id": "telegram", "label": "Telegram", "module": "telegram", "graph": ("telegram", "groups", "assistant"),
      "vault": "Telegram", "how": "Backed up daily and fed into the graph daily."},
     {"id": "whatsapp", "label": "WhatsApp", "module": "whatsapp", "graph": ("whatsapp", "wagroups"),
@@ -2011,13 +2016,102 @@ CATALOG = [
     {"id": "location", "label": "Google Maps timeline", "module": None, "graph": ("location",), "vault": "Maps",
      "how": "Fed into the graph by itself whenever a Timeline export from the phone is sent to the assistant "
             "(Google Takeout no longer includes Timeline)."},
-    {"id": "notes", "label": "Notes and diary", "module": None, "graph": ("notes",), "vault": None,
-     "how": "Fed into the graph by hand (notes-feeder); no daily job."},
-    {"id": "garmin", "label": "Garmin", "module": "extra", "graph": (), "vault": None,
-     "how": "Synced every 30 minutes for Suslik to read; not fed into the graph."},
     {"id": "slack", "label": "Slack", "module": "extra", "graph": (), "vault": None,
      "how": "Read live by Suslik; neither backed up nor fed into the graph."},
 ]
+LEGACY_CATALOG_TAIL = 1
+
+_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_NAMESPACE = re.compile(r"[A-Za-z0-9_-]{1,120}")
+
+
+def _registry_file(path: str | None = None) -> str:
+    return path or os.environ.get("CONNECTORS_REGISTRY_FILE", "/connectors/registry.json")
+
+
+# The described sources' health entries as this revision's descriptions give them (scripts/extension_gen.py, shipped
+# in this image; tests/test_extension_sources.py keeps it in step). registry.json `health` wins when it has one.
+SHIPPED_HEALTH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "described-health.json")
+
+
+def _health_list(path: str, key: str | None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return None
+    got = raw.get(key) if key and isinstance(raw, dict) else raw if not key else None
+    return got if isinstance(got, list) else None
+
+
+def described_health(path: str | None = None, shipped: str | None = None) -> list[dict] | None:
+    """The described sources' health entries (extension_gen.health_catalog): {id, label, module, graph, vault, how,
+    days, prefixes, namespaces}, from registry.json `health` when it has one (the host's descriptions), else from the
+    file this image ships. Each entry is checked and a bad one left out. None when neither can be read: then which
+    namespaces are a source's is not known, and nothing is called a stray (strays_of, health's "other")."""
+    raw = _health_list(_registry_file(path), "health")
+    if raw is None:
+        raw = _health_list(shipped or SHIPPED_HEALTH, None)
+    if raw is None:
+        return None
+    out = []
+    for e in raw:
+        if not isinstance(e, dict):
+            continue
+        ids = lambda v, rx: isinstance(v, list) and len(v) <= 32 and all(isinstance(x, str) and rx.fullmatch(x) for x in v)  # noqa: E731
+        days = e.get("days")
+        if not (isinstance(e.get("id"), str) and _ID.fullmatch(e["id"])
+                and isinstance(e.get("label"), str) and 0 < len(e["label"].strip()) <= 80
+                and (e.get("module") is None or isinstance(e["module"], str) and _ID.fullmatch(e["module"]))
+                and ids(e.get("graph"), _ID) and isinstance(e.get("how"), str) and 0 < len(e["how"]) <= 300
+                and (e.get("vault") is None or isinstance(e["vault"], str) and 0 < len(e["vault"]) <= 120
+                     and "/" not in e["vault"] and not e["vault"].startswith("."))
+                and (days is None or isinstance(days, (int, float)) and not isinstance(days, bool) and 0 < days <= 3650)
+                and ids(e.get("prefixes", []), _NAMESPACE) and ids(e.get("namespaces", []), _NAMESPACE)):
+            continue
+        out.append({"id": e["id"], "label": e["label"].strip(), "module": e.get("module"), "graph": tuple(e["graph"]),
+                    "vault": e.get("vault"), "how": e["how"], "days": days,
+                    "prefixes": tuple(e.get("prefixes", [])), "namespaces": tuple(e.get("namespaces", []))})
+    return out
+
+
+def _spliced(legacy: list, tail: int, described: list) -> list:
+    cut = len(legacy) - tail
+    return legacy[:cut] + described + legacy[cut:]
+
+
+def catalog_table(described=()) -> list[dict]:
+    """LEGACY_CATALOG with the described sources' entries in it, in CATALOG's shape."""
+    have = {c["id"] for c in LEGACY_CATALOG}
+    bucket = ("days", "prefixes", "namespaces")          # what the bucket takes, not the catalog
+    mine = [{k: v for k, v in e.items() if k not in bucket} for e in described if e["id"] not in have]
+    return _spliced(LEGACY_CATALOG, LEGACY_CATALOG_TAIL, mine)
+
+
+def _matcher(prefixes: tuple, namespaces: tuple):
+    return lambda g, a: g in namespaces or g.startswith(prefixes)
+
+
+def source_table(described=()) -> list[tuple]:
+    """LEGACY_SOURCES with one bucket per described source that has namespaces of its own (its `graph`)."""
+    have = {s[0] for s in LEGACY_SOURCES}
+    mine, seen = [], set()
+    for e in described:
+        for gid in e["graph"]:
+            if gid not in have and gid not in seen and (e["prefixes"] or e["namespaces"]):
+                seen.add(gid)
+                mine.append((gid, e["label"], _matcher(e["prefixes"], e["namespaces"]), e["days"]))
+    return _spliced(LEGACY_SOURCES, LEGACY_SOURCES_TAIL, mine)
+
+
+def catalog(path: str | None = None, shipped: str | None = None) -> list[dict]:
+    """Every catalog entry: LEGACY_CATALOG and the described sources (described_health)."""
+    return catalog_table(described_health(path, shipped) or ())
+
+
+def sources(path: str | None = None, shipped: str | None = None) -> list[tuple]:
+    """Every graph source (bucket): LEGACY_SOURCES and the described ones (described_health)."""
+    return source_table(described_health(path, shipped) or ())
 
 
 def _modules() -> set[str] | None:
@@ -2032,14 +2126,17 @@ def _modules() -> set[str] | None:
 
 def connector_sources(path: str | None = None) -> list[dict]:
     """The connectors the framework lists (scripts/connectors_registry.py's registry.json, mounted read-only):
-    [{id, source, label, namespace}], `source` being `cx-<id>` (Garmin's `garmin`). The file comes from another
-    service, so every entry is checked; none when there is no file."""
-    path = path or os.environ.get("CONNECTORS_REGISTRY_FILE", "/connectors/registry.json")
+    [{id, source, label, namespace}], `source` being the one the entry names when that is its own id or cx-<id>
+    (a source that was there before the framework keeps its id), else cx-<id>. The file comes from another
+    service, so every entry is checked; none when there is no file. The file is v2 ({v, extensions, connectors}:
+    these are its `connectors`) or, from an older connector service, the bare v1 list."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(_registry_file(path), encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError):
         return []
+    if isinstance(raw, dict):
+        raw = raw.get("connectors")
     out = []
     for e in raw if isinstance(raw, list) else []:
         if not isinstance(e, dict):
@@ -2048,7 +2145,8 @@ def connector_sources(path: str | None = None) -> list[dict]:
         if (isinstance(cid, str) and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", cid) and len(cid) <= 40
                 and isinstance(ns, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", ns)
                 and isinstance(title, str) and title.strip()):
-            out.append({"id": cid, "source": cid if cid == "garmin" else f"cx-{cid}", "label": title.strip()[:80],
+            named = e.get("source")
+            out.append({"id": cid, "source": named if named in (cid, f"cx-{cid}") else f"cx-{cid}", "label": title.strip()[:80],
                         "namespace": ns})
     return out
 
@@ -2084,13 +2182,17 @@ def vault_last_write(root: str, depth: int = 3, max_entries: int = 60000) -> str
     return datetime.fromtimestamp(newest, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if newest else ""
 
 
-def strays_of(rows, assistant) -> list[dict]:
-    """The namespace rows ({"g", ...}) of no known source: health's "other", and the stray_namespace issues."""
-    return [r for r in rows if source_of(r["g"] or "", assistant) == "other"]
+def strays_of(rows, assistant, table=None) -> list[dict]:
+    """The namespace rows ({"g", ...}) of no known source: health's "other", and the stray_namespace issues. With no
+    table (the described sources unknown, described_health() None) none: a stray might be one of theirs."""
+    if table is None:
+        return []
+    return [r for r in rows if source_of(r["g"] or "", assistant, table) == "other"]
 
 
-def source_of(g: str, assistant) -> str:
-    for sid, _, match, _ in SOURCES:
+def source_of(g: str, assistant, table=None) -> str:
+    """The graph source a namespace counts toward, in `table` (source_table(); None: the legacy ones only)."""
+    for sid, _, match, _ in (source_table() if table is None else table):
         if match(g or "", assistant):
             return sid
     return "other"
@@ -2123,13 +2225,17 @@ def _apply_upload(a: dict, up: dict, now: datetime) -> str | None:
 
 
 def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: dict, registry, network,
-                modules: set[str] | None = None, extra=(), exports: dict | None = None, connectors=()) -> dict:
-    owner = {g: c["id"] for c in CATALOG for g in c["graph"]}
+                modules: set[str] | None = None, extra=(), exports: dict | None = None, connectors=(),
+                described=()) -> dict:
+    """`described`: the described sources' health entries (described_health(); None: unknown, so nothing is called
+    outside the known sources)."""
+    table, cat_table = source_table(described or ()), catalog_table(described or ())
+    owner = {g: c["id"] for c in cat_table for g in c["graph"]}
     agg = {sid: {"id": sid, "label": label, "namespaces": 0, "episodes": 0, "newest": "", "oldest": "", "lastWrite": "",
                  "expectEveryDays": every, "written24h": 0, "written7d": 0, "catalog": owner.get(sid)}
-           for sid, label, _, every in SOURCES}
+           for sid, label, _, every in table}
     for r in ns_rows:
-        a = agg[source_of(r["g"], assistant)]
+        a = agg[source_of(r["g"], assistant, table)]
         a["namespaces"] += 1
         a["episodes"] += r["c"]
         for key, val in (("newest", iso_time(r["newest"])), ("lastWrite", iso_time(r["written"]))):
@@ -2140,18 +2246,18 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
             a["oldest"] = old
     on = (lambda m: True) if modules is None else (lambda m: m in modules)
     # A source that belongs in the graph but has nothing there yet still gets a card: "Behind", 0 episodes.
-    expected = {c["graph"][0] for c in CATALOG if c["graph"] and c["module"] not in (None, "extra") and on(c["module"])}
+    expected = {c["graph"][0] for c in cat_table if c["graph"] and c["module"] not in (None, "extra") and on(c["module"])}
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for r in recent:
-        a = agg[source_of(r["g"], assistant)]
+        a = agg[source_of(r["g"], assistant, table)]
         a["written7d"] += 1
         if iso_time(r["at"]) >= day_ago:
             a["written24h"] += 1
     # A source whose module he switched off (a history import he never turned on, or turned off) is not behind:
     # nothing is meant to come in. Its card says "off", and it is never a warning or an issue.
-    module_of = {g: c["module"] for c in CATALOG for g in c["graph"] if c["module"] not in (None, "extra")}
+    module_of = {g: c["module"] for c in cat_table for g in c["graph"] if c["module"] not in (None, "extra")}
     warnings, sources = [], []
-    for sid, label, _, every in SOURCES:
+    for sid, label, _, every in table:
         a = agg[sid]
         a["inGraph"] = a["episodes"] > 0
         if sid in module_of and not on(module_of[sid]) and sid != "assistant":
@@ -2190,13 +2296,13 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
                                      + f" (newest {a['newest'][:10] or 'none'}, last import {a['lastWrite'][:10] or 'never'})"})
         else:
             a["status"] = "ok"
-        if sid == "other":
+        if sid == "other" and described is not None:
             warnings.append({"level": "info", "source": sid,
                              "text": f"{a['episodes']} episodes in namespaces outside the known sources"})
         sources.append(a)
     total = {"namespaces": sum(a["namespaces"] for a in agg.values()), "episodes": sum(a["episodes"] for a in agg.values()),
              **counts}
-    catalog = catalog_from(agg, modules, extra, exports or {}, connectors, ns_rows)
+    catalog = catalog_from(agg, modules, extra, exports or {}, connectors, ns_rows, cat_table)
     # a connector's memory is the owner's to turn on: none in the graph is a warning about nothing
     missing = [c for c in catalog if not c["inGraph"] and c["graphSources"] and not c.get("connector")]
     for c in missing:
@@ -2211,10 +2317,12 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
             "network": network, "warnings": warnings}
 
 
-def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, connectors=(), ns_rows=()) -> list[dict]:
-    """Every source the bot has: is it in the graph, how much, and one plain sentence on how it gets there."""
+def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, connectors=(), ns_rows=(),
+                 table=None) -> list[dict]:
+    """Every source the bot has (`table`: catalog_table(); None: the legacy ones only): is it in the graph, how much,
+    and one plain sentence on how it gets there."""
     out = []
-    for c in CATALOG:
+    for c in (catalog_table() if table is None else table):
         parts = [agg[g] for g in c["graph"]]
         episodes = sum(p["episodes"] for p in parts)
         if c["module"] == "extra":
@@ -2249,8 +2357,9 @@ def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, conn
 
 
 def _connector_catalog(have: list[dict], connectors, ns_rows) -> list[dict]:
-    """One catalog entry per connector of the registry, with what its own namespace holds. Garmin is a fixed source
-    that is already listed when the instance names it: that entry then gains its episodes instead of a second one."""
+    """One catalog entry per connector of the registry, with what its own namespace holds. A connector whose source
+    is already listed (its description has a health entry, shown when the instance names it) gains its episodes there
+    instead of a second entry."""
     by_ns: dict[str, dict] = {}
     for r in ns_rows:
         a = by_ns.setdefault(r["g"] or "", {"episodes": 0, "newest": "", "oldest": ""})

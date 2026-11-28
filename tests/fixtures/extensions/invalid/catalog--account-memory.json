@@ -1,0 +1,3 @@
+{"id": "mailco", "kind": "account", "version": 1, "title": "Mail Co", "blurb": "One sign-in to Mail Co.",
+ "auth": [{"kind": "keys"}], "keys": ["MAILCO_KEY"],
+ "memory": {"source": "mailco", "default": "off"}}

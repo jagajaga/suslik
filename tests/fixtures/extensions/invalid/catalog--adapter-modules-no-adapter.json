@@ -1,0 +1,4 @@
+{"id": "skyfeed", "version": 1, "title": "Sky feed", "blurb": "An invented feed.",
+ "domains": ["api.example.com"], "auth": [{"kind": "none"}],
+ "fetch": [{"id": "items", "url": "https://api.example.com/items", "items": "data", "key": "{id}", "every": "6h"}],
+ "adapterModules": ["helper"]}

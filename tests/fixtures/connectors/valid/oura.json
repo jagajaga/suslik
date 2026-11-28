@@ -6,6 +6,7 @@
   "blurb": "Your sleep, readiness and activity, and how they trend.",
   "reads": "Reads your Oura sleep, readiness and activity summaries; changes nothing there.",
   "domains": ["api.ouraring.com", "cloud.ouraring.com"],
+  "icon": {"sf": "circle.dotted", "material": "radio_button_unchecked"},
   "auth": [
     {"kind": "oauth2", "label": "Sign in with Oura",
      "authorize": "https://cloud.ouraring.com/oauth/authorize", "token": "https://api.ouraring.com/oauth/token",

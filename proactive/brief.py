@@ -52,8 +52,11 @@ def health_lines(root: str, now: datetime) -> list[str]:
 
     `root` holds registry.json and brief.json ({id: {at, line}}). The registry writer publishes only catalog
     connectors with memory on; this checks the same again, so a custom connector's line never reaches the brief
-    even from a stale or hand-edited file. A missing or damaged file is an empty list."""
+    even from a stale or hand-edited file. A missing or damaged file is an empty list. registry.json is v2 ({v,
+    extensions, connectors}: these are its `connectors`) or, from an older connector service, the bare list."""
     reg = C.read_json(os.path.join(root, "registry.json"), [])
+    if isinstance(reg, dict):
+        reg = reg.get("connectors")
     lines = C.read_json(os.path.join(root, "brief.json"), {})
     if not isinstance(reg, list) or not isinstance(lines, dict):
         return []

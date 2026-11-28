@@ -1,0 +1,2 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, for the assistant.",
+ "tools": {"kind": "mcp"}}

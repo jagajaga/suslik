@@ -1,0 +1,2 @@
+{"id": "disk", "version": 1, "title": "This server's disk", "blurb": "Backups on this disk.",
+ "runs": [{"id": "copy", "run": ["./copy.sh"]}]}

@@ -1,0 +1,3 @@
+{"id": "assistant", "kind": "platform", "version": 1, "title": "Assistant", "blurb": "The assistant's own state.",
+ "stores": [{"name": "state", "what": "Its state", "at": {"setting": "ASSISTANT_DIR", "default": "checkout:../assistant"}}],
+ "backup": {"stores": ["state"], "consistency": "plain", "schedule": "daily"}}

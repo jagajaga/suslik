@@ -7,6 +7,12 @@
 useDefault = true
 
 [[allowlists]]
+description = "invented test credentials in the secret-scope golden (every value starts with invented-)"
+condition = "AND"
+paths = ['''(^|/)tests/fixtures/extensions/golden/scopes/invented-secrets\.env$''']
+regexes = ['''^invented-[a-z0-9-]+$''']
+
+[[allowlists]]
 description = "invented test credentials in tests/e2e/selfadmin_dryrun.py"
 condition = "AND"
 paths = ['''(^|/)tests/e2e/selfadmin_dryrun\.py$''']

@@ -114,9 +114,14 @@ def get_map(key: str) -> dict[str, str]:
     return out
 
 
+def rules_dir() -> Path:
+    """Where the instance's rule files are: MYBOT_RULES_DIR, else config/rules."""
+    return Path(os.environ.get("MYBOT_RULES_DIR") or config_dir() / "rules")
+
+
 def rules(name: str) -> dict:
     """``config/rules/<name>.json`` (the instance's), else ``<name>.example.json`` (neutral)."""
-    d = Path(os.environ.get("MYBOT_RULES_DIR") or config_dir() / "rules")
+    d = rules_dir()
     for p in (d / f"{name}.json", d / f"{name}.example.json"):
         if p.is_file():
             return json.loads(p.read_text(encoding="utf-8"))

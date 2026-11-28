@@ -1,0 +1,41 @@
+{
+  "id": "chatapp", "version": 2, "order": 5, "title": "Chat app account",
+  "blurb": "Your chats, backed up daily and fed into memory.",
+  "icon": {"sf": "paperplane", "material": "send"},
+  "keys": ["CHAT_API_ID", "CHAT_API_HASH"],
+  "owns": ["chat-backup/", "chat-feeder.sh", "feeder-incremental.sh", "graphiti-feeder/chat_feeder.py",
+           "scripts/chat-backup.sh", "scripts/telegram-backup.sh",
+           "telegram-backup/bin/daily.sh"],
+  "auth": [{"kind": "device-link", "label": "Link Suslik as a device",
+            "run": "signin", "link": "^chat://login\\?token=[A-Za-z0-9_=-]{8,512}$",
+            "inputs": [{"name": "password", "label": "Two-step password", "secret": true, "when": "asked"}],
+            "steps": ["Open the chat app on your phone: Settings ▸ Devices ▸ Link Desktop Device.", "Scan the code."]}],
+  "stores": [
+    {"name": "session", "what": "Chat app session: full access to your account", "at": "state", "seal": "at-rest"},
+    {"name": "archive", "what": "Your chat history", "at": {"setting": "CHAT_BACKUP_DIR", "default": "data:chat-backup"}},
+    {"name": "notes", "what": "One note per chat and day", "at": "vault:Chats"}
+  ],
+  "image": "chat-backup",
+  "egress": [{"tls": "*.chat.example.net"}, {"tcp": "chat-dc", "ports": [443, 80, 5222]},
+             {"tlsFrom": "MEDIA_S3_ENDPOINT"}],
+  "runs": [
+    {"id": "signin", "role": "signin", "run": ["python3", "connectors/catalog/chatapp/signin.py"], "timeout": "15m"},
+    {"id": "backup", "role": "copy", "job": "telegram-backup", "run": ["scripts/telegram-backup.sh"],
+     "schedule": {"cron": ["0 12 * * *"]}, "timeout": "6h", "mounts": ["archive", "notes", "session"],
+     "legacy": {"crontab": "telegram-backup/bin/daily.sh"}},
+    {"id": "feed", "role": "memory", "job": "telegram-incremental", "run": ["./feeder-incremental.sh"],
+     "schedule": {"cron": ["0 13 * * *"]}, "after": "backup", "catch_up": true,
+     "legacy": {"systemd": "telegram-incremental"}}
+  ],
+  "memory": {"source": "chatapp", "prefixes": ["chat_", "chatroom_"], "assistant": true, "feeder": "feed",
+             "state": ["feeder-state.json"], "since": true, "priority": true, "default": "carry"},
+  "backup": {"stores": ["session", "archive", "notes"],
+             "exclude": [{"store": "archive", "glob": "data/media"}, {"store": "archive", "glob": "data/media-stage"},
+                         {"store": "archive", "glob": "logs"}],
+             "check": [{"store": "archive", "path": "config/state.json", "is": "json"}],
+             "consistency": "sqlite", "schedule": "daily"},
+  "health": {"expectEvery": "2d", "runs": ["backup", "feed"]},
+  "settings": [{"key": "CHAT_EXPORT_SELF_ID", "label": "Your chat app user id", "type": "digits"}],
+  "exports": [{"name": "chat-archive", "store": "archive", "readers": ["gateway:dossier"]}],
+  "legacy": {"module": "chatapp"}
+}

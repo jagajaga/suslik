@@ -423,8 +423,8 @@ def vault_key(tmp_path, monkeypatch):
 
 
 def assert_no_bytes(root, secret: bytes):
-    found = [os.path.join(d, f) for d, _, files in os.walk(root) for f in files
-             if not os.path.islink(os.path.join(d, f)) and secret in open(os.path.join(d, f), "rb").read()]
+    from extension_guards import files_holding          # G10's scan (tests/extension_guards.py)
+    found = files_holding(root, secret)
     assert not found, f"the secret is on disk in {found}"
 
 
@@ -642,3 +642,41 @@ def test_a_connectors_memory_episodes_are_the_feeders_count(conn, tmp_path, monk
     assert conn.more.episodes_in_memory("cx-bad") == 0
     monkeypatch.delenv("CX_FEEDER_STATE_DIR")
     assert conn.more.episodes_in_memory("cx-oura") == 0
+
+
+# -- the Slack account view is the `tools` facet with `multiple`, not an id ---------------------------------------
+
+def test_a_catalog_connector_with_tools_and_multiple_gets_the_slack_account_view(conn, host, slack, monkeypatch):
+    hub = {"id": "hubdesk", "title": "Hub", "kind": "form", "multiple": True, "blurb": "A hub.", "reads": "Reads it.",
+           "steps": ["Paste the token."], "facets": ["tools"],
+           "auth": [{"kind": "token", "label": "Hub token", "header": "Authorization", "format": "Bearer {token}",
+                     "field": {"label": "Hub token", "pattern": "^xoxp-[A-Za-z0-9-]{20,250}$", "hint": "starts with xoxp-",
+                               "placeholder": "xoxp-…"}}]}
+    monkeypatch.setattr(M, "CATALOG", [hub])
+    monkeypatch.setattr(M, "IDS", ["hubdesk"])
+    monkeypatch.setattr(conn.more.registry, "extras", lambda cid: {})
+    monkeypatch.setattr(slack, "public_meta", lambda d: {"team1": {"team": "Example Team", "user": "sam"}})
+    c = conn.state()["more"]["connectors"][0]
+    assert c["id"] == "hubdesk" and c["state"] == "connected" and c["detail"] == "Connected: Example Team (sam)"
+    assert c["accounts"] == [{"label": "team1", "name": "Example Team (sam)"}]
+    assert [f["name"] for f in c["fields"]] == ["label", "token"]
+    assert next(f for f in c["fields"] if f["name"] == "token")["pattern"] == "^xoxp-[A-Za-z0-9-]{20,250}$"
+    assert c["link"]["title"] == "Create the Slack app"
+
+
+@pytest.mark.parametrize("multiple, facets", [(False, ["tools"]), (True, []), (True, ["skill"])])
+def test_a_connector_with_one_account_or_without_the_tools_facet_gets_no_account_view(conn, host, slack, monkeypatch, multiple, facets):
+    spec = {"id": "hubdesk", "title": "Hub", "kind": "form", "multiple": multiple, "blurb": "A hub.", "reads": "Reads it.",
+            "steps": ["Paste."], "facets": facets, "keys": []}
+    monkeypatch.setattr(M, "CATALOG", [spec])
+    monkeypatch.setattr(conn.more.registry, "extras", lambda cid: {})
+    monkeypatch.setattr(slack, "public_meta", lambda d: pytest.fail("the account view was built"))
+    c = conn.state()["more"]["connectors"][0]
+    assert c["accounts"] == [] and c["fields"] == [] and c["state"] == "off"
+
+
+def test_the_slack_form_comes_from_its_description():
+    slack = next(c for c in M.CATALOG if c["id"] == "slack")
+    assert "tools" in slack["facets"] and slack["multiple"] is True
+    token = next(a for a in slack["auth"] if a["kind"] == "token")
+    assert token["field"]["hint"] == "starts with xoxp-" and token["field"]["placeholder"] == "xoxp-…"

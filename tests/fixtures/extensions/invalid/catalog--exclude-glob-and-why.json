@@ -1,0 +1,6 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, copied daily.",
+ "stores": [{"name": "archive", "what": "Your notes", "at": "data:notes"},
+            {"name": "cache", "what": "What the copy rebuilds", "at": "data:notes-cache"}],
+ "runs": [{"id": "copy", "role": "copy", "run": ["./copy.sh"], "mounts": ["archive", "cache"]}],
+ "backup": {"stores": ["archive"], "exclude": [{"store": "cache", "glob": "tmp", "why": "It is rebuilt."},
+                                              {"store": "cache"}]}}

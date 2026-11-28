@@ -52,6 +52,15 @@ caches and toolchains, importer media that is already in the media store, the ba
 scratch areas, its password and remote credentials, and Memgraph's live files (they change
 while restic reads them; the snapshot in the staging area is the consistent copy).
 
+What is backed up comes from each part's description (`connectors/platform/*/connector.json`,
+its `stores` and `backup` block); `python3 scripts/backup.py plan` prints the resulting lists.
+A host may add its own paths, things that are not Suslik's, in the instance file
+`config/rules/backup-extra.json` (format: `config/rules/backup-extra.example.json`; paths may
+start with `~/`). No file means no additions. When the plan cannot be trusted (that file cannot
+be read, a description the backup needs is refused, or on a host without `./install` a setting
+a part needs, such as `MEETING_SYNC_DATA`, is not set) every part that resolves is still backed up and
+restore-tested, but the run is recorded as failed and the monitor alerts at once (`backup:plan`).
+
 The **restore test** restores the staging area and sample files from the new snapshot, checks
 every staged file against its SHA-256, runs `PRAGMA integrity_check` on every SQLite copy, and
 boots the graph snapshot in a throwaway Memgraph, where the entity, fact, episode, node and

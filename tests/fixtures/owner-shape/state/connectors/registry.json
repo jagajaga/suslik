@@ -1,0 +1,2 @@
+[{"id": "oura", "title": "Oura Ring", "on": false, "memory_on": false, "namespace": "cx_oura", "source": "cx-oura", "kind": "catalog"},
+ {"id": "garmin", "title": "Garmin", "on": true, "memory_on": true, "namespace": "cx_garmin", "source": "garmin", "kind": "catalog"}]

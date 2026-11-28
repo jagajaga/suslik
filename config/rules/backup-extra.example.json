@@ -1,0 +1,7 @@
+{
+  "sources": ["~/apps/notes-sync/data", "~/apps/notes-sync/.env", "~/.config/systemd/user"],
+  "exclude": ["~/apps/notes-sync/data/cache"],
+  "check": [{"path": "~/apps/notes-sync/.env", "is": "nonempty"},
+            {"path": "~/apps/notes-sync/data/index.json", "is": "json"}],
+  "sqlite": ["~/apps/notes-sync/data"]
+}

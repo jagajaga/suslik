@@ -1,0 +1,3 @@
+{"id": "notes", "version": 1, "title": "Notes", "blurb": "Your notes, copied daily.",
+ "egress": [{"tcp": "chat-missing", "ports": [5222]}],
+ "runs": [{"id": "copy", "role": "copy", "run": ["./copy.sh"]}]}

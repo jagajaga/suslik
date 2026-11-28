@@ -121,6 +121,17 @@ as a non-executable tmpfs and no other mount than its own connector's `definitio
 `state/` and `out/` (read-write) and the engine files (read-only). Its `sealed/` directory is never mountable.
 So a bug in the orchestrator cannot loosen the sandbox.
 
+A container labelled `suslik.extension=<id>` (an extension's job, or the service its compose fragment defines) is
+refused unless `<id>` is a catalog extension `registry.json` lists and the container has the extension shape:
+read-only root, `/tmp` as a non-executable tmpfs, user `65534:65534` (the installation's own user only when it binds
+one of the extension's vault stores), all capabilities dropped, `no-new-privileges`, no Docker socket, no published
+port, `cx-sandbox` and, only for a service with an inbound path, `edge` (also when joined later), binds only inside its
+own stores (as `registry.json` resolves them), inside a store another extension exports to it (read-only), and its
+own key files at `/run/secrets/<KEY>` (read-only), no environment variable named after one of its keys, and at most
+2 GB, 2 CPU and 256 processes for a job, 4 GB, 2 CPU and 512 processes for a service, which also needs a healthcheck
+and `restart: unless-stopped`. `scripts/stack` includes only the fragments `STATE_DIR/extensions.compose.yml` lists that
+are a catalog extension's own `connectors/catalog/<id>/compose.yml`.
+
 What reads a connector's output is trusted code that treats it as untrusted: `connectors-feeder` (the memory feed)
 mounts the connectors' root read-only, so `sealed/` is within its mount, and its code opens only `registry.json` and
 `<id>/out/episodes` (every directory without following links, regular files only, sizes capped, every record checked,
@@ -146,6 +157,46 @@ Known limits of that proxy:
   host, including other projects'. If the server runs unrelated stacks with secrets in
   their environment, the scheduler can read them.
 - It is a few hundred lines written for this project, not a hardened product.
+
+## What each facet kind may reach
+
+An extension is one description with facets ([modules/connectors.md](modules/connectors.md)). Most facets run in the
+sandbox above, or in the extension's own sandboxed job or service container. Three kinds of facet are declared by the
+schema as the only ones whose code does not:
+
+| Facet | Where it runs | What it may reach |
+|---|---|---|
+| `channel` | the assistant's container: the assistant talks to the owner through it (`channels.<name>` in its configuration, the keys and settings the description lists) | what the assistant itself reaches: its model, its tools, the owner's chat |
+| `skill` | the assistant: the listed keys switch one of its skills on | what that skill reaches, with the keys it was given |
+| `network` | a platform service of `stack/compose.yml` (VPN or tunnel plumbing the assistant uses) | the host network that service is given, as the stack file says |
+
+These run outside the sandbox, in the assistant or the platform, so a description cannot narrow them; the schema marks
+them (`x-hosted`) and they are catalog only, reviewed with the code. The apps show nothing of this: these rows look and
+behave like every other service. Anything else a custom or catalog extension reaches is bound by the container policy
+below.
+
+**The extension container policy** (the proxy enforces it; the orchestrator and the compose fragments only promise it):
+
+- every container an extension starts carries the label `suslik.extension=<id>`, and the proxy refuses one that does not
+  have the shape in the paragraph above, so a bug in either cannot loosen it;
+- binds are contained: only inside the extension's own stores (as `registry.json` resolves them), a store another
+  extension exports to it (read-only), and its own key files. A store of `seal: live` (a service's session) is bound only
+  into containers of its own extension; any other container, platform ones included, that binds a path inside or
+  around it is refused;
+- a network join after create is checked by the network's real name, not by its labels: an extension's container
+  joins `cx-sandbox` (and `edge` for a service with an inbound path) and nothing else, and nothing but an extension's
+  container joins `cx-sandbox` later;
+- no secret is ever in a container's environment, because the proxy lets reads through, `docker inspect` included:
+  keys arrive on standard input or as files, and the proxy refuses an environment variable named after a declared key;
+- when `registry.json` cannot be read, the stores are unknown. A **plain** container (the stack's own jobs) then skips
+  the live-store check, because refusing it would stop the scheduler's own jobs for a missing file; an **extension**
+  container is refused outright, because without the registry the proxy cannot tell what it may bind. So a missing
+  registry stops extensions, never the stack.
+
+**Planned, with the first service that has key files:** an extension's key files will be mode `0440`, owned by root
+and group `<a gid per extension>`; its compose fragment adds that gid to the container, and the proxy will allow exactly
+that one `GroupAdd` (today it refuses any). A container then reads its own keys and no other extension's, without a
+secret in its environment. This is a design for the service that needs it; it is not built yet.
 
 ## What is not protected
 
@@ -177,6 +228,9 @@ Known limits of that proxy:
   your code; keep "always allow" logins for sites where a hijacked session costs little.
 - **The secrets form** stages a new secret in a file for up to a minute before the scheduler
   applies it. It can set secrets but never shows them.
+- **An extension container's kind.** Whether a container gets the limits of a service or of a job is decided from
+  the compose labels the client sets. That is acceptable because only the stack's own proxy clients create
+  containers; it is tightened with the first service.
 - **Denial of service and cost.** Anyone who can make the assistant work (you, or an
   injection) spends your API budget. There is no spending cap here; set one at the provider.
 

@@ -1,4 +1,5 @@
-# Every periodic job of the system, defined once.
+# Every periodic job of the platform, defined once. A service's jobs come from its description
+# (connectors/*/<id>/connector.json, `runs`; scripts/extension_gen.py) and must not reuse a name here.
 #
 # Read by scripts/jobs.py. Two runners execute it:
 #   * the scheduler container (stack/scheduler/) on installs made from stack/compose.yml;

@@ -5,7 +5,6 @@ The mutation checks put small vocabularies back, of every shape one has had in t
 set, a split string, an intent map, an ending table, a regex alternation, an f-string pattern, a JS
 array, a JS regex, JS embedded in a Python string), and the guard must fail on each. The control
 cases are the shapes that are legitimately full of words (a JSON payload, an argv list, a message)."""
-import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -13,10 +12,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location("check_vocabularies", ROOT / "scripts" / "check_vocabularies.py")
-CV = importlib.util.module_from_spec(SPEC)
-sys.modules["check_vocabularies"] = CV
-SPEC.loader.exec_module(CV)
+# The normal import, so this is the one module object every other importer holds (scripts/connectors_registry.py
+# scans proposals with it, and it is imported through scripts/backup.py before this file is collected).
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+import check_vocabularies as CV  # noqa: E402
 
 pytest.importorskip("tree_sitter_javascript")
 

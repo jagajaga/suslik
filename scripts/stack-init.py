@@ -14,7 +14,11 @@ Refuses to run unless STACK_LAYOUT=hardened, so it cannot touch a host on the le
 
 What goes where (STATE_DIR defaults to <checkout>/state):
     .env                              bootstrap passwords compose interpolates (the graph, CouchDB, ...)
-    STATE_DIR/secrets/<scope>.env     the subset of secrets.env one service may see (SCOPES)
+    STATE_DIR/secrets/<scope>.env     the subset of secrets.env one service may see (SCOPES and the descriptions' skills)
+    STATE_DIR/secrets/ext-<id>/<KEY>  one file per key of an extension with runs or a service (mode 600), which its
+                                      compose fragment mounts as a secret (never its environment, D11)
+    STATE_DIR/extensions.compose.yml  not written here: the connectors' registry lists the compose fragments of the
+                                      service extensions that are on in it, which scripts/stack includes
     STATE_DIR/secrets/connector-vault.key  the key sealing connector secrets (scripts/connector_vault.py), made once
     STATE_DIR/auth/Caddyfile          from stack/auth/Caddyfile.<AUTH_MODE>.tmpl
     STATE_DIR/auth/authelia/          configuration.yml, users_database.yml, secrets/, data/
@@ -25,6 +29,7 @@ What goes where (STATE_DIR defaults to <checkout>/state):
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import secrets as pysecrets
@@ -37,6 +42,8 @@ sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "con
 sys.path.insert(1, os.path.join(ROOT, "scripts"))
 import instance_settings as settings  # noqa: E402
 
+import connectors_registry  # noqa: E402
+import extension_gen  # noqa: E402
 import pins  # noqa: E402
 from connector_vault import fsync_dir  # noqa: E402
 
@@ -47,15 +54,15 @@ RCLONE_IMAGE = pins.dockerfile_stage("media-proxy/Dockerfile", "rclone")
 
 # Which secrets each service receives. A key that is not listed for a service never reaches
 # it; the scheduler is the only place that reads secrets.env whole (docs/PACKAGING.md §7).
+# Only the keys no description declares: a skill's keys come from its description (skill.scope),
+# an extension's own from its `keys` (ext-<id>); scopes() merges them (extension_gen.scopes).
 SCOPES: dict[str, list[str]] = {
     "gateway": ["ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "OPENAI_API_KEY", "ELEVENLABS_API_KEY",
-                "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD",
-                "SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],      # the flight-search skill reads these two
+                "OPENROUTER_API_KEY", "BOT_LLM_API_KEY", "OPENCLAW_GATEWAY_PASSWORD"],
 
     "graph": ["OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"],
     "graph-ui": ["ANTHROPIC_API_KEY"],
-    "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN",
-                 "FIREFLIES_API_KEY"],                      # the Fireflies importer (off without it)
+    "meetings": ["ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "UPLOAD_TOKEN"],
     "google": [],               # every key matching GOOGLE_KEYS: the google-actions sidecar
     "selfadmin": ["TELEGRAM_BOT_TOKEN"],     # to send the owner approval requests itself
     "whatsapp": [],             # every key matching WHATSAPP_KEYS: the run-on-demand importer
@@ -173,9 +180,53 @@ def env_values(root: str = ROOT) -> dict[str, str]:
     return out
 
 
-def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False) -> list[str]:
-    """The lines one service gets. Empty values are dropped."""
-    keep = [lines[k] for k in SCOPES[scope] if k in lines and lines[k].split("=", 1)[1]]
+def _catalogue(cat=None):
+    """The checkout's descriptions (the catalog's and the platform's; nobody's own: those get no secret here)."""
+    return cat if cat is not None else connectors_registry.catalogue(connectors_registry.Roots())
+
+
+def scopes(cat=None) -> dict[str, list[str]]:
+    """{scope: keys}: SCOPES with the keys the descriptions declare (extension_gen.scopes) after each scope's own, then
+    the ext-<id> scopes. A description's scope that no service reads (not in SCOPES, not ext-) is left out."""
+    out = {scope: list(keys) for scope, keys in SCOPES.items()}
+    for scope, keys in extension_gen.scopes(_catalogue(cat)).items():
+        if scope in out or scope.startswith(extension_gen.EXT_SCOPE):
+            mine = out.setdefault(scope, [])
+            mine += [k for k in keys if k not in mine]
+    return out
+
+
+def scope_services(cat=None) -> dict[str, list[str]]:
+    """The services that read each scope: SCOPE_SERVICES, and an ext-<id> scope's service (none for runs only)."""
+    cat = _catalogue(cat)
+    out = {scope: list(svcs) for scope, svcs in SCOPE_SERVICES.items()}
+    for scope in scopes(cat):
+        if scope.startswith(extension_gen.EXT_SCOPE):
+            d = cat.get(scope[len(extension_gen.EXT_SCOPE):]) or {}
+            out[scope] = [d["service"]["name"]] if d.get("service") else []
+    return out
+
+
+def unknown_scopes(cat=None) -> list[str]:
+    """`id: scope` for every skill whose scope no service reads (neither in SCOPES nor an ext- scope): its keys
+    reach nothing, which stack-init.py says rather than leave silently."""
+    return [f"{d['id']}: {d['skill']['scope']}" for d in _catalogue(cat).extensions
+            if (d.get("skill") or {}).get("scope") and d["skill"]["scope"] not in SCOPES
+            and not d["skill"]["scope"].startswith(extension_gen.EXT_SCOPE)]
+
+
+def declared_in_scopes(cat=None, table=None) -> list[str]:
+    """`scope: KEY` for every key SCOPES (or `table`, another checkout's) lists by hand that a description declares
+    (it belongs to the description)."""
+    declared = extension_gen.scopes(_catalogue(cat))
+    return [f"{scope}: {k}" for scope, keys in (SCOPES if table is None else table).items() for k in keys
+            if k in declared.get(scope, [])]
+
+
+def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False, table=None) -> list[str]:
+    """The lines one service gets. Empty values are dropped. `table`: scopes() (the checkout's, by default)."""
+    table = scopes() if table is None else table
+    keep = [lines[k] for k in table[scope] if k in lines and lines[k].split("=", 1)[1]]
     if scope == "google" or (scope == "gateway" and google_in_gateway):
         keep += [line for k, line in sorted(lines.items()) if GOOGLE_KEYS.match(k) and line.split("=", 1)[1]]
     if scope == "whatsapp":
@@ -253,14 +304,60 @@ def write_private(path: str, text: str, mode: int = 0o600) -> None:
         os.chown(path, owner.st_uid, owner.st_gid)
 
 
-def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -> tuple[list[str], list[str]]:
-    """Rewrite the per-service files. Returns (report lines, scopes whose content changed);
-    an unchanged file is left alone, so its service is not recreated."""
+def _value(line: str) -> str:
+    """The value of one KEY=value line, as compose's env_file reads it (env_values' rule)."""
+    value = line.split("=", 1)[1].strip()
+    return value[1:-1] if len(value) >= 2 and value[0] == value[-1] == '"' else value
+
+
+def write_key_files(directory: str, values: dict[str, str]) -> bool:
+    """An ext-<id> scope: one file per key (mode 600, the value as is, no newline) in a directory of mode 700; a key
+    that has no value any more loses its file. Returns whether anything changed."""
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    if os.getuid() == 0:
+        # as write_private: the directory (and so each file in it) belongs to the secrets directory's owner
+        owner = os.stat(os.path.dirname(directory))
+        os.chown(directory, owner.st_uid, owner.st_gid)
+    changed = False
+    for name in os.listdir(directory):
+        if KEY_LINE.match(f"{name}=") and name not in values:
+            os.unlink(os.path.join(directory, name))
+            changed = True
+    for key, value in values.items():
+        path = os.path.join(directory, key)
+        try:
+            with open(path, encoding="utf-8") as f:
+                if f.read() == value:
+                    continue
+        except FileNotFoundError:
+            pass
+        write_private(path, value)
+        changed = True
+    return changed
+
+
+def rendered_keys(lines: dict[str, str], google_in_gateway: bool, cat=None) -> dict[str, list[str]]:
+    """{scope: the keys it gets} for these secrets (names only): what write_secret_scopes writes."""
+    table = scopes(cat)
+    return {scope: [line.split("=", 1)[0] for line in scoped(lines, scope, google_in_gateway, table)] for scope in table}
+
+
+def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, cat=None) -> tuple[list[str], list[str]]:
+    """Rewrite the per-service files (and the ext-<id> key directories). Returns (report lines, scopes whose content
+    changed); an unchanged file is left alone, so its service is not recreated."""
     lines = {**read_env_lines(os.path.join(root, ".env")),
              **read_env_lines(os.path.join(root, "secrets.env"))}
+    table = scopes(cat)
     report, changed = [], []
-    for scope in SCOPES:
-        kept = scoped(lines, scope, google_in_gateway)
+    for scope in table:
+        kept = scoped(lines, scope, google_in_gateway, table)
+        if scope.startswith(extension_gen.EXT_SCOPE):
+            values = {line.split("=", 1)[0]: _value(line) for line in kept}
+            if write_key_files(os.path.join(state, "secrets", scope), values):
+                changed.append(scope)
+            report.append(f"{scope}: {len(kept)} key(s)")
+            continue
         text = "".join(l + "\n" for l in kept)
         path = os.path.join(state, "secrets", f"{scope}.env")
         try:
@@ -272,6 +369,16 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT) -
             write_private(path, text)
             changed.append(scope)
         report.append(f"{scope}: {len(kept)} key(s)")
+    # an ext-<id> scope no description gives any more (the extension went, or lost its keys): its key files go
+    secrets_dir = os.path.join(state, "secrets")
+    for name in sorted(os.listdir(secrets_dir)) if os.path.isdir(secrets_dir) else []:
+        directory = os.path.join(secrets_dir, name)
+        if name.startswith(extension_gen.EXT_SCOPE) and name not in table and os.path.isdir(directory) \
+                and not os.path.islink(directory):
+            write_key_files(directory, {})
+            with contextlib.suppress(OSError):
+                os.rmdir(directory)
+            report.append(f"{name}: removed")
     return report, changed
 
 
@@ -603,7 +710,12 @@ def main(argv: list[str]) -> int:
         write_private(env_path, old + "".join(f"{k}={v}\n" for k, v in add.items()))
         print(f".env: added {', '.join(add)}")
 
-    report, changed = write_secret_scopes(state, google)
+    cat = _catalogue()
+    for line in cat.refused:
+        print(f"descriptions: {line}", file=sys.stderr)
+    for line in unknown_scopes(cat):
+        print(f"descriptions: {line}: no service reads that scope; its keys reach nothing", file=sys.stderr)
+    report, changed = write_secret_scopes(state, google, cat=cat)
     for line in report:
         print(f"secrets/{line}")
     if ensure_vault_key(state):
@@ -634,7 +746,8 @@ def main(argv: list[str]) -> int:
     if "--secrets" in argv:
         # the Suslik server's key files are not a scope (they are files, not an env file) but a change
         # to one needs the same restart
-        print("restart:" + "".join(f" {svc}" for scope in changed for svc in SCOPE_SERVICES[scope])
+        services = scope_services(cat)
+        print("restart:" + "".join(f" {svc}" for scope in changed for svc in services.get(scope, []))
               + (" suslik-gateway" if keys else ""))
         return 0
 

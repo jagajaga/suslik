@@ -1,0 +1,265 @@
+{
+  "scopes": {
+    "gateway": [
+      "ANTHROPIC_API_KEY",
+      "TELEGRAM_BOT_TOKEN",
+      "OPENAI_API_KEY",
+      "ELEVENLABS_API_KEY",
+      "OPENROUTER_API_KEY",
+      "BOT_LLM_API_KEY",
+      "OPENCLAW_GATEWAY_PASSWORD",
+      "SERPAPI_KEY",
+      "TRAVELPAYOUTS_TOKEN"
+    ],
+    "graph": [
+      "OPENAI_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "ANTHROPIC_API_KEY"
+    ],
+    "graph-ui": [
+      "ANTHROPIC_API_KEY"
+    ],
+    "meetings": [
+      "ANTHROPIC_API_KEY",
+      "ELEVENLABS_API_KEY",
+      "TELEGRAM_BOT_TOKEN",
+      "UPLOAD_TOKEN",
+      "FIREFLIES_API_KEY"
+    ],
+    "google": [],
+    "selfadmin": [
+      "TELEGRAM_BOT_TOKEN"
+    ],
+    "whatsapp": [],
+    "telegram": [
+      "TG_API_ID",
+      "TG_API_HASH"
+    ]
+  },
+  "services": {
+    "gateway": [
+      "openclaw-gateway"
+    ],
+    "graph": [
+      "graphiti-mcp"
+    ],
+    "graph-ui": [
+      "graph-ui"
+    ],
+    "meetings": [
+      "meeting-sync"
+    ],
+    "google": [
+      "google-actions"
+    ],
+    "selfadmin": [
+      "selfadmin"
+    ],
+    "whatsapp": [],
+    "telegram": []
+  },
+  "rendered": {
+    "default": {
+      "report": [
+        "gateway: 9 key(s)",
+        "graph: 3 key(s)",
+        "graph-ui: 1 key(s)",
+        "meetings: 5 key(s)",
+        "google: 4 key(s)",
+        "selfadmin: 1 key(s)",
+        "whatsapp: 2 key(s)",
+        "telegram: 2 key(s)"
+      ],
+      "changed": [
+        "gateway",
+        "graph",
+        "graph-ui",
+        "meetings",
+        "google",
+        "selfadmin",
+        "whatsapp",
+        "telegram"
+      ],
+      "files": {
+        "gateway.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "OPENAI_API_KEY",
+            "ELEVENLABS_API_KEY",
+            "OPENROUTER_API_KEY",
+            "BOT_LLM_API_KEY",
+            "OPENCLAW_GATEWAY_PASSWORD",
+            "SERPAPI_KEY",
+            "TRAVELPAYOUTS_TOKEN"
+          ],
+          "sha256": "5919ecb54ec51d452cd34e40ec11630773879272564ea46b4345dadff0167d7d",
+          "mode": "0o600"
+        },
+        "google.env": {
+          "keys": [
+            "GOOGLE_OAUTH_CLIENT_ID",
+            "GOOGLE_OAUTH_CLIENT_SECRET",
+            "GOOGLE_REFRESH_TOKEN_HOME",
+            "GOOGLE_REFRESH_TOKEN_WORK"
+          ],
+          "sha256": "a999784bb46bfd58dc3758bc1f26605b82cccebda4658f025a91c84e316c14d3",
+          "mode": "0o600"
+        },
+        "graph-ui.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY"
+          ],
+          "sha256": "1ae2e2ef20d939d6591aed3d62a187a51de05d89ff50320904abe3a74ec03e73",
+          "mode": "0o600"
+        },
+        "graph.env": {
+          "keys": [
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "ANTHROPIC_API_KEY"
+          ],
+          "sha256": "62f5e971a70269263733acbd24eafb0574f8aaa604d75f63843f35ffb1ff733f",
+          "mode": "0o600"
+        },
+        "meetings.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY",
+            "ELEVENLABS_API_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "UPLOAD_TOKEN",
+            "FIREFLIES_API_KEY"
+          ],
+          "sha256": "76c20b4842be009a13ecf51a4fa3f95c186af9cfd9fe8abc2037a5536a06eefc",
+          "mode": "0o600"
+        },
+        "selfadmin.env": {
+          "keys": [
+            "TELEGRAM_BOT_TOKEN"
+          ],
+          "sha256": "d0a503edd5fe4e552f58d880ca932e6df9d08059a86e3d1a8d84e7e897bac694",
+          "mode": "0o600"
+        },
+        "telegram.env": {
+          "keys": [
+            "TG_API_ID",
+            "TG_API_HASH"
+          ],
+          "sha256": "8ba641ce0bde257b1f7ab1a698ee19084085606bb9c90faa954a7a63a4a4a454",
+          "mode": "0o600"
+        },
+        "whatsapp.env": {
+          "keys": [
+            "WHATSAPP_DECRYPTION_KEY",
+            "WHATSAPP_DECRYPTION_KEY_1"
+          ],
+          "sha256": "68e0548fb357ccb68f1843ab806672bf346e2fdb37b7d810374ba195f6c9922d",
+          "mode": "0o600"
+        }
+      }
+    },
+    "google_in_gateway": {
+      "report": [
+        "gateway: 13 key(s)",
+        "graph: 3 key(s)",
+        "graph-ui: 1 key(s)",
+        "meetings: 5 key(s)",
+        "google: 4 key(s)",
+        "selfadmin: 1 key(s)",
+        "whatsapp: 2 key(s)",
+        "telegram: 2 key(s)"
+      ],
+      "changed": [
+        "gateway",
+        "graph",
+        "graph-ui",
+        "meetings",
+        "google",
+        "selfadmin",
+        "whatsapp",
+        "telegram"
+      ],
+      "files": {
+        "gateway.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "OPENAI_API_KEY",
+            "ELEVENLABS_API_KEY",
+            "OPENROUTER_API_KEY",
+            "BOT_LLM_API_KEY",
+            "OPENCLAW_GATEWAY_PASSWORD",
+            "SERPAPI_KEY",
+            "TRAVELPAYOUTS_TOKEN",
+            "GOOGLE_OAUTH_CLIENT_ID",
+            "GOOGLE_OAUTH_CLIENT_SECRET",
+            "GOOGLE_REFRESH_TOKEN_HOME",
+            "GOOGLE_REFRESH_TOKEN_WORK"
+          ],
+          "sha256": "64f344f01e495beb1ff289ac76f9ded451472217d4bf7c93aa4d4192384db16f",
+          "mode": "0o600"
+        },
+        "google.env": {
+          "keys": [
+            "GOOGLE_OAUTH_CLIENT_ID",
+            "GOOGLE_OAUTH_CLIENT_SECRET",
+            "GOOGLE_REFRESH_TOKEN_HOME",
+            "GOOGLE_REFRESH_TOKEN_WORK"
+          ],
+          "sha256": "a999784bb46bfd58dc3758bc1f26605b82cccebda4658f025a91c84e316c14d3",
+          "mode": "0o600"
+        },
+        "graph-ui.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY"
+          ],
+          "sha256": "1ae2e2ef20d939d6591aed3d62a187a51de05d89ff50320904abe3a74ec03e73",
+          "mode": "0o600"
+        },
+        "graph.env": {
+          "keys": [
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "ANTHROPIC_API_KEY"
+          ],
+          "sha256": "62f5e971a70269263733acbd24eafb0574f8aaa604d75f63843f35ffb1ff733f",
+          "mode": "0o600"
+        },
+        "meetings.env": {
+          "keys": [
+            "ANTHROPIC_API_KEY",
+            "ELEVENLABS_API_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "UPLOAD_TOKEN",
+            "FIREFLIES_API_KEY"
+          ],
+          "sha256": "76c20b4842be009a13ecf51a4fa3f95c186af9cfd9fe8abc2037a5536a06eefc",
+          "mode": "0o600"
+        },
+        "selfadmin.env": {
+          "keys": [
+            "TELEGRAM_BOT_TOKEN"
+          ],
+          "sha256": "d0a503edd5fe4e552f58d880ca932e6df9d08059a86e3d1a8d84e7e897bac694",
+          "mode": "0o600"
+        },
+        "telegram.env": {
+          "keys": [
+            "TG_API_ID",
+            "TG_API_HASH"
+          ],
+          "sha256": "8ba641ce0bde257b1f7ab1a698ee19084085606bb9c90faa954a7a63a4a4a454",
+          "mode": "0o600"
+        },
+        "whatsapp.env": {
+          "keys": [
+            "WHATSAPP_DECRYPTION_KEY",
+            "WHATSAPP_DECRYPTION_KEY_1"
+          ],
+          "sha256": "68e0548fb357ccb68f1843ab806672bf346e2fdb37b7d810374ba195f6c9922d",
+          "mode": "0o600"
+        }
+      }
+    }
+  }
+}

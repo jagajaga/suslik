@@ -23,11 +23,13 @@ export const ACTIONS = ['backup-now', 'feed-now', 'remove'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const NS = /^[A-Za-z0-9_-]{1,120}$/;
 
-// What each source offers (scripts/sources.py SPEC is the host's half; tests/test_sources.py and
-// test/sources.test.js keep them in step). memory: fed into the graph by a job (feed: true) or by hand; since /
-// priority: offered; backup: a backup or sync job ('backup' or 'sync' in the apps' words); connection: its sign-in
-// in Settings ▸ Connections. notes: what is not offered, and why, in one plain sentence each.
-export const SPEC = {
+// What each source not yet described offers (shrink-only: a source that moves into its description leaves here;
+// scripts/sources.py LEGACY_SPEC is the host's half, and test/sources.test.js keeps them in step). memory: fed into
+// the graph by a job (feed: true) or by hand; since / priority: offered; backup: a backup or sync job ('backup' or
+// 'sync' in the apps' words); connection: its sign-in in Settings ▸ Connections. notes: what is not offered, and
+// why, in one plain sentence each. A described source's view, in the same shape, is generated from its description
+// (DESCRIBED below).
+export const LEGACY_SPEC = {
   telegram: {
     memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'telegram',
     notes: ['The schedule is fixed: memory is fed at 13:00, right after the 12:00 backup, so they run in order.',
@@ -60,21 +62,9 @@ export const SPEC = {
     memory: { feed: true }, upload: 'timeline',
     notes: ['New data comes from a Timeline export you send: Google no longer puts Timeline in Takeout.'],
   },
-  notes: {
-    memory: { feed: false },
-    notes: ['Notes go into memory by hand (notes-feeder): there is no daily job to switch.'],
-  },
-  garmin: {
-    memory: { feed: true }, backup: { word: 'sync' }, connection: 'more:garmin', connectionTitle: 'Garmin',
-    notes: ['Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on.'],
-  },
   slack: {
     notes: ['Read live when you ask: nothing is stored, so there is no backup to switch or to feed into memory.',
       'Its sign-in is in Settings ▸ Secrets.'],
-  },
-  other: {
-    memory: { feed: false },
-    notes: ['Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat.'],
   },
 };
 const CONNECTOR_SOURCE = /^cx-[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -91,14 +81,29 @@ const day = (iso) => (typeof iso === 'string' && DATE.test(iso.slice(0, 10)) ? i
 const ts = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t / 1000 : null; };
 const human = (iso) => { const t = new Date(`${day(iso)}T00:00:00Z`); return Number.isNaN(t.getTime()) ? day(iso) : `${t.getUTCDate()} ${t.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })}`; };
 
-/** A connector's source (cx-<id>, and Garmin's own): fetching is not importing, so memory is off until he turns it on. */
-export const isConnector = (id) => id === 'garmin' || CONNECTOR_SOURCE.test(id);
+/** A connector's source (cx-<id>, and the one a connector's description names, which its view marks):
+ * fetching is not importing, so memory is off until he turns it on. */
+export const isConnector = (id, spec = null) => CONNECTOR_SOURCE.test(id) || spec?.connector === true;
 
-/** One source's settings with every key valid (the host's sources.clean). */
-export function cleanSettings (id, raw) {
+// The described sources' views (scripts/extension_gen.py source_views, generated from the descriptions and shipped in
+// this image as connectors/source-views.json; tests/test_extension_sources.py keeps it in step with them).
+export const DESCRIBED = JSON.parse(fs.readFileSync(new URL('../connectors/source-views.json', import.meta.url), 'utf8'));
+
+/** A described source's view: as generated; for a connector's source the host's registry does not list (its status
+ * entry has no `connector`), its `unfed` notes instead, since nothing would feed it. */
+export function describedView (id, host) {
+  const v = Object.hasOwn(DESCRIBED, id) ? DESCRIBED[id] : null;
+  if (!v) return null;
+  const { unfed, ...view } = v;
+  if (!v.connector || !unfed || host?.connector) return view;
+  return { ...(v.backup ? { backup: v.backup } : {}), notes: unfed, connector: true };
+}
+
+/** One source's settings with every key valid (the host's sources.clean). spec: what it offers (specOf). */
+export function cleanSettings (id, raw, spec = LEGACY_SPEC[id]) {
   const r = raw && typeof raw === 'object' ? raw : {};
-  const mem = SPEC[id]?.memory || {};
-  const out = { memory: !isConnector(id), since: null, priority: 'normal', backup: true };
+  const mem = spec?.memory || {};
+  const out = { memory: !isConnector(id, spec), since: null, priority: 'normal', backup: true };
   if (typeof r.memory === 'boolean') out.memory = r.memory;
   if (typeof r.backup === 'boolean') out.backup = r.backup;
   if (mem.priority && PRIORITIES.includes(r.priority)) out.priority = r.priority;
@@ -133,21 +138,22 @@ export class Sources {
     return raw && typeof raw === 'object' && raw.sources && typeof raw.sources === 'object' ? raw : { sources: {} };
   }
 
-  settings (id) { return cleanSettings(id, this.rawSettings().sources[id]); }
+  settings (id, status) { return cleanSettings(id, this.rawSettings().sources[id], this.specOf(id, status)); }
 
   /**
-   * What a source offers: SPEC's, or for `cx-<id>` the one the host built from the connectors' registry
-   * (scripts/sources.py spec(): status.json says `connector: {id, title}`). Connectors are fed into memory by a job,
-   * have no start date or priority, and are set up from their own sheet in Connections ▸ More.
+   * What a source offers: LEGACY_SPEC's; a described source's (describedView: generated from its description;
+   * `connector: true` when it is a connector's, whose memory starts off); or for `cx-<id>` the one
+   * the host built from the connectors' registry (scripts/sources.py spec(): status.json says `connector: {id,
+   * title}`). Connectors are fed into memory by a job, have no start date or priority, and are set up from their own
+   * sheet in Connections ▸ More.
    */
   specOf (id, status = readJson(this.file('status.json'), null)) {
-    const c = status?.sources?.[id]?.connector;
+    if (Object.hasOwn(LEGACY_SPEC, id)) return LEGACY_SPEC[id];
+    const host = Object.hasOwn(status?.sources || {}, id) ? status.sources[id] : null;
+    const mine = describedView(id, host);
+    if (mine) return mine;
+    const c = host?.connector;
     const known = c && typeof c.id === 'string' && typeof c.title === 'string';
-    if (id === 'garmin') {
-      // without the host's registry nothing would feed it: it stays a source that is read directly
-      return known ? SPEC.garmin : { backup: SPEC.garmin.backup, notes: ['Not fed into memory: Suslik reads health numbers directly.'] };
-    }
-    if (SPEC[id]) return SPEC[id];
     if (!CONNECTOR_SOURCE.test(id) || !known) return null;
     return {
       memory: { feed: true }, connection: `more:${c.id}`, connectionTitle: c.title, title: c.title,
@@ -215,9 +221,9 @@ export class Sources {
     const catalog = health?.catalog || [];
     const ids = catalog.length ? catalog.map((c) => c.id).filter((id) => this.specOf(id, status)) : Object.keys(status.sources || {}).filter((id) => this.specOf(id, status) && id !== 'other');
     // the connectors the host's registry lists are sources whether or not the graph has an episode of them yet
-    for (const id of Object.keys(status.sources || {})) if (isConnector(id) && !ids.includes(id) && this.specOf(id, status)) ids.push(id);
+    for (const id of Object.keys(status.sources || {})) if (isConnector(id, this.specOf(id, status)) && !ids.includes(id) && this.specOf(id, status)) ids.push(id);
     const other = (health?.sources || []).find((s) => s.id === 'other');
-    if (other?.episodes || strays.length) ids.push('other');
+    if ((other?.episodes || strays.length) && this.specOf('other', status)) ids.push('other');
     const sources = ids.map((id) => this.shape(id, { status, health, strays }));
     return { sources, updated: Number(status.updated) || null, generatedAt: health?.generatedAt || null };
   }
@@ -233,7 +239,7 @@ export class Sources {
   shape (id, { status, health, strays }) {
     const spec = this.specOf(id, status);
     const host = (status.sources || {})[id] || {};
-    const set = this.settings(id);
+    const set = this.settings(id, status);
     const cat = (health?.catalog || []).find((c) => c.id === id);
     const otherHealth = (health?.sources || []).find((s) => s.id === 'other');
     const res = this.results(id);

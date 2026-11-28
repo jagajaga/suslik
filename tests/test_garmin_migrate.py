@@ -25,15 +25,8 @@ def vault(tmp_path):
 
 def assert_no_bytes(root, secret: bytes):
     """Every file under root (sealed blobs, backups, temporaries, tokens) must be free of the secret's bytes."""
-    found = []
-    for d, _, files in os.walk(root):
-        for f in files:
-            p = os.path.join(d, f)
-            if os.path.islink(p):
-                continue
-            with open(p, "rb") as fh:
-                if secret in fh.read():
-                    found.append(os.path.relpath(p, root))
+    from extension_guards import files_holding          # G10's scan (tests/extension_guards.py)
+    found = files_holding(root, secret)
     assert not found, f"the secret is on disk in {found}"
 
 

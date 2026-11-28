@@ -1,0 +1,12 @@
+{
+  "id": "graph", "kind": "platform", "version": 1, "title": "Memory graph",
+  "blurb": "What the assistant remembers, as one graph.",
+  "icon": {"sf": "point.3.connected.trianglepath.dotted", "material": "hub"},
+  "owns": ["stack/graph/"],
+  "stores": [{"name": "graph", "what": "The memory graph", "at": "data:graph"}],
+  "runs": [{"id": "snapshot", "run": ["scripts/graph-snapshot.sh"], "timeout": "1h"}],
+  "memory": {"source": "other", "namespaces": ["other"], "default": "carry"},
+  "backup": {"stores": ["graph"], "consistency": "snapshot", "quiesce": {"jobs": ["chat-incremental"], "units": ["chat-backfill.service"]}, "schedule": "daily",
+             "check": [{"store": "graph", "path": "graph.snapshot", "is": "counts"}]},
+  "health": {"expectEvery": "2d", "runs": ["snapshot"]}
+}

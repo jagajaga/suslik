@@ -778,6 +778,9 @@ without `device`, carried as files) still work for the apps already out; new scr
 
 ## Connections (Settings ▸ Connections)
 
+> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
+> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+
 The sign-ins and switches a server set up from the setup page needs after the fact, without a terminal: Gmail and
 Calendar (Google sign-in), the WhatsApp backup (Google sign-in), the Telegram account (QR code), the Telegram bot
 (BotFather token), meeting notes and Tailscale (switches). Owner only: another account 403 `owner_only`, signed out
@@ -893,6 +896,9 @@ more (kind `setup`, "Your Telegram history is imported").
 
 ### More connectors (Settings ▸ Connections ▸ More Connectors, and setup's "Add a connector")
 
+> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
+> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+
 What the server offers beyond the six connections, and the owner's own MCP servers. Same rules as above (owner only,
 501 `not_enabled` without the connector, `Cache-Control: no-store`). `GET /api/v1/connect` carries `more` when the
 connector has it (absent from an older one: no catalog, no custom servers):
@@ -946,6 +952,9 @@ logs or returns them. A connector connected or a custom server added puts a `sec
 
 ### Connectors (propose, approve, run, change)
 
+> The `more` additions and the `/api/v1/connect/more/:id…` routes are **aliases** until one app release after the owner's
+> server runs the standard layout (D54); the proposals, the signed ops and the assistant's endpoints stay as they are.
+
 Connectors are described by a definition (`connectors/schema.json`) that the connector service runs in a sandbox
 (docs/modules/connectors.md). The assistant or the owner proposes one; **only the owner's signed change turns it on**.
 Same rules as Connections (owner only, 501 `not_enabled`, `Cache-Control: no-store`). `GET /api/v1/connect` → `more`
@@ -989,7 +998,81 @@ unsigned route for them, and the assistant has none at all.
 There is no approve, turn-on or delete route on that listener (it answers 404): the secret of a token connector is
 given to the app, not to the assistant.
 
+### Extensions (every service in one shape)
+
+Every service is an extension: one description (`connectors/catalog/<id>/connector.json`, his own in
+`MYBOT_STATE_DIR/connectors/<id>/`) with facets. The apps draw one row and one sheet per **kind**, never per service.
+Same rules as Connections: owner only (another account 403 `owner_only`), signed out 401, without the connector 501
+`not_enabled`. `GET /api/v1/connect` gains four fields, **absent when the connector service is older** (then use the
+old fields above):
+
+```
+GET /api/v1/connect → { …the old fields…, extensions: [Extension], accounts: [Account], destinations: [Destination], backup: BackupSummary }
+Extension = {
+  id, title, blurb, icon: { sf, material } | null,
+  source: "builtin" | "custom",                 // custom: the owner's own (my-…)
+  account: id | null,                           // the Account whose sign-in it uses
+  order: int | null, facets: [facet],           // connectors/schema.json $defs.facet; nothing says where a facet runs
+  state: "off" | "needs_keys" | "needs_signin" | "connecting" | "connected" | "running" | "late" | "failed" | "unavailable",
+  detail, on: bool,                             // connecting: a switch or a sign-in is under way (poll the state)
+  needs: [{ key, label }],                      // keys it still needs: "Needs: …" rows that open Secrets
+  signin: { ways: [Way], login: Login | null },
+  accounts: [{ label, name }],                  // what it is signed in as; DELETE …/accounts/:label removes one
+  stores: [{ what, sealed: bool }],             // "What Suslik keeps": never where
+  runs: [{ id, role: role | null, lastRun: { at, ok } | null, next: epoch | null }],
+  memory: { source, on, episodes, ready } | null,
+  backup: { on, schedule, last: { at, ok } | null, destinations: [id] } | null,
+  settings: [{ key, label, type, value }],      // instance.env settings it declares
+  actions: ["signin" | "on" | "off" | "<role>-now"],
+  summary?: Summary }                           // GET …/ext/:id only (as for proposals)
+Way = { kind: authKind, label, steps: [text], fields: [Field],
+  keys?: [KEY],                                 // keys only: the names of the keys it declares (never a value)
+  client?: "owner",                             // oauth2 only: the guided setup of the owner's own client, then a sign-in per account
+  checks?: [name] }                             // oauth2 only: its setup checks, in order (POST …/signin/setup/:check)
+Field = { name, label, secret, placeholder, pattern, hint }
+Login = { kind, state: "open_url" | "input" | "qr" | "done", detail, fields: [Field],
+  url?,                                         // open_url: open it
+  qr?: { size, rows: ["0101…"] },               // qr: the code's modules, row by row, "1" dark, size × size; no quiet zone (draw 4 white modules round it)
+  link?,                                        // qr: the code's own text (such as chat://login?token=…), to open on the device the service runs on
+  input?: { name, label, secret } }             // input, device-link: the one thing it asks (send { values: { name: text } }); a form asks its fields
+Account = { id, title, state, accounts: [{ label }], extensions: [id] }      // a shared sign-in (kind account)
+Destination = { id, title, blurb, icon, state }                             // where backups go: all "off" until step 2
+BackupSummary = { keyExported: bool, offServer: bool, last: { at, ok } | null }
+```
+
+A sign-in kind is drawn from its `Way`: `keys` (Fireflies, Flight prices) as "Needs: …" rows from `keys` that open
+Secrets, never with a "signin" action; `oauth2` with `client: "owner"` as the guided setup whose steps are `steps`
+and `checks`; `device-link` as `login.qr` and `login.link`, then `login.input`. `connectors/catalog.json` (the apps'
+first paint) is every extension with nothing set and nothing on: `state: "off"`, `on: false`, and `needs` lists every
+key it declares (none is set there); `needs_keys` is a live state only (on, but missing a key).
+
+The exact shape, strict (no other field), is `tests/fixtures/extensions/api/extension.schema.json`, with examples of
+each sign-in state in `tests/fixtures/extensions/api/logins.json`; the server's tests and this server's tests check
+every answer against it, and the apps copy it. The enums are the schema's
+(`connectors/schema.json` `$defs`). No answer holds a secret, a key's value or a store path; a setting's own value is shown to the owner, even when it is a path.
+
+| Endpoint | Body | Answer |
+|---|---|---|
+| `GET /api/v1/connect/ext/:id` | | `Extension` with `summary` (an Account's id too). `Cache-Control: no-store`, like every route here |
+| `PUT /api/v1/connect/ext/:id` | one of `{ on }`, `{ memory: { on } }`, `{ settings: { KEY: text } }`, `{ backup: {…} }` | `Extension`. Unsigned: `on: false`; `on: true` for a catalog extension; memory; settings the extension itself declares (400 `not_its_setting` for any other key, 400 `bad_value` when the value is not of its type). `on: true` for one of his own is 400 `signed_required` (the signed `connector.on`). A switch that goes through MODULES answers at once with `state: "connecting"`; poll. One whose on-state is its sign-in or its keys answers 400. `backup` is 501 `not_enabled` until backups are extensions (step 2) |
+| `POST /api/v1/connect/ext/:id/signin` | `{ way: authKind, values?: { name: text }, label? }` | `Extension`, with `signin.login` while it waits (`open_url` for `oauth2`: this server adds the device and its callback; 400 `no_callback` without a public https name). A kind not built yet (`device-link`, `embedded-web`, `oauth2` with the owner's own client) is 501 `not_enabled`; `keys` is 400 (set them in Secrets) |
+| `GET /api/v1/connect/ext/:id/signin` | | `{ ways, login }`. `Cache-Control: no-store` |
+| `DELETE /api/v1/connect/ext/:id/signin` | | `{ ways, login: null }`: the waiting sign-in is stopped; what is signed in stays |
+| `POST /api/v1/connect/ext/:id/signin/input` | `{ values: { name: text } }` | `Extension`: what the sign-in waits for (the emailed code). 409 `wrong_state` when nothing waits |
+| `POST /api/v1/connect/ext/:id/signin/setup/:check` | `{}` | an owner client's setup check; 501 `not_enabled` until the Google migration, 400 for a kind without one |
+| `DELETE /api/v1/connect/ext/:id/accounts/:label` | | `Extension`. 404 for a label it does not list; his own are deleted with the signed `connector.delete` |
+| `POST /api/v1/connect/ext/:id/run/:run` | `{}` | `{ ok: true }`: the run's job starts now ("Copy now"); the next runs follow its schedule. 409 when the extension is off, 400 for its sign-in run |
+
+Values (a token, a password, a code, a setting) pass through once and are never logged or answered back.
+
+A 501 `not_enabled` from `…/ext/:id/signin` (and its `input`, `setup`) means **this sign-in kind is not built yet** on this
+server, not that Connections is off: show it on that sign-in block only and keep the page. Only a 501 from
+`GET /api/v1/connect` itself means there is no connector.
+
 ### Google setup (the guided wizard)
+
+> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
+> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
 
 What a new owner does once, in the apps instead of docs/modules/google.md: make his own Google OAuth client, give it
 to the server, link accounts, check them. Same rules as Connections (owner only, 501 without the connector,

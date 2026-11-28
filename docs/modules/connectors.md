@@ -233,6 +233,163 @@ d") is refused; so is a pattern that is an alternation of words. A definition sa
 phrase it, and leaves meaning to the model. Names of fields, hosts, scopes and secrets are identifiers, not
 words, and are fine.
 
+## The extension standard
+
+Every service Suslik runs or shows (not only the sources above) is described in the same format and listed
+once. A description is called an **extension**: one `connector.json` with **facets**, each facet being one thing
+the extension does. The registry reads the descriptions and generates what used to be written by hand: the Memory
+list, the backup lists, the scheduler's jobs, the secrets each container gets, the compose fragments, the
+assistant's channels and skills, and the apps' rows (`/api/v1/connect/ext`, in `suslik/docs/API.md`, section
+"Extensions"). The authority is `connectors/schema.json`; the annotations in it (`x-catalog`, `x-platform`,
+`x-hosted`, `x-facets`, `x-kinds`) say who may use a field and where its code runs.
+
+### Facets
+
+| Facet | What it is | Runs in |
+|---|---|---|
+| `fetch`, `adapter` | the engine (or a reviewed adapter) fetches in the sandbox, as above | sandbox run |
+| `runs` | commands in the extension's own image: sign-in, copy, sync, import, memory, check | sandboxed job container |
+| `service` | a long-running container, defined in the extension's own compose fragment | sandboxed service container |
+| `tools` | an MCP server for the assistant, reached through `connectors-proxy` | the proxy, egress through `cx-egress` |
+| `upload` | files the owner sends go to the extension's inbox | inbox, then a run |
+| `memory` | one memory source: its namespaces, prefixes, feeder run, watermark files, cap | trusted feeder |
+| `backup` | what of its data is backed up and how | the backup run |
+| `channel`, `skill`, `network` | the assistant talks through it; keys that switch a skill on; network plumbing | outside the sandbox (see [SECURITY.md](../SECURITY.md#what-each-facet-kind-may-reach)) |
+| `destination` | a place backups go | the backup run |
+
+An extension may have any mix. The `kind` field says what sort of description it is: `fetch` (the default),
+`account` (a shared sign-in the extensions name in `account`), `platform` or `destination`; the older `mcp` and
+`keys` are spellings of the `tools` and `skill` facets.
+
+### Places
+
+A description lives in one of four **places**, set by the directory it is read from, never by a field:
+
+| Place | Directory | Who writes it |
+|---|---|---|
+| `catalog` | `connectors/catalog/<id>/` | shipped with Suslik, reviewed |
+| `platform` | `connectors/platform/<id>/` | the platform's own parts (graph, vault, vault history, the assistant's state, media, the connectors' state, backups, Suslik itself). Always on; carry only `memory` and `backup` |
+| `destination` | `connectors/destinations/<id>/` | a place backups go (disk, S3, SFTP, WebDAV); not shipped in step 1, it arrives with the backups |
+| `custom` | `MYBOT_STATE_DIR/connectors/my-<id>/` | proposed and approved by the owner, as above |
+
+An id is one thing: if two places hold the same id, the first of platform, destination, catalog, custom wins and the
+other is refused with a reason (`catalogue.refusals`). Which fields a custom definition may use is the table below.
+
+| | Catalog | Custom (`my-*`) |
+|---|---|---|
+| `fetch`, `episodes`, `facts`, `memory{group,kind}`, `transform`, `domains`, `auth` none, token or form | yes | yes |
+| `oauth2`, `device-link`, `embedded-web`, `keys` | yes | no |
+| `image`, `runs`, `service`, `egress`, `owns`, `exports`, `settings`, `channel`, `skill`, `network` | yes | no |
+| `tools` (one https upstream) | yes | yes |
+| `upload` | yes | yes (inbox, then the engine's `transform`) |
+| `backup` | declared, in `backup` | always on: `state/` and `out/` |
+
+### Stores and locations
+
+`stores[]` lists what an extension keeps: `name`, `what` (one sentence the sheet shows under "What Suslik keeps"),
+`at` and optionally `seal` (`at-rest`: sealed between runs and opened only into a run; `live`: plain in its own
+directory while a service runs; absent: data, not a credential). The backup, the migrations and the docker proxy read
+stores, never paths written in code. `at` is one of:
+
+- `state`: `connectors/<id>/state`;
+- `data:<dir>`: `DATA_DIR/<dir>`;
+- `vault:<folder>`: one vault folder;
+- `checkout` or `checkout:<dir>`: the Suslik checkout or a directory in it (the platform's own parts only);
+- `{setting, default}`: a path an installation already has in a setting (so no data moves), else the default, written
+  `data:<dir>`, `checkout:<dir>` or `setting:NAME/sub` (the path in another path setting, then a sub-directory).
+
+A store path may not overlap another extension's (G5). If a setting that a location needs is not set, the plan says
+so and the backup records the run as failed (`backup:plan`) while still backing up the parts that resolve.
+
+### Runs, generated jobs, memory sources
+
+`runs[]` are commands inside the extension's `owns` paths: `id`, `role` (`signin`, `copy`, `sync`, `import`, `memory`
+or `check`), `job`, `run`, `schedule` (`{cron: [...]}`, `{every: "15m"}` or `{on: "upload"}`), `after`, `timeout`,
+`jitter`, `catch_up`, `on_failure`, `mounts` (store names), `feeds` and `legacy`. A run with a time schedule becomes a
+**job** with module `ext:<id>`: it runs while the extension is on, and a `memory` run also only while its source is
+not paused. The job's name is `job`, else `<id>-<run id>`; a migrated service keeps today's name, schedule, timeout and
+systemd unit exactly. `config/jobs.toml` keeps the platform's own jobs; `scripts/jobs.py` reads both.
+
+`memory` for a catalog extension names its `source` (the id the apps and settings already use), `prefixes` and
+`namespaces` of the graph that are its own, the `feeder` run, the watermark `state` files, `since`, `priority` and
+`default`. The Memory page, the cap, the graph's Data health and the stray-namespace check all read this one block.
+Memory is off for anything new (`default: off`).
+
+### Backup block
+
+`backup` is `{stores, exclude, check, consistency, schedule, quiesce, none}`: the stores backed up, what is left out,
+restore-test samples (`json`, `sqlite`, `nonempty`, `counts`), how to make the copy consistent (`sqlite`, `snapshot`,
+`plain`), the default schedule, whether to wait for every writer to memory (`quiesce`, generated from the runs with a
+`memory` role), or `none` with a reason when nothing is kept. An `exclude` is either a glob inside a store
+(`{store, glob}`) or the whole store (`{store, why}`: never backed up, such as the backup's own key and scratch).
+Every store must be in `stores` or excluded, or the description has `none` (G5). A host's own folders that are not
+Suslik's go in the instance file `config/rules/backup-extra.json`, not in a description.
+
+### Adding a catalog extension
+
+For a service that is more than a fetch:
+
+1. Make `connectors/catalog/<id>/connector.json` with `id`, `version`, `title` and `blurb`; every user-visible
+   text is English only, in the description itself (no translation file, no other script, G9). List its `owns` (the paths
+   that are its code; each path has exactly one owner), its `stores`, its `runs` (and `service` with
+   `connectors/catalog/<id>/compose.yml` under the profile `ext-<id>`), `memory`, `backup`, and `keys` for the
+   secrets it needs.
+2. If it replaces a service that is already switched on somewhere (a **migrated** service), keep every id, job name,
+   schedule, systemd unit name, graph namespace and prefix, watermark file, data path and secret name exactly as
+   it is today. Say what it replaced in `legacy`: `{module}` (the old `MODULES` name, read for the first on-state
+   and written alongside every later change, so going back to older code finds it consistent) and, per run,
+   `{systemd | crontab}`. A description with `legacy.module` must say `memory.default: carry`, so that a source
+   whose memory is on stays on; the validators refuse `off` beside it. Both are removed once the installation is on
+   the standard layout.
+3. Capture today's behavior first as goldens under `tests/fixtures/extensions/golden/` (jobs, sources, scopes,
+   backup lists, assistant config) and make the generated output equal them field by field.
+4. Delete the hand-written entry the description replaces (a `LEGACY_*` table key, a `LEGACY_PARTS` part, a
+   `jobs.toml` job, a compose profile), so that each table only shrinks.
+5. Regenerate the files below, then run the owner invariant (`tests/test_owner_invariant.py`, G11) and the guards.
+
+### Generated files
+
+`python3 scripts/extension_gen.py write` regenerates, and `python3 scripts/extension_gen.py check` fails (exit 1,
+naming them) when any is out of date; a test compares them byte for byte:
+
+| File | Read by |
+|---|---|
+| `connectors/catalog.json`, `connectors/enums.json` | the apps' builds (offline first paint, the schema's kinds) |
+| `suslik/connectors/source-views.json` | the gateway image (the memory sources the apps show) |
+| `graph-tools/described-health.json` | the graph-tools image (Data health) |
+
+At run time the registry also writes `registry.json`, `state/extensions.compose.yml` (the fragments `scripts/stack`
+includes) and the extensions' key files; those are state, not files in the checkout.
+
+### Guards
+
+Structural tests keep the standard from eroding. None holds a list of services or words: each reads its ids
+from the descriptions and the schema when it runs, and each has a mutant test (`tests/test_extension_mutants.py`)
+that plants the violation and asserts the guard fails. They live in `tests/extension_guards.py` and
+`tests/test_extension_standard.py`.
+
+| Guard | Fails when |
+|---|---|
+| G1 | a source list is written by hand in the source, memory import, graphs, health or backup modules |
+| G2 | the integration platform compares, switches on, or keys a table by a described id (the extension's own `owns` and `connectors/catalog/<id>/` are exempt) |
+| G2k | a dispatcher has a case that is not an enum value of the schema |
+| G3 | `jobs.toml` holds a job of an extension, runs an extension's code, or a generated job differs from its golden |
+| G4 | a compose fragment lacks the container shape, or `SCOPES` holds a key a description declares |
+| G5 | a description is incomplete: it does not load, an `owns` path is missing or shared, a store is neither backed up nor excluded, a namespace, prefix or setting has two owners |
+| G6 | `backup.py` holds a path by hand, or the generated plan differs from its golden |
+| G9 | a description has text that is not Latin script, or a translation file |
+| G10 | after a sign-in or a run (backup and key export join in step 2), a file outside `sealed/` holds a secret's bytes |
+| G11 | someone already running Suslik would see a change: `tests/test_owner_invariant.py`; on a live server `scripts/extension_invariant.py snapshot` before a deploy and `compare` after it (exit 2 means inconclusive, which fails the deploy check) |
+
+(The apps have their own G7 and G8 over their screens, in their repositories.)
+
+**Shrink-only.** For the tables that exist only until each migration deletes its key (`LEGACY_*`, `LEGACY_PARTS`,
+`installer.MODULES`, the job names of `jobs.toml`, the profiles of `stack/compose.yml`, and G2's tolerated findings),
+the guard compares the table with the same file at the merge base (`git show <base>:<file>`): keys may go, never
+come. CI sets `SHRINK_BASE` to the pull request's base commit (or the push's previous head); locally, without it, the
+base is `origin/main`. With no history at all the test prints `skipped: no merge base` and is skipped, so it never
+passes silently.
+
 ## Sharing a connector with the catalog (planned)
 
 Not built yet. The design is opt-in at every step and sends nothing by itself. On one of your own connectors

@@ -477,6 +477,14 @@ def test_health_lines_are_the_fresh_lines_of_memory_on_catalog_connectors(tmp_pa
     assert B.health_lines(root, NOW_UTC) == ["Slept 7h 10m, readiness 81."]
 
 
+def test_health_lines_read_the_v2_registry_by_its_connectors_list(tmp_path):
+    lines = {"oura": {"at": "2026-11-28T05:00:00Z", "line": "Slept 7h 10m, readiness 81."}}
+    root = _published(tmp_path, {"v": 2, "extensions": [{"id": "graph"}], "connectors": [_entry("oura")]}, lines)
+    assert B.health_lines(root, NOW_UTC) == ["Slept 7h 10m, readiness 81."]
+    root = _published(tmp_path, {"v": 2, "connectors": "junk"}, lines)
+    assert B.health_lines(root, NOW_UTC) == []
+
+
 def test_a_stale_health_line_is_ignored(tmp_path):
     root = _published(tmp_path, [_entry("oura"), _entry("garmin")], {
         "oura": {"at": "2026-11-26T17:00:00Z", "line": "Old."},        # 37.5 h before NOW_UTC

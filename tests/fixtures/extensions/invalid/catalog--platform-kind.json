@@ -1,0 +1,3 @@
+{"id": "vault", "kind": "platform", "version": 1, "title": "Vault", "blurb": "Your notes.",
+ "stores": [{"name": "vault", "what": "Your notes", "at": "data:vault"}],
+ "backup": {"stores": ["vault"], "consistency": "plain"}}

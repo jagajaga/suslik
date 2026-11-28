@@ -43,8 +43,14 @@ def test_what_stays_out(export):
         assert path not in names, path
     for prefix in ("voice/", "eval/", ".claude/", "docs/audit/", "docs/superpowers/", "openclaw-browser/", "deploy/"):
         assert not [n for n in names if n.startswith(prefix)], prefix
-    assert [n for n in names if os.path.basename(n) in ("instance.env", "secrets.env", ".env")] == [
-        "tests/fixtures/instance.env"]                  # the synthetic persona the tests run against
+    # the synthetic installations the tests run against, and nothing else of that name; each says it is invented
+    allowed = {"tests/fixtures/instance.env", "tests/fixtures/owner-shape/config/instance.env",
+               "tests/fixtures/owner-shape/secrets.env"}
+    found = {n for n in names if os.path.basename(n) in ("instance.env", "secrets.env", ".env")}
+    assert found == allowed
+    for name in sorted(allowed):
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            assert f.readline().startswith("# Invented values"), name
 
 
 def test_what_a_stranger_needs_is_in(export):

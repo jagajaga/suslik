@@ -1,0 +1,15 @@
+{
+  "id": "mailco", "kind": "account", "version": 1, "title": "Mail Co",
+  "blurb": "One sign-in to Mail Co, shared by its mail and calendar.",
+  "auth": [{"kind": "oauth2", "client": "owner", "label": "Sign in with Mail Co",
+            "authorize": "https://accounts.example.com/o/oauth2/v2/auth", "token": "https://oauth2.example.com/token",
+            "clientKeys": {"id": "MAILCO_OAUTH_CLIENT_ID", "secret": "MAILCO_OAUTH_CLIENT_SECRET"},
+            "tokens": {"key": "MAILCO_REFRESH_TOKEN_{LABEL}", "seal": "later"},
+            "accounts": {"multiple": true, "label": "^[a-z][a-z0-9_]{0,15}$"},
+            "setup": {"run": "client", "checks": ["client", "redirects", "apis"]},
+            "redirect": ["callback", "loopback"]}],
+  "owns": ["scripts/mailco-link.py", "scripts/check-mailco-tokens.py", "openclaw/skills/mailco-actions/"],
+  "tools": {"service": "mailco-actions", "kind": "mcp"},
+  "runs": [{"id": "token-check", "job": "mailco-token-check", "run": ["python3", "scripts/check-mailco-tokens.py"],
+            "schedule": {"cron": ["0 8 * * *"]}, "legacy": {"systemd": "mailco-token-check"}}]
+}

@@ -20,12 +20,25 @@ hosts), never from text the assistant wrote beyond the title. An approval carrie
 is refused if the proposal changed since. The secret a connector needs is typed by the owner into the approval
 and sealed in the connector vault; the assistant never sees it.
 
-`registry.json` (MYBOT_STATE_DIR/connectors/registry.json) lists every connector that can feed memory, for the
-feeder, the sources page and the memory import: [{id, title, on, memory_on, namespace, source, kind}]. It is
-rewritten whenever state changes and on every scheduler tick.
+For the one extension standard (docs: the one extension standard, §3, §5) the registry loads four directories into
+one catalogue: the catalog, the platform's own parts (connectors/platform/*, kind platform, always on), the backup
+destinations (connectors/destinations/*) and his own. An extension is on when MYBOT_STATE_DIR/connectors/<id>/on
+exists; one that still has a `legacy.module` takes its first on-state from MODULES, once (`.seeded` beside `on`), and
+every later switch is written to MODULES as well (§5.3), so going back to older code finds MODULES as it was left.
 
-Memory on/off for a connector is the sources settings' (scripts/sources.py, source `cx-<id>`; Garmin keeps
-`garmin`), default off: this module reads and writes it through the same settings.json the Memory page uses.
+`registry.json` (MYBOT_STATE_DIR/connectors/registry.json) is {"v": 2, "extensions": [...], "connectors": [...],
+"health": [...]}:
+per extension its place, on-state, facets, memory source, jobs, keys, exports, backup block, stores (each with the path
+it resolves to here, which the docker proxy binds and nothing else, §8.1) and service {name, inbound}, and under
+`connectors` the list every reader had before, unchanged: each connector that can feed memory, for the feeder, the
+sources page and the memory import, [{id, title, on, memory_on, namespace, source, kind}]. Readers take a bare list as
+that v1 list (a server whose connector service is older). `health`: the graph health catalog entries of the
+described sources (extension_gen.health_catalog), for graph-tools' Data health. It is rewritten whenever state changes and on every
+scheduler tick, and with it, when the registry is given one, the stack's state/extensions.compose.yml (the compose
+fragments of the service extensions that are on, which scripts/stack includes).
+
+Memory on/off for a connector is the sources settings' (scripts/sources.py, source `cx-<id>`, or the one its
+description names), default off: this module reads and writes it through the same settings.json the Memory page uses.
 
 Stdlib only (plus what connectors_run imports)."""
 from __future__ import annotations
@@ -42,6 +55,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -50,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_vocabularies  # noqa: E402  (the same guard the tree is held to: a proposed script is scanned by it)
 import connectors_run as orch  # noqa: E402
+import extension_gen  # noqa: E402
 from connectors.engine import definition, out as engine_out  # noqa: E402
 
 PROPOSAL_DAYS = 7
@@ -62,12 +77,17 @@ RUN_WAIT_S = 30                                  # how long a delete waits for a
 ORDER_LAST = 1_000_000                          # a catalog connector without an `order`
 PROPOSAL_RE = re.compile(r"^p[a-f0-9]{16}$")
 HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
-GARMIN = orch.GARMIN
 ON = "on"
 REGISTRY = "registry.json"
 BRIEF = "brief.json"                    # beside it in _registry: {id: {at, line}} of the catalog connectors' brief lines
 PUBLIC_DIR = "_registry"                 # connectors/_registry/registry.json: a copy for readers that may not see sealed/
 PROPOSALS = ".proposals"
+SEEDED = ".seeded"                      # beside `on`: the on-state was taken from MODULES once, and is the registry's now
+REGISTRY_VERSION = 2
+CONNECTORS_DIR = ROOT / "connectors"
+CATALOG_DIR = str(CONNECTORS_DIR / "catalog")
+PLATFORM_DIR = str(CONNECTORS_DIR / "platform")
+DESTINATIONS_DIR = str(CONNECTORS_DIR / "destinations")
 
 
 class Refused(Exception):
@@ -118,10 +138,10 @@ class Sources:
         return given if isinstance(given, dict) else {}
 
     def memory_on(self, source: str) -> bool:
-        """A connector's source (cx-<id>, and Garmin's fixed `garmin`) is off until the owner turns it on (spec §8:
+        """A connector's source (cx-<id>, or the one its description names) is off until the owner turns it on (spec §8:
         fetching is not importing); the fixed sources of the Memory page keep their default (sources.py clean())."""
         entry = self._settings().get(source)
-        if not source.startswith("cx-") and source != GARMIN:
+        if not self._sources().is_connector(source):
             return self._sources().clean(source, entry)["memory"]
         return isinstance(entry, dict) and entry.get("memory") is True
 
@@ -242,9 +262,7 @@ def namespace_of(defn: dict) -> str:
     return group if isinstance(group, str) and group else "cx_" + defn["id"].replace("-", "_")
 
 
-def source_of(cid: str) -> str:
-    """The memory source of a connector: cx-<id>; Garmin's was there before the framework and keeps `garmin`."""
-    return cid if cid == GARMIN else f"cx-{cid}"
+source_of = orch.source_of      # the description's `memory.source`, else cx-<id> (a source that was there before the framework keeps its name)
 
 
 def _iso_epoch(text) -> int | None:
@@ -258,35 +276,195 @@ def _iso_epoch(text) -> int | None:
 _warned: set[str] = set()
 
 
-def catalog_specs(catalog_dir: str | os.PathLike) -> list[dict]:
-    """The catalog's definitions, checked, in the order the apps list them. A file that is refused is left out."""
+@dataclasses.dataclass(frozen=True)
+class Roots:
+    """Where the four kinds of description are read. A directory that is None (or missing) holds none. `custom_root`
+    is the registry's own root, MYBOT_STATE_DIR/connectors: his own connectors are its `my-` directories."""
+    catalog: str | None = CATALOG_DIR
+    platform: str | None = PLATFORM_DIR
+    destinations: str | None = DESTINATIONS_DIR
+    custom_root: str | None = None
+
+    @classmethod
+    def beside(cls, catalog_dir: str | os.PathLike, custom_root: str | os.PathLike | None) -> "Roots":
+        """The platform and destination directories next to `catalog_dir`, as the checkout lays them out."""
+        parent = os.path.dirname(os.path.abspath(catalog_dir))
+        return cls(catalog=str(catalog_dir), platform=os.path.join(parent, "platform"),
+                   destinations=os.path.join(parent, "destinations"),
+                   custom_root=None if custom_root is None else str(custom_root))
+
+
+def _sorted(found: list[dict]) -> list[dict]:
+    return sorted(found, key=lambda d: (d.get("order", ORDER_LAST), d["id"]))
+
+
+class Refusal(NamedTuple):
+    """A description left out of the catalogue: where it was read (`place`, its directory `name`, the file `path`;
+    None when there is no file to name) and why."""
+    place: str
+    name: str
+    path: str | None
+    reason: str
+
+
+def _load_dir(directory: str | None, place: str, refused: list[str] | None = None,
+              refusals: list[Refusal] | None = None, paths: dict | None = None) -> list[dict]:
+    """The descriptions in `directory`/<id>/connector.json, checked for `place`, each with its `place`; one that is
+    refused, or whose id is not its directory's name, is left out (said once, named in `refused` and in
+    `refusals`). `paths` gets each kept entry's file, by the entry's identity."""
+    refused = [] if refused is None else refused
+    refusals = [] if refusals is None else refusals
+    paths = {} if paths is None else paths
     found = []
     try:
-        names = sorted(os.listdir(catalog_dir))
+        names = sorted(os.listdir(directory)) if directory else []
     except OSError:
         return []
     for name in names:
+        label = f"{place}/{name}"
+        base = Path(directory, name)
         try:
-            text = Path(catalog_dir, name, "connector.json").read_text(encoding="utf-8")
-            defn = definition.load(text, custom=False)
+            text = (base / "connector.json").read_text(encoding="utf-8")
+            defn = definition.load(text, custom=False, place=place, base_dir=base)
         except (OSError, ValueError, definition.Invalid) as e:
-            if name not in _warned:
-                _warned.add(name)
-                print(f"connectors: catalog/{name} is refused and left out ({str(e)[:160]})", file=sys.stderr)
+            refused.append(f"{label} is refused ({str(e)[:160]})")
+            refusals.append(Refusal(place, name, str(base / "connector.json"), str(e)[:160]))
+            if label not in _warned:
+                _warned.add(label)
+                print(f"connectors: {label} is refused and left out ({str(e)[:160]})", file=sys.stderr)
             continue
         if defn["id"] == name:
-            found.append(defn)
-    return sorted(found, key=lambda d: (d.get("order", ORDER_LAST), d["id"]))
+            found.append({**defn, "place": place})
+            paths[id(found[-1])] = str(base / "connector.json")
+        else:
+            refused.append(f"{label} is refused (its id is {defn['id']})")
+            refusals.append(Refusal(place, name, str(base / "connector.json"), f"its id is {defn['id']}"))
+    return found
+
+
+def _custom_text(root: str | os.PathLike, cid: str) -> tuple[str, str | None]:
+    base = Path(root, cid)
+    text = (base / "definition.json").read_text(encoding="utf-8")
+    try:
+        script = (base / "transform.py").read_text(encoding="utf-8")
+    except OSError:
+        script = None
+    return text, script
+
+
+def custom_specs(root: str | os.PathLike | None) -> list[dict]:
+    """His own connectors: the `my-` directories of `root` whose definition.json is valid and names that id."""
+    out = []
+    try:
+        names = sorted(os.listdir(root)) if root else []
+    except OSError:
+        return out
+    for name in names:
+        if not name.startswith(definition.CUSTOM_PREFIX) or not orch.ID_RE.fullmatch(name):
+            continue
+        try:
+            text, _ = _custom_text(root, name)
+            defn = definition.load(text, custom=True)
+        except (OSError, ValueError, definition.Invalid):
+            continue
+        if defn["id"] == name:
+            out.append(defn)
+    return out
+
+
+def bare(d: dict) -> dict:
+    """A catalogue entry as the definition it was read from (without the `place` the catalogue adds)."""
+    return {k: v for k, v in d.items() if k != "place"}
+
+
+@dataclasses.dataclass
+class Catalogue:
+    """Every description, read once. `extensions`: the catalog's, the platform's and his own, sorted (order, id);
+    `destinations`: where backups go, in the same order. Each entry is its definition plus `place`. `refused`: one
+    line per description of the checkout's directories that was left out, and why; `refusals`: the same, each a
+    Refusal (place, name, path, reason)."""
+    extensions: list[dict]
+    destinations: list[dict]
+    refused: list[str] = dataclasses.field(default_factory=list)
+    refusals: list[Refusal] = dataclasses.field(default_factory=list)
+
+    @property
+    def accounts(self) -> list[dict]:
+        """The shared sign-ins (kind account), which the extensions using them name in `account`."""
+        return [e for e in self.extensions if e.get("kind") == "account"]
+
+    def get(self, cid: str) -> dict | None:
+        return next((e for e in self.extensions + self.destinations if e["id"] == cid), None)
+
+    def stores(self, cid: str) -> list[dict]:
+        d = self.get(cid)
+        return [dict(s) for s in d.get("stores", [])] if d else []
+
+    def owner_of_path(self, path: str) -> str | None:
+        """The extension whose `owns` holds `path` (a path in the checkout): an entry ending in / owns everything
+        under it. The longest entry that holds it wins; None when no description owns it."""
+        p = path.strip()
+        while p.startswith("./"):
+            p = p[2:]
+        best, owner = -1, None
+        for e in self.extensions:
+            for own in e.get("owns", []):
+                held = p == own or (own.endswith("/") and (p.startswith(own) or p == own[:-1]))
+                if held and len(own) > best:
+                    best, owner = len(own), e["id"]
+        return owner
+
+
+def catalogue(roots: Roots) -> Catalogue:
+    """The four directories, each read in its own place (definition.load's `place`). An id is one thing: one that
+    is already taken (the platform's first, then the destinations', the catalog's and his own) is left out."""
+    seen: set[str] = set()
+    kept: dict[str, list[dict]] = {}
+    refused: list[str] = []
+    refusals: list[Refusal] = []
+    paths: dict = {}
+    custom = [{**d, "place": "custom"} for d in custom_specs(roots.custom_root)]
+    for d in custom:
+        paths[id(d)] = os.path.join(str(roots.custom_root), d["id"], "definition.json")
+    for place, found in (("platform", _load_dir(roots.platform, "platform", refused, refusals, paths)),
+                         ("destination", _load_dir(roots.destinations, "destination", refused, refusals, paths)),
+                         ("catalog", _load_dir(roots.catalog, "catalog", refused, refusals, paths)),
+                         ("custom", custom)):
+        for d in found:
+            if d["id"] in seen:
+                refused.append(f"{place}/{d['id']} is left out (another description has that id)")
+                refusals.append(Refusal(place, d["id"], paths.get(id(d)), "another description has that id"))
+                if f"{place}/{d['id']}" not in _warned:
+                    _warned.add(f"{place}/{d['id']}")
+                    print(f"connectors: {place}/{d['id']} is left out: another description has that id", file=sys.stderr)
+                continue
+            seen.add(d["id"])
+            kept.setdefault(place, []).append(d)
+    extensions = kept.get("catalog", []) + kept.get("platform", []) + kept.get("custom", [])
+    return Catalogue(extensions=_sorted(extensions), destinations=_sorted(kept.get("destination", [])), refused=refused,
+                     refusals=refusals)
+
+
+def catalog_specs(catalog_dir: str | os.PathLike) -> list[dict]:
+    """The catalog's definitions, checked, in the order the apps list them. A file that is refused is left out."""
+    got = catalogue(Roots(catalog=str(catalog_dir), platform=None, destinations=None, custom_root=None))
+    return [bare(e) for e in got.extensions if e["place"] == "catalog"]
+
+
+# A connector the engine runs (its fetch or its adapter, in the sandbox): the ones `connectors[]` of registry.json,
+# `more`'s entries, set_on and connectors_run.tick are about. An extension with only other facets runs elsewhere.
+runs_in_engine = orch.runs_in_engine
 
 
 def catalog_view(catalog_dir: str | os.PathLike) -> list[dict]:
     """The catalog as connectors_more.CATALOG has always been: {id, title, kind form|keys, multiple, blurb, reads,
-    steps, keys?, link?}. A definition's `kind` mcp and fetch are both forms (they take what the owner types)."""
+    steps, facets, auth, keys?, link?}. Everything but kind keys is a form (it takes what the owner types)."""
     out = []
     for d in catalog_specs(catalog_dir):
         steps = d.get("steps") or next((a["steps"] for a in d.get("auth", []) if a.get("steps")), [])
         c = {"id": d["id"], "title": d["title"], "kind": "keys" if d.get("kind") == "keys" else "form",
-             "multiple": bool(d.get("multiple", False)), "blurb": d["blurb"], "reads": d.get("reads", ""), "steps": list(steps)}
+             "multiple": bool(d.get("multiple", False)), "blurb": d["blurb"], "reads": d.get("reads", ""), "steps": list(steps),
+             "facets": definition.facets(d), "auth": [dict(a) for a in d.get("auth", [])]}
         if d.get("keys"):
             c["keys"] = list(d["keys"])
         if d.get("link"):
@@ -303,16 +481,46 @@ def orchestrator(root: str, catalog_dir: str, key: str | None = None) -> "orch.E
 
 
 # ── the registry ─────────────────────────────────────────────────────────────────────────────────
+def fragments_file(environ, repo: str | os.PathLike | None) -> str | None:
+    """Where scripts/stack reads the fragments to include: STATE_DIR/extensions.compose.yml, STATE_DIR found as
+    scripts/stack finds it (the environment, else the instance's settings: MYBOT_INSTANCE_ENV, MYBOT_CONFIG_DIR or
+    <checkout>/config/instance.env), default <checkout>/state. None when that directory does not exist (not a compose
+    installation, or a process that does not see it): nothing is written then."""
+    state = environ.get("STATE_DIR") or ""
+    if not state:
+        settings = environ.get("MYBOT_INSTANCE_ENV") or os.path.join(
+            environ.get("MYBOT_CONFIG_DIR") or (os.path.join(str(repo), "config") if repo else ""), "instance.env")
+        with contextlib.suppress(OSError):
+            for line in Path(settings).read_text(encoding="utf-8").splitlines():
+                key, eq, rest = line.partition("=")
+                if eq and key.strip() == "STATE_DIR":
+                    state = rest.strip().strip('"')
+    state = state or (os.path.join(str(repo), "state") if repo else "")
+    return os.path.join(state, extension_gen.FRAGMENTS) if state and os.path.isdir(state) else None
+
+
 class Registry:
-    """`root` is MYBOT_STATE_DIR/connectors; `catalog_dir` the checkout's connectors/catalog. Every effect outside
-    them is injected so tests need no Docker: `env` (the orchestrator's Docker, vault and paths), `sources` (the
-    memory switches), `launch(cid)` (the first run after an approval), `cleaner(cid)` (empties a connector's
-    sandbox-owned directories)."""
+    """`root` is MYBOT_STATE_DIR/connectors; `catalog_dir` the checkout's connectors/catalog (the platform's parts and
+    the destinations are read beside it unless `roots` says otherwise). Every effect outside them is injected so tests
+    need no Docker: `env` (the orchestrator's Docker, vault and paths), `sources` (the memory switches), `launch(cid)`
+    (the first run after an approval), `cleaner(cid)` (empties a connector's sandbox-owned directories), `modules()`
+    (the installed MODULES, read to seed a legacy extension's on-state once; None: nothing is seeded, as in the
+    scheduler, which does not know them; a reader that answers None does not know them either, as when instance.env
+    has no MODULES, and the seeding waits) and `switch(module, on, done)` (the MODULES half of a switch, the connector
+    service's; it may finish later, and calls done(ok) when it has; None: only the registry is written).
+    `fragments_file`: where write_registry_json also writes the fragment list (fragments_file()); None: nowhere."""
 
     def __init__(self, root: str, catalog_dir: str, *, env: "orch.Env | None" = None, sources: Sources | None = None,
-                 launch=None, cleaner=None, episodes=None, clock=time.time):
-        self.root = str(root)
+                 launch=None, cleaner=None, episodes=None, clock=time.time, roots: Roots | None = None,
+                 modules: "Callable[[], set[str] | None] | None" = None,
+                 switch: "Callable[[str, bool, Callable[[bool], None]], None] | None" = None,
+                 fragments_file: str | None = None):
+        self.root = Path(root)
+        self.fragments_file = fragments_file
         self.catalog_dir = str(catalog_dir)
+        self.roots = roots or Roots.beside(catalog_dir, root)
+        self.modules = modules
+        self.switch = switch
         self._env = env
         self.sources = sources or Sources()
         self.launch = launch or self._launch
@@ -335,22 +543,10 @@ class Registry:
         return catalog_specs(self.catalog_dir)
 
     def custom(self) -> list[dict]:
-        out = []
-        try:
-            names = sorted(os.listdir(self.root))
-        except OSError:
-            return out
-        for name in names:
-            if not name.startswith(definition.CUSTOM_PREFIX) or not orch.ID_RE.fullmatch(name):
-                continue
-            try:
-                text, _ = self._installed_text(name)
-                defn = definition.load(text, custom=True)
-            except (OSError, ValueError, definition.Invalid):
-                continue
-            if defn["id"] == name:
-                out.append(defn)
-        return out
+        return custom_specs(self.root)
+
+    def catalogue(self) -> Catalogue:
+        return catalogue(self.roots)
 
     def find(self, cid: str) -> tuple[dict, bool]:
         """(definition, is_custom) of an installed or catalog connector, else Refused 404."""
@@ -365,13 +561,7 @@ class Registry:
     def _installed_text(self, cid: str) -> tuple[str, str | None]:
         """The text of the definition that is installed (a custom connector's files, the catalog's file) and its script."""
         if cid.startswith(definition.CUSTOM_PREFIX):
-            base = self.base(cid)
-            text = Path(base, "definition.json").read_text(encoding="utf-8")
-            try:
-                script = Path(base, "transform.py").read_text(encoding="utf-8")
-            except OSError:
-                script = None
-            return text, script
+            return _custom_text(self.root, orch.check_id(cid))
         return Path(self.catalog_dir, cid, "connector.json").read_text(encoding="utf-8"), None
 
     def digest_of(self, cid: str) -> str:
@@ -381,6 +571,79 @@ class Registry:
     # -- state of one connector
     def is_on(self, cid: str) -> bool:
         return os.path.isfile(os.path.join(self.base(cid), ON))
+
+    # -- on and off of any extension (the one extension standard, §5.3)
+    def ext_on(self, cid: str, cat: Catalogue | None = None, *, seed: bool = True) -> bool:
+        """Whether an extension is on: a platform part always is; any other, when root/<id>/on exists. The first
+        read of one with a `legacy.module` (no root/<id>/.seeded yet) takes the on-state from MODULES and writes it
+        down, so from then on the registry holds it and MODULES is not read again. Its memory is carried over as it
+        is (D25, G11): a module the installation has keeps its memory whatever the description says, and a missing
+        `memory.default` means carry; only for a module new to this installation does `default: off` switch the
+        source's memory off (the validators refuse off beside legacy.module; this holds whatever is loaded). Without a
+        modules reader, or when it does not know MODULES (None: an empty MODULES is not trusted to mean "off"),
+        nothing is seeded and such an extension reads as its on file says for now (the connector service seeds it
+        later). `seed=False` answers what the first read would, and writes nothing (the owner invariant's snapshot,
+        scripts/extension_invariant.py)."""
+        d = (cat or self.catalogue()).get(cid) if isinstance(cid, str) and orch.ID_RE.fullmatch(cid) else None
+        if d is None or d["place"] == "destination":
+            return False
+        if d["place"] == "platform":
+            return True
+        module = (d.get("legacy") or {}).get("module")
+        base = self.base(cid)
+        if not module or self.modules is None:
+            return self.is_on(cid)
+        with self.lock:
+            if os.path.isfile(os.path.join(base, SEEDED)):
+                return self.is_on(cid)
+            installed = self.modules()
+            if installed is None:
+                return self.is_on(cid)
+            on = module in installed
+            if seed:
+                memory = d.get("memory") or {}
+                # Cannot run for a loaded description: both validators refuse `default: off` beside legacy.module.
+                # Kept as a defence, should a description ever reach here unchecked.
+                if not on and memory.get("source") and memory.get("default") == "off":
+                    self.sources.set_memory(memory["source"], False, by="registry")
+                self._mark(cid, on)
+            return on
+
+    def _mark(self, cid: str, on: bool) -> None:
+        """Write the on-state, then `.seeded`: a crash between the two seeds again, to the same answer."""
+        base = self.base(cid)
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        if on:
+            self._enable(cid)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(base, ON))
+        os.close(os.open(os.path.join(base, SEEDED), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+
+    def set_ext_on(self, cid: str, on: bool) -> None:
+        """Switch an extension on or off. While it has a `legacy.module` the change goes to MODULES too, first: the
+        registry writes its own state only once that switch says it succeeded (done(True), which may come later, from
+        the switch's own thread), so a switch refused or undone there changes nothing here. The platform's parts are
+        always on; a connector the engine runs is switched by set_on, which checks the digest of what is installed."""
+        d = self.catalogue().get(cid) if isinstance(cid, str) and orch.ID_RE.fullmatch(cid) else None
+        if d is None or d["place"] == "destination":
+            raise _unknown("No such extension")
+        if not isinstance(on, bool):
+            raise Refused(400, "bad_request", "on is true or false.")
+        if d["place"] == "platform":
+            raise Refused(400, "bad_request", f"{d['title']} is part of Suslik: it is always on.")
+        if runs_in_engine(d) or d["place"] == "custom":
+            raise Refused(400, "bad_request", f"{d['title']} is switched with the digest of what is installed.")
+        module = (d.get("legacy") or {}).get("module")
+        def done(ok: bool) -> None:
+            if ok:
+                with self.lock:
+                    self._mark(cid, on)
+                    self.refresh()
+        if module and self.switch is not None:
+            self.switch(module, on, done)
+        else:
+            done(True)
 
     def _sealed(self, cid: str, name: str) -> bool:
         return os.path.isfile(os.path.join(self.base(cid), "sealed", f"{name}.bin"))
@@ -427,18 +690,19 @@ class Registry:
 
     def memory(self, cid: str) -> dict:
         st = orch.read_status(os.path.join(self.base(cid), "out", "status.json")) or {}
-        source = source_of(cid)
+        source = source_of(self.find(cid)[0])
         return {"on": self.sources.memory_on(source), "episodes": max(0, int(self.episodes(source) or 0)),
                 "ready": st.get("ready", 0)}
 
     def extras(self, cid: str) -> dict:
         """The fields of spec §10 for one connector: source, auth, on, memory, lastRun, needsSignin, summary (and the
-        digest of what is installed: connector.on carries it, for the catalog's as well as his own). The connectors that run elsewhere (kind mcp, keys) have only
+        digest of what is installed: connector.on carries it, for the catalog's as well as his own). The descriptions the engine does not run (tools, skill, other facets) have only
         source, auth (none) and no sign-in to repeat."""
         defn, custom = self.find(cid)
-        e = {"source": "custom" if custom else "catalog", "auth": auth_view(defn), "needsSignin": False,
+        e = {"source": "custom" if custom else "catalog", "auth": auth_view(defn) if runs_in_engine(defn) else [],
+             "needsSignin": False,
              "lastRun": None, "memory": None}
-        if defn.get("kind", "fetch") != "fetch":
+        if not runs_in_engine(defn):
             return e
         text, script = self._installed_text(cid)
         marker = self.is_on(cid)
@@ -462,13 +726,13 @@ class Registry:
             state, detail = "connected", "Running" if custom else "Connected"
         keys = []
         if not signed:
-            for a in defn["auth"]:
+            for a in defn.get("auth", []):
                 if a["kind"] == "oauth2":
                     for role, name in (("id", a["clientKeys"]["id"]), ("secret", a["clientKeys"]["secret"])):
                         if not have.get(name):
                             keys.append({"key": name, "label": f"{defn['title']} client {role}"})
         link = defn.get("link")
-        steps = defn.get("steps") or next((a["steps"] for a in defn["auth"] if a.get("steps")), [])
+        steps = defn.get("steps") or next((a["steps"] for a in defn.get("auth", []) if a.get("steps")), [])
         entry = {"id": cid, "title": defn["title"], "blurb": defn["blurb"], "reads": defn.get("reads", ""), "kind": "form",
                  "state": state, "detail": detail, "accounts": [], "multiple": bool(defn.get("multiple", False)), "fields": [],
                  "steps": list(steps), "link": dict(link) if link else None, "needsKeys": keys}
@@ -480,31 +744,129 @@ class Registry:
         connectors that fetch and the owner's own, whole; the catalog's others are the service's own (Slack, keys) and
         take `extras(id)`. `have` is what secrets.env holds (names only matter)."""
         have = have or {}
-        entries = [self._entry(d, False, have) for d in self.catalog() if d.get("kind", "fetch") == "fetch"]
+        entries = [self._entry(d, False, have) for d in self.catalog() if runs_in_engine(d)]
         entries += [self._entry(d, True, have) for d in self.custom()]
         return {"connectors": entries, "proposals": self.proposals()}
 
     # -- registry.json
-    def entries(self) -> list[dict]:
+    def entries(self, cat: Catalogue | None = None) -> list[dict]:
+        """The v1 list: every connector the engine runs (the catalog's, then his own), as readers have always had it."""
+        cat = cat or self.catalogue()
         out = []
-        for d in [d for d in self.catalog() if d.get("kind", "fetch") == "fetch"] + self.custom():
+        for d in [e for e in cat.extensions if e["place"] == "catalog" and runs_in_engine(e)] + \
+                [e for e in cat.extensions if e["place"] == "custom"]:
             cid = d["id"]
-            out.append({"id": cid, "title": d["title"], "on": self.is_on(cid), "memory_on": self.sources.memory_on(source_of(cid)),
-                        "namespace": namespace_of(d), "source": source_of(cid),
+            out.append({"id": cid, "title": d["title"], "on": self.is_on(cid), "memory_on": self.sources.memory_on(source_of(d)),
+                        "namespace": namespace_of(d), "source": source_of(d),
                         "kind": "custom" if cid.startswith(definition.CUSTOM_PREFIX) else "catalog"})
         return out
+
+    def _memory_of(self, d: dict) -> dict | None:
+        """The memory source of an extension: an engine connector's is cx-<id> (Garmin's `garmin`) over its one
+        namespace; a catalog extension or platform part names its own source and what of the graph is its."""
+        m = d.get("memory")
+        if runs_in_engine(d) or d["place"] == "custom":
+            source, m = source_of(d), {"namespaces": [namespace_of(d)], **(m or {})}
+        elif m and m.get("source"):
+            source = m["source"]
+        else:
+            return None
+        return {"source": source, "on": self.sources.memory_on(source), "namespaces": list(m.get("namespaces", [])),
+                "prefixes": list(m.get("prefixes", [])), "assistant": m.get("assistant") is True,
+                "feeder": m.get("feeder"), "state": list(m.get("state", [])), "since": m.get("since") is True,
+                "priority": m.get("priority") is True}
+
+    def _state_of(self, d: dict, on: bool) -> str:
+        """The row's state ($defs.state) as far as the registry knows it: a platform part runs; an engine connector
+        says when it needs a sign-in or its last run failed."""
+        if d["place"] == "platform":
+            return "running"
+        if not on:
+            return "off"
+        if runs_in_engine(d) or d["place"] == "custom":
+            if self.needs_signin(d["id"]):
+                return "needs_signin"
+            last = self.last_run(d["id"])
+            if last and not last["ok"]:
+                return "failed"
+        return "connected"
+
+    def _store_paths(self, cat: Catalogue) -> "orch.Paths":
+        """The locations of stores resolve as the runs resolve them: the injected environment's Paths (else the
+        process environment's), under this root, with every path setting the catalogue's locations name."""
+        paths = self._env.paths if self._env is not None else orch.Paths.from_env()
+        names: set = {"DATA_DIR", "VAULT_HOST_DIR"}             # what data: and vault: locations are under
+        for d in cat.extensions + cat.destinations:
+            orch.location_settings(d, names)
+        held = {k: os.environ[k] for k in names if os.environ.get(k)}
+        return dataclasses.replace(paths, root=str(self.root), environ={**held, **paths.environ})
+
+    def _stores_of(self, d: dict, paths: "orch.Paths") -> list[dict]:
+        """A description's stores, each with the directory it resolves to here (None: cannot be told here)."""
+        out = []
+        for s in d.get("stores", []):
+            at = s["at"]
+            where = os.path.join(paths.root, d["id"], "state") if at == "state" else paths.place(at)
+            out.append({"name": s["name"], "at": at, "path": where, **({"seal": s["seal"]} if s.get("seal") else {})})
+        return out
+
+    def extension_entries(self, cat: Catalogue | None = None) -> list[dict]:
+        """`extensions` of registry.json v2: one per extension of the catalogue, in its order."""
+        cat = cat or self.catalogue()
+        paths = self._store_paths(cat)
+        out = []
+        for d in cat.extensions:
+            on = self.ext_on(d["id"], cat)
+            keys = list(d.get("keys", []))
+            for a in d.get("auth", []):
+                keys += [v for v in (a.get("clientKeys") or {}).values() if v not in keys]
+            out.append({"id": d["id"], "title": d["title"], "kind": definition.kind_of(d), "place": d["place"], "on": on,
+                        "facets": definition.facets(bare(d)), "memory": self._memory_of(d),
+                        "jobs": [r["job"] for r in d.get("runs", []) if r.get("job")], "keys": keys,
+                        "exports": [dict(e) for e in d.get("exports", [])],
+                        "backup": dict(d["backup"]) if d.get("backup") else None, "state": self._state_of(d, on),
+                        "stores": self._stores_of(d, paths),
+                        "service": {"name": d["service"]["name"], "inbound": d["service"].get("inbound")}
+                        if d.get("service") else None})
+        return out
+
+    def registry_doc(self, cat: Catalogue | None = None) -> dict:
+        cat = cat or self.catalogue()
+        return {"v": REGISTRY_VERSION, "extensions": self.extension_entries(cat), "connectors": self.entries(cat),
+                "health": extension_gen.health_catalog(cat)}
 
     def write_registry_json(self) -> None:
         """Atomically, for the feeder, the sources page and the memory import (spec §8)."""
         os.makedirs(self.root, mode=0o700, exist_ok=True)
-        entries = self.entries()
-        engine_out.write_json(Path(self.root) / REGISTRY, entries)
-        # The same list alone in a directory of its own: graph-tools reads it and must not see sealed/ beside it.
+        cat = self.catalogue()
+        doc = self.registry_doc(cat)
+        engine_out.write_json(Path(self.root) / REGISTRY, doc)
+        # The same document alone in a directory of its own: graph-tools reads it and must not see sealed/ beside it.
         pub = Path(self.root) / PUBLIC_DIR
         os.makedirs(pub, mode=0o755, exist_ok=True)
         os.chmod(pub, 0o755)
-        engine_out.write_json(pub / REGISTRY, entries)
-        engine_out.write_json(pub / BRIEF, self.brief_lines(entries))
+        engine_out.write_json(pub / REGISTRY, doc)
+        engine_out.write_json(pub / BRIEF, self.brief_lines(doc["connectors"]))
+        if self.fragments_file:
+            on = {e["id"] for e in doc["extensions"] if e["on"]}
+            try:
+                self._write_fragments(extension_gen.fragments(cat, on))
+            except OSError as e:
+                # Its own message: registry.json above was written, and the fragment list is what stayed stale.
+                print(f"connectors: {Path(self.fragments_file).name} was not written "
+                      f"({e.__class__.__name__}: {e.strerror or e})", file=sys.stderr)
+
+    def _write_fragments(self, paths: list[str]) -> None:
+        """state/extensions.compose.yml, rewritten only when it changes (atomically: scripts/stack may read it now)."""
+        text = extension_gen.fragments_text(paths)
+        target = self.fragments_file
+        with contextlib.suppress(OSError):
+            if Path(target).read_text(encoding="utf-8") == text:
+                return
+        tmp = f"{target}.{secrets.token_hex(4)}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, target)
 
     def brief_lines(self, entries: list[dict]) -> dict:
         """{id: {at, line}} of the memory-on catalog connectors' out/brief.json, for the morning brief (proactive/brief.py).
@@ -695,7 +1057,7 @@ class Registry:
                 self.env.get_vault().forget(cid, "token")        # an update that no longer takes a token drops the old one
             self._enable(cid)
             if not known:
-                self.sources.set_memory(source_of(cid), False, "connector.approve")
+                self.sources.set_memory(source_of(defn), False, "connector.approve")
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(self._pdir(), f"{pid}.json"))
             self.refresh()
@@ -727,7 +1089,7 @@ class Registry:
     # -- on, off, memory, delete
     def _fetching(self, cid: str) -> tuple[dict, bool]:
         defn, custom = self.find(cid)
-        if defn.get("kind", "fetch") != "fetch":
+        if not runs_in_engine(defn):
             raise Refused(400, "bad_request", f"{defn['title']} runs elsewhere: it has no switch here.")
         return defn, custom
 
@@ -755,7 +1117,7 @@ class Registry:
         self._fetching(cid)
         if not isinstance(on, bool):
             raise Refused(400, "bad_request", "memory is true or false.")
-        self.sources.set_memory(source_of(cid), on, by)
+        self.sources.set_memory(source_of(self.find(cid)[0]), on, by)
         self.refresh()
 
     def delete(self, cid: str, data: str) -> None:
@@ -774,7 +1136,7 @@ class Registry:
                         os.unlink(os.path.join(self.base(cid), ON))    # nothing starts it again; kept if a run holds on
                     self._remove_files(cid)
                     if data == "forget":
-                        self.sources.request_remove(source_of(cid), "connector.delete", [namespace_of(defn)],
+                        self.sources.request_remove(source_of(defn), "connector.delete", [namespace_of(defn)],
                                                     [f"connectors-feeder-state-{cid}.json"])
                     self.refresh()
         except orch.Busy:

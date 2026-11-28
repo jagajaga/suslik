@@ -1,0 +1,9 @@
+{
+  "id": "skyfeed", "version": 1, "order": 20, "title": "Sky feed",
+  "blurb": "Your daily sky readings, and how they trend.",
+  "domains": ["api.example.com"],
+  "auth": [{"kind": "token", "label": "Use a token", "header": "Authorization", "format": "Bearer {token}",
+            "field": {"label": "Sky feed token", "pattern": "^[A-Za-z0-9_-]{20,200}$"}}],
+  "fetch": [{"id": "readings", "url": "https://api.example.com/v1/readings", "items": "data", "key": "{id}", "every": "6h"}],
+  "episodes": [{"from": "readings", "name": "Sky · {day}", "when": "{day}", "body": "Clear for {hours} hours."}]
+}

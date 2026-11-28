@@ -347,3 +347,234 @@ def test_no_other_module_bind_is_allowed_for_a_sandbox(bind):
     body = sandbox()
     body["HostConfig"]["Binds"] += [bind]
     assert SB.decide("POST", "/containers/create", {}, body, labels) != ""
+
+
+# ── an extension's container (the one extension standard §8.1, §8.2, D8, D11): by its label, one policy ──────────
+# registry.json's extensions[] as the proxy reads them: stores with their resolved paths, exports, keys, the service.
+# The service's body is the fixture fragment itself (tests/fixtures/extensions/tree/catalog/recorder/compose.yml) as
+# compose hands it to Docker (tests/extension_fragments.py).
+import extension_fragments  # noqa: E402
+
+CROOT = "/srv/data/home/.local/state/suslik/connectors"
+FRAGMENT_ENV = {"DATA_DIR": "/srv/data", "VAULT_HOST_DIR": "/srv/vault", "STATE_DIR": "/opt/bot/state",
+                "PUID": "1000", "PGID": "1000"}
+FRAGMENT = os.path.join(ROOT, "tests", "fixtures", "extensions", "tree", "catalog", "recorder", "compose.yml")
+EXTS = [
+    {"id": "recorder", "place": "catalog", "keys": ["RECORDER_UPLOAD_TOKEN"],
+     "stores": [{"name": "inbox", "at": "state", "path": f"{CROOT}/recorder/state", "seal": "live"},
+                {"name": "notes", "at": "vault:Meetings", "path": "/srv/vault/Meetings"}],
+     "exports": [], "service": {"name": "recorder", "inbound": "/upload"}},
+    {"id": "chatapp", "place": "catalog", "keys": ["CHAT_API_ID"],
+     "stores": [{"name": "session", "at": "state", "path": f"{CROOT}/chatapp/state", "seal": "at-rest"},
+                {"name": "archive", "at": {"setting": "CHAT_BACKUP_DIR", "default": "data:chat-backup"},
+                 "path": "/srv/data/chat-backup"}],
+     "exports": [{"name": "chat-archive", "store": "archive", "readers": ["recorder", "gateway:dossier"]}],
+     "service": None},
+    {"id": "notebook", "place": "platform", "keys": [], "stores": [
+        {"name": "vault", "at": {"setting": "VAULT_HOST_DIR", "default": "data:vault"}, "path": "/srv/vault"},
+        {"name": "pages", "at": "data:notebook", "path": "/srv/data/notebook"}], "exports": [], "service": None},
+    {"id": "my-notes", "place": "custom", "keys": [], "stores": [
+        {"name": "x", "at": "data:mine", "path": "/srv/data/mine"}],
+     "exports": [{"name": "mine", "store": "x", "readers": ["recorder"]}], "service": None},
+]
+
+
+def _policy(exts=EXTS, **kw):
+    return proxy.Policy("bot", ["/opt/bot", "/srv/vault", "/srv/data"], realpath=kw.pop("realpath", lambda p: p),
+                        connectors_root=CROOT, extensions=lambda: exts, puid="1000:1000",
+                        ext_secrets="/opt/bot/state/secrets", **kw)
+
+
+EX = _policy()
+GB = 1024 ** 3
+
+
+def service(**over):
+    with open(FRAGMENT, encoding="utf-8") as f:
+        doc = extension_fragments.load(f.read(), FRAGMENT_ENV)
+    return _apply(extension_fragments.create_body(doc, "recorder", "bot"), over)
+
+
+def _apply(body, over):
+    for key, value in over.items():
+        if key in ("User", "Env", "Healthcheck", "Labels", "NetworkingConfig"):
+            body[key] = value
+        else:
+            body["HostConfig"][key] = value
+    return body
+
+
+def job(**over):
+    """A job of chatapp: no vault store, so the sandbox's user; one network; no healthcheck or restart needed."""
+    body = service()
+    body.update(User="65534:65534", Labels={**OWN, "suslik.extension": "chatapp"},
+                NetworkingConfig={"EndpointsConfig": {"bot_cx-sandbox": {}}})
+    body.pop("Healthcheck")
+    hc = body["HostConfig"]
+    hc.pop("RestartPolicy")
+    hc.update(Binds=[f"{CROOT}/chatapp/state:/state:rw", "/srv/data/chat-backup:/archive:rw"], Mounts=[])
+    return _apply(body, over)
+
+
+def test_the_fixture_fragments_service_is_allowed():
+    assert EX.decide("POST", "/containers/create", {}, service(), labels) == ""
+    reads = service()
+    reads["HostConfig"]["Binds"] += ["/srv/data/chat-backup:/chat:ro", "/srv/data/chat-backup/2026:/y:ro"]
+    assert EX.create_ok(reads) == ""                                   # an export it reads, read-only
+    assert EX.decide("POST", "/containers/create", {}, job(), labels) == ""
+    assert EX.create_ok(job(Memory=2 * GB, NanoCpus=2_000_000_000, PidsLimit=256)) == ""
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"ReadonlyRootfs": False}, "read-only root"),
+    ({"Binds": [f"{CROOT}/recorder/state:/inbox:rw", f"{CROOT}/chatapp/state:/x:ro"]}, "not its own"),
+    ({"Binds": ["/srv/data/chat-backup:/chat:rw"]}, "not its own"),                   # an export, writable
+    ({"Binds": ["/srv/data/mine:/mine:ro"]}, "not its own"),                          # exported by his own: no
+    ({"Binds": ["/srv/vault/Other:/notes:rw"]}, "not its own"),                       # the vault, not its folder
+    ({"Binds": [f"{CROOT}/recorder/sealed:/s:ro"]}, "sealed"),
+    ({"Env": ["RECORDER_UPLOAD_TOKEN=invented"]}, "environment"),
+    ({"Env": ["CHAT_API_ID=invented"]}, "environment"),                               # any extension's key
+    ({"NetworkingConfig": {"EndpointsConfig": {"bot_cx-sandbox": {}, "bot_edge": {}, "bot_graph": {}}}}, "networks"),
+    ({"User": "0:0"}, "runs as"),
+    ({"User": ""}, "runs as"),
+    ({"Healthcheck": None}, "healthcheck"),
+    ({"Healthcheck": {"Test": ["NONE"]}}, "healthcheck"),
+    ({"Memory": 5 * GB}, "4 GB"),
+    ({"Memory": 0}, "4 GB"),
+    ({"NanoCpus": 3_000_000_000}, "2 CPU"),
+    ({"PidsLimit": 513}, "512"),
+    ({"RestartPolicy": {"Name": "always"}}, "unless-stopped"),
+    ({"CapDrop": []}, "capabilit"),
+    ({"GroupAdd": ["999"]}, "group"),
+    ({"Tmpfs": {"/tmp": "rw"}}, "/tmp"),
+    ({"Tmpfs": {"/tmp": "rw,exec,size=noexecutable"}}, "/tmp"),
+    ({"Tmpfs": {"/tmp": "noexec", "/run": "rw"}}, "/tmp"),
+    ({"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]}, "docker.sock"),      # refused before the shape
+    ({"Binds": [f"{CROOT}/recorder/state/sock:/var/run/docker.sock:rw"]}, "docker socket"),
+    ({"Mounts": [{"Type": "bind", "Source": "/opt/bot/state/secrets/ext-chatapp/CHAT_API_ID",
+                  "Target": "/run/secrets/CHAT_API_ID", "ReadOnly": True}]}, "key file"),
+    ({"Mounts": [{"Type": "bind", "Source": "/opt/bot/state/secrets/ext-recorder/RECORDER_UPLOAD_TOKEN",
+                  "Target": "/run/secrets/RECORDER_UPLOAD_TOKEN", "ReadOnly": False}]}, "key file"),
+    ({"Mounts": [{"Type": "bind", "Source": "/opt/bot/state/secrets/gateway.env",
+                  "Target": "/run/secrets/x", "ReadOnly": True}]}, "key file"),
+    ({"Mounts": [{"Type": "volume", "Source": "bot_state", "Target": "/state"}]}, "not its own"),
+    ({"PortBindings": {"8000/tcp": [{"HostPort": "8000"}]}}, "port"),
+])
+def test_a_looser_service_is_refused_with_its_reason(over, reason):
+    got = EX.create_ok(service(**over))
+    assert reason in got, got
+
+
+@pytest.mark.parametrize("over,reason", [
+    ({"Memory": 3 * GB}, "2 GB"),
+    ({"PidsLimit": 300}, "256"),
+    ({"User": "1000:1000"}, "runs as"),                                 # no vault store: not the owner's user
+    ({"NetworkingConfig": {"EndpointsConfig": {"bot_cx-sandbox": {}, "bot_edge": {}}}}, "networks"),   # no inbound
+    ({"Binds": ["/srv/vault/Meetings:/notes:ro"]}, "not its own"),      # another extension's store
+])
+def test_a_looser_job_is_refused_with_its_reason(over, reason):
+    got = EX.create_ok(job(**over))
+    assert reason in got, got
+
+
+def test_the_owners_user_needs_a_vault_store_it_writes():
+    reads = service(Binds=[f"{CROOT}/recorder/state:/inbox:rw", "/srv/vault/Meetings:/notes:ro"])
+    assert "runs as" in EX.create_ok(reads)
+    reads["User"] = "65534:65534"
+    assert EX.create_ok(reads) == ""
+
+
+def test_a_one_off_run_of_the_service_is_held_to_a_jobs_limits():
+    body = service(Memory=3 * GB)
+    assert EX.create_ok(body) == ""
+    body["Labels"]["com.docker.compose.oneoff"] = "True"
+    assert "2 GB" in EX.create_ok(body)
+
+
+def test_an_extension_container_names_a_catalog_extension_the_registry_lists():
+    for name in ("", "missing", "notebook", "my-notes", "Bad/Id"):
+        body = service(Labels={**OWN, "suslik.extension": name})
+        assert EX.create_ok(body) != "", name
+    both = service(Labels={**OWN, "suslik.extension": "recorder", "suslik.connector": "recorder"})
+    assert "not both" in EX.create_ok(both)
+
+
+def test_without_the_registry_no_extension_container_is_created():
+    assert "not configured" in P.create_ok(service())
+    broken = _policy(exts=None)
+    assert "registry" in broken.create_ok(service())
+
+
+def test_the_registry_is_read_once_per_request():
+    reads = []
+    pol = proxy.Policy("bot", ["/opt/bot", "/srv/vault", "/srv/data"], realpath=lambda p: p, connectors_root=CROOT,
+                       extensions=lambda: reads.append(1) or EXTS, puid="1000:1000", ext_secrets="/opt/bot/state/secrets")
+    assert pol.create_ok(service()) == "" and reads == [1]
+
+
+def test_a_bind_that_links_into_another_extensions_store_is_refused():
+    links = {f"{CROOT}/recorder/state/link": f"{CROOT}/chatapp/state"}
+    pol = _policy(realpath=lambda p: links.get(p, p))
+    assert "not its own" in pol.create_ok(service(Binds=[f"{CROOT}/recorder/state/link:/inbox:rw"]))
+
+
+def test_a_store_inside_another_or_too_wide_is_no_boundary():
+    stores = [*EXTS[0]["stores"], {"name": "all", "at": "data:x", "path": "/srv/data/chat-backup/in"}]
+    pol = _policy(exts=[dict(EXTS[0], stores=stores), *EXTS[1:]])
+    # recorder's own store inside chatapp's archive: binding it reaches chatapp's files (read-only it is an export)
+    assert "not its own" in pol.create_ok(service(Binds=["/srv/data/chat-backup/in:/x:rw"]))
+    assert pol.create_ok(service(Binds=["/srv/data/chat-backup/in:/x:ro"], User="65534:65534")) == ""
+    for path in ("/srv/data", "/srv/data/home/.local/state/suslik", CROOT):
+        pol = _policy(exts=[dict(EXTS[0], stores=[*EXTS[0]["stores"], {"name": "all", "at": "data:x", "path": path}]),
+                            *EXTS[1:]])
+        assert "not its own" in pol.create_ok(service(Binds=[f"{path}/whatever:/x:rw"])), path
+
+
+def test_a_live_store_is_bound_into_its_own_containers_only():
+    """§8.2.1: recorder's inbox is live: not the scheduler's jobs, not another extension, not a plain container."""
+    assert "live store of recorder" in EX.create_ok(create(Binds=[f"{CROOT}/recorder/state:/x:ro"]))
+    assert "live store of recorder" in EX.create_ok(create(Binds=[f"{CROOT}/recorder/state/sub:/x:ro"]))
+    assert "live store of recorder" in EX.create_ok(create(Binds=[f"{CROOT}:/x:ro"]))            # holding it
+    assert "live store of recorder" in EX.create_ok(job(Binds=[f"{CROOT}/recorder/state:/x:ro"]))
+    assert EX.create_ok(create(Binds=[f"{CROOT}/chatapp/state:/x:ro"])) == ""                   # at-rest: not this rule
+    assert EX.create_ok(service()) == ""
+
+
+def _look():
+    lab = {**LABELS, ("containers", "rec"): {**OWN, "suslik.extension": "recorder"},
+           ("containers", "chat"): {**OWN, "suslik.extension": "chatapp"},
+           ("containers", "sb"): {**OWN, "suslik.connector": "oura"},
+           ("networks", "n-edge"): {**OWN, "com.docker.compose.network": "edge"},
+           ("networks", "n-sandbox"): {**OWN, "com.docker.compose.network": "cx-sandbox"},
+           ("networks", "n-graph"): {**OWN, "com.docker.compose.network": "edge"},       # a forged label
+           (proxy.NETWORK_NAME, "n-edge"): {"Name": "bot_edge"},
+           (proxy.NETWORK_NAME, "n-sandbox"): {"Name": "bot_cx-sandbox"},
+           (proxy.NETWORK_NAME, "n-graph"): {"Name": "bot_graph"}}
+    return lambda kind, ident: lab.get((kind, ident))
+
+
+def test_an_extension_container_joins_no_further_network_later():
+    look = _look()
+
+    def connect(net, c):
+        return EX.decide("POST", f"/networks/{net}/connect", {}, {"Container": c}, look)
+    assert connect("n-edge", "rec") == ""
+    assert connect("n-sandbox", "chat") == ""
+    assert "networks" in connect("n-edge", "chat")
+    assert "networks" in connect("n-graph", "rec")                     # its label says edge; its name does not
+    assert connect("n-graph", "mine") == ""                            # a plain container: as before
+    assert "cx-sandbox" in connect("n-sandbox", "mine")               # nothing else joins the sandbox later
+    assert "sandbox" in connect("n-graph", "sb")                       # nor does a sandbox join anything
+
+
+def test_the_sandbox_policy_is_unchanged_beside_it():
+    assert SB.decide("POST", "/containers/create", {}, sandbox(), labels) == ""
+    assert SB.create_ok(sandbox(Tmpfs={"/tmp": "rw,size=16m,noexecute"})) != ""      # the option itself, parsed
+
+
+def test_the_proxy_reads_the_extensions_from_registry_json(tmp_path):
+    (tmp_path / "registry.json").write_text(json.dumps({"v": 2, "extensions": EXTS, "connectors": []}))
+    assert proxy.registry_extensions(str(tmp_path / "registry.json"))() == EXTS
+    (tmp_path / "registry.json").write_text("[]")                       # a v1 list: no extensions there
+    assert proxy.registry_extensions(str(tmp_path / "registry.json"))() is None
+    assert proxy.registry_extensions(str(tmp_path / "missing.json"))() is None

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { keyId } from './secrets.js';
 import { messagePage } from './pair-page.js';
+import { shapeOverview } from './extensions.js';
 
 export class ConnectError extends Error {
   constructor (status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
@@ -88,6 +89,8 @@ export class ConnectClient {
     }
     const json = await r.json().catch(() => null);
     if (r.status === 401) throw new ConnectError(503, 'connector_unreachable', 'The connector refused this server (its token is not set up)');
+    // designed and not built yet on this server (a sign-in kind before its migration): said as it is, not as a fault
+    if (r.status === 501 && json?.code === 'not_enabled') throw new ConnectError(501, 'not_enabled', String(json.error || 'Not built yet').slice(0, 300));
     if (r.status >= 500 || !json || typeof json !== 'object') {
       throw new ConnectError(502, 'connector_error', String(json?.error || 'The connector gave no usable answer').slice(0, 300));
     }
@@ -108,6 +111,13 @@ function pickExtra (extra) {
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+/** A QR code as the apps draw it: {size, rows} of "0"/"1" (1 dark), square; null when it is not one. */
+export function shapeQr (qr) {
+  if (!qr || !Array.isArray(qr.rows) || !qr.rows.length) return null;
+  if (!qr.rows.every((r) => typeof r === 'string' && /^[01]+$/.test(r) && r.length === qr.rows.length)) return null;
+  return { size: qr.rows.length, rows: qr.rows };
+}
+
 /** A sign-in as the apps see it: the documented fields only. */
 export function shapeLogin (l) {
   if (!l || typeof l !== 'object' || !LOGIN_STATES.has(l.state)) return null;
@@ -115,8 +125,9 @@ export function shapeLogin (l) {
   if (l.state === 'open_url' || (l.url && HTTPS.test(String(l.url)))) {
     if (typeof l.url === 'string' && HTTPS.test(l.url)) out.url = l.url;
   }
-  if (l.state === 'qr' && l.qr && Array.isArray(l.qr.rows) && l.qr.rows.every((r) => typeof r === 'string' && /^[01]+$/.test(r) && r.length === l.qr.rows.length)) {
-    out.qr = { size: l.qr.rows.length, rows: l.qr.rows };
+  const qr = l.state === 'qr' ? shapeQr(l.qr) : null;
+  if (qr) {
+    out.qr = qr;
     out.expires = num(l.expires);
   }
   if (l.state === 'qr' && typeof l.link === 'string' && TG_LOGIN.test(l.link)) out.link = l.link;
@@ -450,7 +461,8 @@ export class Connect {
     }
     const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? { id: st.busy.id, message: String(st.busy.message || ''), at: num(st.busy.at) } : null;
     const more = shapeMore(st.more);
-    return more ? { connections: list, busy, more } : { connections: list, busy };
+    // the one extension standard's fields (extensions.js), only when the connector sends them (D54: until then the old ones)
+    return { ...(more ? { connections: list, busy, more } : { connections: list, busy }), ...shapeOverview(st) };
   }
 
   /** Connect one of the catalog's further connectors with what its form asked (values pass through once). */

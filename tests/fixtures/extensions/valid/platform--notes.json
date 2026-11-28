@@ -1,0 +1,9 @@
+{
+  "id": "notebook", "kind": "platform", "version": 1, "title": "Notebook",
+  "blurb": "Your notes, kept in one folder.",
+  "stores": [{"name": "notes", "what": "Every note", "at": "data:notebook"}],
+  "memory": {"source": "jottings", "prefixes": ["jot_"], "state": ["jot-feeder-state.json"], "label": "Jottings",
+             "how": "Fed into the graph by hand; no daily job.", "listed": "data",
+             "notes": ["Jottings go into memory by hand: there is no daily job to switch."]},
+  "backup": {"stores": ["notes"], "consistency": "plain", "schedule": "daily"}
+}

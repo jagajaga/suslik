@@ -1,0 +1,8 @@
+{
+  "id": "my-chat-import", "version": 1, "title": "Chat history import",
+  "blurb": "A chat history I send, turned into memory.",
+  "upload": {"accept": ["application/json", "application/zip"], "maxMB": 256, "via": ["chat", "app"],
+             "help": "Export the chat as JSON and send the file here."},
+  "transform": true,
+  "memory": {"group": "cx_my_chat_import", "kind": "chat"}
+}

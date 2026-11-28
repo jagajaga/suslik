@@ -1,0 +1,35 @@
+{
+  "notes": {
+    "memory": {
+      "feed": false
+    },
+    "notes": [
+      "Notes go into memory by hand (notes-feeder): there is no daily job to switch."
+    ]
+  },
+  "garmin": {
+    "memory": {
+      "feed": true
+    },
+    "backup": {
+      "word": "sync"
+    },
+    "connection": "more:garmin",
+    "connectionTitle": "Garmin",
+    "notes": [
+      "Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on."
+    ],
+    "connector": true,
+    "unfed": [
+      "Not fed into memory: Suslik reads health numbers directly."
+    ]
+  },
+  "other": {
+    "memory": {
+      "feed": false
+    },
+    "notes": [
+      "Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."
+    ]
+  }
+}
