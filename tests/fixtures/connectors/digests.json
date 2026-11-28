@@ -12,11 +12,11 @@
   "oura.json": [
     {
       "transform": null,
-      "digest": "1cca73b24c250dec8d4e5e8c6fbb161e4f91b2b7565af01172a9954567e77b75"
+      "digest": "3f715a77114092994849c5766c64d5eec032feb9697feeb4d7a561a3a9a75b8a"
     },
     {
       "transform": "def transform(fetched, ctx):\n    return [{\"name\": \"Météo\", \"body\": \"ok\", \"when\": \"2026-11-26\", \"key\": \"k\"}]\n",
-      "digest": "850c52719acb21064f6b3044a9f311998ce979110cca5df5917ef7aab42be403"
+      "digest": "5946c21df4a6f7383a1cf09235c9a0fe13fc24c0392f60eddaa056d4751fcfd2"
     }
   ]
 }

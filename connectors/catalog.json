@@ -254,8 +254,8 @@
         "memory"
       ],
       "icon": {
-        "material": "radio_button_unchecked",
-        "sf": "circle.dotted"
+        "material": "bedtime",
+        "sf": "moon.zzz"
       },
       "id": "oura",
       "memory": {
