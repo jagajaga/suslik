@@ -8,6 +8,7 @@ person link the app can open, a source that stopped importing reported as stale 
 graph (latencies in the design notes)."""
 from __future__ import annotations
 
+import json
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
@@ -507,3 +508,49 @@ def test_stray_namespaces_are_health_s_other_and_never_a_known_source():
     rows = [{"g": g} for g in ("wa_1", "wachat_2", "tg_3", "tgchat_4", "gmail_x", "notes_d", "meetings", "location",
                                "assistant_ns", "main", "", "scratch")]
     assert [r["g"] for r in GA.strays_of(rows, {"assistant_ns"})] == ["main", "", "scratch"]
+
+
+# ── the connector framework's sources ───────────────────────────────────────────────────────────
+
+def _registry_file(tmp_path, entries):
+    p = tmp_path / "registry.json"
+    p.write_text(json.dumps(entries))
+    return str(p)
+
+
+def test_connector_namespaces_are_their_own_source_not_strays():
+    assert GA.source_of("cx_my_weather", set()) == "connectors"
+    assert GA.source_of("cx_garmin", set()) == "connectors"
+    assert GA.source_of("scratch_1", set()) == "other"
+
+
+def test_the_registry_is_read_and_checked(tmp_path):
+    path = _registry_file(tmp_path, [
+        {"id": "my-weather", "title": "My weather", "namespace": "cx_my_weather"},
+        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin"},
+        {"id": "Bad Id", "title": "X", "namespace": "cx_x"}, {"id": "ok", "title": "", "namespace": "cx_ok"}, "junk"])
+    got = GA.connector_sources(path)
+    assert [(c["id"], c["source"], c["label"], c["namespace"]) for c in got] == [
+        ("my-weather", "cx-my-weather", "My weather", "cx_my_weather"), ("garmin", "garmin", "Garmin", "cx_garmin")]
+    assert GA.connector_sources(str(tmp_path / "none.json")) == []
+
+
+def test_each_connector_is_a_catalog_source_with_its_own_episodes_and_no_warning(tmp_path):
+    reg = GA.connector_sources(_registry_file(tmp_path, [
+        {"id": "my-weather", "title": "My weather", "namespace": "cx_my_weather"},
+        {"id": "oura", "title": "Oura", "namespace": "cx_oura"},
+        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin"}]))
+    rows = [{"g": "cx_oura", "c": 7, "newest": "2026-11-18T00:00:00Z", "oldest": "2026-11-01T00:00:00Z",
+             "written": "2026-11-19T05:00:00Z"},
+            {"g": "cx_garmin", "c": 3, "newest": "2026-11-17T00:00:00Z", "oldest": "2026-11-15T00:00:00Z",
+             "written": "2026-11-19T05:00:00Z"}]
+    h = GA.health_from(
+        rows, [], set(), datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc), {}, {}, None, None,
+        modules=set(), extra={"garmin"}, exports={}, connectors=reg)
+    cat = {c["id"]: c for c in h["catalog"]}
+    assert cat["cx-oura"]["episodes"] == 7 and cat["cx-oura"]["inGraph"] and cat["cx-oura"]["label"] == "Oura"
+    assert cat["cx-oura"]["oldest"].startswith("2026-11-01") and cat["cx-oura"]["status"] == "ok"
+    assert cat["cx-my-weather"]["episodes"] == 0 and cat["cx-my-weather"]["status"] == "manual"
+    assert cat["garmin"]["episodes"] == 3 and [c["id"] for c in h["catalog"]].count("garmin") == 1
+    assert not [w for w in h["warnings"] if w["source"] in ("cx-my-weather", "cx-oura", "garmin")]
+    assert {s["id"] for s in h["sources"]} == {"connectors"} and h["sources"][0]["episodes"] == 10

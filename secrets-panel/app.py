@@ -1252,6 +1252,10 @@ def app_request_state(rid: str) -> dict:
         out.update(state="done", ok=r.get("ok") is True, message=str(r.get("message") or ""), at=int(r.get("at") or 0))
         if r.get("device"):
             out["deviceId"] = str(r["device"])
+        if isinstance(r.get("connector"), dict):
+            out["connector"] = {k: str(v)[:80] for k, v in r["connector"].items() if k in ("op", "id", "digestHead", "data")}
+        if isinstance(r.get("code"), str) and re.fullmatch(r"[a-z_]{1,30}", r["code"]):
+            out["code"] = str(r["code"])
     a = _load(os.path.join(APP_DIR, "apply", f"{rid}.json"), None)
     if isinstance(a, dict) and a.get("state"):
         out["apply"] = {"state": str(a["state"]), "keys": [str(k) for k in a.get("keys") or []],

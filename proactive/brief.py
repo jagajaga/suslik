@@ -16,6 +16,7 @@ Sends only inside a window after the scheduled time (quiet hours otherwise).
 """
 import argparse
 import json
+import os
 import sys
 from datetime import date, datetime, timedelta
 
@@ -30,6 +31,48 @@ MAX_PARTIFUL = 5
 EVENING_WINDOW_H = 2            # evening brief 21:00-23:00 at the latest, never in the night
 MORNING_WINDOW_H = 4
 KEEP_DAYS = 14
+HEALTH_MAX_AGE_H = 36           # a health line older than this is yesterday's news, not this morning's
+HEALTH_MAX_LINES = 4
+HEALTH_LINE_CHARS = 300
+
+
+# ---------------------------------------------------------------------------- health (connectors)
+def connectors_dir() -> str:
+    """Where scripts/connectors_registry.py publishes registry.json and brief.json for readers that may not see
+    the connector vault: the `_registry` directory beside the connectors' state."""
+    if os.environ.get("CONNECTORS_REGISTRY_DIR"):
+        return os.environ["CONNECTORS_REGISTRY_DIR"]
+    base = os.environ.get("MYBOT_STATE_DIR") or os.path.join(
+        C.settings.get("DATA_DIR", "/nonexistent"), "home", ".local", "state", "suslik")
+    return os.path.join(base, "connectors", "_registry")
+
+
+def health_lines(root: str, now: datetime) -> list[str]:
+    """The one-line summaries (sleep, readiness) of the memory-on catalog connectors, fresh within 36 hours.
+
+    `root` holds registry.json and brief.json ({id: {at, line}}). The registry writer publishes only catalog
+    connectors with memory on; this checks the same again, so a custom connector's line never reaches the brief
+    even from a stale or hand-edited file. A missing or damaged file is an empty list."""
+    reg = C.read_json(os.path.join(root, "registry.json"), [])
+    lines = C.read_json(os.path.join(root, "brief.json"), {})
+    if not isinstance(reg, list) or not isinstance(lines, dict):
+        return []
+    out = []
+    for entry in reg:
+        if not isinstance(entry, dict) or entry.get("kind") != "catalog" or entry.get("memory_on") is not True:
+            continue
+        item = lines.get(entry.get("id"))
+        if not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip():
+            continue
+        try:
+            at = datetime.fromisoformat(str(item.get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            continue
+        if timedelta(0) <= now - at <= timedelta(hours=HEALTH_MAX_AGE_H):
+            out.append(item["line"].strip()[:HEALTH_LINE_CHARS])
+    return out[:HEALTH_MAX_LINES]
 
 
 # ---------------------------------------------------------------------------- selection (pure)
@@ -137,9 +180,10 @@ def promise_line(r, today: str) -> str:
 
 
 def compose(day: date, tz: str, meetings, partiful, rest, people_of, lines, promises_with, due_rows,
-            waiting_rows, evening: bool = False) -> str | None:
+            waiting_rows, evening: bool = False, health: list[str] | None = None) -> str | None:
     today = day.isoformat()
-    if not (meetings or partiful or rest or due_rows or waiting_rows):
+    health = health or []
+    if not (meetings or partiful or rest or due_rows or waiting_rows or health):
         return None
     city = tz.split("/")[-1].replace("_", " ")
     if evening:
@@ -150,6 +194,8 @@ def compose(day: date, tz: str, meetings, partiful, rest, people_of, lines, prom
     else:
         out = ["☀️ <b>" + day.strftime("%A, %b ") + str(day.day) + "</b> · " + C.esc(city) + " time"]
     shown = set()
+    if health:
+        out += ["", "<b>Health</b>"] + [C.esc(h) for h in health]
     if meetings:
         out += ["", "<b>Meetings</b>"]
         for e in meetings:
@@ -250,12 +296,13 @@ def build(day: date, tz: str, use_promises: bool = True, evening: bool = False) 
             promises_with.setdefault(r["person_id"], []).append(r)
         due_rows = st.due_by(day.isoformat(), "i_owe")
         waiting_rows = st.due_by(day.isoformat(), "they_owe")
-    if not (meetings or partiful or rest or due_rows or waiting_rows):
+    health = [] if evening else health_lines(connectors_dir(), datetime.now().astimezone())
+    if not (meetings or partiful or rest or due_rows or waiting_rows or health):
         return None
     facts = X.Facts()
     lines = X.context_lines([facts.person(p) for p in wanted], "brief-context")
     return compose(day, tz, meetings, partiful, rest, people_of, lines, promises_with, due_rows, waiting_rows,
-                   evening=evening)
+                   evening=evening, health=health)
 
 
 def main(argv=None) -> int:

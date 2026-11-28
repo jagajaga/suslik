@@ -1,6 +1,7 @@
 {
   "id": "oura",
   "version": 1,
+  "order": 50,
   "title": "Oura",
   "blurb": "Your sleep, readiness and activity, and how they trend.",
   "reads": "Reads your Oura sleep, readiness and activity summaries; changes nothing there.",

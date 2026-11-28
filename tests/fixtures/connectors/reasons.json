@@ -17,8 +17,17 @@
   "localhost.json": [
     "domains[0] must be a host name such as api.example.com, or one wildcard level such as *.example.com (it is \"localhost\")."
   ],
+  "long-pattern.json": [
+    "auth[0].field.pattern is longer than 200 characters."
+  ],
+  "memory-group-other.json": [
+    "memory.group must be cx_my_weather: a connector's memory namespace is cx_ and its own id."
+  ],
   "port.json": [
     "fetch[0].url uses port 8443; connectors reach the internet on port 443 only."
+  ],
+  "slow-pattern.json": [
+    "auth[0].field.pattern could take very long to check: a part that repeats must not itself repeat or choose between options (it is \"^(a+)+$\")."
   ],
   "unknown-key.json": [
     "colour is not a field a connector definition has."

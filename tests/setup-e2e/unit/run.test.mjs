@@ -81,11 +81,11 @@ test('a failed connect check does not stop the ones after it', {skip, timeout: 1
   const cloud = summary.scenarios.cloud;
   assert.equal(cloud.status, 'fail');
   assert.equal(cloud.failedCheck, 'connect-secret,connect-telegram');
-  for (const n of ['imports-off', 'connect-secret', 'connect-module', 'connect-telegram', 'imports-still-off']) assert.ok(n in cloud.steps, n);
-  for (const n of ['imports-off', 'connect-module', 'imports-still-off']) assert.match(log, new RegExp(`\\[cloud\\] check ${n}: pass`));
+  for (const n of ['imports-off', 'connect-secret', 'connect-module', 'connect-telegram', 'connector-custom', 'imports-still-off']) assert.ok(n in cloud.steps, n);
+  for (const n of ['imports-off', 'connect-module', 'connector-custom', 'imports-still-off']) assert.match(log, new RegExp(`\\[cloud\\] check ${n}: pass`));
   assert.match(log, /\[cloud\] check connect-secret: FAIL secretRoundTrip: GET \/api\/v1\/secrets answers the value/);
   assert.match(log, /\[cloud\] check connect-telegram: FAIL telegramLogin: /);
-  assert.match(log, /2 of 5 checks failed: connect-secret, connect-telegram/);
+  assert.match(log, /2 of 6 checks failed: connect-secret, connect-telegram/);
 });
 
 test('allChecks runs every check and names each failure', async () => {

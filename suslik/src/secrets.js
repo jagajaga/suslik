@@ -28,6 +28,8 @@ const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const LABEL = /^[a-z][a-z0-9_]{0,15}$/;
 export const WINDOW_MS = 5 * 60_000;          // a signed request is good for 5 minutes (the host's window too)
 const MAX_PAYLOAD = 24_000;
+const HELD_MS = 10 * 60_000;
+const MAX_SECRET = 4096;
 
 /** What each change does, whether it needs the device's signature, and how the tripwire names it (never a value). */
 export const OPS = {
@@ -49,12 +51,17 @@ export const OPS = {
   'approval.always': { say: (a) => `The assistant's request ${idName(a.id)} was approved, and its kind is now always allowed` },
   'approval.deny': { signed: false, say: (a) => `The assistant's request ${idName(a.id)} was denied` },
   'selfadmin.lock': { signed: false, say: () => 'Self-administration was locked' },
+  'connector.approve': { connector: true, say: (a) => `Connector proposal ${proposalName(a.id)} was approved` },
+  'connector.on': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was turned on` },
+  'connector.delete': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was deleted${a.data === 'forget' ? ' with its memory' : ''}` },
   'selfadmin.unlock': { say: () => 'Self-administration was unlocked' },
 };
 
 function clean (s) { return String(s ?? '').replace(/[^\p{L}\p{N} .()'_-]/gu, '').slice(0, 40); }
 function keyName (k) { return KEY.test(String(k)) ? String(k) : 'A secret'; }
 function labelName (l) { return LABEL.test(String(l)) ? String(l) : '?'; }
+function connectorName (i) { return /^[a-z][a-z0-9-]{0,23}$/.test(String(i)) ? String(i) : '?'; }
+function proposalName (i) { return /^p[a-f0-9]{16}$/.test(String(i)) ? String(i).slice(0, 9) : '?'; }
 function idName (i) { return PENDING_ID.test(String(i)) ? String(i).slice(0, 8) : ''; }
 
 /** The id the host gives a device key: the first 16 hex of SHA-256 over its SPKI (selfadmin/appops.py fingerprint). */
@@ -83,6 +90,7 @@ export class Limiter {
     if (list.length >= limit) { this.hits.set(bucket, list); return windowMs - (t - list[0]); }
     if (count) list.push(t);
     this.hits.set(bucket, list);
+    if (this.hits.size > 2000) for (const [k, v] of this.hits) if (!v.length || t - v[v.length - 1] > 3_600_000) this.hits.delete(k);   // bounded: per-address buckets
     return 0;
   }
 }
@@ -206,13 +214,14 @@ export function shapeSelfadmin (v) {
 function shapeState (r) {
   const out = { id: String(r.id), state: r.state === 'done' ? 'done' : 'waiting' };
   if (out.state === 'done') Object.assign(out, { ok: r.ok === true, message: String(r.message || ''), at: num(r.at) });
+  if (out.state === 'done' && typeof r.code === 'string' && /^[a-z_]{1,30}$/.test(r.code)) out.code = r.code;
   const a = apply(r.apply);
   if (a) out.apply = a;
   return out;
 }
 
 export class Secrets {
-  constructor ({ panel, panelUrl = '', forget = null, now = () => Date.now(), waitMs = 15_000, pollMs = 300, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), notify = null, log = () => {}, limiter = null }) {
+  constructor ({ panel, panelUrl = '', forget = null, now = () => Date.now(), waitMs = 15_000, pollMs = 300, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), notify = null, log = () => {}, limiter = null, applyConnector = null }) {
     this.panel = panel;
     this.panelUrl = panelUrl;
     // how the owner removes a device key he does not know: the host's shell with the web panel, the app without it
@@ -224,6 +233,15 @@ export class Secrets {
     this.notify = notify;
     this.log = log;
     this.limiter = limiter || new Limiter(now);
+    // The host (web panel or LocalPanel) verifies a signed connector change and says ok; this server then does it itself
+    // (it alone is on the connector's network). `applyConnector(op, args)` returns a sentence or throws {code, message}.
+    // A pasted token never goes to the host: it comes beside the signed payload (its sha256 is in the payload) and stays in
+    // memory here, for HELD_MS, until the host's answer arrives. A restart forgets it: the answer is then `lost`.
+    this.applyConnector = applyConnector;
+    this.held = new Map();              // id → { op, args, secret, at } of a connector change waiting for the host's answer
+    this.settled = new Map();           // id → { at, answer: Promise } its final answer, kept like the host's results (a day)
+    this.sweeper = setInterval(() => this.sweep(), 60_000);
+    this.sweeper.unref?.();
     this.nonces = new Map();            // nonce → when seen (one use; the host checks again)
     this.devicesCache = null;           // { at, list }
     this.warnedAt = 0;
@@ -264,7 +282,46 @@ export class Secrets {
 
   async state (id) {
     if (!ID.test(String(id))) throw new SecretsError(400, 'bad_request', 'bad request');
-    return shapeState(await this.get(`/internal/v1/requests/${id}`));
+    const raw = await this.get(`/internal/v1/requests/${id}`);
+    const out = shapeState(raw);
+    if (out.state !== 'done') return out;
+    this.sweep();
+    if (this.settled.has(id)) return this.settled.get(id).answer;
+    const held = this.held.get(id);
+    if (!held) {
+      // the host said ok to a connector change this server no longer holds (it restarted, or waited over HELD_MS): nothing was applied
+      return raw.connector && out.ok ? { ...out, ok: false, message: 'The server restarted before this was applied; confirm it again.', code: 'lost' } : out;
+    }
+    this.held.delete(id);
+    const answer = this.settle(id, out, raw.connector, held);
+    this.settled.set(id, { at: this.now(), answer });
+    answer.catch(() => this.settled.delete(id));     // an unexpected failure is not remembered: the next poll says `lost`
+    return answer;
+  }
+
+  /** Forgets what is old: a held change after HELD_MS, a settled answer after a day, and all but the newest 500. */
+  sweep () {
+    const t = this.now();
+    for (const [h, v] of this.held) if (t - v.at > HELD_MS) this.held.delete(h);
+    for (const [h, v] of this.settled) if (t - v.at > 24 * 3_600_000 || this.settled.size > 500) this.settled.delete(h);
+  }
+
+  /** Does a connector change the panel verified, and only when the panel said ok and its instruction is the signed one. */
+  async settle (id, out, instruction, { op, args, secret }) {
+    if (!out.ok) return out;
+    const want = { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
+    const got = instruction && typeof instruction === 'object' ? instruction : {};
+    if (Object.keys(want).some((k) => got[k] !== want[k]) || Object.keys(got).some((k) => !(k in want))) {
+      this.log(`secrets: ${op} ${id} refused (the panel's instruction is not the signed change)`);
+      return { ...out, ok: false, message: 'The panel\'s answer does not match what you signed; nothing was changed.', code: 'mismatch' };
+    }
+    try {
+      return { ...out, message: await this.applyConnector(op, secret ? { ...args, secret } : args) };
+    } catch (e) {
+      if (typeof e?.code !== 'string' || typeof e?.message !== 'string') throw e;
+      this.log(`secrets: ${op} ${id} refused (${e.code})`);
+      return { ...out, ok: false, message: e.message, code: /^[a-z_]{1,30}$/.test(e.code) ? e.code : 'refused' };
+    }
   }
 
   limit (bucket) {
@@ -303,6 +360,21 @@ export class Secrets {
     }
     if (!Object.hasOwn(OPS, p.op)) throw new SecretsError(400, 'unknown_op', `Unknown change '${String(p.op).slice(0, 40)}'`, { ops: Object.keys(OPS) });
     const op = OPS[p.op];
+    // A pasted token (connector.approve) comes beside the signed payload, never in it and never to the host: the payload
+    // holds only its sha256 (`secretHash`), which this server checks before it keeps the token in memory.
+    let secret = '';
+    if (b.secret !== undefined && (p.op !== 'connector.approve' || typeof b.secret !== 'string' || !b.secret || b.secret.length > MAX_SECRET)) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (op.connector && !this.applyConnector) throw new SecretsError(501, 'not_enabled', 'Connectors are not set up on this server');
+    if (p.op === 'connector.approve') {
+      if (Object.hasOwn(p.args, 'secret')) throw new SecretsError(400, 'bad_request', 'The token goes beside the signed request (secret), not inside it');
+      if ((b.secret !== undefined) !== (p.args.secretHash !== undefined)) throw new SecretsError(400, 'bad_secret', 'The token and its hash must come together');
+      if (b.secret !== undefined) {
+        secret = b.secret;
+        if (!/^[a-f0-9]{64}$/.test(String(p.args.secretHash)) || crypto.createHash('sha256').update(secret, 'utf8').digest('hex') !== p.args.secretHash) {
+          throw new SecretsError(400, 'bad_secret', 'The token is not the one you confirmed; nothing was changed');
+        }
+      }
+    }
     if (p.device !== device.id) throw new SecretsError(403, 'wrong_device', 'This change was signed for another signed-in device');
     if (!Number.isInteger(p.ts) || Math.abs(this.now() - p.ts) > WINDOW_MS) throw new SecretsError(400, 'step_up_expired', 'This confirmation is too old; confirm again');
     if (!NONCE.test(String(p.nonce))) throw new SecretsError(400, 'bad_request', 'bad request');
@@ -327,9 +399,18 @@ export class Secrets {
     if (this.nonces.has(p.nonce)) throw new SecretsError(409, 'replayed', 'This confirmation was used already');
     this.nonces.set(p.nonce, t);
 
+    let mine = false;
+    if (op.connector) {
+      this.sweep();
+      if (!this.held.has(p.id) && !this.settled.has(p.id)) {
+        this.held.set(p.id, { op: p.op, args: p.args, secret, at: t });
+        mine = true;
+      }
+    }
     const sent = await this.panel.call('/internal/v1/requests', {
       method: 'POST', body: { payload: b.payload, key: b.key, ...(b.sig ? { sig: b.sig } : {}), device: device.id, device_name: String(device.name || '').slice(0, 80) },
     });
+    if (sent.status !== 202 && mine) this.held.delete(p.id);
     if (sent.status === 409) throw new SecretsError(409, 'replayed', 'This change was sent already');
     if (sent.status !== 202) throw new SecretsError(sent.status === 400 ? 400 : 502, sent.status === 400 ? 'bad_request' : 'panel_error', String(sent.json?.error || 'The secrets panel did not take the change'));
     this.log(`secrets: ${p.op} ${p.id} staged device=${device.id}`);
@@ -341,6 +422,8 @@ export class Secrets {
       if (out.state === 'done') break;
     }
     this.log(`secrets: ${p.op} ${p.id} ${out.state}${out.state === 'done' ? ` ok=${out.ok}` : ''}`);
+    // a proposal that changed after the owner read it: not approved, and the app says so with a code it can act on
+    if (out.state === 'done' && !out.ok && out.code === 'stale') throw new SecretsError(409, 'stale', out.message);
     if (out.state !== 'done' || out.ok) {
       const what = op.say(p.args);
       const when = new Date(this.now()).toISOString().slice(0, 16).replace('T', ' ');

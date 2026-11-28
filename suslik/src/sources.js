@@ -65,8 +65,8 @@ export const SPEC = {
     notes: ['Notes go into memory by hand (notes-feeder): there is no daily job to switch.'],
   },
   garmin: {
-    backup: { word: 'sync' },
-    notes: ['Not fed into memory: Suslik reads health numbers directly, and a graph of facts does not suit them.'],
+    memory: { feed: true }, backup: { word: 'sync' }, connection: 'more:garmin', connectionTitle: 'Garmin',
+    notes: ['Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on.'],
   },
   slack: {
     notes: ['Read live when you ask: nothing is stored, so there is no backup to switch or to feed into memory.',
@@ -77,6 +77,7 @@ export const SPEC = {
     notes: ['Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat.'],
   },
 };
+const CONNECTOR_SOURCE = /^cx-[a-z0-9]+(-[a-z0-9]+)*$/;
 const CONNECTION_TITLE = { telegram: 'Telegram account', whatsapp: 'WhatsApp', google: 'Gmail and Calendar', meetings: 'Meeting notes' };
 const TIMELINE_HELP = 'On your phone: Settings ▸ Location ▸ Location services ▸ Timeline ▸ Export Timeline data. Send the file '
   + 'here: it goes into memory within 15 minutes.';
@@ -90,11 +91,14 @@ const day = (iso) => (typeof iso === 'string' && DATE.test(iso.slice(0, 10)) ? i
 const ts = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t / 1000 : null; };
 const human = (iso) => { const t = new Date(`${day(iso)}T00:00:00Z`); return Number.isNaN(t.getTime()) ? day(iso) : `${t.getUTCDate()} ${t.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })}`; };
 
+/** A connector's source (cx-<id>, and Garmin's own): fetching is not importing, so memory is off until he turns it on. */
+export const isConnector = (id) => id === 'garmin' || CONNECTOR_SOURCE.test(id);
+
 /** One source's settings with every key valid (the host's sources.clean). */
 export function cleanSettings (id, raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const mem = SPEC[id]?.memory || {};
-  const out = { memory: true, since: null, priority: 'normal', backup: true };
+  const out = { memory: !isConnector(id), since: null, priority: 'normal', backup: true };
   if (typeof r.memory === 'boolean') out.memory = r.memory;
   if (typeof r.backup === 'boolean') out.backup = r.backup;
   if (mem.priority && PRIORITIES.includes(r.priority)) out.priority = r.priority;
@@ -130,6 +134,26 @@ export class Sources {
   }
 
   settings (id) { return cleanSettings(id, this.rawSettings().sources[id]); }
+
+  /**
+   * What a source offers: SPEC's, or for `cx-<id>` the one the host built from the connectors' registry
+   * (scripts/sources.py spec(): status.json says `connector: {id, title}`). Connectors are fed into memory by a job,
+   * have no start date or priority, and are set up from their own sheet in Connections ▸ More.
+   */
+  specOf (id, status = readJson(this.file('status.json'), null)) {
+    const c = status?.sources?.[id]?.connector;
+    const known = c && typeof c.id === 'string' && typeof c.title === 'string';
+    if (id === 'garmin') {
+      // without the host's registry nothing would feed it: it stays a source that is read directly
+      return known ? SPEC.garmin : { backup: SPEC.garmin.backup, notes: ['Not fed into memory: Suslik reads health numbers directly.'] };
+    }
+    if (SPEC[id]) return SPEC[id];
+    if (!CONNECTOR_SOURCE.test(id) || !known) return null;
+    return {
+      memory: { feed: true }, connection: `more:${c.id}`, connectionTitle: c.title, title: c.title,
+      notes: ['Fetching costs nothing and goes on whatever this switch says; only memory is switched here.'],
+    };
+  }
 
   /** The latest result of each action for a source (results/<id>.json, written here when asked and by the host). */
   results (id) {
@@ -189,7 +213,9 @@ export class Sources {
     const health = await this.health();
     const strays = await this.strays();
     const catalog = health?.catalog || [];
-    const ids = catalog.length ? catalog.map((c) => c.id).filter((id) => SPEC[id]) : Object.keys(status.sources || {}).filter((id) => SPEC[id] && id !== 'other');
+    const ids = catalog.length ? catalog.map((c) => c.id).filter((id) => this.specOf(id, status)) : Object.keys(status.sources || {}).filter((id) => this.specOf(id, status) && id !== 'other');
+    // the connectors the host's registry lists are sources whether or not the graph has an episode of them yet
+    for (const id of Object.keys(status.sources || {})) if (isConnector(id) && !ids.includes(id) && this.specOf(id, status)) ids.push(id);
     const other = (health?.sources || []).find((s) => s.id === 'other');
     if (other?.episodes || strays.length) ids.push('other');
     const sources = ids.map((id) => this.shape(id, { status, health, strays }));
@@ -197,7 +223,7 @@ export class Sources {
   }
 
   async one (id) {
-    if (!SPEC[id]) throw new SourcesError(404, 'No such source');
+    if (!this.specOf(id)) throw new SourcesError(404, 'No such source');
     const all = await this.list();
     const s = all.sources.find((x) => x.id === id);
     if (!s) throw new SourcesError(404, 'This server does not have that source');
@@ -205,7 +231,7 @@ export class Sources {
   }
 
   shape (id, { status, health, strays }) {
-    const spec = SPEC[id];
+    const spec = this.specOf(id, status);
     const host = (status.sources || {})[id] || {};
     const set = this.settings(id);
     const cat = (health?.catalog || []).find((c) => c.id === id);
@@ -214,7 +240,7 @@ export class Sources {
     const removing = res.remove && (res.remove.state === 'queued' || res.remove.state === 'running');
     const out = {
       id,
-      label: cat?.label || (id === 'other' ? 'Other namespaces' : id),
+      label: cat?.label || spec.title || (id === 'other' ? 'Other namespaces' : id),
       kind: id === 'other' ? 'other' : spec.memory ? 'graph' : 'direct',
       status: cat?.status || (id === 'other' ? 'manual' : spec.memory ? 'manual' : 'outside'),
       how: cat?.how || '',
@@ -222,7 +248,7 @@ export class Sources {
       oldest: day(cat?.oldest || otherHealth?.oldest || ''),
       newest: day(cat?.newest || otherHealth?.newest || ''),
       memory: null, backup: null, scope: Array.isArray(host.scope) ? host.scope : [], behind: null,
-      connection: spec.connection ? { id: spec.connection, title: CONNECTION_TITLE[spec.connection] } : null,
+      connection: spec.connection ? { id: spec.connection, title: spec.connectionTitle || CONNECTION_TITLE[spec.connection] } : null,
       upload: spec.upload === 'timeline' ? { kind: 'timeline', help: TIMELINE_HELP } : null,
       notes: spec.notes || [],
       namespaces: id === 'other' ? strays : [],
@@ -296,7 +322,7 @@ export class Sources {
   /** PUT /api/v1/memory/sources/:id body {memory?, since?, priority?, backup?}: only what the source offers. */
   async update (id, body, by = '') {
     if (!this.enabled) throw new SourcesError(501, 'Source settings are not set up on this server');
-    const spec = SPEC[id];
+    const spec = this.specOf(id);
     if (!spec) throw new SourcesError(404, 'No such source');
     const b = body && typeof body === 'object' && !Array.isArray(body) ? body : null;
     if (!b || !Object.keys(b).length) throw new SourcesError(400, 'Nothing to change');
@@ -335,7 +361,7 @@ export class Sources {
   /** POST /api/v1/memory/sources/:id/:action — the host does it at its next minute; the result shows on the source. */
   async act (id, action, body, by = '') {
     if (!this.enabled) throw new SourcesError(501, 'Source settings are not set up on this server');
-    const spec = SPEC[id];
+    const spec = this.specOf(id);
     if (!spec) throw new SourcesError(404, 'No such source');
     if (!ACTIONS.includes(action)) throw new SourcesError(404, 'No such action');
     const set = this.settings(id);

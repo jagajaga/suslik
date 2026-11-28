@@ -26,7 +26,8 @@ import { Graphs } from './graphs.js';
 import { CircleNames } from './circle-names.js';
 import { SecureOps } from './secure.js';
 import { PanelClient, Secrets } from './secrets.js';
-import { Connect, ConnectClient, LocalPanel, googleCallback } from './connect.js';
+import { Connect, ConnectClient, LocalPanel, googleCallback, oauthCallback, connectorOp } from './connect.js';
+import { Connectors } from './connectors.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
 import { FcmSender, PushService, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
@@ -111,11 +112,13 @@ const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: co
 // where Google sends "Link account"'s answer ('' when this server has no public https name Google takes)
 const googleCallbackUrl = googleCallback(config.publicOrigin, config.basePath);
 const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body), callback: googleCallbackUrl });
+const connectors = new Connectors({ client: connectClient, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
 const localPanel = !config.secretsPanel.url && connectClient.enabled;
 const secrets = new Secrets({
   panel: localPanel
     ? new LocalPanel({ client: connectClient, auth, dataDir: config.dataDir, log, callback: googleCallbackUrl })
     : new PanelClient({ url: config.secretsPanel.url, tokenFile: config.secretsPanel.tokenFile }),
+  applyConnector: (op, args) => connectorOp(connectClient, op, args),
   panelUrl: localPanel ? '' : config.secretsPanel.publicUrl, log, notify: (userId, body) => notify(userId, body),
   forget: localPanel ? () => 'remove its device key in Settings → Secrets' : null,
 });
@@ -136,7 +139,7 @@ const markPaired = () => {
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, connectors, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -161,7 +164,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

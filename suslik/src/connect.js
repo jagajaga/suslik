@@ -49,6 +49,8 @@ const MODULE = Object.fromEntries(CONNECTIONS.filter((id) => SPEC[id].module).ma
 const NEEDS = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needs]));
 const NEEDS_TEXT = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needsText || '']));
 const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting', 'done', 'failed', 'cancelled']);
+const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete']);
+const DIGEST = /^[a-f0-9]{64}$/;
 const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
 // Telegram's login link (the QR code's text): opened on the device Telegram runs on, it asks to log the server in
@@ -100,6 +102,7 @@ export class ConnectClient {
 function pickExtra (extra) {
   const out = {};
   if (Array.isArray(extra.needs)) out.needs = extra.needs.map(String).filter((k) => KEY.test(k));
+  if (Array.isArray(extra.reasons)) out.reasons = extra.reasons.slice(0, 12).map((r) => String(r).slice(0, 300));
   return out;
 }
 
@@ -165,6 +168,11 @@ export function googleCallback (publicOrigin, basePath = '') {
   const base = String(basePath || '').replace(/\/+$/, '');
   if (base && !/^(\/[A-Za-z0-9._~-]+)+$/.test(base)) return '';
   return `https://${host}${u.port ? `:${u.port}` : ''}${base}/api/v1/connect/google/callback`;
+}
+
+/** Where a connector's sign-in (OAuth) sends the browser back to: this server's own address, '' when no provider would take it. */
+export function oauthCallback (publicOrigin, basePath = '') {
+  return googleCallback(publicOrigin, basePath).replace(/\/google\/callback$/, '/oauth/callback');
 }
 
 const n0 = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -316,11 +324,12 @@ export function connections (st) {
 
 // More connectors (docs/API.md "More connectors"): the connector's catalog beyond the six connections, passed on with
 // the documented fields only. Values never come back from the connector; this checks the shapes anyway.
-const MORE_ID = /^[a-z][a-z0-9-]{0,23}$/;
+export const MORE_ID = /^[a-z][a-z0-9-]{0,23}$/;
 const MORE_KINDS = new Set(['form', 'keys']);
+export const PROPOSAL_ID = /^p[a-f0-9]{16}$/;
 const MORE_STATES = new Set(['off', 'connected', 'waiting', 'failed', 'unavailable']);
 const CUSTOM_TIMEOUT_MS = 120_000;   // the connector checks a new server from both sides and restarts its proxy
-const text = (v, max = 500) => String(v ?? '').slice(0, max);
+export const text = (v, max = 500) => String(v ?? '').slice(0, max);
 
 function shapeField (f) {
   if (!f || typeof f !== 'object' || !/^[a-z][a-zA-Z0-9_]{0,31}$/.test(String(f.name))) return null;
@@ -328,7 +337,55 @@ function shapeField (f) {
     pattern: text(f.pattern, 300), hint: text(f.hint, 160) };
 }
 
-function shapeConnector (c) {
+const AUTH_KINDS = new Set(['token', 'oauth2', 'form', 'none']);
+const SUMMARY_LINES = 12;
+const lines = (v, max = 300) => (Array.isArray(v) ? v : []).slice(0, SUMMARY_LINES).map((x) => text(x, max));
+
+/** `auth[]`: how a connector signs in: {kind, label, field?, steps?}; a token's one field, never a value. */
+function shapeAuth (list) {
+  return (Array.isArray(list) ? list : []).filter((a) => a && AUTH_KINDS.has(a.kind)).map((a) => {
+    const out = { kind: a.kind, label: text(a.label, 80) };
+    if (a.kind === 'token' && a.field && typeof a.field === 'object') out.field = shapeField({ ...a.field, name: 'token', secret: true });
+    if (Array.isArray(a.steps)) out.steps = lines(a.steps);
+    return out;
+  });
+}
+
+/** The approval sheet's text, built by the connector service from the definition (never the author's own words). */
+export function shapeSummary (s) {
+  if (!s || typeof s !== 'object') return null;
+  return {
+    fetches: lines(s.fetches), domains: lines(s.domains, 253), every: text(s.every, 80), stores: lines(s.stores),
+    needs: (Array.isArray(s.needs) ? s.needs : []).slice(0, SUMMARY_LINES).map((n) => ({ kind: text(n?.kind ?? 'token', 20), label: text(n?.label ?? n, 300) })),
+    script: s.script && typeof s.script === 'object' ? { lines: num(s.script.lines) } : null,
+  };
+}
+
+function shapeRun (r) {
+  return r && typeof r === 'object' ? { at: num(r.at), ok: r.ok === true, message: text(r.message, 300) } : null;
+}
+
+// spec §10: what the connector framework adds to an entry; each is left out when the connector service does not send it
+function shapeFramework (c) {
+  const out = {};
+  if (c.source === 'catalog' || c.source === 'custom') out.source = c.source;
+  if (Array.isArray(c.auth)) out.auth = shapeAuth(c.auth);
+  if (typeof c.on === 'boolean') out.on = c.on;
+  if (c.memory && typeof c.memory === 'object') out.memory = { on: c.memory.on === true, episodes: num(c.memory.episodes), ready: num(c.memory.ready) };
+  if (c.lastRun !== undefined) out.lastRun = shapeRun(c.lastRun);
+  if (typeof c.needsSignin === 'boolean') out.needsSignin = c.needsSignin;
+  if (c.summary) out.summary = shapeSummary(c.summary);
+  if (/^[a-f0-9]{64}$/.test(String(c.digest))) out.digest = String(c.digest);
+  return out;
+}
+
+/** `more.proposals[]`: {id, title, state: new|update, at}. */
+export function shapeProposals (list) {
+  return (Array.isArray(list) ? list : []).filter((p) => PROPOSAL_ID.test(String(p?.id)))
+    .map((p) => ({ id: String(p.id), title: text(p.title, 80), state: p.state === 'update' ? 'update' : 'new', at: num(p.at) }));
+}
+
+export function shapeConnector (c) {
   if (!c || typeof c !== 'object' || !MORE_ID.test(String(c.id)) || !MORE_KINDS.has(c.kind)) return null;
   const link = c.link && typeof c.link === 'object' && HTTPS.test(String(c.link.url)) ? { title: text(c.link.title, 80), url: String(c.link.url).slice(0, 8192) } : null;
   return {
@@ -340,6 +397,7 @@ function shapeConnector (c) {
     steps: (Array.isArray(c.steps) ? c.steps : []).map((x) => text(x, 300)).slice(0, 8),
     link,
     needsKeys: (Array.isArray(c.needsKeys) ? c.needsKeys : []).filter((k) => KEY.test(String(k?.key))).map((k) => ({ key: String(k.key), label: text(k.label, 80) || 'key' })),
+    ...shapeFramework(c),
   };
 }
 
@@ -359,6 +417,7 @@ export function shapeMore (m) {
     custom: (Array.isArray(m.custom) ? m.custom : []).map(shapeCustom).filter(Boolean),
     customAvailable: m.customAvailable === true,
     customWhy: text(m.customWhy, 300),
+    ...(Array.isArray(m.proposals) ? { proposals: shapeProposals(m.proposals) } : {}),
   };
 }
 
@@ -589,6 +648,53 @@ export class Connect {
 }
 
 /**
+ * What the host checks of a signed connector change, and the instruction it answers: {op, id, digestHead | data}. The
+ * digest travels by its first 12 characters (the web panel's redactor hides longer hex), and the token not at all.
+ */
+export function connectorInstruction (op, a) {
+  const id = String(a.id ?? '');
+  const digest = String(a.digest ?? '');
+  if (op === 'connector.approve') {
+    if (!PROPOSAL_ID.test(id) || !DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'No such proposal');
+    if (Object.hasOwn(a, 'secret') || (a.secretHash !== undefined && !DIGEST.test(String(a.secretHash)))) throw new ConnectError(400, 'bad_request', 'The token goes beside the signed request, as its hash');
+    return { op, id, digestHead: digest.slice(0, 12) };
+  }
+  if (!MORE_ID.test(id)) throw new ConnectError(404, 'unknown', 'No such connector');
+  if (op === 'connector.on') {
+    if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the installed definition\'s');
+    return { op, id, digestHead: digest.slice(0, 12) };
+  }
+  if (a.data !== 'keep' && a.data !== 'forget') throw new ConnectError(400, 'bad_request', 'data is keep or forget');
+  return { op, id, data: a.data };
+}
+
+/**
+ * The three signed connector changes (docs/API.md "Changing: signed requests") done by calling the connector service; a
+ * sentence for the owner. The caller has verified the owner's signature: LocalPanel (no web panel here), or Secrets
+ * when the web panel has verified it and said ok (secrets.js applyConnector).
+ */
+export async function connectorOp (client, op, a) {
+  const id = String(a.id ?? '');
+  const digest = String(a.digest ?? '');
+  if (op === 'connector.approve') {
+    if (!PROPOSAL_ID.test(id) || !DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'No such proposal');
+    if (a.secret !== undefined && a.secret !== null && (typeof a.secret !== 'string' || a.secret.length > 4096)) throw new ConnectError(400, 'bad_request', 'The token is text');
+    const body = { digest, ...(typeof a.secret === 'string' && a.secret ? { secret: a.secret } : {}) };
+    const r = await client.call('POST', `/v1/connectors/${id}/approve`, body, { timeoutMs: CUSTOM_TIMEOUT_MS });
+    return `${text(r.id, 40) || 'The connector'} is approved and starts its first run; its memory import stays off until you turn it on.`;
+  }
+  if (!MORE_ID.test(id)) throw new ConnectError(404, 'unknown', 'No such connector');
+  if (op === 'connector.on') {
+    if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the installed definition\'s');
+    await client.call('PUT', `/v1/connectors/${id}`, { on: true, digest }, { timeoutMs: CUSTOM_TIMEOUT_MS });
+    return `${id} is on.`;
+  }
+  if (a.data !== 'keep' && a.data !== 'forget') throw new ConnectError(400, 'bad_request', 'data is keep or forget');
+  await client.call('DELETE', `/v1/connectors/${id}?data=${a.data}`, undefined, { timeoutMs: CUSTOM_TIMEOUT_MS });
+  return a.data === 'forget' ? `${id} was deleted with what it remembered.` : `${id} was deleted; what it remembered stays.`;
+}
+
+/**
  * Settings ▸ Secrets without the web panel: the internal JSON API secrets.js's PanelClient talks to
  * (secrets-panel/app.py InternalHandler), answered here with the connector as the store. secrets.js has checked the
  * owner, the device's signature and the rate limits before a change reaches `call`; here a device set-up is proven
@@ -702,6 +808,16 @@ export class LocalPanel {
       this.writeJson(this.devicesFile, left);
       return done(true, 'The device key was removed.');
     }
+    if (CONNECTOR_OPS.has(p.op)) {
+      // approve, turn on, delete: checked here and answered as an instruction; secrets.js carries it out on the connector
+      // (with the token it kept: this file never sees it)
+      try {
+        return done(true, 'Confirmed. The server applies it now.', { connector: connectorInstruction(p.op, a) });
+      } catch (e) {
+        if (!(e instanceof ConnectError)) throw e;
+        return done(false, e.message, { code: e.code });
+      }
+    }
     let changes = null;
     if (p.op === 'secret.set' || p.op === 'secret.clear') {
       if (!KEY.test(String(a.key))) return done(false, 'No such secret');
@@ -738,6 +854,8 @@ export class LocalPanel {
     const r = this.readJson(this.resultsFile, []).find((x) => x.id === id);
     if (!r) return { id, state: 'waiting' };
     const out = { id, state: 'done', ok: r.ok, message: r.message, at: r.at };
+    if (typeof r.code === 'string') out.code = r.code;
+    if (r.connector && typeof r.connector === 'object') out.connector = r.connector;
     if (r.apply) {
       let apply = r.apply;
       if (apply.state === 'applying' || apply.state === 'staged') {

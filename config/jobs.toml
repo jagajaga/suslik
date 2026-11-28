@@ -301,6 +301,15 @@ every = "5m"
 run = ["python3", "scripts/connectors_run.py", "tick"]
 timeout = "30m"
 
+# Episodes of the connectors whose memory the owner turned on -> the knowledge graph (connectors_feeder.py), each pass
+# taken from the memory-import cap first (scripts/memory_import.py). Fetching never feeds: nothing runs for a connector
+# until its memory switch is on.
+[jobs.connectors-feed]
+module = "suslik"
+every = "30m"
+run = ["./connectors-incremental.sh"]
+timeout = "2h"
+
 # ── units in deploy/systemd/ that are deliberately not jobs ──────────────────────────
 # One-off watchers of finished migrations; kept for history, enabled nowhere.
 [retired]

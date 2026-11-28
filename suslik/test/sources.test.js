@@ -13,7 +13,7 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
-import { Sources, SPEC, cleanSettings } from '../src/sources.js';
+import { Sources, SPEC, cleanSettings, isConnector } from '../src/sources.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const NOW = Date.parse('2026-11-26T10:00:00Z');
@@ -245,4 +245,71 @@ test('graph numbers come from the cache at any age, never waiting on the graph o
   assert.equal(all.sources.find((x) => x.id === 'other').namespaces.length, 1);
   assert.ok(calls > before, 'refreshes started behind it');
   for (const r of pending) r();
+});
+
+// The connector framework's sources (scripts/sources.py spec(): status.json says which connectors the registry lists).
+const CONNECTORS_STATUS = {
+  ...STATUS,
+  sources: {
+    ...STATUS.sources,
+    'cx-my-weather': { memory: { job: 'connectors-feed', schedule: 'every 30 minutes', last: null }, connector: { id: 'my-weather', title: 'My weather' } },
+    'cx-oura': { memory: { job: 'connectors-feed', schedule: 'every 30 minutes', last: null }, connector: { id: 'oura', title: 'Oura' } },
+    garmin: { memory: { job: 'connectors-feed', schedule: 'every 30 minutes', last: null }, backup: { schedule: 'every 30 minutes', last: null },
+      connector: { id: 'garmin', title: 'Garmin' } },
+  },
+};
+
+test('connectors are sources: cx-<id> with memory off, a switch, and their own connection', async () => {
+  const s = new Sources({ dir: dir(CONNECTORS_STATUS), graphs: fakeGraphs(), clock: () => NOW });
+  const by = Object.fromEntries((await s.list()).sources.map((x) => [x.id, x]));
+  const w = by['cx-my-weather'];
+  assert.equal(w.label, 'My weather');
+  assert.equal(w.kind, 'graph');
+  assert.equal(w.memory.on, false, 'nothing imports until he turns it on');
+  assert.equal(w.memory.sinceOffered, false);
+  assert.equal(w.memory.priority, null);
+  assert.equal(w.memory.canFeedNow, false);
+  assert.deepEqual(w.connection, { id: 'more:my-weather', title: 'My weather' });
+  assert.equal(w.backup, null);
+  assert.ok(by['cx-oura'] && by.garmin, 'the catalog connectors and Garmin are listed too');
+  assert.equal(by.garmin.memory.on, false, 'Garmin\'s memory is off by default like every connector');
+  assert.equal(by.garmin.backup.word, 'sync');
+  assert.equal(Object.keys(by).filter((id) => id === 'garmin').length, 1, 'Garmin once');
+});
+
+test('PUT memory on a connector flips it and the host reads it from settings.json', async () => {
+  const d = dir(CONNECTORS_STATUS);
+  const { app, owner } = await setup(new Sources({ dir: d, graphs: fakeGraphs(), clock: () => NOW }));
+  const put = (id, payload) => app.inject({ method: 'PUT', url: `/api/v1/memory/sources/${id}`, headers: owner, payload });
+  let r = await put('cx-my-weather', { memory: true });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().memory.on, true);
+  assert.equal(r.json().memory.canFeedNow, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, 'settings.json'), 'utf8')).sources['cx-my-weather'], { memory: true });
+  r = await put('cx-my-weather', { memory: false });
+  assert.equal(r.json().memory.on, false);
+  for (const bad of [{ since: '2020-01-01' }, { priority: 'high' }, { backup: false }]) {
+    assert.equal((await put('cx-my-weather', bad)).statusCode, 400, JSON.stringify(bad));
+  }
+  assert.equal((await put('cx-not-listed', { memory: true })).statusCode, 404, 'only the registry\'s connectors');
+  assert.equal((await put('cx-Bad_Id', { memory: true })).statusCode, 404);
+  const list = await app.inject({ url: '/api/v1/memory/sources', headers: owner });
+  assert.equal(list.json().sources.find((x) => x.id === 'cx-my-weather').memory.on, false);
+});
+
+test('without the registry Garmin stays a source that is read directly', async () => {
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs({ health: { ...HEALTH, catalog: [...HEALTH.catalog, { id: 'garmin', label: 'Garmin', status: 'outside', episodes: 0, oldest: '', newest: '', how: 'x' }] } }), clock: () => NOW });
+  const g = (await s.list()).sources.find((x) => x.id === 'garmin');
+  assert.equal(g.memory, null);
+  assert.equal(g.kind, 'direct');
+});
+
+test('connector settings clean to memory off by default on both sides', () => {
+  assert.deepEqual(cleanSettings('cx-oura', {}), { memory: false, since: null, priority: 'normal', backup: true });
+  assert.equal(cleanSettings('cx-oura', { memory: true }).memory, true);
+  assert.equal(cleanSettings('garmin', {}).memory, false);
+  assert.equal(cleanSettings('telegram', {}).memory, true);
+  assert.equal(isConnector('cx-my-weather'), true);
+  assert.equal(isConnector('cx-'), false);
+  assert.equal(isConnector('calendar'), false);
 });

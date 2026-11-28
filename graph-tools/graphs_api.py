@@ -1576,7 +1576,8 @@ class Graphs:
         return health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, {
             "entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts, "entitiesWithoutFacts": bare,
         }, dict(dates.data()), registry, network, modules=_modules(),
-            extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports))
+            extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports),
+            connectors=connector_sources())
 
     EXPORTS_TTL = 600.0
 
@@ -1984,6 +1985,8 @@ SOURCES = [
     ("assistant", "Assistant's own chat", lambda g, a: g in a, 2),
     ("location", "Location history", lambda g, a: g == "location", None),
     ("notes", "Notes and diary", lambda g, a: g.startswith("notes_"), None),
+    # the connector framework's namespaces (cx_<id>); each connector is its own source in the catalog below
+    ("connectors", "Connector data", lambda g, a: g.startswith("cx_"), None),
     ("other", "Other namespaces", lambda g, a: True, None),
 ]
 
@@ -2025,6 +2028,29 @@ def _modules() -> set[str] | None:
     except Exception:  # noqa: BLE001 — health must not fail on settings
         return None
     return set(mods) or None
+
+
+def connector_sources(path: str | None = None) -> list[dict]:
+    """The connectors the framework lists (scripts/connectors_registry.py's registry.json, mounted read-only):
+    [{id, source, label, namespace}], `source` being `cx-<id>` (Garmin's `garmin`). The file comes from another
+    service, so every entry is checked; none when there is no file."""
+    path = path or os.environ.get("CONNECTORS_REGISTRY_FILE", "/connectors/registry.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        cid, ns, title = e.get("id"), e.get("namespace"), e.get("title")
+        if (isinstance(cid, str) and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", cid) and len(cid) <= 40
+                and isinstance(ns, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}", ns)
+                and isinstance(title, str) and title.strip()):
+            out.append({"id": cid, "source": cid if cid == "garmin" else f"cx-{cid}", "label": title.strip()[:80],
+                        "namespace": ns})
+    return out
 
 
 def _extra_sources() -> set[str]:
@@ -2097,7 +2123,7 @@ def _apply_upload(a: dict, up: dict, now: datetime) -> str | None:
 
 
 def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: dict, registry, network,
-                modules: set[str] | None = None, extra=(), exports: dict | None = None) -> dict:
+                modules: set[str] | None = None, extra=(), exports: dict | None = None, connectors=()) -> dict:
     owner = {g: c["id"] for c in CATALOG for g in c["graph"]}
     agg = {sid: {"id": sid, "label": label, "namespaces": 0, "episodes": 0, "newest": "", "oldest": "", "lastWrite": "",
                  "expectEveryDays": every, "written24h": 0, "written7d": 0, "catalog": owner.get(sid)}
@@ -2170,11 +2196,12 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
         sources.append(a)
     total = {"namespaces": sum(a["namespaces"] for a in agg.values()), "episodes": sum(a["episodes"] for a in agg.values()),
              **counts}
-    catalog = catalog_from(agg, modules, extra, exports or {})
-    missing = [c for c in catalog if not c["inGraph"] and c["graphSources"]]
+    catalog = catalog_from(agg, modules, extra, exports or {}, connectors, ns_rows)
+    # a connector's memory is the owner's to turn on: none in the graph is a warning about nothing
+    missing = [c for c in catalog if not c["inGraph"] and c["graphSources"] and not c.get("connector")]
     for c in missing:
         warnings.append({"level": "warn", "source": c["id"], "text": f"{c['label']}: not in the graph yet. {c['how']}"})
-    outside = [c["label"] for c in catalog if not c["graphSources"]]
+    outside = [c["label"] for c in catalog if not c["graphSources"] and not c.get("connector")]
     if outside:
         # Said plainly where today's apps look (they show "warn" lines); an app that shows `catalog` can drop it.
         warnings.append({"level": "warn", "source": "catalog",
@@ -2184,7 +2211,7 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
             "network": network, "warnings": warnings}
 
 
-def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict) -> list[dict]:
+def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, connectors=(), ns_rows=()) -> list[dict]:
     """Every source the bot has: is it in the graph, how much, and one plain sentence on how it gets there."""
     out = []
     for c in CATALOG:
@@ -2218,6 +2245,34 @@ def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict) -> l
         out.append({"id": c["id"], "label": c["label"], "inGraph": episodes > 0, "graphSources": list(c["graph"]),
                     "episodes": episodes, "newest": newest, "oldest": oldest, "status": status, "how": c["how"],
                     "note": note, "export": exports.get(c["id"])})
+    return out + _connector_catalog(out, connectors, ns_rows)
+
+
+def _connector_catalog(have: list[dict], connectors, ns_rows) -> list[dict]:
+    """One catalog entry per connector of the registry, with what its own namespace holds. Garmin is a fixed source
+    that is already listed when the instance names it: that entry then gains its episodes instead of a second one."""
+    by_ns: dict[str, dict] = {}
+    for r in ns_rows:
+        a = by_ns.setdefault(r["g"] or "", {"episodes": 0, "newest": "", "oldest": ""})
+        a["episodes"] += r["c"]
+        new, old = iso_time(r["newest"]), iso_time(r.get("oldest"))
+        a["newest"] = max(a["newest"], new)
+        a["oldest"] = min(a["oldest"] or old, old) if old else a["oldest"]
+    out = []
+    for c in connectors:
+        a = by_ns.get(c["namespace"], {"episodes": 0, "newest": "", "oldest": ""})
+        how = "Fetched by its connector; its episodes go into the graph only while its memory switch is on."
+        note = (f"In the graph: {a['episodes']:,} episodes, {a['oldest'][:10] or '?'} to {a['newest'][:10] or '?'}. " if a["episodes"]
+                else "Not in the graph yet. ") + how
+        item = {"id": c["source"], "label": c["label"], "inGraph": a["episodes"] > 0, "graphSources": ["connectors"],
+                "episodes": a["episodes"], "newest": a["newest"], "oldest": a["oldest"],
+                "status": "manual" if not a["episodes"] else "ok", "how": how, "note": note, "export": None,
+                "connector": True}
+        mine = next((x for x in have if x["id"] == c["source"]), None)
+        if mine is not None:
+            mine.update({k: v for k, v in item.items() if k not in ("id", "label", "export")})
+        else:
+            out.append(item)
     return out
 
 

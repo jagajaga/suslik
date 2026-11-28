@@ -25,6 +25,7 @@ from connectors.engine.wordlike import MIN_WORDS, wordlike
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.json"
 CUSTOM_PREFIX = "my-"
+PATTERN_MAX = 200                               # a field's pattern is checked against what the owner pastes: keep it small
 EVERY_MIN_MINUTES = 30
 EVERY_MAX_MINUTES = 7 * 24 * 60
 # Top-level names that end a host name only on a private network: never reachable through the
@@ -309,6 +310,72 @@ def _check_url(url: str, path: str, domains: list[str], out: list[str]) -> None:
         out.append(f"{path}: {host} is outside the connector's domains ({', '.join(domains) or 'none'}).")
 
 
+_BRACES = re.compile(r"\{(\d+)(,(\d*))?\}")
+
+
+def _quantifier(p: str, i: int) -> tuple[int, bool] | None:
+    """(length, repeats) of the quantifier at p[i], or None. It repeats when it allows more than one (+, *, {2,}, {1,5})."""
+    if p[i] in "*+":
+        return 1, True
+    if p[i] == "?":
+        return 1, False
+    m = _BRACES.match(p, i)
+    if not m:
+        return None
+    unbounded = m.group(2) is not None and m.group(3) == ""
+    top = int(m.group(3)) if m.group(3) else int(m.group(1))
+    return m.end() - i, unbounded or top > 1
+
+
+def slow_pattern(p: str) -> bool:
+    """A pattern that can take exponential time on a hostile input: a group that repeats and itself repeats or chooses
+    between options ((a+)+, (a|a)*, (a*)*). Found by the pattern's structure (groups, quantifiers), not by a list of
+    patterns. Conservative: a repeated group that chooses is refused even when its options do not overlap."""
+    stack: list[list[bool]] = []
+    cur = [False, False]                       # [repeats inside, chooses inside] of the group being read
+    last: list[bool] | None = None             # the group just closed: a quantifier now applies to it
+    i = 0
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            i, last = i + 2, None
+        elif c == "[":
+            i += 1
+            while i < len(p) and p[i] != "]":
+                i += 2 if p[i] == "\\" else 1
+            i, last = i + 1, None
+        elif c == "(":
+            stack.append(cur)
+            cur, last = [False, False], None
+            i += 1
+            if p.startswith("?", i):
+                i += 2
+                if p[i - 1:i] == "<" and p[i:i + 1] not in ("=", "!"):
+                    i = p.find(">", i) + 1 or len(p)
+        elif c == ")":
+            closed, cur = cur, (stack.pop() if stack else [False, False])
+            cur[0] = cur[0] or closed[0]
+            i, last = i + 1, closed
+        elif c == "|":
+            cur[1] = True
+            i, last = i + 1, None
+        else:
+            q = _quantifier(p, i) if c in "*+?{" else None
+            if q is None:
+                i, last = i + 1, None
+                continue
+            size, repeats = q
+            if repeats:
+                if last is not None and (last[0] or last[1]):
+                    return True
+                cur[0] = True
+            i += size
+            if p[i:i + 1] in ("?", "+"):
+                i += 1
+            last = None
+    return False
+
+
 # ── the rules a schema cannot say ────────────────────────────────────────────────────────────────
 def _every_minutes(every: str) -> int | None:
     m = _EVERY.match(every)
@@ -318,6 +385,18 @@ def _every_minutes(every: str) -> int | None:
 def _marked(props: dict, annotation: str) -> list[str]:
     """The top-level fields the schema marks with `annotation` (x-catalog, x-custom, x-engine)."""
     return [k for k, p in props.items() if p.get(annotation)]
+
+
+def namespace_for(cid: str) -> str:
+    """The memory namespace a connector owns: cx_ and its id, dashes as underscores."""
+    return "cx_" + cid.replace("-", "_")
+
+
+def group_reason(cid: str) -> str:
+    """Why a memory.group other than the connector's own is refused (the same words in connector-def.js). The group
+    is what the memory removal, the sources page and the feeder's state are keyed by: a connector writing into
+    another's would be removed, shown and fed as that one."""
+    return f"memory.group must be {namespace_for(cid)}: a connector's memory namespace is cx_ and its own id."
 
 
 def _rules(d: dict, custom: bool, props: dict, templates: list[tuple[str, str]], out: list[str]) -> None:
@@ -337,6 +416,10 @@ def _rules(d: dict, custom: bool, props: dict, templates: list[tuple[str, str]],
         for key in _marked(props, "x-custom"):
             if d.get(key):
                 out.append(f"{key} is for the owner's own connectors only.")
+
+    group = (d.get("memory") or {}).get("group")
+    if group is not None and group != namespace_for(d["id"]):
+        out.append(group_reason(d["id"]))
 
     if kind != "fetch":
         for key in _marked(props, "x-engine"):
@@ -373,6 +456,13 @@ def _rules(d: dict, custom: bool, props: dict, templates: list[tuple[str, str]],
                 except re.error as e:
                     where = f"auth[{i}].field.pattern" if "field" in a else f"auth[{i}].fields[{j}].pattern"
                     out.append(f"{where} is not a regular expression ({e}).")
+                    continue
+                where = f"auth[{i}].field.pattern" if "field" in a else f"auth[{i}].fields[{j}].pattern"
+                if len(f["pattern"]) > PATTERN_MAX:
+                    out.append(f"{where} is longer than {PATTERN_MAX} characters.")
+                elif slow_pattern(f["pattern"]):
+                    out.append(f"{where} could take very long to check: a part that repeats must not itself repeat or "
+                               f"choose between options (it is {json.dumps(f['pattern'][:80], ensure_ascii=False)}).")
     if "link" in d:
         url_host(d["link"]["url"], "link.url", out)
 

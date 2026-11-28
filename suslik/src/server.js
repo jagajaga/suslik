@@ -36,7 +36,8 @@ import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
 import { registerLive } from './live.js';
 import { registerSecrets } from './secrets.js';
-import { registerConnect, registerGoogleCallback } from './connect.js';
+import { ConnectError, registerConnect, registerGoogleCallback } from './connect.js';
+import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
 import { registerCompression } from './compress.js';
 import { Idempotency, registerIdempotency } from './idempotency.js';
 import { registerConditionalGet } from './conditional.js';
@@ -174,7 +175,7 @@ export function buildInternalServer ({ auth, bridge, pairing = null, files = nul
 // A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
 // both in the request line and in any message that quotes the URL (a 404 names the route it did not find). So does
 // Google's answer to "Link account" (its code).
-const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/google\/callback)\?\S*/g;
+const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/callback)\?\S*/g;
 const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
 function loggerOptions (log) {
   if (!log) return false;
@@ -191,7 +192,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -342,6 +343,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // Google's answer to "Link account" (connect.js): the browser that approved has no session; the sign-in's state is the proof.
   registerGoogleCallback(app, connect);
+  // A connector's OAuth sign-in comes back here, the same way (connectors.js).
+  registerConnectorCallback(app, connectors);
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {
@@ -786,6 +789,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerSecrets(api, secrets);
     // Settings ▸ Connections (connect.js): sign-ins and module switches through the stack's connector.
     registerConnect(api, connect);
+    // The connector framework's routes (connectors.js): proposals, sign-in, off, memory, a pasted token.
+    registerConnectors(api, connectors);
 
     // Read aloud with ElevenLabs (tts.js): audio streamed as it is made, cached per text and voice.
     if (tts) registerTts(api, tts);
@@ -1066,7 +1071,7 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
@@ -1077,6 +1082,7 @@ export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = 
     if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
   });
   app.setErrorHandler((err, req, reply) => {
+    if (err instanceof ConnectError) return reply.code(err.status).send({ error: err.message, code: err.code, ...err.extra });
     if (err instanceof InboxError || err instanceof BridgeError || err instanceof NewThreadError) return reply.code(err.status).send({ error: err.message });
     if (err.validation || err.statusCode === 400) return reply.code(400).send({ error: err.message });
     if (err.statusCode === 413) return reply.code(413).send({ error: 'Too large' });
@@ -1085,6 +1091,8 @@ export function buildBotServer ({ inbox, token, deliver, bridge = null, cards = 
   });
   // The owner's notifications (the bot is his). Bigger body than the rest: a 20 000-character body and a full card.
   app.post('/internal/notify', { bodyLimit: 256 * 1024 }, async (req) => botNotify({ inbox, bridge, deliver, log }, 1, req.body));
+  // The assistant proposes connectors (never approves one: no such route here); the owner gets an Inbox item.
+  registerBotConnectors(app, connectors, (body) => botNotify({ inbox, bridge, deliver, log }, 1, body));
   // suslik-cards plugin: the bot's suslik_card tool, and taps on a card's Telegram copy.
   app.post('/internal/cards', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');

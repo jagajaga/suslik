@@ -1,0 +1,13 @@
+{
+  "id": "flights",
+  "version": 1,
+  "order": 40,
+  "kind": "keys",
+  "title": "Flight prices",
+  "blurb": "Live flight prices and the cheapest days to fly.",
+  "reads": "Searches flights for you; books nothing.",
+  "multiple": false,
+  "keys": ["SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],
+  "steps": ["Get a SerpApi key (serpapi.com) for live prices, a Travelpayouts token for the cheapest days, or both.",
+            "Set them in Settings ▸ Secrets."]
+}

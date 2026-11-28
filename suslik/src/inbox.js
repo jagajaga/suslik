@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { nowSec } from './db.js';
 
 const KINDS = /^[a-z][a-z0-9_.-]{0,31}$/;
-const TARGET = /^(suslik:\/\/(chats|chat\/\d+(\?message=\d+)?|meeting\/[^/?#\s]+|person\/[^/?#\s]+|note\/[^?#\s]+|inbox(\/[^/?#\s]+)?)|https:\/\/\S+)$/;
+const TARGET = /^(suslik:\/\/(chats|chat\/\d+(\?message=\d+)?|meeting\/[^/?#\s]+|connector-proposal\/p[a-f0-9]{16}|person\/[^/?#\s]+|note\/[^?#\s]+|inbox(\/[^/?#\s]+)?)|https:\/\/\S+)$/;
 
 export class InboxError extends Error {
   constructor (status, message) { super(message); this.status = status; }

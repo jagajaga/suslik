@@ -233,3 +233,48 @@ def test_the_owners_cap_from_the_app_wins_over_the_setups_and_is_read_every_time
     assert mi.cap_of({**SUB, "MEMORY_IMPORT_CAP": "20%", "SUBSCRIPTION_FEEDER_SHARE_7D": "0.20"}) == {"share": 0.35}
     f.write_text("not json")
     assert mi.cap_of({**SUB, "MEMORY_IMPORT_CAP": "20%"}) == {"share": 0.2}                      # a broken file: the setup's
+
+
+# ---------------------------------------------------------------------------- the connectors' episodes
+
+def _registry(tmp_path, monkeypatch, entries):
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps(entries))
+    monkeypatch.setenv("CONNECTORS_REGISTRY", str(path))
+
+
+def _entry(cid, on, ns=None):
+    return {"id": cid, "title": cid.title(), "on": True, "memory_on": on, "namespace": ns or "cx_" + cid.replace("-", "_"),
+            "source": cid if cid == "garmin" else "cx-" + cid, "kind": "catalog"}
+
+
+def test_connectors_with_memory_on_are_sources_of_the_import(tmp_path, monkeypatch):
+    _registry(tmp_path, monkeypatch, [_entry("oura", True), _entry("my-weather", False), _entry("garmin", True),
+                                      {"id": "../x", "title": "X", "namespace": "cx_x", "memory_on": True}, "junk"])
+    s = {**KEY, "MODULES": "suslik,telegram"}
+    assert mi.sources_on(s) == ["telegram", "cx-oura", "garmin"]          # off ones and bad entries are not sources
+    assert mi.sources_on({**KEY, "MODULES": "telegram"}) == ["telegram"]   # the connectors come with the suslik module
+    mi.record(tmp_path, "cx-oura", left=40, in_graph=10, now=NOON)
+    mi.record(tmp_path, "cx-my-weather", left=99, now=NOON)               # counted before it was switched off: not shown
+    st = mi.status(s, tmp_path, NOON)
+    assert st["sources"] == [{"id": "cx-oura", "total": 50, "done": 10}]
+    assert st["episodes"] == {"total": 50, "done": 10, "left": 40} and st["state"] == "importing"
+    assert mi.job_of("cx-oura") == "connectors-feed" and mi.job_of("telegram") == "telegram-incremental"
+
+
+def test_a_connector_counts_toward_the_same_cap_and_pauses_with_it(tmp_path, monkeypatch):
+    _registry(tmp_path, monkeypatch, [_entry("oura", True)])
+    s = {**KEY, "MODULES": "suslik", "MEMORY_IMPORT_CAP": "1/day"}
+    mi.record(tmp_path, "cx-oura", left=500, now=NOON)
+    wins = mi.windows(s, NOON)
+    assert mi.reserve(tmp_path, wins, 1.0)[0] == 1.0                      # the whole day's dollar taken...
+    mi.settle(tmp_path, wins, 1.0, 1.0)                                   # ...and spent on connector episodes
+    st = mi.status(s, tmp_path, NOON)
+    assert st["state"] == "paused" and st["paused_reason"] == "cap" and st["sources"][0]["id"] == "cx-oura"
+
+
+def test_the_connectors_command_lists_only_those_with_memory_on(tmp_path, monkeypatch):
+    _registry(tmp_path, monkeypatch, [_entry("oura", True), _entry("my-weather", False), _entry("garmin", True)])
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "memory_import.py"), "connectors"],
+                       capture_output=True, text=True, env=dict(os.environ, CONNECTORS_REGISTRY=str(tmp_path / "registry.json")))
+    assert r.stdout.split("\n")[:-1] == ["oura cx-oura", "garmin garmin"], r.stderr

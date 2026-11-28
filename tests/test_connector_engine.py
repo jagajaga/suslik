@@ -494,6 +494,7 @@ def test_a_hostile_transform_that_copies_the_secret_into_a_body_fails_the_run(wo
     defn = tmp_path / "oura.json"
     d = json.loads(OURA_DEF.read_text())
     d["id"] = "my-oura"
+    d.pop("order")                                                    # a catalog-only key
     d["auth"] = [a for a in d["auth"] if a["kind"] != "oauth2"]       # custom connectors paste a token
     d["memory"] = {"group": "cx_my_oura", "kind": "health"}
     d.pop("episodes"), d.pop("facts"), d.pop("brief")

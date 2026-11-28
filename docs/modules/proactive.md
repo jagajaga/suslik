@@ -4,7 +4,7 @@ The assistant writes to you first:
 
 | Job | What |
 |---|---|
-| `proactive-brief` | a morning brief: today's meetings, who each guest is and when you last talked, open promises with them, what is due. At `brief.time` (08:30) in your time zone, or the evening before an early start. Nothing on an empty day |
+| `proactive-brief` | a morning brief: today's meetings, who each guest is and when you last talked, open promises with them, what is due, and a Health line (sleep, readiness) from a connected Oura or Garmin whose memory is on, if under 36 hours old. At `brief.time` (08:30) in your time zone, or the evening before an early start. Nothing on an empty day (a Health line alone is enough for a brief) |
 | `proactive-promises` | finds promises you made in recent private chats and action items of recorded meetings, and tracks them |
 | `proactive-nudges` | once a week, up to three people you used to talk to regularly and have gone quiet with |
 

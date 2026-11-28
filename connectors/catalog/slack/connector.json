@@ -1,0 +1,13 @@
+{
+  "id": "slack",
+  "version": 1,
+  "order": 10,
+  "kind": "mcp",
+  "title": "Slack",
+  "blurb": "Search and read your Slack; it writes only after you approve the text.",
+  "reads": "Reads the channels and messages your Slack account can see.",
+  "multiple": true,
+  "steps": ["Open the link: Slack makes a small app for your workspace from Suslik's manifest.",
+            "Install it to your workspace.",
+            "In OAuth & Permissions, copy the User OAuth Token (xoxp-…) and paste it here."]
+}

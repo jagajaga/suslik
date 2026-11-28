@@ -3,7 +3,7 @@
 // plain node:http servers on 127.0.0.1. They implement what the setup page and the harness call,
 // and each has "misbehave" knobs so every contract check can be shown to fail. Tests read `state`.
 import http from 'node:http';
-import {createPublicKey, randomBytes, verify} from 'node:crypto';
+import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
 import {MARKER_KEY_NAME} from '../lib/hcloud.mjs';
 import {totp} from '../lib/totp.mjs';
 
@@ -98,6 +98,9 @@ export function defaultResult(url) {
 //   secretShowsValue   the secrets overview answers a key's value
 //   moduleNotIdempotent switching a module to the state it is in starts a new switch
 //   moduleSwitchFails  every module switch ends failed
+//   connectorStale     approving a connector answers 409 stale
+//   connectorNoEpisodes an approved connector's source never gets an episode
+//   connectorSourceLate its source answers 404 (the registry has not listed it yet) for the first 150 ms after memory is switched on
 //   telegramNoLink     the Telegram sign-in's QR code comes without its tg://login link
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
 // after start), `state.failed` ({step, message, log_tail}: that step fails, setup is not done),
@@ -267,6 +270,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
   const cx = state.connect = {
     modules: new Set(), keys: {OPENAI_API_KEY: 'sk-e2e-dry-openai-00000000000000000000'}, changed: {}, busy: null, failed: {}, login: null,
     devices: [], changes: new Map(), nonces: new Set(), switches: 0,
+    proposals: new Map(), connectors: new Map(), // a keyless custom connector: proposal id -> {definition, digest}; id -> {on, memory, episodes}
   };
   const deviceOf = (req) => {
     const t = bearer(req);
@@ -293,7 +297,12 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       return {id, title: id, blurb: '', kind: 'toggle', state, detail: cx.failed[id] ?? '', needs, needsKeys: needs.map((key) => ({key, label: KEY_LABELS[key] ?? 'key'})), module, accounts: [], login, history};
     });
   }
-  const overview = () => ({connections: connections(), busy: cx.busy ? {id: cx.busy.id, message: 'Switching…', at: 1} : null});
+  const moreConnectors = () => [...cx.connectors].map(([id, c]) => ({
+    id, title: c.title, source: 'custom', on: c.on, auth: [{kind: 'none', label: 'No sign-in'}], memory: {on: c.memory, episodes: c.episodes, ready: 0},
+    lastRun: null, needsSignin: false, summary: summaryOf(c.definition), digest: c.digest, state: c.on ? 'connected' : 'off',
+  }));
+  const summaryOf = (d) => ({fetches: d.fetch.map((f) => f.id), domains: d.domains, every: 'every 6 hours', stores: [d.memory.kind], needs: [], script: null});
+  const overview = () => ({connections: connections(), more: {connectors: moreConnectors(), custom: [], customAvailable: true, proposals: [...cx.proposals].map(([id, p]) => ({id, title: p.definition.title, state: 'new', at: 1}))}, busy: cx.busy ? {id: cx.busy.id, message: 'Switching…', at: 1} : null});
   function switchModule(id, on) {
     cx.switches += 1;
     cx.busy = {id};
@@ -317,6 +326,29 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       if (b.on && needs.length) return send(res, 400, {error: 'needs keys', code: 'needs_keys', needs});
       if (cx.modules.has(MODULE_OF[id]) !== b.on || mb().moduleNotIdempotent) switchModule(id, b.on);
       return send(res, 200, connections().find((c) => c.id === id));
+    }
+    if (path === '/api/v1/connect/proposals' && req.method === 'POST') {
+      const d = typeof b.definition === 'string' ? JSON.parse(b.definition) : b.definition;
+      if (!d?.id || !Array.isArray(d.domains) || !Array.isArray(d.fetch)) return send(res, 422, {error: 'invalid', code: 'invalid', reasons: ['not a connector definition']});
+      const id = randomBytes(8).toString('hex');
+      const digest = createHash('sha256').update(JSON.stringify(d)).digest('hex');
+      cx.proposals.set(id, {definition: d, digest});
+      return send(res, 200, {id, digest, title: d.title});
+    }
+    const prop = path.match(/^\/api\/v1\/connect\/proposals\/([a-f0-9]+)$/);
+    if (prop && req.method === 'GET') {
+      const p = cx.proposals.get(prop[1]);
+      if (!p) return send(res, 404, {error: 'unknown', code: 'unknown'});
+      return send(res, 200, {id: prop[1], digest: p.digest, title: p.definition.title, summary: summaryOf(p.definition), definition: p.definition, transform: null});
+    }
+    const more = path.match(/^\/api\/v1\/connect\/more\/([a-z0-9-]+)$/);
+    if (more && req.method === 'PUT') {
+      const c = cx.connectors.get(more[1]);
+      if (!c) return send(res, 404, {error: 'unknown', code: 'unknown'});
+      if (b.on === true) return send(res, 400, {error: 'signed', code: 'signed_required'});
+      if (b.on === false) c.on = false;
+      if (typeof b.memory === 'boolean') { c.memory = b.memory; if (b.memory) c.memoryAt = Date.now(); }
+      return send(res, 200, moreConnectors().find((x) => x.id === more[1]));
     }
     if (path === '/api/v1/connect/telegram/login') {
       if (req.method === 'POST') {
@@ -376,10 +408,26 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       cx.devices.push({id: cx.devices.length + 1, name: String(p.args.name), key: b.key});
       return done(true, 'This device is set up.');
     }
-    if (p.op !== 'secret.set' && p.op !== 'secret.clear') return send(res, 400, {error: 'unknown op', code: 'unknown_op'});
+    const connectorOp = p.op === 'connector.approve' || p.op === 'connector.delete';
+    if (p.op !== 'secret.set' && p.op !== 'secret.clear' && !connectorOp) return send(res, 400, {error: 'unknown op', code: 'unknown_op'});
     if (!b.sig && !mb().secretUnsignedOk) return send(res, 401, {error: 'confirm first', code: 'step_up_required'});
     if (b.sig && !cx.devices.some((d) => d.key === b.key)) return send(res, 401, {error: 'not set up', code: 'device_not_enrolled'});
     if (b.sig && !signed()) return send(res, 401, {error: 'bad signature', code: 'step_up_invalid'});
+    if (connectorOp) {
+      if (b.secret !== undefined || p.args.secretHash !== undefined) return send(res, 400, {error: 'a keyless connector takes no secret', code: 'bad_secret'});
+      if (p.op === 'connector.approve') {
+        const prop = cx.proposals.get(p.args.id);
+        if (mb().connectorStale || !prop || prop.digest !== p.args.digest) return send(res, 409, {error: 'changed since you read it', code: 'stale'});
+        cx.proposals.delete(p.args.id);
+        cx.connectors.set(prop.definition.id, {definition: prop.definition, digest: prop.digest, title: prop.definition.title, on: true, memory: false, episodes: 0});
+      } else {
+        if (!cx.connectors.delete(p.args.id)) return done(false, 'No such connector');
+      }
+      cx.nonces.add(p.nonce);
+      const s = {id: p.id, state: 'done', ok: true, message: 'Done.', at: 1};
+      cx.changes.set(p.id, s);
+      return send(res, 200, s);
+    }
     if (!KEY_LABELS[p.args.key]) return done(false, 'No such secret');
     if (p.op === 'secret.set') cx.keys[p.args.key] = String(p.args.value);
     else delete cx.keys[p.args.key];
@@ -397,6 +445,18 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       return send(res, 200, s);
     }
     return send(res, 404, {error: 'not found'});
+  }
+  // the memory source of a connector (cx-<id>): feeding it (or the schedule, soon after) puts its episodes in
+  function memorySources(req, res, path, body) {
+    const m = path.match(/^\/api\/v1\/memory\/sources\/(cx-[a-z0-9-]+)(\/feed-now)?$/);
+    const c = m && cx.connectors.get(m[1].slice(3));
+    if (!c || (mb().connectorSourceLate && Date.now() - (c.memoryAt ?? 0) < 150)) return send(res, 404, {error: 'unknown', code: 'unknown'});
+    if (m[2]) {
+      if (req.method !== 'POST' || !c.memory) return send(res, 409, {error: 'switched off', code: 'conflict'});
+      if (!mb().connectorNoEpisodes) setTimeout(() => { c.episodes = 7; }, 60);
+      return send(res, 200, {});
+    }
+    return send(res, 200, {id: m[1], label: c.title, kind: 'other', status: c.memory ? 'ok' : 'off', episodes: c.episodes, memory: {on: c.memory, canFeedNow: c.memory}});
   }
   const memoryImport = () => (mb().importOnByDefault
     ? {state: 'importing', ai: 'api-key', cap: null, sources: [{id: 'telegram', total: 40, done: 12}], episodes: {total: 40, done: 12, left: 28}, estimate: {seconds: null, usd: null}, spent: null, paused_until: null, paused_reason: null, updated: 1}
@@ -449,6 +509,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
           const tg = mb().importOnByDefault ? 12 : 0;
           return send(res, 200, {view: 'health', sources: [{id: 'telegram', episodes: tg}, {id: 'assistant', episodes: 3}], warnings: []});
         }
+        if (path.startsWith('/api/v1/memory/sources/')) return memorySources(req, res, path, body);
         if (path === '/api/v1/memory-import' && req.method === 'GET') return send(res, 200, memoryImport());
         if (path.startsWith('/api/v1/connect')) return connect(req, res, path, body);
         if (path.startsWith('/api/v1/secrets')) return secrets(req, res, path, body);

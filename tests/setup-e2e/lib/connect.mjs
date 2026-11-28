@@ -12,11 +12,15 @@
 //   moduleToggle    meeting notes: refused while its keys are missing (needs_keys); with stand-in keys set by signed
 //                   changes, switched on, on again (answered at once, no new switch), off, off again; the stand-in
 //                   keys are cleared after
+//   connectorCustom a keyless custom connector (the Open-Meteo example, as `my-weather`) is proposed as the owner, read
+//                   on its approval sheet, approved by a signed change, its memory switched on, and waited for until
+//                   its episodes are in; then it is switched off and deleted with what it put in memory
 //   telegramLogin   the Telegram account sign-in reaches Telegram's tg://login link and its QR code; it is cancelled,
 //                   never confirmed, and the module the sign-in switched on is switched back off
 //
 // What needs a third-party account stays with the unit tests (suslik/test/connect.test.js, tests/test_connector.py):
 // the Google consent and code, the WhatsApp token, the Tailscale sign-in, and the bot's real messages.
+import {readFileSync} from 'node:fs';
 import {generateKeyPairSync, randomBytes, randomInt, sign} from 'node:crypto';
 import {context} from './checks.mjs';
 import {totp} from './totp.mjs';
@@ -31,7 +35,7 @@ const TRANSIENT = new Set([0, 502, 503, 504]);   // the gateway restarts when me
 const HISTORY_SOURCES = ['telegram', 'groups', 'whatsapp', 'wagroups', 'email'];
 
 // Timings, all overridable (a dry run passes small ones).
-const DEFAULTS = {pollMs: 2000, applyTimeoutMs: 4 * 60_000, switchTimeoutMs: 15 * 60_000, loginTimeoutMs: 10 * 60_000};
+const DEFAULTS = {pollMs: 2000, applyTimeoutMs: 4 * 60_000, switchTimeoutMs: 15 * 60_000, loginTimeoutMs: 10 * 60_000, importTimeoutMs: 20 * 60_000, importPollMs: 30_000, sourceTimeoutMs: 5 * 60_000};
 
 /** The paired owner device: its token and, once set up, its change-signing key. */
 export function ownerDevice(serverUrl, token, owner) {
@@ -76,7 +80,7 @@ function client(check, dev, opts = {}) {
     return r.body;
   }
   // GET `p` until `test(body)` returns something; a server restarting (no answer, 502-504) is waited out
-  async function until(what, p, test, timeoutMs) {
+  async function until(what, p, test, timeoutMs, pollMs = t.pollMs) {
     const deadline = Date.now() + timeoutMs;
     let last = null;
     for (;;) {
@@ -89,7 +93,7 @@ function client(check, dev, opts = {}) {
         c.fail(`${what}: GET ${p} answered ${said(r)}`);
       }
       if (Date.now() > deadline) c.fail(`${what}: not after ${Math.round(timeoutMs / 1000)} s${last ? ` (last: ${describe(last)})` : ''}`);
-      await sleep(t.pollMs);
+      await sleep(pollMs);
     }
   }
   return {...c, t, req, must, until, said};
@@ -298,6 +302,103 @@ export async function telegramLogin(dev, opts = {}) {
         return !o.busy && x && x.state !== 'switching' && x.module?.on === false ? x : null;
       }, C.t.switchTimeoutMs);
     }
+  } catch (e) {
+    failure ??= e;
+  }
+  if (failure) throw failure;
+}
+
+// --- a custom connector ----------------------------------------------------------------------------------------
+
+export const CONNECTOR_ID = 'my-weather';
+const CONNECTOR_SOURCE = `cx-${CONNECTOR_ID}`;
+const DEFINITION = JSON.parse(readFileSync(new URL('../fixtures/open-meteo.json', import.meta.url), 'utf8'));
+const moreOf = (overview, id) => overview.more?.connectors?.find((x) => x.id === id);
+
+export async function connectorCustom(dev, opts = {}) {
+  const C = client('connectorCustom', dev, opts);
+  const log = opts.log ?? (() => {});
+  // every failure names the step it happened in
+  const step = async (name, fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e?.name === 'CheckFailed') C.fail(`step "${name}": ${e.detail.replace(/^[^:]*: /, '')}`);
+      throw e;
+    }
+  };
+  const overview = () => C.must('GET', '/api/v1/connect');
+  if (moreOf(await step('start', overview), CONNECTOR_ID)) C.fail(`step "start": ${CONNECTOR_ID} is installed before the test added it`);
+  await step('enroll', () => enroll(C, dev));
+
+  const proposal = await step('propose', async () => {
+    const p = await C.must('POST', '/api/v1/connect/proposals', {definition: DEFINITION});
+    if (typeof p.id !== 'string' || !/^[0-9a-f]{64}$/.test(String(p.digest))) C.fail('the proposal came without an id and a sha256 digest');
+    return p;
+  });
+  await step('read the approval sheet', async () => {
+    const sheet = await C.must('GET', `/api/v1/connect/proposals/${encodeURIComponent(proposal.id)}`);
+    if (sheet.digest !== proposal.digest) C.fail('the approval sheet carries another digest than the proposal');
+    if (!sheet.summary?.domains?.includes('api.open-meteo.com')) C.fail('the summary does not list api.open-meteo.com');
+    if (sheet.summary.needs?.length) C.fail(`the summary says it needs ${sheet.summary.needs.length} thing(s), a keyless connector needs nothing`);
+  });
+  // a keyless connector: neither secret nor secretHash
+  await step('approve', () => change(C, dev, 'connector.approve', {id: proposal.id, digest: proposal.digest}));
+  await step('wait for it to be on', () => C.until('the connector to be on', '/api/v1/connect', (o) => {
+    const x = moreOf(o, CONNECTOR_ID);
+    return x?.on === true ? x : null;
+  }, C.t.applyTimeoutMs));
+
+  let failure = null;
+  try {
+    await step('switch memory on', () => C.must('PUT', `/api/v1/connect/more/${CONNECTOR_ID}`, {memory: true}));
+    // The connector service lists the source in registry.json a moment after memory is switched on, and the server
+    // reads that file: until then the source is unknown (404) and "feed now" has nothing to feed. Both are waited out
+    // for a while (sourceTimeoutMs); "feed now" is sent again on each poll until it is accepted (some servers have none
+    // for a connector's source, and then the schedule does the feeding). The episodes get the whole import deadline.
+    await step('wait for episodes', async () => {
+      const started = Date.now();
+      const sourcePath = `/api/v1/memory/sources/${CONNECTOR_SOURCE}`;
+      let appeared = false;
+      let fed = false;
+      let last = null;
+      for (;;) {
+        if (!fed) {
+          const f = await C.req('POST', `${sourcePath}/feed-now`, {});
+          fed = f.status >= 200 && f.status < 300;
+        }
+        const r = await C.req('GET', sourcePath);
+        if (r.status === 200 && r.body && typeof r.body === 'object') {
+          appeared = true;
+          last = r.body;
+          log(`connector-custom: ${last.episodes ?? 0} episode(s) after ${Math.round((Date.now() - started) / 1000)} s`);
+          if (last.episodes > 0) return last;
+        } else if (r.status === 404 && !appeared) {
+          if (Date.now() - started > C.t.sourceTimeoutMs) C.fail(`the source ${CONNECTOR_SOURCE} is still unknown after ${Math.round(C.t.sourceTimeoutMs / 1000)} s`);
+        } else if (!TRANSIENT.has(r.status)) {
+          C.fail(`episodes to be imported: GET ${sourcePath} answered ${C.said(r)}`);
+        }
+        if (Date.now() - started > C.t.importTimeoutMs) {
+          C.fail(`episodes to be imported: not after ${Math.round(C.t.importTimeoutMs / 1000)} s${last ? ` (last: ${describe(last)})` : ''}`);
+        }
+        await sleep(C.t.importPollMs);
+      }
+    });
+    await step('switch off', async () => {
+      await C.must('PUT', `/api/v1/connect/more/${CONNECTOR_ID}`, {on: false});
+      const x = moreOf(await overview(), CONNECTOR_ID);
+      if (!x) C.fail('the connector is gone from the overview after it was switched off');
+      if (x.on !== false) C.fail('the connector still shows on after it was switched off');
+    });
+  } catch (e) {
+    failure = e;
+  }
+  // also after a failure above: the test's own connector and what it put in memory must not stay
+  try {
+    await step('delete', async () => {
+      await change(C, dev, 'connector.delete', {id: CONNECTOR_ID, data: 'forget'});
+      if (moreOf(await overview(), CONNECTOR_ID)) C.fail('the connector is still installed after it was deleted');
+    });
   } catch (e) {
     failure ??= e;
   }

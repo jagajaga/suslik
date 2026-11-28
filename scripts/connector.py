@@ -24,6 +24,16 @@ suslik/docs/API.md "Connections".
     DELETE /v1/more/<id>?account=<label>   disconnect it (one Slack workspace)
     POST   /v1/custom {name, url, header, value}   add the owner's own MCP server for the assistant
     DELETE /v1/custom/<id>              remove it
+    GET    /v1/connectors               the catalog and his own connectors, and the proposals waiting (scripts/connectors_registry.py)
+    POST   /v1/connectors/proposals {definition, transform?, by}   keep a proposal (validated; {id, digest})
+    GET    /v1/connectors/proposals/<id>   the approval sheet's detail: summary built from the definition, digest
+    DELETE /v1/connectors/proposals/<id>   reject it
+    POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it
+    PUT    /v1/connectors/<id> {on, digest?} | {memory}   off (unsigned) / on (with the installed digest) / memory switch
+    DELETE /v1/connectors/<id> ?data=keep|forget   delete one of his own connectors
+    POST   /v1/connectors/<id>/oauth {device, redirect}   the sign-in address to open; POST /v1/connectors/oauth/finish
+                                           {state, code, device?} when the service sends the owner back
+    POST   /v1/connectors/<id>/token {token}   a pasted token, sealed in the connector vault
     POST   /v1/google/client {id, clientId, clientSecret, type, callback, by}   the OAuth client, once Google
                                            confirmed the pair; then which redirect addresses it has
     POST   /v1/google/redirects {callback}  check the client's redirect addresses again
@@ -91,6 +101,8 @@ KEYS: list[tuple[str, str, str]] = [
     ("TG_API_ID", "Telegram api_id", "Your Telegram application: contacts and media in the Telegram backup"),
     ("TG_API_HASH", "Telegram api_hash", "The hash that comes with your Telegram api_id"),
     ("DEEPSEEK_API_KEY", "DeepSeek API key", "Reads facts out of imported chats and mail for less"),
+    ("OURA_CLIENT_ID", "Oura client ID", "Your own Oura API application: the Oura connector signs in through it"),
+    ("OURA_CLIENT_SECRET", "Oura client secret", "The secret that comes with the Oura client ID"),
     ("TELEGRAM_BOT_TOKEN", "Telegram bot token", "From @BotFather; Settings ▸ Connections ▸ Telegram bot checks it"),
 ]
 KEY_NAMES = [k for k, _, _ in KEYS]
@@ -1531,6 +1543,59 @@ def make_handler(conn: Connector, token: callable):
                 raise Refused(400, "bad_request", "bad request") from None
             return v if isinstance(v, dict) else {}
 
+        def _connectors(self, method: str, rest: list[str]) -> dict:
+            """/v1/connectors/...: the registry's routes; bodies are checked here, the registry checks the rest."""
+            reg = conn.more.registry
+            if method == "GET" and not rest:
+                return conn.more.state()
+            if rest[:1] == ["proposals"]:
+                if method == "POST" and len(rest) == 1:
+                    b = self._body()
+                    if not isinstance(b.get("definition"), str):
+                        raise Refused(400, "bad_request", "definition is the connector.json text")
+                    return reg.propose(b["definition"], b.get("transform"), str(b.get("by") or "assistant"))
+                if method == "GET" and len(rest) == 2:
+                    return reg.proposal(rest[1])
+                if method == "DELETE" and len(rest) == 2:
+                    reg.reject(rest[1])
+                    return {"ok": True}
+            elif rest == ["oauth", "finish"] and method == "POST":
+                b = self._body()
+                device = b.get("device")
+                if not isinstance(b.get("state"), str) or not isinstance(b.get("code"), str) or not (device is None or isinstance(device, str)):
+                    raise Refused(400, "bad_request", "state and code are text")
+                return {"ok": True, "id": reg.oauth_finish(b["state"], b["code"], device)}
+            elif len(rest) == 1 and method == "PUT":
+                b = self._body()
+                if isinstance(b.get("on"), bool) and "memory" not in b:
+                    reg.set_on(rest[0], b["on"], b.get("digest") if isinstance(b.get("digest"), str) else None)
+                elif isinstance(b.get("memory"), bool) and "on" not in b:
+                    reg.set_memory(rest[0], b["memory"], str(b.get("by") or "app"))
+                else:
+                    raise Refused(400, "bad_request", "send on (true or false) or memory (true or false)")
+                return next(c for c in conn.more.state()["connectors"] if c["id"] == rest[0])
+            elif len(rest) == 1 and method == "DELETE":
+                data = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("data", ["keep"])[0]
+                reg.delete(rest[0], data)
+                return {"ok": True}
+            elif len(rest) == 2 and method == "POST" and rest[1] == "approve":
+                b = self._body()
+                if not isinstance(b.get("digest"), str) or not isinstance(b.get("secret", ""), (str, type(None))):
+                    raise Refused(400, "bad_request", "digest is text; secret is text")
+                pid = rest[0]
+                cid = reg.connector_of(pid)
+                reg.approve(pid, b["digest"], b.get("secret"))
+                return {"ok": True, "id": cid}
+            elif len(rest) == 2 and method == "POST" and rest[1] == "oauth":
+                b = self._body()
+                if not isinstance(b.get("device"), str) or not isinstance(b.get("redirect"), str):
+                    raise Refused(400, "bad_request", "device and redirect are text")
+                return {"url": reg.oauth_start(rest[0], b["device"], b["redirect"])}
+            elif len(rest) == 2 and method == "POST" and rest[1] == "token":
+                reg.set_token(rest[0], self._body().get("token"))
+                return {"ok": True}
+            raise Refused(404, "not_found", "not found")
+
         def _route(self, method: str) -> None:
             want = token()
             got = self.headers.get("authorization", "")
@@ -1576,13 +1641,15 @@ def make_handler(conn: Connector, token: callable):
                     if method == "DELETE":
                         account = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("account", [""])[0]
                         return self._send(200, conn.more.disconnect(parts[2], account))
+                if parts[:2] == ["v1", "connectors"]:
+                    return self._send(200, self._connectors(method, parts[2:]))
                 if parts[:2] == ["v1", "custom"]:
                     if method == "POST" and len(parts) == 2:
                         return self._send(200, conn.more.add_custom(self._body()))
                     if method == "DELETE" and len(parts) == 3:
                         return self._send(200, conn.more.remove_custom(parts[2]))
                 return self._send(404, {"error": "not found", "code": "not_found"})
-            except (Refused, more_mod.Refused) as e:
+            except (Refused, more_mod.Refused, more_mod.registry.Refused) as e:
                 return self._send(e.status, {"error": str(e), "code": e.code, **e.extra})
             except installer.Stop as e:
                 return self._send(502, {"error": str(e).splitlines()[0][:300], "code": "connector_error"})

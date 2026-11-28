@@ -27,11 +27,15 @@ import os
 import re
 import shutil
 import socket
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import connectors_registry as registry  # noqa: E402
 
 PROXY = "connectors-proxy"
 PROXY_URL = f"http://{PROXY}:8000"
@@ -79,31 +83,11 @@ GARMIN_FIELDS = [
 ]
 GARMIN_CODE = [field("code", "Code from Garmin", placeholder="123456", pattern=CODE_RE.pattern, hint="digits")]
 
-# What each connector is, in the order the apps show them. `blurb` says what it adds, `reads` what it can see.
-CATALOG: list[dict] = [
-    {"id": "slack", "title": "Slack", "kind": "form", "multiple": True,
-     "blurb": "Search and read your Slack; it writes only after you approve the text.",
-     "reads": "Reads the channels and messages your Slack account can see.",
-     "steps": ["Open the link: Slack makes a small app for your workspace from Suslik's manifest.",
-               "Install it to your workspace.",
-               "In OAuth & Permissions, copy the User OAuth Token (xoxp-…) and paste it here."]},
-    {"id": "garmin", "title": "Garmin", "kind": "form", "multiple": False,
-     "blurb": "Your sleep, HRV, workouts and a daily health report.",
-     "reads": "Reads your Garmin Connect health data every 30 minutes; changes nothing there.",
-     "steps": ["Sign in with your Garmin Connect email and password.",
-               "If Garmin sends you a code, enter it on the next screen."]},
-    {"id": "fireflies", "title": "Fireflies", "kind": "keys", "multiple": False, "keys": ["FIREFLIES_API_KEY"],
-     "blurb": "Meetings Fireflies recorded become notes.",
-     "reads": "Reads your Fireflies transcripts.",
-     "steps": ["In Fireflies, open Integrations ▸ Fireflies API and copy the API key.", "Set it in Settings ▸ Secrets."]},
-    {"id": "flights", "title": "Flight prices", "kind": "keys", "multiple": False, "keys": ["SERPAPI_KEY", "TRAVELPAYOUTS_TOKEN"],
-     "blurb": "Live flight prices and the cheapest days to fly.",
-     "reads": "Searches flights for you; books nothing.",
-     "steps": ["Get a SerpApi key (serpapi.com) for live prices, a Travelpayouts token for the cheapest days, or both.",
-               "Set them in Settings ▸ Secrets."]},
-]
+# What each connector is, in the order the apps show them: the checkout's connectors/catalog/*/connector.json
+# (scripts/connectors_registry.py). `blurb` says what it adds, `reads` what it can see.
+CATALOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "connectors", "catalog")
+CATALOG: list[dict] = registry.catalog_view(CATALOG_DIR)
 IDS = [c["id"] for c in CATALOG]
-LINKS = {"fireflies": {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"}}
 
 
 # -- talking MCP --------------------------------------------------------------------------------------------------
@@ -271,6 +255,26 @@ class More:
         self.garmin_login = None       # (email, password) of that sign-in: in memory only, until sealed or dropped
         self.problems: dict[str, tuple[str, float]] = {}   # connector -> (why the last try failed, when)
         self._slack = None
+        self.registry = registry.Registry(
+            os.path.join(self.base, "connectors"), CATALOG_DIR, env=registry.orchestrator(
+                os.path.join(self.base, "connectors"), CATALOG_DIR,
+                os.environ.get("CX_VAULT_KEY") or os.path.join(self.base, "secrets", "connector-vault.key")),
+            sources=registry.Sources(settings=self.host.settings), episodes=self.episodes_in_memory)
+
+    def episodes_in_memory(self, source: str) -> int:
+        """How many episodes of a connector's source the feeder has put into memory: the keys of its state file
+        (connectors-feeder-state-<id>.json, `fed`), which the stack mounts read-only (CX_FEEDER_STATE_DIR). 0 when
+        there is no such file (not fed yet, or the state moved aside by a removal)."""
+        folder = os.environ.get("CX_FEEDER_STATE_DIR")
+        cid = source[3:] if source.startswith("cx-") else source
+        if not folder or not registry.orch.ID_RE.fullmatch(cid):
+            return 0
+        try:
+            with open(os.path.join(folder, f"connectors-feeder-state-{cid}.json"), encoding="utf-8") as f:
+                fed = json.load(f).get("fed")
+        except (OSError, ValueError, AttributeError):
+            return 0
+        return len(fed) if isinstance(fed, dict) else 0
 
     # paths
     def slack_dir(self) -> str:
@@ -309,9 +313,13 @@ class More:
         have = self.host.secrets()
         labels = self.conn.key_labels()
         out = []
+        view = {c["id"]: c for c in self.registry.view(have)["connectors"] if c["id"] != registry.GARMIN}
         for spec in CATALOG:
+            if spec["id"] in view:                       # a connector the engine runs, whose sign-in is the registry's (Garmin's is below)
+                out.append(view.pop(spec["id"]))
+                continue
             c = {k: spec[k] for k in ("id", "title", "kind", "blurb", "reads", "multiple")}
-            c.update(state="off", detail="", accounts=[], fields=[], steps=list(spec["steps"]), link=LINKS.get(spec["id"]),
+            c.update(state="off", detail="", accounts=[], fields=[], steps=list(spec["steps"]), link=spec.get("link"),
                      needsKeys=[])
             if spec["id"] == "slack":
                 accounts = [{"label": label, "name": f"{m.get('team') or m.get('team_id') or '?'} ({m.get('user') or m.get('user_id') or '?'})"}
@@ -341,8 +349,10 @@ class More:
             why, at = self.problems.get(spec["id"], ("", 0))
             if why and c["state"] == "off":
                 c.update(state="failed", detail=why)
+            c.update(self.registry.extras(spec["id"]))
             out.append(c)
-        return {"connectors": out, "custom": self.customs(), "customAvailable": True, "customWhy": ""}
+        out += view.values()                             # the owner's own connectors, after the catalog
+        return {"connectors": out, "proposals": self.registry.proposals(), "custom": self.customs(), "customAvailable": True, "customWhy": ""}
 
     def slack_app_link(self) -> str:
         name = (self.host.settings().get("ASSISTANT_NAME") or "Suslik")[:35]
@@ -415,6 +425,8 @@ class More:
             self._slack_link(values)
         elif cid == "garmin":
             self._garmin(values)
+        else:
+            self.registry.set_token(cid, values.get("token"))
         return self.one(cid)
 
     def disconnect(self, cid: str, account: str = "") -> dict:
@@ -442,12 +454,16 @@ class More:
                     self.host.remove(p)
             shutil.rmtree(os.path.join(self.garmin_state(), "tokens"), ignore_errors=True)
             self.host.remove(os.path.join(self.garmin_home(), "on"))
+            self.registry.refresh()
             try:
                 self.vault().forget("garmin")
             except Exception:  # noqa: BLE001 - without its key there is nothing of ours to open, but the blobs go
                 shutil.rmtree(os.path.join(self.garmin_home(), "sealed"), ignore_errors=True)
             self._module("garmin", False)
             self.conn.log("more: garmin disconnected (its synced data is kept)")
+        elif next(c for c in CATALOG if c["id"] == cid)["kind"] == "form":
+            self.registry.disconnect(cid)
+            self.conn.log(f"more: {cid} disconnected (its fetched data is kept)")
         else:
             raise Refused(400, "bad_request", "Clear its key in Settings ▸ Secrets")
         return self.one(cid)
@@ -531,6 +547,7 @@ class More:
             os.close(fd)
         fd = os.open(os.path.join(self.garmin_home(), "on"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         os.close(fd)
+        self.registry.refresh()
 
     def _garmin_follow(self, proc) -> None:
         """Read the helper's lines until it is done, fails, or asks for the emailed code."""

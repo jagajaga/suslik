@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import os
 import re
 import subprocess
@@ -236,13 +237,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/sources.py", "delete_namespaces"): "the graph's node labels (graphiti's schema)",
     ("suslik/src/sources.js", "SPEC"): "the sources' ids, what each offers, and their interface text (docs/API.md Memory sources)",
     ("suslik/src/sources.js", "CONNECTION_TITLE"): "the Connections API's ids and their titles as connect.js shows them (interface text)",
-    ("suslik/src/sources.js", "out"): "a source's setting names and default values (scripts/sources.py DEFAULTS)",
     ("suslik/src/sources.js", "behind.fix"): "a fix's action id and its button label (interface text)",
     ("suslik/src/connect.js", "SPEC"): "the Connections API's ids and field names (docs/API.md) and their interface text (i18n output)",
     ("suslik/src/connect.js", "LOGIN_STATES"): "a sign-in's states as the API names them (docs/API.md Connections)",
     ("scripts/connectors_more.py", "RESERVED"): "HTTP, Gmail, Docker or OpenClaw protocol names",
-    ("scripts/connectors_more.py", "CATALOG"): "the Connections API's ids and field names (docs/API.md) and their interface text (i18n output)",
-    ("scripts/connectors_more.py", "LINKS"): "the Connections API's ids and field names (docs/API.md) and their interface text (i18n output)",
     ("scripts/connectors_more.py", "probe_mcp"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("scripts/connectors_more.py", "More.state.c"): "the Connections API's ids and field names (docs/API.md) and their interface text (i18n output)",
     ("suslik/src/connect.js", "MORE_STATES"): "a connector's states as the API names them (docs/API.md More connectors)",
@@ -806,6 +804,57 @@ def scan_js(path: str, text: str, parser) -> list[Finding]:
     return findings
 
 
+# ── connector definitions ────────────────────────────────────────────────────────────────────────
+@functools.cache
+def _identifier_keys() -> frozenset[str]:
+    """The property names connectors/schema.json marks `x-identifiers`: lists of hosts, scopes or collection
+    ids, which are names a protocol defines and not words. Read from the schema, not written out here."""
+    found: set[str] = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            for key, sub in (node.get("properties") or {}).items():
+                if isinstance(sub, dict) and sub.get("x-identifiers"):
+                    found.add(key)
+            for sub in node.values():
+                walk(sub)
+        elif isinstance(node, list):
+            for sub in node:
+                walk(sub)
+
+    walk(json.loads((ROOT / "connectors" / "schema.json").read_text(encoding="utf-8")))
+    return frozenset(found)
+
+
+def is_definition(path: str) -> bool:
+    return path.startswith("connectors/") and path.endswith("/connector.json")
+
+
+def scan_definition(path: str, text: str) -> list[Finding]:
+    """Any JSON array in a connector definition that holds MIN_WORDS word-like strings, except the arrays the
+    schema marks as identifiers. Templates are prose and are not checked here, only arrays."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    skip = _identifier_keys()
+    out: list[Finding] = []
+
+    def walk(node, where: str, key: str) -> None:
+        if isinstance(node, list):
+            words = [x for x in node if isinstance(x, str) and wordlike(x)]
+            if key not in skip and len(words) >= MIN_WORDS:
+                out.append(Finding(path, 1, where, "word list", words))
+            for i, item in enumerate(node):
+                walk(item, f"{where}[{i}]", key)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, f"{where}.{k}" if where else k, k)
+
+    walk(data, "", "")
+    return out
+
+
 # ── the tree ─────────────────────────────────────────────────────────────────────────────────────
 def tracked_files() -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
@@ -827,6 +876,9 @@ def scan(paths: list[str]) -> list[Finding]:
         if is_test(rel) or any(p in rel for p in SKIP_PARTS):
             continue
         full = ROOT / rel
+        if is_definition(rel) and not full.is_symlink():
+            findings += scan_definition(rel, full.read_text(encoding="utf-8", errors="replace"))
+            continue
         if full.is_symlink():
             continue  # a link to a tracked file inside the tree: the file is scanned at its own path
         if rel.endswith(".py"):

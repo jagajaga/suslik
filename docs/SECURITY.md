@@ -121,6 +121,12 @@ as a non-executable tmpfs and no other mount than its own connector's `definitio
 `state/` and `out/` (read-write) and the engine files (read-only). Its `sealed/` directory is never mountable.
 So a bug in the orchestrator cannot loosen the sandbox.
 
+What reads a connector's output is trusted code that treats it as untrusted: `connectors-feeder` (the memory feed)
+mounts the connectors' root read-only, so `sealed/` is within its mount, and its code opens only `registry.json` and
+`<id>/out/episodes` (every directory without following links, regular files only, sizes capped, every record checked,
+namespace required to start with `cx_`); a test pins that it never opens `sealed/` or `state/`. graph-tools needs only
+the connectors' names and gets a `_registry` directory beside them, holding a copy of `registry.json` and the catalog connectors' brief lines (`brief.json`) alone, read-only.
+
 No build: on a server that builds its own images (a pre-release, a git checkout), setup builds
 the images of the modules the apps switch on as well, one at a time (the Telegram backup's from
 the release's prebuilt Go tools, which `setup.sh` fetched and checked against `SHA256SUMS`, since

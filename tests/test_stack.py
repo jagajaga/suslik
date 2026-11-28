@@ -588,7 +588,8 @@ def test_shared_services_do_not_drift_from_the_legacy_file():
             assert SERVICES[name].get("command") == legacy[name].get("command"), f"{name}.command"
 
 
-EMBEDDERS = ("graphiti-mcp", "graph-tools", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder")
+EMBEDDERS = ("graphiti-mcp", "graph-tools", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder",
+             "connectors-feeder")
 
 
 def test_no_service_has_an_embedder_setting():
@@ -797,7 +798,7 @@ def test_the_graph_is_memgraph_and_nothing_else():
         assert SERVICES[n]["environment"]["NEO4J_URI"] == "bolt://memgraph:7687", n
     # the MCP server and the feeders run graphiti-core with the Memgraph driver patched in
     assert SERVICES["graphiti-mcp"]["build"]["context"] == "./graphiti/memgraph"
-    for n in ("graphiti-mcp", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder"):
+    for n in ("graphiti-mcp", "graphiti-feeder", "notes-feeder", "meetings-feeder", "gmail-feeder", "connectors-feeder"):
         assert SERVICES[n]["image"] == "${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}", n
 
 
@@ -1056,3 +1057,20 @@ def test_stack_init_refuses_the_hosts_own_public_address_in_the_egress_proxy():
     assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-999-0-113-7.sslip.io"), set()) == {}
     assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203-0-113-7.sslip.io", CX_EGRESS_REFUSE="1.2.3.4/32"), set()) == {}
     assert init.egress_refuse(ask(SUSLIK_PUBLIC_NAME="mybot-203-0-113-7.sslip.io"), {"CX_EGRESS_REFUSE"}) == {}
+
+
+def test_stack_init_makes_the_connectors_directories_before_docker_does(tmp_path, monkeypatch):
+    """The compose file binds `connectors` and `connectors/_registry`: missing, Docker makes them as root and the
+    connector service cannot write registry.json. 700 and 755, handed to PUID when run as root."""
+    state = str(tmp_path / "suslik")
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    made = init.make_connector_dirs(state, 1000, 1000)
+    assert made == [os.path.join(state, "connectors"), os.path.join(state, "connectors", "_registry")]
+    assert oct(os.stat(made[0]).st_mode & 0o777) == "0o700" and oct(os.stat(made[1]).st_mode & 0o777) == "0o755"
+    assert all(owners[d] == (1000, 1000) for d in made)
+    text = open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read()
+    assert "suslik/connectors/_registry:/connectors:ro" in text
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "make_connector_dirs(" in src[src.index("def main("):]

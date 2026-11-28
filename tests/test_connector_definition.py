@@ -311,3 +311,20 @@ def test_committed_reasons_match():
 def test_gateway_schema_copy_is_identical():
     """The gateway image is built from suslik/ alone, so it carries a copy of the schema."""
     assert (ROOT / "suslik" / "connectors" / "schema.json").read_bytes() == (ROOT / "connectors" / "schema.json").read_bytes()
+
+
+def test_memory_group_is_the_connectors_own_namespace():
+    d = weather()
+    assert definition.namespace_for(d["id"]) == d["memory"]["group"] == "cx_my_weather"
+    d["memory"]["group"] = "cx_oura"
+    assert reasons(d) == [definition.group_reason("my-weather")]
+
+
+def test_catalog_groups_are_their_own_namespace():
+    for p in sorted((ROOT / "connectors" / "catalog").glob("*/connector.json")):
+        d = definition.load(p.read_text(), custom=False)
+        group = (d.get("memory") or {}).get("group")
+        assert group in (None, definition.namespace_for(d["id"])), p
+    d = oura()
+    d["memory"]["group"] = "cx_my_weather"
+    assert reasons(d, custom=False) == [definition.group_reason("oura")]

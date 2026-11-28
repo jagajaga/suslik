@@ -1,0 +1,13 @@
+{
+  "id": "fireflies",
+  "version": 1,
+  "order": 30,
+  "kind": "keys",
+  "title": "Fireflies",
+  "blurb": "Meetings Fireflies recorded become notes.",
+  "reads": "Reads your Fireflies transcripts.",
+  "multiple": false,
+  "keys": ["FIREFLIES_API_KEY"],
+  "link": {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"},
+  "steps": ["In Fireflies, open Integrations ▸ Fireflies API and copy the API key.", "Set it in Settings ▸ Secrets."]
+}

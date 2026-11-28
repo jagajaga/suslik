@@ -9,6 +9,7 @@
 # MEMORY_IMPORT_RECOUNT_H (default 24): its feeder's --dry-run lists what is still to send and what its
 # watermarks say is in the graph already ("already: N"), sending nothing and spending nothing (seconds). A source
 # whose feeder is running now is left for the next run; its last count stays, moved on by each pass's settle.
+# The connectors' own episodes (out/episodes of each one whose memory is on) are counted the same way, one dry run each.
 # Log: data/memory-import/count.log.
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
@@ -92,6 +93,17 @@ if [ "${modules#*,whatsapp,}" != "$modules" ] && stale whatsapp && ! busy .whats
   timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run $(since whatsapp) \
     >"$out" 2>&1 </dev/null
   count whatsapp "$out"
+fi
+
+# The connectors whose memory is on (scripts/memory_import.py connectors): one dry run each, over its own out/episodes.
+if [ "${modules#*,suslik,}" != "$modules" ] && ! busy .connectors-incremental.lock; then
+  while read -r id source; do
+    [ -n "$id" ] || continue
+    stale "$source" || continue
+    timeout 600 docker-compose --profile feeder run --rm --no-deps connectors-feeder --connector "$id" --dry-run \
+      >"$out" 2>&1 </dev/null
+    count "$source" "$out"
+  done < <(python3 scripts/memory_import.py connectors 2>>"$LOG")
 fi
 
 python3 scripts/memory_import.py status --write >/dev/null 2>>"$LOG"

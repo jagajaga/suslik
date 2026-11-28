@@ -252,12 +252,14 @@ services:
       VAULT_DIR: /vault
       PEOPLE_DB: /people-db/people.db
       PEOPLE_REGISTRY_CODE: /people-registry
+      CONNECTORS_REGISTRY_FILE: /connectors/registry.json
     volumes:
       - *config
       - ./graphiti-feeder:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
       - ./openclaw/people-registry:/people-db
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${DATA_DIR}/home/.local/state/suslik/connectors/_registry:/connectors:ro   # a copy of registry.json alone: no sealed/ in sight
     depends_on:
       memgraph:
         condition: service_healthy
@@ -757,6 +759,7 @@ services:
       CX_IMAGE: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
       CX_CONTROL: ${DATA_DIR}/cxegress/control.sock
       CX_VAULT_KEY: /run/cx/connector-vault.key
+      CX_FEEDER_STATE_DIR: /feeder-state
       STACK_NET: ${STACK_NET:-10.213.7}
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
@@ -767,6 +770,7 @@ services:
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}:${DATA_DIR}
       - ${STATE_DIR:-./state}/secrets/connector-vault.key:/run/cx/connector-vault.key:ro
+      - graphiti_feeder_state:/feeder-state:ro        # how many episodes each connector has in memory (the sheet's counter)
     cap_drop:
       - ALL
     depends_on:
@@ -1157,6 +1161,29 @@ services:
       FEEDER_MAX_COROUTINES: "3"
       PYTHONUNBUFFERED: "1"
     entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/meetings_feeder.py"]
+
+  # The connector framework's memory feed (graphiti-feeder/connectors_feeder.py, connectors-incremental.sh). It reads
+  # each memory-on connector's out/episodes and registry.json from the connectors' state directory, read-only: the
+  # code opens only those (never sealed/ or state/), every file checked as the sandbox's untrusted output.
+  connectors-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${DATA_DIR}/home/.local/state/suslik/connectors:/connectors:ro
+      - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      CONNECTORS_DIR: /connectors
+      CONNECTORS_STATE_DIR: /state
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_COROUTINES: "3"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/connectors_feeder.py"]
 
   gmail-feeder:
     <<: *feeder

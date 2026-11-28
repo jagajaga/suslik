@@ -654,10 +654,41 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 | `approval.approve` | `{ id, digest }` (from `pending[]`) | yes | approve once (refused when locked, expired or the digest differs) |
 | `approval.always` | `{ id, digest }` | yes | approve and always allow this kind (only when `canAlways`) |
 | `approval.deny` | `{ id, digest }` | **no** | deny |
+| `connector.approve` | `{ id: <proposal id>, digest, secretHash? }` and, **beside the signed payload**, `secret?` (see below) | yes | activates a connector proposal ("Connectors"). `digest` is the proposal's as the owner read it; when the proposal changed since, nothing is activated (`stale`). `secret`: the token a token-auth connector asks for (≤ 4096 chars) |
+| `connector.on` | `{ id: <connector id>, digest }` | yes | turns an installed connector on again; `digest` is the installed definition's (`Connector.digest`), a different one is 409 `stale` |
+| `connector.delete` | `{ id: <connector id>, data: "keep"\|"forget" }` | yes | deletes one of the owner's own connectors; `forget` also removes what it put in memory |
 | `selfadmin.lock` | `{}` | **no** | refuse every request until unlocked |
 | `selfadmin.unlock` | `{}` | yes | unlock (refused after 5 wrong codes: only the server's shell can) |
 
 `Card = { number, exp: "MM/YY", cvc, name, address: { line1, line2, city, postal, country } }` (each ≤ 120 chars).
+
+A refusal carries `code` when the app can act on it: `ChangeState.code` (`"stale"`, `"unknown"`, `"bad_request"`, `"not_enabled"`, …) of a `done` change with `ok: false`.
+The three `connector.*` ops are applied by this server, not by the host (the host is not on the connector's network):
+the host, or the web panel on a server that has one, checks the signature and the arguments and says ok; this server
+then calls its connector with exactly what was signed. A different digest in the host's answer is refused (`code:
+"mismatch"`) and nothing is called.
+
+**A token never goes to the host or the panel.** The body of `POST /api/v1/secrets/changes` for `connector.approve`
+with a token is
+
+```
+{ "payload": "<signed JSON text; args = { id, digest, secretHash }>",
+  "key": "…", "sig": "…",
+  "secret": "<the token as pasted, ≤ 4096 chars>" }          // top-level, outside the signed payload
+```
+
+where `secretHash` is the lowercase hex SHA-256 of the token's UTF-8 bytes. This server checks
+`sha256(secret) == args.secretHash` before it keeps the token (in memory only, for 10 minutes, then the change is `lost`)
+and never forwards `secret`; the host and the panel see only the hash. `400 bad_secret`: the token does not match its
+hash, only one of the two came, or `args` holds a `secret` (it must not: the token is not part of the payload).
+`secret` on any other op is 400. Without a token, send neither field.
+
+What the answer says: within the first 15 s (the wait of `POST`) a change the connector refuses as changed since the
+owner read it answers **HTTP 409** `{ code: "stale" }`: re-read the proposal and ask again. Any later poll of
+`GET …/changes/:id` answers 200 with `ChangeState` `{ state: "done", ok: false, code }`: `stale` (the same), `mismatch`,
+`lost` (this server restarted, or held the change over 10 minutes, before the host's answer arrived: nothing was
+applied; sign again), or a connector refusal's own code (`unknown`, `bad_value`, `connector_unreachable`, …) with its
+sentence in `message`. A change the host answers late is applied once, when the app next polls.
 The host checks: Luhn ("the card number is not valid (check the digits)"), "the expiry must be MM/YY", "the card has
 expired, or the expiry year is wrong", "the CVC is 3 or 4 digits", "the name and address must be plain text";
 limits "limits are amounts like 200 or 49.90".
@@ -880,6 +911,51 @@ Custom = { id, name, url, host, header, state: "connected" | "failed", detail, t
 Errors as above, plus `400 bad_value` (which field and why), `409 exists` (a custom server of that name), `422
 refused` / `not_mcp` / `unreachable` / `private`. Values are passed through once; neither this server nor the connector
 logs or returns them. A connector connected or a custom server added puts a `security` notification in the inbox.
+
+### Connectors (propose, approve, run, change)
+
+Connectors are described by a definition (`connectors/schema.json`) that the connector service runs in a sandbox
+(docs/modules/connectors.md). The assistant or the owner proposes one; **only the owner's signed change turns it on**.
+Same rules as Connections (owner only, 501 `not_enabled`, `Cache-Control: no-store`). `GET /api/v1/connect` → `more`
+gains, all absent from an older server (an app treats absence as "framework unavailable"):
+
+```
+Connector (additions) = {
+  source: "catalog" | "custom",
+  auth: [{ kind: "token" | "oauth2" | "form" | "none", label, field?: { name: "token", label, secret: true, placeholder, pattern, hint }, steps?: [text] }],
+  on: bool,                                       // running (a connector that fetches)
+  memory: { on, episodes, ready },                // whether its memory import is on, how many episodes, how many wait
+  lastRun: { at, ok, message } | null,
+  needsSignin: bool,                              // its sign-in ran out: sign in again
+  summary: Summary,                               // built by the server from the definition, never the author's words
+  digest: sha256 hex }                            // of the installed definition + script (the catalog's too, so a switched-off Oura can be turned on again): connector.on's argument
+Summary = { fetches: [text], domains: [host], every: text, stores: [text], needs: [{ kind, label }], script: { lines } | null }
+More.proposals = [{ id, title, state: "new" | "update", at }]     // waiting for the owner; "update": a new version of an installed one
+```
+
+| Endpoint | Body | Answer |
+|---|---|---|
+| `POST /api/v1/connect/proposals` | `{ definition: <connector.json as text or object>, transform?: <script text> }` | `{ id, digest, title }`: the owner's own proposal, validated like the assistant's. `422 invalid` with `reasons: [text]` when the definition is not accepted; nothing is kept |
+| `GET /api/v1/connect/proposals/:id` | | the approval sheet: `{ id, digest, title, summary: Summary, definition, transform }`. 404 once approved, rejected or older than 7 days |
+| `DELETE /api/v1/connect/proposals/:id` | | `{ ok: true }` (reject) |
+| `POST /api/v1/connect/more/:id/oauth` | | `{ url }`: open it in the browser; the provider sends the browser to `https://<public host>/api/v1/connect/oauth/callback`. 400 `no_callback` when this server has no public https name |
+| `PUT /api/v1/connect/more/:id` | `{ on: false }` or `{ memory: bool }` | `Connector`. `{ on: true }` is refused (400 `signed_required`): send the signed `connector.on` ("Changing: signed requests") |
+| `POST /api/v1/connect/more/:id/token` | `{ token }` | `Connector`. For a connector whose `auth` has a token: checked against `auth[].field.pattern` (400 `bad_value` with the field's hint), then sealed by the connector service; never answered back or logged |
+| `GET /api/v1/connect/oauth/callback?state&code` | | **public** (no session). A small HTML page saying "You can close this page and go back to Suslik." (200), or the same page with 400 when the state is unknown, used or expired. `Cache-Control: no-store`, a CSP, rate limited per address (30 a minute; 429 with `Retry-After`) |
+
+Approve, turn on and delete are the signed ops `connector.approve`, `connector.on` and `connector.delete`; there is no
+unsigned route for them, and the assistant has none at all.
+
+**The assistant's endpoints** (the bot-only listener, same bearer as `POST /internal/notify`; never reachable from the apps):
+
+| Endpoint | Body | Answer |
+|---|---|---|
+| `POST /internal/connectors/proposals` | `{ definition, transform?, note? }` | `{ id, state: "waiting" }` and an Inbox item "Approve the <title> connector?" linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted |
+| `GET /internal/connectors/proposals/:id` | | `{ id, state: "waiting" \| "approved" \| "rejected" \| "expired" }` (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
+| `GET /internal/connectors` | | `[{ id, title, on, lastRun }]`: never a secret, a summary or what a connector fetched |
+
+There is no approve, turn-on or delete route on that listener (it answers 404): the secret of a token connector is
+given to the app, not to the assistant.
 
 ### Google setup (the guided wizard)
 

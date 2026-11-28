@@ -23,6 +23,12 @@ scripts/feeder_budget.py, over every window that applies at once):
                                                                        what a dry run counted: still to send, and
                                                                        already in the graph (the bar's "done")
     memory_import.py status [--write]                                  the JSON GET /api/v1/memory-import serves
+    memory_import.py connectors                                        "<id> <source>" of every connector whose memory
+                                                                       is on (connectors-incremental.sh's loop)
+
+The connectors (scripts/connectors_registry.py) are sources of the import too: each one whose memory the owner
+turned on is listed from the registry file MYBOT_STATE_DIR/connectors/registry.json, as source `cx-<id>` (Garmin's
+is `garmin`), fed by the connectors-feed job. Nothing from a connector is counted before its memory is on.
 
 On a subscription, or with no feeder module on, `reserve` grants what was asked (the subscription cap stops the
 feeders by itself). Files: data/memory-import/{ledger,progress,status}.json. Stdlib only: the wrappers run it on
@@ -68,6 +74,10 @@ MIN_MEASURED_SHARE = 0.02
 # The sources the apps list, with the module that turns each on and its job (config/jobs.toml).
 SOURCES = {"telegram": ("telegram", "telegram-incremental"), "whatsapp": ("whatsapp", "whatsapp-graph"),
            "gmail": ("gmail", "gmail-incremental")}
+# The connectors' memory feed: one job for all of them (connectors-incremental.sh), under the suslik module.
+CONNECTOR_MODULE, CONNECTOR_JOB = "suslik", "connectors-feed"
+REGISTRY_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+REGISTRY_NAMESPACE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 
 
 # ----------------------------------------------------------------------------- settings
@@ -126,9 +136,50 @@ def per_episode(s: dict[str, str]) -> float:
     return COST_PER_EPISODE.get(s.get("GRAPH_LLM_MODEL", ""), DEFAULT_COST_PER_EPISODE)
 
 
+def registry_path(s: dict[str, str] | None = None) -> Path:
+    """The connectors' registry file: CONNECTORS_REGISTRY, else under MYBOT_STATE_DIR, else the installed stack's
+    DATA_DIR home, else the first host's ~/.local/state/suslik."""
+    given = os.environ.get("CONNECTORS_REGISTRY")
+    if given:
+        return Path(given)
+    state = os.environ.get("MYBOT_STATE_DIR")
+    if not state and s and s.get("DATA_DIR"):
+        state = str(Path(s["DATA_DIR"]) / "home" / ".local" / "state" / "suslik")
+    return Path(state or Path.home() / ".local" / "state" / "suslik") / "connectors" / "registry.json"
+
+
+def connector_registry(s: dict[str, str] | None = None) -> list[dict]:
+    """Every connector the registry lists, each checked: {id, title, memory_on, namespace, source}. The file is
+    written by another service, so a malformed entry is left out rather than trusted; a missing file is none."""
+    try:
+        raw = json.loads(registry_path(s).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        cid, ns, title = e.get("id"), e.get("namespace"), e.get("title")
+        if not (isinstance(cid, str) and len(cid) <= 40 and REGISTRY_ID.match(cid)
+                and isinstance(ns, str) and REGISTRY_NAMESPACE.match(ns)
+                and isinstance(title, str) and title.strip()):
+            continue
+        out.append({"id": cid, "title": title.strip()[:80], "memory_on": e.get("memory_on") is True, "namespace": ns,
+                    "source": cid if cid == "garmin" else f"cx-{cid}"})
+    return out
+
+
 def sources_on(s: dict[str, str]) -> list[str]:
     modules = {m.strip() for m in s.get("MODULES", "").split(",") if m.strip()}
-    return [src for src, (module, _) in SOURCES.items() if module in modules]
+    on = [src for src, (module, _) in SOURCES.items() if module in modules]
+    if CONNECTOR_MODULE in modules:
+        on += [e["source"] for e in connector_registry(s) if e["memory_on"]]
+    return on
+
+
+def job_of(source: str) -> str | None:
+    """The job that feeds a source; a connector's is connectors-feed."""
+    return SOURCES[source][1] if source in SOURCES else CONNECTOR_JOB
 
 
 def _float(v, default: float) -> float:
@@ -300,7 +351,7 @@ def next_run(s: dict[str, str], after: float) -> float:
         manifest = jobs.load()
     except Exception:                    # noqa: BLE001 - an estimate only
         return after
-    names = [SOURCES[src][1] for src in sources_on(s)]
+    names = [job_of(src) for src in sources_on(s)]
     cals = [c for n in names if n in manifest for c in manifest[n].calendars]
     if not cals:
         return after
@@ -422,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--source", required=True)
     b.add_argument("--episodes", type=int, required=True)
     b.add_argument("--in-graph", type=int, default=None, help="episodes the dry run says are in the graph already")
+    sub.add_parser("connectors", help="print '<id> <source>' of each connector whose memory is on")
     s_ = sub.add_parser("status", help="print the status (and --write it for the gateway)")
     s_.add_argument("--write", action="store_true")
     a = ap.parse_args(argv)
@@ -451,6 +503,10 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "backlog":
         record(d, a.source, left=a.episodes, in_graph=a.in_graph, now=now)
         write_status(s, d, now)
+    elif a.cmd == "connectors":
+        for e in connector_registry(s):
+            if e["memory_on"]:
+                print(e["id"], e["source"])
     else:
         out = write_status(s, d, now) if a.write else status(
             s, d, now, subscription_cap_state() if subscription(s) else None)

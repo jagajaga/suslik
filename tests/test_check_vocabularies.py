@@ -102,3 +102,47 @@ def test_a_symlink_is_judged_at_its_target(tmp_path, monkeypatch):
     (tmp_path / "link.py").symlink_to(target)
     monkeypatch.setattr(CV, "ROOT", tmp_path)
     assert [f.path for f in CV.scan(["real.py", "link.py"])] == ["real.py"]
+
+
+# ── connector definitions ────────────────────────────────────────────────────────────────────────
+def definition(extra):
+    import json
+    return json.dumps({"id": "my-x", "version": 1, "title": "X", "blurb": "Something.", **extra})
+
+
+def test_a_definition_with_a_list_of_four_words_fails():
+    found = CV.scan_definition("connectors/examples/x/connector.json",
+                               definition({"memory": {"kinds": ["sunny", "cloudy", "rainy", "windy"]}}))
+    assert found and found[0].kind == "word list"
+
+
+def test_a_list_of_words_nested_in_a_fetch_entry_fails():
+    found = CV.scan_definition("connectors/examples/x/connector.json",
+                               definition({"fetch": [{"id": "a", "labels": ["one", "two", "three", "four"]}]}))
+    assert found and "fetch[0].labels" in found[0].symbol
+
+
+def test_identifier_arrays_the_schema_marks_are_not_word_lists():
+    assert not CV.scan_definition("connectors/examples/x/connector.json",
+                                  definition({"domains": ["alpha", "beta", "gamma", "delta"]}))
+
+
+def test_few_words_or_sentences_are_not_a_vocabulary():
+    assert not CV.scan_definition("connectors/examples/x/connector.json", definition({"steps": ["one", "two", "three"]}))
+    assert not CV.scan_definition("connectors/examples/x/connector.json", definition(
+        {"steps": ["Open the app and sign in.", "Copy the token it shows.", "Paste it here.", "Press Save."]}))
+
+
+def test_the_real_catalog_and_examples_pass():
+    files = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "connectors").glob("*/*/connector.json"))
+    assert any("oura" in f for f in files)
+    assert CV.scan(files) == []
+
+
+def test_the_tree_scan_reads_definitions(tmp_path, monkeypatch):
+    d = tmp_path / "connectors" / "catalog" / "x"
+    d.mkdir(parents=True)
+    (d / "connector.json").write_text(definition({"memory": {"kinds": ["sunny", "cloudy", "rainy", "windy"]}}))
+    (tmp_path / "connectors" / "schema.json").write_text((ROOT / "connectors" / "schema.json").read_text())
+    monkeypatch.setattr(CV, "ROOT", tmp_path)
+    assert CV.scan(["connectors/catalog/x/connector.json"])

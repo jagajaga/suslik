@@ -19,7 +19,8 @@ What each setting does, and the jobs that honour it:
 
     memory    false: nothing new goes into memory from this source (what is there stays). The feeders check it
               before every pass (feeder-guard.sh source_on): telegram-incremental, whatsapp-graph, the feed step
-              of gmail-incremental, meetings-incremental, maps-graph.
+              of gmail-incremental, meetings-incremental, maps-graph, connectors-feed. A connector's source
+              (`cx-<id>`, Garmin's `garmin`) is off until the owner turns it on: fetching is not importing.
     since     YYYY-MM-DD: only days from then on are fed (the Telegram and WhatsApp feeders' --since; the memory
               import's count uses it too). Earlier days already in memory stay.
     priority  high | normal | low, for the sources whose history is imported under the shared AI cap (Telegram,
@@ -54,6 +55,10 @@ ROOT = Path(os.environ.get("SOURCES_ROOT") or Path(__file__).resolve().parent.pa
 sys.path.insert(0, str(ROOT / "config"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import memory_import as _mi  # noqa: E402  (the registry reader and the connectors' job name)
+
+CONNECTOR_JOB = _mi.CONNECTOR_JOB
+CONNECTOR_LOCK = ".connectors-incremental.lock"
 PRIORITIES = ("high", "normal", "low")
 DEFAULTS = {"memory": True, "since": None, "priority": "normal", "backup": True}
 PRIORITY_STALL_H = 48            # a higher source that sent nothing for this long does not hold the others back
@@ -97,11 +102,53 @@ SPEC: dict[str, dict] = {
                    "state": ("maps-feeder-state.json",)},
     },
     "notes": {"memory": {"job": None, "prefixes": ("notes_",), "state": ("notes-feeder-state.json",)}},
-    "garmin": {"backup": {"job": "garmin-sync", "schedule": "every 30 minutes", "unit": "garmin-sync"}},
+    # Garmin's memory is the connector framework's: its daily episodes, fed only once the owner turns it on (spec()
+    # fills the namespace in from the registry).
+    "garmin": {"memory": {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": ("cx_garmin",),
+                          "state": ("connectors-feeder-state-garmin.json",)},
+               "backup": {"job": "garmin-sync", "schedule": "every 30 minutes", "unit": "garmin-sync"}},
     "slack": {},
     "other": {"memory": {"job": None, "exact": True}},
 }
 ACTIONS = ("backup-now", "feed-now", "remove")
+
+
+def spec(s: dict[str, str] | None = None) -> dict[str, dict]:
+    """SPEC plus one source per connector of the registry (scripts/connectors_registry.py): `cx-<id>`, fed into
+    memory by the connectors-feed job from its namespace, with a watermark file of its own (so removing one
+    connector moves only its own aside). Garmin keeps its fixed source `garmin` and gains its namespace. Read at
+    every call: connectors come and go without a restart."""
+    out = dict(SPEC)
+    for e in _mi.connector_registry(s):
+        mem = {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": (e["namespace"],),
+               "state": (f"connectors-feeder-state-{e['id']}.json",)}
+        out[e["source"]] = {**out.get(e["source"], {}), "memory": mem, "connector": {"id": e["id"], "title": e["title"]}}
+    return out
+
+
+CONNECTOR_SOURCE_RE = re.compile(r"^cx-[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def deleted_connector(r) -> dict | None:
+    """The memory of a connector that is no longer in the registry, from the removal request that says so, else None.
+    Deleting a connector with "forget" removes it from registry.json at once, so the request carries what the
+    registry no longer can: its namespace and the feeder's state file. Both must be exactly what the id gives (the
+    same way spec() builds them), so a request can name nothing but that connector's own memory."""
+    if not isinstance(r, dict) or r.get("action") != "remove":
+        return None
+    sid = r.get("source")
+    if not isinstance(sid, str) or len(sid) > 43 or not CONNECTOR_SOURCE_RE.match(sid):
+        return None
+    cid = sid[3:]
+    ns, state = "cx_" + cid.replace("-", "_"), f"connectors-feeder-state-{cid}.json"
+    if r.get("namespaces") != [ns] or r.get("state") != [state]:
+        return None
+    return {"job": CONNECTOR_JOB, "lock": CONNECTOR_LOCK, "namespaces": (ns,), "state": (state,)}
+
+
+def is_connector(source: str) -> bool:
+    """A source that is a connector's (default: not fed into memory until the owner says so): cx-<id> and Garmin."""
+    return source == "garmin" or source.startswith("cx-")
 
 
 # ----------------------------------------------------------------------------- settings and places
@@ -160,6 +207,8 @@ def clean(source: str, raw) -> dict:
             out["since"] = since
         except ValueError:
             pass
+    if is_connector(source) and not isinstance(raw.get("memory"), bool):
+        out["memory"] = False           # fetching is not importing: a connector feeds memory only when switched on
     mem = SPEC.get(source, {}).get("memory") or {}
     if not mem.get("since"):
         out["since"] = None
@@ -172,7 +221,7 @@ def settings(d: Path | None = None) -> dict[str, dict]:
     """Every source's settings, defaults filled in."""
     raw = _load_json((d or sources_dir()) / "settings.json", {}) or {}
     given = raw.get("sources") if isinstance(raw.get("sources"), dict) else {}
-    return {sid: clean(sid, given.get(sid)) for sid in SPEC}
+    return {sid: clean(sid, given.get(sid)) for sid in spec()}
 
 
 def set_memory_off(d: Path, source: str, by: str) -> None:
@@ -224,8 +273,8 @@ def _progress(s: dict[str, str]) -> dict:
 def held_back_by(source: str, cfg: dict[str, dict], progress: dict, now: float) -> str | None:
     """The higher-priority source this one waits for, or None. Only the sources the priority applies to count."""
     mine = PRIORITIES.index(cfg[source]["priority"])
-    for other, spec in SPEC.items():
-        if other == source or not (spec.get("memory") or {}).get("priority"):
+    for other, sp in spec().items():
+        if other == source or not (sp.get("memory") or {}).get("priority"):
             continue
         o = cfg[other]
         if not o["memory"] or PRIORITIES.index(o["priority"]) >= mine:
@@ -246,7 +295,7 @@ def allowed(kind: str, source: str, d: Path | None = None, now: float | None = N
         return (True, "") if c["backup"] else (False, f"{source}: the backup is paused in the app (Memory ▸ {source})")
     if not c["memory"]:
         return False, f"{source}: feeding into memory is off in the app (Memory ▸ {source})"
-    if (SPEC[source].get("memory") or {}).get("priority"):
+    if (spec()[source].get("memory") or {}).get("priority"):
         other = held_back_by(source, cfg, _progress(instance()), time.time() if now is None else now)
         if other:
             return False, (f"{source}: waits for {other}, which has a higher priority in the app and still has "
@@ -568,9 +617,9 @@ def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | 
     cache = _load_json(d / ".cache.json", {}) or {}
     progress = _progress(s)
     out = {}
-    for sid, spec in SPEC.items():
+    for sid, sp in spec(s).items():
         e: dict = {"settings": cfg[sid]}
-        mem = spec.get("memory")
+        mem = sp.get("memory")
         if mem and mem.get("job"):
             job = jobs.get(mem["job"])
             e["memory"] = {"job": mem["job"], "schedule": schedule_text(job), "last": last_run(mem["job"], job, s)}
@@ -578,7 +627,9 @@ def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | 
                 other = held_back_by(sid, cfg, progress, now)
                 if other:
                     e["memory"]["waitsFor"] = other
-        bk = spec.get("backup")
+        if sp.get("connector"):
+            e["connector"] = sp["connector"]            # the apps' page builds a connector's source from this
+        bk = sp.get("backup")
         if bk:
             job = jobs.get(bk["job"])
             e["backup"] = {"job": bk["job"], "schedule": schedule_text(job) or bk.get("schedule", ""),
@@ -615,7 +666,7 @@ def write_status(s=None, d=None) -> dict:
 
 def namespaces_of(source: str, s: dict[str, str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(prefixes, exact namespaces) a source's removal deletes."""
-    mem = SPEC[source].get("memory") or {}
+    mem = spec(s)[source].get("memory") or {}
     exact = tuple(mem.get("namespaces") or ())
     if mem.get("assistant"):
         try:
@@ -628,8 +679,8 @@ def namespaces_of(source: str, s: dict[str, str]) -> tuple[tuple[str, ...], tupl
 
 def known_namespace(ns: str) -> bool:
     """Does a namespace belong to one of the named sources (which "other" may never remove)?"""
-    for sid, spec in SPEC.items():
-        mem = spec.get("memory") or {}
+    for sid, sp in spec().items():
+        mem = sp.get("memory") or {}
         if sid == "other":
             continue
         if ns in (mem.get("namespaces") or ()) or any(ns.startswith(p) for p in mem.get("prefixes") or ()):
@@ -642,15 +693,18 @@ def check_request(r) -> str | None:
     if not isinstance(r, dict) or not ID_RE.match(str(r.get("id", ""))):
         return "not a request"
     sid, action = r.get("source"), r.get("action")
-    if sid not in SPEC or action not in ACTIONS:
+    sp_all = spec()
+    if sid not in sp_all and deleted_connector(r) and action == "remove":
+        return None                     # a deleted connector's memory: nothing left in the registry to look it up in
+    if sid not in sp_all or action not in ACTIONS:
         return "unknown source or action"
-    spec = SPEC[sid]
-    if action == "backup-now" and not spec.get("backup"):
+    sp = sp_all[sid]
+    if action == "backup-now" and not sp.get("backup"):
         return "this source has no backup"
-    if action == "feed-now" and not (spec.get("memory") or {}).get("job"):
+    if action == "feed-now" and not (sp.get("memory") or {}).get("job"):
         return "this source is fed by hand"
     if action == "remove":
-        if not spec.get("memory"):
+        if not sp.get("memory"):
             return "this source is not in memory"
         if sid == "other":
             ns = r.get("namespaces")
@@ -687,7 +741,8 @@ def tick(s=None, d=None) -> int:
             result(d, r, "running", "waiting for the feeder to finish")
             start_detached(["remove", r["id"]], f"suslik-source-remove-{r['id'][:12]}")
             continue
-        job = (SPEC[r["source"]]["backup"] if r["action"] == "backup-now" else SPEC[r["source"]]["memory"])["job"]
+        sp = spec(s)[r["source"]]
+        job = (sp["backup"] if r["action"] == "backup-now" else sp["memory"])["job"]
         kind = "backup" if r["action"] == "backup-now" else "memory"
         ok, why = allowed(kind, r["source"], d)
         if not ok:
@@ -714,7 +769,7 @@ def recount_changed_since(st: dict, cfg: dict[str, dict]) -> None:
     """A start date the owner changed since the last status: the memory import counts that source again at its next
     run (scripts/memory-import.sh recounts a source whose count is gone), so its backlog matches the new date."""
     before = st.get("sources") if isinstance(st.get("sources"), dict) else {}
-    changed = [sid for sid, c in cfg.items() if (SPEC[sid].get("memory") or {}).get("since")
+    changed = [sid for sid, c in cfg.items() if (spec().get(sid, {}).get("memory") or {}).get("since")
                and isinstance(before.get(sid), dict) and (before[sid].get("settings") or {}).get("since") != c["since"]]
     if not changed:
         return
@@ -815,9 +870,13 @@ def remove(rid: str, s=None, d=None) -> int:
     if check_request(r) or r.get("action") != "remove":
         return 2
     sid = r["source"]
-    mem = SPEC[sid]["memory"]
+    gone = deleted_connector(r) if sid not in spec(s) else None
+    mem = gone or spec(s)[sid]["memory"]
     try:
-        if sid != "other":
+        if gone:
+            set_memory_off(d, sid, str(r.get("by") or "app"))
+            prefixes, exact = (), gone["namespaces"]
+        elif sid != "other":
             set_memory_off(d, sid, str(r.get("by") or "app"))
             prefixes, exact = namespaces_of(sid, s)
         else:
@@ -834,7 +893,7 @@ def remove(rid: str, s=None, d=None) -> int:
             n = delete_namespaces(s, prefixes, exact)
             moved = move_state_aside(s, mem.get("state") or ()) if sid != "other" else []
         result(d, r, "done", f"{n:,} episode{'' if n == 1 else 's'} removed" + ("; its backup is kept, turn memory back on to feed it again"
-                                                           if sid != "other" else "") + (f" (state moved aside: {len(moved)} file(s))" if moved else ""))
+                                                           if sid != "other" and not gone else "") + (f" (state moved aside: {len(moved)} file(s))" if moved else ""))
     except TimeoutError:
         result(d, r, "failed", "its feeder is still running after 3 hours; try again later")
     except Exception as e:  # noqa: BLE001

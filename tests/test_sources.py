@@ -221,3 +221,81 @@ def test_changed_start_date_recounts_that_source(d, tmp_path, monkeypatch):
     sources.recount_changed_since(before, sources.settings(d))
     p = json.loads((mi / "progress.json").read_text())
     assert p["telegram"]["counted"] is None and p["whatsapp"]["counted"] == 100
+
+
+# ---------------------------------------------------------------------------- the connectors' sources
+
+@pytest.fixture
+def reg(d, tmp_path, monkeypatch):
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps([
+        {"id": "my-weather", "title": "My weather", "on": True, "memory_on": False, "namespace": "cx_my_weather",
+         "source": "cx-my-weather", "kind": "custom"},
+        {"id": "garmin", "title": "Garmin", "on": True, "memory_on": False, "namespace": "cx_garmin", "source": "garmin",
+         "kind": "catalog"}]))
+    monkeypatch.setenv("CONNECTORS_REGISTRY", str(path))
+    return path
+
+
+def test_the_registry_adds_a_source_per_connector_and_garmin_keeps_its_own(reg):
+    sp = sources.spec()
+    assert set(sp) - set(sources.SPEC) == {"cx-my-weather"}
+    mem = sp["cx-my-weather"]["memory"]
+    assert (mem["job"], mem["namespaces"], mem["state"]) == ("connectors-feed", ("cx_my_weather",),
+                                                              ("connectors-feeder-state-my-weather.json",))
+    assert sp["garmin"]["backup"]["job"] == "garmin-sync" and sp["garmin"]["memory"]["job"] == "connectors-feed"
+    assert sp["cx-my-weather"]["connector"] == {"id": "my-weather", "title": "My weather"}
+    assert sources.known_namespace("cx_my_weather") and not sources.known_namespace("cx_nothing")
+
+
+def test_a_connector_feeds_memory_only_when_the_owner_turns_it_on(d, reg):
+    assert sources.allowed("memory", "cx-my-weather", d)[0] is False
+    assert sources.allowed("memory", "garmin", d)[0] is False
+    assert "feeding into memory is off" in sources.allowed("memory", "cx-my-weather", d)[1]
+    put(d, **{"cx-my-weather": {"memory": True}})
+    assert sources.allowed("memory", "cx-my-weather", d) == (True, "")
+    assert sources.settings(d)["telegram"]["memory"] is True            # the fixed sources keep theirs
+    assert sources.settings(d)["cx-my-weather"]["since"] is None
+
+
+def test_status_names_the_connectors_for_the_apps(d, reg):
+    st = sources.status({}, d, 1_000_000)
+    assert st["sources"]["cx-my-weather"]["connector"] == {"id": "my-weather", "title": "My weather"}
+    assert st["sources"]["cx-my-weather"]["settings"]["memory"] is False
+    assert st["sources"]["cx-my-weather"]["memory"]["job"] == "connectors-feed"
+    assert "connector" not in st["sources"]["telegram"]
+
+
+def test_a_connector_can_be_removed_from_memory_and_only_its_namespace_goes(d, reg, monkeypatch):
+    assert sources.check_request({"id": "a" * 16, "source": "cx-my-weather", "action": "remove"}) is None
+    assert sources.check_request({"id": "a" * 16, "source": "cx-unknown", "action": "remove"}) == "unknown source or action"
+    prefixes, exact = sources.namespaces_of("cx-my-weather", {})
+    assert prefixes == () and exact == ("cx_my_weather",)
+    assert sources.check_request({"id": "a" * 16, "source": "other", "action": "remove",
+                                  "namespaces": ["cx_my_weather"]}) == "a namespace of a named source is removed from that source's own page"
+
+
+def test_forgetting_a_deleted_connector_really_removes_its_memory(d, reg, monkeypatch, tmp_path):
+    """connector.delete with data=forget: the registry no longer lists cx-my-gone, so the request carries its
+    namespace and its feeder state file, and sources.py removes exactly those."""
+    import connectors_registry as R
+    monkeypatch.setattr(sources, "ROOT", tmp_path)
+    monkeypatch.setattr(sources, "write_status", lambda s=None, d=None: {})
+    rid = R.Sources(d).request_remove("cx-my-gone", "connector.delete", ["cx_my_gone"],
+                                      ["connectors-feeder-state-my-gone.json"])
+    req = json.loads((d / "requests" / f"{rid}.json").read_text())
+    assert "cx-my-gone" not in sources.spec()                       # the registry forgot it
+    assert sources.check_request(req) is None
+    for bad in ({**req, "namespaces": ["cx_oura"]}, {**req, "namespaces": ["cx_my_gone", "wa_1"]},
+                {**req, "state": ["gmail-feeder-state.json"]}, {**req, "source": "cx-my-gone-too"},
+                {k: v for k, v in req.items() if k != "namespaces"}, {**req, "action": "feed-now"}):
+        assert sources.check_request(bad), bad
+    calls = []
+    monkeypatch.setattr(sources, "delete_namespaces", lambda s, prefixes, exact, **kw: calls.append(("delete", prefixes, exact)) or 7)
+    monkeypatch.setattr(sources, "move_state_aside", lambda s, pats: calls.append(("state", pats)) or ["x"])
+    (d / "running").mkdir(exist_ok=True)
+    (d / "running" / f"{rid}.json").write_text(json.dumps(req))
+    assert sources.remove(rid, {}, d) == 0
+    assert calls == [("delete", (), ("cx_my_gone",)), ("state", ("connectors-feeder-state-my-gone.json",))]
+    res = json.loads((d / "results" / f"{rid}.json").read_text())
+    assert res["state"] == "done" and "7 episodes removed" in res["message"] and "backup is kept" not in res["message"]

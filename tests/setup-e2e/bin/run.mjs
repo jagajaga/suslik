@@ -394,12 +394,13 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
   // said nothing of the Telegram sign-in); then the scenario fails, naming every check that did.
   if (connections) {
     const dev = connect.ownerDevice(d.serverUrl, tokens.android, result.owner);
-    const co = {...o, ...(X.dry ? {pollMs: 20, applyTimeoutMs: 5000, switchTimeoutMs: 5000, loginTimeoutMs: 5000} : {})};
+    const co = {...o, log, ...(X.dry ? {pollMs: 20, applyTimeoutMs: 5000, switchTimeoutMs: 5000, loginTimeoutMs: 5000, importTimeoutMs: 5000, importPollMs: 20} : {})};
     await allChecks(step, log, [
       ['imports-off', () => connect.importsOff(dev, co)],
       ['connect-secret', () => connect.secretRoundTrip(dev, co)],
       ['connect-module', () => connect.moduleToggle(dev, co)],
       ['connect-telegram', () => connect.telegramLogin(dev, co)],
+      ['connector-custom', () => connect.connectorCustom(dev, co)],
       ['imports-still-off', () => connect.importsOff(dev, co)],
     ]);
   }

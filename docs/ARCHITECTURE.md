@@ -100,6 +100,7 @@ for containers the scheduler starts).
 | `graphiti-feeder` | `feeder` | graph, egress |
 | `notes-feeder` | `feeder` | graph, egress |
 | `meetings-feeder` | `feeder` | graph, egress |
+| `connectors-feeder` | `feeder` | graph, egress |
 | `gmail-feeder` | `feeder` | graph, egress |
 <!-- /generated:services -->
 

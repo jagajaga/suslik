@@ -28,7 +28,8 @@ class Host(C.Host):
         super().__init__("/srv/suslik")
         self._secrets = {}
         self._settings = {"MODULES": "suslik", "COMPOSE_PROJECT_NAME": "bot", "DATA_DIR": str(tmp / "data"),
-                          "OPENCLAW_CONFIG_DIR": str(tmp / "openclaw")}
+                          "OPENCLAW_CONFIG_DIR": str(tmp / "openclaw"),
+                          "SUSLIK_SOURCES_DIR": str(tmp / "sources")}
         self.ran, self.inputs, self.procs = [], [], []
         self.answers = {}             # a word of the argv -> (rc, out)
         self.addresses = {"mcp.example.com": ["93.184.215.14"]}
@@ -127,10 +128,15 @@ def mode(path):
 def test_the_catalog_names_each_connector_with_what_it_adds_and_reads(conn, host):
     host._secrets = {"SERPAPI_KEY": "serp-value-0000000000001234"}
     more = conn.state()["more"]
-    assert [c["id"] for c in more["connectors"]] == ["slack", "garmin", "fireflies", "flights"]
+    assert [c["id"] for c in more["connectors"]] == ["slack", "garmin", "fireflies", "flights", "oura"]
     for c in more["connectors"]:
         assert c["title"] and c["blurb"] and c["reads"] and c["steps"] and c["kind"] in ("form", "keys")
-    slack, garmin, fireflies, flights = more["connectors"]
+        assert c["source"] == "catalog" and isinstance(c["auth"], list) and c["needsSignin"] is False
+    slack, garmin, fireflies, flights, oura = more["connectors"]
+    assert slack["auth"] == fireflies["auth"] == [] and fireflies["lastRun"] is None and fireflies["memory"] is None
+    assert [a["kind"] for a in garmin["auth"]] == ["form"] and garmin["memory"] == {"on": False, "episodes": 0, "ready": 0}   # fetching is not importing: Garmin too is off until he turns it on
+    assert oura["state"] == "off" and [a["kind"] for a in oura["auth"]] == ["oauth2", "token"] and oura["fields"] == []
+    assert fireflies["link"] == {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"}
     assert slack["state"] == "off" and slack["multiple"] is True and [f["name"] for f in slack["fields"]] == ["label", "token"]
     assert next(f for f in slack["fields"] if f["name"] == "token")["secret"] is True
     assert slack["link"]["url"].startswith("https://api.slack.com/apps?new_app=1&manifest_json=")
@@ -621,3 +627,18 @@ def test_a_new_app_sign_in_clears_the_needs_signin_block(conn, host, tmp_path, v
     host.procs.append(Proc({"state": "done"}))
     conn.more.connect("garmin", {"email": "ann@example.com", "password": "hunter2-secret"})
     assert not (home / "needs-signin").exists()
+
+
+def test_a_connectors_memory_episodes_are_the_feeders_count(conn, tmp_path, monkeypatch):
+    """The sheet's memory.episodes is the number of keys the feeder has fed (its state file), not a constant 0."""
+    feeder = tmp_path / "feeder-state"
+    feeder.mkdir()
+    monkeypatch.setenv("CX_FEEDER_STATE_DIR", str(feeder))
+    (feeder / "connectors-feeder-state-oura.json").write_text(json.dumps({"fed": {"a": "x", "b": "y", "c": "z"}}))
+    assert conn.more.episodes_in_memory("cx-oura") == 3
+    assert conn.more.registry.memory("oura")["episodes"] == 3
+    assert conn.more.episodes_in_memory("cx-my-nothing") == 0
+    (feeder / "connectors-feeder-state-bad.json").write_text("[1]")
+    assert conn.more.episodes_in_memory("cx-bad") == 0
+    monkeypatch.delenv("CX_FEEDER_STATE_DIR")
+    assert conn.more.episodes_in_memory("cx-oura") == 0

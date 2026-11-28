@@ -37,7 +37,7 @@ import subprocess
 import tempfile
 import time
 
-from . import approval, payments, secret_formats, store, verbs
+from . import approval, connectapi, payments, secret_formats, store, verbs
 
 WINDOW_MS = 5 * 60 * 1000
 MAX_BYTES = 32_000
@@ -49,7 +49,9 @@ MAX_VALUE_LEN = 8192
 UNSIGNED = {"pay.off", "approval.deny", "selfadmin.lock"}
 OPS = {"device.enroll", "secret.set", "secret.clear", "google.unlink", "slack.unlink", "grant.revoke", "card.save",
        "card.delete", "pay.save", "pay.limits", "pay.on", "pay.off", "approval.approve", "approval.always",
-       "approval.deny", "selfadmin.lock", "selfadmin.unlock", "device.forget"}
+       "approval.deny", "selfadmin.lock", "selfadmin.unlock", "device.forget", "connector.approve", "connector.on",
+       "connector.delete"}
+CONNECTOR_OPS = {"connector.approve", "connector.on", "connector.delete"}
 SECRET_OPS = {"secret.set", "secret.clear", "google.unlink", "slack.unlink"}
 # A Slack workspace's fields exist before the workspace does: the first paste makes it.
 SLACK_KEY_RE = re.compile(r"^SLACK_(USER_TOKEN|CLIENT_ID|CLIENT_SECRET)_[A-Z][A-Z0-9_]{0,15}$")
@@ -237,11 +239,15 @@ def handle(ops, name: str, raw: bytes | None, channel: str = "gateway") -> dict:
             by = who
         message = _run(ops, op, args, by, rid, (dev or {}).get("name") or label)
         res = {"ok": True, "message": message}
+        if op in CONNECTOR_OPS:
+            res["connector"] = connectapi.instruction(op, args)
         if op in SECRET_OPS:
             res["apply"] = "staged"
         return res
     except Refused as e:
         return {"ok": False, "message": str(e)}
+    except connectapi.Refused as e:
+        return {"ok": False, "message": str(e), "code": e.code}
     except ValueError as e:
         return {"ok": False, "message": str(e) or "not possible"}
 
@@ -275,6 +281,11 @@ def add_device(name: str, key: str, by: str, now: float | None = None) -> str:
 
 
 def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
+    if op in CONNECTOR_OPS:
+        # decided here (signature and arguments); the gateway does it on the connector service and keeps the token
+        ops.audit(rid, by, "connector_" + op.split(".")[1], "", str(a.get("id") or "")[:40])
+        connectapi.instruction(op, a)
+        return "Confirmed. The server applies it now."
     if op in SECRET_OPS:
         if op in ("google.unlink", "slack.unlink"):
             label = str(a.get("label") or "")

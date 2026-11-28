@@ -470,6 +470,22 @@ def make_paired_dir(setup_dir: str, uid: int, gid: int) -> str:
     return path
 
 
+def make_connector_dirs(state: str, uid: int, gid: int) -> list[str]:
+    """`<state>/connectors` (700: sealed secrets and the owner's definitions live under it) and its
+    `_registry` (755: a copy of registry.json alone, mounted read-only by graph-tools, which runs as another
+    user). Docker would create a missing bind source as root, and the connector service could then not write
+    registry.json; as root they are handed to uid:gid. Returns the directories it looked after."""
+    out = []
+    for sub, mode in (("connectors", 0o700), ("connectors/_registry", 0o755)):
+        path = os.path.join(state, sub)
+        os.makedirs(path, mode=mode, exist_ok=True)
+        os.chmod(path, mode)
+        if os.getuid() == 0:
+            os.chown(path, uid, gid)
+        out.append(path)
+    return out
+
+
 def helper_run(image: str, *argv: str) -> list[str]:
     """`docker run` of a short-lived helper of this installation. The project label and
     no-new-privileges let it through the stack's Docker proxy (stack/dockerproxy/proxy.py), so the
@@ -576,6 +592,8 @@ def main(argv: list[str]) -> int:
             d = os.path.join(data, "home", ".local", "state", "suslik", sub)
             os.makedirs(d, mode=0o700, exist_ok=True)
             os.chmod(d, 0o700)
+        make_connector_dirs(os.path.join(data, "home", ".local", "state", "suslik"),
+                            int(get("PUID") or 1000), int(get("PGID") or 1000))
         keys = write_suslik_keys(os.path.join(data, "suslik", "keys"), env_values(ROOT),
                                  os.path.join(oc_dir, "credentials", "suslik-notify.token"))
         print(f"suslik: {len(keys)} key file(s) written")

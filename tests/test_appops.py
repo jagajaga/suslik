@@ -238,3 +238,42 @@ def test_five_wrong_codes_lock_enrolling(pay, tmp_path, monkeypatch):
         phone.enroll(code="000000")
     assert approval.blocked()
     assert not phone.enroll()["ok"] and appops.devices() == []
+
+
+# ----------------------------------------------------------------------------- connectors (the host path of the web panel)
+
+PROPOSAL = "p" + "ab12cd34" * 2
+DIGEST = "d" * 64
+CONNECTOR_SECRET = "oura-PERSONALTOKEN-77aa"
+
+
+def test_the_phone_confirms_connector_changes_and_the_host_answers_an_instruction_without_the_secret(app):
+    import hashlib
+    sealed = hashlib.sha256(CONNECTOR_SECRET.encode()).hexdigest()
+    res = app.send("connector.approve", {"id": PROPOSAL, "digest": DIGEST, "secretHash": sealed})
+    assert res["ok"], res
+    assert res["connector"] == {"op": "connector.approve", "id": PROPOSAL, "digestHead": DIGEST[:12]}
+    res = app.send("connector.on", {"id": "my-oura", "digest": DIGEST})
+    assert res["ok"] and res["connector"] == {"op": "connector.on", "id": "my-oura", "digestHead": DIGEST[:12]}
+    res = app.send("connector.delete", {"id": "my-oura", "data": "forget"})
+    assert res["ok"] and res["connector"] == {"op": "connector.delete", "id": "my-oura", "data": "forget"}
+    assert not app.send("connector.delete", {"id": "my-oura", "data": "everything"})["ok"]
+    assert CONNECTOR_SECRET not in everything_written(app.o.tmp)
+    assert "connector_approve" in open(store.spath("audit.log")).read()
+
+
+def test_a_connector_change_needs_the_phones_signature(app):
+    for op, args in (("connector.approve", {"id": PROPOSAL, "digest": DIGEST}), ("connector.on", {"id": "my-oura", "digest": DIGEST}),
+                     ("connector.delete", {"id": "my-oura", "data": "keep"})):
+        assert not app.send(op, args, signed=False)["ok"]
+        res = app.send(op, args, tamper=lambda p: p.replace("my-oura", "my-other").replace(PROPOSAL, "p" + "0" * 16))
+        assert not res["ok"] and "connector" not in res
+
+
+def test_connector_changes_refuse_odd_arguments(app):
+    for op, args in (("connector.approve", {"id": "../x", "digest": DIGEST}), ("connector.approve", {"id": PROPOSAL, "digest": "short"}),
+                     ("connector.on", {"id": "My Oura", "digest": DIGEST}), ("connector.on", {"id": "my-oura"}),
+                     ("connector.delete", {"id": "my-oura"}), ("connector.approve", {"id": PROPOSAL, "digest": DIGEST, "secret": CONNECTOR_SECRET}),
+                     ("connector.approve", {"id": PROPOSAL, "digest": DIGEST, "secretHash": "nothex"})):
+        res = app.send(op, args)
+        assert not res["ok"] and "connector" not in res, (op, args)

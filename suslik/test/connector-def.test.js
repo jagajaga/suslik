@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { loadDefinition, definitionDigest, hostAllowed, SCHEMA_PATH } from '../src/connector-def.js';
+import { loadDefinition, definitionDigest, hostAllowed, namespaceFor, groupReason, SCHEMA_PATH } from '../src/connector-def.js';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const REPO = join(HERE, '..', '..');
@@ -122,4 +122,17 @@ test('auth shapes follow their kind, numbers are whole, every is bounded', () =>
 
 test('invalid JSON is a reason, not a crash', () => {
   assert.throws(() => loadDefinition('{', { custom: true }), (e) => e.reasons.length === 1);
+});
+
+test('a memory group other than the connector\'s own namespace is refused with the engine\'s words', () => {
+  const d = weather();
+  assert.equal(namespaceFor(d.id), d.memory.group);
+  d.memory.group = 'cx_oura';
+  assert.deepEqual(reasons(d), [groupReason('my-weather')]);
+});
+
+test('the gateway twin refuses a wildcard over a single label; the registry refuses the rest', () => {
+  const d = weather();
+  d.domains = ['*.com'];
+  assert.ok(reasons(d).length > 0);
 });

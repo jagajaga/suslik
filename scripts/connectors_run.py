@@ -72,6 +72,7 @@ def _egress_rules():
 
 PROJECT_LABEL = "com.docker.compose.project"
 CONNECTOR_LABEL = "suslik.connector"
+CLEANUP_LABEL = "suslik.connector.cleanup"   # the registry's cleanup container: never a run's leftover
 NETWORK = "cx-sandbox"
 USER = "65534:65534"
 MEMORY = 256 * 1024 * 1024
@@ -338,7 +339,10 @@ class Docker:
         labels = [CONNECTOR_LABEL] + ([f"{PROJECT_LABEL}={self.project}"] if self.project else [])
         flt = urllib.parse.quote(json.dumps({"label": labels}))
         status, data = self.request("GET", f"/containers/json?all=1&filters={flt}")
-        return [c["Id"] for c in data if isinstance(c, dict) and c.get("Id")] if status == 200 and isinstance(data, list) else []
+        if status != 200 or not isinstance(data, list):
+            return []
+        return [c["Id"] for c in data if isinstance(c, dict) and c.get("Id")
+                and CLEANUP_LABEL not in (c.get("Labels") if isinstance(c.get("Labels"), dict) else {})]
 
     def run_to_end(self, cid: str, secret_line: bytes, deadline: float) -> tuple[bool, int | None]:
         """Attach, start, write the secret to stdin and close it, then wait for the container to end.
@@ -979,7 +983,18 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
             continue
         done.append((cid, result))
         print(f"connectors: {cid}: {result.state}, {result.episodes} new episode(s)")
+    write_registry(env)
     return done
+
+
+def write_registry(env: Env) -> None:
+    """registry.json beside the connectors, for the feeder, the sources page and the memory import (a switch the owner
+    flipped in the apps shows up here at the next tick at the latest). Never stops a tick."""
+    try:
+        import connectors_registry
+        connectors_registry.Registry(env.paths.root, env.paths.catalog, env=env).write_registry_json()
+    except Exception as e:                                      # noqa: BLE001
+        print(f"connectors: registry.json not written ({e.__class__.__name__})", file=sys.stderr)
 
 
 def old_login(paths: Paths) -> list[str]:
@@ -1105,9 +1120,9 @@ def _seal_tokens(cid: str, data: dict, env: Env, old_refresh: str | None = None)
     vault.seal(cid, "access_token", data["access_token"].encode())
 
 
-def oauth_finish(state: str, code: str, *, device_id: str | None = None, env: Env | None = None) -> None:
-    """Exchange the code the provider sent back and seal the tokens. The state is single-use, expires after
-    ten minutes and, when `device_id` is given, must belong to that device."""
+def oauth_finish(state: str, code: str, *, device_id: str | None = None, env: Env | None = None) -> str:
+    """Exchange the code the provider sent back and seal the tokens; the id of the connector that signed in. The
+    state is single-use, expires after ten minutes and, when `device_id` is given, must belong to that device."""
     env = env or default_env()
     if not isinstance(state, str) or not isinstance(code, str) or not code or len(code) > 2000:
         raise OAuthError("The sign-in did not come back complete; start again.")
@@ -1138,7 +1153,7 @@ def oauth_finish(state: str, code: str, *, device_id: str | None = None, env: En
             form["code_verifier"] = mine["verifier"]
         data = _token_request(entry, defn, form, env)
         _seal_tokens(cid, data, env)
-        return
+        return cid
     raise OAuthError("This sign-in is not one we started, or it has expired; start again.")
 
 

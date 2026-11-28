@@ -30,6 +30,68 @@ const WORDLIKE = /^[\p{L}\p{Nl}\p{No}]+(?:[-'’ ][\p{L}\p{Nl}\p{No}]+)*$/u;
 const CAMEL = /[a-z][A-Z]/;
 
 let schemaCache = null;
+const PATTERN_MAX = 200;
+const BRACES = /^\{(\d+)(,(\d*))?\}/;
+
+// [length, repeats] of the quantifier at p[i], or null (twin of definition.py _quantifier).
+function quantifier(p, i) {
+  if (p[i] === '*' || p[i] === '+') return [1, true];
+  if (p[i] === '?') return [1, false];
+  const m = BRACES.exec(p.slice(i));
+  if (!m) return null;
+  const unbounded = m[2] !== undefined && m[3] === '';
+  const top = m[3] ? Number(m[3]) : Number(m[1]);
+  return [m[0].length, unbounded || top > 1];
+}
+
+// A pattern that can take exponential time: a group that repeats and itself repeats or chooses (twin of slow_pattern).
+function slowPattern(p) {
+  const stack = [];
+  let cur = [false, false];
+  let last = null;
+  let i = 0;
+  while (i < p.length) {
+    const c = p[i];
+    if (c === '\\') {
+      i += 2; last = null;
+    } else if (c === '[') {
+      i += 1;
+      while (i < p.length && p[i] !== ']') i += p[i] === '\\' ? 2 : 1;
+      i += 1; last = null;
+    } else if (c === '(') {
+      stack.push(cur);
+      cur = [false, false]; last = null;
+      i += 1;
+      if (p.startsWith('?', i)) {
+        i += 2;
+        if (p[i - 1] === '<' && p[i] !== '=' && p[i] !== '!') {
+          const j = p.indexOf('>', i);
+          i = j < 0 ? p.length : j + 1;
+        }
+      }
+    } else if (c === ')') {
+      const closed = cur;
+      cur = stack.length ? stack.pop() : [false, false];
+      cur[0] = cur[0] || closed[0];
+      i += 1; last = closed;
+    } else if (c === '|') {
+      cur[1] = true; i += 1; last = null;
+    } else {
+      const q = '*+?{'.includes(c) ? quantifier(p, i) : null;
+      if (q === null) { i += 1; last = null; continue; }
+      const [size, repeats] = q;
+      if (repeats) {
+        if (last !== null && (last[0] || last[1])) return true;
+        cur[0] = true;
+      }
+      i += size;
+      if (p[i] === '?' || p[i] === '+') i += 1;
+      last = null;
+    }
+  }
+  return false;
+}
+
 function schema () {
   if (!schemaCache) schemaCache = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
   return schemaCache;
@@ -295,6 +357,11 @@ function everyMinutes (every) {
 
 const marked = (props, annotation) => Object.entries(props).filter(([, p]) => p[annotation]).map(([k]) => k);
 
+/** The memory namespace a connector owns: cx_ and its id, dashes as underscores (twin of namespace_for). */
+export const namespaceFor = (cid) => `cx_${cid.replace(/-/g, '_')}`;
+/** Why another memory.group is refused: the same words as the engine's group_reason. */
+export const groupReason = (cid) => `memory.group must be ${namespaceFor(cid)}: a connector's memory namespace is cx_ and its own id.`;
+
 function rules (d, custom, props, templates, out) {
   const kind = has(d, 'kind') ? d.kind : 'fetch';
   if (custom) {
@@ -309,6 +376,9 @@ function rules (d, custom, props, templates, out) {
     }
     for (const key of marked(props, 'x-custom')) if (d[key]) out.push(`${key} is for the owner's own connectors only.`);
   }
+
+  const group = isObject(d.memory) ? d.memory.group : undefined;
+  if (group !== undefined && group !== namespaceFor(d.id)) out.push(groupReason(d.id));
 
   if (kind !== 'fetch') {
     for (const key of marked(props, 'x-engine')) {
@@ -336,9 +406,15 @@ function rules (d, custom, props, templates, out) {
     const fields = has(a, 'field') ? [a.field] : (a.fields || []);
     fields.forEach((f, j) => {
       if (!has(f, 'pattern')) return;
+      const at = has(a, 'field') ? `auth[${i}].field.pattern` : `auth[${i}].fields[${j}].pattern`;
       try { new RegExp(f.pattern); } catch (e) { // eslint-disable-line no-new
-        const at = has(a, 'field') ? `auth[${i}].field.pattern` : `auth[${i}].fields[${j}].pattern`;
         out.push(`${at} is not a regular expression (${e.message}).`);
+        return;
+      }
+      if (f.pattern.length > PATTERN_MAX) {
+        out.push(`${at} is longer than ${PATTERN_MAX} characters.`);
+      } else if (slowPattern(f.pattern)) {
+        out.push(`${at} could take very long to check: a part that repeats must not itself repeat or choose between options (it is ${JSON.stringify(f.pattern.slice(0, 80))}).`);
       }
     });
   });
