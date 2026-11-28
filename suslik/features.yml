@@ -321,6 +321,13 @@ features:
     android: done
     mac: done
     android_notes: "in the chat subtitle: connecting / waiting for network, and \"Bot offline\" from the gateway's hello/status events"
+  - id: offline.cache
+    title: "Offline-first: chats, messages and the Memory page draw at once from the last answers kept on the device, then refresh; offline they stay readable with \"updated … ago\""
+    android: missing
+    mac: done
+    mac_notes: "SuslikKit ResponseCache: every GET's last answer per account on disk; GatewayClient answers from it offline (no network, 502/503/504); Store, Connections and the memory import draw it before asking; shared with the iPhone app"
+    android_notes: "chats and messages live in Telegram X's local database (TDLib) and show offline; the Memory page and the other status screens ask the server each time (not checked against the Mac's cache)"
+    deferred: "android: the status screens (Memory, Connections, data health) need the same last-answer cache as SuslikKit's ResponseCache"
   - id: app.badge
     title: "App icon badge with the number of unread chats"
     android: done
@@ -416,9 +423,9 @@ features:
   - id: cache.offline
     title: "People and Meetings open from the copy on the device and refresh in the background"
     android: done
-    mac: missing
+    mac: done
     android_notes: "SusCache with an Updating / Couldn't update pill"
-    deferred: "Mac: sections load from the gateway each time; work item for the Mac"
+    mac_notes: "every section, page and Settings ▸ Connections draws what SuslikKit's ResponseCache kept, then refreshes; one FreshnessIndicator per window"
   - id: notes
     title: "Notes (Obsidian vault): folders, search, today, note view, wiki-links, Linked from"
     android: done
