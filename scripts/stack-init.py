@@ -134,7 +134,19 @@ def public_caddyfile(values: dict[str, str]) -> str:
         sites = f"{name}, {fallback}" if fallback else name
     with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:
         return render_template(f.read(), {"SITE_ADDRESSES": sites, "PUBLIC_EDGE_MODE": mode,
-                                          "SUSLIK_TLS": values.get("SUSLIK_TLS", "")}, set())
+                                          "SUSLIK_TLS": values.get("SUSLIK_TLS", ""),
+                                          "EDGE_UPSTREAM": edge_upstream(values.get("STACK_NET", ""))}, set())
+
+
+def edge_upstream(stack_net: str) -> str:
+    """The one address a TLS terminator on this host reaches the public edge from: Docker's port forward
+    enters the `public` network (stack/compose.yml, STACK_NET.112/29) from that network's gateway, which
+    Docker gives the subnet's first host address."""
+    net = stack_net or "10.213.7"
+    parts = net.split(".")
+    if len(parts) != 3 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+        raise ValueError(f"STACK_NET must be three numbers like 10.213.7 (got {stack_net!r})")
+    return f"{net}.113/32"
 
 
 def read_env_lines(path: str) -> dict[str, str]:
@@ -675,7 +687,8 @@ def main(argv: list[str]) -> int:
     if "suslik" in modules and get("SUSLIK_PUBLIC_NAME"):
         write_private(os.path.join(state, "public", "Caddyfile"), public_caddyfile({
             "SUSLIK_PUBLIC_NAME": get("SUSLIK_PUBLIC_NAME"), "SUSLIK_FALLBACK_NAME": get("SUSLIK_FALLBACK_NAME"),
-            "SUSLIK_TLS": get("SUSLIK_TLS", "acme"), "PUBLIC_EDGE_MODE": get("PUBLIC_EDGE_MODE", "full")}), 0o644)
+            "SUSLIK_TLS": get("SUSLIK_TLS", "acme"), "PUBLIC_EDGE_MODE": get("PUBLIC_EDGE_MODE", "full"),
+            "STACK_NET": get("STACK_NET", "")}), 0o644)
         print("suslik: rendered the public name's proxy config")
 
     if "sync" in modules:

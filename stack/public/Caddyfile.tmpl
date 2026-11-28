@@ -4,10 +4,12 @@
 {
 	admin off
 #if SUSLIK_TLS=external
-	# Behind a TLS terminator every request comes from one local hop: believe X-Forwarded-For from
-	# loopback/private hops only, and take the rightmost address that is not one of them.
+	# Behind a TLS terminator on this host every request reaches Caddy through Docker's port forward, so
+	# from the public network's gateway address: believe X-Forwarded-For from that one hop only, never
+	# from any other private address (a container, or anything that reaches the published port through
+	# the host's own public address, would otherwise pick the client address the gateway sees).
 	servers {
-		trusted_proxies static private_ranges
+		trusted_proxies static {{EDGE_UPSTREAM}}
 		trusted_proxies_strict
 		client_ip_headers X-Forwarded-For
 	}

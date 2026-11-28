@@ -378,22 +378,40 @@ def test_public_caddyfile_serves_both_names():
 def test_behind_a_tls_terminator_the_public_edge_passes_on_the_real_client_address():
     """SUSLIK_TLS=external: every request reaches Caddy from the same local hop (the terminator, the
     docker port-forward), so the gateway's per-address pairing limit would lock everyone out together.
-    Caddy trusts X-Forwarded-For from loopback/private hops only (R19), takes the rightmost address that
-    is not one of them, and hands the gateway exactly that."""
+    Caddy trusts X-Forwarded-For only from the one hop Docker's port forward comes from (the `public`
+    network's gateway), never from any other private address, takes the rightmost address that is not
+    that hop, and hands the gateway exactly that."""
     ext = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="")
     lines = [l.strip() for l in ext.splitlines()]
-    for want in ("trusted_proxies static private_ranges", "client_ip_headers X-Forwarded-For",
+    for want in ("trusted_proxies static 10.213.7.113/32", "client_ip_headers X-Forwarded-For",
                  "trusted_proxies_strict", "header_up X-Forwarded-For {client_ip}"):
         assert want in lines, want
     # global options, not a site's
     assert ext.index("trusted_proxies static") < ext.index("http://suslik.tail1.ts.net {")
     setup = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="",
                     PUBLIC_EDGE_MODE="setup")
-    assert "trusted_proxies static private_ranges" in setup
+    assert "trusted_proxies static 10.213.7.113/32" in setup
+    # no private range as a whole: a container or the host's own public address is not the terminator
+    for text in (ext, setup):
+        assert "private_ranges" not in text and [l for l in text.splitlines() if "trusted_proxies static" in l] == \
+            ["\t\ttrusted_proxies static 10.213.7.113/32"]
+    # the hop follows the installation's own stack range
+    moved = _public(SUSLIK_TLS="external", SUSLIK_PUBLIC_NAME="suslik.tail1.ts.net", SUSLIK_FALLBACK_NAME="",
+                    STACK_NET="10.77.3")
+    assert "trusted_proxies static 10.77.3.113/32" in [l.strip() for l in moved.splitlines()]
     # straight from the internet (our own certificate) nobody's forwarded header is believed
     for mode in ("full", "setup"):
         acme = _public(PUBLIC_EDGE_MODE=mode)
         assert "trusted_proxies" not in acme and "client_ip_headers" not in acme and "header_up" not in acme
+
+
+def test_the_trusted_hop_is_the_public_networks_gateway():
+    """Docker gives a network its subnet's first host address as the gateway; the port forward enters from it."""
+    assert STACK["networks"]["public"]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}.112/29"
+    assert init.edge_upstream("") == "10.213.7.113/32" and init.edge_upstream("192.168.40") == "192.168.40.113/32"
+    for bad in ("10.213", "10.213.7.0", "10.213.x", "10.213.300", "10.213.7/24"):
+        with pytest.raises(ValueError):
+            init.edge_upstream(bad)
 
 
 def test_public_profile_needs_the_module_and_a_name(tmp_path):
