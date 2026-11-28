@@ -37,6 +37,28 @@
     "blurb": {
       "type": "string"
     },
+    "reads": {
+      "type": "string",
+      "description": "One line: what it can read or do. Only when its description has one."
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "url"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        }
+      },
+      "description": "A page that helps with setting it up (such as where to create the app), https only. Only when its description has one."
+    },
     "icon": {
       "anyOf": [
         {
@@ -162,12 +184,34 @@
               "checks": {
                 "type": "array",
                 "items": {
-                  "type": "string",
-                  "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "label"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 }
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://[^\\s]+$"
+              },
+              "cookie": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
               }
             },
-            "description": "One way in, drawn by its kind's block. keys: only on a keys way, the names of the keys it declares (never a value). client and checks: only on an oauth2 way whose description has them; client owner is the guided setup of the owner's own client, checks its setup checks (POST .../signin/setup/:check) in order."
+            "description": "One way in, drawn by its kind's block. keys: only on a keys way, the names of the keys it declares (never a value). client and checks: only on an oauth2 way whose description has them; client owner is the guided setup of the owner's own client, checks its setup checks, each {name, label} (POST .../signin/setup/:check) in order. url and cookie: only on an embedded-web way, the page the web view opens and the name of the cookie it waits for (a sign-in parameter, not where anything runs)."
           }
         },
         "login": {

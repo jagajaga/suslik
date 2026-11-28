@@ -680,3 +680,24 @@ def test_the_slack_form_comes_from_its_description():
     assert "tools" in slack["facets"] and slack["multiple"] is True
     token = next(a for a in slack["auth"] if a["kind"] == "token")
     assert token["field"]["hint"] == "starts with xoxp-" and token["field"]["placeholder"] == "xoxp-…"
+
+
+def test_the_extension_view_keeps_the_link_the_account_view_builds_for_the_assistants_name(conn, host, slack, monkeypatch):
+    """A tools facet with `multiple` gets its "Create the Slack app" link from More, named for the installation's
+    assistant (ASSISTANT_NAME); the extension view takes it from the row, so it is the old view's link for that name.
+    Without a name it is the default's, the one slack_mcp makes and the catalogue's description carries. The live
+    view's reads lines are the old catalogue's (the golden)."""
+    from urllib.parse import unquote
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "scripts"))
+    import extension_api as api
+    import slack_mcp
+    monkeypatch.setitem(host._settings, "ASSISTANT_NAME", "Casa Example")
+    old = next(c for c in conn.state()["more"]["connectors"] if c["id"] == "slack")["link"]
+    got = api.ExtensionApi(conn.more.registry, api.Context(more=conn.more, secrets=host.secrets, settings=host.settings))
+    assert "Casa Example" in unquote(old["url"])
+    assert got.one("slack")["link"] == old
+    monkeypatch.setitem(host._settings, "ASSISTANT_NAME", "")
+    assert got.one("slack")["link"] == {"title": "Create the Slack app", "url": slack_mcp.create_app_link("", "Suslik")}
+    golden = json.load(open(os.path.join(ROOT, "tests", "fixtures", "extensions", "golden", "view-text.json")))
+    for cid, text in golden.items():
+        assert got.one(cid).get("reads") == text.get("reads"), cid

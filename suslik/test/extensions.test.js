@@ -205,18 +205,40 @@ test('one extension is shaped to the fixture, with its summary', async () => {
 test('a way passes on its keys, its owner client and its setup checks, and nothing else', () => {
   const ways = [
     { kind: 'keys', label: '', steps: ['Set it in Settings.'], fields: [], keys: ['FIREFLIES_API_KEY', 'bad key', 5], value: 'leak' },
-    { kind: 'oauth2', label: 'Sign in with Mail Co', steps: [], fields: [], client: 'owner', checks: ['client', 'redirects', 'Bad_Check'] },
+    { kind: 'oauth2', label: 'Sign in with Mail Co', steps: [], fields: [], client: 'owner', checks: [{ name: 'client', label: 'The OAuth client' }, { name: 'redirects', label: 'Redirects' }, { name: 'Bad_Check', label: 'x' }, { name: 'apis', label: '' }, 'apis'] },
     { kind: 'oauth2', label: 'Sign in', steps: [], fields: [], client: 'anyone', checks: 'client' },
-    { kind: 'token', label: 'Use a token', steps: [], fields: [], keys: ['A_KEY'], client: 'owner', checks: ['client'] },
+    { kind: 'token', label: 'Use a token', steps: [], fields: [], keys: ['A_KEY'], client: 'owner', checks: [{ name: 'client', label: 'C' }] },
   ];
   const out = shapeExtension(sample({ signin: { ways, login: null } }));
   assertShape(out);
   assert.deepEqual(out.signin.ways, [
     { kind: 'keys', label: '', steps: ['Set it in Settings.'], fields: [], keys: ['FIREFLIES_API_KEY'] },
-    { kind: 'oauth2', label: 'Sign in with Mail Co', steps: [], fields: [], client: 'owner', checks: ['client', 'redirects'] },
+    { kind: 'oauth2', label: 'Sign in with Mail Co', steps: [], fields: [], client: 'owner', checks: [{ name: 'client', label: 'The OAuth client' }, { name: 'redirects', label: 'Redirects' }] },
     { kind: 'oauth2', label: 'Sign in', steps: [], fields: [] },
     { kind: 'token', label: 'Use a token', steps: [], fields: [] },
   ], 'keys only on a keys way, client and checks only on an oauth2 way, each only when valid');
+});
+
+test('an embedded-web way passes on its page and its cookie, only when both are valid and only on that kind', () => {
+  const web = { kind: 'embedded-web', label: 'Sign in', steps: [], fields: [], url: 'https://login.example.com/start', cookie: 'session_id' };
+  const ways = [web, { ...web, url: 'http://login.example.com' }, { ...web, cookie: 'bad cookie' },
+    { kind: 'token', label: 'Use a token', steps: [], fields: [], url: 'https://x.example.com/', cookie: 'sid' }];
+  const out = shapeExtension(sample({ signin: { ways, login: null } }));
+  assertShape(out);
+  assert.deepEqual(out.signin.ways, [web,
+    { kind: 'embedded-web', label: 'Sign in', steps: [], fields: [] },
+    { kind: 'embedded-web', label: 'Sign in', steps: [], fields: [] },
+    { kind: 'token', label: 'Use a token', steps: [], fields: [] }]);
+});
+
+test('the reads line and the https link are passed on when the connector sends them', () => {
+  const out = shapeExtension(sample({ reads: 'Reads your notes.', link: { title: 'Open the app', url: 'https://example.com/app', extra: 1 } }));
+  assertShape(out);
+  assert.equal(out.reads, 'Reads your notes.');
+  assert.deepEqual(out.link, { title: 'Open the app', url: 'https://example.com/app' });
+  const none = shapeExtension(sample({ reads: '', link: { title: 'x', url: 'http://plain.example' } }));
+  assert.ok(!('reads' in none) && !('link' in none), 'absent, not empty; an http link is dropped');
+  assert.ok(!('reads' in shapeExtension(sample())) && !('link' in shapeExtension(sample())));
 });
 
 test('a sign-in\'s progress is passed on in the shape of each state: qr, input, done', async () => {

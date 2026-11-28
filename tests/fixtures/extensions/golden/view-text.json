@@ -1,0 +1,21 @@
+{
+  "fireflies": {
+    "reads": "Reads your Fireflies transcripts.",
+    "link": {
+      "title": "Open Fireflies",
+      "url": "https://app.fireflies.ai/integrations/custom/fireflies"
+    }
+  },
+  "flights": {
+    "reads": "Searches flights for you; books nothing."
+  },
+  "garmin": {
+    "reads": "Reads your Garmin Connect health data every 30 minutes; changes nothing there."
+  },
+  "oura": {
+    "reads": "Reads your Oura sleep, readiness and activity summaries; changes nothing there."
+  },
+  "slack": {
+    "reads": "Reads the channels and messages your Slack account can see."
+  }
+}

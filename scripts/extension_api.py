@@ -156,7 +156,9 @@ def way_of(d: dict, a: dict) -> dict:
         if a.get("client") == "owner":
             out["client"] = "owner"
         if (a.get("setup") or {}).get("checks"):
-            out["checks"] = list(a["setup"]["checks"])
+            out["checks"] = [{"name": c["name"], "label": c["label"]} for c in a["setup"]["checks"]]
+    elif a["kind"] == "embedded-web":
+        out["url"], out["cookie"] = a["url"], a["cookie"]       # what the web view opens and the cookie it waits for
     return out
 
 
@@ -310,7 +312,12 @@ class ExtensionApi:
         if on:
             actions += [f"{x['role']}-now" for x in runs if x["role"] and x["role"] != "signin"]
         settings = self.ctx.settings()
+        said = {"reads": d["reads"]} if d.get("reads") else {}         # only what its description says
+        link = (row or {}).get("link") or d.get("link")                # a link the row builds (the account view of a
+        if isinstance(link, dict) and link.get("title") and link.get("url"):   # tools facet's: named for the assistant) wins
+            said["link"] = {"title": link["title"], "url": link["url"]}
         return {
+            **said,
             "id": cid, "title": d["title"], "blurb": d.get("blurb", ""), "icon": dict(d["icon"]) if d.get("icon") else None,
             "source": "custom" if d["place"] == "custom" else "builtin", "account": d.get("account"),
             "order": _int(d.get("order")), "facets": facets(d), "state": state, "detail": detail, "on": on,

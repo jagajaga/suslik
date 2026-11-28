@@ -1,6 +1,8 @@
 {
   "id": "skyfeed", "version": 1, "order": 20, "title": "Sky feed",
   "blurb": "Your daily sky readings, and how they trend.",
+  "reads": "Reads your daily sky readings.",
+  "link": {"title": "Open Sky feed", "url": "https://example.com/account/tokens"},
   "domains": ["api.example.com"],
   "auth": [{"kind": "token", "label": "Use a token", "header": "Authorization", "format": "Bearer {token}",
             "field": {"label": "Sky feed token", "pattern": "^[A-Za-z0-9_-]{20,200}$"}}],

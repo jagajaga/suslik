@@ -19,10 +19,15 @@
         "sf": "number"
       },
       "id": "slack",
+      "link": {
+        "title": "Create the Slack app",
+        "url": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Suslik%22%2C%22description%22%3A%22Lets%20my%20personal%20assistant%20search%2C%20read%20and%20%28with%20my%20OK%29%20write%20in%20Slack%20for%20me.%22%2C%22background_color%22%3A%22%232c2d30%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22search%3Aread.public%22%2C%22search%3Aread.private%22%2C%22search%3Aread.mpim%22%2C%22search%3Aread.im%22%2C%22search%3Aread.files%22%2C%22search%3Aread.users%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22mpim%3Ahistory%22%2C%22im%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22mpim%3Aread%22%2C%22im%3Aread%22%2C%22users%3Aread%22%2C%22users%3Aread.email%22%2C%22files%3Aread%22%2C%22canvases%3Aread%22%2C%22lists%3Aread%22%2C%22reactions%3Aread%22%2C%22emoji%3Aread%22%2C%22chat%3Awrite%22%2C%22reactions%3Awrite%22%2C%22canvases%3Awrite%22%2C%22lists%3Awrite%22%2C%22files%3Awrite%22%2C%22channels%3Awrite%22%2C%22groups%3Awrite%22%2C%22im%3Awrite%22%2C%22mpim%3Awrite%22%5D%7D%7D%2C%22settings%22%3A%7B%22is_mcp_enabled%22%3Atrue%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D"
+      },
       "memory": null,
       "needs": [],
       "on": false,
       "order": 10,
+      "reads": "Reads the channels and messages your Slack account can see.",
       "runs": [],
       "settings": [],
       "signin": {
@@ -89,6 +94,7 @@
       "needs": [],
       "on": false,
       "order": 20,
+      "reads": "Reads your Garmin Connect health data every 30 minutes; changes nothing there.",
       "runs": [],
       "settings": [],
       "signin": {
@@ -142,6 +148,10 @@
         "sf": "waveform"
       },
       "id": "fireflies",
+      "link": {
+        "title": "Open Fireflies",
+        "url": "https://app.fireflies.ai/integrations/custom/fireflies"
+      },
       "memory": null,
       "needs": [
         {
@@ -151,6 +161,7 @@
       ],
       "on": false,
       "order": 30,
+      "reads": "Reads your Fireflies transcripts.",
       "runs": [],
       "settings": [],
       "signin": {
@@ -203,6 +214,7 @@
       ],
       "on": false,
       "order": 40,
+      "reads": "Searches flights for you; books nothing.",
       "runs": [],
       "settings": [],
       "signin": {
@@ -255,6 +267,7 @@
       "needs": [],
       "on": false,
       "order": 50,
+      "reads": "Reads your Oura sleep, readiness and activity summaries; changes nothing there.",
       "runs": [],
       "settings": [],
       "signin": {

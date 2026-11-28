@@ -242,7 +242,11 @@ def test_a_way_says_what_its_kinds_block_draws(ext, world):
     assert rec["signin"]["ways"] == [{"kind": "keys", "label": "", "steps": [], "fields": [], "keys": ["RECORDER_UPLOAD_TOKEN"]}]
     assert "signin" not in rec["actions"] and KEY_VALUE not in json.dumps(rec)
     (mail,) = ext.one("mailco")["signin"]["ways"]
-    assert mail["kind"] == "oauth2" and mail["client"] == "owner" and mail["checks"] == ["client", "redirects", "apis"]
+    assert mail["kind"] == "oauth2" and mail["client"] == "owner" and mail["checks"] == [
+        {"name": "client", "label": "The OAuth client"}, {"name": "redirects", "label": "Redirect addresses"},
+        {"name": "apis", "label": "Enabled APIs"}]
+    assert all(c["label"] and c["label"] != c["name"] for c in mail["checks"])             # the apps never draw a raw name
+    assert problems({**mail, "checks": ["client"]}, SHAPE["properties"]["signin"]["properties"]["ways"]["items"])
     for cid in ("chatapp", "skyfeed"):
         for way in ext.one(cid)["signin"]["ways"]:
             assert set(way) == {"kind", "label", "steps", "fields"}, way
@@ -302,6 +306,39 @@ def test_a_registry_switch_is_on_from_the_registry_and_needs_its_keys(ext, world
     assert chat["state"] == "connected" and chat["needs"] == [] and "off" in chat["actions"]
     rec = ext.one("recorder")
     assert rec["on"] is False and rec["state"] == "off" and "on" in rec["actions"]
+
+
+def test_the_reads_line_and_the_link_come_only_when_the_description_has_them(ext):
+    sky = ext.one("skyfeed")
+    assert sky["reads"] == "Reads your daily sky readings."
+    assert sky["link"] == {"title": "Open Sky feed", "url": "https://example.com/account/tokens"}
+    chat = ext.one("chatapp")
+    assert "reads" not in chat and "link" not in chat
+    assert_shape(sky)
+    assert_shape(chat)
+    assert problems({**sky, "link": {"title": "x", "url": "http://plain.example"}}, SHAPE)      # https only
+    assert problems({**sky, "link": {"title": "x"}}, SHAPE)
+
+
+def test_an_embedded_web_way_says_its_page_and_its_cookie_and_no_other_way_does(tmp_path, world):
+    web = {"id": "webapp", "version": 1, "title": "Web app", "blurb": "Your web app notes.", "domains": ["api.example.com"],
+           "auth": [{"kind": "embedded-web", "label": "Sign in on the web", "url": "https://login.example.com/start",
+                     "cookie": "session_id"}],
+           "fetch": [{"id": "notes", "url": "https://api.example.com/v1/notes", "items": "data", "key": "{id}", "every": "6h"}]}
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "catalog--webapp.json").write_text(json.dumps(web))
+    roots = tree_from(tmp_path, [str(src / "catalog--webapp.json"), os.path.join(TREE, "catalog", "skyfeed")])
+    reg = r.Registry(roots.custom_root, roots.catalog, roots=roots, sources=FakeSources(), modules=lambda: set())
+    got = api.ExtensionApi(reg, world.context())
+    (way,) = got.one("webapp")["signin"]["ways"]
+    assert way == {"kind": "embedded-web", "label": "Sign in on the web", "steps": [], "fields": [],
+                   "url": "https://login.example.com/start", "cookie": "session_id"}
+    assert_shape(got.one("webapp"))
+    (token,) = got.one("skyfeed")["signin"]["ways"]
+    assert "url" not in token and "cookie" not in token
+    assert problems({**way, "cookie": "bad cookie"}, SHAPE["properties"]["signin"]["properties"]["ways"]["items"])
+    assert problems({**way, "url": "http://login.example.com"}, SHAPE["properties"]["signin"]["properties"]["ways"]["items"])
 
 
 def test_an_engine_connector_is_on_by_its_on_file_and_off_without_a_sign_in(ext, reg):

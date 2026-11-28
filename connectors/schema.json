@@ -417,7 +417,10 @@
           "type": "object", "additionalProperties": false, "required": ["run", "checks"],
           "properties": {
             "run": {"$ref": "#/$defs/name"},
-            "checks": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/name"}}
+            "checks": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+              "description": "One check: its name (the last segment of POST .../signin/setup/:check) and the English label the apps draw.",
+              "type": "object", "additionalProperties": false, "required": ["name", "label"],
+              "properties": {"name": {"$ref": "#/$defs/name"}, "label": {"$ref": "#/$defs/label"}}}}
           }
         },
         "redirect": {"x-catalog": true, "type": "array", "minItems": 1, "maxItems": 2, "x-identifiers": true,

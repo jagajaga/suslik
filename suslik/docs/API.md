@@ -1010,6 +1010,8 @@ old fields above):
 GET /api/v1/connect → { …the old fields…, extensions: [Extension], accounts: [Account], destinations: [Destination], backup: BackupSummary }
 Extension = {
   id, title, blurb, icon: { sf, material } | null,
+  reads?: text,                                 // one line: what it can read or do; only when its description has one
+  link?: { title, url },                        // a page that helps set it up (https only); only when its description has one
   source: "builtin" | "custom",                 // custom: the owner's own (my-…)
   account: id | null,                           // the Account whose sign-in it uses
   order: int | null, facets: [facet],           // connectors/schema.json $defs.facet; nothing says where a facet runs
@@ -1028,7 +1030,8 @@ Extension = {
 Way = { kind: authKind, label, steps: [text], fields: [Field],
   keys?: [KEY],                                 // keys only: the names of the keys it declares (never a value)
   client?: "owner",                             // oauth2 only: the guided setup of the owner's own client, then a sign-in per account
-  checks?: [name] }                             // oauth2 only: its setup checks, in order (POST …/signin/setup/:check)
+  checks?: [{ name, label }],                   // oauth2 only: its setup checks, in order; draw `label`, POST …/signin/setup/:name
+  url?: https-url, cookie?: name }              // embedded-web only: the page its web view opens and the cookie it waits for (a sign-in parameter, not where anything runs)
 Field = { name, label, secret, placeholder, pattern, hint }
 Login = { kind, state: "open_url" | "input" | "qr" | "done", detail, fields: [Field],
   url?,                                         // open_url: open it

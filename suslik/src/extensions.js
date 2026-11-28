@@ -28,6 +28,7 @@ const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const FIELD = /^[a-z][a-zA-Z0-9_]{0,31}$/;
 const ACTION = /^(signin|on|off|[a-z]+-now)$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
+const COOKIE = /^[A-Za-z0-9._-]{1,64}$/;
 const CHECK = /^[a-z][a-z0-9-]{0,31}$/;
 const INPUT = /^[a-z][a-z0-9_]{0,31}$/;
 // what a device-link's code says (Telegram's tg://login?token=…, a https page): the connector checks it against the
@@ -66,12 +67,16 @@ function shapeLogin (l) {
   return out;
 }
 
-/** One way in: its kind's block, the key names of a keys way, an oauth2 way's owner client and setup checks. */
+/** One way in: its kind's block, an embedded-web way's page and cookie, the key names of a keys way, an oauth2 way's owner client and setup checks. */
 function shapeWay (w) {
   const out = { kind: w.kind, label: text(w.label, 80), steps: list(w.steps).slice(0, 8).map((x) => text(x, 300)), fields: fields(w.fields) };
   if (w.kind === 'keys') out.keys = list(w.keys).filter((k) => KEY.test(String(k))).map(String);
+  if (w.kind === 'embedded-web' && typeof w.url === 'string' && HTTPS.test(w.url) && COOKIE.test(String(w.cookie))) {
+    out.url = w.url.slice(0, 2000);
+    out.cookie = String(w.cookie);
+  }
   if (w.kind === 'oauth2' && w.client === 'owner') out.client = 'owner';
-  if (w.kind === 'oauth2' && Array.isArray(w.checks)) out.checks = w.checks.filter((c) => CHECK.test(String(c))).map(String);
+  if (w.kind === 'oauth2' && Array.isArray(w.checks)) out.checks = w.checks.filter((c) => c && CHECK.test(String(c.name)) && text(c.label, 80)).map((c) => ({ name: String(c.name), label: text(c.label, 80) }));
   return out;
 }
 
@@ -105,6 +110,11 @@ export function shapeExtension (e) {
       .map((s) => ({ key: String(s.key), label: text(s.label, 80), type: s.type, value: text(s.value, 500) })),
     actions: list(e.actions).filter((a) => ACTION.test(String(a))).map(String),
   };
+  if (typeof e.reads === 'string' && e.reads) out.reads = text(e.reads, 300);
+  const l = e.link;
+  if (l && typeof l === 'object' && typeof l.url === 'string' && HTTPS.test(l.url) && text(l.title, 80)) {
+    out.link = { title: text(l.title, 80), url: l.url.slice(0, 2000) };
+  }
   if (e.summary) out.summary = shapeSummary(e.summary);
   return out;
 }

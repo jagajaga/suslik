@@ -132,3 +132,35 @@ def test_an_account_is_off_whatever_keys_it_needs_and_the_blank_path_never_reads
     assert out["accounts"] == [{"id": "acct", "title": "Example account", "state": "off", "accounts": [], "extensions": []}]
     assert out["destinations"] == [] and [e["id"] for e in out["extensions"]] == [
         d["id"] for d in CAT.extensions if api.listed(d) and d["place"] == "catalog"]
+
+
+def test_the_reads_line_and_the_link_are_in_the_catalogue_when_the_description_has_them():
+    """The apps' first paint says what an extension reads and where to set it up (Fireflies' link) before the server
+    answers."""
+    doc = {e["id"]: e for e in json.loads(CATALOG.read_text())["extensions"]}
+    for d in CAT.extensions:
+        if d["place"] != "catalog" or not api.listed(d):
+            continue
+        entry = doc[d["id"]]
+        assert entry.get("reads") == (d.get("reads") or None), d["id"]
+        assert entry.get("link") == (d.get("link") or None), d["id"]
+    assert doc["fireflies"]["link"] == {"title": "Open Fireflies", "url": "https://app.fireflies.ai/integrations/custom/fireflies"}
+    assert doc["slack"]["reads"].startswith("Reads the channels")
+
+
+def test_every_reads_line_and_link_the_old_catalog_view_had_is_still_there():
+    """tests/fixtures/extensions/golden/view-text.json is what the old catalog_view carried (reads and link of each
+    catalogue description at the merge base of the standard). The new view and catalog.json hold the same text. Slack's
+    link was made per request by connectors_more (its manifest link, named for the assistant): the description now
+    carries it for the default name, and it is the one slack_mcp makes."""
+    import slack_mcp
+    golden = json.loads((ROOT / "tests" / "fixtures" / "extensions" / "golden" / "view-text.json").read_text())
+    assert len(golden) >= 5
+    golden["slack"]["link"] = {"title": "Create the Slack app", "url": slack_mcp.create_app_link("", "Suslik")}
+    doc = {e["id"]: e for e in json.loads(CATALOG.read_text())["extensions"]}
+    live = api.ExtensionApi(None)
+    for cid, old in golden.items():
+        d = next(x for x in CAT.extensions if x["id"] == cid)
+        for view in (doc[cid], live._view(CAT, d, None, {}, blank=True)):
+            assert view.get("reads") == old.get("reads"), cid
+            assert view.get("link") == old.get("link"), cid
