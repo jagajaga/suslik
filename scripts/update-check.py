@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Daily check of the internet-facing software against upstream. Never upgrades anything.
+"""Daily check of the internet-facing software, and of Suslik itself, against upstream. Never
+upgrades anything.
 
     update-check.py            check everything, write the status file (update-check.timer, daily)
     update-check.py --print    same, and print the result instead of only storing it
@@ -12,6 +13,8 @@ It only writes ~/.local/state/suslik/update-status.json. The health monitor
     (low-severity advisories only show in the weekly summary),
   * everything that is merely behind becomes ONE "Updates:" line in the Monday summary,
     and only when something is behind.
+Suslik itself counts as behind when origin has a newer published release (a vX.Y.Z tag; a draft has
+no tag) than the one this checkout is at; scripts/ship-release installs it.
 Procedures for each component: docs/UPDATES.md. Stdlib only.
 """
 from __future__ import annotations
@@ -27,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.expanduser("~/.local/state/suslik")
 STATUS_FILE = f"{STATE_DIR}/update-status.json"
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
@@ -46,6 +50,7 @@ MEETING_SYNC_REBUILD_DAYS = 30        # base image patches only arrive with a re
 OS_SECURITY_GRACE_DAYS = 3            # unattended-upgrades runs daily; longer means stuck
 SEC_WORDS = re.compile(r"(?i)\bsecurity\b|CVE-\d{4}-\d{4,}|GHSA-\w{4}-\w{4}-\w{4}|vulnerab")
 COUCHDB_CVE_PAGE = "https://docs.couchdb.org/en/stable/cve/index.html"
+SUSLIK_REPO = "jagajaga/suslik"
 
 def container_names(get=settings.get, get_list=settings.get_list) -> dict:
     """Which container runs each checked component on this installation; "" = not here.
@@ -124,9 +129,18 @@ def components(names: dict, host_caddy: bool, hardened: bool = False) -> dict:
     return out
 
 
+def own_release(root: str) -> dict:
+    """Suslik itself: the release this checkout is at (its newest vX.Y.Z tag; local commits on top,
+    such as the server's own edits, do not count) against the newest one published. Read from the
+    checkout's origin with git, so a private repository needs no token here; the GitHub releases
+    when git cannot reach it."""
+    return {"suslik": {"git": root, "remote": "origin", "github": SUSLIK_REPO}}
+
+
 # The host's own Caddy exists only where one is installed (the first host's front door).
-COMPONENTS = components(container_names(), host_caddy=bool(shutil.which("caddy")),
-                        hardened=settings.get("STACK_LAYOUT", "legacy") == "hardened")
+COMPONENTS = {**components(container_names(), host_caddy=bool(shutil.which("caddy")),
+                           hardened=settings.get("STACK_LAYOUT", "legacy") == "hardened"),
+              **own_release(ROOT)}
 
 
 # ----------------------------------------------------------------------------- pure logic
@@ -190,6 +204,19 @@ def security_notes(releases: list[dict], running) -> list[str]:
 
 
 STABLE_TAG = re.compile(r"^v?\d+(?:\.\d+)+$")
+RELEASE_TAG = re.compile(r"^v\d+\.\d+\.\d+$")
+
+
+def release_tags(ls_remote: str) -> list[dict]:
+    """`git ls-remote --tags --refs` output -> [{tag_name}] of the full releases (vX.Y.Z): the
+    setup pre-releases (v0.9.0-setup.N) and every other tag are left out."""
+    out = []
+    for line in ls_remote.splitlines():
+        ref = line.split("\t", 1)[-1].strip()
+        tag = ref.removeprefix("refs/tags/")
+        if ref.startswith("refs/tags/") and RELEASE_TAG.match(tag):
+            out.append({"tag_name": tag})
+    return out
 
 
 def osv_items(vulns: list[dict]) -> list[dict]:
@@ -370,6 +397,26 @@ def github_releases(repo: str) -> list[dict]:
     return rel
 
 
+def checkout_release(root: str) -> tuple[int, ...] | None:
+    """The newest vX.Y.Z tag HEAD contains; None when it contains none (no release yet)."""
+    return parse_version(sh(["git", "-C", root, "describe", "--tags", "--abbrev=0",
+                             "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-*"]))
+
+
+def own_releases(spec: dict) -> list[dict]:
+    """The published releases of Suslik: origin's release tags, or the GitHub releases when git
+    cannot reach origin (never prompting for a password)."""
+    try:
+        r = subprocess.run(["git", "-C", spec["git"], "ls-remote", "--tags", "--refs", spec["remote"]],
+                           capture_output=True, text=True, timeout=60, check=False,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        if r.returncode == 0:
+            return release_tags(r.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return github_releases(spec["github"])
+
+
 def osv_advisories(ecosystem: str, package: str, version: str) -> list[dict]:
     """Known vulnerabilities of exactly this version (osv.dev mirrors the GitHub advisory DB)."""
     if ("osv", ecosystem, package, version) not in _CACHE:
@@ -408,6 +455,15 @@ def image_age_days(container: str, now: float) -> int | None:
 
 def check_component(name: str, spec: dict, prev: dict, now: float) -> dict:
     c: dict = {}
+    if "git" in spec:              # Suslik itself; a checkout before the first release is "untagged"
+        running = checkout_release(spec["git"])
+        releases = own_releases(spec)
+        latest = newest(stable_release_versions(releases))
+        c["running"] = vstr(running) if running else "untagged"
+        c["latest"] = vstr(latest)
+        c["behind"] = bool(latest) and (not running or is_behind(running, latest))
+        c["security_releases"] = security_notes(releases, running or (0,))
+        return c
     if "run" in spec:
         running = parse_version(sh(spec["run"]))
     elif "image" in spec:           # pinned tag, e.g. memgraph/memgraph:3.14.0

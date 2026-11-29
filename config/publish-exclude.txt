@@ -16,6 +16,11 @@
 -scripts/watch-grounded.sh
 -scripts/watch-shard9.sh
 -scripts/deploy-panel-update.sh
+# Updating the owner's server from a release (docs/UPDATES.md): his build machine and server by name
+-scripts/ship-release
+-scripts/updates/ship-build.sh
+-scripts/updates/ship-target.sh
+-tests/test_ship_release.py
 -openclaw-browser/
 
 # The older hand-installed layout: compose files started by hand and systemd user units.

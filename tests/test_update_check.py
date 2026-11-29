@@ -216,3 +216,57 @@ def test_both_layouts_check_memgraph_and_nothing_checks_neo4j():
         assert comps["memgraph"]["hub"] == "memgraph/memgraph"
     assert "neo4j" not in open(uc.__file__, encoding="utf-8").read().lower()
 
+
+
+# ----------------------------------------------------------------------------- Suslik itself
+
+LS_REMOTE = ("aaa\trefs/tags/v0.9.0-setup.17\nbbb\trefs/tags/models-v1\nccc\trefs/tags/v1.2.0\n"
+             "ddd\trefs/tags/v1.10.0\neee\trefs/tags/v2.0.0-rc.1\nfff\trefs/heads/v9.9.9\n")
+
+
+def test_only_full_releases_count_as_suslik_releases():
+    tags = uc.release_tags(LS_REMOTE)
+    assert [t["tag_name"] for t in tags] == ["v1.2.0", "v1.10.0"]
+    assert uc.newest(uc.stable_release_versions(tags)) == (1, 10, 0)
+    assert uc.release_tags("") == []
+
+
+def test_suslik_is_checked_on_every_installation():
+    assert uc.COMPONENTS["suslik"] == {"git": uc.ROOT, "remote": "origin", "github": "jagajaga/suslik"}
+    assert os.path.isfile(os.path.join(uc.ROOT, "scripts", "ship-release"))
+
+
+def _suslik(monkeypatch, describe, ls_remote=LS_REMOTE, rc=0):
+    calls = []
+    monkeypatch.setattr(uc, "sh", lambda cmd, timeout=60: calls.append(cmd) or describe)
+
+    class R:
+        returncode, stdout = rc, ls_remote
+    monkeypatch.setattr(uc.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or R)
+    monkeypatch.setattr(uc, "github_releases", lambda repo: [{"tag_name": "v3.0.0", "body": "Security: CVE-2026-1"}])
+    return uc.check_component("suslik", uc.own_release("/srv/suslik")["suslik"], {}, T0), calls
+
+
+def test_a_checkout_behind_the_newest_release_is_reported(monkeypatch):
+    c, calls = _suslik(monkeypatch, "v1.2.0\n")
+    assert (c["running"], c["latest"], c["behind"]) == ("1.2.0", "1.10.0", True)
+    assert calls[0][:3] == ["git", "-C", "/srv/suslik"] and "--exclude" in calls[0]      # no setup pre-release
+    assert calls[1] == ["git", "-C", "/srv/suslik", "ls-remote", "--tags", "--refs", "origin"]
+    assert "suslik 1.2.0→1.10.0" in uc.weekly_line({"components": {"suslik": c}})
+    c, _ = _suslik(monkeypatch, "v1.10.0\n")
+    assert c["behind"] is False and uc.weekly_line({"components": {"suslik": c}}) is None
+
+
+def test_a_checkout_before_the_first_release(monkeypatch):
+    c, _ = _suslik(monkeypatch, "", ls_remote="")
+    assert (c["running"], c["latest"], c["behind"]) == ("untagged", "?", False)
+    assert "error" not in c
+    c, _ = _suslik(monkeypatch, "", ls_remote="x\trefs/tags/v1.0.0\n")
+    assert (c["running"], c["behind"]) == ("untagged", True)
+    assert "suslik untagged→1.0.0" in uc.weekly_line({"components": {"suslik": c}})
+
+
+def test_the_github_releases_answer_when_git_cannot_reach_origin(monkeypatch):
+    c, _ = _suslik(monkeypatch, "v1.2.0\n", rc=128)
+    assert (c["latest"], c["behind"], c["security_releases"]) == ("3.0.0", True, ["3.0.0"])
+    assert "security" in uc.weekly_line({"components": {"suslik": c}})

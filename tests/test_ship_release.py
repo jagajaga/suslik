@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Updating the server from a release (scripts/ship-release, docs/UPDATES.md).
+
+The invariants:
+  * the server never builds an image and its stack is never taken `down`: it is started with
+    `up -d --no-build`, from images built on the build machine;
+  * the server's own commits stay on top of the release, and a rebase that would conflict stops
+    the update before anything on the server has changed;
+  * the images that ran before are kept as :prev (a second run does not overwrite them), and
+    --rollback puts them and the checkout back;
+  * every remote script reaches the other machine as `bash -s`, whatever its login shell.
+The remote halves run here against a real git checkout and a fake docker; nothing is contacted.
+"""
+import os
+import re
+import subprocess
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHIP = os.path.join(ROOT, "scripts", "ship-release")
+TARGET = os.path.join(ROOT, "scripts", "updates", "ship-target.sh")
+
+
+def ship(*args):
+    return subprocess.run([SHIP, *args], capture_output=True, text=True, cwd=ROOT, timeout=60)
+
+
+def commands(out: str) -> list[str]:
+    """The command lines of a dry run (indented under each step)."""
+    return [line.strip() for line in out.splitlines() if line.startswith("   ")]
+
+
+# ----------------------------------------------------------------------------- the dry run
+
+def test_dry_run_prints_every_step_on_the_default_hosts_and_contacts_nothing():
+    r = ship("--dry-run", "v1.2.3")
+    assert r.returncode == 0, r.stderr
+    steps = re.findall(r"^== \d+\. \[([^\]]+)\] (.*) ==$", r.stdout, re.M)
+    assert [host for host, _ in steps] == ["suslik.example.net", "suslik.example.net", "build-server", "build-server", "suslik.example.net",
+                                           "build-server -> suslik.example.net", "suslik.example.net", "suslik.example.net", "suslik.example.net"]
+    out = r.stdout
+    order = ["settings /home/suslik/suslik", "preflight /home/suslik/suslik", "git archive", "ship-build.sh build",
+             "rotate mybot/NAME:latest", "docker save", "tag v1.2.3", "update /home/suslik/suslik",
+             "scripts/stack up -d --no-build", "health /home/suslik/suslik 600"]
+    assert [out.index(s) for s in order] == sorted(out.index(s) for s in order)
+    assert "dry run: nothing was contacted or changed" in out
+
+
+def test_dry_run_never_builds_on_the_server_never_runs_down_and_sends_scripts_as_bash_s():
+    for args in (["v1.2.3"], ["origin/main"], ["--rollback"]):
+        cmds = commands(ship("--dry-run", *args).stdout)
+        assert cmds
+        assert not [c for c in cmds if re.search(r"\bdown\b", c)]
+        assert all("--no-build" in c for c in cmds if "stack up" in c)
+        for c in cmds:
+            if c.startswith("ssh suslik.example.net"):
+                assert "bash -s" in c and "build" not in c.split("<")[0], c
+            if c.startswith("ssh build-server") and "docker save" not in c:
+                assert "bash -s" in c, c
+        assert not [c for c in cmds if re.match(r"ssh suslik\.example\.net .*ship-build\.sh", c)]
+
+
+def test_dry_run_takes_the_hosts_and_directories_given():
+    r = ship("--dry-run", "--build-host", "builder.lan", "--target", "me@box", "--target-dir", "/srv/s",
+             "--build-dir", "work/ship", "--health-timeout", "30", "v2.0.0")
+    assert r.returncode == 0, r.stderr
+    assert "build-server" not in r.stdout and "suslik.example.net" not in r.stdout and "/home/suslik" not in r.stdout
+    assert "ssh builder.lan bash -s < scripts/updates/ship-build.sh build $HOME/work/ship/trees/v2.0.0-" in r.stdout
+    assert "ship-target.sh update /srv/s" in r.stdout and "health /srv/s 30" in r.stdout
+    assert "| ssh me@box 'gzip -dc | docker load'" in r.stdout
+
+
+def test_only_a_release_gets_a_version_tag():
+    assert "tag them v1.2.3 as well" in ship("--dry-run", "v1.2.3").stdout
+    for ref in ("origin/main", "v1.2.3-rc.1", "v0.9.0-setup.17"):
+        r = ship("--dry-run", ref)
+        assert r.returncode == 0, r.stderr
+        assert "as well" not in r.stdout and " tag v" not in r.stdout
+
+
+def test_a_ref_is_resolved_to_its_commit_here():
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
+    r = ship("--dry-run", "HEAD")
+    assert f"preflight /home/suslik/suslik {head}" in r.stdout
+
+
+def test_rollback_dry_run():
+    r = ship("--dry-run", "--rollback")
+    assert r.returncode == 0, r.stderr
+    assert "ship-target.sh rollback /home/suslik/suslik" in r.stdout
+    assert "docker tag mybot/NAME:prev mybot/NAME:latest" in r.stdout
+    assert "ship-build" not in r.stdout and "docker save" not in r.stdout
+
+
+# ----------------------------------------------------------------------------- arguments
+
+@pytest.mark.parametrize("args,says", [
+    ([], "scripts/ship-release [OPTIONS] vX.Y.Z"),
+    (["--dry-run"], "scripts/ship-release [OPTIONS] vX.Y.Z"),
+    (["--frobnicate", "v1.0.0"], "unknown option --frobnicate"),
+    (["v1.0.0", "v1.0.1"], "one release or ref only"),
+    (["--rollback", "v1.0.0"], "--rollback takes no release or ref"),
+    (["--target"], "--target needs a value"),
+    (["--target", "", "v1.0.0"], "--target needs a value"),
+    (["--target", "a;reboot", "v1.0.0"], "bad target"),
+    (["--build-host", "$(id)", "v1.0.0"], "bad build host"),
+    (["--target-dir", "relative/dir", "v1.0.0"], "absolute plain path"),
+    (["--target-dir", "/srv/a b", "v1.0.0"], "absolute plain path"),
+    (["--build-dir", "/abs", "v1.0.0"], "under the build machine's home"),
+    (["--build-dir", "../up", "v1.0.0"], "under the build machine's home"),
+    (["--health-timeout", "soon", "v1.0.0"], "takes seconds"),
+    (["v1.0.0;id"], "bad release or ref"),
+    (["-x"], "unknown option -x"),
+])
+def test_bad_arguments_are_refused_before_anything_runs(args, says):
+    r = ship("--dry-run", *args) if "--dry-run" not in args and args else ship(*args)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert says in r.stderr
+    assert "==" not in r.stdout
+
+
+def test_an_unknown_ref_is_refused_outside_a_dry_run(tmp_path):
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    (tmp_path / "ssh").write_text("#!/bin/sh\necho contacted >&2; exit 99\n")
+    (tmp_path / "ssh").chmod(0o755)
+    r = subprocess.run([SHIP, "no-such-branch-anywhere"], capture_output=True, text=True, cwd=ROOT, env=env)
+    assert r.returncode == 1 and "unknown release or ref" in r.stderr and "contacted" not in r.stderr
+
+
+# ----------------------------------------------------------------------------- the server's half
+
+FAKE_DOCKER = r"""#!/usr/bin/env bash
+# A docker with an image store of files: $DOCKER_STATE/<name with / as %> holds the image's id.
+f() { printf '%s/%s' "$DOCKER_STATE" "${1//\//%}"; }
+echo "docker $*" >> "$LOG"
+case "$1 $2" in
+  "image inspect") [ -f "$(f "$5")" ] && cat "$(f "$5")" || exit 1 ;;
+  "image ls") for p in "$DOCKER_STATE"/*; do n="${p##*/}"; n="${n//%//}"; [[ $n == mybot/*:prev ]] && echo "$n"; done; true ;;
+  tag*) cp "$(f "$2")" "$(f "$3")" ;;
+  *) exit 0 ;;
+esac
+"""
+FAKE_STACK = """#!/usr/bin/env bash
+echo "stack $*" >> "$LOG"
+if [ "$1" = ps ]; then printf 'scheduler\\trunning\\thealthy\\tmybot/scheduler:latest\\nedge\\trunning\\t\\tcaddy:2\\n'; fi
+"""
+
+
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, env=GIT_ENV,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def server(tmp_path):
+    """origin with main at A then release v1.1.0 at B; the server's checkout at A plus one local commit."""
+    origin, seed, co = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "suslik"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(seed))
+    (seed / "scripts").mkdir()
+    (seed / "scripts" / "stack").write_text(FAKE_STACK)
+    (seed / "scripts" / "stack").chmod(0o755)
+    (seed / "config").mkdir()
+    (seed / "config" / "instance_settings.sh").write_text("instance_settings_file() { :; }\n")
+    (seed / "skill.md").write_text("upstream\n")
+    git(seed, "add", "-A"); git(seed, "commit", "-qm", "A"); git(seed, "push", "-q", "origin", "main")
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "switch", "-q", "-c", "server-std")
+    (co / "local.md").write_text("the owner's edit\n")
+    git(co, "add", "-A"); git(co, "commit", "-qm", "owner's local edit")
+    (seed / "release.txt").write_text("1.1.0\n")
+    git(seed, "add", "-A"); git(seed, "commit", "-qm", "B"); git(seed, "tag", "v1.1.0")
+    git(seed, "push", "-q", "origin", "main", "v1.1.0")
+    bin_ = tmp_path / "bin"; bin_.mkdir()
+    (bin_ / "docker").write_text(FAKE_DOCKER); (bin_ / "docker").chmod(0o755)
+    state = tmp_path / "docker"; state.mkdir()
+    env = {**GIT_ENV, "PATH": f"{bin_}:{os.environ['PATH']}", "DOCKER_STATE": str(state),
+           "LOG": str(tmp_path / "log")}
+    return {"co": co, "seed": seed, "env": env, "state": state, "log": tmp_path / "log",
+            "release": git(seed, "rev-parse", "v1.1.0")}
+
+
+def target(s, *args):
+    """ship-target.sh sent the way ship-release sends it: arguments in front, through `bash -s`."""
+    script = "set -- " + " ".join(f"'{a}'" for a in args) + "\n" + open(TARGET, encoding="utf-8").read()
+    return subprocess.run(["bash", "-s"], input=script, capture_output=True, text=True, env=s["env"], timeout=60)
+
+
+def image(s, name, id_=None):
+    p = s["state"] / name.replace("/", "%")
+    if id_ is not None:
+        p.write_text(id_ + "\n")
+    return p.read_text().strip() if p.exists() else None
+
+
+def log(s):
+    return s["log"].read_text() if s["log"].exists() else ""
+
+
+def test_preflight_rehearses_the_rebase_without_touching_the_checkout(server):
+    head = git(server["co"], "rev-parse", "HEAD")
+    r = target(server, "preflight", str(server["co"]), server["release"])
+    assert r.returncode == 0, r.stderr
+    assert "owner's local edit" in r.stdout and "clean" in r.stdout
+    assert git(server["co"], "rev-parse", "HEAD") == head
+    assert git(server["co"], "worktree", "list").count("\n") == 0        # the throwaway one is gone
+
+
+def test_a_conflicting_rebase_stops_with_nothing_changed(server):
+    co, seed = server["co"], server["seed"]
+    (co / "skill.md").write_text("owner\n"); git(co, "commit", "-qam", "owner edits the skill")
+    (seed / "skill.md").write_text("release\n"); git(seed, "commit", "-qam", "C"); git(seed, "tag", "v1.2.0")
+    git(seed, "push", "-q", "origin", "main", "v1.2.0")
+    head = git(co, "rev-parse", "HEAD")
+    r = target(server, "preflight", str(co), git(seed, "rev-parse", "v1.2.0"))
+    assert r.returncode == 4 and "skill.md" in r.stderr and "nothing was changed" in r.stderr
+    assert git(co, "rev-parse", "HEAD") == head and git(co, "status", "--porcelain") == ""
+    assert "stack" not in log(server)
+
+
+def test_preflight_refuses_a_dirty_checkout_and_a_commit_origin_lacks(server):
+    co = server["co"]
+    (co / "skill.md").write_text("half done\n")
+    r = target(server, "preflight", str(co), server["release"])
+    assert r.returncode == 1 and "uncommitted changes" in r.stderr
+    git(co, "checkout", "-q", "skill.md")
+    r = target(server, "preflight", str(co), "0" * 40)
+    assert r.returncode == 1 and "not on origin" in r.stderr
+
+
+def test_settings_refuse_the_older_layout(server):
+    r = target(server, "settings", str(server["co"]))
+    assert r.returncode == 3 and "hardened layout only" in r.stderr
+    server["env"].update(STACK_LAYOUT="hardened", MODULES="auth,sync", OPENCLAW_IMAGE="mybot/openclaw-browser:2026.11.4",
+                         NEO4J_PASSWORD="secret-value")
+    r = target(server, "settings", str(server["co"]))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["STACK_LAYOUT=hardened", "MODULES=auth,sync",
+                                     "OPENCLAW_IMAGE=mybot/openclaw-browser:2026.11.4"]
+
+
+def test_update_keeps_the_local_commit_on_top_and_starts_without_building(server):
+    co = server["co"]
+    git(co, "fetch", "-q", "--tags", "origin")
+    r = target(server, "update", str(co), server["release"])
+    assert r.returncode == 0, r.stderr
+    assert git(co, "log", "--format=%s", "-3").splitlines() == ["owner's local edit", "B", "A"]
+    assert git(co, "rev-parse", "HEAD^") == server["release"]
+    assert git(co, "symbolic-ref", "--short", "HEAD") == "server-std"
+    assert log(server).splitlines() == ["stack up -d --no-build"]
+
+
+def test_rotate_keeps_the_running_images_as_prev_once(server):
+    image(server, "mybot/scheduler:latest", "sha256:old")
+    r = target(server, "rotate", "mybot/scheduler:latest=sha256:new", "mybot/backup:latest=sha256:b")
+    assert r.returncode == 0, r.stderr
+    assert image(server, "mybot/scheduler:prev") == "sha256:old"
+    assert image(server, "mybot/backup:prev") is None                    # nothing ran before
+    image(server, "mybot/scheduler:latest", "sha256:new")                 # loaded; a second run
+    target(server, "rotate", "mybot/scheduler:latest=sha256:new")
+    assert image(server, "mybot/scheduler:prev") == "sha256:old"
+    r = target(server, "rotate", "mybot/openclaw-browser:2026.11.4=sha256:x")
+    assert r.returncode == 1 and "refusing" in r.stderr
+
+
+def test_tag_takes_only_a_release_version(server):
+    image(server, "mybot/scheduler:latest", "sha256:new")
+    assert target(server, "tag", "v1.1.0", "mybot/scheduler:latest").returncode == 0
+    assert image(server, "mybot/scheduler:v1.1.0") == "sha256:new"
+    assert target(server, "tag", "main", "mybot/scheduler:latest").returncode == 1
+
+
+def test_rollback_puts_the_images_and_the_checkout_back(server):
+    co = server["co"]
+    before = git(co, "rev-parse", "HEAD")
+    git(co, "fetch", "-q", "--tags", "origin")
+    assert target(server, "update", str(co), server["release"]).returncode == 0
+    image(server, "mybot/scheduler:prev", "sha256:old")
+    image(server, "mybot/scheduler:latest", "sha256:new")
+    r = target(server, "rollback", str(co))
+    assert r.returncode == 0, r.stderr
+    assert image(server, "mybot/scheduler:latest") == "sha256:old"
+    assert git(co, "rev-parse", "HEAD") == before
+    assert log(server).splitlines()[-1] == "stack up -d --no-build"
+    assert not [line for line in log(server).splitlines() if re.search(r"\bdown\b", line)]
+
+
+def test_rollback_without_prev_images_changes_nothing(server):
+    r = target(server, "rollback", str(server["co"]))
+    assert r.returncode == 1 and "nothing to roll back" in r.stderr and log(server).count("stack") == 0
+
+
+def test_health_prints_the_services_when_all_are_up(server):
+    r = target(server, "health", str(server["co"]), "5")
+    assert r.returncode == 0, r.stderr
+    assert "every service is up" in r.stdout and "scheduler" in r.stdout and "mybot/scheduler:latest" in r.stdout
+
+
+def test_the_build_never_takes_the_gateway_and_the_build_is_capped():
+    text = open(os.path.join(ROOT, "scripts", "updates", "ship-build.sh"), encoding="utf-8").read()
+    assert r'mybot/[a-z0-9][a-z0-9._-]*:latest' in text                  # never OPENCLAW_IMAGE's tag
+    assert "memory=$MEMORY" in text and "cpu-quota=$((CPUS * 100000))" in text and "nice -n 10" in text
+    assert re.search(r"^MEMORY=(\d+)g$", text, re.M) and int(re.search(r"^MEMORY=(\d+)g$", text, re.M)[1]) <= 50
+    assert int(re.search(r"^CPUS=(\d+)$", text, re.M)[1]) <= 16

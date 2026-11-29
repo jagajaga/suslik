@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Update the server to a release (or any commit of origin) in one command, from the dev box.
+# The server never builds: the images are built on the build machine and streamed to it.
+# How it works and what each step guarantees: docs/UPDATES.md.
+#
+#   scripts/ship-release [OPTIONS] vX.Y.Z | REF   build, ship, rebase the server's own commits, up
+#   scripts/ship-release [OPTIONS] --rollback     the images before the last update back as
+#                                                 :latest, the checkout back where it was, up
+#
+#   --build-host HOST    where the images are built (default build-server)
+#   --target HOST        the server (default suslik.example.net)
+#   --target-dir DIR     the server's checkout (default /home/suslik/suslik)
+#   --build-dir DIR      the work directory on the build machine, relative to its home (default suslik-ship)
+#   --health-timeout S   how long to wait for every service to be healthy (default 600)
+#   --dry-run            print the steps and the hosts they run on; contact nothing
+#
+# Remote steps are scripts/updates/ship-target.sh and ship-build.sh, sent as `bash -s` with their
+# arguments set in front, so the login shell of either machine (zsh) never parses them.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+
+BUILD_HOST=build-server
+TARGET=suslik.example.net
+TARGET_DIR=/home/suslik/suslik
+BUILD_DIR=suslik-ship
+HEALTH_TIMEOUT=600
+DRY_RUN=
+ROLLBACK=
+REF=
+
+usage() { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "ship-release: $*" >&2; exit "${2:-1}"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-host|--target|--target-dir|--build-dir|--health-timeout)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
+      case "$1" in
+        --build-host) BUILD_HOST="$2" ;;
+        --target) TARGET="$2" ;;
+        --target-dir) TARGET_DIR="$2" ;;
+        --build-dir) BUILD_DIR="$2" ;;
+        --health-timeout) HEALTH_TIMEOUT="$2" ;;
+      esac
+      shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --rollback) ROLLBACK=1; shift ;;
+    -h|--help) usage ;;
+    -*) die "unknown option $1" 2 ;;
+    *) [ -z "$REF" ] || die "one release or ref only (got $REF and $1)" 2; REF="$1"; shift ;;
+  esac
+done
+
+host_ok='^[A-Za-z0-9][A-Za-z0-9._@-]*$'
+[[ $BUILD_HOST =~ $host_ok ]] || die "bad build host '$BUILD_HOST'" 2
+[[ $TARGET =~ $host_ok ]] || die "bad target '$TARGET'" 2
+[[ $TARGET_DIR =~ ^/[A-Za-z0-9._/-]+$ ]] || die "the target directory must be an absolute plain path (got '$TARGET_DIR')" 2
+[[ $BUILD_DIR =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && $BUILD_DIR != *..* ]] \
+  || die "the build directory must be a plain path under the build machine's home (got '$BUILD_DIR')" 2
+[[ $HEALTH_TIMEOUT =~ ^[0-9]+$ ]] || die "--health-timeout takes seconds (got '$HEALTH_TIMEOUT')" 2
+if [ -n "$ROLLBACK" ]; then
+  [ -z "$REF" ] || die "--rollback takes no release or ref" 2
+else
+  [ -n "$REF" ] || usage
+  [[ $REF =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && $REF != *..* ]] || die "bad release or ref '$REF'" 2
+fi
+VERSION=
+[[ $REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && VERSION="$REF"
+
+TARGET_SCRIPT="$ROOT/scripts/updates/ship-target.sh"
+BUILD_SCRIPT="$ROOT/scripts/updates/ship-build.sh"
+
+# remote HOST SCRIPT ARGS...: run SCRIPT on HOST under bash, with ARGS, whatever its login shell.
+remote() {
+  local host="$1" script="$2"; shift 2
+  { printf 'set --'; printf ' %q' "$@"; printf '\n'; cat "$script"; } | ssh -o BatchMode=yes "$host" bash -s
+}
+
+n=0
+step() { n=$((n + 1)); printf '\n== %d. [%s] %s ==\n' "$n" "$1" "$2"; }
+plan() { printf '   %s\n' "$@"; }
+
+if [ -n "$ROLLBACK" ]; then
+  step "$TARGET" "put every mybot/NAME:prev back as mybot/NAME:latest, the checkout back to before the update, start the stack"
+  if [ -n "$DRY_RUN" ]; then
+    plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh rollback $TARGET_DIR" \
+         "   docker tag mybot/NAME:prev mybot/NAME:latest   (each NAME with a :prev)" \
+         "   git reset --keep <the commit before the last update>" \
+         "   scripts/stack up -d --no-build"
+  else
+    remote "$TARGET" "$TARGET_SCRIPT" rollback "$TARGET_DIR"
+  fi
+  step "$TARGET" "wait until every service is healthy (at most ${HEALTH_TIMEOUT}s)"
+  if [ -n "$DRY_RUN" ]; then
+    plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh health $TARGET_DIR $HEALTH_TIMEOUT"
+    echo; echo "dry run: nothing was contacted or changed"; exit 0
+  fi
+  remote "$TARGET" "$TARGET_SCRIPT" health "$TARGET_DIR" "$HEALTH_TIMEOUT"
+  echo; echo "rolled back $TARGET to the images and checkout before the last update"
+  exit 0
+fi
+
+# The commit, resolved here: the release tag is fetched first, so it is origin's.
+if [ -z "$DRY_RUN" ] && [ -n "$VERSION" ]; then
+  git -C "$ROOT" fetch -q origin "refs/tags/$VERSION:refs/tags/$VERSION" 2>/dev/null \
+    || die "no release tag $VERSION on origin"
+fi
+SHA="$(git -C "$ROOT" rev-parse --verify --quiet "$REF^{commit}" || true)"
+if [ -z "$SHA" ]; then
+  [ -n "$DRY_RUN" ] || die "unknown release or ref '$REF'"
+  SHA="<commit of $REF>"
+fi
+TREE_ID="${REF//\//-}-$(date +%Y%m%d%H%M%S)"
+TREE="\$HOME/$BUILD_DIR/trees/$TREE_ID"
+
+echo "ship-release: $REF ($SHA) built on $BUILD_HOST, shipped to $TARGET:$TARGET_DIR"
+
+step "$TARGET" "read the settings that decide which images to build"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh settings $TARGET_DIR   (refuses any STACK_LAYOUT but hardened)"
+else
+  mapfile -t SETTINGS < <(remote "$TARGET" "$TARGET_SCRIPT" settings "$TARGET_DIR"; echo "status=$?")
+  [ "${#SETTINGS[@]}" -gt 0 ] && [ "${SETTINGS[-1]}" = status=0 ] || die "could not read the settings on $TARGET"
+  unset 'SETTINGS[-1]'
+  printf '   %s\n' "${SETTINGS[@]}"
+fi
+
+step "$TARGET" "check the checkout is clean, fetch the tags, rehearse the rebase of its local commits onto $REF"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh preflight $TARGET_DIR $SHA" \
+       "   git fetch --tags origin; git rebase --onto $SHA in a throwaway worktree (a conflict stops here, nothing changed)"
+else
+  remote "$TARGET" "$TARGET_SCRIPT" preflight "$TARGET_DIR" "$SHA"
+fi
+
+step "$BUILD_HOST" "copy $REF to a scratch tree"
+if [ -n "$DRY_RUN" ]; then
+  plan "git archive $SHA | gzip | ssh $BUILD_HOST 'mkdir -p $TREE && tar -xzf - -C $TREE'"
+else
+  # Removed again however the run ends.
+  cleanup_images=()
+  cleanup() { remote "$BUILD_HOST" "$BUILD_SCRIPT" clean "$BUILD_DIR/trees/$TREE_ID" ${cleanup_images[@]+"${cleanup_images[@]}"} || true; }
+  trap cleanup EXIT
+  git -C "$ROOT" archive --format=tar "$SHA" | gzip -1 \
+    | ssh -o BatchMode=yes "$BUILD_HOST" "mkdir -p $BUILD_DIR/trees/$TREE_ID && tar -xzf - -C $BUILD_DIR/trees/$TREE_ID"
+fi
+
+step "$BUILD_HOST" "build the stack's own images (hardened layout, IMAGE_PREFIX=mybot, tag latest; at most 48 GB and 16 CPUs)"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $BUILD_HOST bash -s < scripts/updates/ship-build.sh build $TREE <the settings of step 1>" \
+       "   scripts/stack build --builder suslik-ship-…  (every mybot/NAME:latest service; never the gateway, OPENCLAW_IMAGE)"
+else
+  BUILT="$(remote "$BUILD_HOST" "$BUILD_SCRIPT" build "$BUILD_DIR/trees/$TREE_ID" "${SETTINGS[@]}")"
+  mapfile -t PAIRS <<< "$BUILT"
+  IMAGES=()
+  for pair in "${PAIRS[@]}"; do
+    [[ $pair =~ ^mybot/[a-z0-9][a-z0-9._-]*:latest=sha256:[0-9a-f]{64}$ ]] || die "unexpected build output: $pair"
+    IMAGES+=("${pair%%=*}")
+  done
+  cleanup_images=("${IMAGES[@]}")
+  printf '   %s\n' "${PAIRS[@]}"
+fi
+
+step "$TARGET" "keep the running images: mybot/NAME:latest -> mybot/NAME:prev"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh rotate mybot/NAME:latest=<id>...   (an image already at the new id keeps its :prev)"
+else
+  remote "$TARGET" "$TARGET_SCRIPT" rotate "${PAIRS[@]}"
+fi
+
+step "$BUILD_HOST -> $TARGET" "stream the images"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $BUILD_HOST 'docker save mybot/NAME:latest... | gzip -1' | ssh $TARGET 'gzip -dc | docker load'"
+else
+  ssh -o BatchMode=yes "$BUILD_HOST" "docker save ${IMAGES[*]} | gzip -1" \
+    | ssh -o BatchMode=yes "$TARGET" "gzip -dc | docker load"
+fi
+
+if [ -n "$VERSION" ]; then
+  step "$TARGET" "tag them $VERSION as well"
+  if [ -n "$DRY_RUN" ]; then
+    plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh tag $VERSION mybot/NAME:latest..."
+  else
+    remote "$TARGET" "$TARGET_SCRIPT" tag "$VERSION" "${IMAGES[@]}"
+  fi
+fi
+
+step "$TARGET" "rebase the local commits onto $REF and start the stack (never down)"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh update $TARGET_DIR $SHA" \
+       "   git rebase --onto $SHA <base of the local commits>   (a conflict is undone and stops here)" \
+       "   scripts/stack up -d --no-build"
+else
+  remote "$TARGET" "$TARGET_SCRIPT" update "$TARGET_DIR" "$SHA"
+fi
+
+step "$TARGET" "wait until every service is healthy (at most ${HEALTH_TIMEOUT}s)"
+if [ -n "$DRY_RUN" ]; then
+  plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh health $TARGET_DIR $HEALTH_TIMEOUT"
+  echo; echo "dry run: nothing was contacted or changed"
+  exit 0
+fi
+if ! remote "$TARGET" "$TARGET_SCRIPT" health "$TARGET_DIR" "$HEALTH_TIMEOUT"; then
+  echo; echo "ship-release: $TARGET is not healthy on $REF; to go back: scripts/ship-release --target $TARGET --target-dir $TARGET_DIR --rollback" >&2
+  exit 1
+fi
+echo
+echo "shipped $REF (${SHA:0:12}) to $TARGET: ${#IMAGES[@]} images${VERSION:+, also tagged $VERSION}; the previous ones are mybot/NAME:prev"
