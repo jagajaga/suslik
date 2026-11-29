@@ -9,8 +9,10 @@ import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(REPO, "scripts"))
-os.environ.setdefault("GARMIN_DATA_DIR", os.path.join(REPO, "openclaw", "garmin"))
+sys.path[:0] = [os.path.join(REPO, "config"), os.path.join(REPO, "scripts")]
+import instance_settings  # noqa: E402
+
+os.environ.setdefault("GARMIN_DATA_DIR", os.path.join(instance_settings.openclaw_home(REPO), "garmin"))
 
 import garmin_run  # noqa: E402
 

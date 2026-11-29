@@ -41,8 +41,10 @@ errors=$(docker logs --since 11m "$C" 2>&1 | grep -cE "Session expired|Authentic
 # --now: check at once; --force-login: sign in again without checking (to test this script).
 if [ "${errors:-0}" -eq 0 ] && [ $((now - last_check)) -lt 21600 ] && [ -z "${1:-}" ]; then exit 0; fi
 
+# the probe joins linkedin-mcp's own network: suslik_default on the older layout, whatever setup.sh chose otherwise
+NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$C" 2>/dev/null | awk '{print $1}')
 probe() {
-  docker run --rm --network suslik_default -v "$PWD/scripts/linkedin_probe.py:/p.py:ro" -v "$MCPDIR/token:/t:ro" \
+  docker run --rm --network "${NET:-suslik_default}" -v "$PWD/scripts/linkedin_probe.py:/p.py:ro" -v "$MCPDIR/token:/t:ro" \
     python:3.12-alpine python /p.py 2>&1 | tail -1
 }
 if [ "${1:-}" = --force-login ]; then r=auth; else r=$(probe); last_check=$now; save; fi

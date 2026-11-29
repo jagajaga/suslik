@@ -498,7 +498,7 @@ class Run:
         scratch = udir("rehearsal")
         shutil.rmtree(scratch, ignore_errors=True)
         try:
-            copy_state(os.path.join(store.ROOT, "openclaw"), os.path.join(scratch, "openclaw"))
+            copy_state(store.settings.openclaw_home(store.ROOT), os.path.join(scratch, "openclaw"))
             self.host.run(["docker", "rm", "-f", REHEARSAL], timeout=60)
             argv = ["docker", "run", "-d", "--name", REHEARSAL, "--network", "none", "--init",
                     "-u", f"{os.getuid()}:{os.getgid()}"]
@@ -536,7 +536,7 @@ class Run:
         """Copies of what the new version changes one way, taken while the gateway is stopped."""
         self.backup = os.path.join(backup_root(), f"openclaw-selfupdate-{self.frm}-to-{self.to}-{time.strftime('%Y%m%d-%H%M%S')}")
         os.makedirs(self.backup, mode=0o700)
-        state = os.path.join(store.ROOT, "openclaw")
+        state = store.settings.openclaw_home(store.ROOT)
         for rel in DATABASES:
             for suffix in ("", "-wal", "-shm"):
                 src = os.path.join(state, rel + suffix)
@@ -618,7 +618,7 @@ class Run:
         """Old image, old settings, old databases. True when the old version is back and healthy."""
         self.phase("rollback")
         self.host.run(["docker", "stop", "-t", "60", gateway()], timeout=200)
-        state = os.path.join(store.ROOT, "openclaw")
+        state = store.settings.openclaw_home(store.ROOT)
         try:
             if self.backup:
                 for rel in DATABASES:

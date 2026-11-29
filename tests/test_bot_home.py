@@ -94,9 +94,7 @@ KNOWN = {
     "scripts/connector.py": "OPENCLAW_CONFIG_DIR first, on the same line",
     "scripts/connectors_more.py": "OPENCLAW_CONFIG_DIR first, on the same line",
     "graphiti-feeder/subscription_llm.py": "OPENCLAW_CONFIG_DIR first, on the same line",
-    "selfadmin/selfupdate.py": "the self-update runs on the older layout only (v_update refuses the other)",
     "scripts/updates/openclaw.sh": "the older layout's update script",
-    "garmin-sync/sync.py": "the old stackless timer's entry",
     "graph-tools/people_link.py": "the last fallback, outside its container (which sets PEOPLE_DB)",
 }
 
@@ -182,3 +180,12 @@ def test_the_backup_takes_a_home_kept_outside_the_checkout_and_the_data_director
     assert plan["sqlite_roots"] == [*extra, "/srv/checkout", "/srv/data"]
     if home:
         assert f"{home}/workspace/toolchain" in plan["excludes"] and f"{home}/browser" in plan["excludes"]
+
+
+def test_the_old_garmin_timer_entry_writes_into_a_home_kept_elsewhere(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("GARMIN_DATA_DIR", "OPENCLAW_DIR")}
+    env["OPENCLAW_CONFIG_DIR"] = str(tmp_path / "home")
+    probe = ("import os, runpy; runpy.run_path('garmin-sync/sync.py', run_name='not_main'); "
+             "print(os.environ['GARMIN_DATA_DIR'])")
+    out = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == str(tmp_path / "home" / "garmin")
