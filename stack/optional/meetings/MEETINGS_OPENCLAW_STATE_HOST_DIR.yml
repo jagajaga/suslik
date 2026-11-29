@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The assistant's OpenClaw state (openclaw.sqlite), read-only: the summaries use the owner's Claude subscription
+# token from it before ANTHROPIC_API_KEY (suslik/meetings/server/app/llm.py). scripts/stack adds this file only
+# with the module on and MEETINGS_OPENCLAW_STATE_HOST_DIR set (docs/modules/suslik.md).
+services:
+  meeting-sync:
+    environment:
+      OPENCLAW_DB: /openclaw-state/openclaw.sqlite
+    volumes:
+      - ${MEETINGS_OPENCLAW_STATE_HOST_DIR:?}:/openclaw-state:ro

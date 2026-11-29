@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The Suslik server also on a network of the host's own, outside this project: the one its front door (a
+# reverse proxy that reaches it as suslik-gateway:8000) and the login portal of AUTHELIA_URL live on.
+# scripts/stack adds this file only with the module on and SUSLIK_AUTH_NETWORK set (docs/modules/suslik.md).
+services:
+  suslik-gateway:
+    networks:
+      front-door: {}
+
+networks:
+  front-door:
+    external: true
+    name: ${SUSLIK_AUTH_NETWORK:?}

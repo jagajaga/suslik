@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Voice notes the owner sent the Telegram bot: samples of his voice for speaker recognition, read-only.
+# scripts/stack adds this file only with the module on and MEETINGS_OWNER_VOICE_HOST_DIR set
+# (docs/modules/suslik.md).
+services:
+  meeting-sync:
+    volumes:
+      - ${MEETINGS_OWNER_VOICE_HOST_DIR:?}:/owner-voice:ro

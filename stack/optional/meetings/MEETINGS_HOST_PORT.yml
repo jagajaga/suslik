@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The meetings service on a port of this machine's loopback only, for a reverse proxy of the host's own (phone
+# uploads, the assistant's skills through MEETING_SYNC_URL). scripts/stack adds this file only with the module
+# on and MEETINGS_HOST_PORT set (docs/modules/suslik.md); the installer never sets it.
+services:
+  meeting-sync:
+    ports:
+      - "127.0.0.1:${MEETINGS_HOST_PORT:?}:8000"

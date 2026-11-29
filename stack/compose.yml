@@ -664,9 +664,17 @@ services:
       OWNER_NAME: ${OWNER_NAME:-}
       OWNER_ALIASES: ${OWNER_ALIASES:-}
       MEETING_TZ: ${OWNER_TZ:-UTC}
+      # empty: the server's defaults (Fireflies polled every 900 s, 60 min after a meeting; Telegram gets
+      # recordings up to 3 days old)
+      FIREFLIES_POLL_S: ${MEETINGS_FIREFLIES_POLL_S:-}
+      FIREFLIES_GRACE_MIN: ${MEETINGS_FIREFLIES_GRACE_MIN:-}
+      TELEGRAM_MAX_AGE_DAYS: ${MEETINGS_TELEGRAM_MAX_AGE_DAYS:-}
+    # Its data and speaker models: MEETING_SYNC_DATA/data and /models, unless MEETINGS_DATA_HOST_DIR and
+    # MEETINGS_MODELS_HOST_DIR name them (a host whose MEETING_SYNC_DATA is the data folder itself, as the
+    # host jobs read it). More host folders and a port: stack/optional/meetings (docs/modules/suslik.md).
     volumes:
-      - ${MEETING_SYNC_DATA:-./state/meetings}/data:/data
-      - ${MEETING_SYNC_DATA:-./state/meetings}/models:/models
+      - ${MEETINGS_DATA_HOST_DIR:-${MEETING_SYNC_DATA:-./state/meetings}/data}:/data
+      - ${MEETINGS_MODELS_HOST_DIR:-${MEETING_SYNC_DATA:-./state/meetings}/models}:/models
       - ${VAULT_HOST_DIR}/Real Meetings:/vault/Real Meetings
       - ./graphiti-feeder:/roster:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people
@@ -694,20 +702,47 @@ services:
       - ALL
     environment:
       OPENCLAW_URL: ws://openclaw-gateway:18789/
-      SUSLIK_PUBLIC_ORIGIN: https://${SUSLIK_PUBLIC_NAME:-localhost}
-      SUSLIK_BASE_PATH: ""
-      SUSLIK_TRUSTED_PROXIES: public-edge
-      SUSLIK_OWNER_NAME: ${OWNER_NAME}
+      OPENCLAW_AGENT_ID: ${OPENCLAW_AGENT_ID:-main}
+      # The settings below that end in a default are for a host behind a front door of its own (the first
+      # host's auth gateway, docs/modules/suslik.md "Behind a front door of the host's own"); unset, they are
+      # what every other install runs with.
+      SUSLIK_PUBLIC_ORIGIN: ${SUSLIK_PUBLIC_ORIGIN:-https://${SUSLIK_PUBLIC_NAME:-localhost}}
+      SUSLIK_BASE_PATH: ${SUSLIK_BASE_PATH:-}
+      SUSLIK_TRUSTED_PROXIES: ${SUSLIK_TRUSTED_PROXIES:-public-edge}
+      SUSLIK_OWNER_NAME: ${SUSLIK_OWNER_NAME:-${OWNER_NAME}}
+      # Owner sign-in with the front door's Authelia account (src/authelia.js); empty URL: off.
+      AUTHELIA_URL: ${AUTHELIA_URL:-}
+      AUTHELIA_HOST: ${AUTHELIA_HOST:-}
+      AUTHELIA_ALLOWED_USERS: ${AUTHELIA_ALLOWED_USERS:-}
+      # Signing certificates of the owner's own APK builds (public), for passkeys via assetlinks.json.
+      SUSLIK_APP_CERT_SHA256: ${SUSLIK_APP_CERT_SHA256:-}
       SUSLIK_TIME_ZONE: ${OWNER_TZ:-UTC}
       SUSLIK_KEYBOARD_LAYOUTS: ${KEYBOARD_LAYOUTS:-}
       SUSLIK_TELEGRAM_CHAT_ID: ${TELEGRAM_OWNER_ID:-}
       SUSLIK_TELEGRAM_TOKEN_FILE: /keys/telegram-bot.token
+      # every owner chat also in a topic of his DM with the bot (src/telegram-mirror.js); 0 = off, empty = on
+      SUSLIK_TELEGRAM_MIRROR: ${SUSLIK_TELEGRAM_MIRROR:-}
       SUSLIK_MEETINGS_URL: ${SUSLIK_MEETINGS_URL:-}
       SUSLIK_MEETINGS_TOKEN_FILE: /keys/meetings.token
+      SUSLIK_BOT_PORT: ${SUSLIK_BOT_PORT:-8002}
       SUSLIK_BOT_TOKEN_FILE: /keys/bot-notify.token
+      # Key files in /keys; empty: the server's own defaults (mac tools: /keys/mac-tools.token, made on first
+      # start; read aloud: off).
+      SUSLIK_MAC_TOOLS_TOKEN_FILE: ${SUSLIK_MAC_TOOLS_TOKEN_FILE:-}
+      SUSLIK_ELEVENLABS_KEY_FILE: ${SUSLIK_ELEVENLABS_KEY_FILE:-}
       GRAPH_TOOLS_URL: http://graph-tools:8000
+      # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
+      SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
       SUSLIK_VAULT_DIR: /vault
-      SECRETS_PANEL_URL: ""
+      # The bot's workspace documents in the note viewer (src/workspace-docs.js), read from the read-only
+      # /oc-workspace mount below; empty: off. Agent paths: where the bot sees its workspace and the vault.
+      SUSLIK_WORKSPACE_DIR: ${SUSLIK_WORKSPACE_DIR:-}
+      SUSLIK_AGENT_WORKSPACE_DIR: ${SUSLIK_AGENT_WORKSPACE_DIR:-/home/node/.openclaw/workspace}
+      SUSLIK_AGENT_VAULT_DIR: ${SUSLIK_AGENT_VAULT_DIR:-/vault}
+      # Settings ▸ Secrets through a web panel's JSON API (src/secrets.js); empty URL: the connector instead.
+      SECRETS_PANEL_URL: ${SUSLIK_SECRETS_PANEL_URL:-}
+      SECRETS_PANEL_TOKEN_FILE: ${SUSLIK_SECRETS_PANEL_TOKEN_FILE:-/keys/secrets-panel.token}
+      SECRETS_PANEL_PUBLIC_URL: ${SUSLIK_SECRETS_PANEL_PUBLIC_URL:-}
       # Settings ▸ Connections, and Settings ▸ Secrets without the web panel (src/connect.js)
       SUSLIK_CONNECT_URL: http://suslik-connect:8001
       SUSLIK_CONNECT_TOKEN_FILE: /keys/connect.token
@@ -723,6 +758,10 @@ services:
       SUSLIK_MEMORY_IMPORT_DIR: /memory-import
       # Memory ▸ Your cap: the owner's cap, read by memory_import.py and the feeders' subscription cap at their next check
       SUSLIK_MEMORY_IMPORT_CAP_FILE: /feeder-cap/owner-cap.json
+      # who pays for the memory import (subscription or api-key; empty: told by the owner's cap file)
+      SUSLIK_MEMORY_IMPORT_AI: ${SUSLIK_MEMORY_IMPORT_AI:-}
+      # streaming diagnostics in the log (timings and sizes only): 1 = on
+      SUSLIK_TRACE_EVENTS: ${SUSLIK_TRACE_EVENTS:-0}
       SUSLIK_SPEND_LEDGERS: /proactive/llm-usage.jsonl
       SUSLIK_SETUP_PAIRED_FILE: /setup-paired/paired
       # Uploads land in the assistant's inbound media (it reads them at the agent path); its media and

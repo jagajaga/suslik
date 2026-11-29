@@ -104,6 +104,18 @@ if [ -f "$fragment_list" ]; then
   done < "$fragment_list"
 fi
 
+# Optional host pieces of a module (docs/modules/suslik.md "Behind a front door of the host's own"): a network
+# or a host folder no other install has. stack/optional/<profile>/<KEY>.yml joins the project only while that
+# profile is on and the setting KEY is set; unset, the service is exactly what stack/compose.yml says.
+for profile in ${profiles[@]+"${profiles[@]}"}; do
+  [ "$profile" != --profile ] || continue
+  for file in "$ROOT/stack/optional/$profile"/*.yml; do
+    [ -f "$file" ] || continue
+    key="$(basename "$file" .yml)"
+    if [[ $key =~ ^[A-Z][A-Z0-9_]*$ ]] && [ -n "${!key:-}" ]; then fragments+=(-f "$file"); fi
+  done
+done
+
 if [ "${1:-}" = profiles ]; then printf '%s\n' "${profiles[@]}" | grep -v '^--profile$' || true; exit 0; fi
 
 env_files=(--env-file "$(instance_settings_file)")

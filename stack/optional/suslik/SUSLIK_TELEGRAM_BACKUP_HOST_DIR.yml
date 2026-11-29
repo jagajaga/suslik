@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# A person's dossier (src/dossier.js) reads every record held about them: the Telegram backup's messages and
+# users, read-only. The server reads /tg only when it exists, so without this file it has no Telegram index.
+# scripts/stack adds this file only with the module on and SUSLIK_TELEGRAM_BACKUP_HOST_DIR set
+# (the backup's home: data/messages and config/users.json; docs/modules/suslik.md).
+services:
+  suslik-gateway:
+    volumes:
+      - ${SUSLIK_TELEGRAM_BACKUP_HOST_DIR:?}/data/messages:/tg/messages:ro
+      - ${SUSLIK_TELEGRAM_BACKUP_HOST_DIR:?}/config/users.json:/tg/users.json:ro

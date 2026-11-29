@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Google push: the Firebase service-account key (only that file, read-only). scripts/stack adds this file only
+# with the module on and SUSLIK_FCM_KEY_HOST_FILE set (docs/modules/suslik.md).
+services:
+  suslik-gateway:
+    environment:
+      SUSLIK_FCM_DIR: ${SUSLIK_FCM_DIR:-/fcm}
+    volumes:
+      - ${SUSLIK_FCM_KEY_HOST_FILE:?}:/fcm/firebase-service-account.json:ro

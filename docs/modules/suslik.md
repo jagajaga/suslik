@@ -83,6 +83,57 @@ login only through an interactive terminal. Choose an OpenAI API key instead.
 A self-built server has no Firebase key, so there is no push through Google. The apps fetch new
 messages in the background instead, by asking the server for what is new.
 
+## Behind a front door of the host's own
+
+An install made by `./install` reaches the server through `public-edge` and needs none of this. A host that
+already has a reverse proxy and a login portal (the author's: an auth gateway's Caddy and Authelia, as
+`suslik/deploy/docker-compose.yml` runs it) sets these in `config/instance.env`. Each one left empty is what
+every other install runs with.
+
+| Setting | What it does | Empty |
+|---|---|---|
+| `SUSLIK_PUBLIC_ORIGIN`, `SUSLIK_BASE_PATH` | the address the apps use and the path under it | `https://SUSLIK_PUBLIC_NAME`, no path |
+| `SUSLIK_TRUSTED_PROXIES` | who may set `X-Forwarded-For` (the front door's name) | `public-edge` |
+| `SUSLIK_OWNER_NAME` | the owner's name in the apps | `OWNER_NAME` |
+| `SUSLIK_AUTH_NETWORK` | a docker network outside the stack the server also joins: its front door reaches it there as `suslik-gateway:8000` | not joined |
+| `AUTHELIA_URL`, `AUTHELIA_HOST`, `AUTHELIA_ALLOWED_USERS` | owner sign-in with the portal's account (its address with path, its cookie's host name, the accounts allowed) | off |
+| `SUSLIK_APP_CERT_SHA256` | the signing certificates of the owner's own APK builds, for passkeys | the published APK's only |
+| `SUSLIK_FCM_KEY_HOST_FILE`, `SUSLIK_FCM_DIR` | Google push: the Firebase key file, mounted read-only as `/fcm/firebase-service-account.json` (`SUSLIK_FCM_DIR` defaults to `/fcm` once the file is set) | no push |
+| `SUSLIK_TELEGRAM_MIRROR` | the owner's chats mirrored into his DM with the bot; `0` = off | on |
+| `SUSLIK_TELEGRAM_BACKUP_HOST_DIR` | the Telegram backup's home: `data/messages` and `config/users.json`, read-only at `/tg`, for the dossiers | no Telegram index |
+| `SUSLIK_TELEGRAM_BUSINESS_HOST_DIR` | the Telegram Business store's folder, at `/tg-business` (read-write: SQLite's `-shm` file) | not mounted |
+| `SUSLIK_MAC_TOOLS_TOKEN_FILE`, `SUSLIK_ELEVENLABS_KEY_FILE` | key files in the container (`/keys/...`) | `/keys/mac-tools.token`; read aloud off |
+| `SUSLIK_EMBEDDER_URL` | Tidy up's embedder; it must answer on one of the server's networks (the stack's `embedder` is on `graph` only) | off |
+| `SUSLIK_SECRETS_PANEL_URL`, `SUSLIK_SECRETS_PANEL_TOKEN_FILE`, `SUSLIK_SECRETS_PANEL_PUBLIC_URL` | Settings ▸ Secrets through a web panel's JSON API: its address, its bearer token file, the page the apps open | the connector |
+| `SUSLIK_WORKSPACE_DIR`, `SUSLIK_AGENT_WORKSPACE_DIR`, `SUSLIK_AGENT_VAULT_DIR` | the bot's workspace documents in the note viewer (`/oc-workspace`), and where the bot sees its workspace and the vault | off; `/home/node/.openclaw/workspace`, `/vault` |
+| `SUSLIK_MEMORY_IMPORT_AI` | who pays for the memory import: `subscription` or `api-key` | told by the owner's cap |
+| `SUSLIK_TRACE_EVENTS` | `1`: streaming timings and sizes in the log | off |
+| `SUSLIK_BOT_PORT`, `OPENCLAW_AGENT_ID` | the bot's notifications listener, the OpenClaw agent | `8002`, `main` |
+
+The meetings service (module `meetings`) has the same kind of settings:
+
+| Setting | What it does | Empty |
+|---|---|---|
+| `MEETINGS_DATA_HOST_DIR`, `MEETINGS_MODELS_HOST_DIR` | its data and speaker models | `MEETING_SYNC_DATA/data`, `MEETING_SYNC_DATA/models` |
+| `MEETINGS_TIMELINE_HOST_DIR` | the Google Timeline export, read-only at `/timeline` | not mounted |
+| `MEETINGS_OWNER_VOICE_HOST_DIR` | the owner's voice notes to the bot, read-only at `/owner-voice` | not mounted |
+| `MEETINGS_OPENCLAW_STATE_HOST_DIR` | the assistant's OpenClaw state, read-only: summaries on the owner's Claude subscription first | the API key only |
+| `MEETINGS_HOST_PORT` | the service on `127.0.0.1:<port>`, for the host's own proxy (phone uploads) | nothing published |
+| `MEETINGS_FIREFLIES_POLL_S`, `MEETINGS_FIREFLIES_GRACE_MIN`, `MEETINGS_TELEGRAM_MAX_AGE_DAYS` | Fireflies' timing; the age past which a recording skips Telegram | 900 s, 60 min, 3 days |
+
+The server reaches the meetings service at `SUSLIK_MEETINGS_URL` (`http://meeting-sync:8000`, on `suslik`).
+
+`MEETING_SYNC_DATA` is the meetings service's data folder for the host jobs and the backup, but the compose
+file mounts `MEETING_SYNC_DATA/data` as the service's data. A host whose `MEETING_SYNC_DATA` is the data folder
+itself sets `MEETINGS_DATA_HOST_DIR` to it and `MEETINGS_MODELS_HOST_DIR` to its models.
+
+A network and the host folders are not something compose can leave out by an empty value, so each lives in a
+file of its own, `stack/optional/<module>/<SETTING>.yml`, which `scripts/stack` adds only while the module is
+on and that setting is set. The Docker proxy refuses a container on a network outside the project and a folder
+outside its roots (`PROJECT_ROOT`, the assistant's home, `VAULT_HOST_DIR`, `DATA_DIR`), so on such a host the
+apps cannot recreate the server (a key change in Settings ▸ Secrets says Docker refused);
+`scripts/stack up -d suslik-gateway` on the host does.
+
 ## Hosts outside the stack
 
 `suslik/deploy/deploy.sh` remains the way to run the same server on a host that does not use this

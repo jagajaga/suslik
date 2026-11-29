@@ -939,16 +939,140 @@ def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
     assert svc["user"] == "${PUID:-1000}:${PGID:-1000}" and svc["mem_limit"] == "512m"
     assert svc["security_opt"] == ["no-new-privileges:true"]
     env = svc["environment"]
-    assert env["SUSLIK_SETUP_PAIRED_FILE"] == "/setup-paired/paired" and env["SUSLIK_BASE_PATH"] == ""
+    assert env["SUSLIK_SETUP_PAIRED_FILE"] == "/setup-paired/paired" and _interpolate(env["SUSLIK_BASE_PATH"], {}) == ""
     assert env["SUSLIK_AI_PROVIDER"] == "${AI_PROVIDER:-}" and env["SUSLIK_GRAPH_STATE"] == "${GRAPH_STATE:-on}"
 
 
 def test_the_gateway_is_configured_with_names_the_server_reads():
     src = open(os.path.join(ROOT, "suslik", "src", "config.js"), encoding="utf-8").read()
-    for name in SERVICES["suslik-gateway"]["environment"]:
+    names = list(SERVICES["suslik-gateway"]["environment"])
+    for piece in OPTIONAL.get("suslik", {}).values():         # and the host pieces' (stack/optional/suslik)
+        names += list(piece["services"]["suslik-gateway"].get("environment", {}))
+    for name in names:
         # the meetings names are built from a prefix (meetingsEnv in config.js)
         stem = name[len("SUSLIK_MEETINGS_"):] if name.startswith("SUSLIK_MEETINGS_") else None
         assert re.search(rf"\b{name}\b", src) or (stem and re.search(rf"meetingsEnv\(env, '{stem}'\)", src)), name
+
+
+# -- a host behind a front door of its own (docs/modules/suslik.md "Behind a front door of the host's own") ----------
+
+# stack/optional/<profile>/<KEY>.yml: what scripts/stack adds while the profile is on and KEY is set.
+OPTIONAL = {profile: {name[:-4]: _compose(f"stack/optional/{profile}/{name}")
+                      for name in sorted(os.listdir(os.path.join(ROOT, "stack", "optional", profile)))}
+            for profile in sorted(os.listdir(os.path.join(ROOT, "stack", "optional")))}
+EXAMPLE_TEXT = open(os.path.join(ROOT, "config", "instance.example.env"), encoding="utf-8").read()
+SUSLIK_DOC = open(os.path.join(ROOT, "docs", "modules", "suslik.md"), encoding="utf-8").read()
+
+# Each host setting of the Suslik server and of meetings, and what the container gets with it unset: what the
+# server's code (suslik/src/config.js) and the meetings service (suslik/meetings/server/app/config.py) do anyway.
+GATEWAY_HOST_SETTINGS = {
+    "SUSLIK_PUBLIC_ORIGIN": ("SUSLIK_PUBLIC_ORIGIN", "https://localhost"), "SUSLIK_BASE_PATH": ("SUSLIK_BASE_PATH", ""),
+    "SUSLIK_TRUSTED_PROXIES": ("SUSLIK_TRUSTED_PROXIES", "public-edge"),
+    "SUSLIK_OWNER_NAME": ("SUSLIK_OWNER_NAME", "Alex Example"),
+    "AUTHELIA_URL": ("AUTHELIA_URL", ""), "AUTHELIA_HOST": ("AUTHELIA_HOST", ""),
+    "AUTHELIA_ALLOWED_USERS": ("AUTHELIA_ALLOWED_USERS", ""), "SUSLIK_APP_CERT_SHA256": ("SUSLIK_APP_CERT_SHA256", ""),
+    "SUSLIK_TELEGRAM_MIRROR": ("SUSLIK_TELEGRAM_MIRROR", ""), "SUSLIK_BOT_PORT": ("SUSLIK_BOT_PORT", "8002"),
+    "SUSLIK_MAC_TOOLS_TOKEN_FILE": ("SUSLIK_MAC_TOOLS_TOKEN_FILE", ""),
+    "SUSLIK_ELEVENLABS_KEY_FILE": ("SUSLIK_ELEVENLABS_KEY_FILE", ""), "SUSLIK_EMBEDDER_URL": ("SUSLIK_EMBEDDER_URL", ""),
+    "SUSLIK_WORKSPACE_DIR": ("SUSLIK_WORKSPACE_DIR", ""),
+    "SUSLIK_AGENT_WORKSPACE_DIR": ("SUSLIK_AGENT_WORKSPACE_DIR", "/home/node/.openclaw/workspace"),
+    "SUSLIK_AGENT_VAULT_DIR": ("SUSLIK_AGENT_VAULT_DIR", "/vault"),
+    "SUSLIK_SECRETS_PANEL_URL": ("SECRETS_PANEL_URL", ""),
+    "SUSLIK_SECRETS_PANEL_TOKEN_FILE": ("SECRETS_PANEL_TOKEN_FILE", "/keys/secrets-panel.token"),
+    "SUSLIK_SECRETS_PANEL_PUBLIC_URL": ("SECRETS_PANEL_PUBLIC_URL", ""),
+    "SUSLIK_MEMORY_IMPORT_AI": ("SUSLIK_MEMORY_IMPORT_AI", ""), "SUSLIK_TRACE_EVENTS": ("SUSLIK_TRACE_EVENTS", "0"),
+    "OPENCLAW_AGENT_ID": ("OPENCLAW_AGENT_ID", "main"),
+}
+MEETINGS_HOST_SETTINGS = {"MEETINGS_FIREFLIES_POLL_S": ("FIREFLIES_POLL_S", ""),
+                          "MEETINGS_FIREFLIES_GRACE_MIN": ("FIREFLIES_GRACE_MIN", ""),
+                          "MEETINGS_TELEGRAM_MAX_AGE_DAYS": ("TELEGRAM_MAX_AGE_DAYS", "")}
+
+
+def _example_value(key):
+    m = re.search(rf"^{key}=(.*)$", EXAMPLE_TEXT, re.M)
+    return m and m.group(1)
+
+
+@pytest.mark.parametrize("service,settings", [("suslik-gateway", GATEWAY_HOST_SETTINGS),
+                                              ("meeting-sync", MEETINGS_HOST_SETTINGS)])
+def test_each_host_setting_unset_gives_what_every_install_runs_with_and_set_reaches_the_service(service, settings):
+    env = SERVICES[service]["environment"]
+    for key, (name, unset) in settings.items():
+        assert _interpolate(env[name], {"OWNER_NAME": "Alex Example"}) == unset, key
+        assert _interpolate(env[name], {key: "/set/by/owner"}) == "/set/by/owner", key
+        # documented, and empty in the example (a fresh install's instance.env starts from it)
+        assert _example_value(key) == "", key
+        assert f"`{key}`" in SUSLIK_DOC, key
+    # the self-administration's SECRETS_PANEL_URL (the page it links to) never becomes the server's internal API
+    assert _interpolate(SERVICES["suslik-gateway"]["environment"]["SECRETS_PANEL_URL"],
+                        {"SECRETS_PANEL_URL": "https://bot.example.org/secure/secrets"}) == ""
+
+
+def test_the_public_origin_follows_the_public_name_unless_the_host_names_its_own():
+    env = SERVICES["suslik-gateway"]["environment"]
+    assert _interpolate(env["SUSLIK_PUBLIC_ORIGIN"], {"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io"}) == \
+        "https://203-0-113-7.sslip.io"
+    assert _interpolate(env["SUSLIK_PUBLIC_ORIGIN"], {"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io",
+                                                      "SUSLIK_PUBLIC_ORIGIN": "https://bot.example.org"}) == "https://bot.example.org"
+
+
+def test_meetings_data_is_where_the_host_says_and_unset_stays_where_it_was():
+    data, models = SERVICES["meeting-sync"]["volumes"][:2]
+    assert _interpolate(data, {"MEETING_SYNC_DATA": "/srv/m"}) == "/srv/m/data:/data"
+    assert _interpolate(models, {"MEETING_SYNC_DATA": "/srv/m"}) == "/srv/m/models:/models"
+    assert _interpolate(data, {}) == "./state/meetings/data:/data"
+    # a host whose MEETING_SYNC_DATA is the data folder itself (what the host jobs and the backup read)
+    host = {"MEETING_SYNC_DATA": "/srv/m/data", "MEETINGS_DATA_HOST_DIR": "/srv/m/data",
+            "MEETINGS_MODELS_HOST_DIR": "/srv/m/models"}
+    assert (_interpolate(data, host), _interpolate(models, host)) == ("/srv/m/data:/data", "/srv/m/models:/models")
+    for key in ("MEETINGS_DATA_HOST_DIR", "MEETINGS_MODELS_HOST_DIR"):
+        assert _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
+
+
+def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_service():
+    assert set(OPTIONAL) == {"suslik", "meetings"}
+    own = {"suslik": "suslik-gateway", "meetings": "meeting-sync"}
+    for profile, pieces in OPTIONAL.items():
+        assert pieces, profile
+        for key, piece in pieces.items():
+            text = open(os.path.join(ROOT, "stack", "optional", profile, f"{key}.yml"), encoding="utf-8").read()
+            assert set(piece) <= {"services", "networks"} and set(piece["services"]) == {own[profile]}, key
+            assert profile in SERVICES[own[profile]]["profiles"], key
+            svc = piece["services"][own[profile]]
+            assert set(svc) <= {"environment", "volumes", "networks", "ports"}, key
+            # only ever added with its setting set, so it may require it
+            assert f"${{{key}:?}}" in text and _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
+            assert not re.findall(r"\$\{(?!" + key + r"[:}])[A-Z]", text.split("services:", 1)[1].replace(
+                "${SUSLIK_FCM_DIR:-/fcm}", "")), key                          # no other setting decides it
+            for port in svc.get("ports", []):
+                assert port.startswith("127.0.0.1:"), (key, port)            # loopback only, for the host's proxy
+            for net in piece.get("networks", {}).values():
+                assert net["external"] is True, key                           # a network of the host's, never one made here
+            for volume in svc.get("volumes", []):
+                assert "docker.sock" not in volume and "secrets" not in volume, (key, volume)
+
+
+def test_scripts_stack_adds_an_optional_piece_only_with_its_module_on_and_its_setting_set(tmp_path):
+    piece = lambda p, k: f"-f {ROOT}/stack/optional/{p}/{k}.yml"           # noqa: E731
+    rc, out = _stack(tmp_path, {"MODULES": "suslik,meetings"}, "config")
+    assert rc == 0 and "stack/optional" not in out                         # nothing set: the stack as it was
+    on = {"MODULES": "suslik,meetings", "SUSLIK_AUTH_NETWORK": "auth-gateway_internal",
+          "SUSLIK_FCM_KEY_HOST_FILE": "/srv/keys/fcm.json", "MEETINGS_HOST_PORT": "8792",
+          "MEETINGS_TIMELINE_HOST_DIR": "/srv/timeline"}
+    rc, out = _stack(tmp_path, on, "config")
+    assert rc == 0
+    for p, k in (("suslik", "SUSLIK_AUTH_NETWORK"), ("suslik", "SUSLIK_FCM_KEY_HOST_FILE"),
+                 ("meetings", "MEETINGS_HOST_PORT"), ("meetings", "MEETINGS_TIMELINE_HOST_DIR")):
+        assert piece(p, k) in out, k
+    for p, k in (("suslik", "SUSLIK_TELEGRAM_BACKUP_HOST_DIR"), ("meetings", "MEETINGS_OWNER_VOICE_HOST_DIR")):
+        assert piece(p, k) not in out, k
+    # before the settings files and the profiles, with the other compose files
+    assert out.index(piece("suslik", "SUSLIK_AUTH_NETWORK")) < out.index("--env-file") < out.index("--profile")
+    # a module that is off, or a meetings server outside the stack, brings none of its pieces
+    rc, out = _stack(tmp_path, {**on, "MODULES": "auth"}, "config")
+    assert rc == 0 and "stack/optional" not in out
+    rc, out = _stack(tmp_path, {**on, "MEETINGS_SERVER": "external"}, "config")
+    assert rc == 0 and piece("suslik", "SUSLIK_AUTH_NETWORK") in out and "stack/optional/meetings" not in out
 
 
 def test_gateway_keys_are_private_and_the_notify_token_is_shared(tmp_path):

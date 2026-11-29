@@ -705,9 +705,10 @@ def test_a_post_install_failure_with_the_stack_down_is_served_and_the_retry_brin
 
 
 def test_the_gateway_origin_is_the_public_name():
-    """What R18 relies on: the gateway names exactly SUSLIK_PUBLIC_NAME (pair page, pair response)."""
+    """What R18 relies on: the gateway names exactly SUSLIK_PUBLIC_NAME (pair page, pair response), unless the
+    host names an origin of its own (SUSLIK_PUBLIC_ORIGIN, which the setup never writes)."""
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
-        assert "SUSLIK_PUBLIC_ORIGIN: https://${SUSLIK_PUBLIC_NAME:-localhost}\n" in f.read()
+        assert "SUSLIK_PUBLIC_ORIGIN: ${SUSLIK_PUBLIC_ORIGIN:-https://${SUSLIK_PUBLIC_NAME:-localhost}}\n" in f.read()
 
 
 RID = "86d9012a-8b43-4770-84da-06386f20f4c5"

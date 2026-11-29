@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The Telegram Business store (messages.sqlite, live in WAL mode): opened read-only by the code, but SQLite still
+# needs its -shm file writable, so the folder is mounted read-write. scripts/stack adds this file only with the
+# module on and SUSLIK_TELEGRAM_BUSINESS_HOST_DIR set (docs/modules/suslik.md).
+services:
+  suslik-gateway:
+    volumes:
+      - ${SUSLIK_TELEGRAM_BUSINESS_HOST_DIR:?}:/tg-business
