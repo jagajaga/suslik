@@ -422,6 +422,19 @@ def test_the_state_the_trusted_side_wrote_is_opened_to_the_sandbox_user(stack):
     assert oct(os.stat(stack.state.parent).st_mode & 0o777) == "0o700"          # the parent still shields them
 
 
+def test_a_store_a_host_mode_run_left_is_opened_to_the_sandbox_user(stack):
+    """The host timer (uid 1000, umask 002) leaves out/store.sqlite 664; the sandbox's user (65534) then opened it
+    read-only and the adapter stopped on an OperationalError."""
+    store = stack.state.parent / "out" / "store.sqlite"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_bytes(b"")
+    os.chmod(store, 0o664)
+    orch.prepare("garmin", stack.paths)
+    assert oct(os.stat(store).st_mode & 0o777) == "0o666"
+    orch.prepare("garmin", stack.paths, sandbox=False)                         # host mode leaves it as it is
+    assert oct(os.stat(store).st_mode & 0o777) == "0o666"
+
+
 def test_the_skills_notes_survive_the_published_copy(stack):
     seal_login(stack)
     save_session(stack)

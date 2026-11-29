@@ -639,12 +639,16 @@ def prepare(cid: str, paths: Paths, *, sandbox: bool = True) -> str:
         os.makedirs(d, exist_ok=True)
         os.chmod(d, 0o777)
     if sandbox:
-        open_to_sandbox(os.path.join(base, "state"))
+        # out/ too: a store a host-mode run left there (Garmin's out/store.sqlite, 664 under the timer's umask) is
+        # opened read-only by the sandbox's user and its first write fails "attempt to write a readonly database"
+        for sub in ("state", "out"):
+            open_to_sandbox(os.path.join(base, sub))
     return base
 
 
 def open_to_sandbox(root: str) -> None:
-    """What this side put under state/ (a moved or freshly signed-in session) must be readable and writable by the
+    """What this side put under state/ or out/ (a moved or freshly signed-in session, a store a host-mode run
+    wrote) must be readable and writable by the
     sandbox's user, as state/ itself is: directories 777, files 666, behind the 700 parent. Nothing is followed
     through a link, and what the sandbox owns (it cannot be changed from here) is left as it is."""
     def one(path: str, mode: int, is_dir: bool) -> bool:
