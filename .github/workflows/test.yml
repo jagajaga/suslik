@@ -296,6 +296,8 @@ jobs:
           # A home of this job: the CI box's runners share one user, and tests keep state under ~.
           HOME: ${{ env.CI_HOME }}
           PYTEST_SHARD: ${{ matrix.shard }}
+          # Name every result in the log, failures last; never P, A or X: they print captured output.
+          PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
       - name: Remove the scratch files
         if: always()

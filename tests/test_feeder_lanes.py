@@ -374,7 +374,7 @@ def _bash(script, cwd, env=None, timeout=30):
 
 
 def test_slots_cap_how_many_feeders_run_at_once(tmp_path):
-    holders = [subprocess.Popen(["bash", "-c", f". {GUARD}; feeder_slot_acquire 5 && echo got $FEEDER_SLOT && sleep 8"],
+    holders = [subprocess.Popen(["bash", "-c", f". {GUARD}; feeder_slot_acquire 5 && echo got $FEEDER_SLOT && exec sleep 8"],
                                 cwd=tmp_path, env=dict(os.environ, FEEDER_MAX_CONCURRENT="2"),
                                 stdout=subprocess.PIPE, text=True) for _ in range(2)]
     first = sorted(h.stdout.readline().strip() for h in holders)
@@ -385,9 +385,39 @@ def test_slots_cap_how_many_feeders_run_at_once(tmp_path):
     for h in holders:
         h.kill()
         h.wait()
-    again = _bash("feeder_slot_acquire 1 && echo got $FEEDER_SLOT; feeder_slot_release; "
-                  "feeder_slot_acquire 1 && echo got $FEEDER_SLOT", tmp_path, {"FEEDER_MAX_CONCURRENT": "2"})
+    again = _bash("feeder_slot_acquire 0 && echo got $FEEDER_SLOT; feeder_slot_release; "
+                  "feeder_slot_acquire 0 && echo got $FEEDER_SLOT", tmp_path,
+                  {"FEEDER_MAX_CONCURRENT": "2", "FEEDER_SLOT_POLL_S": "0.1"})
     assert again.stdout.split() == ["got", "1", "got", "1"]          # released slots are free again
+
+
+WAIT_THEN_GET = """\
+probe() { exec 7>.feeder-slots/slot-1.lock; command flock -n 7; echo $?; }  # only in $(...): 1 = held, 0 = free
+flock() { command flock "$@"; local rc=$?; echo "flock $rc"; return $rc; }
+sleep() {  # the retry's sleep: the only place that lets the holder go
+  [ $((++sleeps)) = 1 ] || { echo "slept again"; exit 9; }
+  echo "sleep $1, slot $(probe)"
+  echo go >&"${HOLDER[1]}" || exit 9
+  wait "$holder"; local rc=$?
+  echo "holder $rc, slot $(probe)"
+}
+coproc HOLDER { exec timeout -s KILL 15 bash -c '. "$GUARD"
+  feeder_slot_acquire 0 && echo "got $FEEDER_SLOT" && read -r -t 10 && [ "$REPLY" = go ]'; }
+holder=$!
+read -r -t 10 line <&"${HOLDER[0]}" && echo "holder $line" || exit 9
+feeder_slot_acquire 600 && echo "got $FEEDER_SLOT" && feeder_slot_release &&
+  feeder_slot_acquire 0 && echo "got $FEEDER_SLOT"
+"""
+
+
+def test_a_waiting_feeder_gets_the_slot_once_it_is_freed(tmp_path):
+    """The waiter must find the one slot busy and reach its retry's sleep before the holder may leave: a stand-in
+    sleep() lets it go and waits for it, so the order never depends on timing. flock() prints what each try found."""
+    r = _bash(WAIT_THEN_GET, tmp_path, {"GUARD": GUARD, "FEEDER_MAX_CONCURRENT": "1", "FEEDER_SLOT_POLL_S": "0.1"})
+    assert (r.returncode, r.stdout.splitlines()) == (0, [
+        "holder got 1", "flock 1", "sleep 0.1, slot 1",         # found busy, then the retry's sleep
+        "holder 0, slot 0",                                     # told to leave, gone, and nothing kept the slot
+        "flock 0", "got 1", "flock 0", "got 1"]), r.stderr      # the retry got it, released it, and got it again
 
 
 def _proc(tmp_path, avail_kb, load="1.00", swapin=(100, 100), psi60="0.00", total_kb=32000000):
