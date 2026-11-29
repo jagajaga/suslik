@@ -1,0 +1,15 @@
+{
+  "about": "The contract between the Suslik gateway's cards (suslik/src/cards.js answerPrompt) and the host's payment gate (selfadmin/payments.py read_reply, card_tap): the Pay card pay.summary makes for 79.00 EUR, and exactly what the bot receives when the owner taps Pay or Cancel on it. suslik/test/cards.test.js checks the gateway sends these; tests/test_payments.py checks the host reads them.",
+  "id": "c_0123456789ab",
+  "card": {
+    "kind": "confirm",
+    "title": "Pay €79.00?",
+    "text": "Example Shop: 1 test box. Visa •••• 4242. Ref PAY-TEST.",
+    "submit": "Pay €79.00",
+    "cancel": "Cancel"
+  },
+  "pay": "[Suslik card answer] ✓ Pay €79.00\n{\"card\":\"c_0123456789ab\",\"kind\":\"confirm\",\"title\":\"Pay €79.00?\",\"action\":\"submit\"}",
+  "pay_summary": "✓ Pay €79.00",
+  "cancel": "[Suslik card answer] ✕ Cancel\n{\"card\":\"c_0123456789ab\",\"kind\":\"confirm\",\"title\":\"Pay €79.00?\",\"action\":\"cancel\"}",
+  "cancel_summary": "✕ Cancel"
+}

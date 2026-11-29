@@ -7,6 +7,9 @@ import { loadConfig } from './test-config.js';
 import { TelegramMirror } from '../src/telegram-mirror.js';
 import { Cards, normalizeCard, validateAnswer, answerSummary, answerPrompt, telegramView, parseCallback } from '../src/cards.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 const OWNER_TG = '1';
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -260,4 +263,39 @@ test('HTTP: the bot listener takes cards with the secret; the app answers once, 
   assert.equal(tap.json().ok, false, 'no owner Telegram id configured: taps do not count');
   await app.close();
   await bot.close();
+});
+
+// The host's payment gate (selfadmin/payments.py) approves a payment on the owner's tap on its Pay card by reading
+// exactly this answer; tests/test_payments.py reads the same file. A tap the host cannot read is a tap ignored (it
+// read action "confirm" while this sends "submit", 2026-11-29), so a change here must change both.
+test('a tap on the Pay card of a payment reaches the bot exactly as the payment gate reads it', async () => {
+  const fx = JSON.parse(readFileSync(join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', 'tests', 'fixtures', 'pay-card-answers.json'), 'utf8'));
+  const card = normalizeCard(fx.card);
+  const pay = validateAnswer(card, { action: 'submit' });
+  assert.equal(answerSummary(card, pay), fx.pay_summary);
+  assert.equal(answerPrompt(fx.id, card, pay), fx.pay);
+  const cancel = validateAnswer(card, { action: 'cancel' });
+  assert.equal(answerSummary(card, cancel), fx.cancel_summary);
+  assert.equal(answerPrompt(fx.id, card, cancel), fx.cancel);
+
+  // The same answer, and the card record the gate checks (state, action), from the app and from Telegram.
+  const record = (env, id) => {
+    const row = env.store.db.prepare('SELECT spec, state, answer FROM cards WHERE id = ?').get(id);
+    return { spec: JSON.parse(row.spec), state: row.state, answer: JSON.parse(row.answer || '{}') };
+  };
+  const promptOf = (env, chat, summary) => env.store.db.prepare('SELECT prompt FROM messages WHERE chat_id = ? AND text = ?').get(chat.id, summary)?.prompt;
+  for (const via of ['app', 'telegram']) {
+    const env = setup({ mirror: false });
+    const { chat, id } = await runWithCard(env, fx.card, { text: 'Pay 79.00 EUR at Example Shop? Ref PAY-TEST.' });
+    if (via === 'app') await env.cards.answer(chat.id, id, { clientId: 'p1', action: 'submit' }, 1);
+    else {
+      assert.equal((await env.cards.telegram({ payload: `${id}:s`, senderId: '999', authorized: true })).ok, false, 'only the owner taps');
+      assert.equal(record(env, id).state, 'open');
+      assert.equal((await env.cards.telegram({ payload: `${id}:s`, senderId: OWNER_TG, authorized: true })).ok, true);
+    }
+    await env.done();
+    assert.equal(promptOf(env, chat, fx.pay_summary), fx.pay.replace(fx.id, id), via);
+    const r = record(env, id);
+    assert.deepEqual([r.spec.kind, r.spec.title, r.state, r.answer.action, r.answer.via], ['confirm', fx.card.title, 'answered', 'submit', via]);
+  }
 });

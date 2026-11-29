@@ -5,7 +5,7 @@ runs that skill's client (`../self-admin/selfadmin.py`) with the same arguments.
 
     pay.py pay.status
     pay.py pay.summary --origin https://shop.example --merchant ... --items ... --delivery ... --amount 79.00 --currency EUR [--button-text "Pay now"]
-    pay.py pay.fill PAY-XXXX
+    pay.py pay.fill PAY-XXXX       (types the card and pays; on a page with no card fields, presses the named button)
     pay.py pay.check PAY-XXXX
     pay.py pay.settings [--per-payment 200] [--monthly 400] [--enabled on|off]
     pay.py result <id>

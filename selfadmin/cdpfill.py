@@ -587,11 +587,48 @@ OUTCOME = "function(beforeUrl, beforeFrames, want) {" + PAYHELP + r"""
 }"""
 
 
+# Dialogs the page shows (a modal asking to confirm the order): their text and their buttons' labels.
+DIALOGS = "function() {" + PAYHELP + r"""
+  const sel = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
+  const all = Array.from(document.querySelectorAll(sel)).filter(shown).filter(d => !d.parentElement || !d.parentElement.closest(sel));
+  return all.map(d => ({text: (d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1500),
+    buttons: Array.from(d.querySelectorAll('button, input[type=submit], [role=button], a[href]')).filter(shown)
+      .map(btnText).filter(Boolean).slice(0, 12)}));
+}"""
+
+# The one button to press: the named pay button on the page, or (`dialogText` given) the button with exactly this
+# label in the dialog with that text. It must be what a click at its centre hits (no banner over it).
+PRESSABLE = "function(want, dialogText, label) {" + PAYHELP + r"""
+  let el = null;
+  if (dialogText) {
+    const sel = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
+    const d = Array.from(document.querySelectorAll(sel)).filter(shown)
+      .filter(x => (x.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1500) === dialogText);
+    if (d.length !== 1) return {ok: false, why: 'button_changed'};
+    const b = Array.from(d[0].querySelectorAll('button, input[type=submit], [role=button], a[href]')).filter(shown)
+      .filter(x => norm(btnText(x)) === norm(label));
+    if (b.length !== 1) return {ok: false, why: b.length ? 'several_pay_buttons' : 'button_changed'};
+    el = b[0];
+  } else {
+    const b = payButtons(want);
+    if (b.length !== 1) return {ok: false, why: b.length ? 'several_pay_buttons' : 'no_pay_button'};
+    el = b[0];
+  }
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return {ok: false, why: 'button_changed', detail: 'disabled'};
+  el.scrollIntoView({block: 'center'});
+  const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || !(hit === el || el.contains(hit))) return {ok: false, why: 'button_covered'};
+  return {ok: true, x, y};
+}"""
+
+
 class Frames:
     """The tab's frames with card fields: (session, context, field) for each field found."""
 
     def __init__(self, b: Browser, s: str, hints: dict | None = None):
         self.b, self.s, self.fields, self.oopif, self.hints, self.unknown = b, s, [], {}, hints or {}, []
+        self.any_number = False          # a card number field in any frame, https or not (nothing is typed there)
 
     def _world(self, session: str, frame: str) -> int:
         return self.b.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": WORLD,
@@ -612,6 +649,7 @@ class Frames:
             got = self.call(session, ctx, FIND, self.hints) or {}
         except (RuntimeError, TimeoutError):
             got = {}
+        self.any_number = self.any_number or any(f.get("kind") == "number" for f in got.get("found", []))
         if got.get("https"):                      # a card is typed into https frames only
             for f in got.get("found", []):
                 self.fields.append({**f, "session": session, "ctx": ctx, "oopif": offset_of})
@@ -620,7 +658,7 @@ class Frames:
             self._scan(session, child, offset_of)
 
     def scan(self) -> list[dict]:
-        self.fields, self.unknown = [], []
+        self.fields, self.unknown, self.any_number = [], [], False
         self._scan(self.s, self.b.call("Page.getFrameTree", session=self.s)["frameTree"], None)
         self.b.call("DOM.enable", session=self.s)
         self.b.call("DOM.getDocument", {"depth": 0}, session=self.s)
@@ -762,11 +800,19 @@ def _one_tab(b: Browser, cmd: dict):
 
 
 def op_pay_total(b: Browser, cmd: dict) -> dict:
+    """The page's total and pay button, and whether it has card fields: none means the shop charges a card it has
+    saved ("Order now" on a subscription, a one-click order), which the host pays by pressing the button alone.
+    `unknown` lists fields without autofill tokens, for the host to read (they may still be card fields)."""
     got = _one_tab(b, cmd)
     if isinstance(got, dict):
         return got
     _, s = got
-    return _total_check(b, s, {**cmd, "amount": None})
+    t = _total_check(b, s, {**cmd, "amount": None})
+    if t.get("ok"):
+        fr = Frames(b, s)
+        fr.scan()
+        t.update(card_fields=fr.any_number, unknown=fr.unknown[:20])
+    return t
 
 
 SENSITIVE = ("number", "exp", "exp_month", "exp_year", "cvc")
@@ -890,6 +936,79 @@ def op_pay_fill(b: Browser, cmd: dict) -> dict:
             "url": out.get("url", ""), "page": out.get("page", ""), "total": again.get("total", "")}
 
 
+def _dialogs(b: Browser, s: str) -> list[dict]:
+    try:
+        return b.run(s, DIALOGS) or []
+    except (RuntimeError, TimeoutError, OSError):
+        return []
+
+
+def op_pay_saved(b: Browser, cmd: dict) -> dict:
+    """A checkout that charges the card the shop has saved (no card fields): the total once more against the
+    approved amount, then a real click on the named button (`button`), or on the button `confirm` of the dialog
+    whose text is `dialog_text` (the host picked it). No card is sent for this, and none is typed.
+    Answers like pay_fill, or state 'confirm' with the new dialog when the click opened one."""
+    got = _one_tab(b, cmd)
+    if isinstance(got, dict):
+        return got
+    tab, s = got
+    before = tab.get("url", "")
+    b.call("Page.bringToFront", session=s)
+    confirming = bool(cmd.get("confirm"))
+    # The dialog's own buttons may repeat the page's ("Order now"): the dialog step checks every amount the page
+    # shows (the dialog's included) without singling out a pay button.
+    tot = _total_check(b, s, {**cmd, "button": "" if confirming else cmd.get("button", "")})
+    if not tot.get("ok"):
+        return tot
+    if not confirming:
+        if not cmd.get("button"):
+            return {"ok": False, "why": "no_pay_button"}
+        fr = Frames(b, s)
+        fr.scan()
+        if fr.any_number:
+            return {"ok": False, "why": "card_fields_present"}
+    g = b.run(s, "function(o, site) {" + HELPERS + "return guard(o, site); }", cmd["origin"], cmd["site"])
+    if g:
+        return {"ok": False, "why": g}
+    dialogs_before = [d.get("text", "") for d in _dialogs(b, s)]
+    at = b.run(s, PRESSABLE, cmd.get("button", ""), cmd.get("dialog_text", "") if confirming else "",
+               cmd.get("confirm", "")) or {}
+    if not at.get("ok"):
+        return {"ok": False, "why": at.get("why", "no_pay_button"), "detail": at.get("detail", "")}
+    time.sleep(0.3)
+    frames_before = b.run(s, FRAMES) or []
+    _click(b, s, at["x"], at["y"])
+    out, dialog, seen = {"state": "unknown"}, None, 0.0
+    end = time.time() + 30
+    while time.time() < end:
+        time.sleep(1.5)
+        try:
+            out = b.run(s, OUTCOME, before, frames_before, "" if confirming else cmd["button"]) or out
+        except (RuntimeError, TimeoutError, OSError):
+            continue
+        if out.get("state") in ("3ds", "moved"):
+            break
+        new = [d for d in _dialogs(b, s) if d.get("text") and d["text"] not in dialogs_before]
+        if new and new[-1].get("buttons"):
+            if dialog and dialog["text"] == new[-1]["text"] and time.time() - seen >= 1.5:
+                break                                   # the same dialog twice in a row: it has settled
+            if not dialog or dialog["text"] != new[-1]["text"]:
+                dialog, seen = new[-1], time.time()
+            continue
+        dialog = None
+        if out.get("state") == "alert" and time.time() > end - 22:
+            break
+    if out.get("state") == "3ds":
+        state = "3ds"
+    elif dialog and out.get("state") != "moved":
+        return {"ok": True, "state": "confirm", "dialog": dialog, "url": out.get("url", ""),
+                "page": out.get("page", ""), "total": tot.get("total", "")}
+    else:
+        state = "submitted"
+    return {"ok": True, "state": state, "signal": out.get("state", ""), "url": out.get("url", ""),
+            "page": out.get("page", ""), "total": tot.get("total", "")}
+
+
 def op_pay_check(b: Browser, cmd: dict) -> dict:
     got = _one_tab(b, cmd)
     if isinstance(got, dict):
@@ -901,7 +1020,7 @@ def op_pay_check(b: Browser, cmd: dict) -> dict:
 
 
 OPS = {"login": op_login, "inspect": op_inspect, "click": op_click, "clear": op_clear, "tabs": op_tabs,
-       "pay_total": op_pay_total, "pay_fill": op_pay_fill, "pay_check": op_pay_check}
+       "pay_total": op_pay_total, "pay_fill": op_pay_fill, "pay_saved": op_pay_saved, "pay_check": op_pay_check}
 
 
 def main() -> int:
