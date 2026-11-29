@@ -165,6 +165,11 @@ services:
       - --storage-snapshot-interval-sec=21600
       - --storage-snapshot-retention-count=2
       - --storage-snapshot-on-exit=false
+      # A large graph recovers in minutes instead of an hour: snapshot and schema on several threads.
+      - --storage-parallel-snapshot-creation=true
+      - --storage-snapshot-thread-count=4
+      - --storage-parallel-schema-recovery=true
+      - --storage-recovery-thread-count=8
       - --query-execution-timeout-sec=600
     volumes:
       - ${DATA_DIR:?set DATA_DIR in config/instance.env}/memgraph/data:/var/lib/memgraph
