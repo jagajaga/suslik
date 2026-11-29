@@ -1,0 +1,10 @@
+{
+  "id": "contacts",
+  "version": 1,
+  "title": "Google Contacts",
+  "blurb": "Names and contact details from your contacts, used to help show who people are. Even when this is off, they can still be updated, for example by WhatsApp imports or from Memory.",
+  "icon": {"sf": "person.2", "material": "contacts"},
+  "order": 70,
+  "module": "calendar",
+  "connection": "google"
+}

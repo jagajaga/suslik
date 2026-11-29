@@ -332,11 +332,13 @@ anything off, whatever order processes restart in.
 
 **First release: show it and move nothing.** Its jobs stay where they are, unchanged. Its existing switch, sign-in,
 settings and data work as before. If existing settings can show its state truthfully, it may have a row in
-`connectors/shown/<id>/service.json`. That row has no actions or routes that change anything, and saves nothing. The
-file is not a catalogue description. No generator, scheduler or switch reads it, it is not in the apps' bundled
-catalogue, and it has only the fields listed in `scripts/shown_services.py`. Code from before this step never reads
-that folder. If a truthful row is not possible, the first release has no row, only tests that pin how the service
-works today.
+`connectors/shown/<id>/service.json`. That row has no actions or routes that change anything, and saves no service
+state. Python may still save its cache. The file is not a catalogue description. No generator, scheduler or switch
+reads it, it is not in the apps' bundled catalogue, and it has only the fields listed in `scripts/shown_services.py`.
+The code from before Calendar's reader that was checked does not use that folder as service, job, setting, switch,
+sign-in or description data. When backups are on, the daily backup copies the folder with the rest of the checkout, and
+its database search can list it. If a truthful row is not possible, the first release has no row, only tests that pin
+how the service works today.
 
 **Second release: its own reviewed plan.** First, release a version whose processes all understand the new records,
 without using them. Only after the server has shown that every running process understands them may it use a separate
@@ -346,12 +348,15 @@ order, going back and upgrading again, on both layouts. Hand-written entries are
 process can still need them.
 
 The second release always needs the old-to-new update check: start the old version, keep its containers running,
-replace the files, run `./install`, check the jobs and the other services, and go back. The first release needs it
-too, unless the review of its exact commits confirms that no old code reads the new folder and that no job, switch,
-sign-in or settings code changes, and its tests use the real old code for every mix of old and new files. After
-Calendar's reader is merged, Contacts and Gmail may use the same read-only row, each with its own review and under the
-same conditions. Maps has no row yet: it has no module or connection that could show its state truthfully. Real builds
-of every app are checked before any app release shows these rows.
+replace the files, run `./install`, check the jobs and the other services, and go back. The check never runs on a live
+server. A new install is not an update.
+
+Updating an install to a new service row is done by stopping the services, updating the code, running `./install` and
+starting them again.
+
+Calendar and Contacts have this row. Gmail may use it later, with its own review and conditions, which are not decided
+yet. Maps has no row yet: it has no module or connection that could show its state truthfully. Real builds of every app
+are checked before any app release shows these rows.
 
 ### Adding a catalog extension
 
