@@ -1,0 +1,10 @@
+{
+  "id": "gmail",
+  "version": 1,
+  "title": "Gmail import",
+  "blurb": "Only the import: mail its filter keeps can become notes and be added to memory. Even when this is off, an import can still start, for example from Memory. This doesn't show whether the assistant or other features can use Gmail.",
+  "icon": {"sf": "envelope", "material": "mail"},
+  "order": 80,
+  "module": "gmail",
+  "connection": "google"
+}

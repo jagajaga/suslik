@@ -17,8 +17,9 @@ REQUESTS_OF = {cid: [[method, path.replace(CAL, cid), body] for method, path, bo
 def with_files(tmp_path, name, *ids) -> pathlib.Path:
     """This checkout with only these services in connectors/shown."""
     root = new_tree(tmp_path / name)
-    for cid in set(BOTH) - set(ids):
-        shutil.rmtree(root / SHOWN / cid)
+    for folder in (root / SHOWN).iterdir():
+        if folder.name not in ids:
+            shutil.rmtree(folder)
     assert {p.name for p in (root / SHOWN).iterdir()} == set(ids)
     return root
 

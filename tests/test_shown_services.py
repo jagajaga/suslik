@@ -296,7 +296,7 @@ def test_off_is_shown_with_what_it_does_not_stop(conn, host):
     """Memory's "run now" does not look at MODULES, and the assistant's Google service follows either Google module."""
     for modules in ("suslik", "suslik,gmail"):
         host._settings["MODULES"] = modules
-        for cid in FILES:
+        for cid in (cid for cid, d in FILES.items() if d["module"] not in modules.split(",")):
             found = row(conn, cid)
             assert (found["state"], found["on"]) == ("off", False)
             assert found["detail"] == (

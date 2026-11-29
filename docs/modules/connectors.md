@@ -354,9 +354,9 @@ server. A new install is not an update.
 Updating an install to a new service row is done by stopping the services, updating the code, running `./install` and
 starting them again.
 
-Calendar and Contacts have this row. Gmail may use it later, with its own review and conditions, which are not decided
-yet. Maps has no row yet: it has no module or connection that could show its state truthfully. Real builds of every app
-are checked before any app release shows these rows.
+Calendar, Contacts and Gmail have this row. Gmail's row (`connectors/shown/gmail`, module `gmail`, connection
+`google`) shows only the import. Maps has no row yet: it has no module or connection that could show its state
+truthfully. Real builds of every app are checked before any app release shows these rows.
 
 ### Adding a catalog extension
 

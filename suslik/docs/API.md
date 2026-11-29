@@ -1096,7 +1096,7 @@ known (`on` alone does not). `connected` means that an account is linked to its 
 or gave access. Only `GET …/ext/:id` answers with the row. Nothing can be changed for that id: a request that the
 gateway itself refuses gets its usual 4xx, and any other is 501 `not_enabled`. `off` means that its module is off, so
 its own schedule is turned off. It doesn't mean that runs can't start, for example from Memory's `backup-now`, or that
-other features can't use its data or a linked account. A run that was already due can still start after its random
+other features can't use its data or a linked account. A run that was already due can still start after any random
 delay, and one already running can finish. Its sign-in is with its connection. So is a switch that it shares with
 other services, which may not be able to turn off this one alone. Apps must show the whole `detail` beside `state`. It
 is shown on the standard layout only.
