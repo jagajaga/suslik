@@ -169,7 +169,7 @@ def doctor() -> int:
 
 
 def agents_path() -> str:
-    return os.path.join(ROOT, "openclaw", "workspace", "AGENTS.md")
+    return os.path.join(store.settings.openclaw_home(ROOT), "workspace", "AGENTS.md")
 
 
 def agents_section(on: bool) -> str:

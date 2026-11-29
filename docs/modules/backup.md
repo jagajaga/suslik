@@ -93,7 +93,8 @@ docker exec -it <project>-scheduler-1 python3 scripts/backup.py restic restore l
   `manifest.json` maps each back. Stop the owning service before copying one back.
 - **From another machine** (server lost): install restic and rclone, re-create the rclone
   remote, `restic -r rclone:<remote>:<bucket>/restic snapshots`, enter the password. Restore
-  the checkout, the vault and the data directory to their paths, then `./install`.
+  the checkout, the vault and the data directory (and the assistant's home, when `OPENCLAW_CONFIG_DIR`
+  keeps it outside the checkout) to their paths, then `./install`.
 
 ## Checked by the install test (`E2E_FULL=1`)
 

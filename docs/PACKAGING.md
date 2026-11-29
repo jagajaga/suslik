@@ -182,11 +182,12 @@ Two ways in, chosen by `AUTH_MODE`:
 | Non-root where the image allows | scheduler, secrets-panel, media-proxy, authelia, Memgraph run as `PUID:PGID`; graph-tools, graph-ui as their image user |
 
 **The scheduler is the exception, on purpose.** It runs the repo's scripts the way a host
-user would: it reads `secrets.env` and has the checkout, the vault and the data directory
+user would: it reads `secrets.env` and has the checkout, the assistant's home
+(`OPENCLAW_CONFIG_DIR`; `openclaw/` of the checkout unless set), the vault and the data directory
 mounted read-write. It publishes nothing and shares a network with no service but the socket
 proxy. It is not root-equivalent on the host: Docker calls go through `docker-proxy`
 ([SECURITY.md](SECURITY.md) lists what that proxy allows and its limits). A consequence: every path a
-job mounts into a container must sit under `PROJECT_ROOT`, `VAULT_HOST_DIR` or `DATA_DIR`,
+job mounts into a container must sit under `PROJECT_ROOT`, `OPENCLAW_CONFIG_DIR`, `VAULT_HOST_DIR` or `DATA_DIR`,
 and a job cannot start another compose project.
 
 **`openclaw.json`** is rendered once by `scripts/render-openclaw.py` from
@@ -236,7 +237,7 @@ services (profile `jobs`) through the socket proxy, each with only the mounts an
 file it needs:
 
 - `bot-backup` runs `scripts/backup.py` in the scheduler; restic and rclone run in `backup`
-  (the three directories read-only, `DATA_DIR/backups` read-write, no Docker), and the restore
+  (those directories read-only, `DATA_DIR/backups` read-write, no Docker), and the restore
   test boots the snapshot in `memgraph-restore` (no network). The graph's snapshot itself is
   taken online in the running Memgraph. A run killed mid-way is recorded as failed by
   `backup-recover` ([modules/backup.md](modules/backup.md)).

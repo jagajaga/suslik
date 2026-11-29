@@ -3,7 +3,7 @@
   "blurb": "The assistant's own state: its settings, sessions and workspace.",
   "icon": {"sf": "sparkles", "material": "smart_toy"},
   "stores": [{"name": "state", "what": "The assistant's settings, sessions and workspace", "at": {"setting": "OPENCLAW_CONFIG_DIR", "default": "checkout:openclaw"}}],
-  "backup": {"stores": ["state"], "consistency": "plain", "schedule": "daily",
+  "backup": {"stores": ["state"], "consistency": "sqlite", "schedule": "daily",
              "exclude": [{"store": "state", "glob": "workspace/toolchain"}, {"store": "state", "glob": "browser"},
                          {"store": "state", "glob": "cache"}, {"store": "state", "glob": "tmp"},
                          {"store": "state", "glob": "npm"}]}

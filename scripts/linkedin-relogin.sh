@@ -16,10 +16,11 @@
 # (those files are kept in the maintainers' private repository and copied into the checkout on the first host).
 set -u
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." || exit 1
+. config/instance_settings.sh || exit 1
 LOG=linkedin-relogin.log
 STATE=.linkedin-relogin.state  # "<last check epoch> <last failed login epoch>"
 CRED="$HOME/.config/suslik/linkedin-cred.json"
-MCPDIR="$PWD/openclaw/linkedin-mcp"
+MCPDIR="${OPENCLAW_CONFIG_DIR:-${OPENCLAW_DIR:-$PWD/openclaw}}/linkedin-mcp"   # the assistant's home
 IMG=suslik/linkedin-mcp:patched
 C=linkedin-mcp
 log() { echo "[$(date -u '+%F %T')Z] $*" >> "$LOG"; }
@@ -71,5 +72,5 @@ elif [ "$r" = ok ]; then
   log "the new login failed but the old session still works"
 else
   last_fail=$now; save
-  notify "LinkedIn signed Suslik out and the automatic sign-in did not work (LinkedIn probably wants a verification code or captcha). Sign in by hand: ssh -L 6080:localhost:6080 to this server, then cd ~/suslik/openclaw/linkedin-mcp && ./setup.sh login, then ./setup.sh run."
+  notify "LinkedIn signed Suslik out and the automatic sign-in did not work (LinkedIn probably wants a verification code or captcha). Sign in by hand: ssh -L 6080:localhost:6080 to this server, then cd $MCPDIR && ./setup.sh login, then ./setup.sh run."
 fi

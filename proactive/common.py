@@ -23,16 +23,17 @@ from zoneinfo import ZoneInfo
 CODE = Path(__file__).resolve().parents[1]                       # this checkout (worktree or primary)
 ROOT = Path(os.environ.get("BOT_ROOT") or CODE)                  # where the live data lives
 SKILLS = CODE / "openclaw" / "skills"
-os.environ.setdefault("PROACTIVE_DIR", str(ROOT / "openclaw" / "proactive"))
-os.environ.setdefault("PEOPLE_DB", str(ROOT / "openclaw" / "people-registry" / "people.db"))
+sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or str(CODE / "config"))
+import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+
+HOME_DIR = Path(settings.openclaw_home(ROOT))                    # the assistant's home: OPENCLAW_CONFIG_DIR, else ROOT/openclaw
+os.environ.setdefault("PROACTIVE_DIR", str(HOME_DIR / "proactive"))
+os.environ.setdefault("PEOPLE_DB", str(HOME_DIR / "people-registry" / "people.db"))
 for _d in ("promises", "proactive", "people-registry"):
     sys.path.insert(0, str(SKILLS / _d))
 
 import promises_store  # noqa: E402
 import proactive_config  # noqa: E402
-
-sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
-import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 
 STATE = Path(os.environ["PROACTIVE_DIR"])
 VAULT = Path(os.environ.get("VAULT_DIR") or settings.get("VAULT_HOST_DIR"))

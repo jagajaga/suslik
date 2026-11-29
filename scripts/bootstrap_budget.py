@@ -51,7 +51,7 @@ import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIVE = settings.get("PROJECT_ROOT") or ROOT
-OPENCLAW_DIR = settings.get("OPENCLAW_DIR") or os.path.join(LIVE, "openclaw")
+OPENCLAW_DIR = settings.openclaw_home(LIVE)
 WORKSPACE = os.path.join(OPENCLAW_DIR, "workspace")
 OPENCLAW_JSON = os.path.join(OPENCLAW_DIR, "openclaw.json")
 TOKEN_DB = os.path.join(OPENCLAW_DIR, "state", "openclaw.sqlite")

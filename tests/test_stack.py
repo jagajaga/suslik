@@ -435,10 +435,74 @@ def test_only_the_socket_proxy_holds_the_docker_socket_and_only_the_operators_re
     assert sorted(sched["networks"]) == ["control", "egress"] and "ports" not in sched
     assert sched["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375"
     # every directory the proxy may allow as a bind source is one it can see, read-only
-    roots = re.findall(r"\$\{[^}]*\}[^:$]*", proxy["environment"]["PROXY_BIND_ROOTS"])     # `:` inside ${...:-x} too
-    assert roots == ["${PROJECT_ROOT}", "${VAULT_HOST_DIR}", "${DATA_DIR}", "${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d"]
+    roots = re.findall(r"\$\{(?:[^{}]|\{[^{}]*\})*\}[^:$]*", proxy["environment"]["PROXY_BIND_ROOTS"])  # `:` inside ${...:-x} too
+    assert roots == ["${PROJECT_ROOT}", BOT_HOME, "${VAULT_HOST_DIR}", "${DATA_DIR}",
+                     "${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d"]
     for root in roots:
         assert f"{root}:{root}:ro" in proxy["volumes"]
+
+
+# The assistant's home at its host path, for the services that run the checkout's scripts against it.
+BOT_HOME = "${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}"
+CODE_IN_HOME = ("skills", "hooks", "bin")       # openclaw/ of the checkout: code, never the owner's data
+
+
+def _sources(service: str, values: dict) -> dict:
+    """container path -> (host path, mode) of a service's bind mounts under `values`."""
+    out = {}
+    for volume in SERVICES[service]["volumes"]:
+        parts = _interpolate(volume, values).split(":")
+        if parts[0].startswith(("/", "./")):
+            out[parts[1]] = (os.path.normpath(os.path.join(values["PROJECT_ROOT"], parts[0])), (parts[2:] or ["rw"])[0])
+    return out
+
+
+@pytest.mark.parametrize("home", ["", "/srv/bot-home"])
+def test_the_assistants_home_may_live_outside_the_checkout(home):
+    """OPENCLAW_CONFIG_DIR is the assistant's home (its own data); unset, it is the checkout's openclaw/. Wherever it
+    is, the gateway sees the checkout's skills, hooks and bin over it, the workspace and the login secrets follow it,
+    the people registry is the home's, and every service that runs the checkout's scripts against the home has it
+    at its host path (the backup and the Docker proxy read-only)."""
+    values = {"PROJECT_ROOT": "/opt/suslik", "DATA_DIR": "/opt/data", "VAULT_HOST_DIR": "/opt/vault",
+              "OPENCLAW_CONFIG_DIR": home}
+    at = home or "/opt/suslik/openclaw"
+    gw = _sources("openclaw-gateway", values)
+    assert gw["/home/node/.openclaw"] == (at, "rw")
+    assert gw["/home/node/.openclaw/workspace"] == (f"{at}/workspace", "rw")
+    assert gw["/home/node/.config/openclaw"] == (f"{at}/.auth-secrets", "rw")
+    for code in CODE_IN_HOME:
+        assert gw[f"/home/node/.openclaw/{code}"] == (f"/opt/suslik/openclaw/{code}", "rw")
+    assert _sources("openclaw-gateway", {**values, "OPENCLAW_WORKSPACE_DIR": "/w", "OPENCLAW_AUTH_PROFILE_SECRET_DIR": "/a"}
+                    )["/home/node/.openclaw/workspace"] == ("/w", "rw")
+    assert _sources("graph-tools", values)["/people-db"] == (f"{at}/people-registry", "rw")
+    assert _sources("meeting-sync", values)["/people"] == (f"{at}/people-registry", "rw")
+    for service, mode in (("scheduler", "rw"), ("suslik-connect", "rw"), ("selfadmin", "rw"), ("backup", "ro"),
+                          ("docker-proxy", "ro")):
+        assert _sources(service, values)[at] == (at, mode), service
+        assert any(v.startswith(f"{BOT_HOME}:{BOT_HOME}") for v in SERVICES[service]["volumes"]), service
+    # nothing else of the checkout's openclaw/ is mounted by its place in the checkout: the rest follows the setting
+    for name, svc in SERVICES.items():
+        for volume in svc.get("volumes", []):
+            if isinstance(volume, str) and volume.startswith("./openclaw/"):
+                assert volume.split("/")[2].split(":")[0] in CODE_IN_HOME, (name, volume)
+
+
+def test_stack_init_makes_the_mount_points_of_the_code_in_a_home_kept_elsewhere(tmp_path, monkeypatch):
+    """The checkout's skills, hooks and bin are mounted over the home's. In a home outside the checkout those mount
+    points do not exist, Docker would make them as root, and the gateway could not write its own home."""
+    root, home = str(tmp_path / "root"), str(tmp_path / "bot-home")
+    os.makedirs(root)
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    lookup = {"PROJECT_ROOT": root, "DATA_DIR": str(tmp_path / "data"), "VAULT_HOST_DIR": str(tmp_path / "vault"),
+              "OPENCLAW_CONFIG_DIR": home}.get
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        made = init.make_openclaw_bind_dirs(f.read(), lookup, root, home, 1000, 1000)
+    for rel in (*CODE_IN_HOME, "workspace", "people-registry", "state", ".auth-secrets"):
+        path = os.path.join(home, rel)
+        assert os.path.isdir(path) and path in made and owners[path] == (1000, 1000), rel
+    assert not os.path.exists(os.path.join(root, "openclaw"))       # nothing of the owner's is made in the checkout
 
 
 def _interpolate(text: str, values: dict) -> str:
@@ -476,14 +540,16 @@ def test_the_proxy_may_create_every_network_of_the_stack_and_nothing_wider():
 INSTALLER_ONLY = {"docker-proxy", "setup-status"}
 
 
-def test_every_service_the_proxy_may_recreate_mounts_only_what_it_allows():
+@pytest.mark.parametrize("home", ["", "/srv/bot-home"])
+def test_every_service_the_proxy_may_recreate_mounts_only_what_it_allows(home):
     """setup-e2e run 45757511009: a key change made the connector recreate suslik-gateway, and the proxy refused it,
     because its paired.d mount lay outside the proxy's roots. Every bind source of every other service, on a server
-    the installer set up (scripts/installer.py fresh_settings), passes the proxy's own check."""
+    the installer set up (scripts/installer.py fresh_settings), passes the proxy's own check. The same with the
+    assistant's home kept outside the checkout (OPENCLAW_CONFIG_DIR)."""
     proxy_mod = _load("dockerproxy_for_stack", "stack/dockerproxy/proxy.py")
     installer = _load("installer_for_proxy_roots", "scripts/installer.py")
     values = {**installer.fresh_settings("/opt/suslik", "/opt/suslik-data", 1000, 1000, "999"),
-              "STATE_DIR": "/opt/suslik/state"}
+              "STATE_DIR": "/opt/suslik/state", "OPENCLAW_CONFIG_DIR": home}
     env = SERVICES["docker-proxy"]["environment"]
     roots = _interpolate(env["PROXY_BIND_ROOTS"], values).split(":")      # as the proxy splits what compose made
     assert "/var/lib/suslik-setup/paired.d" in roots
@@ -946,7 +1012,7 @@ def test_every_openclaw_bind_source_exists_and_belongs_to_the_gateway_before_up(
     as 1000, from stack/compose.yml itself."""
     root = str(tmp_path / "root")
     os.makedirs(root)
-    env = {"DATA_DIR": str(tmp_path / "data"), "VAULT_HOST_DIR": str(tmp_path / "vault")}
+    env = {"PROJECT_ROOT": root, "DATA_DIR": str(tmp_path / "data"), "VAULT_HOST_DIR": str(tmp_path / "vault")}
     lookup = env.get
     owners = {}
     monkeypatch.setattr(init.os, "getuid", lambda: 0)

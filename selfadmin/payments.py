@@ -439,8 +439,8 @@ def approves(text: str, amount: str, currency: str) -> tuple[bool, str]:
 # ============================================================================ who said what (the gate)
 
 def agent_db() -> str:
-    return os.environ.get("PAYMENTS_AGENT_DB") or os.path.join(store.ROOT, "openclaw", "agents", "main", "agent",
-                                                               "openclaw-agent.sqlite")
+    return os.environ.get("PAYMENTS_AGENT_DB") or os.path.join(store.settings.openclaw_home(store.ROOT), "agents", "main",
+                                                               "agent", "openclaw-agent.sqlite")
 
 
 def suslik_db() -> str:

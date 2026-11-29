@@ -542,12 +542,17 @@ def make_openclaw_bind_dirs(compose_text: str, lookup, root: str, oc_dir: str, u
     or any OPENCLAW_* directory setting) that does not exist yet. Docker would create a missing bind
     source as root, and the gateway (uid:gid) then cannot chmod or write its own state: it crash-loops on
     `EPERM chmod .../state`. As root, these directories (also existing root-owned ones) go to uid:gid.
-    Taken from the compose file, not a list, so a new mount is covered when it is added. Returns what it made."""
+    Taken from the compose file, not a list, so a new mount is covered when it is added. Returns what it made.
+    The same for the mount point of every mount inside the tree's own mount (the checkout's skills, hooks and bin
+    over a home that lives elsewhere): Docker makes a missing mount point in the home, as root too."""
     oc_dir = os.path.normpath(os.path.join(root, oc_dir))
     made = []
-    for expr, src, target in compose_binds(compose_text, lookup, root):
-        if not (src == oc_dir or src.startswith(oc_dir + os.sep) or "${OPENCLAW_" in expr):
-            continue
+    binds = compose_binds(compose_text, lookup, root)
+    inside = [t for _, s, t in binds if s == oc_dir]
+    points = [(os.path.join(oc_dir, os.path.relpath(t, top)), "") for _, _, t in binds for top in inside
+              if t.startswith(top + "/")]
+    for src, target in [(s, t) for e, s, t in binds if s == oc_dir or s.startswith(oc_dir + os.sep)
+                        or "${OPENCLAW_" in e] + points:
         missing, p = [], src
         while not os.path.lexists(p):
             missing.append(p)
@@ -722,7 +727,7 @@ def main(argv: list[str]) -> int:
         print("secrets/connector-vault.key: made")
     if "suslik" in modules:
         data = get("DATA_DIR")
-        oc_dir = get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw")
+        oc_dir = settings.openclaw_home(ROOT)
         for sub in ("data", "keys"):
             os.makedirs(os.path.join(data, "suslik", sub), exist_ok=True)
         # cx-egress's control socket (mode 600, made by the proxy): only the scheduler and suslik-connect, which
@@ -756,8 +761,8 @@ def main(argv: list[str]) -> int:
               # Memgraph's snapshots + WAL and its log: made here, so they belong to the installation's
               # user (the container runs as it) instead of being created by Docker as root
               os.path.join(get("DATA_DIR"), "memgraph", "data"), os.path.join(get("DATA_DIR"), "memgraph", "log"),
-              os.path.join(ROOT, "graph-ui", "data"), os.path.join(ROOT, "openclaw", "people-registry"),
-              os.path.join(ROOT, "openclaw", "workspace"),
+              os.path.join(ROOT, "graph-ui", "data"), os.path.join(settings.openclaw_home(ROOT), "people-registry"),
+              get("OPENCLAW_WORKSPACE_DIR") or os.path.join(settings.openclaw_home(ROOT), "workspace"),
               # the memory import's books, which the scheduler's jobs write and the gateway reads
               os.path.join(ROOT, "data", "memory-import")):
         os.makedirs(d, exist_ok=True)
@@ -768,7 +773,7 @@ def main(argv: list[str]) -> int:
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
         made = make_openclaw_bind_dirs(f.read(), compose_lookup(get), ROOT,
-                                       get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"),
+                                       settings.openclaw_home(ROOT),
                                        int(get("PUID") or 1000), int(get("PGID") or 1000))
     if made:
         print(f"openclaw: made {len(made)} mounted director{'y' if len(made) == 1 else 'ies'}")
@@ -866,7 +871,7 @@ def main(argv: list[str]) -> int:
             os.symlink(wa, link)
         print("whatsapp: importer data directory in place")
 
-    oc = os.path.join(get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"), "openclaw.json")
+    oc = os.path.join(settings.openclaw_home(ROOT), "openclaw.json")
     if not os.path.exists(oc):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render-openclaw.py"),
                             "--write", oc], check=False)

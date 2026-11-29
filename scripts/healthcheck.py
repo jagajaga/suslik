@@ -375,7 +375,7 @@ def disk_problem(mount: str, pct: float) -> Problem | None:
 
 # The assistant's bootstrap files. OpenClaw cuts each one at its limit without a word, so
 # the monitor alerts before that: AGENTS.md above 38,000 characters when its limit is 40,000.
-OPENCLAW_DIR = settings.get("OPENCLAW_DIR") or os.path.join(LIVE, "openclaw")
+OPENCLAW_DIR = settings.openclaw_home(LIVE)
 BOOTSTRAP_STATUS = f"{STATE_DIR}/bootstrap-budget.json"            # written nightly by bootstrap_budget.py
 BOOTSTRAP_ALERT_SHARE = 0.95
 BOOTSTRAP_FILES = ("AGENTS.md", "MEMORY.md", "USER.md", "SOUL.md", "IDENTITY.md", "HEARTBEAT.md")
@@ -735,7 +735,7 @@ def selfadmin_problems(enabled: bool, oldest_request_age_s: float | None, locked
 
 
 def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
-    inbox = os.path.join(ROOT, "openclaw", "selfadmin", "requests")
+    inbox = os.path.join(settings.openclaw_home(ROOT), "selfadmin", "requests")
     ages = []
     try:
         for name in os.listdir(inbox):

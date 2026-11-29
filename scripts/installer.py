@@ -1157,6 +1157,11 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
 ROOT_OWNED_DATA = ("public-edge",)
 
 
+def openclaw_home(settings: dict[str, str]) -> str:
+    """The assistant's home over this run's settings (config/instance_settings.py openclaw_home)."""
+    return settings.get("OPENCLAW_CONFIG_DIR") or settings.get("OPENCLAW_DIR") or os.path.join(ROOT, "openclaw")
+
+
 def take_ownership(settings: dict[str, str]) -> None:
     """As root: hand the checkout and the data directories to the containers' user."""
     if os.getuid() != 0:
@@ -1165,7 +1170,8 @@ def take_ownership(settings: dict[str, str]) -> None:
         os.makedirs(path, exist_ok=True)
     owner = f"{CONTAINER_UID}:{CONTAINER_UID}"
     data = settings["DATA_DIR"]
-    for path in (ROOT, settings["VAULT_HOST_DIR"]):
+    home = openclaw_home(settings)          # the assistant's home, when it is kept outside the checkout
+    for path in (ROOT, settings["VAULT_HOST_DIR"], *([home] if os.path.isdir(home) and not (home + os.sep).startswith(ROOT + os.sep) else [])):
         subprocess.run(["chown", "-R", owner, path], check=True)
     subprocess.run(["chown", owner, data], check=True)
     for entry in sorted(os.listdir(data)):
@@ -1250,7 +1256,7 @@ def apply(settings: dict[str, str], build: bool = True) -> None:
     run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py")], env=env)
     take_ownership(merged)
     run([sys.executable, os.path.join(ROOT, "scripts", "render-openclaw.py"), "--update",
-         os.path.join(merged.get("OPENCLAW_CONFIG_DIR") or os.path.join(ROOT, "openclaw"), "openclaw.json")],
+         os.path.join(openclaw_home(merged), "openclaw.json")],
         quiet=True)
     if build:
         fetch_images(merged)
@@ -1843,7 +1849,7 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         ok &= _check(r.returncode == 0, "the password manager is installed, signed in and its vault readable",
                      "scripts/logins doctor; docs/modules/logins.md")
     elif name in ("people", "proactive"):
-        ok &= _check(os.path.isdir(os.path.join(ROOT, "openclaw", "people-registry")), "people registry directory exists",
+        ok &= _check(os.path.isdir(os.path.join(openclaw_home(settings), "people-registry")), "people registry directory exists",
                      "scripts/stack-init.py")
     ok &= doctor_jobs(name, settings)
     return ok

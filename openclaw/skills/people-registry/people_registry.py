@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -67,13 +68,25 @@ class NotAPerson(ValueError):
     """A merge that would make a person of a record the user said is not one (or hide a person in it)."""
 
 
+def _host_home() -> Path:
+    """The assistant's home on the host (config/instance_settings.py openclaw_home): OPENCLAW_CONFIG_DIR, else this
+    checkout's openclaw/."""
+    here = Path(__file__).resolve()
+    try:
+        sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or str(here.parents[3] / "config"))
+        import instance_settings
+        return Path(instance_settings.openclaw_home(here.parents[3]))
+    except ImportError:
+        return here.parents[2]
+
+
 def default_db() -> Path:
     if os.environ.get("PEOPLE_DB"):
         return Path(os.environ["PEOPLE_DB"])
     container = Path("/home/node/.openclaw/people-registry")
     if container.parent.is_dir():
         return container / "people.db"
-    return Path(__file__).resolve().parents[2] / "people-registry" / "people.db"
+    return _host_home() / "people-registry" / "people.db"
 
 
 def norm_identifier(kind: str, value: str) -> str:

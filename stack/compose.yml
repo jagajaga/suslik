@@ -111,8 +111,13 @@ services:
     volumes:
       - *config
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}:/home/node/.openclaw
-      - ${OPENCLAW_WORKSPACE_DIR:-./openclaw/workspace}:/home/node/.openclaw/workspace
-      - ${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-./openclaw/.auth-secrets}:/home/node/.config/openclaw
+      - ${OPENCLAW_WORKSPACE_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}/workspace}:/home/node/.openclaw/workspace
+      - ${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}/.auth-secrets}:/home/node/.config/openclaw
+      # The home (OPENCLAW_CONFIG_DIR) is the assistant's own data and may live outside the checkout; its skills,
+      # hooks and bin are code and always the checkout's, mounted over the home's.
+      - ./openclaw/skills:/home/node/.openclaw/skills
+      - ./openclaw/hooks:/home/node/.openclaw/hooks
+      - ./openclaw/bin:/home/node/.openclaw/bin
       - openclaw_ts_sock:/var/run/tailscale
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault
       # The Telegram export is the feeders' source of truth: read-only for the assistant.
@@ -262,7 +267,7 @@ services:
       - *config
       - ./graphiti-feeder:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
-      - ./openclaw/people-registry:/people-db
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/home/.local/state/suslik/connectors/_registry:/connectors:ro   # a copy of registry.json alone: no sealed/ in sight
     depends_on:
@@ -341,6 +346,7 @@ services:
     working_dir: ${PROJECT_ROOT}
     volumes:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}   # the assistant's home, at its host path
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}:${DATA_DIR}
       - ${STATE_DIR:-./state}/secrets/connector-vault.key:/run/cx/connector-vault.key:ro
@@ -378,7 +384,7 @@ services:
     read_only: true
     environment:
       PROXY_PROJECT: ${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME in config/instance.env}
-      PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${VAULT_HOST_DIR}:${DATA_DIR}:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d
+      PROXY_BIND_ROOTS: ${PROJECT_ROOT}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${VAULT_HOST_DIR}:${DATA_DIR}:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d
       # the networks it may create (a module switched on from the apps may be the first to use one): the stack's own
       PROXY_SUBNETS: ${STACK_NET:-10.213.7}.0/24
       # the connector sandbox (docs/SECURITY.md): a container on cx-sandbox may bind only its own connector's
@@ -390,6 +396,7 @@ services:
       - ./stack/dockerproxy/proxy.py:/proxy.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - ${PROJECT_ROOT}:${PROJECT_ROOT}:ro
+      - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:ro
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}:ro
       - ${DATA_DIR}:${DATA_DIR}:ro
       - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:ro
@@ -662,7 +669,7 @@ services:
       - ${MEETING_SYNC_DATA:-./state/meetings}/models:/models
       - ${VAULT_HOST_DIR}/Real Meetings:/vault/Real Meetings
       - ./graphiti-feeder:/roster:ro
-      - ./openclaw/people-registry:/people
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people
       - ./openclaw/skills/people-registry:/opt/people-registry:ro
       - ./data:/bot-data
     networks:
@@ -772,6 +779,7 @@ services:
     working_dir: ${PROJECT_ROOT}
     volumes:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}   # the assistant's home, at its host path
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}:${DATA_DIR}
       - ${STATE_DIR:-./state}/secrets/connector-vault.key:/run/cx/connector-vault.key:ro
@@ -925,7 +933,7 @@ services:
       start_period: 5s
 
   # ── selfadmin: the assistant's self-administration, host side (docs/SELF_ADMIN.md) ──
-  # Reads the requests the assistant writes under ./openclaw/selfadmin, asks the owner, and
+  # Reads the requests the assistant writes under its home's selfadmin/ (OPENCLAW_CONFIG_DIR), asks the owner, and
   # executes a fixed list of verbs. Off unless the module is in MODULES, and then still off
   # until SELFADMIN=on. It needs the checkout (settings, code proposals) but not the secrets:
   # the two secrets files and the per-service secret directory are covered by empty read-only
@@ -948,6 +956,7 @@ services:
     working_dir: ${PROJECT_ROOT}
     volumes:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}
+      - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}   # the requests the assistant writes, the results it reads
       - ${DATA_DIR}/home:${DATA_DIR}/home
       - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/secrets.env:ro
       - ./stack/selfadmin/mask/empty:${PROJECT_ROOT}/.env:ro
@@ -1070,6 +1079,7 @@ services:
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - ${PROJECT_ROOT}:${PROJECT_ROOT}:ro
+      - ${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:${OPENCLAW_CONFIG_DIR:-${PROJECT_ROOT}/openclaw}:ro
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}:ro
       - ${DATA_DIR}:${DATA_DIR}:ro
       - ${DATA_DIR}/backups:${DATA_DIR}/backups

@@ -89,7 +89,7 @@ import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIVE = settings.get("PROJECT_ROOT") or ROOT
-OPENCLAW_DIR = settings.get("OPENCLAW_DIR") or os.path.join(LIVE, "openclaw")
+OPENCLAW_DIR = settings.openclaw_home(LIVE)
 PROJECT = settings.get("COMPOSE_PROJECT_NAME", "suslik")
 OPENCLAW_CONTAINER = f"{PROJECT}-openclaw-gateway-1"
 OPENCLAW_SERVICE = "openclaw-gateway"

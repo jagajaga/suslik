@@ -4,7 +4,7 @@ other parties can write to.
 
 Three places, three levels of trust:
 
-  GATEWAY  <checkout>/openclaw/selfadmin/{requests,results}
+  GATEWAY  <the assistant's home>/selfadmin/{requests,results}   (OPENCLAW_CONFIG_DIR, else <checkout>/openclaw)
            The assistant writes requests and reads results here. Everything in it is hostile
            input: it is opened without following links, size-capped and parsed strictly.
   PANEL    <checkout>/secrets-panel/data/selfadmin/
@@ -42,7 +42,7 @@ def state_dir() -> str:
 
 
 def gateway_dir() -> str:
-    return os.environ.get("SELFADMIN_GATEWAY_DIR") or os.path.join(ROOT, "openclaw", "selfadmin")
+    return os.environ.get("SELFADMIN_GATEWAY_DIR") or os.path.join(settings.openclaw_home(ROOT), "selfadmin")
 
 
 def panel_dir() -> str:

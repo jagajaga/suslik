@@ -56,7 +56,7 @@ exec 8>>"$WA_DATA/.daily.lock"
 flock -w 7200 8 || log "WhatsApp import still running after 2h; using the notes as they are"
 nice -n 19 python3 graphiti-feeder/whatsapp_feeder.py --write-meta "$META" \
   --msgstore "$WA_DATA"/backups/*-decrypted/Databases/msgstore.db \
-  --people-db openclaw/people-registry/people.db --roster graphiti-feeder/roster.json >> "$LOG" 2>&1 \
+  --people-db "${OPENCLAW_CONFIG_DIR:-${OPENCLAW_DIR:-openclaw}}/people-registry/people.db" --roster graphiti-feeder/roster.json >> "$LOG" 2>&1 \
   || { log "whatsapp-graph meta FAILED (keeping the previous $META)"; [ -s "$META" ] || { log "whatsapp-graph END"; exit 1; }; }
 exec 8>&-
 

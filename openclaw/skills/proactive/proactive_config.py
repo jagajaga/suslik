@@ -39,7 +39,7 @@ def state_dir() -> Path:
     container = Path("/home/node/.openclaw")
     if container.is_dir():
         return container / "proactive"
-    return Path(__file__).resolve().parents[2] / "proactive"
+    return Path(settings.openclaw_home(Path(__file__).resolve().parents[3])) / "proactive"
 
 
 def config_path() -> Path:

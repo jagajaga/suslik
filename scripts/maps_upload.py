@@ -60,14 +60,14 @@ def base_dir() -> str:
 
 def bot_geocode_cache() -> str:
     live = settings.get("PROJECT_ROOT") or ROOT
-    return settings.get("MAPS_GEOCODE_CACHE") or os.path.join(live, "openclaw", "workspace", "maps_geocode_cache.json")
+    return settings.get("MAPS_GEOCODE_CACHE") or os.path.join(settings.openclaw_home(live), "workspace", "maps_geocode_cache.json")
 
 
 def upload_dirs() -> list[str]:
     """Where Timeline uploads land: the bot's inbound media (every channel) and a drop folder."""
     live = settings.get("PROJECT_ROOT") or ROOT
     extra = settings.get_list("MAPS_UPLOAD_DIRS")
-    return extra or [os.path.join(live, "openclaw", "media", "inbound"), os.path.join(base_dir(), "inbox")]
+    return extra or [os.path.join(settings.openclaw_home(live), "media", "inbound"), os.path.join(base_dir(), "inbox")]
 
 
 # ─── merge (pure) ────────────────────────────────────────────────────────────────────────────────

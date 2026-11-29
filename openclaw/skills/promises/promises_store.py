@@ -9,6 +9,7 @@ promise:  one commitment. status open -> done | dismissed (reopen allowed).
 """
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 
@@ -38,6 +39,18 @@ DIRECTIONS = ("i_owe", "they_owe")
 STATUSES = ("open", "done", "dismissed")
 
 
+def _host_home() -> Path:
+    """The assistant's home on the host (config/instance_settings.py openclaw_home): OPENCLAW_CONFIG_DIR, else this
+    checkout's openclaw/."""
+    here = Path(__file__).resolve()
+    try:
+        sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or str(here.parents[3] / "config"))
+        import instance_settings
+        return Path(instance_settings.openclaw_home(here.parents[3]))
+    except ImportError:
+        return here.parents[2]
+
+
 def state_dir() -> Path:
     """openclaw/proactive/ — the gateway sees it as /home/node/.openclaw/proactive."""
     if os.environ.get("PROACTIVE_DIR"):
@@ -45,7 +58,7 @@ def state_dir() -> Path:
     container = Path("/home/node/.openclaw")
     if container.is_dir():
         return container / "proactive"
-    return Path(__file__).resolve().parents[2] / "proactive"
+    return _host_home() / "proactive"
 
 
 def default_db() -> Path:

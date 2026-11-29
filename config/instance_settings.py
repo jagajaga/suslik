@@ -93,6 +93,13 @@ def get(key: str, default: str = "") -> str:
     return load().get(key, default)
 
 
+def openclaw_home(root: str | os.PathLike) -> str:
+    """The assistant's home, where its own data lives (openclaw.json, agents, workspace, media, state,
+    people-registry, proactive, selfadmin): OPENCLAW_CONFIG_DIR, else the older name OPENCLAW_DIR, else
+    ``<root>/openclaw``. The code-owned parts (skills, hooks, bin, the template) stay in the checkout's openclaw/."""
+    return get("OPENCLAW_CONFIG_DIR") or get("OPENCLAW_DIR") or os.path.join(str(root), "openclaw")
+
+
 def get_list(key: str, default: list[str] | tuple[str, ...] = ()) -> list[str]:
     """A comma-separated value as a list (items stripped, empties dropped)."""
     v = os.environ.get(key)

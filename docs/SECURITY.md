@@ -107,6 +107,7 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 - creating a container that carries this compose project's label, is not privileged, shares
   no host namespace, adds no capability beyond binding low ports, keeps `no-new-privileges`,
   attaches only to this project's networks, and mounts only paths under the checkout, the
+  assistant's home (`OPENCLAW_CONFIG_DIR`, when it is kept outside the checkout), the
   vault and the data directory, the setup's `paired.d` (where the Suslik server leaves its
   first-pairing marker; not the setup state around it) or this project's volumes;
 - start, stop, restart, exec, remove for containers of this project;
