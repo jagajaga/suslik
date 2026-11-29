@@ -748,7 +748,7 @@ class Connector:
             keys[key] = {"set": bool(value), "last4": last4(value) if value else None}
         with self.lock:
             logins = {k: dict(v) for k, v in self.logins.items()}
-            busy = dict(self.busy) if self.busy else None
+            busy = {k: v for k, v in self.busy.items() if k not in ("modules", "before")} if self.busy else None
             switched = {k: dict(v) for k, v in self.switched.items()}
         session = self._telegram_session()
         token = self._whatsapp_token()
@@ -781,7 +781,7 @@ class Connector:
         """The module switch running now is the one of `module` (an extension's legacy.module)."""
         with self.lock:
             busy = dict(self.busy) if self.busy else None
-        return bool(busy) and module in MODULES.get(busy["id"], ())
+        return bool(busy) and module in busy["modules"]
 
     def run_job(self, job: str) -> None:
         """Run one scheduler job now, in the background, as "Copy now" does (the next runs follow its schedule)."""
@@ -888,12 +888,15 @@ class Connector:
         rc, out = self.host.run([self._stack(), "ps", "--services", "--status", "running"], timeout=120)
         return out.split() if rc == 0 else []
 
-    def switch(self, conn: str, on: bool, then=None) -> dict:
+    def switch(self, conn: str, on: bool, then=None, only: str | None = None) -> dict:
+        """Switch a connection's modules, or `only` one of them, and leave the others as they are."""
         if conn not in MODULES or not MODULES[conn]:
             raise Refused(404, "unknown", "this connection has no module")
         with self.lock:
-            enabled = csv(self.host.settings().get("MODULES", ""))
-            wanted = set(MODULES[conn])
+            given = self.host.settings().get("MODULES")
+            enabled = csv(given or "")
+            modules = (only,) if only else MODULES[conn]
+            wanted = set(modules)
             if (wanted <= set(enabled)) == on and not then:
                 return {"started": False}
             if self.busy:
@@ -902,36 +905,43 @@ class Connector:
                 needed = sorted({d for m in wanted for d in installer.dependents(m, enabled)} - wanted)
                 if needed:
                     raise Refused(409, "wrong_state", "Other modules need it: " + ", ".join(needed))
-            self.busy = {"id": conn, "on": on, "at": int(self.host.now()),
-                         "message": f"Switching {TITLES[conn]} {'on' if on else 'off'}…"}
-        threading.Thread(target=self._switch, args=(conn, on, then), daemon=True).start()
+            self.busy = {"id": conn, "on": on, "at": int(self.host.now()), "modules": modules,
+                         "before": None if given is None else set(enabled),
+                         "message": f"Switching {only or TITLES[conn]} {'on' if on else 'off'}…"}
+        threading.Thread(target=self._switch, args=(conn, on, then, only), daemon=True).start()
         return {"started": True}
 
     def switch_module(self, module: str, on: bool, done=None) -> None:
         """The MODULES half of switching an extension that still has a `legacy.module` (scripts/connectors_registry.py
-        set_ext_on, the one extension standard §5.3): the connection whose modules hold it is switched as
-        `./install module add|remove` would, so going back to older code finds MODULES as the registry left it.
+        set_ext_on, the one extension standard §5.3): that module alone, as `./install module add|remove` would, so
+        going back to older code finds MODULES as the registry left it and its connection's other modules stay put.
         The switch runs in the background; done(ok) is called when it has finished (at once when there was nothing
         to switch), so the registry records only what MODULES now says."""
         conn = next((c for c, mods in MODULES.items() if module in mods), None)
         if conn is None:
             raise Refused(404, "unknown", "this connection has no module")
-        if (set(MODULES[conn]) <= set(csv(self.host.settings().get("MODULES", "")))) == on:
+        with self.lock:
+            settled = not self.busy and (module in csv(self.host.settings().get("MODULES", ""))) == on
+        if settled:
             if done:
                 done(True)
             return
-        self.switch(conn, on, then=(lambda ok, message: done(ok)) if done else None)
+        self.switch(conn, on, then=(lambda ok, message: done(ok)) if done else None, only=module)
 
     def installed_modules(self) -> set[str] | None:
-        """MODULES as this server has it now (the registry seeds a legacy extension's on-state from it, once). None
-        when instance.env has no MODULES: an empty answer there is not trusted to mean that nothing is installed."""
+        """MODULES as this server has it now, which the registry follows for an extension with a legacy module; while
+        a switch runs, as it was before it (it may still be undone). None when instance.env has no MODULES: an empty
+        answer there is not trusted to mean that nothing is installed."""
+        with self.lock:
+            if self.busy:
+                return self.busy["before"]
         settings = self.host.settings()
         return set(csv(settings["MODULES"])) if "MODULES" in settings else None
 
-    def _switch(self, conn: str, on: bool, then) -> None:
+    def _switch(self, conn: str, on: bool, then, only: str | None = None) -> None:
         ok, message = False, ""
         try:
-            message = self.switch_now(conn, on)
+            message = self.switch_now(conn, on, only)
             ok = True
         except installer.Stop as e:
             message = str(e).splitlines()[0][:300]
@@ -944,14 +954,15 @@ class Connector:
         if then:
             then(ok, message)
 
-    def switch_now(self, conn: str, on: bool) -> str:
+    def switch_now(self, conn: str, on: bool, only: str | None = None) -> str:
         """What `./install module add|remove` does, without its questions and without recreating this service."""
+        modules = (only,) if only else MODULES[conn]
         settings = self.host.settings()
         enabled = csv(settings.get("MODULES", ""))
         if on:
-            new = installer.with_requirements(enabled + [m for m in MODULES[conn] if m not in enabled])
+            new = installer.with_requirements(enabled + [m for m in modules if m not in enabled])
         else:
-            new = [m for m in enabled if m not in MODULES[conn]]
+            new = [m for m in enabled if m not in modules]
         before = set(self.services())
         if on and "meetings" in new and not self.host.secrets().get("UPLOAD_TOKEN"):
             self.host.set_secrets({"UPLOAD_TOKEN": pysecrets.token_urlsafe(32)})
@@ -982,7 +993,7 @@ class Connector:
             except installer.Stop:
                 self.host.set_settings({"MODULES": ",".join(enabled)})
                 raise
-            start = added + (["suslik-gateway"] if "meetings" in MODULES[conn] and "suslik-gateway" in after else [])
+            start = added + (["suslik-gateway"] if "meetings" in modules and "suslik-gateway" in after else [])
             if start:
                 why = self.up(start)
                 if why:
@@ -991,14 +1002,14 @@ class Connector:
         else:
             gone = sorted(before - after - {SELF})
             if gone:
-                profiles = [w for m in MODULES[conn] for w in ("--profile", m)]
+                profiles = [w for m in modules for w in ("--profile", m)]
                 self.host.run([self._stack(), *profiles, "rm", "-sf", *gone], timeout=600)
-            if "meetings" in MODULES[conn] and "suslik-gateway" in after:
+            if "meetings" in modules and "suslik-gateway" in after:
                 self.up(["suslik-gateway"])
         # the scheduler reads MODULES when it starts: its jobs follow
         self.host.run(["docker", "restart", f"{self._project()}-scheduler-1"], timeout=180)
         self._tailnet = (0.0, "")
-        return f"{TITLES[conn].capitalize()} is {'on' if on else 'off'}"
+        return f"{(only or TITLES[conn]).capitalize()} is {'on' if on else 'off'}"
 
     # -- sign-ins
     def _set_login(self, conn: str, **fields) -> dict:

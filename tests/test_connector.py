@@ -81,7 +81,7 @@ class FakeHost(C.Host):
         if argv[-2:] == ["config", "--services"]:
             mods = self._settings["MODULES"].split(",")
             extra = {"meetings": ["meeting-sync", "edge", "secrets-panel", "graph-ui"], "tailnet": ["ts-openclaw"],
-                     "gmail": ["google-actions"], "auth": []}
+                     "gmail": ["google-actions"], "calendar": ["google-actions"], "auth": []}
             return 0, "\n".join(self.services_now + [s for m in mods for s in extra.get(m, [])])
         for key in (argv[1] if len(argv) > 1 else "", argv[0]):
             for k, v in self.answers.items():
@@ -388,6 +388,57 @@ def test_a_legacy_module_switch_that_fails_after_it_started_answers_false(host, 
     conn.switch_module("tailnet", True, answers.append)
     wait_for(lambda: conn.busy is None and answers)
     assert answers == [False] and host._settings["MODULES"] == "suslik"
+
+
+@pytest.mark.parametrize("before,module,on,after", [
+    ("suslik,gmail,calendar", "calendar", False, "suslik,gmail"),
+    ("suslik,gmail,calendar", "gmail", False, "suslik,calendar"),
+    ("suslik,gmail", "calendar", True, "suslik,gmail,calendar"),
+    ("suslik", "calendar", True, "suslik,calendar"),
+])
+def test_switching_one_module_of_a_connection_leaves_its_other_module_alone(host, conn, before, module, on, after):
+    host._settings["MODULES"] = before
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": "invented", "GOOGLE_REFRESH_TOKEN_HOME": "1//invented"}
+    kept, answers = dict(host._secrets), []
+    conn.switch_module(module, on, answers.append)
+    wait_for(lambda: conn.busy is None and answers)
+    assert answers == [True] and host._settings["MODULES"] == after
+    assert host._secrets == kept, "the shared sign-in is not touched"
+    assert [a for a in host.ran if "rm" in a] == [], "either module keeps the shared Google service"
+
+
+def test_only_the_module_being_switched_is_switching_and_modules_reads_as_before_until_it_ends(host, conn):
+    """A read of the registry during a switch must not take a MODULES that may still be undone."""
+    host._settings["MODULES"] = "suslik,gmail,calendar"
+    host.hold, answers = threading.Event(), []
+    conn.switch_module("calendar", False, answers.append)
+    wait_for(lambda: "calendar" not in host._settings["MODULES"])
+    assert conn.switching("calendar") and not conn.switching("gmail")
+    assert conn.installed_modules() == {"suslik", "gmail", "calendar"}
+    assert set(conn.state()["busy"]) == {"id", "on", "at", "message"}, "the apps' answer is as it was"
+    host.hold.set()
+    wait_for(lambda: conn.busy is None and answers)
+    assert conn.installed_modules() == {"suslik", "gmail"}
+
+
+@pytest.mark.parametrize("before", ["suslik,gmail", "suslik,calendar"])
+def test_the_older_route_off_does_nothing_while_one_module_is_on_and_on_switches_both_on(host, conn, before):
+    host._settings["MODULES"] = before
+    assert conn.switch("google", False) == {"started": False}
+    assert conn.busy is None and host._settings["MODULES"] == before and host.ran == []
+    assert conn.switch("google", True) == {"started": True}
+    wait_for(lambda: conn.busy is None)
+    assert conn.switched["google"]["ok"], conn.switched
+    assert sorted(host._settings["MODULES"].split(",")) == ["calendar", "gmail", "suslik"]
+
+
+def test_the_older_route_switches_both_modules_off_together(host, conn):
+    host._settings["MODULES"] = "suslik,gmail,calendar"
+    assert conn.switch("google", False) == {"started": True}
+    wait_for(lambda: conn.busy is None)
+    assert host._settings["MODULES"] == "suslik"
+    assert [a[1:] for a in host.ran if "rm" in a] == [
+        ["--profile", "gmail", "--profile", "calendar", "rm", "-sf", "google-actions"]]
 
 
 def test_without_modules_in_instance_env_the_installed_modules_are_unknown(host, conn):
