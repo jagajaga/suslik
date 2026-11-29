@@ -108,6 +108,8 @@ services:
       TZ: ${OWNER_TZ:-UTC}
       # The google-actions and gmail skills call this service instead of holding Google credentials.
       GOOGLE_SIDECAR_URL: http://google-actions:8000
+      # Read only on the older layout (GATEWAY_GOOGLE_ACTIONS=on), where the skill calls Google itself.
+      GOOGLE_ACTIONS_SEND: ${GOOGLE_ACTIONS_SEND:-off}
     volumes:
       - *config
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}:/home/node/.openclaw
@@ -937,7 +939,7 @@ services:
   # accounts, create a calendar event, create a mail draft, and - for the gmail skill - single
   # Gmail/Calendar/People API calls behind that skill's gate (never send, never permanent
   # delete; GOOGLE_MAIL_TOOL=off removes it). Events with guests (Google mails them an
-  # invitation) need GOOGLE_ACTIONS_INVITES=on.
+  # invitation) need GOOGLE_ACTIONS_INVITES=on; sending a draft needs GOOGLE_ACTIONS_SEND=on.
   google-actions:
     <<: *hardening
     image: python:3.12.15-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
@@ -950,6 +952,7 @@ services:
         required: false
     environment:
       GOOGLE_ACTIONS_INVITES: ${GOOGLE_ACTIONS_INVITES:-off}
+      GOOGLE_ACTIONS_SEND: ${GOOGLE_ACTIONS_SEND:-off}
       GOOGLE_MAIL_TOOL: ${GOOGLE_MAIL_TOOL:-on}
       TZ: ${OWNER_TZ:-UTC}
       PYTHONUNBUFFERED: "1"

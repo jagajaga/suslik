@@ -595,6 +595,8 @@ def test_google_credentials_live_in_the_sidecar_only():
     assert side["profiles"] == ["google"] and side["read_only"] is True and side["cap_drop"] == ["ALL"]
     assert sorted(side["networks"]) == ["egress", "mcp"] and "ports" not in side
     assert side["environment"]["GOOGLE_ACTIONS_INVITES"] == "${GOOGLE_ACTIONS_INVITES:-off}"
+    assert side["environment"]["GOOGLE_ACTIONS_SEND"] == "${GOOGLE_ACTIONS_SEND:-off}"
+    assert SERVICES["openclaw-gateway"]["environment"]["GOOGLE_ACTIONS_SEND"] == "${GOOGLE_ACTIONS_SEND:-off}"
     assert SERVICES["openclaw-gateway"]["environment"]["GOOGLE_SIDECAR_URL"] == "http://google-actions:8000"
     assert side["environment"]["GOOGLE_MAIL_TOOL"] == "${GOOGLE_MAIL_TOOL:-on}"
 

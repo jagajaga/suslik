@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The google-actions service: three additive verbs, nothing else (docs/SECURITY.md)."""
+"""The google-actions service: additive verbs, a send that is off by default, nothing else (docs/SECURITY.md)."""
+import base64
 import importlib.util
 import json
 import os
@@ -42,15 +43,15 @@ def test_the_three_verbs(google):
     assert side.handle("GET", "/accounts", b"") == (200, ["personal"])
     status, out = post("/event", EVENT)
     assert status == 200 and out["created"] == "event"
-    assert google[-1][0].endswith("/calendars/primary/events") and google[-1][1]["summary"] == "Dentist"
+    assert "/calendars/primary/events?" in google[-1][0] and google[-1][1]["summary"] == "Dentist"
     status, out = post("/draft", DRAFT)
     assert status == 200 and out["created"] == "draft" and google[-1][0].endswith("/users/me/drafts")
     assert side.handle("GET", "/healthz", b"") == (200, {"ok": True})
 
 
 @pytest.mark.parametrize("method,path", [
-    ("GET", "/"), ("GET", "/token"), ("GET", "/event"), ("POST", "/accounts"), ("POST", "/send"),
-    ("POST", "/drafts/send"), ("DELETE", "/event"), ("PUT", "/draft"), ("GET", "/env"), ("POST", "/event/"),
+    ("GET", "/"), ("GET", "/token"), ("GET", "/event"), ("POST", "/accounts"), ("GET", "/send"),
+    ("POST", "/drafts/send"), ("POST", "/send/"), ("POST", "/messages/send"), ("DELETE", "/event"), ("PUT", "/draft"), ("GET", "/env"), ("POST", "/event/"),
 ])
 def test_nothing_else_exists(google, method, path):
     assert side.handle(method, path, json.dumps(EVENT).encode())[0] == 404
@@ -62,13 +63,15 @@ def test_guests_need_the_owner_to_switch_invitations_on(google, monkeypatch):
     assert status == 400 and "GOOGLE_ACTIONS_INVITES" in out["error"] and google == []
     monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "on")
     assert post("/event", {**EVENT, "attendees": "x@example.org"})[0] == 200
-    assert google[-1][0].endswith("?sendUpdates=all")
+    assert "?sendUpdates=all" in google[-1][0]
 
 
 @pytest.mark.parametrize("verb,change", [
     ("event", {"account": "../x"}), ("event", {"account": "work"}), ("event", {"start": "tomorrow"}),
     ("event", {"title": ""}), ("event", {"raw": "x"}), ("event", {"title": 5}), ("event", {"reminders": "x"}),
     ("draft", {"to": ""}), ("draft", {"send": "true"}), ("draft", {"bcc": "x@example.org"}),
+    ("event", {"meet": "maybe"}), ("event", {"meet": True}), ("draft", {"thread_id": "a/../b"}),
+    ("draft", {"in_reply_to": "<a@b>\r\nBcc: x@example.org"}), ("draft", {"in_reply_to": "not-an-id"}),
 ])
 def test_bad_requests_reach_nobody(google, verb, change):
     status, out = post(f"/{verb}", {**(EVENT if verb == "event" else DRAFT), **change})
@@ -101,9 +104,77 @@ def test_the_skill_uses_the_service_only_without_local_credentials(monkeypatch, 
                                       "--start", "2026-01-01", "--end", "2026-01-02"])
     ga.main()
     assert sent == [("/event", {"account": "personal", "calendar": "primary", "title": "T",
-                               "start": "2026-01-01", "end": "2026-01-02"})]
+                               "start": "2026-01-01", "end": "2026-01-02", "meet": "on"})]
+    monkeypatch.setattr(sys, "argv", sys.argv + ["--no-meet"])
+    ga.main()
+    assert sent[-1][1]["meet"] == "off"
+    monkeypatch.setattr(sys, "argv", ["gactions.py", "send", "--account", "personal", "--draft-id", "r-1"])
+    ga.main()
+    assert sent[-1] == ("/send", {"account": "personal", "draft_id": "r-1"})
     monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_PERSONAL", "t")
     assert not ga.use_sidecar()                       # credentials here (first host): direct calls
+
+
+# ------------------------------------------------------------------- Meet, threads and sending
+
+def test_an_event_gets_a_meet_link_unless_asked_not_to(google, monkeypatch):
+    status, out = post("/event", EVENT)
+    url, body = google[-1]
+    assert status == 200 and url.endswith("/events?conferenceDataVersion=1")
+    assert body["conferenceData"]["createRequest"]["conferenceSolutionKey"] == {"type": "hangoutsMeet"}
+    first = body["conferenceData"]["createRequest"]["requestId"]
+    post("/event", EVENT)
+    assert google[-1][1]["conferenceData"]["createRequest"]["requestId"] != first   # unique per request
+    post("/event", {**EVENT, "meet": "off"})
+    assert google[-1][0].endswith("/calendars/primary/events") and "conferenceData" not in google[-1][1]
+    monkeypatch.setenv("GOOGLE_ACTIONS_INVITES", "on")
+    post("/event", {**EVENT, "attendees": "x@example.org"})
+    assert google[-1][0].endswith("?sendUpdates=all&conferenceDataVersion=1")
+    monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: {"id": "e1", "conferenceData": {"entryPoints": [
+        {"entryPointType": "phone", "uri": "tel:+0"}, {"entryPointType": "video", "uri": "https://meet.google.com/abc"}]}})
+    assert post("/event", EVENT)[1]["meetLink"] == "https://meet.google.com/abc"
+
+
+def test_a_reply_draft_goes_into_the_original_thread(google):
+    status, out = post("/draft", {**DRAFT, "subject": "Re: Hello", "thread_id": "18c2f0a9b7d6e5f4",
+                                  "in_reply_to": "<orig-1@mail.example>"})
+    assert status == 200 and out["created"] == "draft"
+    url, body = google[-1]
+    assert url.endswith("/users/me/drafts") and body["message"]["threadId"] == "18c2f0a9b7d6e5f4"
+    raw = body["message"]["raw"]
+    headers = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
+    assert "In-Reply-To: <orig-1@mail.example>" in headers and "References: <orig-1@mail.example>" in headers
+    post("/draft", DRAFT)                                     # a new email: no thread, no reply headers
+    assert "threadId" not in google[-1][1]["message"]
+    raw = google[-1][1]["message"]["raw"]
+    assert "In-Reply-To" not in base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
+
+
+def test_sending_is_refused_until_the_owner_switches_it_on(google, monkeypatch):
+    for value in (None, "off", "", "no"):
+        if value is None:
+            monkeypatch.delenv("GOOGLE_ACTIONS_SEND", raising=False)
+        else:
+            monkeypatch.setenv("GOOGLE_ACTIONS_SEND", value)
+        status, out = post("/send", {"account": "personal", "draft_id": "r-1"})
+        assert status == 400 and "GOOGLE_ACTIONS_SEND=on" in out["error"] and google == [], value
+    with pytest.raises(ga.ActionError):                       # the direct path (credentials here) refuses too
+        ga.send_draft(side.argparse.Namespace(account="personal", draft_id="r-1"))
+    assert google == []
+
+
+def test_sending_an_existing_draft_when_switched_on(google, monkeypatch):
+    monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "on")
+    monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: google.append((url, payload)) or
+                        {"id": "m1", "threadId": "t1"})
+    status, out = post("/send", {"account": "personal", "draft_id": "r-1"})
+    assert status == 200 and out == {"sent": True, "messageId": "m1", "threadId": "t1", "note": "message sent via Gmail"}
+    assert google == [("https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", {"id": "r-1"})]
+    for bad in ({"account": "personal"}, {"account": "personal", "draft_id": "../x"},
+                {"account": "personal", "draft_id": "r-1", "to": "x@example.org"},
+                {"account": "personal", "draft_id": "r-1", "raw": "x"}, {"account": "work", "draft_id": "r-1"}):
+        status, out = post("/send", bad)
+        assert status == 400 and "error" in out and len(google) == 1, bad
 
 
 # ----------------------------------------------------------------------------- the gmail skill

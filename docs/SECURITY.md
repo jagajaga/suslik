@@ -36,7 +36,7 @@ Each is asserted by a test (`tests/test_stack.py`, `tests/test_dockerproxy.py`,
 | Networks are split | the gateway reaches the graph only through its two tool proxies; Memgraph, CouchDB and the panels sit on networks with no route out; services that call APIs cannot open connections to each other |
 | Each service gets only its own secrets | the gateway holds the model key and the bot token. It holds no Google credential, no database password, no backup or WhatsApp key |
 | Connector keys stay out of the assistant | a Slack token or the key of an MCP server the owner adds from the apps is a mode-600 file only the connectors proxy mounts; the assistant's config names the proxy without credentials. Garmin's login is read by the sync job only. A server you add can still read whatever the assistant sends it, and the assistant reads whatever it returns (a prompt-injection path): add only servers you trust |
-| Google credentials stay out of the assistant | the `google-actions` service holds them. It creates events and drafts, and makes single Gmail/Calendar/People API calls for the `gmail` skill behind that skill's gate: exact API hosts only, never send or permanent delete. No operation returns a token; invitations to guests are off until you switch them on; `GOOGLE_MAIL_TOOL=off` removes mail access |
+| Google credentials stay out of the assistant | the `google-actions` service holds them. It creates events and drafts, and makes single Gmail/Calendar/People API calls for the `gmail` skill behind that skill's gate: exact API hosts only, never send or permanent delete. No operation returns a token; invitations to guests and sending a draft are off until you switch them on; `GOOGLE_MAIL_TOOL=off` removes mail access |
 | Shell commands need your approval | `EXEC_MODE=ask` |
 | The assistant cannot change its own installation | self-administration is off until you switch it on; then every change needs an approval that is verified on the host with a code from your authenticator app, not by the assistant or the gateway ([SELF_ADMIN.md](SELF_ADMIN.md), `tests/test_selfadmin.py`) |
 | The browser cannot open private addresses | so a web page cannot steer it at services on the server or your network |
@@ -71,7 +71,8 @@ What an injected assistant **can** do with the defaults:
   and drafts.
 - **Create calendar events and mail drafts** if a Google account is linked with `--actions`.
   Drafts are not sent. With `GOOGLE_ACTIONS_INVITES=on`, an event with guests makes Google
-  send them an e-mail containing the event text.
+  send them an e-mail containing the event text. With `GOOGLE_ACTIONS_SEND=on`, it can send a
+  draft that already exists.
 - **Ask to run a shell command.** With `EXEC_MODE=ask` you see the command first. Read it.
   The approval prompt is the last line of defence, and an approval given on reflex is none.
 
@@ -88,6 +89,7 @@ Settings that remove these limits, and what each costs:
 | `BROWSER_PRIVATE_NETWORK=on` | a web page can point the browser at the server's own services and your LAN |
 | `GATEWAY_TRUSTED_PROXIES=<subnet>` | any container on that subnet can claim to be the signed-in owner |
 | `GOOGLE_ACTIONS_INVITES=on` | the assistant can cause e-mail to arbitrary addresses |
+| `GOOGLE_ACTIONS_SEND=on` | the assistant can send mail: a draft first, then that draft. An injected instruction that gets both steps past it reaches any address |
 | `LOGINS=on` | the browser can be signed in to the sites in your `Bot` vault; with a shell in the gateway (`EXEC_MODE=full`) an injection can act on those sessions, including paying where a card is already on file at the site |
 
 Ingestion has the same problem one step removed: the feeders send chat and mail text to an

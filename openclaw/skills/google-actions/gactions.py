@@ -2,17 +2,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Google write-actions for the OpenClaw `google-actions` skill. Stdlib only.
 
-DELIBERATELY LIMITED SURFACE — the only verbs that exist are ADDITIVE and REVERSIBLE:
+LIMITED SURFACE — the verbs that exist are additive, and sending only ever dispatches a
+draft that already exists (never a one-shot compose and send):
   * accounts                      — list linked account labels (from env)
-  * event   --account … --title … --start … --end …   — CREATE a calendar event
-  * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (NEVER sends)
+  * event   --account … --title … --start … --end …   — CREATE a calendar event (with a Meet link
+                                                        unless --no-meet)
+  * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (does not send);
+                                                        --thread-id / --in-reply-to put it in a thread
+  * send    --account … --draft-id …                  — SEND a draft that already exists, and
+                                                        only when GOOGLE_ACTIONS_SEND=on
 
-No send, no delete, no modify: the OAuth scope (gmail.compose) would technically allow
-sending, so prevention is enforced HERE, at the tool layer — there is nothing to call.
+Drafts by default: `send` is refused unless the owner sets GOOGLE_ACTIONS_SEND=on. Even then it
+only takes the id of a draft Gmail already has, so the assistant cannot make up a message and
+push it out in one step: its content was in the drafts folder first. No delete, no modify. The
+OAuth scope (gmail.compose) would allow sending, so these limits are enforced HERE, at the
+tool layer.
 
 Two ways to run, chosen by the environment:
   * GOOGLE_SIDECAR_URL set and no Google credentials here (the default on a new install):
-    the three verbs are sent to the google-actions service (sidecar.py in this directory),
+    the verbs are sent to the google-actions service (sidecar.py in this directory),
     which holds the credentials. The assistant's container never sees them.
   * GOOGLE_OAUTH_CLIENT_ID/SECRET + GOOGLE_REFRESH_TOKEN_<LABEL> in this process's environment
     (GATEWAY_GOOGLE_ACTIONS=on, or inside the sidecar): Google is called directly.
@@ -26,12 +34,16 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from email.message import EmailMessage
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CAL_API = "https://www.googleapis.com/calendar/v3"
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
 TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
+ON = ("on", "1", "true", "yes")
+SEND_OFF = ("sending is switched off here: the draft stays in Gmail for the owner to send. To let the "
+            "assistant send drafts, the owner sets GOOGLE_ACTIONS_SEND=on in config/instance.env")
 
 
 class ActionError(SystemExit):
@@ -45,6 +57,11 @@ class ActionError(SystemExit):
 def fail(msg: str) -> None:
     print(f"google-actions: {msg}", file=sys.stderr)
     raise ActionError(msg)
+
+
+def send_allowed() -> bool:
+    """Sending a draft is off unless the owner switched it on (GOOGLE_ACTIONS_SEND=on)."""
+    return os.environ.get("GOOGLE_ACTIONS_SEND", "off").strip().lower() in ON
 
 
 def linked_accounts() -> dict[str, str]:
@@ -101,35 +118,66 @@ def build_event_body(args: argparse.Namespace) -> dict:
         mins = [int(m.strip()) for m in args.reminders.split(",") if m.strip()]
         body["reminders"] = {"useDefault": False,
                              "overrides": [{"method": "popup", "minutes": m} for m in mins]}
+    if getattr(args, "meet", False):
+        # Calendar makes the Meet link on create (needs conferenceDataVersion=1, see create_event);
+        # requestId only has to be unique per request.
+        body["conferenceData"] = {"createRequest": {"requestId": f"ga-{uuid.uuid4().hex}",
+                                                    "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
     return body
 
 
-def build_draft_raw(to: str, subject: str, body: str, cc: str = "") -> str:
+def build_draft_raw(to: str, subject: str, body: str, cc: str = "", in_reply_to: str = "") -> str:
     msg = EmailMessage()
     msg["To"] = to
     if cc:
         msg["Cc"] = cc
     msg["Subject"] = subject
+    if in_reply_to:
+        if any(ch in in_reply_to for ch in "\r\n"):
+            fail("--in-reply-to must be one Message-ID, such as '<abc@mail.example>'")
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
     msg.set_content(body)
     return base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
 
 
 def create_event(args: argparse.Namespace) -> dict:
     tok = access_token(args.account)
+    query = (["sendUpdates=all"] if args.attendees else []) + \
+        (["conferenceDataVersion=1"] if getattr(args, "meet", False) else [])
     ev = api_post(f"{CAL_API}/calendars/{urllib.parse.quote(args.calendar, safe='')}/events"
-                  + ("?sendUpdates=all" if args.attendees else ""),
+                  + ("?" + "&".join(query) if query else ""),
                   build_event_body(args), tok)
+    video = [ep.get("uri", "") for ep in (ev.get("conferenceData") or {}).get("entryPoints") or []
+             if ep.get("entryPointType") == "video"]
     return {"created": "event", "id": ev.get("id"),
             "link": ev.get("htmlLink"), "summary": ev.get("summary"),
-            "start": ev.get("start"), "end": ev.get("end")}
+            "start": ev.get("start"), "end": ev.get("end"),
+            "meetLink": (video[0] if video else "") or ev.get("hangoutLink", "")}
 
 
 def create_draft(args: argparse.Namespace) -> dict:
     tok = access_token(args.account)
-    raw = build_draft_raw(args.to, args.subject, args.body, args.cc)
-    d = api_post(f"{GMAIL_API}/users/me/drafts", {"message": {"raw": raw}}, tok)
+    raw = build_draft_raw(args.to, args.subject, args.body, args.cc, getattr(args, "in_reply_to", "") or "")
+    message: dict = {"raw": raw}
+    if getattr(args, "thread_id", ""):
+        message["threadId"] = args.thread_id
+    d = api_post(f"{GMAIL_API}/users/me/drafts", {"message": message}, tok)
     return {"created": "draft", "id": d.get("id"),
             "note": "draft saved in Gmail — NOT sent; review and send it yourself"}
+
+
+def send_draft(args: argparse.Namespace) -> dict:
+    """Send a draft that already exists in Gmail. Never composes; only dispatches."""
+    if not send_allowed():
+        fail(SEND_OFF)
+    draft_id = str(getattr(args, "draft_id", "") or "").strip()
+    if not draft_id:
+        fail("send needs --draft-id of an existing draft (create one with 'draft' first)")
+    tok = access_token(args.account)
+    sent = api_post(f"{GMAIL_API}/users/me/drafts/send", {"id": draft_id}, tok)
+    return {"sent": True, "messageId": sent.get("id"), "threadId": sent.get("threadId"),
+            "note": "message sent via Gmail"}
 
 
 def sidecar_base() -> str:
@@ -174,22 +222,36 @@ def main() -> None:
     pe.add_argument("--attendees", default="", help="comma-separated emails")
     pe.add_argument("--tz", default="", help="IANA tz; defaults to container TZ")
     pe.add_argument("--reminders", default="", help="comma-separated reminder minutes before event")
+    pe.add_argument("--meet", dest="meet", action="store_true", default=True,
+                    help="attach a Google Meet link (the default)")
+    pe.add_argument("--no-meet", dest="meet", action="store_false", help="no Meet link (in-person events)")
     pd = sub.add_parser("draft")
     pd.add_argument("--account", required=True)
     pd.add_argument("--to", required=True)
     pd.add_argument("--subject", required=True)
     pd.add_argument("--body", required=True)
     pd.add_argument("--cc", default="")
+    pd.add_argument("--thread-id", default="", dest="thread_id",
+                    help="Gmail threadId of the conversation this draft answers")
+    pd.add_argument("--in-reply-to", default="", dest="in_reply_to",
+                    help="Message-ID header of the message being answered")
+    ps = sub.add_parser("send")
+    ps.add_argument("--account", required=True)
+    ps.add_argument("--draft-id", required=True, dest="draft_id", help="id of an existing Gmail draft")
     args = ap.parse_args()
     if use_sidecar():
-        fields = {k: v for k, v in vars(args).items() if k != "cmd" and v != ""}
+        fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
+        if args.cmd == "event":
+            fields["meet"] = "on" if args.meet else "off"
         out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(f"/{args.cmd}", fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
     elif args.cmd == "event":
         out = create_event(args)
-    else:
+    elif args.cmd == "draft":
         out = create_draft(args)
+    else:
+        out = send_draft(args)
     print(json.dumps(out, ensure_ascii=False))
 
 

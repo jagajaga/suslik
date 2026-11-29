@@ -7,7 +7,9 @@ gateway shares with its tool servers. It can do exactly what the skill's command
 
     GET  /accounts    labels of the linked accounts
     POST /event       create a calendar event   (fields of `gactions.py event`)
-    POST /draft       create a mail draft       (fields of `gactions.py draft`); never sent
+    POST /draft       create a mail draft       (fields of `gactions.py draft`); not sent
+    POST /send        send a draft that already exists ({account, draft_id}); never composes.
+                      Refused unless GOOGLE_ACTIONS_SEND=on.
     POST /gmail/call  one Gmail / Calendar / People API call for the `gmail` skill
                       ({account, method, path, data, params}), through that skill's own
                       gate: only those three APIs, and never send, import, insert or
@@ -15,9 +17,12 @@ gateway shares with its tool servers. It can do exactly what the skill's command
 
 With /gmail/call the assistant can READ mail (and archive, label, mark read) as far as the
 scopes of the linked account go; without it this service only adds events and drafts.
-There is no way to obtain a token, to send mail, or to delete permanently. An event with guests
-makes Google mail them an invitation — the one path by which a hijacked assistant could send
-text to an address of its choice — so it is refused unless GOOGLE_ACTIONS_INVITES=on.
+There is no way to obtain a token or to delete permanently. Two operations put text in front
+of an address of the assistant's choosing, so a hijacked assistant could use them, and both
+are off until the owner switches them on: an event with guests (Google mails them an
+invitation) is refused unless GOOGLE_ACTIONS_INVITES=on, and /send unless GOOGLE_ACTIONS_SEND=on.
+Even then /send only dispatches a draft id the mailbox already has, so a message's content was
+in the drafts folder before it went out.
 Whoever can reach this port can use these verbs; only the gateway and its two tool proxies
 can (docs/SECURITY.md).
 """
@@ -49,9 +54,12 @@ MAX_BODY = 256 * 1024
 FIELDS = {
     "event": {"required": ("account", "title", "start", "end"),
               "optional": {"calendar": "primary", "description": "", "location": "", "attendees": "",
-                           "tz": "", "reminders": ""}},
-    "draft": {"required": ("account", "to", "subject", "body"), "optional": {"cc": ""}},
+                           "tz": "", "reminders": "", "meet": "on"}},
+    "draft": {"required": ("account", "to", "subject", "body"),
+              "optional": {"cc": "", "thread_id": "", "in_reply_to": ""}},
+    "send": {"required": ("account", "draft_id"), "optional": {}},
 }
+GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?")
 
 
@@ -91,6 +99,8 @@ def gmail_call(payload):
 def to_args(verb: str, payload) -> argparse.Namespace:
     """Validate a request body and turn it into the namespace gactions' functions take."""
     spec = FIELDS[verb]
+    if verb == "send" and not gactions.send_allowed():  # first: a refused send says why, whatever it carried
+        gactions.fail(gactions.SEND_OFF)
     if not isinstance(payload, dict):
         gactions.fail("the request body must be a JSON object")
     unknown = set(payload) - set(spec["required"]) - set(spec["optional"])
@@ -116,6 +126,16 @@ def to_args(verb: str, payload) -> argparse.Namespace:
             gactions.fail("events with guests are switched off here, because Google would mail them an "
                           "invitation. Create the event without attendees, or the owner sets "
                           "GOOGLE_ACTIONS_INVITES=on in config/instance.env")
+        if values["meet"] not in ("on", "off"):
+            gactions.fail("meet must be on or off")
+        values["meet"] = values["meet"] == "on"
+    if verb == "draft":
+        if values["thread_id"] and not GMAIL_ID.fullmatch(values["thread_id"]):
+            gactions.fail("thread_id must be a Gmail thread id")
+        if values["in_reply_to"] and not re.fullmatch(r"<[^<>\s]{1,500}>", values["in_reply_to"]):
+            gactions.fail("in_reply_to must be one Message-ID, such as <abc@mail.example>")
+    if verb == "send" and not GMAIL_ID.fullmatch(values["draft_id"]):
+        gactions.fail("draft_id must be a Gmail draft id")
     return argparse.Namespace(**values)
 
 
@@ -126,14 +146,15 @@ def handle(method: str, path: str, raw: bytes) -> tuple[int, object]:
             return 200, {"ok": True}
         if method == "GET" and path == "/accounts":
             return 200, sorted(gactions.linked_accounts())
-        if method == "POST" and path in ("/event", "/draft"):
+        if method == "POST" and path in ("/event", "/draft", "/send"):
             verb = path[1:]
             try:
                 payload = json.loads(raw or b"{}")
             except ValueError:
                 return 400, {"error": "the request body is not JSON"}
             args = to_args(verb, payload)
-            return 200, (gactions.create_event(args) if verb == "event" else gactions.create_draft(args))
+            act = {"event": gactions.create_event, "draft": gactions.create_draft, "send": gactions.send_draft}[verb]
+            return 200, act(args)
         if method == "POST" and path == "/gmail/call":
             try:
                 payload = json.loads(raw or b"{}")
@@ -142,7 +163,7 @@ def handle(method: str, path: str, raw: bytes) -> tuple[int, object]:
             return 200, gmail_call(payload)
     except gactions.ActionError as e:
         return 400, {"error": e.message}
-    return 404, {"error": "no such operation; there are only /accounts, /event, /draft and /gmail/call"}
+    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /send and /gmail/call"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,7 +189,8 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> int:
     server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8000"))), Handler)
     print(f"google-actions: {len(gactions.linked_accounts())} account(s) linked, "
-          f"invitations {'on' if invites_allowed() else 'off'}", flush=True)
+          f"invitations {'on' if invites_allowed() else 'off'}, "
+          f"sending {'on' if gactions.send_allowed() else 'off'}", flush=True)
     server.serve_forever()
     return 0
 

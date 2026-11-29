@@ -4,7 +4,7 @@
 |---|---|
 | `calendar` | hourly export of your calendars and a daily export of contacts into the vault and the people registry; a daily check that the tokens still work |
 | `gmail` | daily import of new mail into `vault/Gmail/` and the graph |
-| either | the `google-actions` service, through which two skills work: `google-actions` (create calendar events and mail drafts) and `gmail` (read, search and count mail, read a thread, archive, mark read) |
+| either | the `google-actions` service, through which two skills work: `google-actions` (create calendar events and mail drafts, and send a draft if you allow it) and `gmail` (read, search and count mail, read a thread, archive, mark read) |
 
 ## Where the credentials live
 
@@ -15,8 +15,9 @@ Its two Google skills call the `google-actions` service instead, which offers:
 | Operation | For | Limits |
 |---|---|---|
 | list the linked account labels | both skills | labels only |
-| create a calendar event | `google-actions` | guests are refused unless `GOOGLE_ACTIONS_INVITES=on`, because Google mails every guest an invitation — a way for a manipulated assistant to send text to an address of its choice |
-| create a mail draft | `google-actions` | never sent |
+| create a calendar event | `google-actions` | guests are refused unless `GOOGLE_ACTIONS_INVITES=on`, because Google mails every guest an invitation — a way for a manipulated assistant to send text to an address of its choice. A Google Meet link is attached unless the skill passes `--no-meet` |
+| create a mail draft | `google-actions` | not sent. A reply can go into the original thread (`--thread-id`, `--in-reply-to`) |
+| send a mail draft | `google-actions` | refused unless `GOOGLE_ACTIONS_SEND=on`. Takes only the id of a draft that already exists, so nothing is composed and sent in one step; the skill sends only when you ask it to send that message |
 | one Gmail, Calendar or People API call | `gmail` | passes the `gmail` skill's own gate: only those three API hosts (matched exactly, so a token cannot be sent elsewhere), and never send, import, insert or permanent delete. Calendar writes are refused here (use the event operation). `GOOGLE_MAIL_TOOL=off` removes this operation |
 
 No operation returns a token. What the last row means in practice: **with the `gmail` skill
@@ -90,7 +91,8 @@ Scopes requested:
 | `--actions` | adds `gmail.compose` (drafts) and `calendar.events` (create events) |
 | `--triage` | adds `gmail.modify`, which the `gmail` skill's archive and mark-read need. Google has no narrower scope for removing a label; this one also covers sending, which the skill and the service refuse |
 
-`gmail.compose` technically allows sending; the service has no send operation.
+`gmail.compose` technically allows sending; the service sends only an existing draft, and only
+with `GOOGLE_ACTIONS_SEND=on`.
 In domain mode the "Connect Google account" button in the secrets form does the same with
 one click, but asks for the wider scope set that form was written for (including
 `gmail.modify`); prefer the terminal flow.
@@ -110,6 +112,6 @@ To unlink: remove the app at https://myaccount.google.com/permissions and clear 
 Proven by the install test (`E2E_FULL=1`): the service starts, the assistant's container
 reaches it with both skills and has no Google variable in its environment. Proven by unit
 tests: the operations, the refusal of everything else (send, permanent delete, other hosts,
-look-alike hosts), the invitation and mail switches, the scope sets. **Not proven**:
+look-alike hosts), the invitation, send and mail switches, the scope sets. **Not proven**:
 a real consent round trip, and the export jobs running in the scheduler with the read-only
 scopes (the author's own installation uses the wider set).
