@@ -119,6 +119,7 @@ The meetings service (module `meetings`) has the same kind of settings:
 | `MEETINGS_OWNER_VOICE_HOST_DIR` | the owner's voice notes to the bot, read-only at `/owner-voice` | not mounted |
 | `MEETINGS_OPENCLAW_STATE_HOST_DIR` | the assistant's OpenClaw state, read-only: summaries on the owner's Claude subscription first | the API key only |
 | `MEETINGS_HOST_PORT` | the service on `127.0.0.1:<port>`, for the host's own proxy (phone uploads) | nothing published |
+| `MEETINGS_OWNER_NAME`, `MEETINGS_OWNER_ALIASES` | How meeting notes name the owner, when not as `OWNER_NAME` / `OWNER_ALIASES` (the first name only, say) | `OWNER_NAME`, `OWNER_ALIASES` |
 | `MEETINGS_FIREFLIES_POLL_S`, `MEETINGS_FIREFLIES_GRACE_MIN`, `MEETINGS_TELEGRAM_MAX_AGE_DAYS` | Fireflies' timing; the age past which a recording skips Telegram | 900 s, 60 min, 3 days |
 
 The server reaches the meetings service at `SUSLIK_MEETINGS_URL` (`http://meeting-sync:8000`, on `suslik`).

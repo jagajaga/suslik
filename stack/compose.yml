@@ -663,8 +663,9 @@ services:
       PEOPLE_DB: /people/people.db
       PEOPLE_REGISTRY_DIR: /opt/people-registry
       TELEGRAM_CHAT_ID: ${TELEGRAM_OWNER_ID:-}
-      OWNER_NAME: ${OWNER_NAME:-}
-      OWNER_ALIASES: ${OWNER_ALIASES:-}
+      # MEETINGS_OWNER_NAME / MEETINGS_OWNER_ALIASES: how meeting notes name the owner, when not OWNER_NAME / OWNER_ALIASES
+      OWNER_NAME: ${MEETINGS_OWNER_NAME:-${OWNER_NAME:-}}
+      OWNER_ALIASES: ${MEETINGS_OWNER_ALIASES:-${OWNER_ALIASES:-}}
       MEETING_TZ: ${OWNER_TZ:-UTC}
       # empty: the server's defaults (Fireflies polled every 900 s, 60 min after a meeting; Telegram gets
       # recordings up to 3 days old)

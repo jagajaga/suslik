@@ -1335,3 +1335,11 @@ def test_an_external_meetings_server_leaves_only_its_service_out(tmp_path):
     outside = _stack_profiles(tmp_path, MODULES="auth,meetings,telegram", MEETINGS_SERVER="external")
     assert "meetings" not in outside
     assert {"auth", "telegram"} <= set(outside)
+
+
+def test_meeting_notes_name_the_owner_as_the_install_does_unless_the_meetings_override_says_otherwise():
+    env = SERVICES["meeting-sync"]["environment"]
+    for key, name in (("MEETINGS_OWNER_NAME", "OWNER_NAME"), ("MEETINGS_OWNER_ALIASES", "OWNER_ALIASES")):
+        assert _interpolate(env[name], {name: "Alex Example"}) == "Alex Example", key
+        assert _interpolate(env[name], {name: "Alex Example", key: "Alex"}) == "Alex", key
+        assert _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
