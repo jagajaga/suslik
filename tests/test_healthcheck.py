@@ -316,7 +316,8 @@ def test_importer_homes_follow_the_settings_when_there_is_no_obsidian_dir(tmp_pa
     import importlib.util
     import instance_settings
     env = tmp_path / "instance.env"
-    env.write_text("TELEGRAM_BACKUP_DIR=/srv/d/telegram-backup\nWHATSAPP_DATA_DIR=/srv/d/whatsapp\nSTACK_LAYOUT=hardened\n")
+    env.write_text("TELEGRAM_BACKUP_DIR=/srv/d/telegram-backup\nWHATSAPP_DATA_DIR=/srv/d/whatsapp\nSTACK_LAYOUT=hardened\n"
+                   "DATA_DIR=/srv/d\n")
     monkeypatch.setenv("MYBOT_INSTANCE_ENV", str(env))
     instance_settings.reload()
     try:
@@ -327,6 +328,7 @@ def test_importer_homes_follow_the_settings_when_there_is_no_obsidian_dir(tmp_pa
         monkeypatch.undo()
         instance_settings.reload()
     assert (new.TELEGRAM_HOME, new.WHATSAPP_HOME) == ("/srv/d/telegram-backup", "/srv/d/whatsapp")
+    assert new.GMAIL_LOG == "/srv/d/gmail/incremental.log"       # where gmail-incremental.sh writes it
     assert hc.TELEGRAM_HOME == f"{hc.OBS}/telegram-backup" and hc.WHATSAPP_HOME == f"{hc.OBS}/whatsapp-importer-data"
     logs = tmp_path / "logs"
     logs.mkdir()

@@ -45,6 +45,8 @@ OBS = settings.get("OBSIDIAN_DIR")
 # installation made by ./install has no such directory and names each one.
 TELEGRAM_HOME = f"{OBS}/telegram-backup" if OBS else settings.get("TELEGRAM_BACKUP_DIR")
 WHATSAPP_HOME = f"{OBS}/whatsapp-importer-data" if OBS else settings.get("WHATSAPP_DATA_DIR")
+# The Gmail feeder logs under DATA_DIR (gmail-incremental.sh); only the first host has it as OBS/bot-data.
+GMAIL_LOG = f"{settings.get('DATA_DIR') or f'{OBS}/bot-data'}/gmail/incremental.log"
 
 
 def _mount_point(path: str) -> str:
@@ -55,7 +57,7 @@ def _mount_point(path: str) -> str:
     return path
 
 
-VOL = _mount_point(OBS)
+VOL = _mount_point(OBS or settings.get("DATA_DIR"))    # the data volume: watched for space beside "/"
 STATE_DIR = f"{HOME}/.local/state/suslik"
 STATE_FILE = f"{STATE_DIR}/health-state.json"
 BACKUP_STATUS = f"{STATE_DIR}/backup-status.json"
@@ -641,7 +643,7 @@ def check_freshness(now: float, ctx: dict) -> list[Problem]:
     cal = f"{LIVE}/data/calendar-events.jsonl"
     out.append(age_problem("calendar", "calendar export",
                            os.path.getmtime(cal) if os.path.exists(cal) else None, now))
-    gl = read_lines(f"{OBS}/bot-data/gmail/incremental.log")
+    gl = read_lines(GMAIL_LOG)
     gend = next((log_time(l) for l in reversed(gl) if "gmail-incremental END" in l), None)
     out.append(age_problem("gmail", "last Gmail incremental run", gend, now))
     if not ctx["backup_running"]:
