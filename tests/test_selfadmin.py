@@ -1034,3 +1034,25 @@ def test_the_result_of_applying_a_patch_is_checked_too(repo, monkeypatch):
     bad = PATCH.replace("docs/NOTES.md", "selfadmin/ops.py").replace(" one\n two\n", " # the service\n").replace("-1,2 +1,3", "-1 +1,2")
     res = send(repo, "code.propose", {"title": "fix(x): do the thing", "patch": bad})[1]
     assert res["state"] == "failed" and "only a human" in res["message"]
+
+
+def test_the_serving_loop_leaves_the_heartbeat_its_health_check_reads(env, monkeypatch):
+    """stack/compose.yml calls the service healthy while MYBOT_STATE_DIR/selfadmin/heartbeat is fresh."""
+    compose = open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read()
+    assert "os.environ['MYBOT_STATE_DIR'],'selfadmin','heartbeat'" in compose
+    beat = os.path.join(os.environ["MYBOT_STATE_DIR"], "selfadmin", "heartbeat")
+
+    class Stop(BaseException):
+        pass
+
+    def one_pass_only(_seconds):
+        raise Stop
+
+    monkeypatch.setattr(opsmod.time, "sleep", one_pass_only)
+    with pytest.raises(Stop):
+        opsmod.main(["serve"])
+    assert os.path.isfile(beat)
+    os.utime(beat, (1, 1))
+    with pytest.raises(Stop):
+        opsmod.main(["serve"])
+    assert time.time() - os.path.getmtime(beat) < 60

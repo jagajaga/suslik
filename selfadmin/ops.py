@@ -560,6 +560,13 @@ USAGE = """usage: scripts/selfadmin <command>
 """
 
 
+def beat() -> None:
+    """Mark a finished pass: the container's health check (stack/compose.yml) reads this file's age."""
+    path = os.path.join(store.state_dir(), "heartbeat")
+    with open(path, "a", encoding="utf-8"):
+        os.utime(path, None)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0] if argv else "status"
@@ -580,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 ops = Ops()
                 ops.process()
+                beat()
             except Exception as e:
                 print(f"selfadmin: pass failed: {type(e).__name__}", file=sys.stderr, flush=True)
             time.sleep(3)
