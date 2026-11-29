@@ -26,8 +26,8 @@ scans on main, nightly and on tags. A manual run given a base (`--base`, the `ba
 test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
 adds to a Dependabot branch, which its own push cannot trigger.
 
-For a pull request, the changed files are `git diff --name-only BASE...HEAD` (the whole pull
-request, not the last push). A file counts as:
+For a pull request, the changed files are `git diff --name-only --no-renames BASE...HEAD` (the whole
+pull request, not the last push; a moved file counts at its old path and its new one). A file counts as:
 
     docs      *.md, or anything under docs/
     gateway   suslik/ outside suslik/meetings/
@@ -96,9 +96,16 @@ def area(path: str) -> str:
     return "code"
 
 
+# Tests the gateway's image leaves out (suslik/.dockerignore, its Dockerfile's COPY lines): they change no image.
+# tests/test_ci_changes.py fails when that stops being true.
+GATEWAY_CONTEXT, GATEWAY_TESTS = "suslik", "suslik/test/"
+
+
 def _under(path: str, context: str) -> bool:
-    context = os.path.normpath(context).rstrip("/") + "/"
-    return path.startswith(context)
+    context = os.path.normpath(context)
+    if context == GATEWAY_CONTEXT and path.startswith(GATEWAY_TESTS):
+        return False
+    return path.startswith(context.rstrip("/") + "/")
 
 
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
@@ -131,6 +138,10 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, check=True).stdout
 
 
+def changed_files(base: str, head: str) -> list[str]:
+    return [p for p in _git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if p]
+
+
 def _pins():
     spec = importlib.util.spec_from_file_location("pins_for_changes", os.path.join(ROOT, "scripts", "pins.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -161,7 +172,7 @@ def main(argv: list[str]) -> int:
     changed = base_images = None
     if a.base:
         try:
-            changed = [p for p in _git("diff", "--name-only", f"{a.base}...{a.head}").splitlines() if p]
+            changed = changed_files(a.base, a.head)
             base_images = _base_images(pins, a.base)
         except subprocess.CalledProcessError as e:
             print(f"ci-changes: cannot read the base {a.base} ({e.stderr.strip()}); running everything", file=sys.stderr)

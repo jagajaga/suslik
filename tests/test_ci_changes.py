@@ -4,10 +4,12 @@
 import glob
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 
 import conftest
+import yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("ci_changes", os.path.join(ROOT, "scripts", "ci-changes.py"))
@@ -41,6 +43,114 @@ def test_a_gateway_change_runs_the_gateway_suite_only():
     p = plan("suslik/src/server.js")
     assert p["pythons"] == ["3.12"] and ran(p) == {"gateway"}
     assert ran(plan("suslik/meetings/server/app.py")) == {"meetings"}
+
+
+def gateway_plan(*changed):
+    images = [*IMAGES, {"name": "suslik-gateway", "context": "./suslik", "args": {}}]
+    return cc.plan(list(changed), images, images)
+
+
+def test_the_gateway_s_tests_run_without_building_its_image():
+    p = gateway_plan("suslik/test/deploy.test.js")
+    assert ran(p) == {"gateway"} and p["images"] == []
+    # anything else in its folder still builds it, also together with a test
+    for f in ("suslik/src/server.js", "suslik/Dockerfile", "suslik/.dockerignore", "suslik/package.json",
+              "suslik/testing.js", "suslik/src/test/x.js"):
+        for changed in ([f], ["suslik/test/deploy.test.js", f]):
+            assert {"gateway", "suslik-gateway", "install"} <= ran(gateway_plan(*changed)), changed
+    # another image built from the tests' own folder still counts them
+    other = [{"name": "other", "context": "./suslik/test", "args": {}}]
+    assert cc.plan(["suslik/test/x.js"], other, other)["images"] == other
+
+
+def test_a_moved_or_deleted_file_counts_at_its_old_path(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q")
+    for f in ("src/moved.js", "src/deleted.js", "test/old.js"):
+        (tmp_path / "suslik" / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "suslik" / f).write_text(f"// {f}\n" * 20)
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    monkeypatch.setattr(cc, "ROOT", str(tmp_path))
+
+    def changed(*steps):
+        git("reset", "-q", "--hard", base)
+        for step in steps:
+            git(*step)
+        git("commit", "-q", "-m", "change")
+        return cc.changed_files(base, "HEAD")
+
+    moved = changed(("mv", "suslik/src/moved.js", "suslik/test/moved.js"))
+    assert sorted(moved) == ["suslik/src/moved.js", "suslik/test/moved.js"]
+    deleted = changed(("rm", "-q", "suslik/src/deleted.js"))
+    assert deleted == ["suslik/src/deleted.js"]
+    for files in (moved, deleted):
+        assert {"suslik-gateway", "install"} <= ran(gateway_plan(*files)), files
+    out = changed(("mv", "suslik/test/old.js", "suslik/src/new.js"))
+    assert sorted(out) == ["suslik/src/new.js", "suslik/test/old.js"]
+    assert {"suslik-gateway", "install"} <= ran(gateway_plan(*out))
+    for step in (("rm", "-q", "suslik/test/old.js"), ("mv", "suslik/test/old.js", "suslik/test/new.js")):
+        assert ran(gateway_plan(*changed(step))) == {"gateway"}, step
+
+
+def test_a_moved_file_s_old_path_only_adds_jobs():
+    paths = ["suslik/test/a.js", "suslik/src/a.js", "suslik/meetings/a.py", "docs/a.md", "graph-tools/a.py", "setup/a.ts",
+             "stack/compose.yml", "telegram-backup/tools/a.go", "tests/setup-e2e/a.mjs", "Makefile", "scripts/pins.py", "a.py"]
+    for new in paths:
+        for old in paths:
+            one, both = gateway_plan(new), gateway_plan(new, old)
+            assert ran(one) <= ran(both) and set(one["pythons"]) <= set(both["pythons"]), (old, new)
+            assert both["harness"] or not one["harness"], (old, new)
+            assert one["shards"] == both["shards"], (old, new)
+
+
+def text(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def takes_in_tests(dockerfile, ignore):
+    """Why the gateway's image may hold suslik/test/, or ""."""
+    rules = [r.strip() for r in ignore.splitlines() if r.strip() and not r.startswith("#")]
+    if "test" not in rules or any(r.startswith("!") for r in rules):
+        return "ignore"
+    for line in dockerfile.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        if line.rstrip().endswith("\\") and words[0].upper() in ("COPY", "ADD") or "type=bind" in line or "<<" in line:
+            return line
+        if words[0].upper() in ("COPY", "ADD"):
+            for source in [w for w in words[1:] if not w.startswith("--")][:-1]:
+                name = os.path.normpath(source)
+                if not re.fullmatch(r"[\w./-]+", source) or name in (".", "/") or name.startswith("..") \
+                        or name.lstrip("/").split("/")[0] == "test":
+                    return line
+    return ""
+
+
+def test_the_gateway_s_image_does_not_take_in_its_tests():
+    dockerfile, ignore = text("suslik/Dockerfile"), text("suslik/.dockerignore")
+    assert takes_in_tests(dockerfile, ignore) == ""
+    # an ignore file of the Dockerfile's own would replace .dockerignore; another build context could hold the tests
+    assert not os.path.exists(os.path.join(ROOT, "suslik", "Dockerfile.dockerignore"))
+    services = yaml.safe_load(text("stack/compose.yml"))["services"]
+    assert services["suslik-gateway"]["build"] == {"context": "./suslik"}
+    for line in ("COPY test ./test", "COPY . .", "COPY ./test/x.js ./", "COPY t* ./", "ADD ../ /x", "COPY src \\",
+                 'COPY ["test", "./"]', "copy test ./test", "RUN --mount=type=bind,target=/x true", "COPY <<EOF /x"):
+        assert takes_in_tests(dockerfile + line + "\n", ignore) == line, line
+    for other in (ignore.replace("test\n", ""), ignore + "!test\n", ignore + "!test/x.js\n"):
+        assert takes_in_tests(dockerfile, other) == "ignore", other
+
+
+def test_the_gateway_s_suite_runs_when_the_plan_says_so():
+    job = yaml.safe_load(text(".github/workflows/test.yml"))["jobs"]["suslik"]
+    assert job["uses"] == "./.github/workflows/suslik.yml" and job["with"]["gateway"] == "${{ needs.changes.outputs.gateway == 'true' }}"
 
 
 def test_code_runs_both_pythons():

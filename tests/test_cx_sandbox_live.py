@@ -9,7 +9,7 @@ through scripts/connectors_run.py's run(), exactly as production does, through a
 
 Needs: DOCKER_HOST (the docker proxy of a stack whose cx-sandbox network and cx-egress service are up, with the
 scheduler image), and the paths the orchestrator reads from its environment (MYBOT_STATE_DIR, MYBOT_ROOT,
-COMPOSE_PROJECT_NAME, CX_IMAGE, CX_CONTROL). CI's compose job sets them up (.github/workflows/test.yml). Skipped
+COMPOSE_PROJECT_NAME, CX_IMAGE, CX_CONTROL). Off in CI until they have their own isolated Docker. Skipped
 otherwise, and by default (pytest.ini excludes the `docker` marker). The fetch each fixture makes needs the internet."""
 import importlib.util
 import json

@@ -341,78 +341,17 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 15
     steps:
+      # First and with no condition, so it is said whenever this job runs, whatever the steps after it do.
+      - name: The live sandbox tests are off
+        run: |
+          notice="The live sandbox tests are off until they have their own isolated Docker."
+          echo "::notice title=Live sandbox tests::$notice"
+          echo "$notice" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: make compose
         run: make compose
-      # The connector sandbox's escape tests (tests/test_cx_sandbox_live.py) against a real daemon: a docker-proxy and
-      # cx-egress of their own, under a project name unique to this run and a stack range of its own, so nothing here
-      # touches another stack on this box. Only containers and networks of that project are removed afterwards by
-      # `compose down` (never a prune, never a volume).
-      - name: Start a docker proxy and the egress proxy for the sandbox tests
-        run: |
-          project="cxlive-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          data="$RUNNER_TEMP/$project"
-          net="172.29.$(( (GITHUB_RUN_ID + GITHUB_RUN_ATTEMPT) % 200 + 20 ))"
-          mkdir -p "$data/cxegress" "$data/home/.local/state/suslik/connectors" "$data/vault"
-          chmod 700 "$data" "$data/cxegress" "$data/home" "$data/home/.local" "$data/home/.local/state" \
-            "$data/home/.local/state/suslik" "$data/home/.local/state/suslik/connectors" "$data/vault"
-          cat > "$RUNNER_TEMP/$project.env" <<EOF
-          COMPOSE_PROJECT_NAME=$project
-          PROJECT_ROOT=$PWD
-          DATA_DIR=$data
-          VAULT_HOST_DIR=$data/vault
-          SETUP_STATE_DIR=$data/paired-parent
-          DOCKER_GID=$(getent group docker | cut -d: -f3)
-          PUID=$(id -u)
-          PGID=$(id -g)
-          STACK_NET=$net
-          NEO4J_PASSWORD=ci-not-a-secret
-          IMAGE_PREFIX=cxlive
-          IMAGE_TAG=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
-          EOF
-          mkdir -p "$data/paired-parent/paired.d"
-          echo "CX_PROJECT=$project" >> "$GITHUB_ENV"
-          echo "CX_ENV_FILE=$RUNNER_TEMP/$project.env" >> "$GITHUB_ENV"
-          docker build -t "cxlive/scheduler:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" stack/scheduler
-          docker compose --env-file "$RUNNER_TEMP/$project.env" --project-directory "$PWD" -f stack/compose.yml \
-            --profile suslik up -d --no-deps docker-proxy cx-egress
-          proxy_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${project}_control\").IPAddress}}" "$project-docker-proxy-1")"
-          echo "DOCKER_HOST=tcp://$proxy_ip:2375" >> "$GITHUB_ENV"
-          for _ in $(seq 1 30); do
-            [ -S "$data/cxegress/control.sock" ] && break
-            sleep 1
-          done
-          [ -S "$data/cxegress/control.sock" ] || { docker logs "$project-cx-egress-1"; exit 1; }
-      - name: Connector sandbox escape tests
-        env:
-          CX_LIVE: "1"
-        run: |
-          set -a
-          # shellcheck source=/dev/null
-          . "$CX_ENV_FILE"
-          set +a
-          export MYBOT_ROOT="$PWD" MYBOT_STATE_DIR="$DATA_DIR/home/.local/state/suslik"
-          export CX_IMAGE="$IMAGE_PREFIX/scheduler:$IMAGE_TAG" CX_CONTROL="$DATA_DIR/cxegress/control.sock"
-          python3 -m venv "$RUNNER_TEMP/cxlive-venv"
-          "$RUNNER_TEMP/cxlive-venv/bin/pip" install --quiet --require-hashes -r requirements-dev.txt -r stack/scheduler/requirements.txt
-          "$RUNNER_TEMP/cxlive-venv/bin/python" -m pytest -m docker tests/test_cx_sandbox_live.py
-      - name: Stop the sandbox tests' proxies
-        if: always()
-        timeout-minutes: 3
-        run: |
-          unset DOCKER_HOST   # the test step's docker proxy is one of the things being removed: ask the real daemon
-          [ -z "${CX_PROJECT:-}" ] || docker compose --env-file "$CX_ENV_FILE" --project-directory "$PWD" -f stack/compose.yml \
-            --profile suslik -p "$CX_PROJECT" down --remove-orphans
-      - name: Remove the sandbox tests' image
-        if: always()
-        timeout-minutes: 3
-        run: |
-          unset DOCKER_HOST
-          # the orchestrator removes every sandbox run it starts, also on a timeout (scripts/connectors_run.py); a run a
-          # dead daemon still holds keeps the image in use, and then the image stays for the next sweep
-          docker rmi "cxlive/scheduler:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || true
 
   go:
     name: go tools (modules verify, offline reproducible build)

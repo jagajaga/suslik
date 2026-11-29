@@ -16,6 +16,26 @@ const SCRIPT = path.join(ROOT, 'deploy', 'deploy.sh');
 const EXAMPLE = path.join(ROOT, 'deploy', '.env.example');
 const TOKEN = 'upload-token-0123456789abcdef';
 
+// What deploy.sh and the fakes need. Only these and the fakes are on its PATH.
+const TOOLS = ['cat', 'chmod', 'cut', 'dirname', 'grep', 'mktemp', 'rm', 'sed', 'seq', 'sleep', 'tail'];
+const system = (name) => {
+  const found = ['/usr/bin', '/bin'].map((d) => path.join(d, name)).find((f) => fs.existsSync(f));
+  assert.ok(found, `${name} is needed to run deploy.sh`);
+  return found;
+};
+const FAKES = ['docker', 'docker-compose'];
+
+/** Each fake must be a regular, executable file that answers as a fake, or the script is not started. */
+function checkFakes (bin) {
+  for (const name of FAKES) {
+    const file = path.join(bin, name);
+    assert.ok(fs.lstatSync(file).isFile(), `${name} is a regular file`);
+    fs.accessSync(file, fs.constants.X_OK);
+    const r = spawnSync(file, ['--fake'], { encoding: 'utf8', env: { PATH: bin } });
+    assert.equal(r.stdout, `fake ${name}\n`, `the fake ${name} runs`);
+  }
+}
+
 /**
  * Runs deploy.sh with a fake `docker` that logs its arguments and succeeds (healthz answers at once), except:
  * a `run` mounting a path containing "/missing" fails (no such host folder), `ps` prints `holders`, and what the
@@ -23,15 +43,21 @@ const TOKEN = 'upload-token-0123456789abcdef';
  * With `plugin: false` the fake has no `compose` command, and a fake standalone `docker-compose` logs as "docker-compose …".
  * Live calls: `live` lists what each `suslik-admin live status` prints in turn (the last one repeats; none: no gateway
  * container runs), `fallback` what the old image's database query prints.
+ * Its PATH, home and temporary files are this call's own folder. `broken` names a fake that cannot run, and
+ * `unchecked` starts the script anyway: together they show that no other command takes its place.
  */
-function deploy (env, { holders = '', meetingsEnv = `UPLOAD_TOKEN=${TOKEN}\n`, plugin = true, live = null, fallback = '', args = [] } = {}) {
+function deploy (env, { holders = '', meetingsEnv = `UPLOAD_TOKEN=${TOKEN}\n`, plugin = true, live = null, fallback = '', args = [], broken = '', unchecked = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-deploy-'));
   const log = path.join(dir, 'docker.log');
   const stdin = path.join(dir, 'token.stdin');
   fs.writeFileSync(path.join(dir, 'meetings.env'), meetingsEnv);
   fs.writeFileSync(path.join(dir, 'live'), (live || []).join('\n') + '\n');
   fs.writeFileSync(path.join(dir, 'fallback'), fallback);
-  fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  for (const name of TOOLS) fs.symlinkSync(system(name), path.join(bin, name));
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+[ "$1" = --fake ] && { echo 'fake docker'; exit 0; }
 echo "$*" >> '${log}'
 case "$*" in
   ps\\ --filter\\ name=^suslik-gateway\\$*) ${live ? 'echo suslik-gateway' : ':'} ;;
@@ -47,12 +73,20 @@ case "$*" in
 esac
 exit 0
 `, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, 'docker-compose'), `#!/bin/sh
+  fs.writeFileSync(path.join(bin, 'docker-compose'), `#!/bin/sh
+[ "$1" = --fake ] && { echo 'fake docker-compose'; exit 0; }
 echo "docker-compose $*" >> '${log}'
 exit 0
 `, { mode: 0o755 });
-  const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, SUSLIK_MEETINGS_ENV_FILE: path.join(dir, 'meetings.env'), SUSLIK_DEPLOY_LIVE_POLL_SECONDS: '0', ...env } });
+  if (broken) fs.chmodSync(path.join(bin, broken), 0o644);
+  const own = { PATH: bin, HOME: dir, TMPDIR: dir };
+  for (const key of [...Object.keys(own), 'BASH_ENV', 'GH_TOKEN']) assert.ok(!(key in env), `a test does not set ${key}`);
+  assert.ok(env.SUSLIK_DEPLOY_ENV, 'never the real deploy/.env');
+  const all = { SUSLIK_MEETINGS_ENV_FILE: path.join(dir, 'meetings.env'), SUSLIK_DEPLOY_LIVE_POLL_SECONDS: '0', ...env, ...own };
+  assert.ok(!all.SUSLIK_MEETINGS_ENV_FILE || all.SUSLIK_MEETINGS_ENV_FILE.startsWith(os.tmpdir() + path.sep), 'only a test file');
+  if (!unchecked) checkFakes(bin);
+  const r = spawnSync(system('bash'), ['--noprofile', '--norc', SCRIPT, ...args], { encoding: 'utf8', env: all });
+  if (!unchecked) checkFakes(bin);
   return { ...r, calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [],
     token: fs.existsSync(stdin) ? fs.readFileSync(stdin, 'utf8') : null };
 }
@@ -61,7 +95,45 @@ const settings = () => Object.fromEntries(fs.readFileSync(EXAMPLE, 'utf8').split
   .filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 const script = () => fs.readFileSync(SCRIPT, 'utf8');
 const listed = (name) => new Set(script().match(new RegExp(`${name}=\\(([^)]*)\\)`))[1].split(/\s+/).filter(Boolean));
+const folderChecks = (calls) => calls.filter((c) => c.endsWith(' alpine:3 test -d /d')).length;
 const composeUp = (calls) => calls.some((c) => /^compose -p suslik-gateway -f deploy\/docker-compose\.yml up -d --remove-orphans$/.test(c));
+
+for (const name of FAKES) {
+  test(`a fake ${name} that cannot run stops the test, and no other command is used`, () => {
+    const others = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-deploy-others-'));
+    const ran = path.join(others, 'ran');
+    for (const other of [...FAKES, 'curl', 'git', 'gh']) {
+      fs.writeFileSync(path.join(others, other), `#!/bin/sh\necho ${other} >> '${ran}'\n`, { mode: 0o755 });
+    }
+    const env = { SUSLIK_DEPLOY_ENV: EXAMPLE };
+    const options = { broken: name, plugin: name !== 'docker-compose' };
+    for (const other of [...FAKES, 'curl', 'git', 'gh']) {
+      spawnSync(path.join(others, other), [], { env: {} });
+      assert.equal(fs.readFileSync(ran, 'utf8'), `${other}\n`, 'a marker records that it ran');
+      fs.rmSync(ran);
+    }
+    const before = process.env.PATH;
+    process.env.PATH = `${others}:${before}`;
+    try {
+      assert.throws(() => deploy(env, options), { code: 'EACCES' });
+      const r = deploy(env, { ...options, unchecked: true });
+      if (name === 'docker') {
+        assert.equal(r.status, 1, r.stderr);
+        assert.deepEqual(r.calls, []);
+        assert.equal(r.stderr.match(/is not an existing directory/g).length, listed('MEETINGS_DIRS').size);
+        assert.match(r.stderr, /nothing was changed/);
+      } else {
+        assert.equal(r.status, 126, r.stderr);
+        assert.match(r.stderr, /docker-compose: Permission denied/);
+        assert.ok(r.calls.includes('compose version'));
+      }
+      assert.ok(!r.calls.some((c) => / up -d /.test(c)));
+    } finally {
+      process.env.PATH = before;
+    }
+    assert.ok(!fs.existsSync(ran), 'no other command ran');
+  });
+}
 
 test('a missing setting stops the deploy before docker runs, naming what is missing', () => {
   const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE, SUSLIK_TELEGRAM_CHAT_ID: '' });
@@ -118,13 +190,17 @@ test('a meetings folder missing on the docker host, or a short upload token, sto
   const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE, SUSLIK_MEETINGS_ROSTER_DIR: '/srv/missing/roster' });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /SUSLIK_MEETINGS_ROSTER_DIR=\/srv\/missing\/roster is not an existing directory/);
+  const folders = listed('MEETINGS_DIRS').size;
+  assert.equal(folderChecks(r.calls), folders);
   assert.ok(!r.calls.some((c) => c.startsWith('compose')), 'compose never called');
   const relative = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE, SUSLIK_MEETINGS_TIMELINE_DIR: 'vault/timeline' });
   assert.notEqual(relative.status, 0);
   assert.match(relative.stderr, /SUSLIK_MEETINGS_TIMELINE_DIR must be an absolute path/);
+  assert.equal(folderChecks(relative.calls), folders - 1);
   const short = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE }, { meetingsEnv: 'UPLOAD_TOKEN=short\n' });
   assert.notEqual(short.status, 0);
   assert.match(short.stderr, /UPLOAD_TOKEN .* at least 24 characters/);
+  assert.equal(folderChecks(short.calls), folders);
   assert.ok(!short.calls.some((c) => c.startsWith('compose')));
 });
 
@@ -153,8 +229,10 @@ test('the meetings folders fall back to their names in the old meetings env file
 });
 
 test('a meetings env file this machine cannot read is copied through docker', () => {
-  const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE, SUSLIK_MEETINGS_ENV_FILE: '/srv/suslik-meetings/.env' });
-  assert.ok(r.calls[0].startsWith('run --rm --mount type=bind,src=/srv/suslik-meetings/.env,dst=/e,readonly alpine:3 cat /e'));
+  const missing = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-deploy-env-')), 'absent', '.env');
+  assert.ok(!fs.existsSync(missing));
+  const r = deploy({ SUSLIK_DEPLOY_ENV: EXAMPLE, SUSLIK_MEETINGS_ENV_FILE: missing });
+  assert.ok(r.calls[0].startsWith(`run --rm --mount type=bind,src=${missing},dst=/e,readonly alpine:3 cat /e`));
   // The fake prints nothing for it, so there is no token: refused before compose.
   assert.notEqual(r.status, 0);
   assert.ok(!r.calls.some((c) => c.startsWith('compose')));
