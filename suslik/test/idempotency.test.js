@@ -16,6 +16,9 @@ import { registerCompression } from '../src/compress.js';
 import { openDb, Store } from '../src/db.js';
 import { Auth, totpAt } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
+import { Connect, ConnectError, registerConnect } from '../src/connect.js';
+import { Connectors, registerConnectors } from '../src/connectors.js';
+import { Extensions, registerExtensions } from '../src/extensions.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -348,4 +351,378 @@ test('the gateway: a chat made twice is one chat; a message keeps its clientId p
     await gw.close();
     db.close();
   }
+});
+
+// ── answers with a sign-in's link or code to scan: never in the database. Every link and answer here is invented. ──
+const MARK = 'invented-sign-in-state';
+const LINK = `https://accounts.example.com/auth?client_id=invented-client&state=${MARK}`;
+const TG = 'tg://login?token=invented_sign_in_state';
+const QR = { rows: ['10', '01'] };
+const opens = (id) => ({ id, state: 'open_url', url: LINK, message: '', at: 1 });
+const GOOGLE = opens('google');
+const TELEGRAM = { id: 'telegram', state: 'qr', link: TG, qr: QR, expires: 5, message: '', at: 1 };
+const STARTING = { id: 'telegram', state: 'starting', message: 'Starting…', at: 1 };
+const EXT = { id: 'oura', title: 'Oura', state: 'off', signin: { ways: [], login: { kind: 'oauth2', state: 'open_url', detail: '', fields: [], url: LINK } } };
+
+/** The real connect routes over an invented connector; `answers` replaces what it gives. A new one on `db` is a restart. */
+function signIns ({ db = openDb(':memory:'), clock, answers = {} } = {}) {
+  const idem = new Idempotency({ db, clock });
+  const a = Fastify();
+  const claim = registerIdempotency(a, idem, { sweepEveryMs: 0 });
+  registerCompression(a);
+  const t = { a, db, idem, calls: [] };
+  const all = {
+    'POST /v1/logins/google': GOOGLE, 'POST /v1/logins/telegram': TELEGRAM, 'POST /v1/logins/google/input': GOOGLE,
+    'POST /v1/logins/whatsapp': opens('whatsapp'), 'POST /v1/logins/whatsapp/input': opens('whatsapp'),
+    'POST /v1/logins/bot': opens('bot'), 'POST /v1/logins/tailnet': opens('tailnet'),
+    'GET /v1/state': { logins: { google: GOOGLE }, modules: [], keys: {}, catalog: [] }, 'PUT /v1/modules/google': {},
+    'POST /v1/google/redirects': {}, 'POST /v1/google/check': {}, 'POST /v1/connectors/oura/oauth': { url: LINK },
+    'POST /v1/ext/oura/signin': EXT, 'POST /v1/ext/oura/signin/input': EXT, 'PUT /v1/ext/oura': EXT,
+    'DELETE /v1/ext/oura/signin': EXT.signin, 'DELETE /v1/ext/oura/accounts/work': EXT, ...answers,
+  };
+  const client = { enabled: true, call: async (method, path) => {
+    t.calls.push(`${method} ${path}`);
+    const got = all[`${method} ${path}`];
+    const out = typeof got === 'function' ? await got() : got;
+    if (out === undefined) assert.fail(`no invented answer for ${method} ${path}`);
+    return out;
+  } };
+  const connect = new Connect({ client });
+  const connectors = new Connectors({ client, callback: 'https://bot.example.net/api/v1/connect/oauth/callback' });
+  a.register(async (api) => {
+    api.addHook('preHandler', async (req) => { req.device = { id: Number(req.headers['x-device'] || 7), user_id: 1, name: 'Pixel' }; });
+    api.addHook('preHandler', claim);
+    registerConnect(api, connect);
+    registerConnectors(api, connectors);
+    registerExtensions(api, new Extensions({ connect, connectors, log: () => {} }));
+  });
+  t.send = ([method, url, payload], k, headers = {}) => a.inject({ method, url, payload, headers: { 'idempotency-key': k, ...headers } });
+  return t;
+}
+
+const C = '/api/v1/connect';
+const WITH_LINK = {
+  'Google sign-in': ['POST', `${C}/google/login`, { label: 'work', redirectUri: 'http://127.0.0.1:8765/' }],
+  'Telegram sign-in': ['POST', `${C}/telegram/login`, {}],
+  'Tailscale sign-in': ['POST', `${C}/tailnet/login`, {}],
+  'WhatsApp page': ['POST', `${C}/whatsapp/login`, {}],
+  'bot page': ['POST', `${C}/bot/login`, {}],
+  'Google code': ['POST', `${C}/google/code`, { state: 'x', code: 'y' }],
+  'WhatsApp token': ['POST', `${C}/whatsapp/token`, { token: 'x' }],
+  'module switch': ['PUT', `${C}/google/module`, { on: false }],
+  redirects: ['POST', `${C}/google/redirects`, {}],
+  check: ['POST', `${C}/google/check`, {}],
+  'engine sign-in (Oura)': ['POST', `${C}/more/oura/oauth`, {}],
+  'extension sign-in (Oura)': ['POST', `${C}/ext/oura/signin`, { way: 'oauth2' }],
+  'extension input': ['POST', `${C}/ext/oura/signin/input`, { values: { code: 'x' } }],
+  'extension change': ['PUT', `${C}/ext/oura`, { on: false }],
+  'extension cancel': ['DELETE', `${C}/ext/oura/signin`],
+  'extension account': ['DELETE', `${C}/ext/oura/accounts/work`],
+};
+
+const rowsOf = (db) => db.prepare('SELECT * FROM idempotency_keys ORDER BY key').all();
+
+/** No part of an invented link is in any column of any saved row. */
+function noLink (db) {
+  const rows = rowsOf(db);
+  const text = rows.map((r) => Object.values(r).map((v) => (v instanceof Uint8Array ? Buffer.from(v).toString('utf8') : String(v))).join('\n')).join('\n');
+  for (const part of [MARK, LINK, TG, 'invented_sign_in', 'invented-client', 'accounts.example.com', '"rows"']) assert.equal(text.includes(part), false, part);
+  return rows;
+}
+
+const notKept = (r) => {
+  assert.equal(r.statusCode, 409);
+  assert.equal(r.json().code, 'answer_not_kept');
+  assert.match(r.json().error, /nothing ran again/);
+  assert.match(r.json().error, /start a new sign-in/);
+  assert.equal(r.headers['idempotent-replayed'], 'true');
+  assert.equal(r.headers['cache-control'], 'no-store');
+};
+
+test('an answer with a sign-in link replays as before while this gateway runs, is never saved, and after a restart runs nothing', async () => {
+  for (const [name, request] of Object.entries(WITH_LINK)) {
+    const t = signIns();
+    const k = key();
+    const first = await t.send(request, k);
+    assert.equal(first.statusCode, 200, `${name}: ${first.body}`);
+    assert.ok(first.body.includes(MARK) || first.body.includes(TG), name);
+    assert.equal(noLink(t.db).length, 1, name);
+    const ran = t.calls.length;
+    const otherBody = [request[0], request[1], ...(request[2] ? [{ other: 'body' }] : [])];
+    for (const again of [await t.send(request, k), await t.send(request, k, { 'x-device': '8' }), await t.send(otherBody, k)]) {
+      assert.deepEqual([again.statusCode, again.body, again.headers['content-type'], again.headers['cache-control']],
+        [first.statusCode, first.body, first.headers['content-type'], first.headers['cache-control']], name);
+      assert.equal(again.headers['idempotent-replayed'], 'true', name);
+    }
+    assert.equal(t.calls.length, ran, `${name}: no retry ran`);
+    assert.equal((await t.send(['POST', `${C}/meetings/login`, {}], k)).statusCode, 422, name);
+    const restarted = signIns({ db: t.db });
+    for (const x of ['7', '8']) notKept(await restarted.send(request, k, { 'x-device': x }));
+    notKept(await restarted.send(otherBody, k));
+    assert.deepEqual(restarted.calls, [], `${name}: nothing ran after the restart`);
+    noLink(t.db);
+    await t.a.close();
+    await restarted.a.close();
+  }
+});
+
+test('a link that appears later in a sign-in is not saved; the earlier answer without one is, as before', async () => {
+  let logins = {};
+  const t = signIns({ answers: { 'POST /v1/logins/telegram': STARTING, 'PUT /v1/modules/telegram': {},
+    'GET /v1/state': () => ({ logins, modules: [], keys: {}, catalog: [] }) } });
+  const start = WITH_LINK['Telegram sign-in'];
+  const change = ['PUT', `${C}/telegram/module`, { on: false }];
+  const [k1, k2] = [key(), key()];
+  const first = await t.send(start, k1);
+  assert.deepEqual([first.json(), t.idem.memory.size], [STARTING, 0]);
+  logins = { telegram: TELEGRAM };
+  const later = await t.send(change, k2);
+  assert.deepEqual([later.json().login.link, later.json().login.qr.rows], [TG, QR.rows]);
+  assert.deepEqual([noLink(t.db).length, t.idem.memory.size], [2, 1]);
+  assert.equal((await t.send(start, k1)).body, first.body);
+  assert.equal((await t.send(change, k2)).body, later.body);
+  const restarted = signIns({ db: t.db });
+  assert.equal((await restarted.send(start, k1)).body, first.body);
+  notKept(await restarted.send(change, k2));
+  assert.deepEqual(restarted.calls, []);
+  await t.a.close();
+  await restarted.a.close();
+});
+
+test('a sign-in retry while the first runs is in progress; one cut off by a restart frees the key, as before', async () => {
+  let go;
+  const t = signIns({ answers: { 'POST /v1/logins/google': () => new Promise((r) => { go = () => r(GOOGLE); }) } });
+  const k = key();
+  const first = t.send(WITH_LINK['Google sign-in'], k).then((r) => r);
+  while (!go) await new Promise((r) => setTimeout(r, 2));
+  const busy = await t.send(WITH_LINK['Google sign-in'], k);
+  assert.deepEqual([busy.statusCode, busy.json().error, busy.headers['retry-after']], [409, 'idempotency_in_progress', '1']);
+  go();
+  assert.equal((await first).json().url, LINK);
+  noLink(t.db);
+  await t.a.close();
+  const cut = key();
+  t.idem.begin(1, cut, 'POST', `${C}/google/login`);             // claimed, then the process stops
+  const restarted = signIns({ db: t.db });
+  assert.equal((await restarted.send(WITH_LINK['Google sign-in'], cut)).json().url, LINK);
+  assert.deepEqual(restarted.calls, ['POST /v1/logins/google']);
+  await restarted.a.close();
+});
+
+test('refusals of a sign-in are saved, or free the key, exactly as before', async () => {
+  for (const [status, runsAgain] of [[400, false], [409, false], [429, true], [502, true]]) {
+    const refused = () => { throw new ConnectError(status, 'invented', 'Refused'); };
+    const t = signIns({ answers: { 'POST /v1/logins/google': refused } });
+    const k = key();
+    const first = await t.send(WITH_LINK['Google sign-in'], k);
+    const again = await t.send(WITH_LINK['Google sign-in'], k);
+    assert.deepEqual([first.statusCode, again.statusCode, again.body], [status, status, first.body]);
+    assert.equal(t.calls.length, runsAgain ? 2 : 1, String(status));
+    const restarted = signIns({ db: t.db });
+    const later = await restarted.send(WITH_LINK['Google sign-in'], k);
+    assert.equal(later.statusCode, runsAgain ? 200 : status);
+    if (!runsAgain) assert.equal(later.body, first.body);
+    assert.equal(restarted.calls.length, runsAgain ? 1 : 0);
+    await t.a.close();
+    await restarted.a.close();
+  }
+});
+
+test('answers without a sign-in link are saved byte for byte as before, also over a restart', async () => {
+  const server = { id: 'mine', name: 'Mine', url: 'https://mcp.example.com/x', host: 'mcp.example.com', header: '', state: 'connected', detail: '', tools: 1, at: 1 };
+  const more = { id: 'oura', title: 'Oura', kind: 'form', state: 'connected', link: { title: 'Help', url: 'https://example.com/help' } };
+  const ext = { ...EXT, link: more.link, signin: { ways: [], login: null } };
+  for (const [request, answers] of [
+    [WITH_LINK['Telegram sign-in'], { 'POST /v1/logins/telegram': STARTING }],
+    [['DELETE', `${C}/google/login`], { 'DELETE /v1/logins/google': { id: 'google', state: 'cancelled', message: 'Cancelled', at: 1 } }],
+    [WITH_LINK['module switch'], { 'GET /v1/state': { logins: {}, modules: [], keys: {}, catalog: [] } }],
+    [WITH_LINK.check, { 'GET /v1/state': { logins: {}, modules: [], keys: {}, catalog: [] } }],
+    [['POST', `${C}/custom?try=1`, { name: 'Mine', url: server.url }], { 'POST /v1/custom': server }],   // the route decides, not the request's own address
+    [['POST', `${C}/more/oura`, { values: {} }], { 'POST /v1/more/oura': more }],
+    [WITH_LINK['extension change'], { 'PUT /v1/ext/oura': ext }],
+  ]) {
+    const t = signIns({ answers });
+    const k = key();
+    const first = await t.send(request, k);
+    assert.equal(first.statusCode, 200, first.body);
+    const [row] = rowsOf(t.db);
+    assert.deepEqual([row.status, row.state, JSON.parse(row.headers), Buffer.from(row.body).toString('utf8')],
+      [200, 'done', { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, first.body]);
+    assert.equal(t.idem.memory.size, 0);
+    const restarted = signIns({ db: t.db, answers });
+    assert.deepEqual(rowsOf(t.db), [row], 'the start changes nothing');
+    const again = await restarted.send(request, k);
+    assert.deepEqual([again.statusCode, again.body, restarted.calls], [200, first.body, []]);
+    await t.a.close();
+    await restarted.a.close();
+  }
+});
+
+/** Rows as a version before this one saved them: `save(path, body, method)` gives the row's key. */
+function older () {
+  const db = openDb(':memory:');
+  const insert = db.prepare(`INSERT INTO idempotency_keys (user_id, key, method, path, state, status, headers, body, created_at)
+    VALUES (1, ?, ?, ?, 'done', 200, '{"content-type":"application/json; charset=utf-8"}', ?, ?)`);
+  return { db, save: (path, body, method = 'POST') => {
+    const k = key();
+    insert.run(k, method, path, body === null ? null : Buffer.from(body), Date.now());
+    return k;
+  } };
+}
+
+test('a start does only its earlier database work, and changes no old answer, with a link or without', () => {
+  const { db, save } = older();
+  for (const host of ['', 'http://bot.example.net', 'HTTPS://bot.example.net:8443']) {
+    save(`${host}${C}/google/login`, JSON.stringify(GOOGLE));
+    save(`${host}/api/v1/%63onnect/google/login`, JSON.stringify(GOOGLE));
+    save(`${host}${C}/google/redirects`, `not JSON ${MARK}`);
+    save(`${host}${C}/custom`, JSON.stringify({ id: 'mine', url: 'https://mcp.example.com/x' }));
+    save(`${host}/api/v1/items`, JSON.stringify({ url: 'https://example.com/kept' }));
+  }
+  save(`${C}/google/module`, JSON.stringify({ id: 'google', login: GOOGLE }), 'PUT');
+  save(`${C}/ext/oura/signin`, JSON.stringify(EXT.signin), 'DELETE');
+  save(`${C}/more/oura`, null);
+  const before = rowsOf(db);
+  const sql = [];
+  const watched = new Proxy(db, { get: (d, name) => (name === 'prepare'
+    ? (q) => { sql.push(q); return d.prepare(q); }
+    : typeof d[name] === 'function' ? d[name].bind(d) : d[name]) });
+  new Idempotency({ db: watched });
+  assert.deepEqual(sql, [
+    "DELETE FROM idempotency_keys WHERE state = 'running'",
+    "DELETE FROM idempotency_keys WHERE created_at <= ? OR (state = 'running' AND created_at <= ?)",
+  ]);
+  assert.deepEqual(rowsOf(db), before);
+});
+
+test('an old answer with a link, or that cannot be read, is not given out, also after another restart; nothing runs and no row changes', async () => {
+  const { db, save } = older();
+  const { link, qr, ...shown } = TELEGRAM;       // a link alone, and a code to scan alone, are each enough
+  const old = [
+    ['Google sign-in', GOOGLE], ['Telegram sign-in', TELEGRAM], ['Telegram sign-in', { ...shown, link }],
+    ['Telegram sign-in', { ...shown, qr }], ['WhatsApp page', opens('whatsapp')], ['bot page', opens('bot')],
+    ['engine sign-in (Oura)', { url: LINK }], ['check', { login: GOOGLE }], ['extension sign-in (Oura)', EXT],
+  ].map(([name, body]) => [name, save(WITH_LINK[name][1], JSON.stringify(body))]);
+  old.push(['redirects', save(`${C}/google/redirects`, `not JSON ${MARK}`)]);
+  const before = rowsOf(db);
+  for (let start = 0; start < 2; start++) {
+    const t = signIns({ db });
+    for (const [name, k] of old) for (const x of ['7', '8']) notKept(await t.send(WITH_LINK[name], k, { 'x-device': x }));
+    assert.deepEqual([t.calls, t.idem.memory.size], [[], 0]);
+    assert.deepEqual(rowsOf(db), before);
+    await t.a.close();
+  }
+});
+
+test('an old PUT or DELETE answer with a link is not given out, also after another restart', async () => {
+  for (const [name, body] of [['module switch', { id: 'google', login: GOOGLE }], ['extension change', EXT], ['extension cancel', EXT.signin]]) {
+    const { db, save } = older();
+    const request = WITH_LINK[name];
+    const k = save(request[1], JSON.stringify(body), request[0]);
+    const before = rowsOf(db);
+    for (let start = 0; start < 2; start++) {
+      const t = signIns({ db });
+      for (const x of ['7', '8']) notKept(await t.send(request, k, { 'x-device': x }));
+      assert.deepEqual(t.calls, []);
+      assert.deepEqual(rowsOf(db), before);
+      await t.a.close();
+    }
+  }
+});
+
+test('old answers without a link, and of the owner\'s own servers, are given out as before', async () => {
+  const { db, save } = older();
+  const server = 'https://mcp.example.com/x';
+  const old = [
+    [WITH_LINK['Telegram sign-in'], JSON.stringify(STARTING)],
+    [['POST', `${C}/custom`, { name: 'Mine', url: server }], JSON.stringify({ id: 'mine', url: server })],
+    [['POST', `${C}/more/oura`, { values: {} }], null],
+  ].map(([request, body]) => [request, body, save(request[1], body)]);
+  const before = rowsOf(db);
+  const t = signIns({ db });
+  for (const [request, body, k] of old) {
+    const r = await t.send(request, k);
+    assert.deepEqual([r.statusCode, r.body, r.headers['idempotent-replayed']], [200, body ?? '', 'true']);
+  }
+  assert.deepEqual(t.calls, []);
+  assert.deepEqual(rowsOf(db), before);
+  await t.a.close();
+});
+
+test('when the row itself cannot be read, a retry fails, gives no link and runs nothing', async () => {
+  const { db, save } = older();
+  const k = save(`${C}/google/login`, JSON.stringify(GOOGLE));
+  const broken = new Proxy(db, { get: (d, name) => (name === 'prepare'
+    ? (sql) => { if (/^SELECT (\*|user_id|body)/.test(sql)) throw new Error('invented read error'); return d.prepare(sql); }
+    : typeof d[name] === 'function' ? d[name].bind(d) : d[name]) });
+  const t = signIns({ db: broken });
+  const r = await t.send(WITH_LINK['Google sign-in'], k);
+  assert.deepEqual([r.statusCode, r.body.includes(MARK), t.calls], [500, false, []]);
+  await t.a.close();
+});
+
+test('when two requests finish one key, the last answer replays in every order, as before', () => {
+  const PLAIN = '{"state":"starting"}';
+  const link = (n) => JSON.stringify({ ...GOOGLE, at: n });
+  for (const [first, second] of [[link(1), PLAIN], [PLAIN, link(1)], [link(1), link(2)], [PLAIN, PLAIN]]) {
+    let now = 1_000_000_000_000;
+    const db = openDb(':memory:');
+    const idem = new Idempotency({ db, clock: () => now });
+    const claim = () => idem.begin(1, 'slow', 'POST', `${C}/google/login`);
+    claim();
+    now += TEN_MIN + 1;
+    assert.equal(claim().kind, 'run');
+    for (const body of [first, second]) {
+      idem[body === PLAIN ? 'finish' : 'finishInMemory'](1, 'slow', 200, {}, Buffer.from(body));
+      assert.equal(claim().body.toString(), body);
+    }
+    idem.release(1, 'slow');                     // a 5xx after it changes nothing
+    assert.equal(claim().body.toString(), second);
+    assert.equal(idem.memory.size, second === PLAIN ? 0 : 1);
+    noLink(db);
+    db.close();
+  }
+});
+
+test('an answer that finishes after its row is gone is not given out: the retry runs, as before', () => {
+  const idem = new Idempotency({ db: openDb(':memory:') });
+  const claim = () => idem.begin(1, 'gone', 'POST', `${C}/google/login`);
+  claim();
+  idem.release(1, 'gone');
+  idem.finishInMemory(1, 'gone', 200, {}, Buffer.from(JSON.stringify(GOOGLE)));
+  assert.equal(claim().kind, 'run');
+  assert.equal(idem.memory.size, 0);
+});
+
+test('the memory copy goes with its row, and is not made when the row cannot be saved', async () => {
+  let now = 1_000_000_000_000;
+  const t = signIns({ clock: () => now });
+  const k = key();
+  await t.send(WITH_LINK['Google sign-in'], k);
+  assert.equal(t.idem.memory.size, 1);
+  now += DAY;
+  await t.send(WITH_LINK['Google sign-in'], k);
+  assert.equal(t.calls.length, 2, 'after 24 hours it runs, as before');
+  now += DAY;
+  t.idem.sweep();
+  assert.equal(t.idem.memory.size, 0);
+  t.db.exec("CREATE TRIGGER no_update BEFORE UPDATE ON idempotency_keys BEGIN SELECT RAISE(ABORT, 'full'); END");
+  assert.equal((await t.send(WITH_LINK['Google sign-in'], key())).statusCode, 500);
+  assert.equal(t.idem.memory.size, 0);
+  noLink(t.db);
+  await t.a.close();
+});
+
+test('when two requests finish one key (the first took over 10 minutes), the last answer replays, as before', () => {
+  let now = 1_000_000_000_000;
+  const idem = new Idempotency({ db: openDb(':memory:'), clock: () => now });
+  const claim = () => idem.begin(1, 'slow', 'POST', `${C}/google/login`);
+  assert.equal(claim().kind, 'run');
+  now += TEN_MIN + 1;
+  assert.equal(claim().kind, 'run');
+  idem.finishInMemory(1, 'slow', 200, {}, Buffer.from(JSON.stringify(GOOGLE)));
+  assert.equal(claim().body.toString(), JSON.stringify(GOOGLE));
+  idem.finish(1, 'slow', 200, {}, Buffer.from('{"state":"starting"}'));
+  assert.equal(claim().body.toString(), '{"state":"starting"}');
+  assert.equal(idem.memory.size, 0);
 });

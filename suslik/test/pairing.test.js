@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { openDb, Store } from '../src/db.js';
 import { Auth, OWNER_ID } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
+import { Connect } from '../src/connect.js';
 import { Idempotency } from '../src/idempotency.js';
 import { PAIR_ALPHABET, PairError, Pairing } from '../src/pairing.js';
 import { buildServer, buildInternalServer } from '../src/server.js';
@@ -389,4 +390,133 @@ test('a test account\'s refusal is still saved and replayed as it was', async ()
   assert.deepEqual([again.statusCode, again.body, replayed(again)], [403, first.body, true]);
   assert.equal(codes(db), 0);
   await app.close();
+});
+
+// ── pairing codes and sign-in links together: each route keeps its own rule and its own fixed answer ──
+const CODES = '/api/v1/pair/codes';
+const SIGN_IN = '/api/v1/connect/whatsapp/login';
+const PAGE = 'https://accounts.example.com/invented-sign-in';
+const OLD_LINK = JSON.stringify({ id: 'whatsapp', state: 'open_url', message: '', at: 1, url: PAGE });
+const noSecret = (text, ...parts) => { for (const part of ['ABCDEFGH', PAGE, ...parts]) assert.equal(String(text).includes(part), false); };
+const FIXED = { [CODES]: /Make a new code/, [SIGN_IN]: /start a new sign-in/ };
+
+/** The route's own fixed answer, and nothing of either secret. */
+const fixedFor = (r, url, ...parts) => {
+  notKept(r);
+  assert.match(r.json().error, FIXED[url]);
+  for (const other of Object.keys(FIXED).filter((x) => x !== url)) assert.doesNotMatch(r.json().error, FIXED[other]);
+  noSecret(r.body, ...parts);
+};
+
+/** As start, with the real connect routes over an invented connector. */
+function startBoth (s) {
+  const store = new Store(s.db);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config: s.config });
+  const calls = [];
+  const connect = new Connect({ client: { enabled: true, call: async (method, path) => { calls.push(`${method} ${path}`); return JSON.parse(OLD_LINK); } } });
+  const idem = new Idempotency({ db: s.db });
+  return { calls, idem, app: buildServer({ config: s.config, auth: s.auth, bridge, store, pairing: s.pairing, connect, idempotency: idem }) };
+}
+
+test('a code goes only to its device and a link to any of the owner\'s; neither is given on the other route, saved, or given after a restart', async () => {
+  const s = setup();
+  const [a, b] = owners(s);
+  const t = startBoth(s);
+  const [codeKey, linkKey] = [crypto.randomUUID(), crypto.randomUUID()];
+  const code = await keyed(t.app, a, codeKey);
+  const link = await keyed(t.app, a, linkKey, SIGN_IN);
+  assert.deepEqual([code.statusCode, link.statusCode, link.json().url], [200, 200, PAGE]);
+  const secret = code.json().pair_code;
+
+  const again = await keyed(t.app, a, codeKey);
+  assert.deepEqual([again.statusCode, again.body, replayed(again)], [200, code.body, true]);
+  fixedFor(await keyed(t.app, b, codeKey), CODES, secret);
+  for (const token of [a, b]) {
+    const r = await keyed(t.app, token, linkKey, SIGN_IN);
+    assert.deepEqual([r.statusCode, r.body, replayed(r)], [200, link.body, true]);
+    for (const [k, url] of [[codeKey, SIGN_IN], [linkKey, CODES]]) {      // the same key on the other route
+      const other = await keyed(t.app, token, k, url);
+      assert.equal(other.statusCode, 422);
+      noSecret(other.body, secret);
+    }
+  }
+  assert.deepEqual([...t.idem.memory.values()].map((x) => x.who).sort(), ['account', 'device']);
+  for (const row of rowsOf(s.db)) {
+    assert.equal(row.status, 409);
+    noSecret(`${row.headers}${Buffer.from(row.body)}`, secret);
+  }
+
+  const restarted = startBoth(s);
+  for (const token of [a, b]) {
+    fixedFor(await keyed(restarted.app, token, codeKey), CODES, secret);
+    fixedFor(await keyed(restarted.app, token, linkKey, SIGN_IN), SIGN_IN, secret);
+  }
+  assert.deepEqual([t.calls.length, restarted.calls.length, codes(s.db)], [1, 0, 1]);
+  await restarted.app.close();
+  await t.app.close();
+});
+
+test('old codes and links each get their own fixed answer, also after another restart; other answers are as before, and no row changes', async () => {
+  const s = setup();
+  const tokens = owners(s);
+  const diagnostics = '/api/v1/devices/diagnostics';
+  const plain = '{"id":"whatsapp","state":"starting"}';
+  const secrets = [[CODES, older(s.db)], [CODES, older(s.db, { body: 'not JSON' })],
+    [SIGN_IN, older(s.db, { path: SIGN_IN, body: OLD_LINK })], [SIGN_IN, older(s.db, { path: SIGN_IN, body: 'not JSON' })]];
+  const same = [[SIGN_IN, plain], [diagnostics, OLD_LINK], [diagnostics, 'not JSON']]
+    .map(([path, body]) => [path, body, older(s.db, { path, body })]);
+  const before = rowsOf(s.db);
+  for (let i = 0; i < 2; i++) {
+    const t = startBoth(s);
+    for (const token of tokens) {
+      for (const [url, k] of secrets) fixedFor(await keyed(t.app, token, k, url), url);
+      for (const [url, body, k] of same) {
+        const r = await keyed(t.app, token, k, url);
+        assert.deepEqual([r.statusCode, r.body, replayed(r)], [200, body, true]);
+      }
+    }
+    assert.deepEqual([t.calls, codes(s.db)], [[], 0]);
+    assert.deepEqual(rowsOf(s.db), before);
+    await t.app.close();
+  }
+});
+
+test('a copy in memory with no known rule is given to no one', () => {
+  const { db } = setup();
+  const idem = new Idempotency({ db });
+  for (const [path, finish] of [[CODES, () => idem.finishForDevice(1, 'k', 7, 200, {}, Buffer.from(OLD))],
+    [SIGN_IN, () => idem.finishInMemory(1, 'k', 200, {}, Buffer.from(OLD_LINK))]]) {
+    db.exec('DELETE FROM idempotency_keys');
+    const ask = (device) => idem.begin(1, 'k', 'POST', path, device);
+    assert.equal(ask(7).kind, 'run');
+    finish();
+    assert.equal(ask(7).status, 200);
+    for (const who of [undefined, null, '', 'other']) {
+      idem.memory.set('1 k', { ...idem.memory.get('1 k'), who, deviceId: 7 });
+      for (const device of [7, 8, null]) {
+        const got = ask(device);
+        assert.deepEqual([got.status, got.own], [409, undefined]);
+        noSecret(got.body);
+      }
+    }
+  }
+});
+
+test('when a slow sign-in and a pairing code finish one key, the last answer counts, and no other device gets the code', () => {
+  for (const [last, finish] of [['{"state":"starting"}', 'finish'], [OLD_LINK, 'finishInMemory']]) {
+    const { db, state } = setup();
+    const idem = new Idempotency({ db, clock: () => state.now });
+    assert.equal(idem.begin(1, 'slow', 'POST', SIGN_IN, 8).kind, 'run');
+    state.now += 10 * 60_000 + 1;
+    const ask = (device) => idem.begin(1, 'slow', 'POST', CODES, device);
+    assert.equal(ask(7).kind, 'run');
+    idem.finishForDevice(1, 'slow', 7, 200, {}, Buffer.from(OLD));
+    assert.equal(ask(7).body.toString(), OLD);
+    assert.equal(ask(8).status, 409);
+    noSecret(ask(8).body);
+    idem[finish](1, 'slow', 200, {}, Buffer.from(last));
+    for (const device of [7, 8]) assert.equal(ask(device).body.toString(), last);
+    assert.equal(idem.memory.size, finish === 'finish' ? 0 : 1);
+    db.close();
+  }
 });

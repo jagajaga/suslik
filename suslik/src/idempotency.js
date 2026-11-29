@@ -32,11 +32,41 @@ function holdsCode (status, body) {
   try { return JSON.parse(Buffer.from(body).toString('utf8'))?.pair_code !== undefined; } catch { return true; }
 }
 
+// Connect routes whose answer can show a sign-in (connect.js, connectors.js, extensions.js). Not the owner's own MCP
+// servers: the `url` in their answer is the server's address.
+const SIGN_IN_ROUTE = /^\/api\/v1\/connect\/(?!custom(?:\/|$))/;
+const LINK_NOT_KEPT = Buffer.from(JSON.stringify({
+  error: 'This request was already sent, so nothing ran again. Its answer is no longer kept. To sign in, open Settings ▸ Connections and start a new sign-in.',
+  code: 'answer_not_kept',
+}));
+
+/** An answer of those routes that shows a sign-in's address, link or code to scan; also one that cannot be read. */
+function holdsSignIn (body) {
+  if (body == null) return false;
+  let v;
+  try { v = JSON.parse(Buffer.from(body).toString('utf8')); } catch { return true; }
+  return [v, v?.login, v?.signin?.login].some((x) => x && (typeof x.url === 'string' || typeof x.link === 'string' || x.qr));
+}
+
+/** What to give instead of a saved answer that must not be given out, by the server's own route; null: give the saved one. */
+function fixedInstead (method, route, status, body) {
+  if (method === 'POST' && route === PAIR_CODES_ROUTE) return holdsCode(status, body) ? CODE_NOT_KEPT : null;
+  if (SIGN_IN_ROUTE.test(route || '')) return holdsSignIn(body) ? LINK_NOT_KEPT : null;
+  return null;
+}
+
+/** Who may get a copy in memory again: only its device (a pairing code), or any device of its account (a sign-in). A
+ *  copy that says neither is given to no one. */
+function mayGet (copy, deviceId) {
+  if (copy.who === 'device') return deviceId != null && copy.deviceId === deviceId;
+  return copy.who === 'account';
+}
+
 export class Idempotency {
   constructor ({ db, clock = () => Date.now() }) {
     this.db = db;
     this.clock = clock;
-    this.memory = new Map();        // `${userId} ${key}` -> an answer that is never in the database, and its device
+    this.memory = new Map();        // `${userId} ${key}` -> an answer that is never in the database, and who may get it
     // A key left running by a process that stopped mid-request is no one's now.
     db.prepare("DELETE FROM idempotency_keys WHERE state = 'running'").run();
     this.sweep();
@@ -54,7 +84,7 @@ export class Idempotency {
       if (row.method !== method || row.path !== path) return { kind: 'reused' };
       if (row.state === 'running') return { kind: 'running' };
       const own = this.memory.get(`${userId} ${key}`);
-      if (own && deviceId != null && own.deviceId === deviceId) {
+      if (own && mayGet(own, deviceId)) {
         return { kind: 'replay', own: true, status: own.status, headers: JSON.parse(own.headers), body: Buffer.from(own.body) };
       }
       return { kind: 'replay', status: row.status, headers: JSON.parse(row.headers), body: row.body == null ? null : Buffer.from(row.body) };
@@ -69,13 +99,21 @@ export class Idempotency {
   finish (userId, key, status, headers, body) {
     this.db.prepare("UPDATE idempotency_keys SET state = 'done', status = ?, headers = ?, body = ? WHERE user_id = ? AND key = ?")
       .run(status, JSON.stringify(headers), body == null ? null : body, userId, key);
+    this.memory.delete(`${userId} ${key}`);       // a slow request's older answer never hides this one
   }
 
   /** As finish, for an answer only `deviceId` may get again, and only until this process stops. The database has a
    *  fixed answer, so a retry from another device, or after a restart, runs nothing and gets no code. */
   finishForDevice (userId, key, deviceId, status, headers, body) {
     this.finish(userId, key, 409, NOT_KEPT_HEADERS, CODE_NOT_KEPT);     // first: if it fails, nothing is kept here either
-    this.memory.set(`${userId} ${key}`, { deviceId, status, headers: JSON.stringify(headers), body: Buffer.from(body ?? '') });
+    this.memory.set(`${userId} ${key}`, { who: 'device', deviceId, status, headers: JSON.stringify(headers), body: Buffer.from(body ?? '') });
+  }
+
+  /** As finish, for an answer with a sign-in's link: kept only in this process, for any device of the account. The
+   *  database has a fixed answer, so after a restart a retry runs nothing and gets no link. */
+  finishInMemory (userId, key, status, headers, body) {
+    this.finish(userId, key, 409, NOT_KEPT_HEADERS, LINK_NOT_KEPT);     // first: if it fails, nothing is kept here either
+    this.memory.set(`${userId} ${key}`, { who: 'account', status, headers: JSON.stringify(headers), body: Buffer.from(body) });
   }
 
   /** Frees a key whose request did not get a lasting answer: its retry runs. */
@@ -132,7 +170,9 @@ export function registerIdempotency (app, idem, { sweepEveryMs = SWEEP_EVERY_MS 
     if (body != null && typeof body.pipe === 'function') body = await readAll(body);
     else if (typeof body === 'string') body = Buffer.from(body);
     const kept = Buffer.isBuffer(body) ? body : null;
-    if (req.routeOptions?.url === PAIR_CODES_ROUTE && succeeded(status)) idem.finishForDevice(job.userId, job.key, job.deviceId, status, keptHeaders(reply), kept);
+    const route = req.routeOptions?.url || '';
+    if (route === PAIR_CODES_ROUTE && succeeded(status)) idem.finishForDevice(job.userId, job.key, job.deviceId, status, keptHeaders(reply), kept);
+    else if (SIGN_IN_ROUTE.test(route) && holdsSignIn(kept)) idem.finishInMemory(job.userId, job.key, status, keptHeaders(reply), kept);
     else idem.finish(job.userId, job.key, status, keptHeaders(reply), kept);
     return body;
   });
@@ -158,12 +198,12 @@ export function registerIdempotency (app, idem, { sweepEveryMs = SWEEP_EVERY_MS 
     if (got.kind === 'reused') return reply.code(422).send({ error: 'idempotency_key_reused' });
     if (got.kind === 'running') return reply.code(409).header('retry-after', '1').send({ error: 'idempotency_in_progress' });
     if (got.kind === 'replay') {
-      // a code that an older version saved is never given out; its row stays as it was
-      const old = !got.own && req.method === 'POST' && req.routeOptions?.url === PAIR_CODES_ROUTE && holdsCode(got.status, got.body);
-      reply.code(old ? 409 : got.status);
-      for (const [k, v] of Object.entries(old ? NOT_KEPT_HEADERS : got.headers)) reply.header(k, v);
+      // a code or link that an older version saved is not given out; its row stays as it was
+      const fixed = got.own ? null : fixedInstead(req.method, req.routeOptions?.url, got.status, got.body);
+      reply.code(fixed ? 409 : got.status);
+      for (const [k, v] of Object.entries(fixed ? NOT_KEPT_HEADERS : got.headers)) reply.header(k, v);
       reply.header('idempotent-replayed', 'true');
-      if (old) return reply.send(Buffer.from(CODE_NOT_KEPT));
+      if (fixed) return reply.send(Buffer.from(fixed));
       return reply.send(got.body == null ? undefined : got.body);
     }
     req.idempotency = { userId, key, deviceId, settled: false };

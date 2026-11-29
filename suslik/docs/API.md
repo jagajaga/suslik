@@ -33,8 +33,9 @@ treat `304` as "still fresh" (keep the body, bump its saved-at). A server withou
 
 Any signed-in `POST`, `PUT`, `PATCH` or `DELETE /api/v1/*` (the meetings proxy too) may carry
 `Idempotency-Key: <uuid v4>` (any 1–255 visible ASCII characters; otherwise `400 { error: "bad_idempotency_key" }`).
-The gateway keeps (account, key) → (method, path, status, the answer's headers and body (a pairing code's answer is different: below)) for 24 hours in its database
-(`idempotency_keys`, swept hourly; `src/idempotency.js`):
+The gateway keeps (account, key) → (method, path, status, the answer's headers and body) for 24 hours in its database
+(`idempotency_keys`, swept hourly; `src/idempotency.js`; answers with pairing codes or sign-in links are different, see
+below):
 
 - A retry with the same key, method and path (the query does not count) runs nothing and gets the first answer again,
   with `Idempotent-Replayed: true` (compressed per the retry's own `Accept-Encoding`).
@@ -50,6 +51,14 @@ The gateway keeps (account, key) → (method, path, status, the answer's headers
   Such answers an older version kept get the same 409, from the first start of this version. They stay in the database
   until they expire and are removed as before. To get a
   new code, send a new request with a new key. Never make one automatically.
+- **Sign-in links:** when the answer of a `/api/v1/connect/*` write (not `/connect/custom`) has a sign-in's `url`,
+  `link` or `qr`, the gateway keeps that answer only in memory, for the same time. This includes the public WhatsApp
+  and bot pages. Retries get it as usual until the gateway restarts. After that, a retry with the same key, method and
+  path runs nothing and gets `409 { error, code: "answer_not_kept" }` with `Idempotent-Replayed: true`. Old answers on
+  these routes that have such a link, or can't be read, get the same 409, from the first start of this version. They
+  stay in the database until they expire and are removed as before. Show `error`. Read the sign-in again where there is
+  a route for that (a newer one may be shown), or let the owner start a new one, with a new key. A `more/:id/oauth` or
+  extension `oauth2` link can't be read again. Never start a sign-in automatically.
 
 Apps put a fresh key on every queued action and send the same key on every retry of that action. Keys are per account:
 the same value from another account is its own key. Sign-in, pairing and CI publishing (no account) ignore the header.
