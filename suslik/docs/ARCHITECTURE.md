@@ -88,8 +88,8 @@ secret word) and a 17 MB text file read by path.
 ### New chats, streaming
 
 A new chat is a local draft until its first message: only then is the OpenClaw session
-created, and chats without messages are never listed (empty sessions Suslik created earlier
-are removed hourly). OpenClaw hands a reply's text over in bursts — in this deployment usually
+created, and chats without messages are never listed. Connecting and timers do not
+remove a chat just because it is empty: a device may still hold unsent work for it. OpenClaw hands a reply's text over in bursts — in this deployment usually
 the whole answer at once at the end of generation — so the gateway reveals it to apps a few
 words at a time (`SUSLIK_PACE_MS`, default 40 ms; ~20–45 updates for a long answer), while the
 stored text is complete immediately and the last update carries the final state.

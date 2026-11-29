@@ -154,8 +154,6 @@ if (vault) {
   setInterval(() => vault.reindex().catch((e) => log(`notes: index failed: ${e.message}`)), 5 * 60_000).unref();
 }
 oc.start();
-// New chats that were opened and left empty never got a session; older empty ones are cleaned up.
-setInterval(() => { if (bridge.connected) bridge.cleanupEmptyAppChats().catch(() => {}); }, 3600_000).unref();
 if (config.ai.backfill) {
   namer.startBackfill();
   avatars.startBackfill();

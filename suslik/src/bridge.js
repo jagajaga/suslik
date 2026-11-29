@@ -633,16 +633,6 @@ export class Bridge extends EventEmitter {
     return UNTITLED;
   }
 
-  /** Sessions Suslik created for chats that never got a message: remove them (app chats only). */
-  async cleanupEmptyAppChats () {
-    for (const chat of this.store.chats().filter((c) => c.origin === 'app' && !c.spawned_key && !c.session_key.startsWith('draft:'))) {
-      if (this.store.lastMessage(chat.id)) continue;
-      if (chat.created_at > nowSec() - 3600) continue; // may be in use right now
-      this.log(`removing empty app chat ${chat.id}`);
-      await this.deleteChat(chat.id, chat.user_id, { deleteTranscript: true }).catch((e) => this.log(`cleanup ${chat.id}: ${e.message}`));
-    }
-  }
-
   async onReady () {
     this.emit('status', { connected: true });
     this.subscribed.clear();
@@ -664,7 +654,6 @@ export class Bridge extends EventEmitter {
     }
     // Topics still copied one way (meeting chats from before, failed forks) become the chats' sessions.
     if (this.mirror) await this.mirror.upgradeAll(this).catch((e) => this.log(`telegram mirror: ${e.message}`));
-    await this.cleanupEmptyAppChats();
     // Telegram chats appear with their latest messages without being opened first.
     for (const chat of this.store.chats()) {
       if (!chat.synced) await this.syncChat(chat, chat.spawned_key ? FULL_HISTORY : 60).catch((e) => this.log(`sync ${chat.id}: ${e.message}`));

@@ -149,15 +149,3 @@ test('deleted: stays gone; a thread of a deleted chat is not imported', async ()
   await settle();
   assert.equal(store.chatByKey(other.key), undefined);
 });
-
-test('the hourly cleanup of empty app chats leaves a thread alone', async () => {
-  const { oc, bridge, store } = setup();
-  oc.sessions = [telegramThread(7), thread()];
-  oc.connect();
-  await settle();
-  const chat = store.chatByKey(KEY);
-  store.updateChat(chat.id, { created_at: 1000 });
-  await bridge.cleanupEmptyAppChats();
-  assert.equal(store.chatById(chat.id).deleted, 0);
-  assert.ok(!oc.calls.some((c) => c.method === 'sessions.delete'));
-});
