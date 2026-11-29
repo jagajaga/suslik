@@ -42,7 +42,7 @@ python3 $T waiting                                 # chats waiting for his reply
    `skip:<draft>` → `tgreply.py skip --draft <draft>`.
    `send` checks with suslik-gateway that he really tapped Send on the card showing that exact text, and
    refuses otherwise. It sends once, to that chat only, as him (Telegram shows it as his message).
-5. `python3 {baseDir}/tgreply.py mark-read --chat <chat_id>` marks a chat read, only when he asks.
+5. `python3 {baseDir}/tgreply.py mark-read --chat <chat_id>` marks a chat read, only when his own latest message explicitly names that chat and asks to mark it read. Never on your own, never several chats at once, never after a summary or draft.
    `tgreply.py connection` shows the bot's rights and what to enable in Telegram (Settings → Business →
    Chatbots) when a reply or mark-read is refused. Telegram lets a business bot reply only in chats with an
    incoming message in the last 24 hours.

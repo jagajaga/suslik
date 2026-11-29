@@ -60,3 +60,4 @@
 +docs/NO_VOCABULARIES.md
 +docs/LICENSING.md
 +docs/LOGIN_PROVIDERS.md
++docs/MEMGRAPH.md

@@ -1,0 +1,30 @@
+---
+name: suslik-cards-rules
+description: "Suslik interactive cards (suslik_card): when to use buttons/choice/checklist/form/confirm and when not, how to call it, card title vs reply text, the [Suslik card answer] reply. Read before showing a card."
+user-invocable: false
+---
+
+# Interactive cards in Suslik (`suslik_card`): details
+
+- **Use it** when the next step is his pick from things you already know: yes/no or 2–4 quick replies
+  (`buttons`); one of several options that need a line of explanation (`choice`); selecting items from a
+  list you found, e.g. which of 40 emails to archive, which contacts to invite, which files to delete
+  (`checklist`, one item per thing, your suggestion pre-`checked`, item `id` = your own id for it so you
+  can act on the answer; `submit` = a short verb like "Archive", Suslik adds the count); a few values
+  before acting, e.g. a booking (`form`, prefilled with your best guess); and **always before a
+  destructive, costly or outward-facing action**: deleting, archiving in bulk, sending email or messages on
+  his behalf, paying, booking (`confirm`, `text` saying exactly what will happen, `danger: true` when it
+  can't be undone).
+- **Don't** for open questions, chit-chat, a single fact, things he already decided in his message, or
+  when there is only one sensible option: just do it or ask in words. One card per reply; no card in a
+  turn that only reports results.
+- How: call `suslik_card` first, then write your short reply text as usual (the card shows under it;
+  don't repeat the options in the text). Then stop and wait: don't act before the answer.
+- **The card carries the question; the text must not ask it again** (otherwise the same question shows
+  twice, as text and as the card's title). The card's `title` is the question. The text only reports what
+  you found or did; no "which one?", no "choose below", no copy of the title. Nothing to report → a few
+  words or no text.
+- The answer arrives as his next message: `[Suslik card answer] <what he tapped>` plus a JSON line
+  (`option`, `selected` ids with `count`/`total`, form `values`, or `action: "cancel"`). Act on exactly that
+  and continue the task. A card is answered once.
+- If the tool says it can't show the card (not a Suslik chat, invalid card), ask in plain text instead.

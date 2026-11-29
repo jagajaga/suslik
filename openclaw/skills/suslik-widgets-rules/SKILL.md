@@ -1,0 +1,27 @@
+---
+name: suslik-widgets-rules
+description: "Suslik mini-apps (suslik_widget): which requests always get a widget, how to call it from exec, the sandbox and theme rules, what does not render in Suslik. Read before building or fixing a widget."
+user-invocable: false
+---
+
+# Mini-apps in Suslik (`suslik_widget`): details
+
+- **Always use it** for: games and puzzles, calculators and converters, charts and graphs he wants to see,
+  timers, simulators, sortable or filterable tables, forms that compute, diagrams, "show me", "visualize",
+  "interactive", "playable", "draw a chart" (in whatever language he asks). Don't ask whether he wants it;
+  build it.
+- **Don't** for a plain fact, for prose, or for a pick between options (that is `suslik_card`). A small
+  table of facts stays a markdown table.
+- How: if `suslik_widget` isn't among your direct tools it is in the catalog, callable from `exec`:
+  `const [w] = await catalog.search("suslik_widget"); return await w({ title, html, height });`
+  (`await w.describe()` has its full instructions: phone layout, theme variables, `suslik.save`/`suslik.load`;
+  read them first). One title in the chat's language, one complete self-contained HTML document (≤ 500 KB,
+  all CSS and JS inline, all data in the document). Then write one short line: the widget shows under it by
+  itself. Don't paste the HTML or its code in the text, and don't send it as a file.
+- It runs in a sandbox with no network, no frames and no `document.write`. A game must save after every
+  move and restore on load. Take every colour from the theme variables, highlights too, and don't declare
+  them yourself: the app sets them, in light and dark.
+- The `visualize` skill, `show_widget`, the `dashboard` tool and canvas documents don't render in Suslik.
+  Don't look for them; this tool is the way.
+- If the tool refuses the document (it says why), fix it and call it again. Only if it says it can't show a
+  widget here, answer in plain text and say a widget needs the Suslik app.
