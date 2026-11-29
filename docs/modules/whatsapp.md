@@ -56,8 +56,11 @@ Without module `media` the import is text only.
 Things to know: WhatsApp keeps only recent media in its backup, so most old media messages
 render as "(missing)". The job fails (and the health monitor tells you) when the backup on
 Drive is more than 48 hours newer than the newest imported message (`WHATSAPP_STALE_HOURS`).
-The import removes chat folders under `vault/WhatsApp/` that are not in the backup, including
-ones made by the export adapter. WhatsApp notes are searched by the assistant but are not
+The import cleans up old notes and chat folders under `vault/WhatsApp/`, but only deletes files
+that start like its own notes. One other file keeps a whole old folder, so old text can stay.
+Your own notes that start differently stay, and so do the export adapter's. **A note of the
+import that you edited can still be deleted or replaced**: see "Read-only, and what is deleted"
+in docs/VAULT_FORMAT.md. WhatsApp notes are searched by the assistant but are not
 fed into the knowledge graph yet.
 
 ## Checked by the install test (`E2E_FULL=1`)

@@ -12,15 +12,18 @@ structure/format as the Telegram backup (telegram-backup/bin/build-vault.py):
 slug = chat name with spaces→underscores. Notes are OLDEST-FIRST with YAML frontmatter, blocks of
 `**YYYY-MM-DD HH:MM · Sender**` and `![label](S3-url)` media embeds. Number-only senders/chat titles
 are replaced with Google-contact names (--contacts). Also writes data sidecar whatsapp-messages.jsonl
-(on the data volume) for the post-backfill graph feeder. STDLIB only. Idempotent (clean per-chat regen).
+(on the data volume) for the post-backfill graph feeder. STDLIB only. Idempotent; cleanup only
+deletes files that start like a note write_note() writes (is_job_note).
 """
 import argparse
 import base64
+import errno
 import hashlib
 import hmac
 import json
 import os
 import re
+import stat
 import sys
 import unicodedata
 import urllib.parse
@@ -275,9 +278,50 @@ def write_note(path: str, name: str, title: str, ctype: str, chat_id: str, msgs:
         f.write(content)
 
 
+# How every note write_note() writes starts: its whole header, then the first message. The title is the alias,
+# plus the year in a yearly note. A name goes in as it is (quotes, line breaks, any length). chat_id is the part
+# of the JID before "@", which is not always digits ("111-222", "status"). A chat export (import-export.py)
+# always has a `source:` line, so it never matches. This shows the format, not who wrote the file.
+JOB_NOTE = re.compile(
+    rb'---\ntags: \[whatsapp\]\naliases: \["(.*?)"\]\n'
+    rb'chat_id: [^@\s"\'\[\]]*\n---\n\n'
+    rb'# \1(?: \((?:0|[1-9][0-9]{0,3})\))?\n\n'
+    rb'> WhatsApp \xc2\xb7 (?:private|group) \xc2\xb7 [1-9][0-9]* messages \xc2\xb7 oldest first\n\n\*\*',
+    re.DOTALL)
+
+
+def _version(st: os.stat_result) -> tuple:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def is_job_note(name: str, dir_fd: int | None = None) -> bool:
+    """Whether `name` (in the open folder `dir_fd`, if given) is a regular file, not a link, that starts like
+    a note of this job and did not change during the check. False when it can't be read. Line endings count
+    as in write_note(), which leaves a note alone when only they differ. Edits below the start don't matter."""
+    try:
+        if not stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+            return False
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                return False
+            with open(fd, "rb", closefd=False) as f:
+                data = f.read()
+            after = os.fstat(fd)
+            if not JOB_NOTE.match(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")):
+                return False
+            named = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            return _version(before) == _version(after) == _version(named)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def write_chat(recs: list[dict], base: str | None = None) -> int:
     """Write one chat's folder of notes (single file, or per-year when over the threshold).
-    Idempotent: unchanged files keep their mtime; stale files (after a re-split or rename) are removed."""
+    Idempotent: unchanged files keep their mtime; this job's stale notes (after a re-split) are removed."""
     import glob as _glob
     name = recs[0]["chat"]
     ctype = recs[0]["chat_type"]
@@ -300,18 +344,53 @@ def write_chat(recs: list[dict], base: str | None = None) -> int:
 
     for path, (title, ms) in targets.items():
         write_note(path, name, title, ctype, chat_id, ms)
-    # remove only this slug's STALE notes (e.g. a chat that re-split, or was renamed)
+    # remove only this slug's STALE notes (e.g. a chat that re-split) that start like this job's
     for old in (_glob.glob(os.path.join(note_dir, _glob.escape(slug) + ".md"))
                 + _glob.glob(os.path.join(note_dir, _glob.escape(slug) + " (*).md"))):
-        if old not in targets:
+        if old in targets:
+            continue
+        if is_job_note(old):
             os.remove(old)
+        elif os.path.isdir(old) and not os.path.islink(old):    # still stops the run, as os.remove() would
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), old)
     return len(targets)
+
+
+def prune_folder(folder: str) -> bool:
+    """Delete a chat folder if EVERY entry is a note of this job (is_job_note), else keep all of it. Works in
+    the opened folder, so swapping its path can't move a delete elsewhere; never enters a subfolder or
+    follows a link. Each note is checked again right before its delete; if that fails, the rest stays. Only
+    an empty folder is removed. True when it is gone; a real delete error stops the run."""
+    if os.path.islink(folder):
+        raise OSError("Cannot call rmtree on a symbolic link")       # still stops the run, as rmtree() would
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        names = os.listdir(fd)
+        if not names or not all(n.endswith(".md") and is_job_note(n, fd) for n in names):
+            return False
+        for n in names:
+            if not is_job_note(n, fd):
+                return False
+            os.unlink(n, dir_fd=fd)
+        opened, named = os.fstat(fd), os.lstat(folder)
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            return False                                 # another folder (or a link) is there now
+        try:
+            os.rmdir(folder)
+        except OSError as e:
+            if e.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            return False                                 # a file was added meanwhile
+        return True
+    finally:
+        os.close(fd)
 
 
 def prune_orphans(kept_slugs: set[str], base: str | None = None) -> int:
     """Remove chat folders under WhatsApp/ that aren't in THIS run (e.g. a chat renamed number→name
     when a Google contact was saved). Heavily guarded: no-op on an empty run; only inside the
-    WhatsApp/ dir; only folders containing solely our .md notes (anything else is left + flagged)."""
+    WhatsApp/ dir; only folders where every entry starts like a note of this job (prune_folder). Others
+    are left: by name when an entry isn't *.md, else only counted."""
     if not kept_slugs:
         return 0
     root = os.path.realpath(OUT_MD_DIR)
@@ -320,18 +399,21 @@ def prune_orphans(kept_slugs: set[str], base: str | None = None) -> int:
         return 0
     if base != root and (os.path.dirname(base) != root or not os.path.basename(base).startswith("+")):
         return 0                                         # only WhatsApp/ itself or WhatsApp/+<number>/
-    import shutil
-    removed = 0
+    removed = kept = 0
     for entry in os.listdir(base):
         d = os.path.join(base, entry)
         if not os.path.isdir(d) or entry in kept_slugs:
             continue
         contents = os.listdir(d)
         if contents and all(f.endswith(".md") for f in contents):
-            shutil.rmtree(d)
-            removed += 1
+            if prune_folder(d):
+                removed += 1
+            else:
+                kept += 1
         else:
             print(f"  ~ prune: keeping non-note folder {entry!r}", file=sys.stderr)
+    if kept:                                             # no names: they can be somebody's own folders
+        print(f"  ~ prune: kept {kept} folder(s) with files not recognised as this job's", file=sys.stderr)
     return removed
 
 
@@ -368,8 +450,9 @@ def main() -> None:
     ap.add_argument("--media-base-url", default="")
     ap.add_argument("--contacts", default="")
     ap.add_argument("--prune", action="store_true",
-                    help="remove WhatsApp/ chat folders not in this (FULL) render — keeps it tidy "
-                         "after number→name renames. Only safe on a complete render.")
+                    help="remove WhatsApp/ chat folders not in this (FULL) render when every file in them "
+                         "starts like a note of this job (text added below that start doesn't protect "
+                         "it). Only use it on a complete render.")
     ap.add_argument("--primary", default=os.environ.get("WHATSAPP_PRIMARY", ""),
                     help="account (number) whose chats live directly under WhatsApp/; others go to "
                          "WhatsApp/+<number>/. Default: the first input's account.")
@@ -386,7 +469,7 @@ def main() -> None:
     for r in recs:
         # group by destination folder slug, NOT by r["jid"]: a contact with multiple numbers
         # (or a group migrated to a new JID) maps to ONE folder. Grouping by jid made each
-        # number a separate write_chat on the same slug, whose clean-regen os.remove() wiped
+        # number a separate write_chat on the same slug, whose stale-note cleanup wiped
         # the other number's exclusive year files (e.g. Anta's 2016 under an old number).
         by_chat[(account_dir(r["account"], primary), slugify(r["chat"]))].append(r)
     media_n = sum(1 for r in recs if r["media"])

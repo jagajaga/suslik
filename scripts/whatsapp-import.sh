@@ -132,8 +132,8 @@ done
 [ ${#INPUTS[@]} -gt 0 ] || { echo "no result.json produced" >&2; exit 1; }
 # No --media-base-url: media links come ONLY from proxy mode (checked above). Without it the renderer
 # would fall back to public S3 URLs; with no base it marks media "(missing)" instead.
-# --prune: this is always a FULL render of every number, so orphan folders (from number→name
-# renames) are safe to remove and keep the vault tidy.
+# --prune: remove chat folders this render didn't write (e.g. after number→name renames), only when every
+# file in them starts like a note of this job. Not proof that every number was read, or that no note was edited.
 PRIMARY="${WHATSAPP_PRIMARY:-${WHATSAPP_NUMBERS%% *}}"     # its notes stay at WhatsApp/<chat>/
 python3 scripts/whatsapp-render.py "${INPUTS[@]}" --primary "$PRIMARY" --prune \
   $([ -f "$CONTACTS" ] && echo "--contacts $CONTACTS")

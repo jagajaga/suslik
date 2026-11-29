@@ -186,12 +186,50 @@ The view
 members; docs/modules/whatsapp.md). The proactive jobs and the health check read the sidecar
 `whatsapp-importer/data/whatsapp-messages.jsonl`, which only `whatsapp-render.py` writes.
 
-**Read-only, and a deletion to know about.** `scripts/whatsapp-import.sh` runs
-`whatsapp-render.py --prune` on every run: it rewrites `<slug>.md` / `<slug> (YYYY).md` of
-every chat in the backup and **removes every folder under `WhatsApp/` that is not in the
-backup and holds only `.md` files**. A chat you imported from an export and that is not in the
-Google Drive backup is deleted by the next run of the `whatsapp` module. Keep the export, or do
-not switch that module on over imported chats.
+**Read-only, and what is deleted.** `scripts/whatsapp-import.sh` runs `whatsapp-render.py
+--prune` on every run. It rewrites the `<slug>.md` / `<slug> (YYYY).md` notes of the chats it
+reads. **Your edits to them, and other files at those paths, can be replaced, also through
+links.** Cleanup deletes only regular files that start like a note of this job: its whole
+header (see above), then the `**` of the first message. Line endings don't matter for that.
+
+- In a chat's folder: old `<slug>.md` and `<slug> (…).md` files that start like that. A link,
+  or any other file, stays. A folder with such a name still stops the run.
+- A chat folder this run did not write: deleted only if **every** entry is such a file, and
+  never through a link. Otherwise the whole folder stays, with the job's own notes in it.
+  Cleanup doesn't go into subfolders, also not one named `*.md`. If a later check fails, the
+  files that are left stay. A linked chat folder still stops the run.
+- Your own notes that don't start like that stay, and so do the notes `import-export.py`
+  writes (they have a `source:` line). Text between the header and the first message keeps a
+  note only if it doesn't start with `**`. No other added text is checked for.
+
+This is not a promise that notes or edits are safe:
+
+- **A note of this job that you edited can still be deleted if its start still matches.** So
+  can a matching copy, or any other file that starts the same: the start shows the format, not
+  who wrote it. This also happens when a chat is missing from what the run read, or a name
+  lookup failed.
+- **A kept note can be deleted by a later cleanup**, for example after you move your own file
+  out of its folder, if it still passes the checks. An edit to that note that is only on a
+  device or in sync can then be lost, even though the old cleanup would already have deleted
+  the old note.
+- **After an error.** The old cleanup could stop the run when it could not delete a stale note
+  or an old folder. If that note or folder is now kept, its delete is not tried, and the run
+  can go on to later cleanup. Every file it deletes must still pass the check, and a real
+  delete error still stops the run.
+- A file can change after its last check. Sync passes deletions on, also when a newer edit has
+  not reached the server. On a disk that ignores case, a rename that only changes case can
+  still delete the new notes.
+- Notes in other formats stay: cut-short notes, changed headers, and ids with spaces, line
+  breaks, quotes or square brackets. The check covers the formats in this repository's history;
+  earlier ones are not known.
+- **Old text can stay**, also in the job's notes beside your own or imported ones. Search, sync,
+  backups, AI features and the graph page can use it. On setups that run the WhatsApp graph
+  feeder, it can also send that old text to a model and the graph, repeat it, or skip newer
+  messages.
+- A file that is not `.md` in a kept folder, such as a photo in a subfolder, can make every
+  import fail at its check, which can hide a later message. The file is never deleted; move it
+  out yourself.
+- An older version of the renderer deletes as it did before.
 
 ## Gmail
 
@@ -586,4 +624,5 @@ deletes, and never rewrites a note it did not create (a live backup's note gets 
 `<slug>-Import.md` beside it instead). Import the oldest history first, or all of it before the
 first feeder run: see "Watermark" under [Telegram](#telegram). If you later switch on the live
 `telegram` module, its daily run replaces `<slug>.md` with its own, complete render; the live
-`whatsapp` module removes imported chats that are not in its backup (see [WhatsApp](#whatsapp)).
+`whatsapp` module doesn't delete the notes this tool writes, but it replaces an imported
+`<slug>.md` at the path of a chat it writes (see [WhatsApp](#whatsapp)).
