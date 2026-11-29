@@ -124,9 +124,82 @@ def _rpc_answer(raw: str) -> dict:
     raise ValueError("no JSON-RPC answer")
 
 
+# Where urllib would connect for a full URL, split as urllib splits it. Anything else in the host (user info, %, \,
+# non-ASCII) is unclear, so it doesn't match.
+ORIGIN_RE = re.compile(r"(https?)://(?:\[([0-9a-f:.]+)\]|([a-z0-9._-]+))(?::([0-9]{0,5}))?(?=[/?#]|\Z)", re.I | re.A)
+MOVED = ("This server sent Suslik to another address. Suslik didn't send your key there. "
+         "If you trust that address, add it directly.")
+UNREADABLE = "The server's answer could not be read"
+
+
+def _origin(url: str) -> tuple | None:
+    """(scheme, host, port) of an address, or None when they aren't clear. An empty port is the default one, as for
+    urllib; an IPv6 address is its bytes; a name is compared as text (xn-- and a last dot too)."""
+    m = ORIGIN_RE.match(url)
+    if not m:
+        return None
+    scheme = m[1].lower()
+    port = int(m[4]) if m[4] else 443 if scheme == "https" else 80
+    try:
+        host = ipaddress.IPv6Address(m[2]).packed if m[2] else m[3].lower()
+    except ValueError:
+        return None
+    return (scheme, host, port) if 0 < port < 65536 else None
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows redirects as urllib does, for one request. The owner's headers go only to the same scheme, host and
+    port; when that isn't clear, they don't go. The session id never goes to another address that isn't https.
+    What is dropped stays dropped: each request is made from the one before it."""
+
+    def __init__(self, headers: dict):
+        self.names = [name.capitalize() for name in headers]        # as urllib keeps them
+        self.dropped = False
+        self.plain = False
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        if new.type != "https":
+            self.plain = True
+        there = _origin(new.full_url)                               # not req.host: a proxy changes it
+        if there is None or there != _origin(req.full_url):
+            for name in self.names:
+                if new.has_header(name):
+                    new.remove_header(name)
+                    self.dropped = True
+            if new.type != "https":
+                new.remove_header("Mcp-session-id")
+        return new
+
+
+def _next_session(url: str, final: str, sid: str | None, session: str) -> str:
+    """The session id for the next request: the answer's `sid`, when it came from the owner's address or both
+    addresses are https. Otherwise the one there was."""
+    here = _origin(url)
+    if not sid or here is not None and here == _origin(final):
+        return sid or session
+    return sid if all(u.lower().startswith("https://") for u in (url, final)) else session
+
+
+def _can_add(url: str, final: str) -> bool:
+    """Whether `final` is another address, and one the owner could add: the same checks as add_custom."""
+    try:
+        host, _, _ = split_url(final)
+    except (Refused, ValueError):
+        return False
+    if _origin(final) in (None, _origin(url)):
+        return False
+    found = resolve(host)
+    return bool(found) and all(public_address(a) for a in found)
+
+
 def probe_mcp(url: str, headers: dict, timeout: float = PROBE_TIMEOUT_S) -> list[str]:
     """The tool names an MCP server (streamable HTTP) lists, asked as the gateway would: initialize, then tools/list.
-    Raises Refused 422 with a sentence for the owner that never contains a header value."""
+    `headers` (the owner's) go only to the address's own scheme, host and port (_Redirects).
+    Raises Refused 422 with a sentence for the owner that never contains a header value or an address, or 502 with a
+    fixed one when the answer can't be read: the gateway keeps no 5xx for a retry with the same Idempotency-Key."""
     session = ""
 
     def post(body: dict) -> tuple[dict | None, str]:
@@ -134,9 +207,17 @@ def probe_mcp(url: str, headers: dict, timeout: float = PROBE_TIMEOUT_S) -> list
         if session:
             h["Mcp-Session-Id"] = session
         req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=h, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            sid = r.headers.get("Mcp-Session-Id") or session
-            raw = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        redirects = _Redirects(headers)
+        try:
+            with urllib.request.build_opener(redirects).open(req, timeout=timeout) as r:
+                sid = _next_session(url, r.geturl(), r.headers.get("Mcp-Session-Id"), session)
+                if redirects.plain:             # an id from a path with an http step isn't used, wherever it ended
+                    sid = session
+                raw = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403) and redirects.dropped and body["method"] == "initialize" and _can_add(url, e.url):
+                raise Refused(422, "refused", MOVED) from None
+            raise
         return (_rpc_answer(raw) if "id" in body else None), sid
 
     try:
@@ -168,6 +249,8 @@ def probe_mcp(url: str, headers: dict, timeout: float = PROBE_TIMEOUT_S) -> list
         raise Refused(422, "unreachable", f"Could not reach the server ({why})") from None
     except (ValueError, OSError):
         raise Refused(422, "not_mcp", "The server's answer is not MCP") from None
+    except Exception:               # uncaught, its text would be logged
+        raise Refused(502, "connector_error", UNREADABLE) from None
 
 
 # Runs inside the gateway's container: the path the assistant takes (gateway → proxy → server). Prints the tool names

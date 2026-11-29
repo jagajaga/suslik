@@ -4,7 +4,9 @@ servers, without Docker, Slack or Garmin. What must hold: a key or password goes
 else (not the answer, the log, the route or the assistant's config); the assistant gets an MCP entry naming only the
 connectors proxy; an address that is not a public https server is refused before anything is written; a failed step
 leaves nothing behind."""
+import http.client
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -368,6 +370,420 @@ def test_probe_of_nothing_listening():
     with pytest.raises(M.Refused) as e:
         M.probe_mcp("http://127.0.0.1:9/mcp", {}, timeout=2)
     assert e.value.code == "unreachable"
+
+
+# A redirect: the probe follows it as before, but a key stays at the owner's address.
+
+KEY = {"X-Api-Key": "made-up-key"}
+STEPS = ["initialize", "notifications/initialized", "tools/list"]
+
+
+def mcp_result(step):
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "a_tool"}]} if step == "tools/list" else {}})
+
+
+class Local(BaseHTTPRequestHandler):
+    """A local server: `server.routes` has (status, headers, body) by step (a POST's method) or path (a GET)."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        step = json.loads(self.rfile.read(n))["method"] if self.command == "POST" else ""
+        self.server.seen.append((self.command, step or self.path, dict(self.headers.items()), n))
+        status, headers, body = self.server.routes.get(step or self.path) or (200, {}, mcp_result(step or self.path[1:]))
+        need = self.server.need
+        if need and not any(self.headers.get(k) == v for k, v in need.items()):
+            status, headers, body = 401, {}, ""
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("content-length", str(len(body.encode())))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    do_GET = do_POST
+
+
+@pytest.fixture
+def local():
+    made = []
+
+    def start(need=None):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Local)
+        srv.routes, srv.seen, srv.need = {}, [], need
+        srv.base = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        made.append(srv)
+        return srv
+    yield start
+    for srv in made:
+        srv.shutdown()
+        srv.server_close()
+
+
+def sent(srv, value="made-up-key"):
+    """Which of a server's requests had `value` anywhere in their headers."""
+    return [any(value in v for v in headers.values()) for _, _, headers, _ in srv.seen]
+
+
+@pytest.mark.parametrize("code", [301, 302, 303])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_redirect_to_another_address_is_followed_without_the_key(local, code, step):
+    a, b = local(need=KEY), local()
+    a.routes[step] = (code, {"Location": f"{b.base}/{step}"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5) == ["a_tool"]
+    assert [(m, what, n) for m, what, _, n in b.seen] == [("GET", f"/{step}", 0)] and sent(b) == [False]
+    assert [what for _, what, _, _ in a.seen] == STEPS and sent(a) == [True] * 3       # each step starts with it
+
+
+@pytest.mark.parametrize("name", ["Authorization", "x-api-key", "X-API-KEY", "User-Agent", "Api-Token"])
+def test_every_header_the_owner_added_stays(local, name):
+    a, b = local(), local()
+    a.routes["tools/list"] = (302, {"Location": f"{b.base}/tools/list"}, "")
+    headers = {name: "made-up-key", "X-Second": "made-up-key-2"}
+    assert M.probe_mcp(f"{a.base}/mcp", headers, timeout=5) == ["a_tool"]
+    assert sent(b) == [False] and sent(a) == [True] * 3 and sent(a, "made-up-key-2") == [True] * 3
+
+
+@pytest.mark.parametrize("code", [301, 302, 303])
+@pytest.mark.parametrize("whole", [True, False])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_redirect_at_the_same_address_keeps_the_key(local, code, whole, step):
+    a = local(need=KEY)
+    a.routes[step] = (code, {"Location": (a.base if whole else "") + f"/{step}"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5) == ["a_tool"]
+    assert len(a.seen) == 4 and sent(a) == [True] * 4
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_dropped_key_does_not_come_back_in_the_same_step(local, step):
+    a, b = local(), local()
+    a.routes[step] = (302, {"Location": f"{b.base}/there"}, "")
+    b.routes["/there"] = (302, {"Location": f"{a.base}/{step}"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5) == ["a_tool"]
+    assert sent(b) == [False]
+    assert [s for s, (m, _, _, _) in zip(sent(a), a.seen) if m == "GET"] == [False]
+    assert [s for s, (m, _, _, _) in zip(sent(a), a.seen) if m == "POST"] == [True] * 3
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_without_a_key_a_redirect_works_as_before(local, step):
+    a, b = local(), local()
+    a.routes[step] = (303, {"Location": f"{b.base}/{step}"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", {}, timeout=5) == ["a_tool"] and len(b.seen) == 1
+
+
+@pytest.mark.parametrize("code", [307, 308])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_redirect_that_keeps_the_post_is_still_refused(local, code, step):
+    a, b = local(), local()
+    a.routes[step] = (code, {"Location": f"{b.base}/{step}"}, "")
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5)
+    assert f"HTTP {code}" in str(e.value) and b.seen == []
+
+
+def test_a_redirect_loop_still_ends(local):
+    a = local()
+    a.routes["initialize"] = a.routes["/again"] = (302, {"Location": "/again"}, "")
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5)
+    assert "HTTP 302" in str(e.value) and 1 < len(a.seen) < 15
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_server_that_needs_the_key_at_the_other_address_is_refused(local, step):
+    """The accepted limit. For the notification too: a server is never added on an error it got before."""
+    a, b = local(), local(need=KEY)
+    a.routes[step] = (302, {"Location": f"{b.base}/{step}"}, "")
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5)
+    assert e.value.code == "refused" and str(e.value) != M.MOVED and sent(b) == [False]    # http can't be added
+    assert "127.0.0.1" not in str(e.value) and "made-up-key" not in str(e.value)
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_an_error_of_the_notification_still_counts(local, status):
+    a, b = local(), local()
+    a.routes[STEPS[1]] = (302, {"Location": f"{b.base}/there"}, "")
+    b.routes["/there"] = (status, {}, "")
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5)
+    assert f"HTTP {status}" in str(e.value) and [what for _, what, _, _ in a.seen] == STEPS[:2]
+
+
+MALFORMED = ["http://someone:made-up-key@127.0.0.1/mcp", "http://127.0.0.1:made-up-key/mcp"]
+
+
+@pytest.mark.parametrize("where", MALFORMED)
+def test_a_malformed_redirect_is_an_answer_that_shows_none_of_it(local, where):
+    a = local()
+    a.routes["initialize"] = (302, {"Location": where}, "")
+    with pytest.raises(M.Refused) as e:             # anything else would be printed by the connector's server
+        M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5)
+    assert (e.value.status, e.value.code, str(e.value)) == (502, "connector_error", "The server's answer could not be read")
+    assert len(a.seen) == 1
+
+
+@pytest.mark.parametrize("where", MALFORMED)
+@pytest.mark.parametrize("step", STEPS)
+def test_a_malformed_redirect_is_in_no_log_or_answer_of_the_connector(conn, host, local, capfd, where, step):
+    """Through the connector's own server, which prints whatever its handler doesn't catch."""
+    a = local()
+    a.routes[step] = (302, {"Location": where}, "")
+    host.probe_mcp = lambda url, headers: M.probe_mcp(f"{a.base}/mcp", headers, timeout=5)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = {"name": "Linear", "url": "https://mcp.example.com/mcp", "header": "X-Api-Key", "value": "made-up-key"}
+    ask = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+    try:
+        ask.request("POST", "/v1/custom", json.dumps(body), {"authorization": "Bearer t0ken"})
+        try:
+            r = ask.getresponse()
+            got = (r.status, r.read().decode())
+        except http.client.RemoteDisconnected:
+            got = (0, "")
+    finally:
+        ask.close()
+        srv.shutdown()
+        srv.server_close()
+    out, err = capfd.readouterr()
+    for text in (out, err, *conn.logs, got[1]):
+        assert not [word for word in ("made-up", "someone", "127.0.0.1", "Traceback") if word in text]
+    assert got[0] == 502
+    assert json.loads(got[1]) == {"error": "The server's answer could not be read", "code": "connector_error"}
+    assert conn.more.customs() == [] and gateway_calls(host) == []              # nothing was added: a retry repeats no add
+
+
+def test_the_session_id_stays_off_other_http_addresses(local):
+    a, b = local(), local()
+    a.routes["initialize"] = (200, {"Mcp-Session-Id": "made-up-session"}, mcp_result("initialize"))
+    a.routes["tools/list"] = (303, {"Location": f"{b.base}/there"}, "")
+    b.routes["/there"] = (302, {"Location": f"{a.base}/tools/list"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", {}, timeout=5) == ["a_tool"]
+    assert sent(b, "made-up-session") == [False] and sent(a, "made-up-session") == [False, True, True, False]
+
+
+def test_the_session_id_stays_at_the_same_address(local):
+    a = local()
+    a.routes["initialize"] = (200, {"Mcp-Session-Id": "made-up-session"}, mcp_result("initialize"))
+    a.routes["tools/list"] = (303, {"Location": "/tools/list"}, "")
+    assert M.probe_mcp(f"{a.base}/mcp", {}, timeout=5) == ["a_tool"]
+    assert sent(a, "made-up-session") == [False, True, True, True]
+
+
+def test_a_session_id_from_another_http_address_is_not_used(local):
+    a, b = local(), local()
+    a.routes["initialize"] = (303, {"Location": f"{b.base}/there"}, "")
+    b.routes["/there"] = (200, {"Mcp-Session-Id": "made-up-session"}, mcp_result("initialize"))
+    assert M.probe_mcp(f"{a.base}/mcp", KEY, timeout=5) == ["a_tool"]
+    assert sent(a, "made-up-session") == [False] * 3
+
+
+@pytest.mark.parametrize("final, used", [
+    ("https://mcp.example.com/other", True), ("https://MCP.example.com:443/", True),
+    ("https://other.example.com/", True), ("HTTPS://other.example.com/", True), ("https://mcp.example.com:8443/", True),
+    ("http://mcp.example.com/", False), ("http://other.example.com/", False), ("http://mcp.example.com:443/", False)])
+def test_which_session_id_is_used_next(final, used):
+    assert M._next_session("https://mcp.example.com/mcp", final, "new", "old") == ("new" if used else "old")
+    assert M._next_session("https://mcp.example.com/mcp", final, None, "old") == "old"
+
+
+def redirected(start, *hops):
+    """The request after `hops`, made as urllib makes it, with nothing sent; and the handler."""
+    handler = M._Redirects(KEY)
+    req = M.urllib.request.Request(start, data=b"{}", headers={**KEY, "Mcp-Session-Id": "made-up-session"}, method="POST")
+    for hop in hops:
+        req = handler.redirect_request(req, None, 302, "", {}, hop)
+    return req, handler
+
+
+START = "https://mcp.example.com/mcp"
+
+
+@pytest.mark.parametrize("start, to", [
+    (START, "https://mcp.example.com/other?x=1#y"), (START, "HTTPS://MCP.Example.COM/mcp"),
+    (START, "https://mcp.example.com:443/"), (START, "https://mcp.example.com:/"), (START, "https://mcp.example.com"),
+    ("https://mcp.example.com:8443/", "https://mcp.example.com:8443/x"),
+    ("https://xn--mnchen-3ya.example/", "https://XN--MNCHEN-3YA.example/x"),
+    ("https://mcp.example.com./", "https://mcp.example.com./x"),
+    ("https://[2001:db8::1]/", "https://[2001:0DB8:0:0:0:0:0:1]:443/")])
+def test_the_same_address_in_another_spelling_keeps_both(start, to):
+    req, handler = redirected(start, to)
+    assert req.get_header("X-api-key") == "made-up-key" and not handler.dropped
+    assert req.get_header("Mcp-session-id") == "made-up-session"
+
+
+@pytest.mark.parametrize("to", [
+    "https://other.example.com/", "https://example.com/", "https://mcp.example.com.other.example/",
+    "https://mcp.example.com:8443/", "https://mcp.example.com:80/", "https://mcp.example.com./",
+    "https://someone@mcp.example.com/", "https://mcp.example.com@other.example.com/",
+    "https://mcp.example.com\\@other.example.com/", "https://mcp.example.com%2eother.example.com/",
+    "https://mcp%2eexample.com/", "https://münchen.example/", "https://mcp.example。com/",
+    "https://mcp.example.com:0/", "https://mcp.example.com:99999/", "https://mcp.example.com:x/",
+    "https://mcp.example.com:443:443/", "https:///mcp", "https://[::1", "https://[zz]/", "https://[fe80::1%25eth0]/",
+    "https://[::ffff:93.184.215.14]/", "https://mcp.exſmple.com/"])
+def test_another_or_unclear_address_never_gets_the_key(to):
+    req, handler = redirected(START, to)
+    assert handler.dropped and "made-up-key" not in req.headers.values()
+    assert req.get_header("Mcp-session-id") == "made-up-session"                # still https: the stated limit
+    back = handler.redirect_request(req, None, 302, "", {}, START)
+    assert "made-up-key" not in back.headers.values()
+
+
+@pytest.mark.parametrize("start, to", [
+    (START, "http://mcp.example.com/mcp"), (START, "http://mcp.example.com:443/mcp"), (START, "http://other.example.com/"),
+    (START, "ftp://mcp.example.com/"), ("https://xn--mnchen-3ya.example/", "http://xn--mnchen-3ya.example/")])
+def test_neither_goes_from_https_to_http_or_comes_back(start, to):
+    req, handler = redirected(start, to)
+    assert handler.dropped and not {"made-up-key", "made-up-session"} & set(req.headers.values())
+    back = handler.redirect_request(req, None, 302, "", {}, start)
+    assert not {"made-up-key", "made-up-session"} & set(back.headers.values())
+
+
+def test_an_unclear_first_address_counts_as_another():
+    req, handler = redirected("https://someone@mcp.example.com/", "https://someone@mcp.example.com/x")
+    assert handler.dropped and "made-up-key" not in req.headers.values()
+
+
+class Fake(io.BytesIO):
+    """An answer of a fake opener."""
+
+    def __init__(self, step, url=START, headers=None):
+        super().__init__(mcp_result(step).encode())
+        self.url, self.headers = url, headers or {}
+
+    def geturl(self):
+        return self.url
+
+
+@pytest.fixture
+def fake_opener(monkeypatch):
+    """use(answer): nothing is sent. `answer(handler, req, step)` is what each request gets, on older code too."""
+    def use(answer):
+        class Opener:
+            def __init__(self, handler=None):
+                self.handler = handler
+
+            def open(self, req, timeout=None):
+                return answer(self.handler, req, json.loads(req.data)["method"])
+        monkeypatch.setattr(M.urllib.request, "build_opener", Opener)
+        monkeypatch.setattr(M.urllib.request, "urlopen", lambda *a, **kw: pytest.fail("a real request"))
+        monkeypatch.setattr(M, "resolve", lambda host: pytest.fail("a real lookup"))
+    return use
+
+
+def follow(handler, req, hops):
+    for hop in hops:
+        req = handler.redirect_request(req, None, 302, "", {}, hop)
+    return req
+
+
+PLAIN = "http://other.example.com/x"
+OTHER = "https://other.example.com/y"
+
+
+@pytest.mark.parametrize("hops, used", [
+    ([], True), ([OTHER], True), ([OTHER, START], True), (["https://mcp.example.com/other"], True),
+    ([PLAIN], False), (["http://mcp.example.com/x"], False), ([PLAIN, OTHER], False), ([PLAIN, START], False),
+    (["http://mcp.example.com/x", START], False), ([OTHER, PLAIN, OTHER], False), ([OTHER, PLAIN, START], False),
+    ([PLAIN, OTHER, START], False), ([PLAIN, PLAIN, OTHER], False), (["ftp://other.example.com/x", START], False)])
+def test_a_session_id_is_not_used_after_any_http_step(fake_opener, hops, used):
+    ids = []
+
+    def answer(handler, req, step):
+        ids.append(req.get_header("Mcp-session-id"))
+        if step != "initialize":
+            return Fake(step)
+        return Fake(step, follow(handler, req, hops).full_url, {"Mcp-Session-Id": "made-up-session"})
+
+    fake_opener(answer)
+    assert M.probe_mcp(START, KEY, timeout=5) == ["a_tool"]
+    assert ids == [None] + ["made-up-session" if used else None] * 2
+
+
+@pytest.mark.parametrize("error", [
+    http.client.BadStatusLine("made-up-key"), http.client.IncompleteRead(b"made-up-key"),
+    http.client.LineTooLong("made-up-key"), http.client.InvalidURL("made-up-key"),
+    http.client.HTTPException("made-up-key"), RuntimeError("made-up-key"), AttributeError("made-up-key")])
+@pytest.mark.parametrize("step", STEPS)
+def test_an_answer_that_cannot_be_read_is_a_fixed_error_that_is_not_kept(fake_opener, error, step):
+    def answer(handler, req, now):
+        if now == step:
+            raise error
+        return Fake(now)
+
+    fake_opener(answer)
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(START, KEY, timeout=5)
+    assert (e.value.status, e.value.code, str(e.value)) == (502, "connector_error", M.UNREADABLE)
+    assert M.UNREADABLE == "The server's answer could not be read" and e.value.__suppress_context__
+
+
+@pytest.mark.parametrize("error", [http.client.RemoteDisconnected("made-up-key"), OSError("made-up-key"), ValueError("made-up-key")])
+def test_the_other_errors_stay_as_they_were(fake_opener, error):
+    def answer(handler, req, step):
+        raise error
+
+    fake_opener(answer)
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(START, KEY, timeout=5)
+    assert (e.value.status, e.value.code, str(e.value)) == (422, "not_mcp", "The server's answer is not MCP")
+
+
+def refused_at(fake_opener, monkeypatch, step, hops, code, headers, found):
+    """The error when `step` is redirected and then refused, and the names that were looked up."""
+    looked = []
+
+    def answer(handler, req, now):
+        if now != step:
+            return Fake(now)
+        raise M.urllib.error.HTTPError(follow(handler, req, hops).full_url, code, "", {}, io.BytesIO())
+
+    fake_opener(answer)
+    monkeypatch.setattr(M, "resolve", lambda host: (looked.append(host), found)[1])
+    with pytest.raises(M.Refused) as e:
+        M.probe_mcp(START, headers, timeout=5)
+    return e.value, looked
+
+
+@pytest.mark.parametrize("found", [[], ["10.0.0.1"], ["93.184.215.14", "10.0.0.1"], ["127.0.0.1"], ["fd00::1"]])
+def test_the_owner_is_not_told_to_add_an_address_that_would_be_refused(fake_opener, monkeypatch, found):
+    e, looked = refused_at(fake_opener, monkeypatch, "initialize", [OTHER], 401, KEY, found)
+    assert looked == ["other.example.com"] and e.code == "refused" and "HTTP 401" in str(e) and str(e) != M.MOVED
+
+
+@pytest.mark.parametrize("hops", [[], [PLAIN], [OTHER, START], ["https://mcp.example.com/other"], [OTHER + "?made-up=1"]])
+def test_an_address_that_cannot_be_added_anyway_is_not_looked_up(fake_opener, monkeypatch, hops):
+    e, looked = refused_at(fake_opener, monkeypatch, "initialize", hops, 401, KEY, ["93.184.215.14"])
+    assert looked == [] and str(e) != M.MOVED
+
+
+@pytest.mark.parametrize("step, hops, code, headers, shown", [
+    ("initialize", ["https://other.example.com/mcp"], 401, KEY, True),
+    ("initialize", ["https://other.example.com/mcp"], 403, KEY, True),
+    ("initialize", ["https://mcp.example.com:8443/mcp"], 401, KEY, True),
+    ("initialize", ["https://other.example.com/mcp"], 500, KEY, False),
+    ("initialize", ["https://other.example.com/mcp"], 401, {}, False),
+    ("initialize", ["https://mcp.example.com/other"], 401, KEY, False),
+    ("initialize", ["https://other.example.com/mcp", START], 401, KEY, False),
+    ("initialize", ["http://other.example.com/mcp"], 401, KEY, False),
+    ("initialize", ["https://other.example.com/mcp?made-up=1"], 401, KEY, False),
+    ("initialize", ["https://someone@other.example.com/mcp"], 401, KEY, False),
+    ("initialize", [], 401, KEY, False),
+    ("notifications/initialized", ["https://other.example.com/mcp"], 401, KEY, False),
+    ("tools/list", ["https://other.example.com/mcp"], 401, KEY, False)])
+def test_the_owner_is_told_to_add_the_other_address_only_where_that_can_work(fake_opener, monkeypatch, step, hops, code,
+                                                                             headers, shown):
+    e, _ = refused_at(fake_opener, monkeypatch, step, hops, code, headers, ["93.184.215.14"])
+    assert M.MOVED == ("This server sent Suslik to another address. Suslik didn't send your key there. "
+                       "If you trust that address, add it directly.")
+    assert (str(e) == M.MOVED) is shown and e.status == 422
+    assert "example.com" not in str(e) and "made-up" not in str(e)
+    if code in (401, 403):
+        assert e.code == "refused" and (shown or f"HTTP {code}" in str(e))
 
 
 # -- Slack ---------------------------------------------------------------------------------------------------------
