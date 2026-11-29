@@ -795,6 +795,10 @@ without `device`, carried as files) still work for the apps already out; new scr
 
 > **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
 > `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+>
+> **Google is the exception:** its connection here (its accounts, sign-in and module switch) and "Google setup" below
+> stay available and in use even when `GET /api/v1/connect` has `extensions`, until apps can show every state of its
+> sign-in on the newer routes. A row in `extensions` neither hides nor replaces them, and nobody signs in again.
 
 The sign-ins and switches a server set up from the setup page needs after the fact, without a terminal: Gmail and
 Calendar (Google sign-in), the WhatsApp backup (Google sign-in), the Telegram account (QR code), the Telegram bot
@@ -1087,10 +1091,20 @@ A 501 `not_enabled` from `…/ext/:id/signin` (and its `input`, `setup`) means *
 server, not that Connections is off: show it on that sign-in block only and keep the page. Only a 501 from
 `GET /api/v1/connect` itself means there is no connector.
 
+A service that is shown before it moves has a read-only row: `actions` is empty, and `state` and `detail` say what is
+known (`on` alone does not). `connected` means that an account is linked to its connection, not that its sign-in works
+or gave access. Only `GET …/ext/:id` answers with the row. Nothing can be changed for that id: a request that the
+gateway itself refuses gets its usual 4xx, and any other is 501 `not_enabled`. `off` means that its module is off, so
+its own schedule is turned off. It doesn't mean that runs can't start, for example from Memory's `backup-now`, or that
+other features can't use its data or a linked account. A run that was already due can still start after its random
+delay, and one already running can finish. Its sign-in is with its connection. So is a switch that it shares with
+other services, which may not be able to turn off this one alone. Apps must show the whole `detail` beside `state`. It
+is shown on the standard layout only.
+
 ### Google setup (the guided wizard)
 
-> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
-> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+> Stays available and in use even when `GET /api/v1/connect` has `extensions`, like Google's connection above, until
+> apps can show every state of its sign-in on the newer routes.
 
 What a new owner does once, in the apps instead of docs/modules/google.md: make his own Google OAuth client, give it
 to the server, link accounts, check them. Same rules as Connections (owner only, 501 without the connector,

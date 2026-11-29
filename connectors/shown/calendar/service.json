@@ -1,0 +1,10 @@
+{
+  "id": "calendar",
+  "version": 1,
+  "title": "Google Calendar",
+  "blurb": "Your calendar events become notes, one for each day.",
+  "icon": {"sf": "calendar", "material": "calendar_month"},
+  "order": 60,
+  "module": "calendar",
+  "connection": "google"
+}

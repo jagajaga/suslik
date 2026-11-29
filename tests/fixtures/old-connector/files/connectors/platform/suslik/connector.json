@@ -1,0 +1,16 @@
+{
+  "id": "suslik", "kind": "platform", "version": 1, "title": "Suslik",
+  "blurb": "The server itself: its checkout, settings, secrets and state.",
+  "icon": {"sf": "server.rack", "material": "dns"},
+  "stores": [
+    {"name": "checkout", "what": "The checkout, with its settings and secrets", "at": "checkout"},
+    {"name": "state", "what": "What Suslik keeps between runs, the connector vault's key included", "at": "data:home/.local/state/suslik"},
+    {"name": "gateway", "what": "The apps' server: its keys and paired devices", "at": "data:suslik"}
+  ],
+  "backup": {"stores": ["checkout", "state", "gateway"], "consistency": "sqlite", "schedule": "daily",
+             "exclude": [{"store": "checkout", "glob": ".venv"}],
+             "check": [{"store": "checkout", "path": "secrets.env", "is": "nonempty"},
+                       {"store": "checkout", "path": ".env", "is": "nonempty"},
+                       {"store": "checkout", "path": "config/instance.env", "is": "nonempty"},
+                       {"store": "checkout", "path": "graphiti-feeder/roster.json", "is": "json"}]}
+}

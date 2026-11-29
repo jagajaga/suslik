@@ -1,0 +1,317 @@
+# Every periodic job of the platform, defined once. A service's jobs come from its description
+# (connectors/*/<id>/connector.json, `runs`; scripts/extension_gen.py) and must not reuse a name here.
+#
+# Read by scripts/jobs.py. Two runners execute it:
+#   * the scheduler container (stack/scheduler/) on installs made from stack/compose.yml;
+#   * systemd user timers (deploy/systemd/) on a host that predates the scheduler.
+#     tests/test_jobs_manifest.py fails when a unit and its entry here disagree.
+#
+# Fields
+#   module      which module the job belongs to; it runs only when the module is in MODULES
+#   cron        list of 5-field cron lines "minute hour * * weekday" in OWNER_TZ
+#               (day-of-month and month must be "*"), or
+#   every       an interval ("10m", "1h") counted from the previous start
+#   run         commands, run in order from `cwd` (relative to the checkout; default ".")
+#   keep_going  true: a failing command does not stop the next one or fail the job
+#   timeout     wall-clock limit for the whole job; omit for none
+#   jitter      random delay before the start (systemd RandomizedDelaySec)
+#   catch_up    true: run once at start-up if a scheduled time passed while the runner was down
+#               (systemd Persistent=true)
+#   on_failure  "notify": DM the owner directly. Default: the health monitor reports it.
+#   runner      "scheduler" (default) or "host": a job that needs the host itself and is not
+#               started by the scheduler container (whatsapp-graph, maps-graph; docs/PACKAGING.md §8)
+#   systemd     basename of the unit pair in deploy/systemd/, when one exists
+
+# ── core ─────────────────────────────────────────────────────────────────────────────
+[jobs.health-monitor]
+module = "core"
+cron = ["7,37 * * * *"]
+run = ["python3 scripts/healthcheck.py"]
+timeout = "10m"
+catch_up = true
+on_failure = "notify"
+systemd = "health-monitor"
+
+[jobs.health-summary]
+module = "core"
+cron = ["15 9 * * 1"]
+run = ["python3 scripts/healthcheck.py --summary"]
+timeout = "10m"
+catch_up = true
+systemd = "health-summary"
+
+[jobs.update-check]
+module = "core"
+cron = ["40 8 * * *"]
+run = ["python3 scripts/update-check.py"]
+timeout = "30m"
+jitter = "5m"
+catch_up = true
+systemd = "update-check"
+
+[jobs.vault-snapshot]
+module = "core"
+every = "1h"
+run = ["scripts/vault-snapshot.sh"]
+jitter = "2m"
+systemd = "vault-snapshot"
+
+# The assistant's AGENTS.md / MEMORY.md / USER.md back under budget (OpenClaw cuts them at its limit without a
+# word): moves the longest situational sections verbatim into workspace skills, after the 04:30 backup, never during a
+# live call (waits up to 3 h). Host: it reads OpenClaw's state and asks both gateways through docker.
+[jobs.bootstrap-budget]
+module = "core"
+cron = ["0 6 * * *"]
+run = ["python3 scripts/bootstrap_budget.py run"]
+timeout = "4h"
+catch_up = true
+runner = "host"
+systemd = "bootstrap-budget"
+
+# Two-way failover of the bot between the owner's Claude subscription and the API key (owner, 2026-11-25: "Automate
+# that for me"). Every minute: a limit in the bot's log, confirmed by two 429 probes, moves it to the key; a probe every
+# 5 minutes (and around each hour's :59/:00) moves it back on a 200. Never during a live call. Host: it stops and
+# starts the bot's container and edits OpenClaw's auth order.
+[jobs.anthropic-failover]
+module = "core"
+cron = ["* * * * *"]
+run = ["python3 scripts/anthropic_failover.py run"]
+timeout = "10m"
+runner = "host"
+systemd = "anthropic-failover"
+
+[jobs.openclaw-watch]
+module = "core"
+every = "10m"
+run = ["scripts/check-openclaw-telegram.sh", "scripts/check-openclaw-thinking.sh"]
+keep_going = true
+timeout = "3m"
+jitter = "1m"
+systemd = "openclaw-watch"
+
+[jobs.link-people]
+module = "core"
+cron = ["0 7 * * *", "30 16 * * *"]
+run = ["./link-people.sh"]
+jitter = "5m"
+catch_up = true
+systemd = "link-people"
+
+# Google Maps Timeline exports the owner sends to the assistant -> merged timeline -> the knowledge graph
+# (scripts/maps_upload.py, graphiti-feeder/maps_feeder.py). maps-graph.path also starts it on an upload;
+# quiet when nothing is new. Waits for a host-wide feeder slot and keeps out of 11:00-13:05.
+# Host: it reads the bot's inbound media and starts the maps-feeder container.
+[jobs.maps-graph]
+module = "core"
+every = "15m"
+run = ["./maps-graph-incremental.sh"]
+runner = "host"
+systemd = "maps-graph"
+
+# The memory import's status for the apps (GET /api/v1/memory-import): what is still to send from each source
+# that is on (its feeder's dry run, once a day), what was sent, and whether the owner's cap pauses it.
+# scripts/memory_import.py; the feeders book their passes there themselves.
+[jobs.memory-import]
+module = "core"
+every = "15m"
+run = ["scripts/memory-import.sh"]
+timeout = "3h"
+catch_up = true
+systemd = "memory-import"
+
+# Memory ▸ a source's setup in the apps (scripts/sources.py): does what the owner asked there (back up now, feed now,
+# remove from memory) and rewrites what the apps show about each source (the gateway's data/sources/status.json)
+# every 10 minutes and after a change. Quiet when there is nothing to do.
+[jobs.sources]
+module = "core"
+every = "1m"
+run = ["python3 scripts/sources.py tick"]
+timeout = "10m"
+systemd = "sources"
+
+# ── backup ───────────────────────────────────────────────────────────────────────────
+# On the first host a systemd timer running on the host itself. Under the scheduler the same
+# script starts restic, rclone and the restore test's Memgraph as this stack's own containers.
+[jobs.bot-backup]
+module = "backup"
+cron = ["30 4 * * *"]
+run = ["python3 scripts/backup.py run"]
+timeout = "8h"
+catch_up = true
+systemd = "bot-backup"
+
+# Scheduler only: a backup killed mid-run (the container was restarted) is recorded as failed.
+[jobs.backup-recover]
+module = "backup"
+every = "10m"
+run = ["python3 scripts/backup.py recover"]
+timeout = "10m"
+
+# ── auth ─────────────────────────────────────────────────────────────────────────────
+# On a systemd host this is secrets-apply.path (fires on the panel's request file).
+[jobs.secrets-apply]
+module = "auth"
+every = "1m"
+run = ['bash -c "[ ! -e secrets-panel/data/apply.request ] || exec python3 scripts/apply-staged-secrets.py"']
+timeout = "5m"
+
+# Self-administration (docs/SELF_ADMIN.md) is not a job: on a systemd host selfadmin.path fires on
+# a request or decision file; in the stack the `selfadmin` service polls.
+
+# ── telegram ─────────────────────────────────────────────────────────────────────────
+# On the first host this one is a crontab line (telegram-backup/bin/daily.sh), not a unit.
+# The wrapper runs the same pipeline in the telegram-backup image when the scheduler starts it.
+[jobs.telegram-backup]
+module = "telegram"
+cron = ["0 12 * * *"]
+run = ["scripts/telegram-backup.sh"]
+timeout = "6h"
+
+[jobs.telegram-incremental]
+module = "telegram"
+cron = ["0 13 * * *"]
+run = ["./feeder-incremental.sh"]
+catch_up = true
+systemd = "telegram-incremental"
+
+# ── whatsapp ─────────────────────────────────────────────────────────────────────────
+[jobs.whatsapp-import]
+module = "whatsapp"
+cron = ["0 13 * * *"]
+run = ["scripts/whatsapp-daily.sh"]
+timeout = "4h"
+jitter = "5m"
+catch_up = true
+on_failure = "notify"
+systemd = "whatsapp-import"
+
+# WhatsApp notes -> the knowledge graph (whatsapp_feeder.py). After the import; WA_LANES feeders side by side,
+# alongside the Telegram one, each pass in a host-wide feeder slot; ends by 11:00. Host: it reads the importer's
+# decrypted backup (group sizes) and the people registry, which no container but the importer may mount.
+[jobs.whatsapp-graph]
+module = "whatsapp"
+cron = ["45 13 * * *"]
+run = ["./whatsapp-graph-incremental.sh"]
+catch_up = true
+runner = "host"
+systemd = "whatsapp-graph"
+
+# ── gmail ────────────────────────────────────────────────────────────────────────────
+[jobs.gmail-incremental]
+module = "gmail"
+cron = ["30 13 * * *"]
+run = ["./gmail-incremental.sh"]
+catch_up = true
+systemd = "gmail-incremental"
+
+# ── calendar and contacts ────────────────────────────────────────────────────────────
+[jobs.calendar-export]
+module = "calendar"
+cron = ["0 * * * *"]
+run = ["python3 scripts/calendar-export.py"]
+jitter = "5m"
+catch_up = true
+on_failure = "notify"
+systemd = "calendar-export"
+
+[jobs.google-contacts]
+module = "calendar"
+cron = ["20 6 * * *"]
+run = ["python3 scripts/google-contacts.py"]
+jitter = "10m"
+catch_up = true
+on_failure = "notify"
+systemd = "google-contacts"
+
+[jobs.google-token-check]
+module = "calendar"
+cron = ["0 8 * * *"]
+run = ["python3 scripts/check-google-tokens.py"]
+jitter = "5m"
+catch_up = true
+systemd = "google-token-check"
+
+# ── meetings ─────────────────────────────────────────────────────────────────────────
+[jobs.meetings-incremental]
+module = "meetings"
+cron = ["15 5 * * *"]
+run = ["./meetings-incremental.sh"]
+jitter = "10m"
+catch_up = true
+systemd = "meetings-incremental"
+
+[jobs.proactive-digest]
+module = "meetings"
+cron = ["*/10 * * * *"]
+cwd = "proactive"
+run = ["python3 digest.py"]
+jitter = "1m"
+systemd = "proactive-digest"
+
+# ── people ───────────────────────────────────────────────────────────────────────────
+[jobs.people-digest]
+module = "people"
+cron = ["0 11,15,19 * * *"]
+cwd = "openclaw/skills/people-registry"
+run = ["python3 people_digest.py"]
+jitter = "10m"
+catch_up = true
+systemd = "people-digest"
+
+[jobs.people-notes]
+module = "people"
+every = "10m"
+cwd = "openclaw/skills/people-registry"
+run = ["python3 people_notes.py"]
+jitter = "30s"
+systemd = "people-notes"
+
+# ── proactive ────────────────────────────────────────────────────────────────────────
+[jobs.proactive-brief]
+module = "proactive"
+cron = ["*/15 * * * *"]
+cwd = "proactive"
+run = ["python3 brief.py"]
+jitter = "1m"
+systemd = "proactive-brief"
+
+[jobs.proactive-nudges]
+module = "proactive"
+cron = ["0 * * * *"]
+cwd = "proactive"
+run = ["python3 nudges.py"]
+jitter = "1m"
+systemd = "proactive-nudges"
+
+[jobs.proactive-promises]
+module = "proactive"
+cron = ["20 */3 * * *"]
+cwd = "proactive"
+run = ["python3 promises_sync.py --meetings-days 45 --chat-days 2"]
+jitter = "1m"
+systemd = "proactive-promises"
+
+# ── connectors ───────────────────────────────────────────────────────────────────────
+# Runs every connector that is switched on and due, each in its own sandbox container with enforced egress
+# (scripts/connectors_run.py, docs/SECURITY.md). A tick that finds nothing due does nothing. Garmin is one of them
+# (it also moves a plain login of the older layout into the vault first, scripts/garmin_run.py); on the first
+# host its own user timer (garmin-sync/garmin-sync.timer) runs the same entry, with no sandbox.
+[jobs.connectors]
+module = "suslik"
+every = "5m"
+run = ["python3 scripts/connectors_run.py tick"]
+timeout = "30m"
+
+# Episodes of the connectors whose memory the owner turned on -> the knowledge graph (connectors_feeder.py), each pass
+# taken from the memory-import cap first (scripts/memory_import.py). Fetching never feeds: nothing runs for a connector
+# until its memory switch is on.
+[jobs.connectors-feed]
+module = "suslik"
+every = "30m"
+run = ["./connectors-incremental.sh"]
+timeout = "2h"
+
+# ── units in deploy/systemd/ that are deliberately not jobs ──────────────────────────
+# One-off watchers of finished migrations; kept for history, enabled nowhere.
+[retired]
+units = ["anthropic-sub-return", "backfill-watch", "watch-catchup", "watch-grounded", "watch-shard9"]

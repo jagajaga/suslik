@@ -1,0 +1,17 @@
+{
+  "id": "backup", "kind": "platform", "version": 1, "title": "Backups",
+  "blurb": "Copies of everything above, encrypted, on the places you choose.",
+  "icon": {"sf": "externaldrive.badge.timemachine", "material": "backup"},
+  "stores": [
+    {"name": "staging", "what": "The consistent copies a backup takes: the graph's snapshot, the SQLite copies and the feeders' watermarks", "at": "data:backups/staging"},
+    {"name": "keys", "what": "The backup's key and its sign-ins, never inside the backup they unlock", "at": "data:backups/config"},
+    {"name": "scratch", "what": "The restore test's scratch", "at": "data:backups/restore-test"},
+    {"name": "cache", "what": "The backup's cache", "at": "data:backups/restic-cache"},
+    {"name": "repository", "what": "A backup kept on this disk", "at": "data:backups/repo"}
+  ],
+  "backup": {"stores": ["staging"], "consistency": "plain", "schedule": "daily",
+             "exclude": [{"store": "keys", "why": "It unlocks the backup, so it is never inside it."},
+                         {"store": "scratch", "why": "The restore test's scratch is made again on every test."},
+                         {"store": "cache", "why": "The cache is rebuilt from the repository."},
+                         {"store": "repository", "why": "It is the backup itself."}]}
+}

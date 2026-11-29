@@ -1,0 +1,19 @@
+{
+ "jobs_by_modules": {
+  "": [],
+  "gmail": [
+   "gmail-incremental"
+  ],
+  "calendar": [
+   "calendar-export",
+   "google-contacts",
+   "google-token-check"
+  ],
+  "calendar,gmail": [
+   "calendar-export",
+   "gmail-incremental",
+   "google-contacts",
+   "google-token-check"
+  ]
+ }
+}

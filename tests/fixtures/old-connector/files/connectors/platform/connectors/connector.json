@@ -1,0 +1,7 @@
+{
+  "id": "connectors", "kind": "platform", "version": 1, "title": "Connectors",
+  "blurb": "What each connector has fetched and kept.",
+  "icon": {"sf": "puzzlepiece.extension", "material": "extension"},
+  "stores": [{"name": "connectors", "what": "Every connector's state and output", "at": "data:home/.local/state/suslik/connectors"}],
+  "backup": {"stores": ["connectors"], "consistency": "plain", "schedule": "daily"}
+}

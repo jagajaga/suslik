@@ -1,0 +1,565 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://suslik.app/schemas/connector.json",
+  "title": "Suslik connector definition",
+  "description": "One connector.json: one extension, described by its facets ($defs.facet): what a service is, how to sign in to it, what it fetches, runs, stores, feeds into memory and backs up. Read by the engine (connectors/engine/definition.py) and the gateway (suslik/src/connector-def.js); the rules a schema cannot say (hosts inside domains, schedule bounds, custom-only fields, names that must resolve) live in both next to it. Every description is read at a place ($defs.place): catalog (connectors/catalog/<id>), platform (connectors/platform/<id>, kind platform: the platform's own parts), destination (connectors/destinations/<kind>, kind destination: where backups go) or custom (the owner's own, ids starting my-). Every text a person sees (title, blurb, reads, steps, labels, a store's what, help, hints) is English, written in the description itself; there is no translation file. Annotations both read: x-template (a template string, its filters checked), x-form (how to say a pattern in words), x-identifiers (a list of names, hosts or paths, not words), x-catalog (not in the owner's own descriptions), x-custom (the owner's own connectors only), x-engine (meaningful only when the engine runs the connector, kind fetch), x-hosted (a facet hosted outside the engine: a description with one need not fetch), x-platform (the fields a platform description may have), x-destination (destination descriptions only), x-refers (a name that must be the `by` field of an entry in the top-level list `in`), x-regex (a regular expression matched against what a person types or a service prints, checked for size and speed), x-path (a path or location that must not climb out with . or ..), x-facets (on kind: the facet an older kind stands for), x-kinds (on an x-engine field: the kinds other than fetch it also means something for).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "title", "blurb"],
+  "properties": {
+    "id": {"x-platform": true, "type": "string", "x-form": "2 to 24 lowercase letters, digits or hyphens, starting with a letter", "pattern": "^[a-z][a-z0-9-]{1,23}$"},
+    "version": {"x-platform": true, "type": "integer", "minimum": 1, "maximum": 1000000},
+    "title": {"x-platform": true, "type": "string", "minLength": 1, "maxLength": 60},
+    "blurb": {"x-platform": true, "type": "string", "minLength": 1, "maxLength": 240},
+    "kind": {"x-platform": true,
+             "description": "Catalog only. fetch (the default): an extension, the engine runs its fetch or adapter facet; mcp and keys are the older spellings of the tools and skill facets (x-facets); account holds a sign-in other descriptions share (they say account); platform is one of the platform's own parts (place platform); destination is a place backups go (place destination).",
+             "type": "string", "enum": ["fetch", "mcp", "keys", "account", "platform", "destination"], "default": "fetch",
+             "x-facets": {"mcp": "tools", "keys": "skill", "destination": "destination"}},
+    "reads": {"type": "string", "minLength": 1, "maxLength": 240},
+    "steps": {"$ref": "#/$defs/steps"},
+    "link": {
+      "type": "object", "additionalProperties": false, "required": ["title", "url"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 60},
+        "url": {"$ref": "#/$defs/url"}
+      }
+    },
+    "multiple": {"type": "boolean"},
+    "order": {"x-catalog": true,
+      "description": "Catalog only: where the apps list it (lower first); a connector without one comes after those with one, by id.",
+      "type": "integer", "minimum": 1, "maximum": 1000
+    },
+    "keys": {"x-catalog": true,
+      "description": "Catalog only: the names of the secrets it needs (kind keys, an auth of kind keys, or keys an extension's runs read).",
+      "type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/keyName"}
+    },
+    "adapter": {"x-engine": true, "x-catalog": true,
+      "description": "Catalog only: a Python module next to the definition that fetches in place of fetch[].",
+      "type": "string", "x-form": "the name of a Python module: lowercase letters, digits or underscores", "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "adapterModules": {"x-engine": true, "x-catalog": true,
+      "description": "Catalog only: the Python modules next to the definition that its adapter imports, each shown to the sandbox read-only beside it.",
+      "type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+      "items": {"type": "string", "x-form": "the name of a Python module: lowercase letters, digits or underscores", "pattern": "^[a-z][a-z0-9_]{0,31}$"}
+    },
+    "transform": {"x-engine": true, "x-custom": true,
+      "description": "Custom only: a transform.py accompanies the definition.",
+      "type": "boolean"
+    },
+    "domains": {"x-engine": true,
+      "type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true,
+      "items": {"type": "string", "maxLength": 253,
+                "x-form": "a host name such as api.example.com, or one wildcard level such as *.example.com", "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"}
+    },
+    "auth": {"x-engine": true, "x-kinds": ["account", "destination"],
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "items": {"oneOf": [
+        {"$ref": "#/$defs/authOauth2"}, {"$ref": "#/$defs/authToken"},
+        {"$ref": "#/$defs/authForm"}, {"$ref": "#/$defs/authNone"},
+        {"$ref": "#/$defs/authKeys"}, {"$ref": "#/$defs/authDeviceLink"}, {"$ref": "#/$defs/authEmbeddedWeb"}
+      ]}
+    },
+    "fetch": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fetch"}},
+    "episodes": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/episode"}},
+    "facts": {"x-engine": true, "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fact"}},
+    "brief": {"x-engine": true, "x-catalog": true,
+      "description": "Catalog only: one line for the morning brief.",
+      "type": "object", "additionalProperties": false, "required": ["from", "line"],
+      "properties": {
+        "from": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/fetchId"}},
+        "line": {"$ref": "#/$defs/template"}
+      }
+    },
+    "memory": {"x-engine": true, "x-platform": true, "x-kinds": ["platform"],
+      "description": "Engine connectors give group and kind (their namespace cx_<id>); catalog extensions and platform descriptions instead give source and what of the graph is theirs (§4.6).",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "group": {"type": "string", "x-form": "cx_ followed by lowercase letters, digits or underscores", "pattern": "^cx_[a-z0-9_]{1,40}$"},
+        "kind": {"type": "string", "x-form": "a lowercase name", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
+        "source": {"x-catalog": true, "description": "The source id the apps and settings.json already use.",
+                   "type": "string", "x-form": "a lowercase name of letters, digits, underscores or hyphens, starting with a letter", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
+        "prefixes": {"x-catalog": true, "type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true,
+                     "items": {"type": "string", "x-form": "a lowercase namespace prefix ending in an underscore, such as chat_", "pattern": "^[a-z][a-z0-9_]{0,30}_$"}},
+        "namespaces": {"x-catalog": true, "type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true,
+                       "items": {"type": "string", "x-form": "a lowercase namespace of letters, digits or underscores", "pattern": "^[a-z][a-z0-9_]{0,63}$"}},
+        "assistant": {"x-catalog": true, "description": "The assistant's own group counts toward this source.", "type": "boolean"},
+        "feeder": {"x-catalog": true, "description": "The run that feeds memory.", "$ref": "#/$defs/runRef"},
+        "state": {"x-catalog": true, "description": "The feeder's watermark files, moved aside on removal.",
+                  "type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true,
+                  "items": {"type": "string", "x-form": "a file name, with * for any part, such as feeder-state.json", "pattern": "^[A-Za-z0-9._*-]{1,100}$"}},
+        "since": {"x-catalog": true, "type": "boolean"},
+        "priority": {"x-catalog": true, "type": "boolean"},
+        "default": {"x-catalog": true, "description": "off for anything new; carry keeps today's state.", "type": "string", "enum": ["off", "carry"]},
+        "exact": {"x-catalog": true, "description": "Its removal names the namespaces to remove, one by one: the namespaces outside every other source.", "type": "boolean"},
+        "label": {"x-catalog": true, "description": "The source's name in the graph's health and on the Memory page, when it is not the title.", "$ref": "#/$defs/label"},
+        "how": {"x-catalog": true, "description": "One plain sentence on how it gets into memory, for the graph's health. A source with one is listed there.", "$ref": "#/$defs/text"},
+        "listed": {"x-catalog": true, "description": "When the graph's health lists it: data, while the graph has some of it; named, when HEALTH_EXTRA_SOURCES names it. Without it: while its legacy.module is on, else as data.", "type": "string", "enum": ["data", "named"]},
+        "notes": {"x-catalog": true, "description": "What the source's sheet says is not offered, and why: one plain sentence each.", "type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/text"}},
+        "unfed": {"x-catalog": true, "description": "An engine connector's: what its sheet says instead while the registry does not list it, so nothing feeds it.", "type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/text"}}
+      }
+    },
+    "icon": {"x-platform": true,
+      "description": "Symbol names: an SF Symbol for the Apple apps, a Material symbol for Android and the web.",
+      "type": "object", "additionalProperties": false, "required": ["sf", "material"],
+      "properties": {
+        "sf": {"type": "string", "x-form": "an SF Symbol name such as paperplane or externaldrive.fill", "pattern": "^[a-z0-9]+(\\.[a-z0-9]+){0,5}$"},
+        "material": {"type": "string", "x-form": "a Material symbol name such as send or cloud_upload", "pattern": "^[a-z0-9]+(_[a-z0-9]+){0,5}$"}
+      }
+    },
+    "account": {"x-catalog": true,
+      "description": "Catalog only: the description of kind account whose sign-in this extension uses.",
+      "type": "string", "x-form": "the id of a description of kind account", "pattern": "^[a-z][a-z0-9-]{1,23}$"
+    },
+    "scopes": {"x-catalog": true,
+      "description": "Catalog only: the scopes this extension asks of its account's sign-in.",
+      "type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true,
+      "items": {"type": "string", "x-form": "an OAuth scope name", "pattern": "^[A-Za-z0-9_.:/-]{1,100}$"}
+    },
+    "setup": {"x-catalog": true, "description": "Catalog only: the setup page offers it.", "type": "boolean"},
+    "owns": {"x-catalog": true, "x-platform": true,
+      "description": "Catalog only: the paths that are this extension's code (§4.12).",
+      "type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true, "items": {"$ref": "#/$defs/relPath"}
+    },
+    "stores": {"x-catalog": true, "x-platform": true,
+      "description": "Catalog only: what this extension keeps, and where (§4.4).",
+      "type": "array", "minItems": 1, "maxItems": 16,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["name", "what", "at"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "what": {"$ref": "#/$defs/text"},
+          "at": {"$ref": "#/$defs/location"},
+          "seal": {"description": "at-rest: sealed between runs, opened only into a run; live: plain in its own directory while a service runs.",
+                   "type": "string", "enum": ["at-rest", "live"]}
+        }
+      }
+    },
+    "image": {"x-catalog": true,
+      "description": "Catalog only: the image the runs and the service use, built from an owns directory and pinned in images.lock.",
+      "$ref": "#/$defs/name"
+    },
+    "egress": {"x-catalog": true,
+      "description": "Catalog only: what the extension may reach (§4.5). The owner's own descriptions say domains.",
+      "type": "array", "minItems": 1, "maxItems": 16,
+      "items": {"oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["tls"],
+         "properties": {"tls": {"$ref": "#/$defs/host"}}},
+        {"type": "object", "additionalProperties": false, "required": ["tlsFrom"],
+         "properties": {"tlsFrom": {"description": "A setting whose value is the host.", "$ref": "#/$defs/keyName"}}},
+        {"type": "object", "additionalProperties": false, "required": ["tcp", "ports"],
+         "properties": {
+           "tcp": {"description": "A range set: <name>.json next to the description.", "$ref": "#/$defs/name"},
+           "ports": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+                     "items": {"type": "integer", "minimum": 1, "maximum": 65535}}
+         }}
+      ]}
+    },
+    "runs": {"x-catalog": true, "x-platform": true, "x-hosted": true,
+      "description": "Catalog only: commands in the extension's own image (§4.5).",
+      "type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/run"}
+    },
+    "service": {"x-catalog": true, "x-hosted": true,
+      "description": "Catalog only: a long-running container, defined in the extension's own compose fragment under the profile ext-<id>.",
+      "type": "object", "additionalProperties": false, "required": ["name", "compose", "healthcheck"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "compose": {"$ref": "#/$defs/relPath"},
+        "healthcheck": {"$ref": "#/$defs/command"},
+        "inbound": {"description": "One path on edge that reaches the service.",
+                    "type": "string", "x-form": "a path starting with /, such as /upload", "pattern": "^/[A-Za-z0-9._/-]{0,100}$"}
+      }
+    },
+    "tools": {"x-hosted": true,
+      "description": "An MCP server for the assistant, reached through connectors-proxy: a catalog service, or one https upstream (the owner's own may say only upstream).",
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "service": {"x-catalog": true, "$ref": "#/$defs/name"},
+        "kind": {"const": "mcp"},
+        "upstream": {"$ref": "#/$defs/url"}
+      }
+    },
+    "upload": {"x-hosted": true,
+      "description": "Files the owner sends, from chat or the app, land in the extension's inbox; the run scheduled on upload (or, for the owner's own, the transform) takes them.",
+      "type": "object", "additionalProperties": false, "required": ["accept", "maxMB", "via"],
+      "properties": {
+        "accept": {"type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true,
+                   "items": {"type": "string", "x-form": "a media type such as application/zip", "pattern": "^[a-z]+/[a-z0-9.+-]{1,80}$"}},
+        "maxMB": {"type": "integer", "minimum": 1, "maximum": 4096},
+        "via": {"type": "array", "minItems": 1, "maxItems": 2, "x-identifiers": true,
+                "items": {"type": "string", "enum": ["chat", "app"]}},
+        "help": {"$ref": "#/$defs/text"}
+      }
+    },
+    "backup": {"x-catalog": true, "x-platform": true,
+      "description": "Catalog only (the owner's own are always backed up: state/ and out/): what of the extension's data is backed up and how to make it consistent (§9.2). A description that keeps nothing says why in none.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "stores": {"type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true, "items": {"$ref": "#/$defs/storeRef"}},
+        "exclude": {"type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {"type": "object", "additionalProperties": false, "required": ["store"],
+                              "description": "A glob left out of the store, or (why, no glob) the whole store, never backed up (§9.3: the backup's key, its scratch and cache).",
+                              "properties": {"store": {"$ref": "#/$defs/storeRef"}, "glob": {"$ref": "#/$defs/glob"},
+                                             "why": {"$ref": "#/$defs/text"}}}},
+        "check": {"type": "array", "minItems": 1, "maxItems": 16,
+                  "items": {"type": "object", "additionalProperties": false, "required": ["store", "path", "is"],
+                            "properties": {"store": {"$ref": "#/$defs/storeRef"}, "path": {"$ref": "#/$defs/glob"},
+                                           "is": {"description": "json: parses; sqlite: passes its integrity check; nonempty: has bytes; counts: a snapshot's copy boots in a throwaway, network-less graph and its counts equal those at backup time (consistency snapshot only).",
+                                                  "type": "string", "enum": ["json", "sqlite", "nonempty", "counts"]}}}},
+        "consistency": {"description": "sqlite: online backup copies, the live files excluded; snapshot: a named run makes a consistent copy; plain.",
+                        "type": "string", "enum": ["sqlite", "snapshot", "plain"]},
+        "schedule": {"description": "The default the apps start from.", "type": "string", "enum": ["hourly", "daily", "weekly"]},
+        "quiesce": {"description": "Wait for every run with a memory role or feeds; an object also names the jobs and systemd units that write but have no description yet.",
+                    "oneOf": [
+                      {"type": "boolean"},
+                      {"type": "object", "additionalProperties": false,
+                       "properties": {
+                         "jobs": {"type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true,
+                                  "items": {"type": "string", "x-form": "a job name such as chat-incremental", "pattern": "^[a-z][a-z0-9-]{0,63}$"}},
+                         "units": {"type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true,
+                                   "items": {"type": "string", "x-form": "a systemd unit such as chat-incremental.service", "pattern": "^[a-z][a-z0-9@._-]{0,63}\\.service$"}}
+                       }}
+                    ]},
+        "none": {"description": "Why nothing is kept, in one sentence.",
+                 "type": "string", "minLength": 1, "maxLength": 200, "x-form": "one sentence", "pattern": "^[^.!?]+[.!?]?$"}
+      }
+    },
+    "health": {"x-catalog": true, "x-platform": true,
+      "description": "Catalog only: data older than expectEvery is late; the runs named count toward the row's state.",
+      "type": "object", "additionalProperties": false, "required": ["expectEvery", "runs"],
+      "properties": {
+        "expectEvery": {"$ref": "#/$defs/duration"},
+        "runs": {"type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true, "items": {"$ref": "#/$defs/runRef"}},
+        "check": {"$ref": "#/$defs/runRef"}
+      }
+    },
+    "settings": {"x-catalog": true,
+      "description": "Catalog only: instance.env settings the apps show (§4.10).",
+      "type": "array", "minItems": 1, "maxItems": 16,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["key", "type"],
+        "properties": {
+          "key": {"$ref": "#/$defs/keyName"},
+          "label": {"$ref": "#/$defs/label"},
+          "type": {"type": "string", "enum": ["text", "digits", "number", "switch", "choice", "accounts", "email"]},
+          "pattern": {"$ref": "#/$defs/regex"},
+          "default": {"type": "string", "maxLength": 200},
+          "help": {"$ref": "#/$defs/text"},
+          "account": {"type": "string", "x-form": "the id of a description of kind account", "pattern": "^[a-z][a-z0-9-]{1,23}$"}
+        }
+      }
+    },
+    "exports": {"x-catalog": true,
+      "description": "Catalog only: a store other parts read, mounted read-only into the readers it names.",
+      "type": "array", "minItems": 1, "maxItems": 8,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["name", "store", "readers"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "store": {"$ref": "#/$defs/storeRef"},
+          "readers": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+                      "items": {"type": "string", "x-form": "a reader such as gateway:dossier", "pattern": "^[a-z][a-z0-9-]{0,31}(:[a-z][a-z0-9-]{0,31})?$"}}
+        }
+      }
+    },
+    "channel": {"x-catalog": true, "x-hosted": true,
+      "description": "Catalog only: the assistant talks to the owner through this service (code outside the sandbox, §4.8).",
+      "type": "object", "additionalProperties": false, "required": ["openclaw"],
+      "properties": {
+        "openclaw": {"$ref": "#/$defs/name"},
+        "keys": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/keyName"}},
+        "settings": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/keyName"}}
+      }
+    },
+    "skill": {"x-catalog": true, "x-hosted": true,
+      "description": "Catalog only: keys that switch on one of the assistant's skills (code outside the sandbox, §4.8).",
+      "type": "object", "additionalProperties": false, "required": ["keys"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "keys": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true, "items": {"$ref": "#/$defs/keyName"}},
+        "scope": {"$ref": "#/$defs/name"}
+      }
+    },
+    "network": {"x-catalog": true, "x-hosted": true,
+      "description": "Catalog only: network plumbing the assistant uses, a platform service (code outside the sandbox, §4.8).",
+      "type": "object", "additionalProperties": false, "required": ["service"],
+      "properties": {"service": {"$ref": "#/$defs/name"}}
+    },
+    "publish": {"x-catalog": true,
+      "description": "Catalog only: a file the run writes in out/, copied to where a reader expects it.",
+      "type": "array", "minItems": 1, "maxItems": 4,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["from", "to"],
+        "properties": {
+          "from": {"description": "A file in out/.", "$ref": "#/$defs/relPath"},
+          "to": {"$ref": "#/$defs/location"}
+        }
+      }
+    },
+    "legacy": {"x-catalog": true,
+      "description": "Catalog only, until the owner's server is on the standard layout (§4.14): the old MODULES name, and the unit or cron line that runs it there.",
+      "$ref": "#/$defs/legacy"
+    },
+    "provision": {"x-catalog": true, "x-destination": true,
+      "description": "Destination only: what Suslik creates at the provider, in order (§9.8).",
+      "type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+      "items": {"type": "string", "enum": ["key", "bucket", "restricted-key", "repository", "first-backup", "test-restore"]}
+    },
+    "price": {"x-catalog": true, "x-destination": true,
+      "description": "Destination only: the provider's published price and the date it was checked (§9.8).",
+      "type": "object", "additionalProperties": false, "required": ["checked"],
+      "properties": {
+        "amount": {"type": "number", "minimum": 0, "maximum": 100000},
+        "currency": {"type": "string", "x-form": "a currency code such as EUR", "pattern": "^[A-Z]{3}$"},
+        "per": {"$ref": "#/$defs/label"},
+        "includes": {"$ref": "#/$defs/text"},
+        "extra": {"$ref": "#/$defs/text"},
+        "url": {"$ref": "#/$defs/url"},
+        "checked": {"type": "string", "x-form": "a date such as 2026-11-28", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+      }
+    },
+    "fields": {"x-catalog": true, "x-destination": true,
+      "description": "Destination only: what the owner fills in for this destination (secret ones sealed in the vault).",
+      "type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/formField"}
+    }
+  },
+  "$defs": {
+    "facet": {"description": "The things an extension can do (§3); each is a top-level field of the same name, except destination (kind destination) and the facets x-facets maps an older kind to.",
+              "type": "string", "enum": ["fetch", "adapter", "runs", "service", "tools", "upload", "memory", "backup", "channel", "skill", "network", "destination"]},
+    "authKind": {"description": "Sign-in kinds (§4.3): auth[].kind.",
+                 "type": "string", "enum": ["none", "keys", "token", "form", "oauth2", "device-link", "embedded-web"]},
+    "state": {"description": "The states every extension's row is in (§4.7).",
+              "type": "string", "enum": ["off", "needs_keys", "needs_signin", "connecting", "connected", "running", "late", "failed", "unavailable"]},
+    "role": {"description": "What a run does (§4.5).",
+             "type": "string", "enum": ["signin", "copy", "sync", "import", "memory", "check"]},
+    "place": {"description": "Where a description is read: the catalog, the platform's own parts, the backup destinations, or the owner's own.",
+              "type": "string", "enum": ["catalog", "platform", "destination", "custom"]},
+    "name": {"type": "string", "x-form": "a lowercase name of letters, digits or hyphens, starting with a letter", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+    "runRef": {"x-refers": {"in": "runs", "by": "id"}, "$ref": "#/$defs/name"},
+    "storeRef": {"x-refers": {"in": "stores", "by": "name"}, "$ref": "#/$defs/name"},
+    "host": {"type": "string", "maxLength": 253,
+             "x-form": "a host name such as api.example.com, or one wildcard level such as *.example.com", "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"},
+    "relPath": {"type": "string", "x-path": true, "maxLength": 200, "x-form": "a relative path such as scripts/backup.sh, or a directory ending in /", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$"},
+    "glob": {"type": "string", "x-path": true, "maxLength": 200, "x-form": "a relative path, with * for any part, such as data/media", "pattern": "^[A-Za-z0-9._*-]+(/[A-Za-z0-9._*-]+)*$"},
+    "duration": {"type": "string", "x-form": "a number and a unit (s, m, h or d), such as 15m", "pattern": "^[0-9]{1,5}[smhd]$"},
+    "command": {"type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "location": {"description": "state: connectors/<id>/state; data:<dir>: DATA_DIR/<dir>; vault:<folder>: one vault folder; checkout, checkout:<dir>: the Suslik checkout, or a directory in it (the platform's own parts only); {setting, default}: a path setting the installation already has, else its default (data:<dir>, checkout:<dir>, or setting:<other setting>/<dir>).",
+                 "oneOf": [
+                   {"type": "string", "x-path": true, "x-form": "state, data: and a directory, vault: and a folder, or checkout (optionally checkout: and a directory)", "pattern": "^(state|checkout|checkout:[a-z0-9._-]+(/[a-z0-9._-]+)*|data:[a-z0-9._-]+(/[a-z0-9._-]+)*|vault:[A-Za-z0-9 ._-]+)$"},
+                   {"type": "object", "additionalProperties": false, "required": ["setting", "default"],
+                    "properties": {"setting": {"$ref": "#/$defs/keyName"},
+                                   "default": {"type": "string", "x-path": true, "x-form": "data: and a directory, checkout: and a directory, or setting: and another path setting with a directory under it", "pattern": "^(data:[a-z0-9._-]+(/[a-z0-9._-]+)*|checkout:[a-z0-9._-]+(/[a-z0-9._-]+)*|setting:[A-Z][A-Z0-9_]{0,62}(/[a-z0-9._-]+)+)$"}}}
+                 ]},
+    "legacy": {"type": "object", "additionalProperties": false,
+               "properties": {
+                 "module": {"type": "string", "x-form": "a lowercase module name", "pattern": "^[a-z][a-z0-9_-]{0,31}$"},
+                 "systemd": {"type": "string", "x-form": "a systemd unit name such as chat-backup", "pattern": "^[a-z][a-z0-9@._-]{0,63}$"},
+                 "crontab": {"$ref": "#/$defs/relPath"}
+               }},
+    "run": {"type": "object", "additionalProperties": false, "required": ["id", "run"],
+            "properties": {
+              "id": {"$ref": "#/$defs/name"},
+              "role": {"$ref": "#/$defs/role"},
+              "job": {"description": "The generated job's name, default <ext>-<id>.", "type": "string", "x-form": "a lowercase job name of letters, digits or hyphens", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+              "run": {"description": "A command inside the extension's owns.", "$ref": "#/$defs/command"},
+              "schedule": {"type": "object", "additionalProperties": false,
+                           "properties": {
+                             "cron": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+                                      "items": {"type": "string", "x-form": "five cron fields such as 0 12 * * *", "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$"}},
+                             "every": {"$ref": "#/$defs/duration"},
+                             "on": {"type": "string", "enum": ["upload"]}
+                           }},
+              "after": {"$ref": "#/$defs/runRef"},
+              "timeout": {"$ref": "#/$defs/duration"},
+              "jitter": {"$ref": "#/$defs/duration"},
+              "catch_up": {"type": "boolean"},
+              "on_failure": {"description": "health: the health monitor reports a failure (the default); notify: the owner is told at once.", "type": "string", "enum": ["health", "notify"]},
+              "mounts": {"type": "array", "minItems": 1, "maxItems": 16, "x-identifiers": true, "items": {"$ref": "#/$defs/storeRef"}},
+              "feeds": {"description": "The run also feeds memory, so it books the cap.", "type": "boolean"},
+              "legacy": {"$ref": "#/$defs/legacy"}
+            }},
+    "url": {"type": "string", "minLength": 9, "maxLength": 2000, "x-form": "an https:// address", "pattern": "^https://", "x-template": true},
+    "template": {"type": "string", "minLength": 1, "maxLength": 1000, "x-template": true},
+    "path": {"type": "string", "minLength": 1, "maxLength": 200, "x-form": "a dotted field path such as data or contributors.deep_sleep", "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$"},
+    "fetchId": {"type": "string", "x-form": "a lowercase name of letters, digits or underscores, starting with a letter", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+    "keyName": {"type": "string", "x-form": "a secret's name in capitals, such as OURA_CLIENT_ID", "pattern": "^[A-Z][A-Z0-9_]{1,63}$"},
+    "label": {"type": "string", "minLength": 1, "maxLength": 80},
+    "text": {"type": "string", "minLength": 1, "maxLength": 300},
+    "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"$ref": "#/$defs/text"}},
+    "regex": {"type": "string", "minLength": 1, "maxLength": 300, "x-regex": true},
+    "authOauth2": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "label", "authorize", "token", "clientKeys"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "oauth2"},
+        "label": {"$ref": "#/$defs/label"},
+        "client": {"x-catalog": true, "description": "owner: the owner creates their own client in a guided setup, then signs in each account.", "const": "owner"},
+        "authorize": {"$ref": "#/$defs/url"},
+        "token": {"$ref": "#/$defs/url"},
+        "scopes": {"type": "array", "maxItems": 32, "x-identifiers": true,
+                   "items": {"type": "string", "x-form": "an OAuth scope name", "pattern": "^[A-Za-z0-9_.:/-]{1,100}$"}},
+        "pkce": {"type": "boolean"},
+        "clientKeys": {
+          "type": "object", "additionalProperties": false, "required": ["id", "secret"],
+          "properties": {"id": {"$ref": "#/$defs/keyName"}, "secret": {"$ref": "#/$defs/keyName"}}
+        },
+        "tokens": {"x-catalog": true, "description": "Where each account's refresh token is kept, and how it is sealed.",
+          "type": "object", "additionalProperties": false, "required": ["key"],
+          "properties": {
+            "key": {"type": "string", "x-form": "a secret's name in capitals, optionally holding {LABEL} once, such as MAIL_TOKEN_{LABEL}", "pattern": "^[A-Z][A-Z0-9_]{0,63}(\\{LABEL\\}[A-Z0-9_]{0,32})?$"},
+            "seal": {"type": "string", "enum": ["at-rest", "live", "later"]}
+          }
+        },
+        "accounts": {"x-catalog": true, "description": "More than one account may sign in, each under a label of this form.",
+          "type": "object", "additionalProperties": false, "required": ["multiple"],
+          "properties": {"multiple": {"type": "boolean"}, "label": {"$ref": "#/$defs/regex"}}
+        },
+        "setup": {"x-catalog": true, "description": "The guided setup: the run that does it, and the server checks it passes.",
+          "type": "object", "additionalProperties": false, "required": ["run", "checks"],
+          "properties": {
+            "run": {"$ref": "#/$defs/name"},
+            "checks": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+              "description": "One check: its name (the last segment of POST .../signin/setup/:check) and the English label the apps draw.",
+              "type": "object", "additionalProperties": false, "required": ["name", "label"],
+              "properties": {"name": {"$ref": "#/$defs/name"}, "label": {"$ref": "#/$defs/label"}}}}
+          }
+        },
+        "redirect": {"x-catalog": true, "type": "array", "minItems": 1, "maxItems": 2, "x-identifiers": true,
+                     "items": {"type": "string", "enum": ["callback", "loopback"]}},
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "authToken": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "label", "header", "format", "field"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "token"},
+        "label": {"$ref": "#/$defs/label"},
+        "header": {"type": "string", "x-form": "an HTTP header name: Authorization, or one starting X-", "pattern": "^(Authorization|[Xx]-[A-Za-z0-9-]{1,61})$"},
+        "format": {"type": "string", "maxLength": 200, "x-form": "a text holding {token} once, such as Bearer {token}", "pattern": "^[^{}]*\\{token\\}[^{}]*$"},
+        "field": {
+          "type": "object", "additionalProperties": false, "required": ["label"],
+          "properties": {
+            "label": {"$ref": "#/$defs/label"},
+            "pattern": {"$ref": "#/$defs/regex"},
+            "hint": {"$ref": "#/$defs/text"},
+            "placeholder": {"$ref": "#/$defs/label"}
+          }
+        },
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "authForm": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "label", "fields"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "form"},
+        "label": {"$ref": "#/$defs/label"},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/formField"}},
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "formField": {
+      "type": "object", "additionalProperties": false, "required": ["name", "label"],
+      "properties": {
+        "name": {"type": "string", "x-form": "a lowercase name of letters, digits or underscores, starting with a letter", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "label": {"$ref": "#/$defs/label"},
+        "secret": {"type": "boolean"},
+        "pattern": {"$ref": "#/$defs/regex"},
+        "hint": {"$ref": "#/$defs/text"},
+        "placeholder": {"$ref": "#/$defs/label"}
+      }
+    },
+    "authNone": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "none"},
+        "label": {"$ref": "#/$defs/label"}
+      }
+    },
+    "authKeys": {"x-catalog": true,
+      "description": "The secrets the description's keys names exist in secrets.env.",
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "keys"},
+        "label": {"$ref": "#/$defs/label"},
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "authDeviceLink": {"x-catalog": true,
+      "description": "Suslik is linked as a device: the signin run prints a code whose link must match link, and reads the inputs the service asks for.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "label", "run", "link"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "device-link"},
+        "label": {"$ref": "#/$defs/label"},
+        "run": {"$ref": "#/$defs/runRef"},
+        "link": {"$ref": "#/$defs/regex"},
+        "inputs": {"type": "array", "minItems": 1, "maxItems": 4,
+          "items": {"type": "object", "additionalProperties": false, "required": ["name", "label"],
+                    "properties": {
+                      "name": {"type": "string", "x-form": "a lowercase name of letters, digits or underscores, starting with a letter", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+                      "label": {"$ref": "#/$defs/label"},
+                      "secret": {"type": "boolean"},
+                      "when": {"type": "string", "enum": ["asked", "always"]}
+                    }}},
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "authEmbeddedWeb": {"x-catalog": true,
+      "description": "A non-persistent web view at url that returns the named cookie, sealed for the next run.",
+      "type": "object", "additionalProperties": false, "required": ["kind", "label", "url", "cookie"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/authKind", "const": "embedded-web"},
+        "label": {"$ref": "#/$defs/label"},
+        "url": {"$ref": "#/$defs/url"},
+        "cookie": {"type": "string", "x-form": "a cookie name of letters, digits, dots, underscores or hyphens", "pattern": "^[A-Za-z0-9._-]{1,64}$"},
+        "steps": {"$ref": "#/$defs/steps"}
+      }
+    },
+    "fetch": {
+      "type": "object", "additionalProperties": false, "required": ["id", "url", "every"],
+      "properties": {
+        "id": {"$ref": "#/$defs/fetchId"},
+        "url": {"$ref": "#/$defs/url"},
+        "query": {
+          "description": "Query parameters; each value is a template ({window.start} and {window.end} come from the engine).",
+          "type": "object", "maxProperties": 32,
+          "propertyNames": {"x-form": "a query parameter name", "pattern": "^[A-Za-z0-9_.\\[\\]-]{1,64}$"},
+          "additionalProperties": {"$ref": "#/$defs/template"}
+        },
+        "items": {"description": "Where the list of items sits in the answer (empty: the answer is the list).", "$ref": "#/$defs/path"},
+        "zip": {"description": "An object of parallel arrays in the answer, zipped into one item per index.", "$ref": "#/$defs/path"},
+        "next": {
+          "description": "Pagination: the cursor at `from` in the answer goes into the query parameter `query`; without `query` it is the next page's full URL.",
+          "type": "object", "additionalProperties": false, "required": ["from"],
+          "properties": {
+            "from": {"$ref": "#/$defs/path"},
+            "query": {"type": "string", "x-form": "a query parameter name", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+          }
+        },
+        "key": {"$ref": "#/$defs/template"},
+        "every": {"type": "string", "x-form": "a number and a unit (m, h or d), such as 6h", "pattern": "^[0-9]{1,5}[mhd]$"},
+        "backfillDays": {"type": "integer", "minimum": 0, "maximum": 730},
+        "overlapDays": {"type": "integer", "minimum": 0, "maximum": 30}
+      }
+    },
+    "episode": {
+      "type": "object", "additionalProperties": false, "required": ["from", "name", "body"],
+      "properties": {
+        "from": {"$ref": "#/$defs/fetchId"},
+        "name": {"$ref": "#/$defs/template"},
+        "when": {"$ref": "#/$defs/template"},
+        "key": {"$ref": "#/$defs/template"},
+        "body": {"$ref": "#/$defs/template"}
+      }
+    },
+    "fact": {
+      "type": "object", "additionalProperties": false, "required": ["from", "every", "value", "name", "body"],
+      "properties": {
+        "from": {"$ref": "#/$defs/fetchId"},
+        "every": {"enum": ["week", "month"]},
+        "value": {"$ref": "#/$defs/path"},
+        "name": {"$ref": "#/$defs/template"},
+        "body": {"$ref": "#/$defs/template"}
+      }
+    }
+  }
+}

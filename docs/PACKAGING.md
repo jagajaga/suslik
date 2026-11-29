@@ -99,6 +99,8 @@ then tune them.
 | Self-administration | an authenticator app (approval codes) | `SELFADMIN`, `SELFADMIN_APPROVAL`, `SELFADMIN_NOTIFY`, `SELFADMIN_UPDATES`, `SELFADMIN_CODE`, `SECRETS_PANEL_URL` |
 | Logins and guarded payments | a password manager (Proton Pass, Bitwarden / Vaultwarden: [LOGIN_PROVIDERS.md](LOGIN_PROVIDERS.md)), self-administration | `LOGINS`, `LOGINS_PROVIDER`, `LOGINS_VAULT`, `LOGINS_BW_*`, `LOGINS_PASS_CLI` |
 
+A service that already runs moves in two releases: see [A service that already runs](modules/connectors.md#a-service-that-already-runs-two-releases).
+
 A module is on when its name is in `MODULES` (`config/instance.env`). A module that is off has
 no container, no job, no health check and no required setting. §7 maps modules to services.
 

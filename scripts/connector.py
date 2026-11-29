@@ -772,10 +772,118 @@ class Connector:
         """{extensions, accounts, destinations, backup} (scripts/extension_api.py), or nothing when the descriptions
         cannot be read: the apps then use the old fields, as with an older connector."""
         try:
-            return self.ext.overview(rows)
+            out = self.ext.overview(rows)
         except Exception as e:  # noqa: BLE001 - the class only; the old fields still answer
             self.log(f"extensions: the overview failed ({e.__class__.__name__})")
             return {}
+        return self.with_shown(out)
+
+    # -- services shown before they move (connectors/shown, scripts/shown_services.py): rows that change nothing
+    SHOWN_DIR = os.path.join(ROOT, "connectors", "shown")
+    SHOWN_DETAIL = ("Connected means an account is linked. Off means its own schedule is turned off, but runs may still start, "
+                    "for example from Memory, and other features may still use its data or a linked account. "
+                    "Sign-in and the shared switch are under Connections.")
+    _hardened: bool | None = None             # STACK_LAYOUT at the last good settings read (None: there was none)
+    _shown_said: frozenset = frozenset()      # what was logged of them, until it changes
+
+    def _shown(self) -> dict:
+        """{id: service}. The reader is loaded each time, so one that is missing or half written leaves out the rows
+        of that request only."""
+        found, lines = [], []
+        try:
+            cat = self.more.registry.catalogue()
+            taken = {d["id"] for d in cat.extensions + cat.destinations} | {x.name for x in cat.refusals}
+            reader = _load("suslik_shown_services", "scripts/shown_services.py")
+            found, lines = reader.read(self.SHOWN_DIR, taken, set(installer.MODULES), MODULES)
+        except Exception as e:  # noqa: BLE001 - no rows; everything else still answers
+            lines = [f"they cannot be read ({e.__class__.__name__})"]
+        self._say_shown("read", lines)
+        return {s.id: s for s in found}
+
+    def _say_shown(self, about: str, lines: list[str]) -> None:
+        """Log each line once while it holds."""
+        now = {(about, line) for line in lines}
+        for _, line in sorted(now - self._shown_said):
+            self.log(f"shown services: {line}")
+        self._shown_said = frozenset({x for x in self._shown_said if x[0] != about} | now)
+
+    def _shown_settings(self) -> dict:
+        """The settings, or {} when they cannot be read; a good read says which layout this is."""
+        try:
+            settings = self.host.settings()
+        except Exception:  # noqa: BLE001 - as not read
+            settings = {}
+        if settings:
+            self._hardened = settings.get("STACK_LAYOUT") == "hardened"
+        return settings
+
+    def _switch_now(self) -> dict | None:
+        with self.lock:
+            return dict(self.busy) if self.busy else None
+
+    def _shown_rows(self, services) -> list[dict]:
+        """The rows of `services`, on the standard layout only. The switch is looked at before and after the settings
+        are read: what MODULES says during one may still be undone."""
+        switches = [self._switch_now()]
+        settings = self._shown_settings()
+        switches.append(self._switch_now())
+        rows, lines, linked = [], [], {}
+
+        def accounts(connection: str) -> list[dict]:
+            """Its linked accounts, read once for all these rows: none of them is shown when that fails."""
+            if connection not in linked:
+                linked[connection] = None
+                linked[connection] = getattr(self, f"_{connection}_state")()["accounts"]
+            if linked[connection] is None:
+                raise LookupError("its accounts could not be read")
+            return linked[connection]
+
+        for s in services if self._hardened else ():
+            try:
+                switch = next((b for b in switches if b and s.module in b["modules"]), None)
+                rows.append(self._shown_row(s, settings, switch, accounts))
+            except Exception as e:  # noqa: BLE001 - this row only
+                lines.append(f"{s.id} has no row ({e.__class__.__name__})")
+        self._say_shown("rows", lines)
+        return rows
+
+    def _shown_row(self, s, settings: dict, switch: dict | None, accounts_of) -> dict:
+        """One row, from MODULES, the switch running now and the accounts linked to its connection. `connected` means
+        what it means for the connection: an account is linked, not that its sign-in works."""
+        on, detail = False, self.SHOWN_DETAIL
+        if switch:
+            state, detail, on = "connecting", switch["message"], s.module in (switch["before"] or ())
+        elif "MODULES" not in settings:
+            state, detail = "unavailable", "Its state can't be read right now."
+        elif s.module not in csv(settings["MODULES"]):
+            state = "off"
+        else:
+            on, accounts = True, accounts_of(s.connection)
+            state = "connected" if accounts else "needs_signin"
+        return {"id": s.id, "title": s.title, "blurb": s.blurb, "icon": {"sf": s.icon.sf, "material": s.icon.material},
+                "source": "builtin", "account": None, "order": s.order, "facets": [], "state": state, "detail": detail,
+                "on": on, "needs": [], "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [],
+                "memory": None, "backup": None, "settings": [], "actions": []}
+
+    def with_shown(self, out: dict) -> dict:
+        """The overview with these rows after its own, or exactly as it was when they cannot be added."""
+        try:
+            rows = self._shown_rows(self._shown().values())
+            return {**out, "extensions": [*out["extensions"], *rows]} if rows else out
+        except Exception as e:  # noqa: BLE001 - the overview without them
+            self.log(f"shown services: the rows failed ({e.__class__.__name__})")
+            return out
+
+    def shown_ext(self, method: str, rest: list[str]) -> dict | None:
+        """What /v1/ext/<id>/... answers for one of these services: its row to a plain GET, and 501 to anything else
+        before a body is read. None: it is not one of them."""
+        service = self._shown().get(rest[0]) if rest else None
+        if service is None:
+            return None
+        rows = self._shown_rows([service]) if method == "GET" and len(rest) == 1 else []
+        if not rows:
+            raise Refused(501, "not_enabled", "This service has no switch of its own yet. Use its connection.")
+        return rows[0]
 
     def switching(self, module: str) -> bool:
         """The module switch running now is the one of `module` (an extension's legacy.module)."""
@@ -1668,9 +1776,12 @@ def make_handler(conn: Connector, token: callable):
         def _ext(self, method: str, rest: list[str]) -> dict:
             """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
             ext = conn.ext
+            shown = conn.shown_ext(method, rest)
+            if shown is not None:
+                return shown
             if not rest:
                 if method == "GET":
-                    return ext.overview()
+                    return conn.with_shown(ext.overview())
             elif len(rest) == 1:
                 if method == "GET":
                     return ext.one(rest[0])

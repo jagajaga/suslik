@@ -1,0 +1,15 @@
+{
+  "id": "graph", "kind": "platform", "version": 1, "title": "Memory graph",
+  "blurb": "What the assistant remembers, as one graph.",
+  "icon": {"sf": "point.3.connected.trianglepath.dotted", "material": "hub"},
+  "memory": {"source": "other", "exact": true,
+             "notes": ["Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."]},
+  "stores": [{"name": "memgraph", "what": "The memory graph, copied from a consistent snapshot", "at": "data:memgraph"}],
+  "backup": {"stores": ["memgraph"], "consistency": "snapshot", "schedule": "daily",
+             "quiesce": {"jobs": ["telegram-incremental", "gmail-incremental", "meetings-incremental", "link-people"],
+                         "units": ["telegram-incremental.service", "gmail-incremental.service",
+                                   "meetings-incremental.service", "link-people.service", "telegram-backfill.service",
+                                   "telegram-backfill-shards.service", "telegram-grounded-shards.service",
+                                   "gmail-backfill.service"]},
+             "check": [{"store": "memgraph", "path": "memgraph.snapshot", "is": "counts"}]}
+}

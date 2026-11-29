@@ -1,0 +1,9 @@
+{
+  "id": "media", "kind": "platform", "version": 1, "title": "Media",
+  "blurb": "Photos, voice notes and files from your chats, encrypted.",
+  "icon": {"sf": "photo.on.rectangle", "material": "perm_media"},
+  "stores": [{"name": "media", "what": "The encrypted media store and its keys", "at": "data:media"}],
+  "backup": {"stores": ["media"], "consistency": "plain", "schedule": "daily",
+             "check": [{"store": "media", "path": "config/hmac.secret", "is": "nonempty"},
+                       {"store": "media", "path": "config/rclone.conf", "is": "nonempty"}]}
+}

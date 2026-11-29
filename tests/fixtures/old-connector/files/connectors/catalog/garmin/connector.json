@@ -1,0 +1,47 @@
+{
+  "id": "garmin",
+  "version": 1,
+  "title": "Garmin",
+  "order": 20,
+  "blurb": "Your sleep, HRV, workouts and a daily health report.",
+  "multiple": false,
+  "steps": ["Sign in with your Garmin Connect email and password.",
+            "If Garmin sends you a code, enter it on the next screen."],
+  "reads": "Reads your Garmin Connect health data every 30 minutes; changes nothing there.",
+  "adapter": "adapter",
+  "adapterModules": ["garmin_monitor"],
+  "icon": {"sf": "heart.text.square", "material": "monitor_heart"},
+  "memory": {"source": "garmin", "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.", "listed": "named",
+             "notes": ["Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on."],
+             "unfed": ["Not fed into memory: Suslik reads health numbers directly."]},
+  "legacy": {"systemd": "garmin-sync"},
+  "publish": [{"from": "store.sqlite", "to": {"setting": "GARMIN_DATA_DIR", "default": "setting:OPENCLAW_CONFIG_DIR/garmin"}}],
+  "domains": ["sso.garmin.com", "connect.garmin.com", "connectapi.garmin.com", "diauth.garmin.com", "mobile.integration.garmin.com"],
+  "auth": [
+    {"kind": "form", "label": "Sign in to Garmin Connect",
+     "fields": [
+       {"name": "email", "label": "Garmin email", "placeholder": "you@example.com", "hint": "The email you sign in to Garmin Connect with."},
+       {"name": "password", "label": "Garmin password", "secret": true}
+     ],
+     "steps": ["Sign in with your Garmin Connect email and password.",
+               "If Garmin sends you a code, enter it on the next screen."]}
+  ],
+  "episodes": [
+    {"from": "daily", "name": "Garmin · {day}", "when": "{day}",
+     "body": "On {day}: {steps} steps, resting heart rate {resting_hr}, sleep {sleep_s|minutes} (score {sleep_score}; deep {deep_s|minutes}, REM {rem_s|minutes}), overnight HRV {hrv} ({hrv_status}), Body Battery high {body_battery_high}, average stress {avg_stress}. Workouts: {workouts}."}
+  ],
+  "facts": [
+    {"from": "daily", "every": "week", "value": "steps",
+     "name": "Garmin · steps · week of {week.start}",
+     "body": "Steps averaged {mean|round} a day in the week {week.start} to {week.end} over {count} days (lowest {min}, highest {max}); {trend} vs the week before ({previous.mean|round})."},
+    {"from": "daily", "every": "week", "value": "sleep_s",
+     "name": "Garmin · sleep time · week of {week.start}",
+     "body": "Nights averaged {mean|minutes} asleep in the week {week.start} to {week.end} over {count} nights (shortest {min|minutes}, longest {max|minutes}); {trend} vs the week before ({previous.mean|minutes})."},
+    {"from": "daily", "every": "week", "value": "resting_hr",
+     "name": "Garmin · resting heart rate · week of {week.start}",
+     "body": "Resting heart rate averaged {mean|round} in the week {week.start} to {week.end} over {count} days (lowest {min}, highest {max}); {trend} vs the week before ({previous.mean|round})."},
+    {"from": "daily", "every": "week", "value": "hrv",
+     "name": "Garmin · HRV · week of {week.start}",
+     "body": "Overnight HRV averaged {mean|round} in the week {week.start} to {week.end} over {count} nights (lowest {min}, highest {max}); {trend} vs the week before ({previous.mean|round})."}
+  ]
+}
