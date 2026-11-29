@@ -17,10 +17,26 @@ const KEY = /^[\x21-\x7e]{1,255}$/; // visible ASCII; the apps send a UUID v4
 
 const pathOf = (url) => String(url || '').split('?')[0];
 
+// The route whose answer is a pairing code (server.js). It signs a new device in as the owner, so it is never kept in
+// the database, and only the device that asked for it gets it again.
+const PAIR_CODES_ROUTE = '/api/v1/pair/codes';
+const NOT_KEPT_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+const CODE_NOT_KEPT = Buffer.from(JSON.stringify({
+  error: 'This was already sent, so nothing ran again, but its pairing code is no longer available here. Make a new code.', code: 'answer_not_kept',
+}));
+const succeeded = (status) => status >= 200 && status < 300;
+
+/** A saved answer of that route that has a code in it, or should have one and cannot be read. Refusals never have one. */
+function holdsCode (status, body) {
+  if (!succeeded(status) || body == null) return false;
+  try { return JSON.parse(Buffer.from(body).toString('utf8'))?.pair_code !== undefined; } catch { return true; }
+}
+
 export class Idempotency {
   constructor ({ db, clock = () => Date.now() }) {
     this.db = db;
     this.clock = clock;
+    this.memory = new Map();        // `${userId} ${key}` -> an answer that is never in the database, and its device
     // A key left running by a process that stopped mid-request is no one's now.
     db.prepare("DELETE FROM idempotency_keys WHERE state = 'running'").run();
     this.sweep();
@@ -30,15 +46,20 @@ export class Idempotency {
    * Claims (userId, key) for method + path. → { kind: 'run' } (go ahead; finish or release it after),
    * { kind: 'replay', status, headers, body }, { kind: 'reused' } (another method or path) or { kind: 'running' }.
    */
-  begin (userId, key, method, path) {
+  begin (userId, key, method, path, deviceId = null) {
     const now = this.clock();
     const row = this.db.prepare('SELECT * FROM idempotency_keys WHERE user_id = ? AND key = ?').get(userId, key);
     const gone = !row || row.created_at <= now - TTL_MS || (row.state === 'running' && row.created_at <= now - STALE_RUNNING_MS);
     if (!gone) {
       if (row.method !== method || row.path !== path) return { kind: 'reused' };
       if (row.state === 'running') return { kind: 'running' };
+      const own = this.memory.get(`${userId} ${key}`);
+      if (own && deviceId != null && own.deviceId === deviceId) {
+        return { kind: 'replay', own: true, status: own.status, headers: JSON.parse(own.headers), body: Buffer.from(own.body) };
+      }
       return { kind: 'replay', status: row.status, headers: JSON.parse(row.headers), body: row.body == null ? null : Buffer.from(row.body) };
     }
+    this.memory.delete(`${userId} ${key}`);
     this.db.prepare(`INSERT OR REPLACE INTO idempotency_keys (user_id, key, method, path, state, status, headers, body, created_at)
       VALUES (?, ?, ?, ?, 'running', 0, '{}', NULL, ?)`).run(userId, key, method, path, now);
     return { kind: 'run' };
@@ -50,6 +71,13 @@ export class Idempotency {
       .run(status, JSON.stringify(headers), body == null ? null : body, userId, key);
   }
 
+  /** As finish, for an answer only `deviceId` may get again, and only until this process stops. The database has a
+   *  fixed answer, so a retry from another device, or after a restart, runs nothing and gets no code. */
+  finishForDevice (userId, key, deviceId, status, headers, body) {
+    this.finish(userId, key, 409, NOT_KEPT_HEADERS, CODE_NOT_KEPT);     // first: if it fails, nothing is kept here either
+    this.memory.set(`${userId} ${key}`, { deviceId, status, headers: JSON.stringify(headers), body: Buffer.from(body ?? '') });
+  }
+
   /** Frees a key whose request did not get a lasting answer: its retry runs. */
   release (userId, key) {
     this.db.prepare("DELETE FROM idempotency_keys WHERE user_id = ? AND key = ? AND state = 'running'").run(userId, key);
@@ -59,6 +87,10 @@ export class Idempotency {
   sweep () {
     const now = this.clock();
     const r = this.db.prepare("DELETE FROM idempotency_keys WHERE created_at <= ? OR (state = 'running' AND created_at <= ?)").run(now - TTL_MS, now - STALE_RUNNING_MS);
+    for (const id of this.memory.keys()) {
+      const [user, key] = id.split(' ');          // a key has no spaces (KEY)
+      if (!this.db.prepare('SELECT 1 FROM idempotency_keys WHERE user_id = ? AND key = ?').get(Number(user), key)) this.memory.delete(id);
+    }
     return Number(r.changes);
   }
 }
@@ -99,7 +131,9 @@ export function registerIdempotency (app, idem, { sweepEveryMs = SWEEP_EVERY_MS 
     let body = payload;
     if (body != null && typeof body.pipe === 'function') body = await readAll(body);
     else if (typeof body === 'string') body = Buffer.from(body);
-    idem.finish(job.userId, job.key, status, keptHeaders(reply), Buffer.isBuffer(body) ? body : null);
+    const kept = Buffer.isBuffer(body) ? body : null;
+    if (req.routeOptions?.url === PAIR_CODES_ROUTE && succeeded(status)) idem.finishForDevice(job.userId, job.key, job.deviceId, status, keptHeaders(reply), kept);
+    else idem.finish(job.userId, job.key, status, keptHeaders(reply), kept);
     return body;
   });
   // A request that ended without an answer passing onSend (a hijacked reply): free its key.
@@ -119,15 +153,19 @@ export function registerIdempotency (app, idem, { sweepEveryMs = SWEEP_EVERY_MS 
     if (!KEY.test(key)) return reply.code(400).send({ error: 'bad_idempotency_key' });
     const userId = req.device.user_id;
     const path = pathOf(req.url);
-    const got = idem.begin(userId, key, req.method, path);
+    const deviceId = req.device.id;
+    const got = idem.begin(userId, key, req.method, path, deviceId);
     if (got.kind === 'reused') return reply.code(422).send({ error: 'idempotency_key_reused' });
     if (got.kind === 'running') return reply.code(409).header('retry-after', '1').send({ error: 'idempotency_in_progress' });
     if (got.kind === 'replay') {
-      reply.code(got.status);
-      for (const [k, v] of Object.entries(got.headers)) reply.header(k, v);
+      // a code that an older version saved is never given out; its row stays as it was
+      const old = !got.own && req.method === 'POST' && req.routeOptions?.url === PAIR_CODES_ROUTE && holdsCode(got.status, got.body);
+      reply.code(old ? 409 : got.status);
+      for (const [k, v] of Object.entries(old ? NOT_KEPT_HEADERS : got.headers)) reply.header(k, v);
       reply.header('idempotent-replayed', 'true');
+      if (old) return reply.send(Buffer.from(CODE_NOT_KEPT));
       return reply.send(got.body == null ? undefined : got.body);
     }
-    req.idempotency = { userId, key, settled: false };
+    req.idempotency = { userId, key, deviceId, settled: false };
   };
 }

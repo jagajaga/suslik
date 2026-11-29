@@ -33,7 +33,7 @@ treat `304` as "still fresh" (keep the body, bump its saved-at). A server withou
 
 Any signed-in `POST`, `PUT`, `PATCH` or `DELETE /api/v1/*` (the meetings proxy too) may carry
 `Idempotency-Key: <uuid v4>` (any 1–255 visible ASCII characters; otherwise `400 { error: "bad_idempotency_key" }`).
-The gateway keeps (account, key) → (method, path, status, the answer's headers and body) for 24 hours in its database
+The gateway keeps (account, key) → (method, path, status, the answer's headers and body (a pairing code's answer is different: below)) for 24 hours in its database
 (`idempotency_keys`, swept hourly; `src/idempotency.js`):
 
 - A retry with the same key, method and path (the query does not count) runs nothing and gets the first answer again,
@@ -44,6 +44,12 @@ The gateway keeps (account, key) → (method, path, status, the answer's headers
 - Answers `5xx` and `429` are not kept (nothing is known to have happened, or it was refused for now): the key is free
   and the retry runs. Other refusals (`4xx`) are kept and replayed like any answer. A key whose request never finished
   is free again after 10 minutes, or when the gateway restarts.
+- **Pairing codes:** a successful `POST /api/v1/pair/codes` answer is never kept in the database. A retry from the same
+  signed-in device gets it again for the same 24 hours, or until the gateway restarts if that is sooner. From another
+  device, after signing in again, or after a restart, a retry runs nothing and gets `409 { error, code: "answer_not_kept" }` with `Idempotent-Replayed: true`.
+  Such answers an older version kept get the same 409, from the first start of this version. They stay in the database
+  until they expire and are removed as before. To get a
+  new code, send a new request with a new key. Never make one automatically.
 
 Apps put a fresh key on every queued action and send the same key on every retry of that action. Keys are per account:
 the same value from another account is its own key. Sign-in, pairing and CI publishing (no account) ignore the header.

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { openDb, Store } from '../src/db.js';
 import { Auth, OWNER_ID } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
+import { Idempotency } from '../src/idempotency.js';
 import { PAIR_ALPHABET, PairError, Pairing } from '../src/pairing.js';
 import { buildServer, buildInternalServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
@@ -206,5 +207,186 @@ test('POST /api/v1/pair: each app pairs with its own platform', async () => {
     assert.equal(r.statusCode, 200, platform);
     assert.equal(auth.authenticate(r.json().token).name, `Device ${platform}`);
   }
+  await app.close();
+});
+
+// ── a pairing code's answer and Idempotency-Key (src/idempotency.js); every value is invented ──
+const replayed = (r) => r.headers['idempotent-replayed'] === 'true';
+const codes = (db) => db.prepare('SELECT COUNT(*) AS n FROM pair_codes').get().n;
+const keyed = (app, token, k, url = '/api/v1/pair/codes') =>
+  post(app, url, {}, { authorization: `Bearer ${token}`, 'idempotency-key': k });
+const notKept = (r) => {
+  assert.equal(r.statusCode, 409);
+  assert.equal(r.json().code, 'answer_not_kept');
+  assert.equal(replayed(r), true);
+  assert.equal(r.body.includes('pair_code'), false);
+};
+
+test('a kept pairing code goes only to the device that asked, and is never in the database', async () => {
+  const { app, auth, db } = serverSetup();
+  const [a, b] = ['Phone', 'Mac'].map((n) => auth.issueToken(n, OWNER_ID, { account: 'owner' }));
+  const k = crypto.randomUUID();
+  const first = await keyed(app, a.token, k, '/api/v1/pair/codes?try=1');       // the route decides, not the request's own address
+  const code = first.json().pair_code;
+  assert.equal(first.statusCode, 200);
+  const again = await keyed(app, a.token, k);
+  assert.deepEqual([again.statusCode, again.body, replayed(again)], [200, first.body, true]);
+  notKept(await keyed(app, b.token, k));
+  const saved = db.prepare('SELECT status, headers, body FROM idempotency_keys').get();
+  assert.equal(saved.status, 409);
+  assert.equal(`${saved.headers}${Buffer.from(saved.body)}`.includes(code), false);
+  assert.equal(codes(db), 1);
+  assert.equal((await keyed(app, a.token, k, '/api/v1/devices/diagnostics')).statusCode, 422);
+  auth.revokeDevice(a.deviceId);
+  assert.equal((await keyed(app, a.token, k)).statusCode, 401);
+  const signedInAgain = auth.issueToken('Phone', OWNER_ID, { account: 'owner' });
+  notKept(await keyed(app, signedInAgain.token, k));
+  assert.equal(codes(db), 1);
+  await app.close();
+});
+
+test('after a restart, no device gets a kept pairing code and none is made', async () => {
+  const s = serverSetup();
+  const [a, b] = ['Phone', 'Mac'].map((n) => s.auth.issueToken(n, OWNER_ID, { account: 'owner' }).token);
+  const k = crypto.randomUUID();
+  assert.equal((await keyed(s.app, a, k)).statusCode, 200);
+  const store = new Store(s.db);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config: s.config });
+  const restarted = buildServer({ config: s.config, auth: s.auth, bridge, store, pairing: s.pairing });
+  for (const t of [a, b]) notKept(await keyed(restarted, t, k));
+  assert.equal(codes(s.db), 1);
+  await restarted.close();
+  await s.app.close();
+});
+
+const OLD = '{"pair_code":"ABCDEFGH","pair_expires":1}';
+const rowsOf = (db) => db.prepare('SELECT * FROM idempotency_keys ORDER BY key').all();
+
+/** A row as a version before this one saved it; its key. */
+function older (db, { path = '/api/v1/pair/codes', status = 200, body = OLD } = {}) {
+  const k = crypto.randomUUID();
+  db.prepare(`INSERT INTO idempotency_keys (user_id, key, method, path, state, status, headers, body, created_at)
+    VALUES (1, ?, 'POST', ?, 'done', ?, '{"content-type":"application/json; charset=utf-8"}', ?, ?)`).run(k, path, status, Buffer.from(body), Date.now());
+  return k;
+}
+
+/** `db`, where reads whose SQL matches `fails` throw. */
+const unreadable = (db, fails) => new Proxy(db, { get: (d, name) => (name === 'prepare'
+  ? (sql) => { if (fails.test(sql)) throw new Error('invented read error'); return d.prepare(sql); }
+  : typeof d[name] === 'function' ? d[name].bind(d) : d[name]) });
+
+/** A gateway started on the same database; `db` is how the saved answers are read. */
+function start (s, db = s.db) {
+  const store = new Store(s.db);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config: s.config });
+  return buildServer({ config: s.config, auth: s.auth, bridge, store, pairing: s.pairing, idempotency: new Idempotency({ db }) });
+}
+const owners = (s) => ['Phone', 'Mac'].map((n) => s.auth.issueToken(n, OWNER_ID, { account: 'owner' }).token);
+
+test('a start does only its earlier database work, and an old pairing code is never given out, also after another restart', async () => {
+  const s = setup();
+  const tokens = owners(s);
+  const k = older(s.db);
+  older(s.db, { path: 'http://bot.example.net/api/v1/pair/%63odes' });
+  older(s.db, { status: 403, body: 'not JSON' });
+  older(s.db, { path: '/api/v1/chats' });
+  const before = rowsOf(s.db);
+  const sql = [];
+  const watched = new Proxy(s.db, { get: (d, name) => (name === 'prepare'
+    ? (q) => { sql.push(q); return d.prepare(q); }
+    : typeof d[name] === 'function' ? d[name].bind(d) : d[name]) });
+  new Idempotency({ db: watched });
+  assert.deepEqual(sql, [
+    "DELETE FROM idempotency_keys WHERE state = 'running'",
+    "DELETE FROM idempotency_keys WHERE created_at <= ? OR (state = 'running' AND created_at <= ?)",
+  ]);
+  for (let i = 0; i < 2; i++) {
+    const app = start(s);
+    for (const t of tokens) notKept(await keyed(app, t, k, '/api/v1/pair/codes?try=1'));
+    await app.close();
+  }
+  assert.deepEqual(rowsOf(s.db), before);
+  assert.equal(codes(s.db), 0);
+});
+
+test('when the row itself cannot be read, a retry fails, gives no code and makes none', async () => {
+  const s = setup();
+  const k = older(s.db);
+  const app = start(s, unreadable(s.db, /^SELECT (\*|user_id|body)/));
+  for (const t of owners(s)) {
+    const r = await keyed(app, t, k);
+    assert.deepEqual([r.statusCode, r.body.includes('ABCDEFGH')], [500, false]);
+  }
+  assert.equal(codes(s.db), 0);
+  await app.close();
+});
+
+test('an old answer that should have a code and cannot be read is not given out; refusals and other routes are as before', async () => {
+  const s = setup();
+  const bad = older(s.db, { body: 'not JSON ABCDEFGH' });
+  const same = [older(s.db, { status: 403, body: '{"error":"Invented"}' }), older(s.db, { status: 403, body: 'not JSON' })];
+  const diagnostics = '/api/v1/devices/diagnostics';
+  const other = older(s.db, { path: diagnostics });
+  const before = rowsOf(s.db);
+  const app = start(s);
+  for (const t of owners(s)) {
+    notKept(await keyed(app, t, bad));
+    for (const [i, k] of same.entries()) {
+      const r = await keyed(app, t, k);
+      assert.deepEqual([r.statusCode, r.body, replayed(r)], [403, ['{"error":"Invented"}', 'not JSON'][i], true]);
+    }
+    const r = await keyed(app, t, other, diagnostics);
+    assert.deepEqual([r.statusCode, r.body, replayed(r)], [200, OLD, true]);
+  }
+  assert.deepEqual(rowsOf(s.db), before);
+  assert.equal(codes(s.db), 0);
+  await app.close();
+});
+
+test('the device copy goes with its row, and is not made when the row cannot be saved', () => {
+  const { db, state } = setup();
+  const idem = new Idempotency({ db, clock: () => state.now });
+  const ask = (device) => idem.begin(1, 'k', 'POST', '/api/v1/pair/codes', device);
+  assert.equal(ask(7).kind, 'run');
+  assert.equal(ask(7).kind, 'running');
+  idem.finishForDevice(1, 'k', 7, 200, {}, Buffer.from('{"pair_code":"ABCDEFGH"}'));
+  assert.deepEqual([ask(7).status, ask(8).status, ask(null).status, idem.memory.size], [200, 409, 409, 1]);
+  state.now += 24 * 3600_000;
+  idem.sweep();
+  assert.equal(idem.memory.size, 0);
+  assert.equal(ask(8).kind, 'run');
+  idem.finishForDevice(1, 'k', 8, 200, {}, Buffer.from('{}'));
+  state.now += 24 * 3600_000;
+  assert.equal(ask(7).kind, 'run');                       // the key is used again before any sweep
+  assert.equal(idem.memory.size, 0);
+  idem.finish = () => { throw new Error('full'); };
+  assert.throws(() => idem.finishForDevice(1, 'k', 7, 200, {}, Buffer.from('{}')), /full/);
+  assert.equal(idem.memory.size, 0);
+});
+
+test('without the header, every request makes its own pairing code and no answer is kept', async () => {
+  const { app, auth, db } = serverSetup();
+  const { token } = auth.issueToken('Phone', OWNER_ID, { account: 'owner' });
+  const made = [];
+  for (let i = 0; i < 2; i++) made.push(await post(app, '/api/v1/pair/codes', {}, { authorization: `Bearer ${token}` }));
+  for (const r of made) assert.deepEqual([r.statusCode, replayed(r)], [200, false]);
+  assert.notEqual(made[0].json().pair_code, made[1].json().pair_code);
+  assert.equal(codes(db), 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM idempotency_keys').get().n, 0);
+  await app.close();
+});
+
+test('a test account\'s refusal is still saved and replayed as it was', async () => {
+  const { app, auth, db } = serverSetup();
+  const tester = auth.createTestUser('t');
+  const { token } = auth.issueToken('t', tester.id, { account: 't' });
+  const k = crypto.randomUUID();
+  const first = await keyed(app, token, k);
+  assert.deepEqual([first.statusCode, replayed(first)], [403, false]);
+  const saved = db.prepare('SELECT status, body FROM idempotency_keys').get();
+  assert.deepEqual([saved.status, Buffer.from(saved.body).toString()], [403, first.body]);
+  const again = await keyed(app, token, k);
+  assert.deepEqual([again.statusCode, again.body, replayed(again)], [403, first.body, true]);
+  assert.equal(codes(db), 0);
   await app.close();
 });
