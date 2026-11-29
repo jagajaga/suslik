@@ -1124,3 +1124,22 @@ def test_the_state_directories_above_a_bind_belong_to_the_installation_not_root(
     call = body.index("make_connector_dirs(")
     assert 'home=os.path.join(get("DATA_DIR"), "home")' in body[call:call + 300]
     assert body.rfind('if "suslik" in modules', 0, call) < body.rfind("    for d in (get(\"VAULT_HOST_DIR\")", 0, call)
+
+
+def _stack_profiles(tmp_path, **env):
+    import subprocess
+    settings = tmp_path / "instance.env"
+    settings.write_text("")
+    run_env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "MYBOT_INSTANCE_ENV": str(settings),
+               "STATE_DIR": str(tmp_path / "state"), "STACK_LAYOUT": "hardened", **env}
+    out = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "profiles"], env=run_env,
+                         capture_output=True, text=True, check=True).stdout
+    return out.split()
+
+
+def test_an_external_meetings_server_leaves_only_its_service_out(tmp_path):
+    assert "meetings" in _stack_profiles(tmp_path, MODULES="auth,meetings")
+    assert "meetings" in _stack_profiles(tmp_path, MODULES="auth,meetings", MEETINGS_SERVER="")
+    outside = _stack_profiles(tmp_path, MODULES="auth,meetings,telegram", MEETINGS_SERVER="external")
+    assert "meetings" not in outside
+    assert {"auth", "telegram"} <= set(outside)

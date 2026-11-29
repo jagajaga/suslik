@@ -66,6 +66,9 @@ fi
 
 profiles=() google=
 while IFS= read -r module; do
+  # MEETINGS_SERVER=external: the meetings server runs outside this stack (the first host's own
+  # meetings deploy), so its service is left out. The module stays on, and so do its jobs.
+  if [ "$module" = meetings ] && [ "${MEETINGS_SERVER:-}" = external ]; then continue; fi
   profiles+=(--profile "$module")
   # The login portal exists only when there is a domain to put a cookie on.
   if [ "$module" = auth ] && [ "${AUTH_MODE:-local}" = domain ]; then profiles+=(--profile authelia); fi

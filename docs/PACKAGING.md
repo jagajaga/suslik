@@ -148,7 +148,7 @@ generated config first ([INSTALL.md](INSTALL.md)).
 | `auth` | `edge` (Caddy), `secrets-panel`, `graph-ui`; `authelia` when `AUTH_MODE=domain` | secrets-apply |
 | `sync` | `couchdb`, `bridge` (`stack/sync/bridge/`) | — (the bridge reconciles itself) |
 | `media` | `media-proxy` | — |
-| `meetings` | `meeting-sync` (Suslik's meetings server, built from `suslik/meetings/server`, or `MEETINGS_SERVER_DIR`) | meetings-incremental, proactive-digest |
+| `meetings` | `meeting-sync` (Suslik's meetings server, built from `suslik/meetings/server`, or `MEETINGS_SERVER_DIR`; left out with `MEETINGS_SERVER=external`, when it runs outside the stack) | meetings-incremental, proactive-digest |
 | `tailnet` | `ts-openclaw` | — |
 | `telegram` | run-on-demand `telegram-backup`, `graphiti-feeder` | telegram-backup, telegram-incremental |
 | `whatsapp` | run-on-demand `whatsapp-importer`, `media-upload` | whatsapp-import |
