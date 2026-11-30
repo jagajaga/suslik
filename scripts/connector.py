@@ -1046,6 +1046,32 @@ class Connector:
         settings = self.host.settings()
         return set(csv(settings["MODULES"])) if "MODULES" in settings else None
 
+    _owner_mod = None
+
+    def owner_modules(self) -> list[dict]:
+        """The modules the owner installed himself (scripts/owner_modules.py installed()), from instance.env as this
+        server has it now, for the registry's rows of them in the apps' list. Nothing here switches one."""
+        if Connector._owner_mod is None:
+            Connector._owner_mod = _load("suslik_owner_modules", "scripts/owner_modules.py")
+        settings = self.host.settings()
+        return Connector._owner_mod.installed(lambda key, default="": settings.get(key, default),
+                                              lambda key: csv(settings.get(key, "")))
+
+    def owner_containers(self) -> dict | None:
+        """{(module, container): (state, status)} of this project's owner-module containers, as docker ps says them
+        ("running", "Up 2 hours (healthy)"); None when Docker cannot be asked. A read: the Docker proxy lets it by."""
+        fmt = '{{.Label "suslik.owner-module"}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}'
+        rc, out = self.host.run(["docker", "ps", "-a", "--filter", "label=suslik.owner-module",
+                                 "--filter", f"label=com.docker.compose.project={self._project()}", "--format", fmt], timeout=20)
+        if rc != 0:
+            return None
+        seen = {}
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4 and parts[0] and parts[1]:
+                seen[(parts[0], parts[1])] = (parts[2], parts[3])
+        return seen
+
     def _switch(self, conn: str, on: bool, then, only: str | None = None) -> None:
         ok, message = False, ""
         try:

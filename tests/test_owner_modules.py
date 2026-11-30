@@ -426,3 +426,31 @@ def test_the_examples_dockerfile_is_pinned_like_every_other():
     assert rel in pins.dockerfiles(ROOT)
     refs = [r for r, _ in pins.dockerfile_images(ROOT, rel)]
     assert refs and all(pins.split(r)[1] and pins.split(r)[2] for r in refs)
+
+
+# ── what the apps list (connectors_registry.Registry.owner_entries) ───────────────────────────────
+def test_every_installed_module_is_listed_with_its_own_title_and_whether_it_is_on(tmp_path):
+    _install(tmp_path)
+    broken = tmp_path / "data" / "modules" / "broken"
+    broken.mkdir()
+    (broken / "module.json").write_text(json.dumps({"id": "broken", "title": "Broken one", "blurb": "Mine."}))
+    (tmp_path / "data" / "modules" / "notes").mkdir()                 # no module.json: not a module
+    get = {"DATA_DIR": str(tmp_path / "data")}.get
+    rows = om.installed(lambda k, d="": get(k, d), lambda k: ["linkedin", "broken", "gone", "Bad!"], TAKEN)
+    assert [r["id"] for r in rows] == ["broken", "linkedin", "gone"]
+    broken_row, linkedin, gone = rows
+    assert (linkedin["title"], linkedin["wanted"], linkedin["accepted"], linkedin["why"]) == ("LinkedIn", True, True, "")
+    assert linkedin["containers"] == ["linkedin-mcp"] and linkedin["state"].endswith("/modules/linkedin/state")
+    assert linkedin["jobs"] == [{"id": "check", "stop": False}, {"id": "watch", "stop": False}, {"id": "login", "stop": True}]
+    assert (broken_row["title"], broken_row["blurb"], broken_row["accepted"]) == ("Broken one", "Mine.", False)
+    assert broken_row["why"] and broken_row["containers"] == []
+    assert (gone["wanted"], gone["accepted"], gone["why"]) == (True, False, "there is no gone/module.json in the modules folder")
+    off = om.installed(lambda k, d="": get(k, d), lambda k: [], TAKEN)
+    assert [(r["id"], r["wanted"], r["accepted"]) for r in off] == [("broken", False, False), ("linkedin", False, False)]
+    assert off[1]["why"] == "" and off[1]["containers"] == ["linkedin-mcp"]       # checked while off too
+
+
+def test_without_a_data_dir_only_the_ids_owner_modules_names_are_listed(tmp_path):
+    rows = om.installed(lambda k, d="": d, lambda k: ["linkedin"], TAKEN)
+    assert [(r["id"], r["accepted"]) for r in rows] == [("linkedin", False)]
+    assert om.installed(lambda k, d="": d, lambda k: [], TAKEN) == []

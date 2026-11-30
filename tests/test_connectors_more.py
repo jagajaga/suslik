@@ -8,6 +8,7 @@ import http.client
 import importlib.util
 import io
 import json
+import shutil
 import os
 import stat
 import threading
@@ -1117,3 +1118,46 @@ def test_the_extension_view_keeps_the_link_the_account_view_builds_for_the_assis
     golden = json.load(open(os.path.join(ROOT, "tests", "fixtures", "extensions", "golden", "view-text.json")))
     for cid, text in golden.items():
         assert got.one(cid).get("reads") == text.get("reads"), cid
+
+
+# -- the owner's own modules (docs/modules/owner-modules.md) ------------------------------------------------------
+
+def _install_linkedin(tmp_path):
+    folder = tmp_path / "data" / "modules" / "linkedin"
+    shutil.copytree(os.path.join(ROOT, "docs", "examples", "owner-modules", "linkedin"), folder)
+    for d in ("session", "state", "secrets"):
+        (folder / d).mkdir(mode=0o700)
+    (folder / "token").write_text("0" * 64 + "\n")
+    (folder / "token").chmod(0o600)
+
+
+def test_an_owner_module_he_switched_on_is_listed_after_the_catalog_as_running(conn, host, tmp_path):
+    _install_linkedin(tmp_path)
+    host._settings["OWNER_MODULES"] = "linkedin"
+    host.answers["label=suslik.owner-module"] = (0, "linkedin\tlinkedin-mcp\trunning\tUp 4 hours\n"
+                                                    "linkedin\tother\trunning\tUp 4 hours\n")
+    rows = conn.state()["more"]["connectors"]
+    row = rows[-1]
+    assert row["id"] == "linkedin" and [r["id"] for r in rows[:5]] == ["slack", "garmin", "fireflies", "flights", "oura"]
+    assert (row["title"], row["state"], row["on"], row["detail"]) == ("LinkedIn", "connected", True, "Running · installed by you")
+    ps = next(a for a in host.ran if a[:2] == ["docker", "ps"])
+    assert "label=com.docker.compose.project=bot" in ps
+    # nothing in the apps' routes switches it: it is no connector of the registry's and no extension
+    assert "linkedin" not in [e["id"] for e in conn.state()["extensions"]]
+    with pytest.raises(M.registry.Refused):
+        conn.more.registry.set_on("linkedin", False)
+
+
+def test_an_owner_module_he_has_not_switched_on_is_off_and_docker_is_not_asked(conn, host, tmp_path):
+    _install_linkedin(tmp_path)
+    row = conn.state()["more"]["connectors"][-1]
+    assert (row["id"], row["state"], row["on"]) == ("linkedin", "off", False)
+    assert not [a for a in host.ran if a[:2] == ["docker", "ps"]]
+
+
+def test_when_docker_cannot_be_asked_an_owner_module_is_unavailable(conn, host, tmp_path):
+    _install_linkedin(tmp_path)
+    host._settings["OWNER_MODULES"] = "linkedin"
+    host.answers["label=suslik.owner-module"] = (1, "Cannot connect to the Docker daemon")
+    row = conn.state()["more"]["connectors"][-1]
+    assert (row["id"], row["state"], row["on"]) == ("linkedin", "unavailable", True)

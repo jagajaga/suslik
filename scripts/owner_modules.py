@@ -31,6 +31,7 @@ networks), never in the scheduler itself. Stdlib only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -304,6 +305,54 @@ def enabled(get=settings.get, get_list=settings.get_list, taken: frozenset[str] 
         names.update({c["name"]: m.id for c in m.d["containers"]})
         kept.append(m)
     return kept, refused
+
+
+def _said(folder: str) -> dict:
+    """The title and blurb a definition gives, read without checking it (for a module that is refused or off)."""
+    try:
+        fd = os.open(os.path.join(folder, DEFINITION), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as f:
+            d = json.loads(f.read(MAX_DEFINITION + 1))
+    except (OSError, ValueError):
+        return {}
+    return {k: d[k] for k in ("title", "blurb") if isinstance(d, dict) and isinstance(d.get(k), str) and d[k].strip()}
+
+
+def installed(get=settings.get, get_list=settings.get_list, taken: frozenset[str] | None = None) -> list[dict]:
+    """Every module the owner has: each folder of DATA_DIR/modules with a module.json, then each id OWNER_MODULES
+    names without one, in that order, for the apps' list (connectors_registry.Registry.owner_entries). Per module:
+    {id, title, blurb, wanted (OWNER_MODULES names it), accepted (it is on: wanted and its definition accepted),
+    why (the reasons it is refused, else ""), containers, jobs ([{id, stop}]), state (its state/ folder, or None)}.
+    Off modules are checked too, so a definition he is about to switch on says now whether it would be refused."""
+    base = modules_dir(get)
+    wanted = [m for m in dict.fromkeys(get_list("OWNER_MODULES")) if ID_RE.match(m)]
+    names = []
+    if base is not None:
+        with contextlib.suppress(OSError):
+            names = sorted(n for n in os.listdir(base) if ID_RE.match(n) and os.path.isfile(os.path.join(base, n, DEFINITION)))
+    on = {m.id for m in enabled(get, get_list, taken)[0]} if wanted else set()
+    out = []
+    for mid in names + [m for m in wanted if m not in names]:
+        folder = os.path.join(base, mid) if base is not None else None
+        row = {"id": mid, "title": mid, "blurb": "", "wanted": mid in wanted, "accepted": mid in on, "why": "",
+               "containers": [], "jobs": [], "state": None}
+        if folder is None or mid not in names:
+            row["why"] = f"there is no {mid}/{DEFINITION} in the modules folder"
+            out.append(row)
+            continue
+        row.update(_said(folder))
+        try:
+            m = load(folder, taken, parent=base)
+        except definition.Invalid as e:
+            row["why"] = "; ".join(e.reasons)
+        else:
+            row.update(title=m.d["title"], blurb=m.d["blurb"], containers=[c["name"] for c in m.d["containers"]],
+                       jobs=[{"id": j["id"], "stop": bool(j.get("stop"))} for j in m.d.get("jobs") or []],
+                       state=os.path.join(m.folder, "state"))
+            if mid in wanted and mid not in on:
+                row["why"] = "one of its containers has the name of another module's"
+        out.append(row)
+    return out
 
 
 # ----------------------------------------------------------------------------- what the stack gets

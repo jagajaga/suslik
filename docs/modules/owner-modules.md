@@ -78,6 +78,27 @@ container's image, mounts and networks, plus the job's own mounts. With `stop`, 
 first and started again after, also when the job fails or times out. A line the job prints that starts with
 `notify: ` reaches you on Telegram (the last one, once per run).
 
+## In the apps
+
+Every module in `DATA_DIR/modules` is listed in the apps (Settings ▸ Connections ▸ Add a service ▸ Services, after
+the catalog's, and under Your connectors while it runs or needs you), with the title and blurb of its
+`module.json` and a line saying you installed it yourself. The connector service builds the row
+(`connectors_registry.Registry.owner_entries`), in the shape every app already draws, so no app update is needed:
+
+| The app shows | When |
+|---|---|
+| Off | `OWNER_MODULES` does not name it |
+| Running · installed by you | it is on, each of its containers runs and is not unhealthy, and its jobs' last runs succeeded |
+| Not started: *reason* | it is named, but its definition is refused or its folder has no `module.json` |
+| Not running / unhealthy | a container of it is stopped, missing or unhealthy |
+| Its *job* job did not succeed | a job's last run failed or timed out (the Last run line has the latest job) |
+| Its *job* job is running | a job with `stop` runs, so its container is down for a moment |
+| signed you out … sign in by hand | its `state/relogin.json` has a `last_fail` less than 12 hours old (the LinkedIn example's failed sign-in) |
+
+The row has no switch: a module is switched here, in `OWNER_MODULES`, and started by `scripts/stack up`. The apps'
+routes that switch connectors and extensions do not know its id. A module whose id a catalog connector, a platform
+part or a destination has is not listed.
+
 ## Not Suslik's
 
 - An owner module's code is yours: it is not reviewed, tested or updated by the project. Its upstream's security

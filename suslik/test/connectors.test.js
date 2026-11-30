@@ -415,6 +415,23 @@ test('GET /api/v1/connect: more keeps its old fields and gains the connector fra
   assert.equal('proposals' in shapeMore({ connectors: [] }), false);
 });
 
+test('GET /api/v1/connect: one of the owner\'s own modules reaches the apps as a catalog-like row with no way in and no switch', async () => {
+  const { shapeMore } = await import('../src/connect.js');
+  // as connectors_registry.Registry.owner_entries writes it: `source: owner` is the connector service's word only
+  const more = shapeMore({ connectors: [{
+    id: 'linkedin', title: 'LinkedIn', blurb: 'The assistant reads and acts on your LinkedIn.', kind: 'form', state: 'connected',
+    detail: 'Running · installed by you', reads: 'You installed this module yourself: Suslik neither ships nor updates it.',
+    accounts: [], multiple: false, fields: [], steps: [], link: null, needsKeys: [], source: 'owner', auth: [], on: true,
+    memory: null, lastRun: { at: 1796007525, ok: true, message: 'check job ok' }, needsSignin: false,
+  }] });
+  const [row] = more.connectors;
+  assert.equal(row.id, 'linkedin');
+  assert.equal('source' in row, false, 'the apps read no source as the catalog\'s, never as his own signed connector');
+  assert.deepEqual([row.state, row.on, row.detail, row.kind], ['connected', true, 'Running · installed by you', 'form']);
+  assert.deepEqual([row.auth, row.fields, row.needsKeys, 'memory' in row], [[], [], [], false]);
+  assert.deepEqual(row.lastRun, { at: 1796007525, ok: true, message: 'check job ok' });
+});
+
 test('the connector callback address is this server\'s own https name', () => {
   assert.equal(oauthCallback('https://suslik.example.org', ''), 'https://suslik.example.org/api/v1/connect/oauth/callback');
   assert.equal(oauthCallback('https://suslik.example.org', '/app'), 'https://suslik.example.org/app/api/v1/connect/oauth/callback');

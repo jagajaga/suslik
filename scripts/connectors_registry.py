@@ -88,6 +88,10 @@ CONNECTORS_DIR = ROOT / "connectors"
 CATALOG_DIR = str(CONNECTORS_DIR / "catalog")
 PLATFORM_DIR = str(CONNECTORS_DIR / "platform")
 DESTINATIONS_DIR = str(CONNECTORS_DIR / "destinations")
+# What the apps say under one of the owner's own modules (owner_entries): why it has no switch there.
+OWNER_READS = ("You installed this module yourself: Suslik neither ships nor updates it. It is switched on the server, "
+               "in OWNER_MODULES (config/instance.env).")
+RELOGIN_WAIT_S = 12 * 3600       # how long a module's failed sign-in waits for him (the LinkedIn example's BACKOFF_S)
 
 
 class Refused(Exception):
@@ -508,14 +512,20 @@ class Registry:
     scheduler, which does not know them; a reader that answers None does not know them either, as when instance.env
     has no MODULES, and the seeding waits) and `switch(module, on, done)` (the MODULES half of a switch, the connector
     service's; it may finish later, and calls done(ok) when it has; None: only the registry is written).
-    `fragments_file`: where write_registry_json also writes the fragment list (fragments_file()); None: nowhere."""
+    `fragments_file`: where write_registry_json also writes the fragment list (fragments_file()); None: nowhere.
+    `owner()`: the owner's own modules (scripts/owner_modules.py installed()) and `containers()` the state of their
+    containers ({(module, container): (state, status)} as docker ps says them, None when it cannot be read), for
+    owner_entries; without `owner` the apps' list has none."""
 
     def __init__(self, root: str, catalog_dir: str, *, env: "orch.Env | None" = None, sources: Sources | None = None,
                  launch=None, cleaner=None, episodes=None, clock=time.time, roots: Roots | None = None,
                  modules: "Callable[[], set[str] | None] | None" = None,
                  switch: "Callable[[str, bool, Callable[[bool], None]], None] | None" = None,
-                 fragments_file: str | None = None):
+                 fragments_file: str | None = None, owner: "Callable[[], list[dict]] | None" = None,
+                 containers: "Callable[[], dict | None] | None" = None):
         self.root = Path(root)
+        self.owner = owner
+        self.containers = containers or (lambda: None)
         self.fragments_file = fragments_file
         self.catalog_dir = str(catalog_dir)
         self.roots = roots or Roots.beside(catalog_dir, root)
@@ -746,7 +756,78 @@ class Registry:
         have = have or {}
         entries = [self._entry(d, False, have) for d in self.catalog() if runs_in_engine(d)]
         entries += [self._entry(d, True, have) for d in self.custom()]
+        entries += self.owner_entries({e["id"] for e in entries})
         return {"connectors": entries, "proposals": self.proposals()}
+
+    # -- the owner's own modules (docs/modules/owner-modules.md), in the apps' list
+    def owner_entries(self, taken: set[str] = frozenset()) -> list[dict]:
+        """One row of `more.connectors[]` per module he installed himself, after the catalog's and his own connectors,
+        in the shape every app already draws (a connector with no way in, no memory and no switch): the apps then list
+        it under Services, and under Your connectors while it runs or needs him. It is read-only there: such a module
+        is switched in OWNER_MODULES on the server, which `reads` says; set_on and the extension routes do not know
+        its id. Its title and blurb are its module.json's; `on` is OWNER_MODULES naming it; its state is
+        owner_state's. A module whose id the catalogue (or a row before it) has is left out, so no row stands for
+        two things. `source: owner` is the connector service's word only: the gateway passes on catalog or custom."""
+        if self.owner is None:
+            return []
+        cat = self.catalogue()
+        taken = set(taken) | {d["id"] for d in cat.extensions + cat.accounts + cat.destinations}
+        try:
+            mods = [m for m in self.owner() if m["id"] not in taken]
+        except Exception as e:  # noqa: BLE001 - the class only; the rest of the list still answers
+            print(f"connectors: the owner's modules cannot be read ({e.__class__.__name__})", file=sys.stderr)
+            return []
+        seen = self.containers() if any(m["accepted"] for m in mods) else {}
+        out = []
+        for m in mods:
+            state, detail, last = self.owner_state(m, seen)
+            out.append({"id": m["id"], "title": m["title"][:80], "blurb": m["blurb"][:200], "reads": OWNER_READS,
+                        "kind": "form", "state": state, "detail": detail[:300], "accounts": [], "multiple": False,
+                        "fields": [], "steps": [], "link": None, "needsKeys": [], "source": "owner", "auth": [],
+                        "on": m["wanted"], "memory": None, "lastRun": last, "needsSignin": False})
+        return out
+
+    def _job_state(self, mid: str, jid: str) -> dict | None:
+        """The scheduler's state of the job owner-<id>-<job> (owner_modules.jobs), None before its first run."""
+        return engine_out.read_json(Path(self.root).parent / "scheduler" / f"owner-{mid}-{jid}.json", {}) or None
+
+    def owner_state(self, m: dict, seen: dict | None) -> tuple[str, str, dict | None]:
+        """(state, detail, lastRun) of one of his modules. Off: OWNER_MODULES does not name it. Failed: it is named
+        but refused or missing, a container of it is not running or unhealthy, the last run of one of its jobs did
+        not succeed, or its sign-in failed and waits for him (state/relogin.json's `last_fail` within the 12 hours
+        the LinkedIn example waits before trying again by itself). Waiting: a job that stops its container runs.
+        Unavailable: the containers cannot be read. Else connected. lastRun: the latest of its jobs' last runs."""
+        mine = "installed by you"
+        if not m["wanted"]:
+            return "off", f"Off · {mine}", None
+        if not m["accepted"]:
+            return "failed", f"Not started: {m['why'] or 'its module.json is refused'}", None
+        runs = {j["id"]: self._job_state(m["id"], j["id"]) for j in m["jobs"]}
+        ended = [(int(st["last_end"]), jid, st) for jid, st in runs.items()
+                 if st and isinstance(st.get("last_end"), (int, float))]
+        last = None
+        if ended:
+            at, jid, st = max(ended, key=lambda x: x[0])
+            last = {"at": at, "ok": st.get("result") == "success", "message": f"{jid} job " + ("ok" if st.get("result") == "success" else str(st.get("result") or "unknown"))}
+        stopping = [j["id"] for j in m["jobs"] if j["stop"] and (runs.get(j["id"]) or {}).get("running") is True]
+        if seen is None:
+            return "unavailable", "Its state can't be read right now.", last
+        for name in m["containers"]:
+            state, status = seen.get((m["id"], name), ("missing", ""))
+            if state != "running" and stopping:
+                return "waiting", f"Its {stopping[0]} job is running; it is back in a few minutes", last
+            if state != "running":
+                return "failed", f"Not running: its container {name} is {state}", last
+            if "(unhealthy)" in status:
+                return "failed", f"Its container {name} is unhealthy", last
+        failed = [(jid, st.get("result")) for jid, st in runs.items() if st and st.get("last_end") and st.get("result") != "success"]
+        if failed:
+            return "failed", f"Its {failed[0][0]} job did not succeed ({failed[0][1] or 'no result'})", last
+        relogin = engine_out.read_json(Path(m["state"]) / "relogin.json", {}) if m.get("state") else {}
+        fail = relogin.get("last_fail") if isinstance(relogin, dict) else None
+        if isinstance(fail, (int, float)) and not isinstance(fail, bool) and 0 <= self.clock() - fail < RELOGIN_WAIT_S:
+            return "failed", f"{m['title'][:60]} signed you out and signing in again failed: sign in by hand, as its README says", last
+        return "connected", f"Running · {mine}", last
 
     # -- registry.json
     def entries(self, cat: Catalogue | None = None) -> list[dict]:

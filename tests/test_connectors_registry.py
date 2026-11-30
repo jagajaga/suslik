@@ -775,3 +775,129 @@ def test_registry_json_keeps_the_kind_slack_always_had(parts):
     kinds = {e["id"]: e["kind"] for e in parts.reg.extension_entries()}
     assert kinds["slack"] == "mcp" and kinds["flights"] == "keys" and kinds["garmin"] == "fetch" and kinds["oura"] == "fetch"
     assert definition.kind_of({"id": "x", "runs": []}) == "fetch"
+
+
+# ── the owner's own modules in the apps' list (docs/modules/owner-modules.md) ─────────────────────
+def module(mid="linkedin", wanted=True, accepted=True, why="", state=None):
+    """A row of owner_modules.installed(), as the LinkedIn example gives it once installed."""
+    return {"id": mid, "title": "LinkedIn", "blurb": "The assistant reads and acts on your LinkedIn.", "wanted": wanted,
+            "accepted": accepted, "why": why, "containers": ["linkedin-mcp"] if accepted else [],
+            "jobs": [{"id": "check", "stop": False}, {"id": "login", "stop": True}] if accepted else [], "state": state}
+
+
+def owner_reg(parts, mods, seen=None):
+    asked = []
+    def containers():
+        asked.append(1)
+        return seen
+    reg = R.Registry(str(parts.root), CATALOG, env=parts.env, sources=parts.sources, clock=lambda: parts.now[0],
+                     owner=lambda: mods, containers=containers)
+    return reg, asked
+
+
+def job_state(parts, jid, **st):
+    folder = parts.root.parent / "scheduler"
+    folder.mkdir(exist_ok=True)
+    (folder / f"owner-linkedin-{jid}.json").write_text(json.dumps(st))
+
+
+def owner_row(reg):
+    return next(c for c in reg.view()["connectors"] if c["id"] == "linkedin")
+
+
+RUNNING = {("linkedin", "linkedin-mcp"): ("running", "Up 4 hours")}
+
+
+def test_an_owner_module_is_a_row_every_app_draws_after_the_catalog_with_no_switch(parts):
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    rows = reg.view()["connectors"]
+    assert [r["id"] for r in rows] == [c["id"] for c in parts.reg.view()["connectors"]] + ["linkedin"]
+    row = rows[-1]
+    assert row["title"] == "LinkedIn" and row["blurb"].startswith("The assistant reads")
+    assert (row["state"], row["on"], row["detail"]) == ("connected", True, "Running · installed by you")
+    # the shape the apps already draw: a connector of kind form with no way in, no field, no memory, no key
+    assert row["kind"] == "form" and row["auth"] == [] and row["fields"] == [] and row["memory"] is None
+    assert row["needsKeys"] == [] and row["needsSignin"] is False and row["source"] == "owner"
+    assert "installed this module yourself" in row["reads"] and "OWNER_MODULES" in row["reads"]
+    # read-only: no route switches it
+    with pytest.raises(R.Refused) as e:
+        reg.set_on("linkedin", False)
+    assert e.value.status == 404
+    with pytest.raises(R.Refused):
+        reg.set_ext_on("linkedin", False)
+
+
+def test_without_the_owner_reader_there_is_no_such_row_and_registry_json_is_as_before(parts):
+    assert "linkedin" not in [c["id"] for c in parts.reg.view()["connectors"]]
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    assert reg.registry_doc() == parts.reg.registry_doc()
+
+
+def test_an_owner_module_that_is_off_is_off_and_docker_is_not_asked(parts):
+    reg, asked = owner_reg(parts, [module(wanted=False, accepted=False)], RUNNING)
+    row = owner_row(reg)
+    assert (row["state"], row["on"], row["detail"]) == ("off", False, "Off · installed by you") and asked == []
+
+
+def test_a_refused_or_missing_module_he_switched_on_has_failed_and_says_why(parts):
+    reg, _ = owner_reg(parts, [module(accepted=False, why="mounts[0].source must be an existing file or directory")])
+    row = owner_row(reg)
+    assert (row["state"], row["on"]) == ("failed", True)
+    assert row["detail"] == "Not started: mounts[0].source must be an existing file or directory"
+
+
+@pytest.mark.parametrize("seen, state, detail", [
+    ({}, "failed", "Not running: its container linkedin-mcp is missing"),
+    ({("linkedin", "linkedin-mcp"): ("exited", "Exited (1) 2 minutes ago")}, "failed", "Not running: its container linkedin-mcp is exited"),
+    ({("linkedin", "linkedin-mcp"): ("running", "Up 1 hour (unhealthy)")}, "failed", "Its container linkedin-mcp is unhealthy"),
+    ({("linkedin", "linkedin-mcp"): ("running", "Up 1 hour (healthy)")}, "connected", "Running · installed by you"),
+    ({("other", "linkedin-mcp"): ("running", "Up 1 hour")}, "failed", "Not running: its container linkedin-mcp is missing"),
+    (None, "unavailable", "Its state can't be read right now."),
+])
+def test_an_owner_modules_health_is_its_containers(parts, seen, state, detail):
+    reg, _ = owner_reg(parts, [module()], seen)
+    row = owner_row(reg)
+    assert (row["state"], row["detail"]) == (state, detail)
+
+
+def test_its_last_run_is_its_latest_job_and_a_failed_job_fails_it(parts):
+    job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.5, result="success", running=False)
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    assert owner_row(reg)["lastRun"] == {"at": 1_799_999_017, "ok": True, "message": "check job ok"}
+    job_state(parts, "login", last_start=1_799_999_500.0, last_end=1_799_999_600.0, result="timeout", running=False)
+    row = owner_row(reg)
+    assert row["lastRun"] == {"at": 1_799_999_600, "ok": False, "message": "login job timeout"}
+    assert (row["state"], row["detail"]) == ("failed", "Its login job did not succeed (timeout)")
+
+
+def test_while_a_job_that_stops_its_container_runs_it_is_waiting_not_failed(parts):
+    job_state(parts, "login", last_start=1_799_999_900.0, running=True)
+    reg, _ = owner_reg(parts, [module()], {("linkedin", "linkedin-mcp"): ("exited", "Exited (0) 1 minute ago")})
+    row = owner_row(reg)
+    assert (row["state"], row["detail"]) == ("waiting", "Its login job is running; it is back in a few minutes")
+
+
+def test_a_failed_sign_in_waits_for_him_for_twelve_hours(parts, tmp_path):
+    state = tmp_path / "linkedin-state"
+    state.mkdir()
+    reg, _ = owner_reg(parts, [module(state=str(state))], RUNNING)
+    (state / "relogin.json").write_text(json.dumps({"last_check": parts.now[0] - 60, "last_fail": parts.now[0] - 3600}))
+    row = owner_row(reg)
+    assert row["state"] == "failed" and row["detail"].startswith("LinkedIn signed you out and signing in again failed")
+    (state / "relogin.json").write_text(json.dumps({"last_check": parts.now[0], "last_fail": parts.now[0] - 13 * 3600}))
+    assert owner_row(reg)["state"] == "connected"
+    (state / "relogin.json").write_text("not json")
+    assert owner_row(reg)["state"] == "connected"
+
+
+def test_an_owner_module_never_takes_an_id_the_catalogue_has(parts):
+    reg, _ = owner_reg(parts, [module("slack"), module("graph"), module()], RUNNING)
+    # slack is the catalog's (its row is the connector service's), graph a platform part's
+    assert [c["id"] for c in reg.view()["connectors"]] == [c["id"] for c in parts.reg.view()["connectors"]] + ["linkedin"]
+
+
+def test_a_reader_that_fails_leaves_the_rest_of_the_list(parts):
+    def broken():
+        raise OSError("gone")
+    reg = R.Registry(str(parts.root), CATALOG, env=parts.env, sources=parts.sources, owner=broken)
+    assert [c["id"] for c in reg.view()["connectors"]] == [c["id"] for c in parts.reg.view()["connectors"]]

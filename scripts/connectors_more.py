@@ -363,7 +363,9 @@ class More:
             # an extension with a legacy module: seeded from MODULES once, and switched in MODULES too (§5.3)
             modules=getattr(conn, "installed_modules", None), switch=getattr(conn, "switch_module", None),
             # the compose fragments of the service extensions that are on, for scripts/stack (§4.5)
-            fragments_file=registry.fragments_file(os.environ, os.environ.get("MYBOT_ROOT") or registry.ROOT))
+            fragments_file=registry.fragments_file(os.environ, os.environ.get("MYBOT_ROOT") or registry.ROOT),
+            # the modules he installed himself, listed read-only (docs/modules/owner-modules.md)
+            owner=getattr(conn, "owner_modules", None), containers=getattr(conn, "owner_containers", None))
 
     def episodes_in_memory(self, source: str) -> int:
         """How many episodes of a connector's source the feeder has put into memory: the keys of its state file
