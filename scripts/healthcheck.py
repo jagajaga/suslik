@@ -673,6 +673,23 @@ def graph_newest_episode() -> float | None:
     return parse_graph_time(r.stdout.strip().splitlines()[-1])
 
 
+def graph_episode_count() -> int | None:
+    """How many episodes the graph holds; None when the graph could not be asked."""
+    r = graph_query("MATCH (e:Episodic) RETURN count(e)")
+    try:
+        return int(r.stdout.strip().splitlines()[-1].strip().strip('"')) if r.returncode == 0 else None
+    except (ValueError, IndexError):
+        return None
+
+
+def graph_freshness_problem(newest: float | None, count, now: float) -> Problem | None:
+    """The newest episode's age. A graph with no episode at all is a new installation whose first import
+    has not run yet: nothing is late there, so no alert (count is called only then, and only once)."""
+    if newest is None and count() == 0:
+        return None
+    return age_problem("graph", "newest graph episode", newest, now)
+
+
 def size_bytes(text: str) -> float | None:
     """'2.37GiB' / '512.00MiB' / '1.5KiB' / '12B' -> bytes."""
     m = re.fullmatch(r"([\d.]+)\s*([KMGT]i)?B", text.strip().strip('"'))
@@ -709,7 +726,7 @@ def check_freshness(now: float, ctx: dict) -> list[Problem]:
     gend = next((log_time(l) for l in reversed(gl) if "gmail-incremental END" in l), None)
     out.append(age_problem("gmail", "last Gmail incremental run", gend, now))
     if not ctx["backup_running"]:
-        out.append(age_problem("graph", "newest graph episode", graph_newest_episode(), now))
+        out.append(graph_freshness_problem(graph_newest_episode(), graph_episode_count, now))
     out += meetings_problems(read_lines(f"{LIVE}/meetings-incremental.log"), now)
     out += whatsapp_graph_problems(read_marker_lines(f"{LIVE}/whatsapp-graph.log"), now)
     out += maps_graph_problems(maps_upload.find_uploads(maps_upload.upload_dirs()),

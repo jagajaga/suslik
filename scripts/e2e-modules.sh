@@ -193,13 +193,21 @@ modules_telegram() {
   today="$(inside date -u +%F)"
   say "== 24. modules: telegram history (render, encrypted media and vault from a synthetic export; no account) =="
   add_module telegram
+  # Section 12 wrote a stand-in chat note at this path by hand. The backup never replaces a note it cannot
+  # prove it wrote (scripts/owned_notes.py), so that one would stay: remove it, this run renders its own.
+  sh_in "rm -f '$note'"
   seed "telegram --home $tg --today $today"
   sh_in "cp $tg/data/media/*/*e2e-photo.png $DATA/e2e-photo.png"
   check "the pipeline's own check: not signed in, media to the encrypted store, links through the proxy" \
     sh_in "scripts/stack run --rm -T telegram-backup bash bin/daily.sh --check --online | tr -s ' ' | grep -c -e 'signed in: no' -e 'media: mediacrypt:Telegram/media, links through the decrypting proxy' | grep -qx 2"
   if sched "scripts/telegram-backup.sh --no-export" >/dev/null 2>&1; then ok "the daily pipeline without the export step runs in its container, started by the scheduler"; else bad "telegram daily pipeline (--no-export)"; sh_in "tail -20 $tg/logs/daily-*.log" || true; fi
-  check "the chat is a note in the vault, the owner's messages signed with the owner's name" \
-    sh_in "grep -q 'E2E-TG-HELLO' '$note' && grep -q '· Alex Example\*\*' '$note' && grep -q '^chat_id: 200000002' '$note' && grep -q '> Telegram · private · 3 messages' '$note'"
+  if sh_in "grep -q 'E2E-TG-HELLO' '$note' && grep -q '· Alex Example\*\*' '$note' && grep -q '^chat_id: 200000002' '$note' && grep -q '> Telegram · private · 3 messages' '$note'" >/dev/null 2>&1; then
+    ok "the chat is a note in the vault, the owner's messages signed with the owner's name"
+  else
+    bad "the chat is a note in the vault, the owner's messages signed with the owner's name"
+    # what the run did and what it left, for the person reading the run (synthetic data only)
+    sh_in "tail -40 $tg/logs/daily-*.log; find $VAULT/Telegram $tg/vault -maxdepth 3 | head -20; head -15 '$note'" || true
+  fi
   check "the photo is served through its signed link, byte for byte" media_ok "$note" e2e-photo.png "$DATA/e2e-photo.png"
   check "a wrong signature gets the same 404 as a missing file" media_denied "$note" e2e-photo.png
   check "the store holds ciphertext under encrypted names; nothing but notes in the vault; the staging copy is gone" \

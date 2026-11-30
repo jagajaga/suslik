@@ -446,3 +446,16 @@ def test_whatsapp_statuses_read_only_number_files(tmp_path):
     (tmp_path / ".status.junk.json").write_text('{"state": "ok"}')
     (tmp_path / ".status.15550100143.json").write_text("not json")
     assert hc.whatsapp_statuses(str(tmp_path)) == {"15550100199": {"state": "ok", "why": "", "at": 1}, "15550100143": {}}
+
+
+def test_an_empty_graph_is_a_new_installation_not_a_late_one():
+    asked = []
+
+    def count(n):
+        return lambda: asked.append(n) or n
+    assert hc.graph_freshness_problem(None, count(0), T0) is None          # first import has not run yet
+    assert "no data" in hc.graph_freshness_problem(None, count(None), T0).msg   # graph could not be asked
+    assert "no data" in hc.graph_freshness_problem(None, count(3), T0).msg      # episodes without a time
+    assert hc.graph_freshness_problem(T0 - 49 * 3600, count(0), T0).key == "fresh:graph"
+    assert hc.graph_freshness_problem(T0 - 3600, count(0), T0) is None
+    assert asked == [0, None, 3]                                            # counted only when no newest

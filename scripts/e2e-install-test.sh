@@ -287,7 +287,7 @@ if [ "${E2E_FULL:-0}" = 1 ]; then
   check "the gmail skill takes the same route" \
     sh_in 'docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/gmail/gmail.py accounts | tr -d " \n" | grep -qx "\[\]"'
   check "a send call is refused through the service" \
-    sh_in 'docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/gmail/gmail.py api --account personal --method POST --path /gmail/v1/users/me/messages/send | grep -q "not available"'
+    sh_in 'docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/gmail/gmail.py api --account personal --method POST --path /gmail/v1/users/me/messages/send 2>&1 | grep -q "not available"'
   check "the gateway's environment has no Google credential (names only)" \
     sh_in '! docker exec mybot-openclaw-gateway-1 sh -c "env | cut -d= -f1" | grep -q "^GOOGLE_\(OAUTH\|REFRESH\)"'
   modules_backup
@@ -299,17 +299,21 @@ if [ "${E2E_FULL:-0}" = 1 ]; then
   rc="$(inside curl -sk -o /dev/null -w '%{http_code}' --resolve bot.e2e.example:443:127.0.0.1 https://bot.e2e.example/secure/bot/admin/)"
   { [ "$rc" = 302 ] || [ "$rc" = 401 ]; } && ok "panel now redirects to the portal ($rc)" || bad "panel in domain mode answered $rc"
   check "the portal's first login went to its own file" sh_in '[ -s state/auth/initial-password-portal.txt ] && [ -s state/auth/initial-password.txt ]'
-  if sh_in './install auth totp' 2>/dev/null | grep -q 'otpauth://totp/'; then ok "TOTP enrolment without e-mail"; else bad "TOTP enrolment"; fi
+  # read the output whole: grep -q stopping early would break the installer's pipe, and pipefail fails the test
+  if grep -q 'otpauth://totp/' <<<"$(sh_in './install auth totp' 2>&1 || true)"; then ok "TOTP enrolment without e-mail"; else bad "TOTP enrolment"; fi
   if sh_in './install auth local' >/dev/null 2>&1; then ok "switch back to local mode"; else bad "switch back to local mode"; fi
   [ "$(code http://127.0.0.1:8080/secure/bot/admin/)" = 401 ] && ok "panel asks for the password again" || bad "panel after switching back"
   check "the portal container is gone" inside sh -c '! docker ps -a --format "{{.Names}}" | grep -q authelia'
 
   say "== pulling the stack's own images instead of building them (IMAGE_SOURCE=pull) =="
   # A registry inside the test machine stands in for the public one; nothing leaves it. Every
-  # image built above is pushed there, the small ones are then deleted locally, and the
+  # image built above (every mybot/*: the installer pulls all its modules' images, the embedder
+  # among them) is pushed there, the small ones are then deleted locally, and the
   # installer runs again with IMAGE_SOURCE=pull: it must fetch them and build nothing.
   REG=localhost:5000; NS=e2e/bot; TAG=e2e
-  own="openclaw graphiti-memgraph graph-tools graph-ui secrets-panel scheduler"; small="graphiti-memgraph graph-tools graph-ui secrets-panel scheduler"
+  own="$(inside docker image ls --format '{{.Repository}}:{{.Tag}}' | sed -n 's#^mybot/\([^:]*\):latest$#\1#p' | sort -u | tr '\n' ' ')"
+  small="graphiti-memgraph graph-tools graph-ui secrets-panel scheduler"
+  say "  the stack's own images: $own"
   inside docker run -d --name e2e-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE" >/dev/null
   for _ in $(seq 1 30); do inside curl -fsS "http://$REG/v2/" >/dev/null 2>&1 && break; sleep 1; done
   pushed=1
