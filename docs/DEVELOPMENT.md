@@ -152,7 +152,11 @@ a `build:` section is built, scanned and published without a change to the workf
 2. `gh workflow run release-draft.yml -f version=X.Y.Z -f prerelease=false` builds every asset
    once (the gate and the setup page, `suslik-X.Y.Z.tar.gz`, `setup.sh`, `SHA256SUMS`) into a
    draft release `vX.Y.Z`. With `prerelease=true` it publishes a pre-release instead (the setup
-   pre-releases are `v0.9.0-setup.N`).
+   pre-releases are `v0.9.0-setup.N`). A release candidate `X.Y.Z-rcN` runs with
+   `prerelease=false`, so its images are pushed by digest and pinned in `images.lock` like a
+   full release's (still private packages); publish its draft with
+   `gh release edit vX.Y.Z-rcN --draft=false --prerelease`. Its images never get the
+   `vX.Y.Z`/`latest` names.
 3. Publishing the draft (`gh release edit vX.Y.Z --draft=false`) uploads nothing, so the bytes
    reviewed are the bytes published. The tag starts `release.yml`, which writes the release notes
    from the commit subjects since the previous tag, grouped by type, so write subjects as

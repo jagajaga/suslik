@@ -109,7 +109,14 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
     wf, text = _load("images.yml"), _text("images.yml")
     plan = next(s for _j, s in _steps(wf) if s.get("id") == "plan")
     # the one place that decides: a full release named by the caller (release-draft.yml), nothing else
-    assert '[[ "${RELEASE:-}" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then publish=true; else publish=false; fi' in plan["run"]
+    rule = '[[ "${RELEASE:-}" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.?[0-9]+)?$ ]]; then publish=true; else publish=false; fi'
+    assert rule in plan["run"]
+    # the same rule in bash: a full release and a release candidate publish, a setup pre-release never
+    for release, publish in (("v1.0.0", True), ("v1.0.0-rc1", True), ("v1.0.0-rc.2", True), ("v0.9.0-setup.17", False),
+                             ("v1.0.0-beta1", False), ("v1.0.0-rc", False), ("1.0.0", False)):
+        r = subprocess.run(["bash", "-c", "if " + rule.split("; then")[0] + '; then echo true; else echo false; fi'],
+                           env={"RELEASE": release}, capture_output=True, text=True)
+        assert r.stdout.strip() == str(publish).lower(), release
     assert plan["env"] == {"RELEASE": "${{ inputs.release }}"}
     assert wf["on"]["workflow_call"]["inputs"]["release"]["required"] is True
     assert wf["jobs"]["build"]["env"]["PUBLISH"] == "${{ needs.plan.outputs.publish }}"
