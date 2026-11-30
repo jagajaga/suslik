@@ -501,7 +501,15 @@ def check_component(name: str, spec: dict, prev: dict, now: float) -> dict:
     return c
 
 
+def on_host() -> bool:
+    """Whether this runs on the host itself. In a stack container (the scheduler on the hardened layout) apt and
+    systemd are the container's own, so their answers say nothing about the host: no "updates are OFF" alarm then."""
+    return shutil.which("systemctl") is not None and not os.path.exists("/.dockerenv")
+
+
 def check_os(prev: dict, now: float) -> dict:
+    if not on_host():
+        return {"host_unseen": True, "kernel": os.uname().release}
     o: dict = {}
     sim = sh(["apt-get", "-s", "-o", "Debug::NoLocking=1", "upgrade"], timeout=120)
     o["security_pending"] = count_security_upgrades(sim)

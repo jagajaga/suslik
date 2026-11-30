@@ -270,3 +270,11 @@ def test_the_github_releases_answer_when_git_cannot_reach_origin(monkeypatch):
     c, _ = _suslik(monkeypatch, "v1.2.0\n", rc=128)
     assert (c["latest"], c["behind"], c["security_releases"]) == ("3.0.0", True, ["3.0.0"])
     assert "security" in uc.weekly_line({"components": {"suslik": c}})
+
+
+def test_in_a_container_the_os_check_reports_nothing_rather_than_a_false_alarm(monkeypatch):
+    monkeypatch.setattr(uc.shutil, "which", lambda name: None)       # no systemctl: a stack container
+    o = uc.check_os({}, 1_000_000.0)
+    assert o.get("host_unseen") is True and "auto_security_updates" not in o and "security_pending" not in o
+    assert not [p for p in uc.security_problems({"checked_at": 1_000_000.0, "components": {}, "os": o})
+                if p["key"].startswith("update:security:os")]
