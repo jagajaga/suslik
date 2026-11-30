@@ -223,16 +223,18 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-multi
 
       # 4. Signed attestations (GitHub's attestation store and the registry): who built this
-      #    digest from which commit, and what is inside it.
+      #    digest from which commit, and what is inside it. GitHub refuses them for a user-owned
+      #    private repository ("Feature not available"), so a private release candidate skips them;
+      #    BuildKit's own SBOM and provenance (step 3) are in the registry either way.
       - name: Attest build provenance
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
       - name: Attest the SBOM
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' && !github.event.repository.private
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ env.IMAGE }}

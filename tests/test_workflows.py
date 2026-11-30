@@ -132,7 +132,9 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
     # everything in the build that talks to the registry, signs or records a digest is behind the same switch
     for _job, step in [(j, s) for j, s in _steps(wf) if j == "build"]:
         if re.search(r"login-action|attest-", step.get("uses", "")) or "digest" in step.get("name", "").lower():
-            assert step.get("if") == "env.PUBLISH == 'true'", step.get("name")
+            # GitHub's attestation store refuses a user-owned private repository: skipped while private
+            want = "env.PUBLISH == 'true'" + (" && !github.event.repository.private" if "attest-" in step.get("uses", "") else "")
+            assert step.get("if") == want, step.get("name")
     assert "push: " not in text and "docker push" not in text
     # the scan comes before the push, and the gate is the repository's own script
     order = [s.get("name", s.get("uses", "")) for _j, s in _steps(wf)]
