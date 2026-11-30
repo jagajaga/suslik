@@ -268,3 +268,87 @@ def test_the_gmail_skill_uses_the_service_only_without_local_credentials(monkeyp
         "data": None, "params": {"a": "1"}})]
     with pytest.raises(G.Fail):                                # refused before anything leaves the process
         G.call("personal", "POST", "/gmail/v1/users/me/messages/send", env=env, http=lambda *a, **k: pytest.fail("sent"))
+
+
+# ── the Telegram backup's contact sync: three add-only operations, for the contacts network only ──────────────────────
+ga_contacts = side.contacts
+
+
+@pytest.fixture
+def people(google, monkeypatch):
+    """A recording stand-in for the People API."""
+    calls = []
+    book = {"people/c1": {"etag": "e1", "phoneNumbers": [{"value": "+1 555 0100 001", "type": "home"}]}}
+
+    def call(method, path, tok, params=None, body=None):
+        calls.append((method, path, params, body))
+        if method == "GET" and path == "people/me/connections":
+            return {"connections": [{"resourceName": "people/c1", "names": [{"displayName": "Ann"}],
+                                     "phoneNumbers": [{"value": "+1 555 0100 001"}]}]}
+        if method == "GET":
+            return book[path]
+        if path == "people:batchCreateContacts":
+            return {"createdPeople": body["contacts"]}
+        return {}
+    monkeypatch.setattr(ga_contacts, "people", call)
+    return calls
+
+
+def contacts_post(path, payload, from_contacts=True):
+    return side.handle("POST", path, json.dumps(payload).encode(), from_contacts=from_contacts)
+
+
+def test_the_contacts_operations(people):
+    assert contacts_post("/contacts/list", {"account": "personal"}) == (
+        200, [{"resource": "people/c1", "name": "Ann", "phones": ["+1 555 0100 001"]}])
+    status, out = contacts_post("/contacts/create", {"account": "personal", "contacts": [
+        {"given": "Cy", "family": "", "phone": "+1 555 0100 003", "telegram": "cy_tg"}]})
+    assert (status, out) == (200, {"created": 1})
+    person = people[-1][3]["contacts"][0]["contactPerson"]
+    assert person["biographies"] == [{"value": "Telegram: @cy_tg", "contentType": "TEXT_PLAIN"}]
+    # add-phone reads the contact's numbers itself and appends: nothing the caller sends can drop one
+    assert contacts_post("/contacts/add-phone", {"account": "personal", "resource": "people/c1",
+                                                 "phone": "+1 555 0100 009"}) == (200, {"added": True})
+    method, path, params, body = people[-1]
+    assert (method, path, params) == ("PATCH", "people/c1:updateContact", {"updatePersonFields": "phoneNumbers"})
+    assert body == {"etag": "e1", "phoneNumbers": [{"value": "+1 555 0100 001", "type": "home"},
+                                                   {"value": "+1 555 0100 009", "type": "mobile"}]}
+    assert contacts_post("/contacts/add-phone", {"account": "personal", "resource": "people/c1",
+                                                 "phone": "+15550100001"})[1] == {"added": False}   # it has that number
+    assert all(m in ("GET", "POST", "PATCH") for m, *_ in people)     # never DELETE
+
+
+@pytest.mark.parametrize("method,path", [("GET", "/accounts"), ("POST", "/event"), ("POST", "/draft"), ("POST", "/send"),
+                                         ("POST", "/gmail/call"), ("POST", "/contacts/delete"), ("DELETE", "/contacts/list"),
+                                         ("POST", "/contacts/update")])
+def test_a_contacts_caller_gets_nothing_else(people, method, path):
+    status, _ = side.handle(method, path, json.dumps({"account": "personal"}).encode(), from_contacts=True)
+    assert status == 404 and people == []
+
+
+@pytest.mark.parametrize("path", ["/contacts/list", "/contacts/create", "/contacts/add-phone"])
+def test_nobody_else_gets_the_contacts_operations(people, path):
+    assert contacts_post(path, {"account": "personal"}, from_contacts=False)[0] == 404 and people == []
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/contacts/list", {"account": "personal", "path": "people/me"}),
+    ("/contacts/list", {"account": "../x"}),
+    ("/contacts/add-phone", {"account": "personal", "resource": "people/me/../x", "phone": "+1 555"}),
+    ("/contacts/add-phone", {"account": "personal", "resource": "people/c1", "phone": "call me"}),
+    ("/contacts/create", {"account": "personal", "contacts": []}),
+    ("/contacts/create", {"account": "personal", "contacts": [{"given": "A", "phone": "+1 555 0100", "email": "x"}]}),
+    ("/contacts/create", {"account": "personal", "contacts": [{"given": "", "phone": "+1 555 0100"}]}),
+    ("/contacts/create", {"account": "personal", "contacts": [{"given": "A", "phone": "+1 555 0100"}] * 201}),
+])
+def test_bad_contacts_requests_reach_nobody(people, path, payload):
+    assert contacts_post(path, payload)[0] == 400 and people == []
+
+
+def test_only_the_contacts_network_is_a_contacts_caller(monkeypatch):
+    monkeypatch.setenv("GOOGLE_ACTIONS_CONTACTS_NET", "10.213.7.16/28")
+    assert side.contacts_caller("10.213.7.20")
+    assert not side.contacts_caller("10.213.7.10")        # mcp
+    assert not side.contacts_caller("not-an-address")
+    monkeypatch.delenv("GOOGLE_ACTIONS_CONTACTS_NET")
+    assert not side.contacts_caller("10.213.7.20")

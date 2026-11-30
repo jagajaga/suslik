@@ -17,7 +17,7 @@ Daily pipeline (the `telegram-backup` job, and `/run` in the control bot):
 | `build-all.sh` | Refreshes `chats-meta.json` and `users.json` (names of the DM partners and of the members of the groups/channels the backup takes), then renders every chat with `build-vault.py` into its own folder. |
 | `vault-dirs.py` | Gives each export its own vault folder, kept in `config/vault-dirs.json` (see [Vault folders](#vault-folders)). |
 | `build-vault.py` | Renders one chat's export JSON into `vault/Telegram/<dir>/` notes and sorts its media into the media stage (never into the vault). |
-| `sync-google-contacts.py` | Adds new Telegram contacts to Google Contacts (add-only). Runs only when `config/google.env` exists. |
+| `sync-google-contacts.py` | Adds new Telegram contacts to Google Contacts (add-only) through the google-actions service, which holds the Google link. Runs only when `config/google.env` exists (`GOOGLE_ACCOUNT=<label>`, no credentials). |
 | `_common.sh` | Sourced by every shell script: loads the instance settings, sets `ROOT` (data home), `BIN`, `TDL`; `tb_select` is the chat rule below. |
 
 Services:
@@ -36,7 +36,7 @@ Manual tools:
 | `fetch-large.sh` | Fetches media above a size cap that an earlier capped run skipped. |
 | `import-p1.sh`, `import-p2.sh` | Import a friend's Telegram Desktop export from a Drive link: phase 1 downloads, converts and renders; phase 2 uploads media and pushes the notes. |
 | `tg-desktop-import.py`, `tg-html-import.py`, `tg-textlog-import.py`, `tg-dumper-import.py` | Converters from other export formats into the JSON `build-vault.py` reads. |
-| `google-auth.py`, `google-auth-headless.py` | One-time Google OAuth for a private `config/google.env` (not needed when `google.env` points at the bot's shared secrets). |
+| `google-auth.py`, `google-auth-headless.py` | One-time Google OAuth of the older, self-held link; the contact sync no longer reads it (it goes through google-actions). |
 
 ## Data home (`TELEGRAM_BACKUP_DIR`)
 

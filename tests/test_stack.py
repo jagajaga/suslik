@@ -656,7 +656,7 @@ def test_google_credentials_live_in_the_sidecar_only():
     assert readers == ["google-actions"]
     side = SERVICES["google-actions"]
     assert side["profiles"] == ["google"] and side["read_only"] is True and side["cap_drop"] == ["ALL"]
-    assert sorted(side["networks"]) == ["egress", "mcp"] and "ports" not in side
+    assert sorted(side["networks"]) == ["contacts", "egress", "mcp"] and "ports" not in side
     assert side["environment"]["GOOGLE_ACTIONS_INVITES"] == "${GOOGLE_ACTIONS_INVITES:-off}"
     assert side["environment"]["GOOGLE_ACTIONS_SEND"] == "${GOOGLE_ACTIONS_SEND:-off}"
     assert SERVICES["openclaw-gateway"]["environment"]["GOOGLE_ACTIONS_SEND"] == "${GOOGLE_ACTIONS_SEND:-off}"
@@ -675,7 +675,7 @@ def test_no_service_reads_the_whole_secrets_file():
 def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
-                                                                              "connect", "cx-sandbox", "modules"}
+                                                                              "connect", "cx-sandbox", "modules", "contacts"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -689,6 +689,10 @@ def test_networks_are_split():
     assert "graph" not in SERVICES["openclaw-gateway"]["networks"]         # reaches it via MCP only
     assert "edge" not in SERVICES["openclaw-gateway"]["networks"]
     assert members("modules") == set()        # the owner's modules and the proxy join it from their own file only
+    # the Telegram backup reaches google-actions' contacts operations, and only those (google-actions/contacts.py)
+    assert members("contacts") == {"google-actions", "telegram-backup"}
+    assert SERVICES["google-actions"]["environment"]["GOOGLE_ACTIONS_CONTACTS_NET"] == \
+        nets["contacts"]["ipam"]["config"][0]["subnet"]
 
 
 # (new install, first host): the same software where the first host names a moving tag. Each

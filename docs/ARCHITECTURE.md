@@ -90,9 +90,9 @@ for containers the scheduler starts).
 | `cx-egress` | `suslik` | cx-sandbox, egress |
 | `connectors-proxy` | `suslik` | mcp |
 | `ts-openclaw` | `tailnet` | browser |
-| `google-actions` | `google` | mcp, egress |
+| `google-actions` | `google` | mcp, egress, contacts |
 | `selfadmin` | `selfadmin` | egress, control |
-| `telegram-backup` | `jobs` | egress |
+| `telegram-backup` | `jobs` | egress, contacts |
 | `whatsapp-importer` | `jobs` | egress |
 | `media-upload` | `jobs` | egress |
 | `backup` | `jobs` | egress |

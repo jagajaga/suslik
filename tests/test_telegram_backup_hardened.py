@@ -3,6 +3,8 @@
 where its readers look, the contacts sync reads its Google link from the container's own mount, and the Dropbox
 mirror is capped inside the job's time."""
 import importlib.util
+import io
+import json
 import os
 import pathlib
 import re
@@ -45,24 +47,66 @@ def sync(monkeypatch):
     return _load("sync_google_contacts", BIN / "sync-google-contacts.py")
 
 
-def test_the_google_link_file_is_found_beside_google_env(sync, tmp_path):
-    cfg = tmp_path / "config"
-    cfg.mkdir()
-    (cfg / "google-link.env").write_text("GOOGLE_OAUTH_CLIENT_ID=cid\nGOOGLE_OAUTH_CLIENT_SECRET=cs\n"
-                                         "GOOGLE_REFRESH_TOKEN_HOME=rt\n")
-    (cfg / "google.env").write_text("GOOGLE_SECRETS_FILE=google-link.env\nGOOGLE_ACCOUNT=home\n")
-    env = sync.load_env(str(cfg / "google.env"))
-    assert (env["GOOGLE_CLIENT_ID"], env["GOOGLE_CLIENT_SECRET"], env["GOOGLE_REFRESH_TOKEN"]) == ("cid", "cs", "rt")
-
-
-def test_a_google_link_file_the_container_cannot_see_skips_cleanly(sync, tmp_path, capsys):
-    # the live server's google.env still named the pre-stack <old checkout>/secrets.env: a traceback every night
-    (tmp_path / "google.env").write_text("GOOGLE_SECRETS_FILE=/nonexistent/old-checkout/secrets.env\n")
-    with pytest.raises(SystemExit) as e:
-        sync.load_env(str(tmp_path / "google.env"))
-    assert e.value.code == 0
+def test_google_env_names_only_the_account_and_old_credentials_are_ignored(sync, tmp_path, capsys):
+    # the live server's google.env still names the pre-stack secrets file: no longer read, and no traceback
+    (tmp_path / "google.env").write_text("GOOGLE_SECRETS_FILE=/nonexistent/old-checkout/secrets.env\n"
+                                         "GOOGLE_ACCOUNT=Home\n")
+    assert sync.load_env(str(tmp_path / "google.env")) == {"account": "home"}
     err = capsys.readouterr().err
-    assert "/nonexistent/old-checkout/secrets.env" in err and str(tmp_path) in err and "Traceback" not in err
+    assert "GOOGLE_SECRETS_FILE" in err and "no longer used" in err
+
+
+def test_the_sync_talks_only_to_google_actions(sync, tmp_path, monkeypatch, capsys):
+    """List, create and append go to the service's contacts operations; nothing goes to Google itself."""
+    calls = []
+    existing = [{"resource": "people/c1", "name": "Ann Lee", "phones": ["+1 555 0100 001"]},
+                {"resource": "people/c2", "name": "Bob Roe", "phones": ["+1 555 0100 002"]}]
+
+    class Answer:
+        def __init__(self, body):
+            self.body = json.dumps(body).encode()
+
+        def __enter__(self):
+            return io.BytesIO(self.body)
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout):
+        calls.append((req.full_url, json.loads(req.data)))
+        op = req.full_url.rsplit("/", 1)[1]
+        return Answer({"list": existing, "create": {"created": 1}, "add-phone": {"added": True}}[op])
+
+    monkeypatch.setattr(sync.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(sync.time, "sleep", lambda s: None)
+    monkeypatch.setenv("GOOGLE_ACTIONS_URL", "http://google-actions:8000")
+    home = tmp_path / "home"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "google.env").write_text("GOOGLE_ACCOUNT=home\n")
+    monkeypatch.setattr(sync.settings, "get", lambda k, d=None: str(home) if k == "TELEGRAM_BACKUP_DIR" else d)
+    tg = tmp_path / "contacts.json"
+    tg.write_text(json.dumps([
+        {"first": "Ann", "last": "Lee", "phone": "+1 555 0100 001", "username": ""},      # known number: skipped
+        {"first": "Bob", "last": "Roe", "phone": "+1 555 0100 009", "username": ""},      # known name: appended
+        {"first": "Cy", "last": "", "phone": "+1 555 0100 003", "username": "cy_tg"}]))   # new
+    monkeypatch.setattr(sys, "argv", ["sync", str(tg)])
+    sync.main()
+    assert [u for u, _ in calls] == ["http://google-actions:8000/contacts/list", "http://google-actions:8000/contacts/create",
+                                     "http://google-actions:8000/contacts/add-phone"]
+    assert calls[1][1] == {"account": "home", "contacts": [
+        {"given": "Cy", "family": "", "phone": "+1 555 0100 003", "telegram": "cy_tg"}]}
+    assert calls[2][1] == {"account": "home", "resource": "people/c2", "phone": "+1 555 0100 009"}
+    assert "created 1 new, appended number to 1 existing" in capsys.readouterr().err
+
+
+def test_the_backup_container_holds_no_google_credential():
+    svc = SERVICES["telegram-backup"]
+    assert [e["path"] for e in svc.get("env_file", [])] == ["${STATE_DIR:-./state}/secrets/telegram.env"]
+    assert not any("GOOGLE" in k and k != "GOOGLE_ACTIONS_URL" for k in svc["environment"])
+    assert not any("secrets" in v or "google" in v.lower() for v in svc["volumes"])
+    src = (BIN / "sync-google-contacts.py").read_text(encoding="utf-8")
+    assert "googleapis.com" not in src and "refresh_token" not in src
+    assert sorted(svc["networks"]) == ["contacts", "egress"]
 
 
 def test_the_dropbox_mirror_is_capped_inside_the_jobs_timeout():

@@ -23,12 +23,16 @@ are off until the owner switches them on: an event with guests (Google mails the
 invitation) is refused unless GOOGLE_ACTIONS_INVITES=on, and /send unless GOOGLE_ACTIONS_SEND=on.
 Even then /send only dispatches a draft id the mailbox already has, so a message's content was
 in the drafts folder before it went out.
-Whoever can reach this port can use these verbs; only the gateway and its two tool proxies
+Whoever can reach this port on the `mcp` network can use these verbs; only the gateway and its two tool proxies
 can (docs/SECURITY.md).
+
+A caller on the `contacts` network (GOOGLE_ACTIONS_CONTACTS_NET: the daily Telegram backup's container) gets
+the three add-only Google Contacts operations of contacts.py and nothing else; nobody else gets those.
 """
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -38,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gactions  # noqa: E402
+import contacts  # noqa: E402
 
 # The gmail skill's module does the API calls and owns the refusals (no send, no permanent
 # delete), so the service and the direct path cannot drift apart.
@@ -139,11 +144,31 @@ def to_args(verb: str, payload) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
-def handle(method: str, path: str, raw: bytes) -> tuple[int, object]:
-    """(status, JSON-able answer) for one request. Everything unknown is 404."""
+def contacts_caller(address: str) -> bool:
+    """Whether a request comes from the contacts network (GOOGLE_ACTIONS_CONTACTS_NET; unset: nobody does)."""
+    net = os.environ.get("GOOGLE_ACTIONS_CONTACTS_NET", "").strip()
+    if not net:
+        return False
+    try:
+        return ipaddress.ip_address(address) in ipaddress.ip_network(net, strict=False)
+    except ValueError:
+        return False
+
+
+def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -> tuple[int, object]:
+    """(status, JSON-able answer) for one request. Everything unknown is 404. A caller from the contacts network
+    gets the contacts operations only; everyone else gets everything but those."""
     try:
         if method == "GET" and path == "/healthz":
             return 200, {"ok": True}
+        if from_contacts:
+            if method == "POST" and path in contacts.OPERATIONS:
+                try:
+                    payload = json.loads(raw or b"{}")
+                except ValueError:
+                    return 400, {"error": "the request body is not JSON"}
+                return 200, contacts.OPERATIONS[path](payload)
+            return 404, {"error": "no such operation here; there are only " + ", ".join(contacts.OPERATIONS)}
         if method == "GET" and path == "/accounts":
             return 200, sorted(gactions.linked_accounts())
         if method == "POST" and path in ("/event", "/draft", "/send"):
@@ -172,7 +197,8 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             status, out = 413, {"error": "request too large"}
         else:
-            status, out = handle(self.command, self.path.split("?")[0], self.rfile.read(length) if length else b"")
+            status, out = handle(self.command, self.path.split("?")[0], self.rfile.read(length) if length else b"",
+                                 from_contacts=contacts_caller(self.client_address[0]))
         body = json.dumps(out, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

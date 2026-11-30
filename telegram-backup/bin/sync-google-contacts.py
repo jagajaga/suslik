@@ -10,86 +10,65 @@
 It NEVER deletes a number, never changes a name, never removes any other field.
 
 Inputs:
-  - config/google.env : GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, or GOOGLE_SECRETS_FILE
-                        (a file beside it with the bot's Google link) and GOOGLE_ACCOUNT
+  - config/google.env : switches the sync on; GOOGLE_ACCOUNT=<label> picks the linked Google account
+                        (default: the instance's GOOGLE_PRIMARY_ACCOUNT). It holds no credential.
   - <contacts.json>   : output of bin/getcontacts  [{first,last,phone,username}]
+Google is reached through the google-actions service (GOOGLE_ACTIONS_URL; its contacts operations,
+openclaw/skills/google-actions/contacts.py), which holds the Google link: this container has no Google
+credential, and the service only lists contacts, creates them and appends a number.
 Usage:
   bin/sync-google-contacts.py <contacts.json> [--dry-run] [--limit N]
 """
-import sys, os, re, json, time, urllib.request, urllib.parse, urllib.error
+import sys, os, re, json, time, urllib.request, urllib.error
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or str(Path(__file__).resolve().parents[2] / "config"))
 import instance_settings as settings  # noqa: E402
 
-TOKEN_URL = "https://oauth2.googleapis.com/token"
-CONNECTIONS_URL = "https://people.googleapis.com/v1/people/me/connections"
-BATCH_CREATE_URL = "https://people.googleapis.com/v1/people:batchCreateContacts"
+# Settings of the older, self-held Google link: no longer read (the service holds the link).
+OLD_CREDENTIALS = ("GOOGLE_SECRETS_FILE", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN")
 
 def die(msg, code=1):
     sys.stderr.write(msg + "\n"); sys.exit(code)
 
 def load_env(path):
+    """The sync's settings: {"account": label}. Credentials in the file are ignored, with a note."""
     if not os.path.exists(path):
-        die(f"google contacts sync: {path} missing -> skipping (set up Google OAuth first)", 0)
+        die(f"google contacts sync: {path} missing -> skipping", 0)
     env = {}
     for line in open(path):
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip().strip('"').strip("'")
-    # Or a file with the bot's Google link (GOOGLE_OAUTH_CLIENT_ID/_SECRET, GOOGLE_REFRESH_TOKEN_<LABEL>):
-    #   GOOGLE_SECRETS_FILE=google-link.env  GOOGLE_ACCOUNT=<label>
-    # A relative name is beside google.env, in the data home's config/: the one place the backup's container
-    # sees on every layout (the hardened stack mounts neither <PROJECT_ROOT>/secrets.env nor state/secrets).
-    # (GOOGLE_ACCOUNT defaults to the instance's GOOGLE_PRIMARY_ACCOUNT)
-    if env.get("GOOGLE_SECRETS_FILE"):
-        secrets_file = os.path.join(os.path.dirname(os.path.abspath(path)), env["GOOGLE_SECRETS_FILE"])
-        if not os.path.isfile(secrets_file):
-            die(f"google contacts sync: GOOGLE_SECRETS_FILE in {path} names {secrets_file}, which this container "
-                f"cannot read -> skipping. Put the file in {os.path.dirname(os.path.abspath(path))} and name it "
-                "there (a relative name is enough).", 0)
-        shared = {}
-        for line in open(secrets_file):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                shared[k.strip()] = v.strip().strip('"').strip("'")
-        acct = (env.get("GOOGLE_ACCOUNT") or settings.get("GOOGLE_PRIMARY_ACCOUNT")).upper()
-        if not acct:
-            die(f"google contacts sync: set GOOGLE_ACCOUNT in {path} or GOOGLE_PRIMARY_ACCOUNT in config/instance.env")
-        env["GOOGLE_CLIENT_ID"] = shared.get("GOOGLE_OAUTH_CLIENT_ID", "")
-        env["GOOGLE_CLIENT_SECRET"] = shared.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
-        env["GOOGLE_REFRESH_TOKEN"] = shared.get(f"GOOGLE_REFRESH_TOKEN_{acct}", "")
-    for k in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"):
-        if not env.get(k):
-            die(f"google contacts sync: {k} not set in {path}")
-    return env
+    old = [k for k in OLD_CREDENTIALS if k in env]
+    if old:
+        sys.stderr.write(f"  google: {', '.join(old)} in {path} is no longer used (google-actions holds the "
+                         "Google link); remove the line(s)\n")
+    account = (env.get("GOOGLE_ACCOUNT") or settings.get("GOOGLE_PRIMARY_ACCOUNT") or "").lower()
+    if not account:
+        die(f"google contacts sync: set GOOGLE_ACCOUNT in {path} or GOOGLE_PRIMARY_ACCOUNT in config/instance.env")
+    return {"account": account}
 
-def http_json(url, data=None, headers=None, method=None):
-    h = {"Accept": "application/json"}
-    if headers: h.update(headers)
-    body = None
-    if data is not None:
-        if isinstance(data, dict) and h.get("Content-Type") == "application/x-www-form-urlencoded":
-            body = urllib.parse.urlencode(data).encode()
-        else:
-            body = json.dumps(data).encode(); h["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=body, headers=h, method=method or ("POST" if body else "GET"))
+def service(op, payload):
+    """One contacts operation of the google-actions service; a refusal or an outage stops the sync."""
+    base = (os.environ.get("GOOGLE_ACTIONS_URL") or "").rstrip("/")
+    if not base:
+        die("google contacts sync: GOOGLE_ACTIONS_URL is not set -> skipping", 0)
+    req = urllib.request.Request(f"{base}/contacts/{op}", data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode() or "{}")
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8','replace')[:300]}")
-
-def access_token(env):
-    res = http_json(TOKEN_URL, data={
-        "client_id": env["GOOGLE_CLIENT_ID"], "client_secret": env["GOOGLE_CLIENT_SECRET"],
-        "refresh_token": env["GOOGLE_REFRESH_TOKEN"], "grant_type": "refresh_token",
-    }, headers={"Content-Type": "application/x-www-form-urlencoded"})
-    if "access_token" not in res:
-        die(f"google contacts sync: token refresh failed: {res}")
-    return res["access_token"]
+        try:
+            msg = json.load(e).get("error")
+        except (ValueError, AttributeError):
+            msg = None
+        raise RuntimeError(f"google-actions /contacts/{op}: {msg or f'HTTP {e.code}'}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        die(f"google contacts sync: google-actions is not reachable ({e.__class__.__name__}); is a Google module "
+            "(gmail, calendar) switched on? -> skipping", 0)
 
 def norm_phone(p):
     d = re.sub(r"\D", "", p or "")
@@ -100,38 +79,22 @@ def norm_name(name):
     n = re.sub(r"[^\w\s]", " ", name or "", flags=re.UNICODE)
     return " ".join(n.lower().split())
 
-def fetch_existing(tok):
-    phone_keys, by_name, page = set(), {}, None
-    while True:
-        q = {"personFields": "names,phoneNumbers", "pageSize": "1000"}
-        if page: q["pageToken"] = page
-        res = http_json(CONNECTIONS_URL + "?" + urllib.parse.urlencode(q),
-                        headers={"Authorization": "Bearer " + tok})
-        for c in res.get("connections", []):
-            phones = []
-            for ph in c.get("phoneNumbers", []):
-                v = ph.get("value")
-                if not v: continue
-                phones.append({"value": v, "type": ph.get("type", "mobile")})
-                k = norm_phone(v)
-                if k: phone_keys.add(k)
-            nm = (c.get("names") or [{}])[0].get("displayName") or ""
-            nkey = norm_name(nm)
-            if nkey:
-                by_name.setdefault(nkey, []).append(
-                    {"resourceName": c["resourceName"], "etag": c.get("etag", ""), "phones": phones})
-        page = res.get("nextPageToken")
-        if not page: break
+def fetch_existing(account):
+    phone_keys, by_name = set(), {}
+    for c in service("list", {"account": account}):
+        for v in c.get("phones", []):
+            k = norm_phone(v)
+            if k: phone_keys.add(k)
+        nkey = norm_name(c.get("name") or "")
+        if nkey:
+            by_name.setdefault(nkey, []).append({"resource": c["resource"]})
     return phone_keys, by_name
 
 def make_person(c):
     name = ((c.get("first") or "") + " " + (c.get("last") or "")).strip()
     given = c.get("first") or name or (("@" + c["username"]) if c.get("username") else (c.get("phone") or ""))
-    p = {"names": [{"givenName": given, "familyName": c.get("last") or ""}],
-         "phoneNumbers": [{"value": c.get("phone"), "type": "mobile"}]}
-    if c.get("username"):
-        p["biographies"] = [{"value": "Telegram: @" + c["username"], "contentType": "TEXT_PLAIN"}]
-    return p, (name or given)
+    return {"given": given, "family": c.get("last") or "", "phone": c.get("phone") or "",
+            "telegram": c.get("username") or ""}, (name or given)
 
 def main():
     args = sys.argv[1:]
@@ -147,8 +110,11 @@ def main():
     env = load_env(os.path.join(root, "config", "google.env"))
     tg = json.load(open(contacts_path))
 
-    tok = access_token(env)
-    phone_keys, by_name = fetch_existing(tok)
+    account = env["account"]
+    try:
+        phone_keys, by_name = fetch_existing(account)
+    except RuntimeError as e:
+        die(f"google contacts sync: {e}")
     sys.stderr.write(f"  google: {len(phone_keys)} numbers across existing contacts\n")
 
     seen = set(phone_keys)
@@ -161,9 +127,7 @@ def main():
         person, label = make_person(c)
         matches = by_name.get(norm_name(label))
         if matches and len(matches) == 1:
-            ex = matches[0]
-            ex["phones"] = ex["phones"] + [{"value": c.get("phone"), "type": "mobile"}]
-            to_update.append((ex["resourceName"], ex["etag"], ex["phones"], label))
+            to_update.append((matches[0]["resource"], c.get("phone"), label))
         else:
             if matches and len(matches) > 1:
                 ambiguous += 1
@@ -179,7 +143,7 @@ def main():
     if dry:
         for label, _ in to_create[:12]:
             sys.stderr.write(f"    + new contact: {label}\n")
-        for _, _, _, label in to_update[:12]:
+        for _, _, label in to_update[:12]:
             sys.stderr.write(f"    ~ append new number to existing: {label}\n")
         sys.stderr.write("  DRY RUN -> nothing changed\n")
         return
@@ -187,19 +151,17 @@ def main():
     created = 0
     for i in range(0, len(to_create), 200):
         chunk = to_create[i:i+200]
-        res = http_json(BATCH_CREATE_URL,
-                        data={"contacts": [{"contactPerson": p} for _, p in chunk], "readMask": "names"},
-                        headers={"Authorization": "Bearer " + tok})
-        created += len(res.get("createdPeople", []))
+        try:
+            created += service("create", {"account": account, "contacts": [p for _, p in chunk]}).get("created", 0)
+        except RuntimeError as e:
+            sys.stderr.write(f"    create failed for {len(chunk)} contact(s): {e}\n")
         time.sleep(1)
     updated = 0
-    for rn, et, phones, label in to_update:
-        url = f"https://people.googleapis.com/v1/{rn}:updateContact?updatePersonFields=phoneNumbers"
+    for rn, phone, label in to_update:
         try:
-            http_json(url, data={"etag": et, "phoneNumbers": phones},
-                      headers={"Authorization": "Bearer " + tok}, method="PATCH")
-            updated += 1
-        except Exception as e:
+            if service("add-phone", {"account": account, "resource": rn, "phone": phone}).get("added"):
+                updated += 1
+        except RuntimeError as e:
             sys.stderr.write(f"    append failed for {label}: {e}\n")
         time.sleep(0.3)
     sys.stderr.write(f"  DONE: created {created} new, appended number to {updated} existing, "

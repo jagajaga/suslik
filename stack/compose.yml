@@ -976,6 +976,8 @@ services:
       GOOGLE_ACTIONS_INVITES: ${GOOGLE_ACTIONS_INVITES:-off}
       GOOGLE_ACTIONS_SEND: ${GOOGLE_ACTIONS_SEND:-off}
       GOOGLE_MAIL_TOOL: ${GOOGLE_MAIL_TOOL:-on}
+      # callers from here get the add-only contacts operations and nothing else (contacts.py)
+      GOOGLE_ACTIONS_CONTACTS_NET: ${STACK_NET:-10.213.7}.16/28
       TZ: ${OWNER_TZ:-UTC}
       PYTHONUNBUFFERED: "1"
     volumes:
@@ -988,6 +990,7 @@ services:
     networks:
       - mcp
       - egress
+      - contacts
     command: ["python3", "/app/sidecar.py"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).status==200 else 1)"]
@@ -1065,6 +1068,8 @@ services:
       HOME: ${TELEGRAM_BACKUP_DIR:-/nonexistent}/home
       RCLONE_BIN: /usr/local/bin/rclone
       RCLONE_CONFIG: ${DATA_DIR}/media/config/rclone.conf
+      # the contact sync's Google Contacts calls (bin/sync-google-contacts.py); it holds no Google credential
+      GOOGLE_ACTIONS_URL: http://google-actions:8000
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - *config
@@ -1077,6 +1082,7 @@ services:
       - ALL
     networks:
       - egress
+      - contacts      # google-actions' contacts operations only (contacts.py)
 
   # ── run-on-demand: the WhatsApp importer (module whatsapp; scripts/whatsapp-import.sh) ──
   # Downloads the backup from Google Drive, decrypts it with the owner's 64-digit key and
@@ -1293,6 +1299,12 @@ services:
 # address must be known in advance, and a host with many compose projects can run out of
 # Docker's automatic address pools. Change STACK_NET if that range is taken.
 networks:
+  # The Telegram backup <-> google-actions, whose contacts operations alone answer callers from here. No route out.
+  contacts:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.16/28
   # Auth proxy <-> gateway, nothing else.
   gateway:
     ipam:
