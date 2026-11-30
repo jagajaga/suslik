@@ -1059,7 +1059,12 @@ Login = { kind, state: "open_url" | "input" | "qr" | "done", detail, fields: [Fi
   input?: { name, label, secret } }             // input, device-link: the one thing it asks (send { values: { name: text } }); a form asks its fields
 Account = { id, title, state, accounts: [{ label }], extensions: [id] }      // a shared sign-in (kind account)
 Destination = { id, title, blurb, icon, state }                             // where backups go: all "off" until step 2
-BackupSummary = { keyExported: bool, offServer: bool, last: { at, ok } | null }
+BackupSummary = { keyExported: bool, offServer: bool, last: { at, ok } | null,
+  verified: { at, snapshotAt } | null,          // the newest snapshot a restore test proved (backup-verified.json)
+  problem: null | "not_set_up" | "failed" | "restore_failed" | "not_verified" | "out_of_date" | "unknown",
+  vaultKey: { state: "ok" | "lost" | "unknown", lostAt: epoch | null, inBackup: bool | null, exported: bool } }
+// problem is what the apps say first; "unknown" (an older connector) is never shown as "no problem".
+// vaultKey "lost": the key that opens saved logins is gone or was replaced (scripts/server_proof.py)
 ```
 
 A sign-in kind is drawn from its `Way`: `keys` (Fireflies, Flight prices) as "Needs: …" rows from `keys` that open

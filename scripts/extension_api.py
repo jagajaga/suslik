@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import time
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -39,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import connectors_registry as registry  # noqa: E402
 import extension_gen  # noqa: E402
+import server_proof  # noqa: E402
 from connectors.engine import definition  # noqa: E402
 
 Refused = registry.Refused
@@ -399,10 +401,47 @@ class ExtensionApi:
         at = _int(st.get("last_backup_ok" if ok else "last_backup_failed"))
         return {"at": at, "ok": st["last_backup_result"] == "ok"} if at is not None else None
 
+    VERIFIED_FRESH_S = 3 * 86400       # a nightly backup: three nights without a verified one is out of date
+
     def backup(self) -> dict:
         """The Backups page's summary, read-only in step 1: the key is not exported yet (step 2 adds the export),
-        an off-server copy is set up when BACKUP_REMOTE is, and the last run."""
-        return {"keyExported": False, "offServer": bool(self.ctx.settings().get("BACKUP_REMOTE")), "last": self._last_backup()}
+        an off-server copy is set up when BACKUP_REMOTE is, and the last run. `verified` is the newest snapshot a
+        restore test proved (scripts/server_proof.py); `problem` is what the apps must say first, null when none;
+        `vaultKey` whether the key that opens the saved logins is the one the server had, and is in that backup."""
+        configured = bool(self.ctx.settings().get("BACKUP_REMOTE"))
+        base = self.ctx.state_dir
+        st = _read_json(os.path.join(base, "backup-status.json")) if base else None
+        st = st if isinstance(st, dict) else {}
+        ver = server_proof.read(os.path.join(base, server_proof.VERIFIED)) if base else None
+        at = _int(ver.get("verifiedAt")) if ver else None
+        verified = {"at": at, "snapshotAt": ver.get("snapshotTime") if isinstance(ver.get("snapshotTime"), str)
+                    else None} if at is not None else None
+        if not configured:
+            problem = "not_set_up"
+        elif st.get("last_backup_result") == "failed":
+            problem = "failed"
+        elif st.get("last_restore_result") == "failed":
+            problem = "restore_failed"
+        elif verified is None:
+            problem = "not_verified"
+        elif time.time() - at > self.VERIFIED_FRESH_S:
+            problem = "out_of_date"
+        else:
+            problem = None
+        ident = server_proof.read(os.path.join(base, server_proof.IDENTITY)) if base else None
+        lost = ident.get("vaultKeyLost") if ident and isinstance(ident.get("vaultKeyLost"), dict) else None
+        if ident is None:
+            key = "unknown"
+        elif lost or (ident.get("vaultKeyId") and os.environ.get("CX_VAULT_KEY")
+                      and server_proof.key_id(os.environ["CX_VAULT_KEY"]) != ident["vaultKeyId"]):
+            key = "lost"                  # gone or replaced since stack-init saw it, or said so then
+        else:
+            key = "ok"
+        in_backup = {"same": True, "different": False, "absent": False}.get(ver.get("vaultKey")) if ver else None
+        return {"keyExported": False, "offServer": configured, "last": self._last_backup(), "verified": verified,
+                "problem": problem, "vaultKey": {"state": key, "lostAt": _int(lost.get("at")) if lost else None,
+                                                 "inBackup": in_backup,
+                                                 "exported": bool(ident and _int(ident.get("vaultKeyExported")))}}
 
     # -- changing
     def put(self, cid: str, body) -> dict:

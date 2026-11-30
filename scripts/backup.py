@@ -58,6 +58,7 @@ import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import connectors_registry  # noqa: E402
 import extension_gen  # noqa: E402
+import server_proof  # noqa: E402
 
 HOME = os.path.expanduser("~")
 PROJECT = settings.get("COMPOSE_PROJECT_NAME", "suslik")
@@ -113,6 +114,11 @@ if HARDENED:
     PASSWORD_FILE = f"{BASE}/config/restic-password"
     RCLONE_CONF = f"{BASE}/config/rclone.conf"
     GRAPH_WRITER_CONTAINER_MARKERS = ("feeder", "-graph-tools-run-")
+    # the key that opens the connectors' saved logins: the restore test checks the snapshot holds this very key
+    VAULT_KEY = os.path.join(settings.get("STATE_DIR") or os.path.join(REPO_DIR or "", "state"),
+                             "secrets", "connector-vault.key")
+else:
+    VAULT_KEY = ""
 
 # The parts of the backup that are not described yet: {id: {layout: entry}}, an entry's paths templates over the
 # instance's settings ({DATA_DIR}; one that is not set is empty). Shrink-only (tests/test_backup_plan.py): each
@@ -842,7 +848,10 @@ def do_restore_test() -> dict:
     includes = ["--include", STAGING]
     for path, _ in RESTORE_SAMPLES:
         includes += ["--include", path]
+    if VAULT_KEY:
+        includes += ["--include", VAULT_KEY]
     restic(["restore", snap["id"], "--target", RESTORE_DIR, *includes], timeout=3 * 3600)
+    vault_key = vault_key_verdict(RESTORE_DIR + VAULT_KEY) if VAULT_KEY else "unknown"
     rstaging = RESTORE_DIR + STAGING
     with open(os.path.join(rstaging, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
@@ -869,11 +878,21 @@ def do_restore_test() -> dict:
         problems.append("no Memgraph snapshot in the backup")
 
     shutil.rmtree(RESTORE_DIR, ignore_errors=True)
-    return {"snapshot_id": snap["short_id"], "snapshot_time": snap["time"],
+    return {"snapshot_id": snap["short_id"], "snapshot_time": snap["time"], "vault_key": vault_key,
             "problems": problems, "restored_counts": restored_counts,
             "sqlite_checked": len(manifest.get("sqlite", {})) - len(unverified),
             **({"sqlite_unverified": unverified} if unverified else {}),
             "files_checksummed": len(manifest["sha256"]), "duration_s": round(time.time() - t0)}
+
+
+def vault_key_verdict(restored: str) -> str:
+    """Does the restored snapshot hold the vault key in use now? "same", "different" (an older key: the logins
+    sealed since cannot be opened from this backup), "absent", or "unknown" (no key in use to compare with)."""
+    live = server_proof.key_id(VAULT_KEY)
+    if live is None:
+        return "unknown"
+    old = server_proof.key_id(restored)
+    return "absent" if old is None else ("same" if old == live else "different")
 
 
 def samples_to_check(manifest: dict) -> list[tuple[str, str]]:
@@ -989,6 +1008,11 @@ def cmd_run(only_restore: bool = False) -> int:
         else:
             st["last_restore_result"] = "ok"
             st["last_restore_ok"] = time.time()
+            # the proof that a backup works: only ever written for a snapshot that restored with no problem
+            if res.get("snapshot_id"):
+                st["last_verified"] = server_proof.record_verified(
+                    STATE_DIR, snapshot_id=res["snapshot_id"], snapshot_time=str(res.get("snapshot_time", "")),
+                    repository=REPOSITORY, vault_key=res.get("vault_key", "unknown"))["verifiedAt"]
             log(f"restore test ok: {json.dumps(res)}")
     except Exception as e:  # noqa: BLE001
         st["last_restore_result"] = "failed"

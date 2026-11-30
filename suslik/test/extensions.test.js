@@ -20,7 +20,7 @@ import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { Connect, ConnectClient } from '../src/connect.js';
 import { Connectors } from '../src/connectors.js';
-import { shapeExtension, EXTENSION_ROUTES } from '../src/extensions.js';
+import { shapeExtension, shapeOverview, EXTENSION_ROUTES } from '../src/extensions.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -332,4 +332,22 @@ test('nothing logged holds a value', async () => {
   await call('POST', '/api/v1/connect/ext/Bad_Id_' + 'x'.repeat(5) + '/signin', { way: 'token' });
   assert.ok(!logs.some((l) => l.startsWith('extensions:') && l.includes('Bad_Id_')), 'an id is checked before it is logged');
   for (const value of [PASTED, PASSWORD, '987654', '555777', 'ann@example.com']) assert.ok(!logs.join('\n').includes(value), value);
+});
+
+test('the backup summary passes on the proof, and an older connector never reads as "no problem"', () => {
+  const old = shapeOverview({ backup: { keyExported: false, offServer: true, last: null } }).backup;
+  assert.equal(old.problem, 'unknown');
+  assert.deepEqual(old.vaultKey, { state: 'unknown', lostAt: null, inBackup: null, exported: false });
+  assert.equal(old.verified, null);
+  assertShape(old, SHAPE.$defs.backupOverview);
+  const now = shapeOverview({ backup: {
+    keyExported: false, offServer: true, last: { at: 5, ok: true }, problem: null,
+    verified: { at: 1764471600, snapshotAt: '2026-11-30T03:00:00Z', snapshotId: 'ab12', repository: 'leak' },
+    vaultKey: { state: 'lost', lostAt: 1764400000, inBackup: false, exported: true, previous: 'leak' },
+  } }).backup;
+  assert.deepEqual(now.verified, { at: 1764471600, snapshotAt: '2026-11-30T03:00:00Z' });
+  assert.deepEqual([now.problem, now.vaultKey], [null, { state: 'lost', lostAt: 1764400000, inBackup: false, exported: true }]);
+  assertShape(now, SHAPE.$defs.backupOverview);
+  const odd = shapeOverview({ backup: { problem: 'all good', vaultKey: { state: 'fine', inBackup: 'yes' }, verified: { at: '1' } } }).backup;
+  assert.deepEqual([odd.problem, odd.vaultKey.state, odd.vaultKey.inBackup, odd.verified], ['unknown', 'unknown', null, null]);
 });

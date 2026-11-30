@@ -824,7 +824,10 @@
       "required": [
         "keyExported",
         "offServer",
-        "last"
+        "last",
+        "verified",
+        "problem",
+        "vaultKey"
       ],
       "properties": {
         "keyExported": {
@@ -842,6 +845,89 @@
               "$ref": "#/$defs/atOk"
             }
           ]
+        },
+        "verified": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "at",
+                "snapshotAt"
+              ],
+              "properties": {
+                "at": {
+                  "type": "integer"
+                },
+                "snapshotAt": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "problem": {
+          "enum": [
+            null,
+            "not_set_up",
+            "failed",
+            "restore_failed",
+            "not_verified",
+            "out_of_date",
+            "unknown"
+          ]
+        },
+        "vaultKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "lostAt",
+            "inBackup",
+            "exported"
+          ],
+          "properties": {
+            "state": {
+              "enum": [
+                "ok",
+                "lost",
+                "unknown"
+              ]
+            },
+            "lostAt": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "inBackup": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "exported": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },

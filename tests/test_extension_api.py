@@ -487,15 +487,51 @@ def test_a_runs_last_and_next_come_from_the_scheduler(ext, world):
 
 
 # ── the overview's backup ──────────────────────────────────────────────────────────────────────
-def test_the_backup_overview_says_where_and_when(ext, world):
-    assert ext.overview()["backup"] == {"keyExported": False, "offServer": False, "last": None}
+UNKNOWN_KEY = {"state": "unknown", "lostAt": None, "inBackup": None, "exported": False}
+
+
+def test_the_backup_overview_says_where_and_when(ext, world, monkeypatch):
+    monkeypatch.delenv("CX_VAULT_KEY", raising=False)
+    assert ext.overview()["backup"] == {"keyExported": False, "offServer": False, "last": None, "verified": None,
+                                        "problem": "not_set_up", "vaultKey": UNKNOWN_KEY}
     world.settings["BACKUP_REMOTE"] = "remote:bucket"
     with open(os.path.join(world.state_dir, "backup-status.json"), "w") as f:
         json.dump({"last_backup_ok": 1764303000.4, "last_backup_result": "ok"}, f)
-    assert ext.overview()["backup"] == {"keyExported": False, "offServer": True, "last": {"at": 1764303000, "ok": True}}
+    assert ext.overview()["backup"] == {"keyExported": False, "offServer": True, "last": {"at": 1764303000, "ok": True},
+                                        "verified": None, "problem": "not_verified", "vaultKey": UNKNOWN_KEY}
     with open(os.path.join(world.state_dir, "backup-status.json"), "w") as f:
         json.dump({"last_backup_ok": 1764303000, "last_backup_failed": 1764389400, "last_backup_result": "failed"}, f)
     assert ext.overview()["backup"]["last"] == {"at": 1764389400, "ok": False}
+    assert ext.overview()["backup"]["problem"] == "failed"
+
+
+def test_the_backup_overview_says_what_the_proof_shows(ext, world, monkeypatch, tmp_path):
+    import server_proof
+    import time as _t
+    world.settings["BACKUP_REMOTE"] = "remote:bucket"
+    k = tmp_path / "vault.key"
+    k.write_bytes(os.urandom(32))
+    monkeypatch.setenv("CX_VAULT_KEY", str(k))
+    server_proof.ensure_identity(world.state_dir, str(k), fresh=True, key_made=True)
+    status = os.path.join(world.state_dir, "backup-status.json")
+    with open(status, "w") as f:
+        json.dump({"last_backup_ok": 1, "last_backup_result": "ok", "last_restore_result": "ok"}, f)
+    server_proof.record_verified(world.state_dir, snapshot_id="ab", snapshot_time="2026-11-30T03:00:00Z",
+                                 repository="r", vault_key="same")
+    b = ext.overview()["backup"]
+    assert b["problem"] is None and b["verified"]["snapshotAt"] == "2026-11-30T03:00:00Z"
+    assert b["vaultKey"] == {"state": "ok", "lostAt": None, "inBackup": True, "exported": False}
+    server_proof.record_verified(world.state_dir, snapshot_id="ab", snapshot_time="t", repository="r",
+                                 vault_key="absent", now=_t.time() - 4 * 86400)
+    b = ext.overview()["backup"]
+    assert b["problem"] == "out_of_date" and b["vaultKey"]["inBackup"] is False
+    with open(status, "w") as f:
+        json.dump({"last_backup_ok": 1, "last_backup_result": "ok", "last_restore_result": "failed"}, f)
+    assert ext.overview()["backup"]["problem"] == "restore_failed"
+    k.write_bytes(os.urandom(32))                                     # the key changed under the running server
+    assert ext.overview()["backup"]["vaultKey"]["state"] == "lost"
+    server_proof.ensure_identity(world.state_dir, str(k), fresh=False, key_made=True, now=42)
+    assert ext.overview()["backup"]["vaultKey"]["lostAt"] == 42
 
 
 # ── the real catalog, through the connector service ────────────────────────────────────────────

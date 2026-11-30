@@ -45,6 +45,7 @@ import instance_settings as settings  # noqa: E402
 import connectors_registry  # noqa: E402
 import extension_gen  # noqa: E402
 import pins  # noqa: E402
+import server_proof  # noqa: E402
 from connector_vault import fsync_dir  # noqa: E402
 
 # The helpers below run the same pinned images the stack runs (stack/compose.yml, scripts/pins.py).
@@ -723,7 +724,8 @@ def main(argv: list[str]) -> int:
     report, changed = write_secret_scopes(state, google, cat=cat)
     for line in report:
         print(f"secrets/{line}")
-    if ensure_vault_key(state):
+    key_made = ensure_vault_key(state)
+    if key_made:
         print("secrets/connector-vault.key: made")
     if "suslik" in modules:
         data = get("DATA_DIR")
@@ -770,6 +772,13 @@ def main(argv: list[str]) -> int:
     # before Docker makes the missing ones as root (make_connector_dirs)
     make_connector_dirs(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
+    # who this server is, whether it is new, and which vault key opens its saved logins (scripts/server_proof.py):
+    # a key that is gone or replaced is said on every run, never made again in silence
+    _, lost = server_proof.ensure_identity(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
+                                           os.path.join(state, "secrets", "connector-vault.key"),
+                                           fresh="NEO4J_PASSWORD" not in known, key_made=key_made)
+    if lost:
+        print(f"WARNING: {lost}", file=sys.stderr)
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
         made = make_openclaw_bind_dirs(f.read(), compose_lookup(get), ROOT,

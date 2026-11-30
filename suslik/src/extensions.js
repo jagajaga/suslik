@@ -135,10 +135,28 @@ export function shapeOverview (st) {
     }));
   }
   if (st?.backup && typeof st.backup === 'object') {
-    out.backup = { keyExported: st.backup.keyExported === true, offServer: st.backup.offServer === true, last: atOk(st.backup.last) };
+    const b = st.backup;
+    const v = b.verified && typeof b.verified === 'object' && Number.isInteger(b.verified.at) ? b.verified : null;
+    const k = b.vaultKey && typeof b.vaultKey === 'object' ? b.vaultKey : {};
+    out.backup = {
+      keyExported: b.keyExported === true, offServer: b.offServer === true, last: atOk(b.last),
+      verified: v ? { at: v.at, snapshotAt: typeof v.snapshotAt === 'string' ? text(v.snapshotAt, 40) : null } : null,
+      // an older connector says nothing: "unknown", never "no problem"
+      problem: b.problem === null ? null : (BACKUP_PROBLEMS.has(b.problem) ? b.problem : 'unknown'),
+      vaultKey: {
+        state: VAULT_KEY_STATES.has(k.state) ? k.state : 'unknown',
+        lostAt: Number.isInteger(k.lostAt) ? k.lostAt : null,
+        inBackup: typeof k.inBackup === 'boolean' ? k.inBackup : null,
+        exported: k.exported === true,
+      },
+    };
   }
   return out;
 }
+
+// BackupSummary.problem (scripts/extension_api.py ExtensionApi.backup) and vaultKey.state
+const BACKUP_PROBLEMS = new Set(['not_set_up', 'failed', 'restore_failed', 'not_verified', 'out_of_date', 'unknown']);
+const VAULT_KEY_STATES = new Set(['ok', 'lost', 'unknown']);
 
 const plainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 

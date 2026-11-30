@@ -30,6 +30,25 @@ server that holds the only copy is the thing you are insuring against. The passw
 remote's credentials (`DATA_DIR/backups/config/rclone.conf`) are deliberately not inside the
 backup.
 
+**Copy the vault key off the server too.** `state/secrets/connector-vault.key` opens the logins the
+connectors saved; a backup restored without it brings those logins back unopenable. Save a copy
+(a new file, mode 600) and move it next to the password:
+
+```
+python3 scripts/server_proof.py export-vault-key DATA_DIR/home/.local/state/suslik state/secrets/connector-vault.key ~/vault.key
+```
+
+## What the server saves as proof (scripts/server_proof.py)
+
+- `server-identity.json` (made by `scripts/stack-init.py`): the server's id, whether it was a new install
+  (`origin: install`) or an update of one that ran before (`existing`), and the id (not the value) of its vault
+  key. When that key is gone or replaced, stack-init says so on every run and the apps show it (`vaultKey.state:
+  lost`) until the old key is put back or `server_proof.py forget-lost-key STATE_DIR` is run.
+- `backup-verified.json` (made by the restore test): the newest snapshot that restored with no problem, and
+  whether it holds the vault key in use now. A failed run never writes it. The apps read it as
+  `BackupSummary.verified` and say first what `problem` is: not set up, failed, restore failed, never verified,
+  or more than three days old.
+
 ## How it runs
 
 The scheduler starts it nightly at 04:30 (`bot-backup`, `OWNER_TZ`). The script itself runs in

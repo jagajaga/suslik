@@ -407,3 +407,27 @@ def test_mirror_delete_limit_falls_back_to_the_floor_when_the_mirror_cannot_be_c
     for rc, out in ((1, ""), (0, "not json"), (0, "{}"), (0, json.dumps({"count": None}))):
         _fake_rclone(monkeypatch, rc, out)
         assert b.mirror_max_delete() == 500, (rc, out)
+
+
+def test_a_restore_test_with_no_problem_records_the_proof_and_a_failed_one_never_does(tmp_path, monkeypatch):
+    import server_proof
+    h, root, *_ = _hardened(tmp_path, monkeypatch)
+    assert h.VAULT_KEY == f"{root}/state/secrets/connector-vault.key"
+    os.makedirs(os.path.dirname(h.VAULT_KEY))
+    with open(h.VAULT_KEY, "wb") as f:
+        f.write(os.urandom(32))
+    restored = tmp_path / "restored.key"
+    assert h.vault_key_verdict(str(restored)) == "absent"
+    restored.write_bytes(open(h.VAULT_KEY, "rb").read())
+    assert h.vault_key_verdict(str(restored)) == "same"
+    restored.write_bytes(os.urandom(32))
+    assert h.vault_key_verdict(str(restored)) == "different"
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    res = {"snapshot_id": "ab12", "snapshot_time": "2026-11-30T03:00:00Z", "vault_key": "same", "problems": []}
+    monkeypatch.setattr(h, "do_restore_test", lambda: dict(res))
+    assert h.cmd_run(only_restore=True) == 0
+    v = server_proof.read(os.path.join(h.STATE_DIR, server_proof.VERIFIED))
+    assert v["snapshotId"] == "ab12" and v["vaultKey"] == "same" and h.load_status()["last_verified"] == v["verifiedAt"]
+    monkeypatch.setattr(h, "do_restore_test", lambda: {**res, "snapshot_id": "cd34", "problems": ["bad"]})
+    assert h.cmd_run(only_restore=True) == 1
+    assert server_proof.read(os.path.join(h.STATE_DIR, server_proof.VERIFIED))["snapshotId"] == "ab12"
