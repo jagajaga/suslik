@@ -52,7 +52,9 @@ HELLO = client_hello("api.example.com")
 class World:
     """A proxy, its control socket, a fake upstream that echoes, and a record of connects."""
 
-    def __init__(self, names=None, clock=None, **options):
+    def __init__(self, names=None, clock=None, upstream="echo", **options):
+        self.mode = upstream                              # "echo", or "stall": never reads, sends without end
+        self.up_writers = []                              # the proxy's own sockets to the upstream
         self.dir = tempfile.mkdtemp(prefix="cx")          # short: unix socket paths are limited
         self.control = os.path.join(self.dir, "control.sock")
         self.names = {"api.example.com": [PUBLIC], "a.example.net": [PUBLIC], "a.b.example.net": [PUBLIC],
@@ -73,7 +75,9 @@ class World:
 
     async def connect(self, addr, port):
         self.connects.append((addr, port))
-        return await asyncio.open_connection("127.0.0.1", self.upstream_port)
+        r, w = await asyncio.open_connection("127.0.0.1", self.upstream_port)
+        self.up_writers.append(w)
+        return r, w
 
     async def __aenter__(self):
         async def echo(r, w):
@@ -83,14 +87,24 @@ class World:
                     await w.drain()
             finally:
                 w.close()
-        self.upstream = await asyncio.start_server(echo, "127.0.0.1", 0)
+
+        async def stall(r, w):                            # a far end that never reads and never stops sending
+            try:
+                while True:
+                    w.write(b"s" * 65536)
+                    await w.drain()
+            except ConnectionError:
+                pass
+            finally:
+                w.close()
+        self.upstream = await asyncio.start_server(echo if self.mode == "echo" else stall, "127.0.0.1", 0)
         self.upstream_port = self.upstream.sockets[0].getsockname()[1]
         await self.proxy.start("127.0.0.1", 0)
         self.port = self.proxy.port
         return self
 
     async def __aexit__(self, *exc):
-        await self.proxy.close()
+        await self.proxy.close(grace=0.1)             # tests that leave tunnels open do not wait out the grace
         self.upstream.close()
         await self.upstream.wait_closed()
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -384,6 +398,143 @@ def test_a_regrant_closes_tunnels_to_hosts_it_drops():
             kept_w.write(b"still")
             await kept_w.drain()
             assert await asyncio.wait_for(kept_r.readexactly(10), 5) == b"echo:still"
+    run(go())
+
+
+# ── access ending mid-connection, and shutdown ──────────────────────────────────────────────────
+def gone(w):
+    """The proxy's socket behind this writer is really closed: not just closing, which a socket still
+    sending what it has buffered also is."""
+    return w.get_extra_info("socket").fileno() == -1
+
+
+async def eventually(pred, within):
+    end = time.monotonic() + within
+    while not pred():
+        if time.monotonic() > end:
+            return False
+        await asyncio.sleep(0.01)
+    return True
+
+
+async def open_stalled(world):
+    """A tunnel to a far end that never reads and never stops sending, from a client that does the
+    same: the proxy ends up holding bytes for both sides that it cannot send, so both of its copying
+    directions wait to send and none waits to read."""
+    code, r, w = await world.connect_via("api.example.com:443")
+    assert code == 200
+    while (await r.readline()) != b"\r\n":
+        pass
+    w.write(HELLO)
+    while True:
+        w.write(b"c" * 65536)
+        try:
+            await asyncio.wait_for(w.drain(), 0.5)
+        except TimeoutError:
+            break
+    return r, w
+
+
+def test_revoking_cuts_a_tunnel_at_once_even_with_bytes_it_cannot_send():
+    """A plain close() would go on sending what the proxy holds, for as long as the far end takes."""
+    async def go():
+        async with World(upstream="stall") as world:
+            await world.grant(["api.example.com"])
+            _, w = await open_stalled(world)
+            sockets = world.up_writers + list(world.proxy._clients)
+            assert len(sockets) == 2 and not any(map(gone, sockets))
+            assert await world.ctl({"op": "revoke", "token": TOKEN}) == {"ok": True}
+            assert all(map(gone, sockets))                  # by the time the revoke is answered
+            w.transport.abort()
+    run(go())
+
+
+def test_an_expiring_token_cuts_a_tunnel_that_waits_to_send_both_ways(monkeypatch):
+    """Neither direction is reading, so no read times out to notice the expiry: the proxy's own
+    sweep must, within a tick."""
+    monkeypatch.setattr(cx, "TICK", 0.05)
+    now = [1000.0]
+
+    async def go():
+        async with World(clock=lambda: now[0], upstream="stall") as world:
+            await world.grant(["api.example.com"], ttl=60)
+            _, w = await open_stalled(world)
+            sockets = world.up_writers + list(world.proxy._clients)
+            await asyncio.sleep(0.2)
+            assert not any(map(gone, sockets))
+            now[0] += 61
+            assert await eventually(lambda: all(map(gone, sockets)), 1)
+            w.transport.abort()
+    run(go())
+
+
+def test_a_tunnel_that_cannot_finish_sending_is_cut_after_a_short_linger(monkeypatch):
+    monkeypatch.setattr(cx, "LINGER", 0.2)
+
+    async def go():
+        server_side = []
+
+        async def never_read(r, w):
+            server_side.append(w)
+        server = await asyncio.start_server(never_read, "127.0.0.1", 0)
+        _, w = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        while True:                                          # more than the kernel will take
+            w.write(b"x" * 65536)
+            try:
+                await asyncio.wait_for(w.drain(), 0.3)
+            except TimeoutError:
+                break
+        start = time.monotonic()
+        await cx.finish(w)
+        assert await eventually(lambda: gone(w), 0.5) and time.monotonic() - start < 1
+        for s in server_side:
+            s.transport.abort()
+        server.close()
+    run(go())
+
+
+def test_shutdown_cuts_every_tunnel_after_the_grace_and_removes_the_control_socket(monkeypatch):
+    monkeypatch.setattr(cx, "SHUTDOWN_GRACE", 0.3)
+
+    async def go():
+        async with World(upstream="stall") as world:
+            await world.grant(["api.example.com"])
+            _, w = await open_stalled(world)
+            sockets = world.up_writers + list(world.proxy._clients)
+            start = time.monotonic()
+            await asyncio.wait_for(world.proxy.close(), 3)
+            assert time.monotonic() - start < 2
+            assert all(map(gone, sockets))
+            assert not os.path.exists(world.control)
+            with pytest.raises(OSError):
+                await world.connect_via("api.example.com:443")
+            w.transport.abort()
+    run(go())
+
+
+def test_shutdown_lets_open_tunnels_finish_and_still_answers_revokes(monkeypatch):
+    monkeypatch.setattr(cx, "SHUTDOWN_GRACE", 10)
+
+    async def go():
+        async with World() as world:
+            await world.grant(["api.example.com"])
+            await world.grant(["api.example.com"], token=OTHER)
+            r, w = await world.open()
+            other_r, _ = await world.open(token=OTHER)
+            closing = asyncio.create_task(world.proxy.close())
+            await asyncio.sleep(0.1)
+            with pytest.raises(OSError):                     # no new connections
+                await world.connect_via("api.example.com:443")
+            w.write(b"more")                                 # the open one still works
+            await w.drain()
+            assert await asyncio.wait_for(r.readexactly(9), 5) == b"echo:more"
+            assert await world.ctl({"op": "revoke", "token": OTHER}) == {"ok": True}
+            assert await asyncio.wait_for(other_r.read(), 5) == b""
+            start = time.monotonic()
+            w.close()                                        # the last tunnel ends: shutdown does not wait out the grace
+            await asyncio.wait_for(closing, 5)
+            assert time.monotonic() - start < 2
+            assert not os.path.exists(world.control)
     run(go())
 
 
@@ -786,6 +937,13 @@ def test_the_script_starts_from_the_project_root_and_heartbeats():
         assert subprocess.run(check, cwd=ROOT).returncode == 1
         assert subprocess.run([sys.executable, "-I", "stack/cxegress/proxy.py", "--check", hb + ".missing"],
                               cwd=ROOT).returncode == 1
+        # SIGTERM with a connection open: it stops in time (well inside Docker's 10 s) and cleans up
+        with socket.create_connection(("127.0.0.1", port)) as c:
+            c.sendall(b"CONNECT api.exa")
+            time.sleep(0.1)
+            proc.terminate()
+            assert proc.wait(3) == 0                       # a client without a tunnel is not waited for
+        assert not os.path.exists(os.path.join(d, "c.sock"))
     finally:
         proc.terminate()
         proc.wait(10)

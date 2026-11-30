@@ -28,7 +28,12 @@ file refuses is what the sandbox cannot do. It lets through only
 Every attempt under a valid token is logged for that token (host, outcome, bytes, and a short
 fixed reason), which the orchestrator reads into the connector's status. The token itself is
 never logged or echoed. Revoking a token, its lifetime running out (checked on every read and
-every idle tick), or a re-grant that drops a host, closes the tunnels it no longer allows.
+every idle tick, and by a sweep every TICK that sees tunnels which are only waiting to send), or a
+re-grant that drops a host, cuts the tunnels it no longer allows: abort, not close, so bytes the
+proxy holds for a slow far end are dropped rather than sent after access ended. A tunnel that ends
+normally may flush what it holds for LINGER seconds and stays cuttable until its sockets are shut.
+SIGTERM stops new connections, lets open tunnels finish for SHUTDOWN_GRACE seconds while revokes
+still work, then cuts what is left.
 
 The resolver and the upstream connector are constructor parameters so tests can point a public
 address at a server on loopback; nothing from outside the process (command line, environment,
@@ -92,6 +97,8 @@ MAX_DOMAINS = 100
 CONTROL_LINE = 64 * 1024
 HEARTBEAT_EVERY = 30.0
 HEARTBEAT_STALE = 90.0
+LINGER = 5.0                    # a tunnel that ended may flush what it holds this long, then it is cut
+SHUTDOWN_GRACE = 5.0            # on SIGTERM, open tunnels may finish this long (Docker kills at 10 s)
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,256}")
 LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -234,6 +241,30 @@ async def read_client_hello(reader) -> tuple[bytes, bytes]:
                 return raw, handshake[4:need]
 
 
+def cut(w) -> None:
+    """End a socket now: drop what Python still holds for it (close() would keep sending it, for as
+    long as the far end takes) and shut it. Nothing to do once its socket is shut; on 3.11 and 3.12
+    abort() raises AttributeError then, after a close() that finished its flush."""
+    sock = w.get_extra_info("socket")
+    if sock is not None and sock.fileno() == -1:
+        return
+    w.transport.abort()
+
+
+async def finish(*writers) -> None:
+    """End sockets of a tunnel that is done: close() sends what is buffered, for at most LINGER
+    seconds; then, or if this is cancelled, they are cut."""
+    for w in writers:
+        w.close()
+    try:
+        await asyncio.wait_for(asyncio.gather(*(w.wait_closed() for w in writers), return_exceptions=True), LINGER)
+    except TimeoutError:
+        pass
+    finally:                                            # also when shutdown cancels the wait
+        for w in writers:
+            cut(w)
+
+
 class ResolverBusy(OSError):
     pass
 
@@ -277,8 +308,8 @@ class Grant:
     def close_tunnels(self, keep=lambda host: False):
         for client_w, (host, up_w) in list(self.tunnels.items()):
             if not keep(host):
-                client_w.close()
-                up_w.close()
+                cut(client_w)
+                cut(up_w)
 
 
 class Proxy:
@@ -298,6 +329,10 @@ class Proxy:
         self._clients: set[asyncio.StreamWriter] = set()
         self._controllers: set[asyncio.StreamWriter] = set()
         self._servers: list[asyncio.base_events.Server] = []
+        self._tunnels: dict[asyncio.StreamWriter, asyncio.StreamWriter] = {}   # every tunnel: client -> upstream
+        self._tasks: set[asyncio.Task] = set()          # client handlers
+        self._sweeper: asyncio.Task | None = None
+        self._closing = False
         self.port = 0
 
     # the production resolver and connector: the only ones the command line can build
@@ -332,21 +367,65 @@ class Proxy:
             control = await asyncio.start_unix_server(self._control, self.control_sock, limit=CONTROL_LINE)
         finally:
             os.umask(old)
-        os.chmod(self.control_sock, 0o600)
-        listener = await asyncio.start_server(self._client, host, port, limit=MAX_HEAD)
-        self._servers = [control, listener]
+        self._servers = [control]
+        try:
+            os.chmod(self.control_sock, 0o600)
+            listener = await asyncio.start_server(self._client, host, port, limit=MAX_HEAD)
+        except BaseException:
+            await self.close()
+            raise
+        self._servers.append(listener)
         self.port = listener.sockets[0].getsockname()[1]
+        self._sweeper = asyncio.create_task(self._sweep())
 
-    async def close(self):
-        for server in self._servers:
+    async def _sweep(self):
+        """Cut the tunnels of expired tokens every TICK: a tunnel whose directions both wait to send
+        never reaches its own read-time check."""
+        while True:
+            await asyncio.sleep(TICK)
+            now = self._clock()
+            for grant in list(self._grants.values()):
+                if grant.expires <= now:
+                    grant.close_tunnels()
+
+    async def close(self, grace: float | None = None):
+        """Stop taking connections; let open tunnels finish for `grace` (SHUTDOWN_GRACE) seconds, with the
+        control socket still answering (a run's revoke still cuts its tunnels); then cut everything
+        and remove the control socket. Safe to call twice."""
+        self._closing = True
+        control, *listener = self._servers or [None]
+        for server in listener:
             server.close()
+        for w in list(self._clients):                    # connections that have no tunnel get none now
+            if w not in self._tunnels:
+                cut(w)
+        deadline = time.monotonic() + (SHUTDOWN_GRACE if grace is None else grace)
+        while self._tunnels and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        if self._sweeper:
+            self._sweeper.cancel()
+        if control:
+            control.close()
+        for client_w, up_w in list(self._tunnels.items()):
+            cut(client_w)
+            cut(up_w)
         for w in list(self._clients) + list(self._controllers):
-            w.close()
+            cut(w)
+        tasks = [t for t in self._tasks if t is not asyncio.current_task()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=1)
         for server in self._servers:
-            await server.wait_closed()
+            try:
+                await asyncio.wait_for(server.wait_closed(), 1)
+            except TimeoutError:
+                pass
+        self._servers = []
         self._dns.shutdown(wait=False, cancel_futures=True)
         try:
-            os.unlink(self.control_sock)
+            if stat.S_ISSOCK(os.lstat(self.control_sock).st_mode):
+                os.unlink(self.control_sock)
         except FileNotFoundError:
             pass
 
@@ -355,7 +434,9 @@ class Proxy:
         self._controllers.add(writer)
         try:
             while line := await reader.readline():
-                writer.write(json.dumps(self.command(line)).encode() + b"\n")
+                reply = self.command(line)
+                await asyncio.sleep(0)                  # the sockets a revoke cut are shut before it is answered
+                writer.write(json.dumps(reply).encode() + b"\n")
                 await writer.drain()
         except (ValueError, ConnectionError):
             pass
@@ -417,11 +498,14 @@ class Proxy:
 
     # ── the TCP listener ──
     async def _client(self, reader, writer):
-        if len(self._clients) >= MAX_CLIENTS:
-            print("cx-egress: closed a connection over the client limit", file=sys.stderr, flush=True)
-            writer.close()
+        if len(self._clients) >= MAX_CLIENTS or self._closing:
+            if not self._closing:
+                print("cx-egress: closed a connection over the client limit", file=sys.stderr, flush=True)
+            cut(writer)
             return
         self._clients.add(writer)
+        task = asyncio.current_task()
+        self._tasks.add(task)
         try:
             await self._serve(reader, writer)
         except Refused as r:
@@ -438,6 +522,7 @@ class Proxy:
             pass
         finally:
             self._clients.discard(writer)
+            self._tasks.discard(task)
             writer.close()
 
     async def _serve(self, reader, writer):
@@ -480,6 +565,8 @@ class Proxy:
             refuse(403, "not a host name")
         if not host_allowed(host, grant.domains):
             refuse(403, "not approved")
+        if self._closing:
+            refuse(503, "shutting down")
         if grant.active >= MAX_TUNNELS:
             refuse(403, "too many connections")
         grant.active += 1
@@ -503,10 +590,11 @@ class Proxy:
             up_r, up_w = await asyncio.wait_for(self._connect(addrs[0], PORT), CONNECT_TIMEOUT)
         except (OSError, TimeoutError):
             refuse(502, "connect failed")
-        if self._live(token) is not grant:                    # revoked or expired while we dialled
-            up_w.close()
+        if self._live(token) is not grant or not host_allowed(host, grant.domains):
+            cut(up_w)                                         # revoked, expired or narrowed while we dialled
             raise Refused(407, "token not accepted")
         grant.tunnels[writer] = (host, up_w)
+        self._tunnels[writer] = up_w
         try:
             writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await writer.drain()
@@ -528,13 +616,22 @@ class Proxy:
                 return
             entry = grant.record(host, True, "approved")
             print(f"cx-egress: tunnel to {host}", file=sys.stderr, flush=True)
+            if self._live(token) is not grant:
+                return
             entry["bytes"] += len(raw)
             up_w.write(raw)
             await up_w.drain()
             await self._pipe(grant, token, entry, reader, writer, up_r, up_w)
         finally:
-            grant.tunnels.pop(writer, None)
-            up_w.close()
+            # still listed while it flushes, so a revoke, expiry or shutdown can cut it meanwhile
+            try:
+                if self._live(token) is grant and host_allowed(host, grant.domains):
+                    await finish(writer, up_w)
+            finally:
+                cut(writer)
+                cut(up_w)
+                grant.tunnels.pop(writer, None)
+                self._tunnels.pop(writer, None)
 
     async def _pipe(self, grant, token, entry, client_r, client_w, up_r, up_w):
         """Copy both ways until both sides end, the tunnel is idle for IDLE_TIMEOUT (both
@@ -543,8 +640,8 @@ class Proxy:
         last = [time.monotonic()]
 
         def end():
-            client_w.close()
-            up_w.close()
+            cut(client_w)
+            cut(up_w)
 
         async def one(src, dst):
             while True:
@@ -564,6 +661,8 @@ class Proxy:
                             dst.write_eof()
                         except OSError:
                             pass
+                    return
+                if dst.is_closing():
                     return
                 last[0] = time.monotonic()
                 entry["bytes"] += len(data)
