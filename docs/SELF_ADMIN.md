@@ -228,6 +228,22 @@ host. The tests passing says nothing about intent.
 | Kill switch | `scripts/selfadmin off` sets `SELFADMIN=off` in `config/instance.env`. Every request is answered "switched off"; decisions are ignored. To stop the service as well: `./install module remove selfadmin` |
 | Audit | `<state>/selfadmin/audit.log`: time, request id, who (assistant / `owner:totp:panel:<user>` / `grant:<id>` / `owner:host-shell`), event, verb, arguments (key names and non-secret values, redacted). `scripts/selfadmin audit [N]` |
 
+## Payment records
+
+Off by default; while off, payments work exactly as before. While on, `pay.fill` saves a
+`started` line to `<state>/../payments/records/journal.jsonl`, synced to disk, before the card is
+typed or the button pressed, and the outcome after (`selfadmin/payrecords.py`). If the line can't
+be saved, nothing is typed. A payment that started and has no outcome is **unclear**: the same
+summary never pays again, it counts in the monthly limit, `pay.status` lists it, and the next
+summary for that site warns the owner. `pay.check` settles it from the page.
+
+```bash
+scripts/selfadmin payment-records                 # status: ON/OFF, unclear payments, old open ones
+scripts/selfadmin payment-records on              # refused while an old payment is open; it names them
+scripts/selfadmin payment-records close PAY-XXXX paid|declined|not-paid   # after checking the shop or bank
+scripts/selfadmin payment-records off             # always works; the rollback. The journal stays, unread
+```
+
 ## Switching it on
 
 ```bash

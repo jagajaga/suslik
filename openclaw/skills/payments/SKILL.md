@@ -67,6 +67,8 @@ python3 {baseDir}/pay.py pay.check <PAY-XXXX>
      PAY-XXXX` about every 20 s for up to 5 minutes, and report.
    - `declined` → tell him the reason from `data.page` (e.g. "insufficient funds"); do not retry.
    - `submitted` → `pay.check PAY-XXXX` after 20 s.
+   - If `pay.status` or a summary says an earlier payment may have gone through, tell the owner
+     plainly and never pay it again yourself: only a new summary he approves pays.
    - `failed` → read the message. "total is higher than the approved amount" means the price
      changed: tell him the new total and start again from step 2. Never retry in a loop.
 

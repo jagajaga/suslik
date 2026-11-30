@@ -696,6 +696,31 @@ def main(argv: list[str] | None = None) -> int:
             ops.publish()
         print("unlocked")
         return 0
+    if cmd == "payment-records":    # the synced payment journal, off by default (selfadmin/payrecords.py)
+        from . import payrecords
+        sub = argv[1:]
+        with store.Lock():
+            try:
+                if sub == ["on"]:
+                    msg = payrecords.enable(time.time(), "owner:host-shell")
+                elif sub == ["off"]:
+                    msg = payrecords.disable()
+                elif len(sub) == 3 and sub[0] == "close":
+                    msg = payrecords.close(sub[1], sub[2], time.time(), "owner:host-shell")
+                elif sub in ([], ["status"]):
+                    msg = payrecords.status(time.time())
+                else:
+                    print("usage: payment-records [status] | on | off | close PAY-XXXX paid|declined|not-paid",
+                          file=sys.stderr)
+                    return 2
+            except Refused as e:
+                print(e, file=sys.stderr)
+                return 1
+            if sub and sub[0] != "status":
+                ops.audit("-", "owner:host-shell", "payment_records", "", " ".join(sub)[:60])
+                ops.publish()
+        print(msg)
+        return 0
     if cmd == "purchase-limits":
         for site, lim in sorted(logins.limits().items()):
             print(f"{site:30} up to {lim.get('max')} {lim.get('currency')}")

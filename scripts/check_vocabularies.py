@@ -210,6 +210,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("selfadmin/payments.py", "CONFIRM_SCHEMA_BASE"): "JSON schema of a model's structured output or a tool's parameters",
     ("selfadmin/payments.py", "SETTINGS_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("selfadmin/payments.py", "publish.log"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/payrecords.py", "FINAL"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("selfadmin/payrecords.py", "CLOSE_AS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("selfadmin/selfupdate.py", "SKIP_DIRS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("selfadmin/selfupdate.py", "UPDATE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("selfadmin/selfupdate.py", "public_status.out"): "field, kind or command ids of this code's own data (not natural-language matching)",

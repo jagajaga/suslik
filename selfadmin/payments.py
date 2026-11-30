@@ -53,7 +53,7 @@ import subprocess
 import time
 from zoneinfo import ZoneInfo
 
-from . import approval, browser, domains, store, understand
+from . import approval, browser, domains, payrecords, store, understand
 from .cdpfill import NUM, currency_in, parse_amount  # noqa: F401  (one parser, host and filler)
 from .execute import Refused
 
@@ -311,8 +311,11 @@ def month_spent(now: float | None = None, currency: str | None = None) -> float:
     for e in log_entries():
         if e.get("ref") and e.get("result") and _month_key(e.get("at", 0)) == month:
             final[e["ref"]] = e
-    return round(sum(float(e.get("amount", 0)) for e in final.values() if e.get("result") in COUNTS_AS_SPENT
-                     and (currency is None or e.get("currency") == currency)), 2)
+    total = sum(float(e.get("amount", 0)) for e in final.values() if e.get("result") in COUNTS_AS_SPENT
+                and (currency is None or e.get("currency") == currency))
+    if currency and payrecords.is_on():         # a started payment with no outcome may have gone through
+        total += payrecords.uncounted_spent(month, currency)
+    return round(total, 2)
 
 
 # ============================================================================ amounts and words
@@ -700,6 +703,7 @@ def summary_text(rec: dict) -> str:
         f"Items: {rec['items']}",
         f"Delivery: {rec['delivery']}",
         card_line(rec),
+        *([rec["warning"]] if rec.get("warning") else []),
         f"Reply \"pay\" (or \"да, оплачивай\") to pay; anything else cancels. Ref {rec['ref']}",
     ])
 
@@ -805,9 +809,21 @@ def v_status(ops, args):
     return ("Payments are " + ("ON" if s["enabled"] else "OFF") + "; " +
             (f"card {pub['brand']} •••• {pub['last4']}" if pub else "no card saved") +
             f"; {limits_text(s)}; "
-            f"spent this month {month_spent(ops.now(), s['currency']):.2f} {s['currency']}."), \
+            f"spent this month {month_spent(ops.now(), s['currency']):.2f} {s['currency']}." + _open_text()), \
         {"enabled": s["enabled"], "card": {"brand": pub["brand"], "last4": pub["last4"]} if pub else None,
-         "limits": {k: s[k] for k in DEFAULT_LIMITS}, "spent_this_month": month_spent(ops.now(), s["currency"])}, None
+         "limits": {k: s[k] for k in DEFAULT_LIMITS}, "spent_this_month": month_spent(ops.now(), s["currency"]),
+         **_open_data()}, None
+
+
+def _open_data() -> dict:
+    """With payment records on: the payments that started and have no final outcome (selfadmin/payrecords.py)."""
+    return {"unresolved": payrecords.unresolved()} if payrecords.is_on() else {}
+
+
+def _open_text() -> str:
+    rs = _open_data().get("unresolved") or []
+    return ("" if not rs else " Not settled yet (tell the owner; never pay these again without his new approval): "
+            + "; ".join(payrecords.describe(r) for r in rs) + ".")
 
 
 def v_summary(ops, args):
@@ -847,6 +863,8 @@ def v_summary(ops, args):
            "delivery": _plain(args.get("delivery") or "none (digital or in person)", 160),
            "button_text": button, "brand": pub.get("brand", "Card"), "last4": pub.get("last4", ""),
            "mode": mode, "state": "awaiting"}
+    if payrecords.is_on():
+        rec["warning"] = payrecords.warning_for(site)
     save_rec(rec)
     log_attempt({"ref": ref, "event": "summary", "site": site, "amount": amount, "currency": currency, "mode": mode},
                 ops.now())
@@ -896,11 +914,24 @@ def v_fill(ops, args):
                      "currency": rec["currency"], "why": str(e)[:160]}, ops.now())
         raise
     _within_limits(rec["amount"], rec["currency"], s, ops.now())
+    records = payrecords.is_on()
     rec["state"] = "filling"
     rec["approval"] = approved
-    save_rec(rec)
+    if records:
+        rec["records"] = True
+    save_rec(rec)                                   # the approval is used up here, whatever happens next
     log_attempt({"ref": rec["ref"], "event": "approved", "site": rec["site"], "amount": rec["amount"],
                  "currency": rec["currency"], "chat": approved["source"]}, ops.now())
+    if records:
+        try:
+            payrecords.started(rec, ops.now())      # synced before the first input that could pay
+        except OSError:
+            rec["state"] = "refused"
+            save_rec(rec)
+            log_attempt({"ref": rec["ref"], "site": rec["site"], "amount": rec["amount"], "currency": rec["currency"],
+                         "result": "refused", "why": "record_unsaved"}, ops.now())
+            raise Refused("nothing was paid: the payment record could not be saved, so the host did not start. "
+                          "Tell the owner briefly; a new pay.summary is needed.") from None
     if rec.get("mode") == "saved":
         r = pay_saved(rec)
         page = _scrub(str(r.get("page") or ""))[:4000]
@@ -987,6 +1018,11 @@ def _finish(ops, rec: dict, r: dict, page: str):
     entry = {"ref": rec["ref"], "site": rec["site"], "amount": rec["amount"], "currency": rec["currency"],
              "page_total": norm_amount((parse_amount(r.get("total", "")) or ("0",))[0]) if r.get("total") else "",
              "result": result, "why": "" if r.get("ok") else str(r.get("why", "")), "mode": rec.get("mode", "card")}
+    if rec.get("records") and payrecords.is_on():
+        try:
+            payrecords.outcome(rec, result, ops.now(), entry["why"])
+        except OSError:
+            pass                                    # the log line below still records the outcome
     log_attempt(entry, ops.now())
     rec["state"] = {"paid": "paid", "3ds": "3ds", "declined": "declined", "submitted": "submitted"}.get(result, "refused")
     save_rec(rec)
@@ -1015,7 +1051,8 @@ def _finish(ops, rec: dict, r: dict, page: str):
 
 def v_check(ops, args):
     rec = load_rec(args["ref"])
-    if not rec or rec.get("state") not in ("3ds", "submitted", "paid", "declined"):
+    open_ok = bool(rec) and rec.get("state") == "filling" and payrecords.is_on() and payrecords.unclear(rec["ref"])
+    if not rec or (rec.get("state") not in ("3ds", "submitted", "paid", "declined") and not open_ok):
         raise Refused("no payment in progress with this reference")
     r = browser.run({"op": "pay_check", "origin": rec["origin"], "site": rec["site"]}, timeout=60)
     if not r.get("ok"):
@@ -1027,6 +1064,11 @@ def v_check(ops, args):
     if state in ("paid", "declined") and state != rec["state"]:
         rec["state"] = state
         save_rec(rec)
+        if rec.get("records") and payrecords.is_on():
+            try:
+                payrecords.outcome(rec, state, ops.now(), "after check")
+            except OSError:
+                pass                                # the log line below still records it
         log_attempt({"ref": rec["ref"], "site": rec["site"], "amount": rec["amount"], "currency": rec["currency"],
                      "result": state, "why": "after check"}, ops.now())
     msg = {"paid": "Paid. Tell the owner the order/receipt number from data.page, the amount and the card's last 4.",
@@ -1175,7 +1217,7 @@ def publish(ops) -> None:
             if e.get(k) not in (None, "")} for e in log_entries()[-25:]]
     view = {"generated": int(ops.now()), "enabled": s["enabled"], "card": pub,
             "limits": {k: s[k] for k in DEFAULT_LIMITS}, "spent": month_spent(ops.now(), s["currency"]),
-            "log": log, "last_change": store.load_json(pdir("last-change.json"), {})}
+            "log": log, "last_change": store.load_json(pdir("last-change.json"), {}), **_open_data()}
     store.save_json(panel_view_path(), ops.redactor.deep(view))
 
 
