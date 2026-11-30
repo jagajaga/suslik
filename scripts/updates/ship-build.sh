@@ -63,10 +63,11 @@ cmd_build() {
   unset IMAGE_PREFIX IMAGE_TAG
 
   # The services the server builds itself: a build section and one of the stack's own
-  # mybot/NAME:latest names. The gateway, whose image the server names itself (OPENCLAW_IMAGE),
-  # is not among them, and neither is anything pulled.
+  # mybot/NAME:latest names, the job-only images of the `jobs` profile included (backup,
+  # telegram-backup, whatsapp-importer: run by jobs, never up). The gateway, whose image the server
+  # names itself (OPENCLAW_IMAGE), is not among them, and neither is anything pulled.
   local services
-  services="$("$tree/scripts/stack" config --format json | python3 -c '
+  services="$("$tree/scripts/stack" --profile jobs config --format json | python3 -c '
 import json, re, sys
 for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
     if svc.get("build") and re.fullmatch(r"mybot/[a-z0-9][a-z0-9._-]*:latest", svc.get("image", "")):
@@ -78,7 +79,7 @@ for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
     --driver docker-container --bootstrap \
     --driver-opt "memory=$MEMORY,memory-swap=$MEMORY,cpu-period=100000,cpu-quota=$((CPUS * 100000)),cpu-shares=$CPU_SHARES,default-load=true" \
     >/dev/null
-  capped "$tree/scripts/stack" build --builder "$BUILDER" $(printf '%s\n' "$services" | awk '{print $1}') >&2
+  capped "$tree/scripts/stack" --profile jobs build --builder "$BUILDER" $(printf '%s\n' "$services" | awk '{print $1}') >&2
 
   local image
   for image in $(printf '%s\n' "$services" | awk '{print $2}' | sort -u); do

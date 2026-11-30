@@ -307,3 +307,11 @@ def test_the_build_never_takes_the_gateway_and_the_build_is_capped():
     assert "memory=$MEMORY" in text and "cpu-quota=$((CPUS * 100000))" in text and "nice -n 10" in text
     assert re.search(r"^MEMORY=(\d+)g$", text, re.M) and int(re.search(r"^MEMORY=(\d+)g$", text, re.M)[1]) <= 50
     assert int(re.search(r"^CPUS=(\d+)$", text, re.M)[1]) <= 16
+
+
+def test_the_build_takes_the_job_only_images_too():
+    """backup, telegram-backup and whatsapp-importer are in the `jobs` profile: never up, but run by jobs, so a
+    release that left them out would keep the server's old (and, for the image clean-up, unlabelled) builds."""
+    text = open(os.path.join(ROOT, "scripts", "updates", "ship-build.sh"), encoding="utf-8").read()
+    assert '"$tree/scripts/stack" --profile jobs config --format json' in text
+    assert '"$tree/scripts/stack" --profile jobs build --builder' in text
