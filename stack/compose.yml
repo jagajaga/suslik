@@ -141,10 +141,15 @@ services:
       # `gateway` holds this service and the auth proxy only; the proxy's address is pinned
       # and is the single entry of gateway.trustedProxies in openclaw.json. A host's own front
       # door reaches it on SUSLIK_AUTH_NETWORK instead (stack/optional/suslik).
-      - gateway
-      - mcp
-      - browser
-      - suslik          # the Suslik server reaches the assistant here (profile suslik)
+      gateway:
+      mcp:
+      browser:
+      # The Suslik server reaches the assistant here (profile suslik), by this alias: it exists on `suslik`
+      # only, so the server always connects from its pinned STACK_NET.162 (one of gateway.trustedProxies),
+      # never over another network the two share (SUSLIK_AUTH_NETWORK) from an address that changes.
+      suslik:
+        aliases:
+          - openclaw-gateway.suslik
     depends_on:
       ts-openclaw:
         condition: service_started
@@ -725,7 +730,8 @@ services:
     cap_drop:
       - ALL
     environment:
-      OPENCLAW_URL: ws://openclaw-gateway:18789/
+      # the assistant's alias on `suslik` alone (openclaw-gateway above says why)
+      OPENCLAW_URL: ws://openclaw-gateway.suslik:18789/
       OPENCLAW_AGENT_ID: ${OPENCLAW_AGENT_ID:-main}
       # The settings below that end in a default are for a host behind a front door of its own (the first
       # host's auth gateway, docs/modules/suslik.md "Behind a front door of the host's own"); unset, they are

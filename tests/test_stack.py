@@ -1170,6 +1170,46 @@ def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names
     assert "front-door" not in STACK["networks"]
 
 
+def _all_networks(name):
+    """A service's networks in the stack plus those every optional piece adds (each may be on at once)."""
+    out = {}
+    pieces = [SERVICES[name]] + [p["services"][name] for ps in OPTIONAL.values() for p in ps.values()
+                                 if name in p.get("services", {})]
+    for svc in pieces:
+        nets = svc.get("networks") or {}
+        for net, cfg in (nets.items() if isinstance(nets, dict) else ((n, None) for n in nets)):
+            out.setdefault(net, set()).update((cfg or {}).get("aliases", []))
+    return out
+
+
+def test_who_calls_the_assistant_uses_a_name_that_resolves_only_on_its_intended_network():
+    # OpenClaw trusts addresses (gateway.trustedProxies). A caller that shares several networks with it and asks for
+    # a name all of them carry connects from whichever address the resolver picks: the Suslik server from its
+    # front-door address (SUSLIK_AUTH_NETWORK, a new one on every recreate) instead of its pinned STACK_NET.162.
+    target = "openclaw-gateway"
+    gw = _all_networks(target)
+    names_on = {net: {target} | aliases for net, aliases in gw.items()}
+    every_name = set().union(*names_on.values())
+    callers = {}
+    for name, svc in SERVICES.items():
+        env = svc.get("environment") or {}
+        for value in (env.values() if isinstance(env, dict) else env):
+            for host in re.findall(r"://([A-Za-z0-9_.-]+)", str(value)):
+                if host in every_name and name != target:
+                    callers.setdefault(name, set()).add(host)
+    assert set(callers) == {"suslik-gateway"}, callers                    # a new caller: this guard covers it too
+    for caller, hosts in callers.items():
+        shared = set(_all_networks(caller)) & set(gw)
+        for host in hosts:
+            resolves = {net for net, names in names_on.items() if host in names}
+            assert resolves & shared, (caller, host)                     # reachable at all
+            if len(shared) > 1:
+                assert len(resolves) == 1, (caller, host, sorted(resolves))
+    assert callers["suslik-gateway"] == {"openclaw-gateway.suslik"}
+    assert gw["suslik"] == {"openclaw-gateway.suslik"} and not any(gw[n] for n in gw if n != "suslik")
+    assert "front-door" in set(_all_networks("suslik-gateway")) & set(gw)   # why the alias is needed
+
+
 def test_scripts_stack_adds_an_optional_piece_only_with_its_module_on_and_its_setting_set(tmp_path):
     piece = lambda p, k: f"-f {ROOT}/stack/optional/{p}/{k}.yml"           # noqa: E731
     rc, out = _stack(tmp_path, {"MODULES": "suslik,meetings"}, "config")

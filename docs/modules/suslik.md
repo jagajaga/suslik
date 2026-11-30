@@ -116,6 +116,9 @@ loses nothing. Its Caddyfile's upstreams are the service names above. `secrets-p
 only the stack's own `edge`, and a front door with a panel of its own already has a `secrets-panel` on that network.
 A name on that network belongs to every container that answers to it, so no other container there may be called
 `suslik-gateway`, `openclaw-gateway`, `graph-ui` or `media-proxy`.
+The Suslik server shares that network with the assistant too, so it asks for `openclaw-gateway.suslik`, an alias the
+assistant has on the stack's `suslik` network only: it always connects from its pinned `STACK_NET.162`, never from
+its address on the front door's network, which changes with every recreate.
 
 The assistant takes the signed-in owner from the `Remote-User` header of a trusted proxy only, and it trusts
 addresses, not names. `GATEWAY_TRUSTED_PROXIES` therefore holds the front door's own address on that network, a
