@@ -17,6 +17,10 @@
 #
 # Notes-only mode (no media is downloaded, media messages render as "(missing)"): when
 # TELEGRAM_MEDIA=off, or on an installation made by ./install whose `media` module is off.
+#
+# TELEGRAM_ACCOUNT=<label> runs it for one of the owner's extra accounts (docs/modules/telegram.md,
+# "Several accounts"): its data home is accounts/<label>/, its notes go to Telegram/_<label>/ in the vault
+# and its media to Telegram/media/_<label>/ in the store. Without it: the default account, as always.
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/_common.sh"
 EXPORT=1 CHECK=0 ONLINE=0
@@ -37,13 +41,18 @@ fi
 if [ "$MEDIA_MODE" = on ]; then tb_require VAULT_HOST_DIR RCLONE_BIN MEDIA_REMOTE; else tb_require VAULT_HOST_DIR; fi
 cd "$ROOT" || exit 1
 BRIDGE_VAULT="$VAULT_HOST_DIR"
+# Where this account's notes go in the vault: Telegram/ for the default account, Telegram/_<label>/ for an
+# extra one (no chat folder starts with `_`: backup.sh's slug drops it, so the two never meet).
+NOTES_DEST="$BRIDGE_VAULT/Telegram${TB_ACCOUNT:+/_$TB_ACCOUNT}"
 # Encrypted media remote (primary) and the optional secondary mirror (empty = no mirror).
-MEDIA_DEST="${MEDIA_REMOTE:-}Telegram/media"
+MEDIA_DEST="${MEDIA_REMOTE:-}Telegram/media${TB_ACCOUNT:+/_$TB_ACCOUNT}"
 DROPBOX="${TELEGRAM_MEDIA_MIRROR_REMOTE:-}"
+[ -n "$DROPBOX" ] && [ -n "$TB_ACCOUNT" ] && DROPBOX="${DROPBOX%/}/_$TB_ACCOUNT"
 RCLONE="${RCLONE_BIN:-rclone}"
 # S3 publishing config (MEDIA_S3_ENV, default config/s3.env: S3_REMOTE, S3_PREFIX, S3_PUBLIC_BASE).
 [ -f "$S3_ENV_FILE" ] && { set -a; . "$S3_ENV_FILE"; set +a; }
 if [ "$CHECK" = 1 ]; then
+  echo "account:      ${TB_ACCOUNT:-main}"
   echo "data home:    $ROOT"
   # The session file exists from the first attempt on, signed in or not; only Telegram knows.
   echo "session file: $([ -e config/session ] && echo present || echo "absent (never signed in)")"
@@ -54,7 +63,7 @@ if [ "$CHECK" = 1 ]; then
       echo "signed in:    no (the export step will fail; sign in first)"
     fi
   fi
-  echo "notes go to:  $BRIDGE_VAULT/Telegram"
+  echo "notes go to:  $NOTES_DEST"
   if [ "$MEDIA_MODE" = off ]; then
     echo "media:        off (notes only; media messages render as missing)"
   elif [ -z "${S3_REMOTE:-}" ]; then
@@ -75,6 +84,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then echo "$(date) another daily run in progress
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 echo "================ DAILY RUN $(date -u +%FT%TZ) ================"
+[ -z "$TB_ACCOUNT" ] || echo "account: $TB_ACCOUNT"
 
 # The owner can pause the backup in the apps (Memory ▸ Telegram ▸ Backup; scripts/sources.py in the checkout this
 # runs from). Without that script (the backup's own image) nothing is paused.
@@ -108,8 +118,8 @@ echo "[2/6] render notes + organize media (staged outside the vault) ..."
 bash "$BIN/build-all.sh" --move || echo "  build-all reported errors (continuing)"
 
 echo "[3/6] sync notes -> bridge vault (content-changed only) ..."
-mkdir -p "$BRIDGE_VAULT/Telegram"
-rsync -a -c --exclude 'media/' vault/Telegram/ "$BRIDGE_VAULT/Telegram/"
+mkdir -p "$NOTES_DEST"
+rsync -a -c --exclude 'media/' vault/Telegram/ "$NOTES_DEST/"
 
 if [ "$MEDIA_MODE" = off ]; then
   echo "[4-6/6] media is off: notes only"
@@ -173,8 +183,11 @@ if [ -f config/google.env ]; then
 fi
 
 # Telegram groups and their members for meeting-sync's speaker matching (the session is free here, as above).
-echo "[groups] Telegram groups -> data/telegram-groups.json ..."
-python3 "$BIN/export-groups.py" || echo "  export-groups had errors (backup unaffected)"
+# The default account's only: the file is one list, and an extra account's run would replace it.
+if [ -z "$TB_ACCOUNT" ]; then
+  echo "[groups] Telegram groups -> data/telegram-groups.json ..."
+  python3 "$BIN/export-groups.py" || echo "  export-groups had errors (backup unaffected)"
+fi
 
 echo "[6/6] mirror media S3 -> Dropbox (secondary backup, runs LAST, best-effort) ..."
 # S3 is primary; Dropbox is a backup. Doing it last means a slow/throttled Dropbox mirror

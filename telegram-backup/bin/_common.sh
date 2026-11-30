@@ -5,7 +5,7 @@
 #
 # After sourcing:
 #   BIN          this directory (scripts + the tools built by ../tools/build.sh)
-#   ROOT         the data home (TELEGRAM_BACKUP_DIR)
+#   ROOT         the data home of this run's account (TELEGRAM_BACKUP_DIR, or accounts/<TELEGRAM_ACCOUNT> in it)
 #   TDL          $BIN/tdl
 #   S3_ENV_FILE  the media pipeline's settings file (MEDIA_S3_ENV, else $ROOT/config/s3.env)
 # plus every key of config/instance.env, exported (environment wins over the file).
@@ -87,9 +87,24 @@ tb_select() {
 }
 
 tb_require TELEGRAM_BACKUP_DIR
-ROOT="$TELEGRAM_BACKUP_DIR"
-[ -d "$ROOT" ] || { echo "telegram-backup: data home $ROOT (TELEGRAM_BACKUP_DIR) does not exist" >&2; exit 1; }
+# Which of the owner's accounts this run is (docs/modules/telegram.md, "Several accounts"): TELEGRAM_ACCOUNT empty
+# or `main` is the default account, whose data home is TELEGRAM_BACKUP_DIR itself; another label's is
+# TELEGRAM_BACKUP_DIR/accounts/<label>. TELEGRAM_BACKUP_DIR is then pointed at that home, so every script and
+# helper of this run (the Python ones read it from the settings) works on that account only.
+#   TB_ACCOUNT    the label, empty for the default account
+#   TB_HOME       TELEGRAM_BACKUP_DIR as configured (the default account's home)
+TB_ACCOUNT="${TELEGRAM_ACCOUNT:-}"
+[ "$TB_ACCOUNT" = main ] && TB_ACCOUNT=""
+if [ -n "$TB_ACCOUNT" ] && ! [[ $TB_ACCOUNT =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then
+  echo "telegram-backup: account label '$TB_ACCOUNT' is not lowercase letters, digits and -, at most 32" >&2
+  exit 1
+fi
+TB_HOME="${TB_HOME:-$TELEGRAM_BACKUP_DIR}"
+if [ -n "$TB_ACCOUNT" ]; then ROOT="$TB_HOME/accounts/$TB_ACCOUNT"; else ROOT="$TB_HOME"; fi
+export TB_ACCOUNT TB_HOME TELEGRAM_BACKUP_DIR="$ROOT"
+[ -d "$ROOT" ] || { echo "telegram-backup: data home $ROOT (TELEGRAM_BACKUP_DIR${TB_ACCOUNT:+, account $TB_ACCOUNT}) does not exist" >&2; exit 1; }
 tb_load_app "$ROOT/config/telegram-app.env"
+[ -z "$TB_ACCOUNT" ] || tb_load_app "$TB_HOME/config/telegram-app.env"   # the one application of all accounts
 # shellcheck disable=SC2034  # these two are read by the scripts that source this file
 TDL="$BIN/tdl"
 # shellcheck disable=SC2034

@@ -1571,6 +1571,18 @@ def whatsapp_email(settings: dict[str, str], number: str = "") -> str:
     return (settings.get(f"WHATSAPP_BACKUP_EMAIL_{number}") if number else "") or settings.get("WHATSAPP_BACKUP_EMAIL", "")
 
 
+def telegram_login_label(args: list[str], settings: dict[str, str]) -> str:
+    """The account `./install module login telegram [LABEL | --account LABEL]` signs in: main without one;
+    another label must be in TELEGRAM_ACCOUNTS."""
+    rest = [a for a in args if a != "--account"]
+    label = rest[0] if rest else "main"
+    listed = [x.strip() for x in settings.get("TELEGRAM_ACCOUNTS", "").split(",") if x.strip()]
+    if label != "main" and (not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", label) or label not in listed):
+        raise Stop(f"'{label}' is not in TELEGRAM_ACCOUNTS: add it to that line of config/instance.env first "
+                   "(labels: lowercase letters, digits and -, at most 32)")
+    return label
+
+
 def module_login(name: str, settings: dict[str, str]) -> int:
     project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
     if name == "whatsapp":
@@ -1596,12 +1608,19 @@ def module_login(name: str, settings: dict[str, str]) -> int:
         stack("build", "backup", quiet=True, timeout=3600)
         return stack("run", "--rm", "backup", "rclone", "config", check=False).returncode
     if name == "telegram":
-        home = settings.get("TELEGRAM_BACKUP_DIR", "")
+        base = settings.get("TELEGRAM_BACKUP_DIR", "")
+        home, label = base, telegram_login_label(sys.argv[4:], settings)
+        if label != "main":       # an extra account (docs/modules/telegram.md, "Several accounts")
+            home = os.path.join(base, "accounts", label)
+            for sub in ("config", "data", "logs", "vault"):
+                os.makedirs(os.path.join(home, sub), exist_ok=True)
         for sub in ("config", "data", "logs", "vault", "home"):
-            os.makedirs(os.path.join(home, sub), exist_ok=True)
+            os.makedirs(os.path.join(base, sub), exist_ok=True)
         take_ownership(settings)
-        say("Signing the backup tool in to YOUR Telegram account (not the bot). A QR code appears: scan it in\n"
-            "Telegram > Settings > Devices > Link Desktop Device. The session is stored in\n"
+        say(("Signing the backup tool in to YOUR Telegram account (not the bot)" if label == "main" else
+             f"Signing the backup tool in to your Telegram account '{label}'") +
+            ". A QR code appears: scan it in\nTelegram > Settings > Devices > Link Desktop Device"
+            + (", in the app signed in to that account" if label != "main" else "") + ". The session is stored in\n"
             f"{home}/config/session — whoever has that file can read your account; it is never uploaded.")
         fetch_images(settings, "telegram-backup")
         return stack("run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr", "--storage",
@@ -1796,6 +1815,14 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         ok &= _check({"TG_API_ID", "TG_API_HASH"} <= secret_names(), "your Telegram application is set (TG_API_ID, TG_API_HASH)",
                      "create one at my.telegram.org > API development tools, then ./install secret TG_API_ID and "
                      "./install secret TG_API_HASH (docs/modules/telegram.md)")
+        extra = [x.strip() for x in settings.get("TELEGRAM_ACCOUNTS", "").split(",") if x.strip() not in ("", "main")]
+        for label in extra:     # each extra account's own session (docs/modules/telegram.md, "Several accounts")
+            if not built:
+                break
+            r = stack("run", "--rm", "-T", "-e", f"TELEGRAM_ACCOUNT={label}", "telegram-backup", "bash", "bin/daily.sh",
+                      "--check", "--online", check=False, quiet=True, timeout=180)
+            ok &= _check("signed in: yes" in " ".join((r.stdout or "").split()),
+                         f"Telegram accepts the session of account '{label}'", f"./install module login telegram {label}")
         if built:       # the pipeline's own account of what a run would do; it asks Telegram about the session
             r = stack("run", "--rm", "-T", "telegram-backup", "bash", "bin/daily.sh", "--check", "--online",
                       check=False, quiet=True, timeout=180)

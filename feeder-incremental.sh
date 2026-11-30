@@ -12,6 +12,10 @@
 # free memory first (scripts/feeder-guard.sh). TG_LANES=1 is the old one-feeder run.
 # Log: incremental.log (each pass's output as a block, plus "lane N pass P rc=..." lines);
 # the pass now running: /tmp/feeder-tg.*/laneN.out.
+# Accounts: the default Telegram account first, then each of TELEGRAM_ACCOUNTS (scripts/telegram_accounts.py;
+# docs/modules/telegram.md, "Several accounts"), each with its own lanes over its own notes (Telegram/_<label>/ in
+# the vault), its own watermark (/state/feeder-state-<label>.json) and episodes named after it (FEEDER_ACCOUNT).
+# One account's failing passes do not stop the next account.
 # Cost: on an API key every pass first takes its budget from the owner's memory-import cap (MEMORY_IMPORT_CAP,
 # AI_MONTHLY_LIMIT_USD: scripts/memory_import.py via feeder-guard.sh's import_reserve); a lane stops once it is
 # reached, and the next run goes on. On the Claude subscription the subscription cap stops the lanes instead.
@@ -61,10 +65,17 @@ if [ -s .seed-upto ]; then
   cat "$RUN_DIR/seed.out" >> "$LOG"
 fi
 
-# One lane: passes until a pass sends nothing (what is left is then being fed by another lane, which keeps
-# going until it too finds nothing). Hard cap of 12 passes (~24 h).
+# One lane of one account: passes until a pass sends nothing (what is left is then being fed by another lane,
+# which keeps going until it too finds nothing). Hard cap of 12 passes (~24 h).
 lane() {
-  local i=$1 pass rc done_line out="$RUN_DIR/lane$1.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$1"
+  local i=$1 account=$2 pass rc done_line out cname acct=()
+  if [ "$account" = main ]; then
+    out="$RUN_DIR/lane$i.out" cname="${PROJECT}-graphiti-feeder-run-tg-lane$i"
+  else
+    out="$RUN_DIR/$account-lane$i.out" cname="${PROJECT}-graphiti-feeder-run-tg-$account-lane$i"
+    acct=(-e FEEDER_ACCOUNT="$account" -e TELEGRAM_DIR="/telegram/_$account"
+          -e STATE_FILE="/state/feeder-state-$account.json")
+  fi
   for pass in $(seq 1 12); do
     if ! source_on memory telegram; then log "lane $i stop: $SOURCE_OFF_WHY"; break; fi
     source_since telegram
@@ -83,7 +94,7 @@ lane() {
       -e FEEDER_LLM_PROVIDER="$INC_LLM_PROVIDER" -e FEEDER_LLM_MODEL="$INC_LLM_MODEL" \
       -e FEEDER_LLM_BASE_URL="$INC_LLM_BASE_URL" \
       -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
-      -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) \
+      -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) ${acct[@]+"${acct[@]}"} \
       "$INC_SERVICE" --all ${max[@]+"${max[@]}"} ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} >"$out" 2>&1 </dev/null
     rc=$?
     docker stop -t 5 "$cname" >/dev/null 2>&1 || true     # after a time-out the container outlives its client
@@ -91,7 +102,7 @@ lane() {
     ( flock 7; cat "$out" >> "$LOG" ) 7>./.incremental-log.lock
     import_settle telegram "$out" "$IMPORT_GRANT"
     done_line=$(grep -E '^(done|aborted):' "$out" | tail -1)
-    log "lane $i pass $pass rc=$rc: $done_line"
+    log "lane $i${acct[*]:+ ($account)} pass $pass rc=$rc: $done_line"
     if [ "$rc" = 0 ] && printf '%s' "$done_line" | grep -qE '^done: 0 episode' \
        && ! printf '%s' "$done_line" | grep -q 'stopped early'; then
       log "lane $i caught up"
@@ -101,13 +112,18 @@ lane() {
   done
 }
 
-for i in $(seq 1 "$LANES"); do
-  lane "$i" &
-  sleep 20                              # stagger: the lanes' corpus scans and graph connections
-done
-wait
+accounts=$(python3 scripts/telegram_accounts.py 2>>"$LOG") || log "TELEGRAM_ACCOUNTS has labels that are not valid; left out"
+while read -r account; do
+  [ -n "$account" ] || continue
+  [ "$account" = main ] || log "account $account"
+  for i in $(seq 1 "$LANES"); do
+    lane "$i" "$account" &
+    sleep 20                            # stagger: the lanes' corpus scans and graph connections
+  done
+  wait
+done <<<"${accounts:-main}"
 all=1
-for f in "$RUN_DIR"/lane*.out; do grep -qE '^done: 0 episode' "$f" 2>/dev/null || all=0; done
+for f in "$RUN_DIR"/*lane*.out; do grep -qE '^done: 0 episode' "$f" 2>/dev/null || all=0; done
 [ "$all" = 1 ] && log "caught up"
 rm -rf "$RUN_DIR"
 log "incremental end"

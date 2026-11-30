@@ -205,6 +205,19 @@ def select_chats(telegram_dir, selectors, all_=False) -> list[ChatRef]:
 
 # --------------------------- episode building ---------------------------
 
+_ACCOUNT_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+def episode_source(account) -> str:
+    """The episodes' source: "Telegram" for the default account, "Telegram (<label>)" for an extra one."""
+    account = (account or "").strip()
+    if account in ("", "main"):
+        return "Telegram"
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"FEEDER_ACCOUNT {account!r} is not a label (lowercase letters, digits and -)")
+    return f"Telegram ({account})"
+
+
 def _in_range(dt, since, until):
     if since and dt < since:
         return False
@@ -1026,6 +1039,23 @@ def main(argv=None, env=None, sink=None):
 
     telegram_dir = env.get("TELEGRAM_DIR") or DEFAULT_TELEGRAM_DIR
     state_file = env.get("STATE_FILE") or DEFAULT_STATE_FILE
+    # FEEDER_ACCOUNT=<label>: one of the owner's extra Telegram accounts (docs/modules/telegram.md, "Several
+    # accounts"); feeder-incremental.sh points TELEGRAM_DIR at its notes and STATE_FILE at its own watermark.
+    # Its episodes are named "Telegram (<label>) · <chat> · <day>", so a day of a chat fed from one account is
+    # never taken for the same day seen from another (the namespaces stay the person's and the group's).
+    try:
+        source = episode_source(env.get("FEEDER_ACCOUNT"))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if source != "Telegram" and (args.migrate_daykey or args.seed_upto):
+        # they read the default account's episode names back from the graph
+        print("error: --migrate-daykey and --seed-upto are for the default account only", file=sys.stderr)
+        return 2
+    if source != "Telegram" and not Path(telegram_dir).is_dir():
+        print(f"discovered 0 chat(s) under {telegram_dir} (no notes of this account yet)", flush=True)
+        print("done: 0 episode(s) ingested (0 skipped)")
+        return 0
     try:
         since = _parse_date(args.since)
         until = _parse_date(args.until)
@@ -1143,15 +1173,15 @@ def main(argv=None, env=None, sink=None):
                 ingested = load_dayset(state, key)
                 upto = load_dayupto(state, key)
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
-                                          max_msgs=max_msgs, ingested_days=ingested, day_upto=upto)
+                                          max_msgs=max_msgs, ingested_days=ingested, day_upto=upto, source=source)
             else:
                 v = state.get(key, 0)
                 after = v if isinstance(v, int) else 0  # guard: ignore a daykey dict if seen in maxts mode
                 episodes = build_episodes(doc.name, doc.messages, since=since, until=until,
-                                          after_ts=after, max_msgs=max_msgs)
+                                          after_ts=after, max_msgs=max_msgs, source=source)
             if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
                 sent_before += max(0, len(build_episodes(doc.name, doc.messages, since=since, until=until,
-                                                         max_msgs=max_msgs)) - len(episodes))
+                                                         max_msgs=max_msgs, source=source)) - len(episodes))
             if args.max_episodes is not None:
                 episodes = episodes[: max(0, args.max_episodes - total)]
             if not episodes:

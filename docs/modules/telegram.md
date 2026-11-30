@@ -42,6 +42,59 @@ renders and publishes what is already in the data home without contacting Telegr
 A run fails when the export fails (not signed in, session revoked, network), after rendering
 what it has; the health monitor reports it.
 
+## Several accounts
+
+One account is the default and nothing about it changes: its data home is `TELEGRAM_BACKUP_DIR`
+itself (`config/session`, `data/messages`, `config/users.json`, `logs/`), its notes are under
+`vault/Telegram/`, its media under `Telegram/media/` in the store. An installation with one account
+needs no setting and no migration.
+
+More accounts of yours are listed by label in `TELEGRAM_ACCOUNTS` (config/instance.env), for
+example `TELEGRAM_ACCOUNTS=work`. A label is lowercase letters, digits and `-`, at most 32 characters;
+`main` is the default account, which is always backed up whether it is listed or not. Each extra
+account has its own data home, `TELEGRAM_BACKUP_DIR/accounts/<label>/`, laid out like the default
+one (`config/session`, `config/chats.json`, `config/users.json`, `data/`, `logs/`), and its own sign-in:
+
+```
+./install module login telegram work     # QR code: scan it in the Telegram app signed in to that account
+./install doctor telegram                # checks every account's session
+```
+
+All accounts use the same application (`TG_API_ID`, `TG_API_HASH`).
+
+| | the default account | an extra account `<label>` |
+|---|---|---|
+| data home | `TELEGRAM_BACKUP_DIR/` | `TELEGRAM_BACKUP_DIR/accounts/<label>/` |
+| notes | `vault/Telegram/<chat>/` | `vault/Telegram/_<label>/<chat>/`, front matter `telegram_account: <label>` |
+| media | `Telegram/media/<chat>/` | `Telegram/media/_<label>/<chat>/` |
+| graph episodes | `Telegram · <chat> · <day>` | `Telegram (<label>) · <chat> · <day>`, watermark `feeder-state-<label>.json` |
+| health | `fresh:telegram`, `telegram:incomplete` | `fresh:telegram:<label>`, `telegram:<label>:incomplete` |
+
+- **Notes never meet.** A chat folder can never start with `_` (the backup's folder names drop a leading
+  `_` or `.`), so `Telegram/_<label>/` cannot be a chat of the default account, and each account
+  renders, names and cleans up only its own folders. The same chat seen from two accounts is two notes.
+- **The graph keeps them apart where it matters.** The episode name and description carry the account,
+  so a day fed from one account is never taken for the same day from the other. The namespaces stay the
+  person's (`tg_<user id>`) and the group's (`tgchat_<id>`): Telegram's ids are the same from every
+  account, so what a person said to either account lands with that one person. A group both accounts are
+  in is fed once from each.
+- **Jobs go through every account.** `telegram-backup` backs up the default account and then each extra one
+  in turn, and `telegram-incremental` feeds them in the same order. One account failing (not signed in,
+  revoked) is logged and fails the job, after the others have run.
+- **People links** prefer the default account's note of a person when both accounts have one.
+
+Only the default account has: the sign-in from the apps (Memory ▸ Telegram), the apps' backup status, the
+Suslik server's Telegram index (`SUSLIK_TELEGRAM_BACKUP_HOST_DIR` mounts the default account's
+`data/messages` and `config/users.json`; more would need changes in the server), the groups list for
+meeting notes (`data/telegram-groups.json`), the restore tool and the Google Contacts sync (an extra account
+runs it only with its own `config/google.env`). Pausing Telegram in the apps pauses every account.
+
+The nightly backup takes an extra account's home with the rest of `TELEGRAM_BACKUP_DIR`; its media
+staging (`accounts/<label>/data/media*`, emptied after each upload) and logs are not left out of it yet.
+
+To stop backing up an extra account, take its label out of `TELEGRAM_ACCOUNTS` and revoke the session in
+Telegram > Settings > Devices; its notes and data home stay until you delete them.
+
 ## Privacy
 
 - The session file `TELEGRAM_BACKUP_DIR/config/session` is a login to your account. It stays

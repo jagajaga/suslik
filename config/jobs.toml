@@ -160,7 +160,8 @@ timeout = "5m"
 
 # ── telegram ─────────────────────────────────────────────────────────────────────────
 # On the first host this one is a crontab line (telegram-backup/bin/daily.sh), not a unit.
-# The wrapper runs the same pipeline in the telegram-backup image when the scheduler starts it.
+# The wrapper runs the same pipeline in the telegram-backup image when the scheduler starts it, for the default
+# account and then each of TELEGRAM_ACCOUNTS (docs/modules/telegram.md, "Several accounts"); so does the feeder.
 [jobs.telegram-backup]
 module = "telegram"
 cron = ["0 12 * * *"]

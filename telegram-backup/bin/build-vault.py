@@ -9,8 +9,13 @@
 
 Notes are newest-first. Media are plain links (no embed). Re-running regenerates
 notes from JSON, so the year-split adapts automatically as a chat grows.
+
+--account <label> (default: TB_ACCOUNT, set by _common.sh) renders for one of the owner's extra accounts:
+its media keys and links are Telegram/media/_<label>/<slug>/..., as daily.sh uploads them, and its notes
+say `telegram_account: <label>`. daily.sh publishes those notes under Telegram/_<label>/. Without it
+(the default account) the output is what it always was.
 """
-import sys, os, json, glob, shutil, argparse, fnmatch, hashlib, hmac, base64, unicodedata
+import sys, os, re, json, glob, shutil, argparse, fnmatch, hashlib, hmac, base64, unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,8 +56,8 @@ if _SECRET_FILE and os.path.exists(_SECRET_FILE):
     MEDIA_HMAC_SECRET=open(_SECRET_FILE,"rb").read().strip()
 PROXY_MODE=bool(MEDIA_PROXY_BASE and MEDIA_HMAC_SECRET)
 
-def proxy_url(slug,rel):
-    parts=["Telegram","media",slug]+rel.split("/")
+def proxy_url(slug,rel,ns=()):
+    parts=["Telegram","media",*ns,slug]+rel.split("/")
     key=unicodedata.normalize("NFC","/".join(parts))
     tok=base64.urlsafe_b64encode(hmac.new(MEDIA_HMAC_SECRET,key.encode(),hashlib.sha256).digest()).decode().rstrip("=")
     return MEDIA_PROXY_BASE+"/m/"+"/".join(quote(s,safe="") for s in parts)+"?t="+tok
@@ -129,10 +134,17 @@ def main():
                          "Keeps the vault notes-only and lets concurrent runs use isolated media dirs.")
     ap.add_argument("--chat-id",default=None,
                     help="Override the chat_id frontmatter (else derived from the msgdir name).")
+    ap.add_argument("--account",default=os.environ.get("TB_ACCOUNT",""),
+                    help="Extra account label: media under Telegram/media/_<label>/, notes tagged with it.")
     ap.add_argument("--missing-suffix",default=" _(missing)_",
                     help="Text appended after a media label when the file is not on disk/manifest. "
                          "Empty string for text-only imports where media was never archived.")
     a=ap.parse_args()
+    if a.account=="main": a.account=""
+    if a.account and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}",a.account):
+        sys.exit(f"build-vault: account label {a.account!r} is not lowercase letters, digits and -, at most 32")
+    # The media of an extra account lives one level down, under _<label>/ (docs/modules/telegram.md).
+    ns=[f"_{a.account}"] if a.account else []
 
     users={}
     if a.users and os.path.exists(a.users):
@@ -221,12 +233,12 @@ def main():
                 bn=rel.rsplit("/",1)[-1]
                 lbl=label(kind,dur,extra,bn)
                 if PROXY_MODE:                         # encrypted media via the decrypting proxy
-                    url=proxy_url(a.slug,rel)
+                    url=proxy_url(a.slug,rel,ns)
                 elif a.media_base_url:
                     url=a.media_base_url.rstrip("/")+"/Telegram/media/"+"/".join(
-                        quote(s,safe="") for s in [a.slug]+rel.split("/"))
-                else:
-                    url="../media/"+"/".join(quote(s,safe="") for s in [a.slug]+rel.split("/"))
+                        quote(s,safe="") for s in ns+[a.slug]+rel.split("/"))
+                else:                                  # the note is one folder deeper in an extra account
+                    url="../"*(1+len(ns))+"media/"+"/".join(quote(s,safe="") for s in ns+[a.slug]+rel.split("/"))
                 ext=bn.rsplit(".",1)[-1].lower() if "." in bn else ""
                 if ext in IMG_EXT and ext!="svg":      # raster image -> inline embed
                     b+=f"![{lbl}]({url})\n"
@@ -244,7 +256,8 @@ def main():
     written=set()
     def write_note(path,title,messages):
         out=["---","tags: [telegram]",
-             f'aliases: ["{a.name}"]',f"chat_id: {chat_id}","---","",
+             f'aliases: ["{a.name}"]',f"chat_id: {chat_id}",
+             *([f"telegram_account: {a.account}"] if a.account else []),"---","",
              f"# {title}",f"\n> Telegram · {a.ctype} · {len(messages)} messages · oldest first\n"]
         for m in messages:
             bl=block(m)

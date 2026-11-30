@@ -332,7 +332,9 @@ class World:
             cid = str(fm_get(parse_fm(fm), "chat_id") or "") if fm else ""
             if not cid.isdigit():
                 continue                                          # groups have negative ids
-            rank = (p.stem.endswith("-Restored"), p.stem != p.parent.name, str(p))
+            # the default account's note before an extra account's (Telegram/_<label>/, docs/modules/telegram.md)
+            extra = p.relative_to(base).parts[0].startswith("_")
+            rank = (p.stem.endswith("-Restored"), extra, p.stem != p.parent.name, str(p))
             if cid not in best or rank < best[cid][0]:
                 best[cid] = (rank, p, body)
         for cid, (_, p, body) in best.items():

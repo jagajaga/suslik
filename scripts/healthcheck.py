@@ -35,6 +35,7 @@ sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.di
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import maps_upload  # noqa: E402  (where Timeline uploads land + which are in the graph)
+import telegram_accounts  # noqa: E402  (the owner's Telegram accounts)
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -557,19 +558,32 @@ def check_containers(now: float, ctx: dict) -> list[Problem]:
 
 
 def check_telegram(now: float, ctx: dict) -> list[Problem]:
-    logs = sorted(glob.glob(f"{TELEGRAM_HOME}/logs/daily-*.log"))
+    """The daily backup of every Telegram account (docs/modules/telegram.md, "Several accounts"): the default
+    one's logs are TELEGRAM_HOME/logs, an extra account's TELEGRAM_HOME/accounts/<label>/logs."""
+    out = []
+    for label in telegram_accounts.accounts()[0]:
+        out += check_telegram_account(now, label)
+    return out
+
+
+def check_telegram_account(now: float, label: str) -> list[Problem]:
+    home = telegram_accounts.home(TELEGRAM_HOME or "", label)
+    tag = "" if label == telegram_accounts.MAIN else f":{label}"
+    who = "" if label == telegram_accounts.MAIN else f" (account {label})"
+    logs = sorted(glob.glob(f"{home}/logs/daily-*.log"))
     if not logs:
-        return [Problem("fresh:telegram", "no Telegram daily backup logs found")]
+        return [Problem(f"fresh:telegram{tag}", f"no Telegram daily backup logs found{who}")]
     newest = logs[-1]
     text = "\n".join(read_lines(newest))
     out = []
-    p = age_problem("telegram", "newest Telegram backup run", os.path.getmtime(newest), now)
+    p = age_problem("telegram", f"newest Telegram backup run{who}", os.path.getmtime(newest), now)
     if p:
+        p.key += tag
         out.append(p)
     if "DAILY RUN DONE" not in text and now - os.path.getmtime(newest) > 2 * H:
-        out.append(Problem("telegram:incomplete", f"Telegram daily run did not finish ({newest})"))
+        out.append(Problem(f"telegram{tag}:incomplete", f"Telegram daily run did not finish ({newest})"))
     if "FATAL" in text:
-        out.append(Problem("telegram:fatal", f"Telegram daily run logged FATAL ({newest})"))
+        out.append(Problem(f"telegram{tag}:fatal", f"Telegram daily run logged FATAL ({newest})"))
     return out
 
 

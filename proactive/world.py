@@ -222,7 +222,10 @@ def telegram_chats() -> dict[str, dict]:
         c = chats.setdefault(cid, {"title": "", "main": None, "files": []})
         c["files"].append(p)
         restored = "-Restored" in p.stem
-        if not restored and (c["main"] is None or p.stem == p.parent.name):
+        # an extra account's note (Telegram/_<label>/) never replaces the default account's as "main"
+        extra = p.relative_to(base).parts[0].startswith("_")
+        main_extra = c["main"] is not None and c["main"].relative_to(base).parts[0].startswith("_")
+        if not restored and (c["main"] is None or (p.stem == p.parent.name and (main_extra or not extra))):
             c["main"] = p
             c["title"] = (fm.get("aliases", "").strip("[]").strip('"') or p.parent.name)
     for c in chats.values():
