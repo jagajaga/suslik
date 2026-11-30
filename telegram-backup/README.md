@@ -87,6 +87,7 @@ the file is safe: it is rebuilt by the same rule.
 | `RCLONE_BIN` | rclone binary. |
 | `MEDIA_REMOTE` | rclone remote for media; files go to `<MEDIA_REMOTE>Telegram/media`. |
 | `TELEGRAM_MEDIA_MIRROR_REMOTE` | Secondary media mirror (rclone path). Empty: no mirror. |
+| `TELEGRAM_MIRROR_MAX_DURATION` | Longest the mirror may run in one daily run (rclone duration, default `3h`); the next run continues. |
 | `TELEGRAM_MAX_GROUP_MEMBERS` | Largest group backed up (default 25); see `keep_groups` above for exceptions. |
 | `TELEGRAM_DOWNLOAD_TIMEOUT` | Seconds one chat's media download may take (default 3600). A stalled download is stopped, the chat's watermark stays, and the next run resumes it. |
 | `MEDIA_S3_ENV` | Media settings file (`S3_REMOTE`, `S3_PUBLIC_BASE`, `MEDIA_PROXY_BASE`, `MEDIA_HMAC_SECRET_FILE`). Default `<data home>/config/s3.env`. |

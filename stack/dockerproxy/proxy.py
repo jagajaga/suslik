@@ -604,6 +604,17 @@ def split_target(target: str) -> tuple[str, dict] | None:
 
 # ----------------------------------------------------------------------------- transport
 
+IDLE_S = 3600.0     # a call that says nothing for this long is dropped
+
+
+def idle_limit(path: str, upgrade: bool) -> float | None:
+    """How long a relayed call may stay silent. A container's wait and attach say nothing until it ends or
+    prints, and a job runs for hours (the daily Telegram backup: 3 h and more, its output in its own log), so
+    they have no limit: they end when the container does or the client goes away. Everything else: IDLE_S."""
+    if upgrade or re.fullmatch(r"/(v[0-9.]+/)?containers/[^/]+/(wait|attach)", path):
+        return None
+    return IDLE_S
+
 def _upstream() -> socket.socket:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(UPSTREAM)
@@ -702,17 +713,17 @@ class Handler(socketserver.BaseRequestHandler):
         try:
             up.sendall("\r\n".join(out).encode("latin-1") + b"\r\n\r\n" + raw_body + (extra if upgrade else b""))
             client.settimeout(None)
-            self._relay(client, up, two_way=upgrade)
+            self._relay(client, up, two_way=upgrade, idle=idle_limit(path, upgrade))
         except OSError:
             pass
         finally:
             up.close()
 
     @staticmethod
-    def _relay(client: socket.socket, up: socket.socket, two_way: bool) -> None:
+    def _relay(client: socket.socket, up: socket.socket, two_way: bool, idle: float | None = IDLE_S) -> None:
         open_ends = {client, up}
         while up in open_ends:
-            ready, _, _ = select.select(list(open_ends), [], [], 3600)
+            ready, _, _ = select.select(list(open_ends), [], [], idle)
             if not ready:
                 return
             for sock in ready:

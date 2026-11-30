@@ -578,3 +578,41 @@ def test_the_proxy_reads_the_extensions_from_registry_json(tmp_path):
     (tmp_path / "registry.json").write_text("[]")                       # a v1 list: no extensions there
     assert proxy.registry_extensions(str(tmp_path / "registry.json"))() is None
     assert proxy.registry_extensions(str(tmp_path / "missing.json"))() is None
+
+
+# ── a job's container may run for hours without a word on its wait or attach call ───────────────────────────────────
+@pytest.mark.parametrize("path, upgrade", [("/containers/abc/wait", False), ("/v1.47/containers/abc/wait", False),
+                                           ("/v1.47/containers/abc/attach", False), ("/v1.47/containers/abc/start", True)])
+def test_a_containers_wait_and_attach_have_no_idle_limit(path, upgrade):
+    assert proxy.idle_limit(path, upgrade) is None
+
+
+@pytest.mark.parametrize("path", ["/containers/abc/json", "/v1.47/containers/abc/logs", "/v1.47/images/json",
+                                  "/containers/wait/json"])
+def test_other_calls_keep_the_idle_limit(path):
+    assert proxy.idle_limit(path, False) == proxy.IDLE_S == 3600
+
+
+def _relay_outcome(idle, upstream_after):
+    """Relay a call whose daemon answers only after `upstream_after` s; what the client got."""
+    client, client_far = socket.socketpair()
+    up, up_far = socket.socketpair()
+    t = threading.Thread(target=proxy.Handler._relay, args=(client, up, False), kwargs={"idle": idle})
+    t.start()
+    daemon = threading.Timer(upstream_after, lambda: (up_far.sendall(b'{"StatusCode":0}'), up_far.close()))
+    daemon.start()
+    t.join(5)
+    daemon.join(5)
+    client.close()
+    client_far.settimeout(1)
+    try:
+        return client_far.recv(100)
+    finally:
+        client_far.close()
+        up.close()
+
+
+def test_a_silent_wait_is_relayed_when_the_container_ends():
+    # the 2026-11-30 failure: the daily backup's wait was cut after an hour of silence ("unexpected EOF")
+    assert _relay_outcome(None, 0.3) == b'{"StatusCode":0}'
+    assert _relay_outcome(0.05, 0.3) == b""

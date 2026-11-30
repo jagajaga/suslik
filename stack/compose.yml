@@ -1071,6 +1071,8 @@ services:
       - ${TELEGRAM_BACKUP_DIR:-/nonexistent}:${TELEGRAM_BACKUP_DIR:-/nonexistent}
       - ${VAULT_HOST_DIR}:${VAULT_HOST_DIR}
       - ${DATA_DIR}/media:${DATA_DIR}/media
+      # bin/export-groups.py writes /opt/mybot/data/telegram-groups.json, which meetings reads as /bot-data
+      - ./data:/opt/mybot/data
     cap_drop:
       - ALL
     networks:

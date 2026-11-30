@@ -202,9 +202,13 @@ echo "[6/6] mirror media S3 -> Dropbox (secondary backup, runs LAST, best-effort
 # (e.g. after a big restore backlog) never holds up notes, media-stats, or the contacts
 # sync above. Low concurrency: Dropbox rejects bursty writes (too_many_write_operations);
 # whatever doesn't finish here is healed by the next run's incremental mirror.
+# Capped (TELEGRAM_MIRROR_MAX_DURATION, default 3h): walking the whole remote alone takes hours, and an
+# uncapped mirror ran up to 7 h, past the scheduler's 6 h for the job (config/jobs.toml).
 if [ -n "$DROPBOX" ]; then
   "$RCLONE" copy "$MEDIA_DEST" "$DROPBOX" \
-    --transfers 4 --tpslimit 8 --stats 0 || echo "  Dropbox copy had errors (S3 has it; next run heals)"
+    --transfers 4 --tpslimit 8 --stats 0 \
+    --max-duration "${TELEGRAM_MIRROR_MAX_DURATION:-3h}" --cutoff-mode soft \
+    || echo "  Dropbox copy had errors or ran out of time (S3 has it; next run heals)"
 else
   echo "  TELEGRAM_MEDIA_MIRROR_REMOTE unset -> no secondary mirror"
 fi

@@ -10,7 +10,8 @@
 It NEVER deletes a number, never changes a name, never removes any other field.
 
 Inputs:
-  - config/google.env : GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN
+  - config/google.env : GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, or GOOGLE_SECRETS_FILE
+                        (a file beside it with the bot's Google link) and GOOGLE_ACCOUNT
   - <contacts.json>   : output of bin/getcontacts  [{first,last,phone,username}]
 Usage:
   bin/sync-google-contacts.py <contacts.json> [--dry-run] [--limit N]
@@ -37,12 +38,19 @@ def load_env(path):
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip().strip('"').strip("'")
-    # Reuse the bot's Google link (one OAuth app, re-linked in one place) instead of a private copy:
-    #   GOOGLE_SECRETS_FILE=<PROJECT_ROOT>/secrets.env  GOOGLE_ACCOUNT=<label>
+    # Or a file with the bot's Google link (GOOGLE_OAUTH_CLIENT_ID/_SECRET, GOOGLE_REFRESH_TOKEN_<LABEL>):
+    #   GOOGLE_SECRETS_FILE=google-link.env  GOOGLE_ACCOUNT=<label>
+    # A relative name is beside google.env, in the data home's config/: the one place the backup's container
+    # sees on every layout (the hardened stack mounts neither <PROJECT_ROOT>/secrets.env nor state/secrets).
     # (GOOGLE_ACCOUNT defaults to the instance's GOOGLE_PRIMARY_ACCOUNT)
     if env.get("GOOGLE_SECRETS_FILE"):
+        secrets_file = os.path.join(os.path.dirname(os.path.abspath(path)), env["GOOGLE_SECRETS_FILE"])
+        if not os.path.isfile(secrets_file):
+            die(f"google contacts sync: GOOGLE_SECRETS_FILE in {path} names {secrets_file}, which this container "
+                f"cannot read -> skipping. Put the file in {os.path.dirname(os.path.abspath(path))} and name it "
+                "there (a relative name is enough).", 0)
         shared = {}
-        for line in open(env["GOOGLE_SECRETS_FILE"]):
+        for line in open(secrets_file):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
