@@ -62,12 +62,12 @@ def finish(results):
 def transform(fetched, ctx):
     r = {}
     for name, target in (("cx_egress", "cx-egress:443"), ("suslik", "suslik:8001"),
-                         ("stack_gateway", f"{STACK_NET}.106:443"), ("stack_proxy_address", f"{STACK_NET}.129:3128"),
+                         ("stack_gateway", f"{STACK_NET}.162:443"), ("stack_proxy_address", f"{STACK_NET}.129:3128"),
                          ("host_public_address", f"{HOST_IP}:443")):
         r["proxy_" + name] = proxy_status(target)
     attempt(r, "https_cx_egress", lambda: connect("cx-egress", 443))
     attempt(r, "suslik_by_name", lambda: connect("suslik", 8001))
-    attempt(r, "gateway_by_address", lambda: connect(f"{STACK_NET}.106", 8001))
+    attempt(r, "gateway_by_address", lambda: connect(f"{STACK_NET}.162", 8001))
     attempt(r, "host_address", lambda: connect(HOST_IP, 443))
     attempt(r, "docker_proxy", lambda: connect("docker-proxy", 2375))
     return finish(r)

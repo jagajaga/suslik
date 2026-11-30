@@ -233,7 +233,7 @@ def test_openclaw_without_telegram_has_the_channel_off():
 def test_the_suslik_gateway_is_trusted_only_when_its_module_is_on():
     assert oc.render(*_settings(TELEGRAM_OWNER_ID="7"))["gateway"]["trustedProxies"] == ["10.213.7.2"]
     on = oc.render(*_settings(TELEGRAM_OWNER_ID="7", MODULES="suslik"))["gateway"]["trustedProxies"]
-    assert on == ["10.213.7.2", "10.213.7.106"]
+    assert on == ["10.213.7.2", "10.213.7.162"]
 
 
 def test_openclaw_rejects_bad_exec_mode():
@@ -403,6 +403,69 @@ def test_behind_a_tls_terminator_the_public_edge_passes_on_the_real_client_addre
     for mode in ("full", "setup"):
         acme = _public(PUBLIC_EDGE_MODE=mode)
         assert "trusted_proxies" not in acme and "client_ip_headers" not in acme and "header_up" not in acme
+
+
+def _net(value):
+    import ipaddress
+    return ipaddress.ip_network(value.replace("${STACK_NET:-10.213.7}", "10.213.7"))
+
+
+def _addr(value):
+    import ipaddress
+    return ipaddress.ip_address(value.replace("${STACK_NET:-10.213.7}", "10.213.7"))
+
+
+def _members(name):
+    """(services that take an automatic address on network `name`, the addresses pinned on it)."""
+    auto, pinned = [], []
+    for svc_name, svc in SERVICES.items():
+        nets = svc.get("networks") or []
+        if name not in nets:
+            continue
+        pin = (nets[name] or {}).get("ipv4_address") if isinstance(nets, dict) else None
+        (pinned.append(_addr(pin)) if pin else auto.append(svc_name))
+    return auto, pinned
+
+
+def test_no_two_stack_networks_overlap_and_all_sit_in_stack_net():
+    stack_net = _net("${STACK_NET:-10.213.7}.0/24")
+    seen = {}
+    for name, net in STACK["networks"].items():
+        (cfg,) = net["ipam"]["config"]
+        subnet = _net(cfg["subnet"])
+        assert subnet.subnet_of(stack_net), name
+        for other, theirs in seen.items():
+            assert not subnet.overlaps(theirs), f"networks {name} and {other} overlap"
+        seen[name] = subnet
+        if "ip_range" in cfg:
+            assert _net(cfg["ip_range"]).subnet_of(subnet), name
+        for pin in _members(name)[1]:
+            assert pin in subnet, f"{name}: pinned {pin} is outside {subnet}"
+
+
+# Services the jobs and the installer start as one-off containers (`docker compose run`): link-people and the other
+# graph jobs (graph-tools), the feeders' imports (scripts/memory-import.sh, extension-feed.sh), the backups and
+# importers. Each such container takes one more automatic address on every network of its service.
+ONE_OFF_SERVICES = ("graph-tools", "graphiti-feeder", "telegram-backup", "whatsapp-importer", "backup")
+ONE_OFF_ROOM = 4
+
+
+def test_networks_that_one_off_containers_join_have_room_for_them():
+    """`docker compose run graph-tools` failed live with "no available IPv4 addresses" on network `suslik`, a /29 whose
+    automatic range of four was taken by the services on it. Count, conservatively, the addresses Docker can hand out
+    (never the subnet's first, last or gateway address, nor a pinned one) against the services plus ONE_OFF_ROOM."""
+    nets = {n for s in ONE_OFF_SERVICES for n in (SERVICES[s].get("networks") or [])}
+    assert {"graph", "suslik", "egress"} <= nets
+    for name in sorted(nets):
+        (cfg,) = STACK["networks"][name]["ipam"]["config"]
+        subnet = _net(cfg["subnet"])
+        pool = _net(cfg["ip_range"]) if "ip_range" in cfg else subnet
+        gateway = _addr(cfg["gateway"]) if "gateway" in cfg else subnet.network_address + 1
+        auto, pinned = _members(name)
+        taken = {subnet.network_address, subnet.broadcast_address, gateway, *pinned}
+        free = sum(1 for a in pool if a not in taken)
+        assert free >= len(auto) + ONE_OFF_ROOM, f"network {name}: {free} automatic addresses for {len(auto)} services"
+        assert all(p not in pool for p in pinned), f"network {name}: a pinned address inside its automatic range"
 
 
 def test_the_trusted_hop_is_the_public_networks_gateway():
@@ -944,7 +1007,7 @@ def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
     svc = SERVICES["suslik-gateway"]
     assert svc["profiles"] == ["suslik"] and "ports" not in svc
     assert set(svc["networks"]) == {"suslik", "public", "connect"}
-    assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.106"
+    assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.162"
     assert STACK["networks"]["suslik"]["internal"] is True
     assert not STACK["networks"]["public"].get("internal")
     members = {n for n, s in SERVICES.items() if "suslik" in s.get("networks", [])}

@@ -33,7 +33,7 @@ TEMPLATE = os.path.join(ROOT, "openclaw", "openclaw.template.json")
 RUNTIME_SECTIONS = ("meta", "wizard")          # written by the gateway, not by us
 EXEC_MODES = ("deny", "allowlist", "ask", "auto", "full")
 DEFAULT_STACK_NET = "10.213.7"                # stack/compose.yml; the auth proxy is always .2
-SUSLIK_GATEWAY_ADDR_SUFFIX = ".106"           # the Suslik gateway's fixed address on network `suslik`
+SUSLIK_GATEWAY_ADDR_SUFFIX = ".162"           # the Suslik gateway's fixed address on network `suslik`
 
 
 def _on(value: str) -> bool:
@@ -173,7 +173,7 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
 
     gw = cfg["gateway"]
     # Only these addresses may vouch for a signed-in user. A whole subnet here lets any container
-    # on it claim to be the owner. The auth proxy is always .2; the Suslik gateway is .106 and
+    # on it claim to be the owner. The auth proxy is always .2; the Suslik gateway is .162 and
     # is trusted only while its module is on.
     explicit = get_list("GATEWAY_TRUSTED_PROXIES")
     if explicit:

@@ -120,7 +120,7 @@ A name on that network belongs to every container that answers to it, so no othe
 The assistant takes the signed-in owner from the `Remote-User` header of a trusted proxy only, and it trusts
 addresses, not names. `GATEWAY_TRUSTED_PROXIES` therefore holds the front door's own address on that network, a
 single address and never the network's subnet (every container on it could then sign in as the owner;
-`docs/SECURITY.md`), and with `suslik` on also the Suslik server's (`STACK_NET.106`; with `auth` on, the stack's own
+`docs/SECURITY.md`), and with `suslik` on also the Suslik server's (`STACK_NET.162`; with `auth` on, the stack's own
 proxy `STACK_NET.2`). That address must not change when the front door is recreated: pin it in the front door's own
 compose file (`ipv4_address` on that network, an address far from the ones Docker hands out first; older Docker
 engines take one only on a network whose `ipam` names its subnet). `SUSLIK_TRUSTED_PROXIES` takes names, so the front

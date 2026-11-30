@@ -351,7 +351,7 @@
         },
         "trustedProxies": [
           "10.213.7.2",
-          "10.213.7.106"
+          "10.213.7.162"
         ],
         "controlUi": {
           "basePath": "/secure/bot/admin",
@@ -657,7 +657,7 @@
         },
         "trustedProxies": [
           "10.9.9.2",
-          "10.9.9.106"
+          "10.9.9.162"
         ],
         "controlUi": {
           "basePath": "/secure/bot/admin",

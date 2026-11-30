@@ -809,7 +809,7 @@ services:
       - ./data/graph-subcap:/feeder-cap
     networks:
       suslik:
-        ipv4_address: ${STACK_NET:-10.213.7}.106
+        ipv4_address: ${STACK_NET:-10.213.7}.162
       public:
       connect:
 
@@ -1308,12 +1308,13 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.8/29
-  # Memgraph and its clients. No route out.
+  # Memgraph and its clients. No route out. A /27: one-off containers join it too (link-people's graph-tools, the
+  # feeders' imports), beside the dozen services on it.
   graph:
     internal: true
     ipam:
       config:
-        - subnet: ${STACK_NET:-10.213.7}.16/28
+        - subnet: ${STACK_NET:-10.213.7}.192/27
   # Auth proxy <-> portal, panels, CouchDB. No route out.
   edge:
     internal: true
@@ -1342,10 +1343,12 @@ networks:
     internal: true
     ipam:
       config:
-        - subnet: ${STACK_NET:-10.213.7}.104/29
-          gateway: ${STACK_NET:-10.213.7}.105
-          # Automatic addresses come from .108-.111, so .106 stays free for the Suslik server.
-          ip_range: ${STACK_NET:-10.213.7}.108/30
+        # A /27: its services take automatic addresses, and so does every one-off container a job starts on it
+        # (`docker compose run graph-tools`); tests/test_stack.py checks the room left for those.
+        - subnet: ${STACK_NET:-10.213.7}.160/27
+          gateway: ${STACK_NET:-10.213.7}.161
+          # Automatic addresses come from .176-.191, so .162 stays free for the Suslik server.
+          ip_range: ${STACK_NET:-10.213.7}.176/28
   # The public name's proxy <-> the Suslik server; it has a route out (certificates, model APIs).
   public:
     ipam:

@@ -765,7 +765,7 @@ def test_post_form_posts_a_form_to_the_address_it_resolved_and_follows_no_redire
         server.shutdown()
 
 
-@pytest.mark.parametrize("answer", [["127.0.0.1"], ["10.0.0.5"], ["169.254.169.254"], ["100.64.0.1"], ["10.213.7.106"],
+@pytest.mark.parametrize("answer", [["127.0.0.1"], ["10.0.0.5"], ["169.254.169.254"], ["100.64.0.1"], ["10.213.7.162"],
                                     ["93.184.216.34", "10.0.0.5"], ["203.0.113.7"], ["::1"], []])
 def test_post_form_refuses_what_cx_egress_would_refuse(answer):
     dialled = []
