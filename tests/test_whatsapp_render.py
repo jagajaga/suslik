@@ -26,6 +26,13 @@ TS = 1584010800            # 2020-03-12 11:00:00 UTC
 S3 = "https://bucket.example.com/abc123/WhatsApp/media"
 
 
+@pytest.fixture(autouse=True)
+def _vault_in_tmp(tmp_path, monkeypatch):
+    """Notes and the ledger of notes this job wrote stay in the test's folder (tests may point them deeper)."""
+    monkeypatch.setattr(wr, "OUT_MD_DIR", str(tmp_path))
+    monkeypatch.setattr(wr, "OUT_JSONL", str(tmp_path / "data" / "wa.jsonl"))
+
+
 # ---------------- slug / text / media helpers ----------------
 def test_slugify_matches_telegram_style():
     assert wr.slugify("Nadia LA") == "Nadia_LA"
@@ -287,8 +294,13 @@ def _render(wa, monkeypatch, *flags, chats=None):
 
 
 def _job_note(path, name="Old chat", chat_id="12025550199", text="Privet"):
+    """A note this job wrote (recorded in its ledger) when `path` is in the vault; else just its bytes."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    wr.write_note(str(path), name, name, "private", chat_id, [_rec(text=text)])
+    if os.path.relpath(path, wr.OUT_MD_DIR).startswith(".."):
+        path.write_bytes(wr.note_bytes(name, name, "private", chat_id, [_rec(text=text)]))
+    else:
+        assert wr.write_note(str(path), name, name, "private", chat_id, [_rec(text=text)]) == "written"
+        wr.notes().save()
     return path
 
 
@@ -616,7 +628,6 @@ def test_new_code_deletes_only_in_the_folder_it_opened(wa, tmp_path, monkeypatch
     _after_checking_all(monkeypatch, 2, swap)
     _render(wa, monkeypatch, "--prune")
     assert sorted(os.listdir(target)) == names and old.is_symlink()
-    assert os.listdir(moved) == []
 
 
 def test_new_code_does_not_remove_another_folder_at_the_same_path(wa, tmp_path, monkeypatch):
@@ -759,14 +770,16 @@ def test_limit_a_change_after_the_last_check_is_lost(wa, monkeypatch, call, wher
 
 @pytest.mark.parametrize("where", [STALE, *ORPHANS])
 @pytest.mark.parametrize("change", ["below", "below, like a message", "name"])
-def test_limit_edits_that_leave_the_start_matching_are_not_protected(wa, monkeypatch, where, change):
+def test_edits_that_leave_the_start_matching_are_kept(wa, monkeypatch, where, change):
+    """The header check alone let these go; the recorded hash no longer matches, so they stay."""
     note = _job_note(wa / where)
     s = note.read_text()
     note.write_text({"below": s + "\nmy text\n",
                      "below, like a message": s.replace("oldest first\n\n", "oldest first\n\n**my text**\n\n"),
                      "name": s.replace("Old chat", "My name")}[change])
+    edited = note.read_bytes()
     _render(wa, monkeypatch, "--prune")
-    assert not note.exists()
+    assert note.read_bytes() == edited
 
 
 # These stop the run or clean up exactly as before, so they also pass on a name-only renderer.
@@ -793,15 +806,20 @@ def test_prune_still_stops_at_a_linked_chat_folder(wa, tmp_path, monkeypatch, ac
     assert link.is_symlink() and target.exists()
 
 
-def test_links_above_the_chat_folder_are_still_used(wa, tmp_path, monkeypatch):
+def test_a_link_above_the_notes_is_used_but_not_a_linked_chat_folder(wa, tmp_path, monkeypatch):
+    """WhatsApp/ itself may be a link (a vault on another disk). A chat folder that is a link points outside
+    the job's own folder, so nothing is written or deleted through it."""
     real, chat = tmp_path / "real" / "WhatsApp", tmp_path / "chat"
-    old, stale = _job_note(real / "Old" / "Old.md"), _job_note(chat / "Misha (2019).md")
-    (real / "Misha").symlink_to(chat, target_is_directory=True)           # a current chat's own folder
+    real.mkdir(parents=True)
     wa.rmdir()
     wa.symlink_to(real, target_is_directory=True)
+    old = _job_note(wa / "Old" / "Old.md")
+    stale = _job_note(chat / "Misha (2019).md")
+    (real / "Misha").symlink_to(chat, target_is_directory=True)
+    before = _tree(chat)
     _render(wa, monkeypatch, "--prune")
-    assert not old.parent.exists() and not stale.exists()
-    assert (chat / "Misha.md").exists()
+    assert not (real / "Old").exists()
+    assert stale.exists() and _tree(chat) == before
 
 
 def test_a_hard_link_only_loses_the_name_in_the_notes(wa, tmp_path, monkeypatch):
@@ -818,11 +836,12 @@ def test_a_hard_link_only_loses_the_name_in_the_notes(wa, tmp_path, monkeypatch)
     lambda b: b.replace(b"\n", b"\r"),
     lambda b: b[:-3],                                     # cut in the middle of the last character
 ], ids=["CRLF", "CR", "cut later"])
-def test_line_endings_and_later_bytes_do_not_stop_cleanup(wa, monkeypatch, change, where):
+def test_line_endings_and_later_bytes_changed_keep_the_note(wa, monkeypatch, change, where):
     note = _job_note(wa / where, text="Привет 🌳")
     note.write_bytes(change(note.read_bytes()))
+    changed = note.read_bytes()
     _render(wa, monkeypatch, "--prune")
-    assert not note.exists()
+    assert note.read_bytes() == changed
 
 
 # Every kind of id and name the writer puts in as it is; None: the chat has no name.

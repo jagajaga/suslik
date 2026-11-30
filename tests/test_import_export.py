@@ -215,9 +215,7 @@ def test_whatsapp_note_has_the_layout_whatsapp_render_writes(vault, tmp_path, mo
                      media_label=wr.media_label, slugify=wr.slugify)
     recs = [{"ts": int(m.ts.timestamp()), "sender": m.sender, "text": m.text, "media": bool(m.label),
              "label": m.label, "media_url": "", "media_ext": ""} for m in doc.messages]
-    ref = tmp_path / "ref.md"
-    wr.write_note(str(ref), BELLA, BELLA, "private", "100000002", recs)
-    expected = ref.read_text(encoding="utf-8").replace("chat_id: 100000002\n", "source: whatsapp-chat-export\n")
+    expected = wr.note_bytes(BELLA, BELLA, "private", "100000002", recs).decode("utf-8").replace("chat_id: 100000002\n", "source: whatsapp-chat-export\n")
     assert ours == expected
 
 

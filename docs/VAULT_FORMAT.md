@@ -122,12 +122,16 @@ ignored (the adapter adds `source:`).
 count and last date on People cards), `graph-tools/ask.py` (`chat_lines`, `chat_first_last`),
 full-text search.
 
-**Read-only.** The gateway mounts `Telegram/` read-only (`stack/compose.yml`): the assistant
-cannot edit it. `build-vault.py` regenerates a chat's `<slug>.md` / `<slug> (YYYY).md` from its
-JSON on every run and removes those of them it did not write this run; `daily.sh` then copies
-the staging folder over `VAULT_HOST_DIR/Telegram` (no deletion). So with the live backup on, a
-hand edit of `<slug>.md` is overwritten the next day; files with other names
-(`-Restored`, `-Import`) are left alone.
+**Read-only, and what is changed.** The gateway mounts `Telegram/` read-only (`stack/compose.yml`):
+the assistant cannot edit it. `build-vault.py` regenerates a chat's notes in the staging folder and
+removes there the old ones it did not write this run. `daily.sh` (and a restore or import) then copies
+staging into `VAULT_HOST_DIR/Telegram` with `owned_notes.py copy`, which follows the rule in
+"Notes an importer may change" below: it never deletes, never puts a folder where a file is, never
+follows a link, and replaces a note only if it still has the hash the job recorded. **A note you
+edited stays as you left it and gets no new messages** (the log counts such notes, without names).
+`daily.sh` refuses to copy when staging and the notes are the same folder or one is inside the other.
+An extra account (`TELEGRAM_ACCOUNT=<label>`) has its own staging and ledger, and its daily run, restores
+and imports copy into `Telegram/_<label>/` the same way; no account's run replaces another's notes.
 
 **Watermark.** `feeder-state.json` (volume `graphiti_feeder_state`), one entry per chat, keyed
 by `chat_id`, or by folder name when there is none.
@@ -186,50 +190,30 @@ The view
 members; docs/modules/whatsapp.md). The proactive jobs and the health check read the sidecar
 `whatsapp-importer/data/whatsapp-messages.jsonl`, which only `whatsapp-render.py` writes.
 
-**Read-only, and what is deleted.** `scripts/whatsapp-import.sh` runs `whatsapp-render.py
---prune` on every run. It rewrites the `<slug>.md` / `<slug> (YYYY).md` notes of the chats it
-reads. **Your edits to them, and other files at those paths, can be replaced, also through
-links.** Cleanup deletes only regular files that start like a note of this job: its whole
-header (see above), then the `**` of the first message. Line endings don't matter for that.
+**What is changed and deleted.** `scripts/whatsapp-import.sh` runs `whatsapp-render.py --prune` on
+every run. It follows the rule in "Notes an importer may change" below, with the ledger in
+`whatsapp-importer/data/owned-notes.json`. A note, an old split note (`<slug>.md`, `<slug> (…).md`)
+or a chat folder this run did not write is rewritten or deleted only if it starts like a note of this
+job (its whole header, then the `**` of the first message) **and** still has the hash the job recorded.
+A chat folder is deleted only if every entry passes, and never through a link. A folder named like a
+stale note, or a linked chat folder, still stops the run.
 
-- In a chat's folder: old `<slug>.md` and `<slug> (…).md` files that start like that. A link,
-  or any other file, stays. A folder with such a name still stops the run.
-- A chat folder this run did not write: deleted only if **every** entry is such a file, and
-  never through a link. Otherwise the whole folder stays, with the job's own notes in it.
-  Cleanup doesn't go into subfolders, also not one named `*.md`. If a later check fails, the
-  files that are left stay. A linked chat folder still stops the run.
-- Your own notes that don't start like that stay, and so do the notes `import-export.py`
-  writes (they have a `source:` line). Text between the header and the first message keeps a
-  note only if it doesn't start with `**`. No other added text is checked for.
+**A note you edited stays as you left it and gets no new messages.** So does any file of yours at a
+note's path, and a chat whose folder is a link or a file. Old text of the job can stay beside your
+files (search, sync, backups and the graph can use it). A file that is not `.md` in a kept folder can
+make the import fail at its check; it is never deleted. An older version of the renderer deletes as
+it did before.
 
-This is not a promise that notes or edits are safe:
+## Notes an importer may change
 
-- **A note of this job that you edited can still be deleted if its start still matches.** So
-  can a matching copy, or any other file that starts the same: the start shows the format, not
-  who wrote it. This also happens when a chat is missing from what the run read, or a name
-  lookup failed.
-- **A kept note can be deleted by a later cleanup**, for example after you move your own file
-  out of its folder, if it still passes the checks. An edit to that note that is only on a
-  device or in sync can then be lost, even though the old cleanup would already have deleted
-  the old note.
-- **After an error.** The old cleanup could stop the run when it could not delete a stale note
-  or an old folder. If that note or folder is now kept, its delete is not tried, and the run
-  can go on to later cleanup. Every file it deletes must still pass the check, and a real
-  delete error still stops the run.
-- A file can change after its last check. Sync passes deletions on, also when a newer edit has
-  not reached the server. On a disk that ignores case, a rename that only changes case can
-  still delete the new notes.
-- Notes in other formats stay: cut-short notes, changed headers, and ids with spaces, line
-  breaks, quotes or square brackets. The check covers the formats in this repository's history;
-  earlier ones are not known.
-- **Old text can stay**, also in the job's notes beside your own or imported ones. Search, sync,
-  backups, AI features and the graph page can use it. On setups that run the WhatsApp graph
-  feeder, it can also send that old text to a model and the graph, repeat it, or skip newer
-  messages.
-- A file that is not `.md` in a kept folder, such as a photo in a subfolder, can make every
-  import fail at its check, which can hide a later message. The file is never deleted; move it
-  out yourself.
-- An older version of the renderer deletes as it did before.
+An importer may change or delete only a note it can prove it wrote: `scripts/owned_notes.py` records
+the sha256 of every note a job writes in a ledger on the job's data volume (never in the vault), and
+replaces or deletes a note only while it still has one of those hashes. A user's file, an edited note
+(also changed line endings), a link, a folder, a path through a link and a file where a folder must go
+are left alone. A note from before the ledger is taken over only with proof: it equals what the job
+would write, it is an earlier render that the new one only extends (`grew_from`), or (Telegram) it
+equals what the last copy put there. Every importer must pass `tests/test_owned_notes_contract.py`;
+that test also fails for a new file that writes into the vault without a driver there.
 
 ## Gmail
 

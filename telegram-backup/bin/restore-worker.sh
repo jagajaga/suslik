@@ -153,8 +153,8 @@ if [ -n "${S3_REMOTE:-}" ] && [ -d "$STAGE/$slug" ]; then
 fi
 
 echo "[6/8] push note -> bridge vault -> devices ..."
-mkdir -p "$BRIDGE_VAULT/Telegram/$slug"
-rsync -a -c --exclude 'media/' "vault/Telegram/$slug/" "$BRIDGE_VAULT/Telegram/$slug/"
+python3 "$BIN/owned_notes.py" copy vault/Telegram "$BRIDGE_VAULT/Telegram${TB_ACCOUNT:+/_$TB_ACCOUNT}" --only "$slug" \
+  --ledger data/owned-notes.json --exclude-dir media || echo "  notes copy had errors"
 
 echo "[7/8] notify (note + media are already live on your devices via S3) ..."
 if [ "${DL_GOT:-0}" -eq 0 ] && [ "${DL_RAW:-0}" -gt 0 ]; then

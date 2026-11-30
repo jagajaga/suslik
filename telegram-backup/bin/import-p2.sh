@@ -20,8 +20,8 @@ echo "[5] manifest ..."
 MTMP="config/.manifest.$$.tmp"
 "$RCLONE" lsf -R --files-only "$MEDIA_DEST" > "$MTMP" 2>/dev/null && [ -s "$MTMP" ] && mv "$MTMP" config/media-manifest.txt || rm -f "$MTMP"
 echo "[6] push notes -> bridge ..."
-mkdir -p "$VAULT_HOST_DIR/Telegram/$SLUG"
-rsync -a -c --exclude 'media/' "vault/Telegram/$SLUG/" "$VAULT_HOST_DIR/Telegram/$SLUG/"
+python3 "$BIN/owned_notes.py" copy vault/Telegram "$VAULT_HOST_DIR/Telegram${TB_ACCOUNT:+/_$TB_ACCOUNT}" --only "$SLUG" \
+  --ledger data/owned-notes.json --exclude-dir media
 echo "[7] verify S3 URL ..."
 # The notes link to the decrypting proxy (MEDIA_PROXY_BASE, from the media settings file).
 if [ -n "${MEDIA_PROXY_BASE:-}" ]; then

@@ -114,12 +114,20 @@ else
   echo "[1/6] export skipped (--no-export)"
 fi
 
+# What the last copy put in the notes is what staging held before this render: a note still equal to it
+# is this job's (owned_notes.py adopts it into its ledger); anything else there is the user's and stays.
+mkdir -p data
+python3 "$BIN/owned_notes.py" hashes vault/Telegram --exclude-dir media > data/.staging-before.json \
+  || echo "{}" > data/.staging-before.json
+
 echo "[2/6] render notes + organize media (staged outside the vault) ..."
 bash "$BIN/build-all.sh" --move || echo "  build-all reported errors (continuing)"
 
-echo "[3/6] sync notes -> bridge vault (content-changed only) ..."
-mkdir -p "$NOTES_DEST"
-rsync -a -c --exclude 'media/' vault/Telegram/ "$NOTES_DEST/"
+echo "[3/6] sync notes -> bridge vault (only notes this job wrote and nobody edited are replaced) ..."
+# Never deletes, never puts a folder where a file is, never replaces a note the user edited or made. Each
+# account has its own data home, so its own ledger, and its own notes folder (Telegram/ or Telegram/_<label>/).
+python3 "$BIN/owned_notes.py" copy vault/Telegram "$NOTES_DEST" --ledger data/owned-notes.json \
+  --before data/.staging-before.json --exclude-dir media || echo "  notes copy had errors (continuing)"
 
 if [ "$MEDIA_MODE" = off ]; then
   echo "[4-6/6] media is off: notes only"

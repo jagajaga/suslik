@@ -45,7 +45,8 @@ def _install(tmp_path):
     repo = tmp_path / "repo"
     bin_ = repo / "telegram-backup" / "bin"
     bin_.mkdir(parents=True)
-    for s in ("_common.sh", "daily.sh", "backup.sh", "build-all.sh", "build-vault.py", "vault-dirs.py"):
+    for s in ("_common.sh", "daily.sh", "backup.sh", "build-all.sh", "build-vault.py", "vault-dirs.py",
+              "owned_notes.py"):
         shutil.copy(BIN / s, bin_ / s)
     (bin_ / "tdl").write_text(FAKE_TDL)
     (bin_ / "tdl").chmod(0o755)
@@ -88,6 +89,15 @@ def test_the_same_chat_from_two_accounts_is_two_notes_and_the_default_account_ke
         assert "said to my work account" in work and "main account" not in work
         assert "telegram_account: work\n" in work
     assert sorted(p.name for p in (vault / "Telegram").iterdir()) == ["Ann", "_work"]
+    # an edited note of either account is never overwritten by either account's run (owned_notes.py)
+    for p in (vault / "Telegram" / "Ann" / "Ann.md", vault / "Telegram" / "_work" / "Ann" / "Ann.md"):
+        p.write_text(p.read_text() + "\nmy line\n")
+    edited = {p: p.read_bytes() for p in (vault / "Telegram").rglob("*.md")}
+    _export(home, "said again to my main account")
+    _export(home / "accounts" / "work", "said again to my work account")
+    _daily(bin_, env)
+    _daily(bin_, env, "work")
+    assert {p: p.read_bytes() for p in (vault / "Telegram").rglob("*.md")} == edited
     # each account's run log is in its own home
     assert list((home / "logs").glob("daily-*.log")) and list((home / "accounts" / "work" / "logs").glob("daily-*.log"))
 

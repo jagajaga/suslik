@@ -15,7 +15,8 @@ slug = chat name with spaces→underscores. Notes are OLDEST-FIRST with YAML fro
 `**YYYY-MM-DD HH:MM · Sender**` and `![label](S3-url)` media embeds. Number-only senders/chat titles
 are replaced with Google-contact names (--contacts). Also writes data sidecar whatsapp-messages.jsonl
 (on the data volume) for the post-backfill graph feeder. STDLIB only. Idempotent; cleanup only
-deletes files that start like a note write_note() writes (is_job_note).
+deletes files that start like a note write_note() writes (is_job_note) AND still have the content hash
+this job recorded when it wrote them (owned_notes.py); a note the user edited or made is never changed.
 """
 import argparse
 import base64
@@ -35,6 +36,8 @@ from datetime import datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from owned_notes import OwnedNotes, grew_from  # noqa: E402  (only notes this job provably wrote are changed)
 VAULT_DIR = os.environ.get("VAULT_DIR") or settings.get("VAULT_HOST_DIR")
 OUT_MD_DIR = os.path.join(VAULT_DIR, "WhatsApp")
 OUT_JSONL = os.path.join(ROOT, "whatsapp-importer", "data", "whatsapp-messages.jsonl")
@@ -268,19 +271,36 @@ def block(r: dict) -> str:
     return b
 
 
-def write_note(path: str, name: str, title: str, ctype: str, chat_id: str, msgs: list[dict]) -> None:
+def write_note(path: str, name: str, title: str, ctype: str, chat_id: str, msgs: list[dict]) -> str:
+    content = note_bytes(name, title, ctype, chat_id, msgs)
+    # unchanged -> skip (LiveSync-friendly); a note that isn't provably ours (edited, or the user's) is kept.
+    # A note from before the ledger is ours only if it is an earlier render that the new one extends.
+    return notes().write(path, content, legacy=lambda old: grew_from(old, content))
+
+
+def note_bytes(name: str, title: str, ctype: str, chat_id: str, msgs: list[dict]) -> bytes:
     out = ["---", "tags: [whatsapp]", f'aliases: ["{name}"]', f"chat_id: {chat_id}", "---", "",
            f"# {title}", f"\n> WhatsApp · {ctype} · {len(msgs)} messages · oldest first\n"]
     out += [block(r) for r in msgs]
-    content = "\n".join(out)
-    try:
-        with open(path, encoding="utf-8") as f:
-            if f.read() == content:
-                return                                   # unchanged -> skip (LiveSync-friendly)
-    except FileNotFoundError:
-        pass
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
+    return "\n".join(out).encode("utf-8")
+
+
+_NOTES: OwnedNotes | None = None
+
+
+def notes() -> OwnedNotes:
+    """This run's ledger of notes it wrote, beside the jsonl sidecar on the data volume (never in the vault)."""
+    global _NOTES
+    root = os.path.abspath(OUT_MD_DIR)
+    ledger = os.path.join(os.path.dirname(os.path.abspath(OUT_JSONL)), "owned-notes.json")
+    if _NOTES is None or _NOTES.root != root or _NOTES.ledger != ledger:
+        _NOTES = OwnedNotes(root, ledger)
+    return _NOTES
+
+
+def is_owned(path: str) -> bool:
+    """Whether `path` still has a content hash this job recorded when it wrote it."""
+    return notes().owns(path)[0]
 
 
 # How every note write_note() writes starts: its whole header, then the first message. The title is the alias,
@@ -333,7 +353,8 @@ def write_chat(recs: list[dict], base: str | None = None) -> int:
     chat_id = str(recs[0]["jid"]).split("@", 1)[0]
     slug = slugify(name)
     note_dir = os.path.join(base or OUT_MD_DIR, slug)
-    os.makedirs(note_dir, exist_ok=True)
+    if not notes().makedirs(note_dir):                    # a file or link of the user's where the folder goes
+        return 0
     msgs = sorted(recs, key=lambda r: r["ts"])        # oldest first (full-second ts)
 
     targets: dict[str, tuple] = {}
@@ -354,8 +375,10 @@ def write_chat(recs: list[dict], base: str | None = None) -> int:
                 + _glob.glob(os.path.join(note_dir, _glob.escape(slug) + " (*).md"))):
         if old in targets:
             continue
-        if is_job_note(old):
+        if is_job_note(old) and is_owned(old):
             os.remove(old)
+        elif is_job_note(old):
+            notes().kept += 1
         elif os.path.isdir(old) and not os.path.islink(old):    # still stops the run, as os.remove() would
             raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), old)
     return len(targets)
@@ -371,10 +394,11 @@ def prune_folder(folder: str) -> bool:
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         names = os.listdir(fd)
-        if not names or not all(n.endswith(".md") and is_job_note(n, fd) for n in names):
+        if not names or not all(n.endswith(".md") and is_job_note(n, fd) and is_owned(os.path.join(folder, n))
+                                for n in names):
             return False
         for n in names:
-            if not is_job_note(n, fd):
+            if not is_job_note(n, fd) or not is_owned(os.path.join(folder, n)):
                 return False
             os.unlink(n, dir_fd=fd)
         opened, named = os.fstat(fd), os.lstat(folder)
@@ -499,6 +523,10 @@ def main() -> None:
     if args.prune:
         for adir, slugs in kept.items():
             pruned += prune_orphans(slugs, os.path.join(OUT_MD_DIR, adir) if adir else None)
+    notes().save()
+    if notes().kept:                                     # no names: they can be the owner's own titles
+        print(f"  ~ kept {notes().kept} note(s) or folder(s) as they are: edited or not written by this job",
+              file=sys.stderr)
     print(f"wrote {OUT_JSONL} + {files} note files across {len(by_chat)} chats under {OUT_MD_DIR}/"
           + (f"; pruned {pruned} orphan folders" if args.prune else ""))
 
