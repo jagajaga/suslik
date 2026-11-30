@@ -410,6 +410,70 @@ def test_no_public_address_still_names_the_prefix(env, tmp_path):
     assert "setup page as https://k7m2qx-<its IPv4 address with dashes>.sslip.io" in r.stdout
 
 
+@pytest.mark.parametrize("ip", ["10.0.2.15", "192.168.1.20", "172.20.0.5", "100.64.3.4", "100.127.0.1"])
+def test_a_private_address_stops_before_the_handover_and_says_what_to_do(env, tmp_path, ip):
+    (tmp_path / "bin" / "ip").write_text(f'#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src {ip} uid 0"\n')
+    (env.tmp / "name-prefix").write_text("k7m2qx\n")
+    r = run(env, CODE)
+    assert r.returncode == 1
+    assert "Paste this address" not in r.stdout and "would run: python3" not in r.stdout
+    assert f"address, {ip}, is private" in r.stderr
+    assert "SUSLIK_PUBLIC_NAME=k7m2qx-<public IPv4 address with dashes>.sslip.io" in r.stderr
+    assert str(env.tmp / "answers.env") in r.stderr
+
+
+@pytest.mark.parametrize("ip", ["100.63.255.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "11.0.0.1"])
+def test_public_neighbours_of_the_private_ranges_are_used(env, tmp_path, ip):
+    (tmp_path / "bin" / "ip").write_text(f'#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src {ip} uid 0"\n')
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert re.search(r"setup page: https://[a-z2-7]{6}-%s\.sslip\.io\n" % ip.replace(".", "-"), r.stdout)
+
+
+def test_an_own_name_behind_nat_is_the_address_printed(env, tmp_path):
+    (tmp_path / "bin" / "ip").write_text('#!/bin/sh\necho "1.1.1.1 via 10.0.2.2 dev ens3 src 10.0.2.15 uid 0"\n')
+    (env.tmp / "answers.env").write_text("SUSLIK_PUBLIC_NAME=myhome-203-0-113-9.sslip.io\n")
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert "Paste this address into the setup page: https://myhome-203-0-113-9.sslip.io\n" in r.stdout
+    assert "would run: python3" in r.stdout
+
+
+@pytest.mark.parametrize("bad", ["My.Name", "a b.sslip.io", ".sslip.io", "x..sslip.io", "x;id"])
+def test_a_bad_own_name_is_never_printed(env, bad):
+    (env.tmp / "answers.env").write_text(f"SUSLIK_PUBLIC_NAME={bad}\n")
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert f"https://{bad}\n" not in r.stdout and re.search(r"https://[a-z2-7]{6}-203-0-113-7\.sslip\.io", r.stdout)
+
+
+def test_a_setup_still_running_is_replaced_by_the_next_run():
+    # a failed setup_boot.py waits for a retry and keeps the unit: systemd-run alone refused the second run
+    tpl = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
+    branch = tpl[tpl.index("elif command -v systemd-run"):]
+    assert branch.index("systemctl stop suslik-setup") < branch.index("systemctl reset-failed suslik-setup") \
+        < branch.index("systemd-run --unit=suslik-setup")
+
+
+def test_a_run_after_a_failure_starts_with_a_clean_progress(env):
+    env.state.mkdir()
+    (env.state / "progress").write_text("1 install done\n2 assistant failed\n")
+    for name in ("fail.message", "fail.log", "retry", "action.json"):
+        (env.state / name).write_text("old\n")
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert progress(env) == ["boot running", "boot done", "docker running", "docker done", "fetch running", "fetch done"]
+    assert not any((env.state / n).exists() for n in ("fail.message", "fail.log", "retry", "action.json"))
+
+
+def test_a_finished_setup_keeps_its_state(env):
+    env.state.mkdir()
+    (env.state / "result.json").write_text("{}\n")
+    (env.state / "progress").write_text("1 suslik done\n")
+    run(env, CODE)
+    assert progress(env)[0] == "suslik done"
+
+
 # ---- the Telegram backup's prebuilt Go tools (contract §6): fetched for this machine, checked, never fatal
 
 TOOLS = ("getmedia", "getcontacts", "getchatmembers")

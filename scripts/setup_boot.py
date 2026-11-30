@@ -162,7 +162,8 @@ def public_ipv4(run) -> str:
     ip = ipaddress.ip_address(m.group(1))
     if any(ip in net for net in NOT_PUBLIC):
         raise BootError("this machine has no public IPv4 address, so it cannot get an HTTPS certificate; "
-                        "use a server with a public address, or the Mac or own-name path")
+                        "use a server with a public address, or forward ports 80 and 443 to this one and set "
+                        "SUSLIK_PUBLIC_NAME in /etc/suslik/answers.env (docs/INSTALL.md)")
     return str(ip)
 
 
@@ -535,6 +536,10 @@ class Boot:
         _write_private(os.path.join(edge_dir, "Caddyfile"), stack_init.public_caddyfile(values))
         os.chmod(os.path.join(edge_dir, "Caddyfile"), 0o644)      # caddy in its container reads it
         os.makedirs(os.path.join(self.data_root, "data", "public-edge"), exist_ok=True)
+        if self.services().get("public-edge", ("", ""))[0] == "running":
+            # setup run again on a machine whose stack is up (the page's "run the command again" after a failed
+            # step): its proxy holds ports 80 and 443 until the install starts it again
+            self.command([self.stack, "stop", "public-edge"], "stopping the stack's HTTPS proxy")
         self.command(["docker", "network", "create", BOOT_NET], "creating the boot network")
         self.command(status_run + ["--network", BOOT_NET, "--network-alias", "setup-status", image,
                                    "python3", "/status.py"], "starting the setup status server")
@@ -630,6 +635,11 @@ class Boot:
                 self.public_name = merged["SUSLIK_PUBLIC_NAME"] = self.server_name
             self.external = merged.get("SUSLIK_TLS") == "external"
             merged.update(self.choose_models(merged))
+            if self.no_model:
+                # a key the provider refused, or one that may use none of the models: the same answer after a
+                # 15-minute build, so the page asks for another key at once (KeyRefused: from the install again)
+                self._log(self.no_model)
+                raise KeyRefused(self.no_model)
             lock = read_lock(self.root)
             if lock and not given.get("IMAGE_SOURCE"):
                 merged.update(images_lock.settings(lock))     # the release's own images, by digest
@@ -710,12 +720,21 @@ class Boot:
         check = KEY_CHECKS.get(provider)
         if check is None or answers.get("BOT_MODEL") or not answers.get(check[0]):
             return {}
+        listing: list[int] = []
+        def http(method, url, headers, body):
+            status, data = self.model_http(method, url, headers, body)
+            if method == "GET":
+                listing.append(status)
+            return status, data
         try:
             chosen = installer.ai_models.choose(provider, answers[check[0]], installer.MODEL_PREFERENCES,
-                                                self.model_http, self._log)
+                                                http, self._log)
         except installer.ai_models.NoModel as e:
             self.no_model = str(e)
             return {}
+        if listing[:1] in ([401], [403]):
+            # the provider already refused the key: say so now, not after the images are built
+            self.no_model = f"the {check[1]} API key was refused (HTTP {listing[0]}): check it and enter it again"
         return chosen or {}
 
     def database(self) -> None:

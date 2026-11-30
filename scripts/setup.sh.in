@@ -83,6 +83,11 @@ mark() {
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 own "$STATE"
+# Run again after a failure: the page must see this run's steps, not the last run's failure (it showed that
+# failure at once, while this run was still installing). A finished setup keeps its state.
+if [ ! -e "$STATE/result.json" ] && [ ! -e "$STATE/consumed" ]; then
+  rm -f "$STATE/progress" "$STATE/fail.message" "$STATE/fail.log" "$STATE/retry" "$STATE/action.json"
+fi
 printf '%s\n' "$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)" >"$STATE/code.sha256"
 chmod 600 "$STATE/code.sha256"
 own "$STATE/code.sha256"
@@ -386,10 +391,27 @@ name_prefix() {
   printf '%s' "$p"
 }
 
-public_address() {
-  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*[[:space:]]src[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)
-  [ -n "$ip" ] || return 1
-  printf '%s' "$ip" | tr . -
+local_address() {
+  ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.*[[:space:]]src[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' | head -n 1
+}
+
+# The ranges setup_boot.py's NOT_PUBLIC refuses: no certificate and no page can reach such an address.
+private_address() {
+  case $1 in
+    0.* | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;;
+    100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 0 ;;
+  esac
+  return 1
+}
+
+# A name of the owner's own (SUSLIK_PUBLIC_NAME in the answers): a machine behind a router or a cloud's
+# 1:1 NAT, whose own address is private, with ports 80 and 443 forwarded to it.
+own_name() {
+  n=$(answer SUSLIK_PUBLIC_NAME)
+  case $n in
+    '' | *[!a-z0-9.-]* | .* | *..*) return 1 ;;
+  esac
+  printf '%s' "$n"
 }
 
 handover() {
@@ -403,6 +425,16 @@ handover() {
     echo "setup.sh: could not make the server's name prefix" >&2
     exit 1
   fi
+  ip=$(local_address)
+  if ! own=$(own_name) && [ -n "$ip" ] && private_address "$ip"; then
+    {
+      echo "setup.sh: this machine's address, $ip, is private: the setup page cannot reach it and it cannot get an HTTPS certificate."
+      echo "Use a server with a public IPv4 address. Behind a router or a cloud's NAT: forward TCP ports 80 and 443 to"
+      echo "this machine, add this line to $ANSWERS (with the public address, dashes for dots), and run the command again:"
+      echo "  SUSLIK_PUBLIC_NAME=$prefix-<public IPv4 address with dashes>.sslip.io"
+    } >&2
+    exit 1
+  fi
   codefile=$(mktemp "$STATE/code.XXXXXX")
   chmod 600 "$codefile"
   printf '%s\n' "$CODE" >"$codefile"
@@ -410,14 +442,19 @@ handover() {
     printf 'would run: python3 %s --state %s --code-file %s\n' "$boot" "$STATE" "$codefile"
     rm -f "$codefile"
   elif command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    # A setup run before this one (failed, or waiting for a retry) still holds the unit: this run replaces it.
+    systemctl stop suslik-setup >/dev/null 2>&1 || true
+    systemctl reset-failed suslik-setup >/dev/null 2>&1 || true
     systemd-run --unit=suslik-setup --collect --setenv=SETUP_PAGE_ORIGIN="$SETUP_PAGE_ORIGIN" \
       python3 "$boot" --state "$STATE" --code-file "$codefile"
   else
     SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN nohup python3 "$boot" --state "$STATE" --code-file "$codefile" \
       >>"$STATE/setup_boot.log" 2>&1 &
   fi
-  if dashed=$(public_address); then
-    echo "Paste this address into the setup page: https://$prefix-$dashed.sslip.io"
+  if [ -n "$own" ]; then
+    echo "Paste this address into the setup page: https://$own"
+  elif [ -n "$ip" ]; then
+    echo "Paste this address into the setup page: https://$prefix-$(printf '%s' "$ip" | tr . -).sslip.io"
   else
     echo "Paste this machine's public address into the setup page as https://$prefix-<its IPv4 address with dashes>.sslip.io"
   fi

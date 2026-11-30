@@ -105,8 +105,19 @@ The command (the setup page fills in your code):
 curl -fsSL https://github.com/jagajaga/suslik/releases/download/v<version>/setup.sh | sudo sh -s -- <SETUP_CODE>
 ```
 
-While it runs, setup opens ports 80 and 443 for the Suslik server only; nothing else on the
-machine is exposed. To stop a setup at any time: `systemctl stop suslik-setup`.
+The machine needs a public IPv4 address with ports 80 and 443 reachable from the internet: the
+setup page and Let's Encrypt connect to it. While it runs, setup opens those two ports for the Suslik
+server only; nothing else on the machine is exposed. To stop a setup at any time:
+`systemctl stop suslik-setup`. Running the command again replaces a setup that failed.
+
+**Behind a router or a cloud's NAT** (the machine's own address is private, as on a home server or
+some clouds), `setup.sh` stops and says so. Forward TCP ports 80 and 443 to the machine, add a name
+for the public address to `/etc/suslik/answers.env` and run the command again; `setup.sh` then prints
+that name to paste into the page:
+
+```
+SUSLIK_PUBLIC_NAME=myhome-203-0-113-7.sslip.io
+```
 
 ## 3. Day to day
 

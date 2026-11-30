@@ -452,10 +452,26 @@ def test_main_writes_the_code_hash_and_deletes_the_code_file(tmp_path):
     cloud.write_text(ANSWERS)
     sb.main(["--state", str(state), "--code-file", str(codefile)], run=fake, connect=lambda *a, **k: None,
             sleep=lambda s: None, cloud_answers=str(cloud), data_root=str(tmp_path / "d"), key_check=lambda url, headers: 200,
-            prefix_file=str(tmp_path / "name-prefix"))
+            prefix_file=str(tmp_path / "name-prefix"), model_http=lambda *a: (0, None))   # offline: no answer
     import hashlib
     assert (state / "code.sha256").read_text().strip() == hashlib.sha256(CODE.encode()).hexdigest()
     assert not codefile.exists()
+
+
+def test_setup_run_again_on_a_running_stack_frees_ports_80_and_443_first(tmp_path):
+    # a fresh install whose assistant step failed, then the command run again: the boot proxy could not bind
+    # the ports the stack's public-edge held (exit 125) and setup failed at once
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    stop = w.fake.index("stop", "public-edge")
+    assert 0 <= stop < w.fake.index("docker", "run", sb.BOOT_EDGE)
+    assert w.setup.status(0)["done"] is True
+
+    (tmp_path / "v").mkdir()
+    v = World(tmp_path / "v", cloud=ANSWERS)
+    v.fake.ps = []                                       # a fresh machine: no stack yet, nothing to stop
+    v.boot.certificate()
+    assert v.fake.index("stop", "public-edge") == -1 and v.fake.index("docker", "run", sb.BOOT_EDGE) >= 0
 
 
 def test_subscription_provider_signs_in_during_assistant(tmp_path):
@@ -869,15 +885,29 @@ def test_an_anthropic_key_gets_its_models_and_the_naming_model(tmp_path):
     assert all(h == {"x-api-key": ANTHROPIC, "anthropic-version": "2023-06-01"} for _, _, h, _ in w.model_calls)
 
 
-def test_a_key_that_may_use_no_model_fails_the_assistant_step(tmp_path):
+def test_a_key_that_may_use_no_model_fails_the_install_before_anything_is_built(tmp_path):
     w = World(tmp_path, cloud=OPENAI_ANSWERS, models={"gpt-5.6-sol": 403, "gpt-5.5": 403, "gpt-6-sol": 200})
     w.boot.run_from("certificate")
     st = w.setup.status(0)
-    assert st["done"] is False and st["failed"]["step"] == "assistant"
+    assert st["done"] is False and st["failed"]["step"] == "install"
+    assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1
     assert st["failed"]["message"].startswith("The OpenAI API key cannot use any model the assistant runs on (gpt-5.6-sol")
     assert "SECRETSECRET" not in json.dumps(st)
     assert w.fake.index("setup-owner") == -1
     assert "the OpenAI API key cannot use any model" in st["failed"]["log_tail"]
+
+
+@pytest.mark.parametrize("refused", [401, 403])
+def test_a_key_the_model_listing_refuses_fails_the_install_before_anything_is_built(tmp_path, refused):
+    # a fresh install with a mistyped key: the listing said 401 before the install, yet setup built every image
+    # for 15 minutes and only then failed the assistant step
+    w = World(tmp_path, cloud=ANSWERS, models=refused)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is False and st["failed"]["step"] == "install"
+    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert ANTHROPIC not in json.dumps(st)
+    assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1 and w.key_checks == []
 
 
 def test_an_owner_bot_model_or_a_provider_that_does_not_answer_keeps_the_installer_s_model(tmp_path):
