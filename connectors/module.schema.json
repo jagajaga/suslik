@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://suslik.app/schemas/module.json",
+  "title": "Suslik owner-installed module",
+  "description": "One module.json: a module the owner installs for himself (docs/modules/owner-modules.md). It lives in its own folder, DATA_DIR/modules/<id>/, outside the checkout; Suslik does not ship, build or publish it. Read by scripts/owner_modules.py with the connector definitions' small validator (connectors/engine/definition.py), then checked against the folder itself: every path stays inside it. Annotations: x-form (how to say a pattern in words), x-identifiers (a list of names or paths, not words), x-path (a path that must not climb out with . or ..), x-regex (a pattern matched against what a container prints, checked for size and speed), x-refused (a container setting the stack never gives a module, and why).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "title", "blurb", "containers"],
+  "properties": {
+    "id": {"type": "string", "x-form": "2 to 24 lowercase letters, digits or hyphens, starting with a letter", "pattern": "^[a-z][a-z0-9-]{1,23}$"},
+    "version": {"type": "integer", "minimum": 1, "maximum": 1000000},
+    "title": {"type": "string", "minLength": 1, "maxLength": 60},
+    "blurb": {"type": "string", "minLength": 1, "maxLength": 240},
+    "containers": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/container"}},
+    "mcp": {"$ref": "#/$defs/mcp"},
+    "jobs": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/job"}}
+  },
+  "$defs": {
+    "service": {"type": "string", "x-form": "the module's id, or its id, a hyphen and a lowercase name (linkedin-mcp)", "pattern": "^[a-z][a-z0-9-]{1,40}$"},
+    "name": {"type": "string", "x-form": "a lowercase name of letters, digits or hyphens, starting with a letter", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
+    "relPath": {"type": "string", "x-path": true, "maxLength": 200, "x-form": "a path inside the module's folder, such as session or config/app.toml", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$"},
+    "target": {"type": "string", "maxLength": 200, "x-form": "an absolute path in the container, such as /data", "pattern": "^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"},
+    "duration": {"type": "string", "x-form": "a number and a unit (s, m, h or d), such as 15m", "pattern": "^[0-9]{1,5}[smhd]$"},
+    "command": {"type": "array", "minItems": 1, "maxItems": 32, "x-identifiers": true, "items": {"type": "string", "minLength": 1, "maxLength": 300}},
+    "pinned": {"type": "string", "maxLength": 300, "x-form": "an image reference pinned by digest, such as example/app:1.2.3@sha256:<64 hex digits>", "pattern": "^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$"},
+    "mount": {
+      "type": "object", "additionalProperties": false, "required": ["source", "target"],
+      "properties": {
+        "source": {"description": "A file or directory inside the module's folder; it must exist.", "$ref": "#/$defs/relPath"},
+        "target": {"$ref": "#/$defs/target"},
+        "readOnly": {"type": "boolean"}
+      }
+    },
+    "container": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": {
+        "name": {"description": "The service's name in the stack, and the name other containers reach it by.", "$ref": "#/$defs/service"},
+        "build": {
+          "description": "Built on the owner's machine from a directory of the module's folder. Never built or published by Suslik.",
+          "type": "object", "additionalProperties": false, "required": ["context"],
+          "properties": {
+            "context": {"$ref": "#/$defs/relPath"},
+            "dockerfile": {"$ref": "#/$defs/relPath"},
+            "from": {"description": "Optional pin: every FROM of the Dockerfile must be this reference.", "$ref": "#/$defs/pinned"}
+          }
+        },
+        "image": {"description": "Instead of build: someone else's image, pinned by digest.", "$ref": "#/$defs/pinned"},
+        "command": {"$ref": "#/$defs/command"},
+        "environment": {
+          "type": "object", "maxProperties": 32,
+          "propertyNames": {"type": "string", "x-form": "an upper-case name such as LOG_LEVEL", "pattern": "^[A-Z][A-Z0-9_]{0,63}$"},
+          "additionalProperties": {"type": "string", "maxLength": 1000}
+        },
+        "mounts": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/mount"}},
+        "egress": {"description": "true: it may reach the internet (the stack's egress network). Without it, only connectors-proxy and the module's other containers reach it, and it reaches nothing.", "type": "boolean"},
+        "user": {"type": "string", "x-form": "a numeric user and group other than root, such as 1000:1000", "pattern": "^[1-9][0-9]{0,9}(:[1-9][0-9]{0,9})?$"},
+        "memory": {"type": "string", "x-form": "a size such as 512m or 2g", "pattern": "^[1-9][0-9]{0,5}[mg]$"},
+        "shm": {"type": "string", "x-form": "a size such as 64m or 1g", "pattern": "^[1-9][0-9]{0,5}[mg]$"},
+        "pids": {"type": "integer", "minimum": 16, "maximum": 4096},
+        "readOnly": {"description": "true: the container's own files are read-only (its mounts and /tmp are not).", "type": "boolean"},
+        "healthcheck": {"$ref": "#/$defs/command"},
+        "privileged": {"x-refused": "privileged mode is never given to a module"},
+        "network_mode": {"x-refused": "a module sits on the stack's networks only, never the host's or another container's"},
+        "networks": {"x-refused": "a module's networks come from the stack: modules, and egress when it says egress"},
+        "ports": {"x-refused": "a module publishes no port; the assistant reaches it through connectors-proxy"},
+        "volumes": {"x-refused": "a module mounts only paths of its own folder: say mounts"},
+        "cap_add": {"x-refused": "a module runs with no capability"},
+        "devices": {"x-refused": "a module gets no host device"},
+        "pid": {"x-refused": "a module shares no namespace with the host"},
+        "ipc": {"x-refused": "a module shares no namespace with the host"},
+        "security_opt": {"x-refused": "a module's security options are the stack's"}
+      }
+    },
+    "mcp": {
+      "description": "An MCP server for the assistant, reached through connectors-proxy (http://connectors-proxy:8000/m/<id>/mcp): the proxy adds the key, the assistant never holds it.",
+      "type": "object", "additionalProperties": false, "required": ["container", "port", "path"],
+      "properties": {
+        "server": {"description": "The assistant's name for the server (default: the module's id).", "$ref": "#/$defs/name"},
+        "container": {"$ref": "#/$defs/service"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "path": {"type": "string", "x-form": "a path starting with /, such as /mcp", "pattern": "^/[A-Za-z0-9._/-]{0,100}$"},
+        "bearer": {"description": "A file of the module's folder (mode 600) whose content the proxy sends as Authorization: Bearer.", "$ref": "#/$defs/relPath"},
+        "timeout": {"description": "How long the assistant waits for one call (default 60s).", "$ref": "#/$defs/duration"}
+      }
+    },
+    "condition": {
+      "description": "The job runs only when one of these holds; without onlyIf it always runs.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "file": {"description": "This file of the module's folder exists.", "$ref": "#/$defs/relPath"},
+        "logs": {"description": "The container printed a line matching this since the job's last scheduled run.", "x-regex": true, "type": "string", "minLength": 1, "maxLength": 200}
+      }
+    },
+    "job": {
+      "type": "object", "additionalProperties": false, "required": ["id", "container", "run"],
+      "properties": {
+        "id": {"$ref": "#/$defs/name"},
+        "container": {"description": "The job runs in a new container of this one: its image, mounts and networks.", "$ref": "#/$defs/service"},
+        "run": {"description": "The command, run as the image's entrypoint is replaced: the first item is the program.", "$ref": "#/$defs/command"},
+        "every": {"$ref": "#/$defs/duration"},
+        "cron": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+                 "items": {"type": "string", "x-form": "five cron fields such as 0 12 * * *", "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$"}},
+        "timeout": {"$ref": "#/$defs/duration"},
+        "stop": {"description": "true: the container is stopped while the job runs, and started again after.", "type": "boolean"},
+        "mounts": {"description": "More paths of the module's folder, for this job only.", "type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/mount"}},
+        "onlyIf": {"$ref": "#/$defs/condition"},
+        "on_failure": {"description": "health: the health monitor reports a failure (the default); notify: the owner is told at once.", "type": "string", "enum": ["health", "notify"]}
+      }
+    }
+  }
+}

@@ -104,6 +104,23 @@ if [ -f "$fragment_list" ]; then
   done < "$fragment_list"
 fi
 
+# The owner's own modules (docs/modules/owner-modules.md): OWNER_MODULES names folders of DATA_DIR/modules. Each is
+# checked by scripts/owner_modules.py, which writes one compose file for those it accepts, with the stack's
+# hardening, and says why it refused any other (on stderr, and that module is left out). Each comes with its profile
+# owner-<id>. Nothing of theirs is in stack/compose.yml, a release or its images.
+if [ -n "$(instance_list OWNER_MODULES)" ]; then
+  if owner_out="$(python3 "$ROOT/scripts/owner_modules.py" fragment)"; then
+    while IFS= read -r line; do
+      case "$line" in
+        "file /"*) fragments+=(-f "${line#file }") ;;
+        "profile owner-"*) profiles+=(--profile "${line#profile }") ;;
+      esac
+    done <<< "$owner_out"
+  else
+    echo "stack: the owner's modules are left out (scripts/owner_modules.py failed)" >&2
+  fi
+fi
+
 # Optional host pieces of a module (docs/modules/suslik.md "Behind a front door of the host's own"): a network
 # or a host folder no other install has. stack/optional/<profile>/<KEY>.yml joins the project only while that
 # profile is on and the setting KEY is set; unset, the service is exactly what stack/compose.yml says.

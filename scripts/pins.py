@@ -43,6 +43,9 @@ OWN = re.compile(r"^(?:\$\{IMAGE_PREFIX:-mybot\}|mybot|meeting-sync)[/:]")
 # The Suslik server's images: built by its own compose project (suslik/deploy/deploy.sh), not by
 # the stack, so they are not in the build matrix; their base images are pinned like the rest.
 OWN_PROJECTS = ("suslik/",)
+# The examples of the owner's own modules (docs/modules/owner-modules.md): built on the owner's machine from his copy,
+# never by this tree, so never in the build matrix, a release or images.lock. Their bases are pinned like the rest.
+NOT_OURS = ("docs/examples/owner-modules/",)
 # Built from a Dockerfile but not a compose service of the stack.
 # Images built for something that is not a compose service (none at present; the WhatsApp importer
 # became the `whatsapp-importer` service).

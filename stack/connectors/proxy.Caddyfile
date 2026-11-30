@@ -4,10 +4,16 @@
 # OpenClaw's entries name only this proxy, without credentials:
 #   http://connectors-proxy:8000/<label>/mcp   a Slack workspace (alias slack-mcp-proxy, as on the first host)
 #   http://connectors-proxy:8000/x/<id>/mcp    one of the owner's own MCP servers
+#   http://connectors-proxy:8000/m/<id>/mcp    the MCP server of one of the owner's own modules
 # scripts/connectors_more.py (in the connector) writes one route file per connector, mode 600:
 #   /run/slack/<label>.caddy  "import slack_workspace <label>", the token in <label>.token
 #   /run/custom/<id>.caddy    "import custom_server <id> <https://host:port> <path> <host> <header>",
 #                             the header's value in <id>.value; or "import custom_open …" without one
+# scripts/owner_modules.py writes one route file per module with an MCP server (docs/modules/owner-modules.md),
+# mounted with the module's key file only while the module is on:
+#   /run/modules/<id>.caddy   "import owner_module <id> <container>.modules:<port> <container>:<port> <path>", the key
+#                             in /run/module-keys/<id>;
+#                             or "import owner_module_open …" for a module without a key
 # Keys are read from their file on every request; a new route needs a restart (the connector does it).
 # An unknown path gets 404.
 {
@@ -67,9 +73,45 @@
 	}
 }
 
+# args: id, upstream (<container>.modules:<port>: its name on the stack's `modules` network alone; the proxy is on
+# egress too, where the plain name may answer with an address it cannot reach), the Host its server expects
+# (<container>:<port>), path. owner_module sends the module's key; owner_module_open is a module that has none.
+(owner_module) {
+	@m_{args[0]} path /m/{args[0]}/mcp
+	handle @m_{args[0]} {
+		rewrite * {args[3]}
+		reverse_proxy http://{args[1]} {
+			header_up Host {args[2]}
+			header_up Authorization "Bearer {file./run/module-keys/{args[0]}}"
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			flush_interval -1
+		}
+	}
+}
+
+(owner_module_open) {
+	@m_{args[0]} path /m/{args[0]}/mcp
+	handle @m_{args[0]} {
+		rewrite * {args[3]}
+		reverse_proxy http://{args[1]} {
+			header_up Host {args[2]}
+			header_up -Authorization
+			header_up -Cookie
+			header_up -X-Forwarded-For
+			header_up -X-Forwarded-Host
+			header_up -X-Forwarded-Proto
+			flush_interval -1
+		}
+	}
+}
+
 :8000 {
 	import /run/slack/*.caddy
 	import /run/custom/*.caddy
+	import /run/modules/*.caddy
 	handle {
 		respond "unknown connector" 404
 	}

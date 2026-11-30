@@ -58,6 +58,7 @@
 +docs/PACKAGING.md
 +docs/VAULT_FORMAT.md
 +docs/modules/
++docs/examples/owner-modules/
 +docs/HEALTH.md
 +docs/DEVELOPMENT.md
 +docs/SELF_ADMIN.md

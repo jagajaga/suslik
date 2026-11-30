@@ -113,6 +113,13 @@ places, so going back to older code finds `MODULES` as it was left. When an inst
 `legacy` block goes, and the extension is switched in the registry alone. An extension that is off has no container,
 no job and no required setting, like a module that is off.
 
+**Owner-installed modules.** A module the owner installs for himself (LinkedIn is the example) is neither a module of
+this table nor an extension of the catalog: it lives in `DATA_DIR/modules/<id>/` with a `module.json`
+(`connectors/module.schema.json`), is switched on by `OWNER_MODULES`, and gets its compose services, its
+connectors-proxy route and its scheduler jobs from `scripts/owner_modules.py`. The project never builds, ships or
+publishes it: no image of one is in the build matrix, a release or `images.lock`.
+[modules/owner-modules.md](modules/owner-modules.md) has the definition and the rules.
+
 ## 5. The guards: nothing of one installation in the code
 
 An installation's own values (names, ids, addresses, domain, paths, account labels) live in

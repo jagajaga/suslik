@@ -612,7 +612,7 @@ def test_no_service_reads_the_whole_secrets_file():
 def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
-                                                                              "connect", "cx-sandbox"}
+                                                                              "connect", "cx-sandbox", "modules"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -625,6 +625,7 @@ def test_networks_are_split():
     assert SERVICES["memgraph"]["networks"] == ["graph"]
     assert "graph" not in SERVICES["openclaw-gateway"]["networks"]         # reaches it via MCP only
     assert "edge" not in SERVICES["openclaw-gateway"]["networks"]
+    assert members("modules") == set()        # the owner's modules and the proxy join it from their own file only
 
 
 # (new install, first host): the same software where the first host names a moving tag. Each

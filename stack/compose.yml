@@ -25,6 +25,8 @@
 #   embedder             embedder (voyage-4-nano on the CPU, the graph's only embedder); scripts/stack
 #                        adds it unless the graph is off for want of memory (GRAPH_STATE=off-small-machine)
 #   feeder, jobs         run-on-demand containers the scheduler starts; never part of `up`
+#   owner-<id>           one of the owner's own modules (OWNER_MODULES): its services come from
+#                        DATA_DIR/modules/<id>/module.json, never from this file (scripts/owner_modules.py)
 #
 # Defaults follow docs/PACKAGING.md §7: nothing is published except the auth proxy (on
 # 127.0.0.1 unless EDGE_BIND says otherwise), every service sits only on the networks it needs,
@@ -1362,6 +1364,13 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.128/28
+  # The owner's own modules (docs/modules/owner-modules.md) <-> connectors-proxy, which joins it only while a module is
+  # on (scripts/owner_modules.py). No route out: a module that needs the internet says egress and is put there too.
+  modules:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.144/28
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:

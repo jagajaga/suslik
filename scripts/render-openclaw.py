@@ -72,16 +72,33 @@ def registry_on(get=settings.get) -> set[str]:
 
 
 def extension_fragment(get=settings.get) -> dict:
-    """extension_gen.openclaw over the checkout's descriptions and what registry.json lists as on. Descriptions that do
-    not load leave the descriptions' part empty (said on stderr): the config is then the settings' alone."""
+    """extension_gen.openclaw over the checkout's descriptions and what registry.json lists as on, plus the MCP servers
+    of the owner's own modules that are on (owner_mcp). Descriptions that do not load leave the descriptions' part
+    empty (said on stderr): the config is then the settings' alone."""
     try:
         import connectors_registry
         import extension_gen
-        return extension_gen.openclaw(connectors_registry.catalogue(connectors_registry.Roots()), registry_on(get))
+        ext = extension_gen.openclaw(connectors_registry.catalogue(connectors_registry.Roots()), registry_on(get))
     except Exception as e:                                  # noqa: BLE001
         print(f"render-openclaw: the descriptions did not load ({e.__class__.__name__}); none of them is merged",
               file=sys.stderr)
-        return {"channels": {}, "mcp": {}, "skills": {}}
+        ext = {"channels": {}, "mcp": {}, "skills": {}}
+    ext["mcp"].update({k: v for k, v in owner_mcp().items() if k not in ext["mcp"]})
+    return ext
+
+
+def owner_mcp() -> dict:
+    """The assistant's entries of the owner's modules' MCP servers (scripts/owner_modules.py): the connectors proxy's
+    address, without a credential. A module that is refused is left out (said on stderr)."""
+    try:
+        import owner_modules
+        mods, refused = owner_modules.enabled()
+    except Exception as e:                                  # noqa: BLE001
+        print(f"render-openclaw: the owner's modules did not load ({e.__class__.__name__}); none is merged", file=sys.stderr)
+        return {}
+    for line in refused:
+        print(f"render-openclaw: owner module {line}", file=sys.stderr)
+    return owner_modules.openclaw(mods)
 
 
 def _merge_fragment(cfg: dict, ext: dict) -> None:

@@ -196,6 +196,8 @@ def go_modules(root: str) -> dict[str, set]:
 def programs(root: str) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for p in pins.image_pins(root):
+        if p["file"].startswith(pins.NOT_OURS):     # an owner module's example: his to build, never shipped by us
+            continue
         e = out.setdefault(p["name"], {"versions": set(), "kind": "image"})
         e["versions"].add(p["tag"])
     for d in pins.downloads(root):

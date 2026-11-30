@@ -1,0 +1,40 @@
+{
+  "id": "linkedin",
+  "version": 1,
+  "title": "LinkedIn",
+  "blurb": "The assistant reads and acts on your LinkedIn through stickerdaniel/linkedin-mcp-server, signed in as you.",
+  "containers": [
+    {
+      "name": "linkedin-mcp",
+      "build": {"context": "image",
+                "from": "stickerdaniel/linkedin-mcp-server:4.31.0@sha256:2ef1c83400bc89377af3b7f1c7238c51618ce484cd0cda4aafbf7298e941b256"},
+      "command": ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000",
+                  "--http-token-file", "/run/linkedin-token"],
+      "environment": {"FASTMCP_HTTP_ALLOWED_HOSTS": "[\"linkedin-mcp\",\"linkedin-mcp:8000\"]"},
+      "mounts": [
+        {"source": "session", "target": "/home/pwuser/.linkedin-mcp"},
+        {"source": "token", "target": "/run/linkedin-token", "readOnly": true}
+      ],
+      "egress": true,
+      "memory": "3g",
+      "shm": "512m",
+      "pids": 1024
+    }
+  ],
+  "mcp": {"server": "linkedin", "container": "linkedin-mcp", "port": 8000, "path": "/mcp", "bearer": "token",
+          "timeout": "200s"},
+  "jobs": [
+    {"id": "check", "container": "linkedin-mcp", "every": "6h", "timeout": "10m",
+     "run": ["python", "/opt/suslik-module/relogin.py", "check"],
+     "mounts": [{"source": "state", "target": "/module-state"}]},
+    {"id": "watch", "container": "linkedin-mcp", "every": "10m", "timeout": "10m",
+     "onlyIf": {"logs": "Session expired|Authentication failed|Authentication not found", "file": "state/check-now"},
+     "run": ["python", "/opt/suslik-module/relogin.py", "check"],
+     "mounts": [{"source": "state", "target": "/module-state"}]},
+    {"id": "login", "container": "linkedin-mcp", "every": "10m", "timeout": "10m", "stop": true,
+     "onlyIf": {"file": "state/login-wanted"},
+     "run": ["tini", "-e", "143", "--", "python", "/opt/suslik-module/relogin.py", "login"],
+     "mounts": [{"source": "state", "target": "/module-state"},
+                {"source": "secrets", "target": "/run/li-secrets", "readOnly": true}]}
+  ]
+}

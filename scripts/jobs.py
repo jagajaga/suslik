@@ -30,6 +30,9 @@ ALWAYS_ON = {"core"}
 # The module of a job generated from an extension's description (scripts/extension_gen.py): ext:<id>. It runs while
 # the registry has that extension on, not by MODULES.
 EXT_PREFIX = "ext:"
+# The module of a job of one of the owner's own modules (scripts/owner_modules.py): owner:<id>. Made only for the
+# modules OWNER_MODULES switches on, so it runs whatever MODULES says.
+OWNER_PREFIX = "owner:"
 DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 SPAN_UNITS = {"": 1, "s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
 KNOWN = {"module", "cron", "every", "run", "cwd", "keep_going", "timeout", "jitter", "catch_up",
@@ -266,6 +269,8 @@ def active(jobs: dict[str, Job], modules: set[str], runner: str = "scheduler", e
     on = set(modules) | ALWAYS_ON
 
     def runs(j: Job) -> bool:
+        if j.module.startswith(OWNER_PREFIX):
+            return True
         if j.module.startswith(EXT_PREFIX):
             source = getattr(j, "paused_by", None)
             return j.module[len(EXT_PREFIX):] in ext_on and (source is None or source not in paused)
@@ -321,6 +326,7 @@ def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], fr
         cat, on = registry_state()
     except Exception as e:  # noqa: BLE001
         problems.append(f"the extension registry cannot be read ({type(e).__name__}: {e}); no generated jobs")
+        base.update(_owner_jobs(frozenset(base), problems))
         _report(problems)
         return base, frozenset(), problems
     problems += list(getattr(cat, "refused", []))
@@ -329,8 +335,23 @@ def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], fr
     except Exception as e:  # noqa: BLE001 — an unexpected failure while generating: the manifest's jobs only
         problems.append(f"the generated jobs cannot be made ({type(e).__name__}: {e}); no generated jobs")
         every, on = base, frozenset()
+    every.update(_owner_jobs(frozenset(every), problems))
     _report(problems)
     return every, on, problems
+
+
+def _owner_jobs(taken: frozenset[str], problems: list[str]) -> dict[str, Job]:
+    """The jobs of the owner's own modules that are on (scripts/owner_modules.py). A module that is refused, or a
+    module folder that cannot be read, leaves out its own jobs only, said in `problems`."""
+    try:
+        import owner_modules
+        mods, refused = owner_modules.enabled()
+        found, clashes = owner_modules.jobs(mods, taken)
+    except Exception as e:  # noqa: BLE001 — never a reason to stop the platform's own jobs
+        problems.append(f"the owner's modules cannot be read ({type(e).__name__}: {e}); none of their jobs runs")
+        return {}
+    problems += [f"owner module {line}" for line in refused] + clashes
+    return found
 
 
 def known(path: str | os.PathLike | None = None) -> dict[str, Job]:

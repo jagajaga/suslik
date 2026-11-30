@@ -76,7 +76,8 @@ def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
     built = {os.path.join(m["context"], m["dockerfile"]) for m in pins.build_matrix()}
     # the A/B feeder image and the first host's browser image belong to its own compose file (the
     # first host's LinkedIn MCP image is built from the maintainers' private repository)
-    assert {d for d in pins.dockerfiles() if not d.startswith(pins.OWN_PROJECTS)} - built <= {
+    # the examples of the owner's own modules are his to build (tests/test_owner_modules.py)
+    assert {d for d in pins.dockerfiles() if not d.startswith(pins.OWN_PROJECTS + pins.NOT_OURS)} - built <= {
         "graphiti-feeder/Dockerfile.anthropic", "openclaw-browser/Dockerfile"}
     # the graph's MCP server and feeders run graphiti-core patched for Memgraph, built here
     assert "graphiti/memgraph/Dockerfile" in built

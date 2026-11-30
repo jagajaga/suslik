@@ -201,6 +201,30 @@ and group `<a gid per extension>`; its compose fragment adds that gid to the con
 that one `GroupAdd` (today it refuses any). A container then reads its own keys and no other extension's, without a
 secret in its environment. This is a design for the service that needs it; it is not built yet.
 
+## The owner's own modules
+
+A module the owner installs for himself ([modules/owner-modules.md](modules/owner-modules.md)) is his code, not the
+project's: it is not reviewed, and no release ships or builds it. What the stack still holds it to
+(`scripts/owner_modules.py` writes its compose file, so the definition cannot loosen it):
+
+- its containers run with no new privileges, every capability dropped, a memory and process limit and no published
+  port; privileged mode, host networking, devices, host namespaces, capabilities and the docker socket cannot be
+  asked for, and a definition that tries is refused whole;
+- they bind only files and directories inside `DATA_DIR/modules/<id>/`, checked after symlinks are resolved, and the
+  folder itself must not be a link to somewhere else; a job's containers are started through the docker proxy, which
+  checks the same binds again;
+- they sit on `modules`, an internal network shared with connectors-proxy and the other owner modules only, and on
+  `egress` when the definition says so. The assistant does not reach them directly;
+- the key of a module's MCP server stays in the module's folder and in connectors-proxy, which adds it to each request;
+  the assistant's settings name only `http://connectors-proxy:8000/m/<id>/mcp`. The assistant never mounts
+  `DATA_DIR`, so it can read neither a module's key nor its session;
+- its images are built on the owner's machine and named `localhost/suslik-owner/<name>:local`, a name no registry
+  answers, so a missing image is an error and never a pull from someone else's repository.
+
+What it does not hold: a module reaches what its container reaches (the internet with `egress`, the other owner
+modules), its jobs run with the module's own access, and a module whose upstream is compromised is compromised. Its
+updates are the owner's to take.
+
 ## What is not protected
 
 - **Data at rest.** The vault, the graph, `secrets.env` and the module data are plain files

@@ -1,0 +1,89 @@
+# Owner-installed modules: what you add for yourself
+
+Some things are worth running next to your assistant but are not Suslik's to ship: a tool that signs in to a site as
+you, a server you patched for your own needs. An **owner-installed module** is such a thing, installed by you, on
+your server, from a folder of your own. Suslik runs it like one of its modules (`scripts/stack up` starts it,
+`scripts/stack stop` stops it, the scheduler runs its jobs, the backup keeps its folder) and gives it the stack's
+defences. Suslik does not ship it: none of its code or images is in a release, in `images.lock`, in the images the
+project builds or in any registry.
+
+The worked example is LinkedIn: [docs/examples/owner-modules/linkedin/](../examples/owner-modules/linkedin/README.md).
+
+## Where a module lives
+
+One folder per module, under your data:
+
+```
+DATA_DIR/modules/<id>/
+  module.json        the definition (connectors/module.schema.json)
+  image/             what its image is built from (any directory of the folder)
+  ...                what it keeps: sessions, keys, its jobs' notes
+```
+
+`DATA_DIR/modules` is outside the checkout, so an update never touches it. A standard install backs up all of
+`DATA_DIR`, so the folder is in every backup. The assistant never mounts `DATA_DIR`: it cannot read a module's
+sessions or keys, and it cannot install or change a module.
+
+A module is on when its id is in `OWNER_MODULES` (`config/instance.env`, comma-separated), and off otherwise. A module
+that is off has no container, no job and no route.
+
+```sh
+python3 scripts/owner_modules.py check "$DATA_DIR/modules/<id>"   # before switching it on
+scripts/stack up -d                                               # builds and starts what is on
+python3 scripts/render-openclaw.py --update "$OPENCLAW_CONFIG_DIR/openclaw.json"   # its MCP server, for the assistant
+```
+
+## The definition
+
+`module.json` says what the module is; the stack decides how it runs. Fields (the schema has every detail):
+
+| Field | What it says |
+|---|---|
+| `id`, `version`, `title`, `blurb` | the module; `id` is the folder's name |
+| `containers[]` | one to four containers: `name` (the module's id, or the id and a hyphen and more), either `build` (a directory of the folder, its `dockerfile`, and optionally `from`: every `FROM` must be this reference, pinned by digest) or `image` (someone else's image, pinned by digest), `command`, `environment`, `mounts`, `egress`, `user`, `memory`, `shm`, `pids`, `readOnly`, `healthcheck` |
+| `mounts[]` | `source` (a file or directory of the folder, which must exist), `target`, `readOnly` |
+| `mcp` | an MCP server for the assistant: its `container`, `port`, `path`, the `bearer` key file (mode 600) and the assistant's `server` name |
+| `jobs[]` | `id`, the `container` it runs in, `run` (the program and its arguments), `every` or `cron`, `timeout`, `stop` (the container is stopped for the job), extra `mounts`, `onlyIf` (`file`: a file of the folder exists; `logs`: the container printed a matching line since the last run), `on_failure` |
+
+What every container gets, whatever the definition says:
+
+- **No new privileges, no capability**, a memory limit (default 1 GB) and a process limit (default 512), a 30 s
+  stop grace, `restart: unless-stopped`.
+- **Mounts inside its folder only**, checked after symlinks are resolved; never a socket, a device or a host path.
+- **The `modules` network**, internal (no route out), shared with connectors-proxy and nothing else of the stack.
+  There a container answers to `<name>.modules` (use that name between a module's containers: its plain name may
+  answer with its egress address, which nothing can reach). `egress: true` adds the stack's outbound network, whose
+  members cannot reach each other.
+- **No published port.**
+- **Its image named `localhost/suslik-owner/<container>:local`**, built from your folder on your machine. No
+  registry serves that name, so nothing is ever pulled in its place.
+
+A definition is refused, with the reason, when it asks for `privileged`, `network_mode`, `networks`, `ports`,
+`volumes`, `cap_add`, `devices`, `pid`, `ipc` or `security_opt`, names a path outside its folder, takes the name of
+a service of the stack, or mounts a file that is not there. `scripts/stack` then leaves that module out and says why;
+the rest of the stack starts as usual.
+
+## How the assistant reaches it
+
+Through connectors-proxy, as it reaches your Slack and your own MCP servers ([connectors.md](connectors.md)):
+`http://connectors-proxy:8000/m/<id>/mcp`. The proxy joins the `modules` network while a module with an MCP server is
+on, and adds the module's key (`mcp.bearer`) to each request. The assistant's entry (`mcp.servers.<server>` in
+`openclaw.json`, written by `scripts/render-openclaw.py --update`) has no key.
+
+## Jobs
+
+The scheduler runs each job as `owner-<id>-<job>` (it shows in `python3 scripts/jobs.py list` and in the health
+report). A job never runs in the scheduler: it is a new container of the module's own (`scripts/stack run`), with that
+container's image, mounts and networks, plus the job's own mounts. With `stop`, the module's container is stopped
+first and started again after, also when the job fails or times out. A line the job prints that starts with
+`notify: ` reaches you on Telegram (the last one, once per run).
+
+## Not Suslik's
+
+- An owner module's code is yours: it is not reviewed, tested or updated by the project. Its upstream's security
+  fixes are yours to take.
+- Nothing here puts an owner module into the project's builds. `tests/test_owner_modules.py` fails when an
+  image, a compose service or a workflow of the project names one, and when a release lock could list one.
+- A module is as trustworthy as what you put in its folder: it can reach whatever its container can reach
+  (the internet with `egress`, connectors-proxy, and the other owner modules' containers, which share the `modules`
+  network).
