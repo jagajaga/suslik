@@ -9,7 +9,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ENV_FILE=data/whatsapp.env
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE"; exit 1; }
-EMAIL="$(grep -E '^WHATSAPP_BACKUP_EMAIL=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
+# remint-token.sh [<number>]: the Google account of that number (WHATSAPP_BACKUP_EMAIL_<number>), else the default
+N="${1:-}"
+case "$N" in ""|[0-9]*) ;; *) echo "usage: remint-token.sh [<number>]"; exit 1 ;; esac
+EMAIL=""
+[ -z "$N" ] || EMAIL="$(grep -E "^WHATSAPP_BACKUP_EMAIL_${N}=" "$ENV_FILE" | head -1 | cut -d= -f2-)"
+[ -n "$EMAIL" ] || EMAIL="$(grep -E '^WHATSAPP_BACKUP_EMAIL=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
 [ -n "$EMAIL" ] || { echo "WHATSAPP_BACKUP_EMAIL not set in $ENV_FILE"; exit 1; }
 
 cat <<MSG

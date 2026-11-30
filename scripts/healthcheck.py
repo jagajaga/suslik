@@ -101,6 +101,7 @@ SCHEDULER_STATE = os.path.join(os.environ.get("MYBOT_STATE_DIR") or STATE_DIR, "
 STACK = os.path.join(ROOT, "scripts", "stack")
 # Problem-key prefix -> the module that must be on for the problem to mean anything.
 KEY_MODULE = {"fresh:telegram": "telegram", "telegram:": "telegram", "fresh:whatsapp": "whatsapp", "whatsapp-graph:": "whatsapp",
+              "whatsapp:": "whatsapp",
               "fresh:calendar": "calendar", "gtoken:": "calendar", "fresh:gmail": "gmail",
               "fresh:meetings": "meetings", "meetings:": "meetings", "meeting-sync:": "meetings",
               "backup:": "backup"}
@@ -592,6 +593,47 @@ def whatsapp_newest(state: dict) -> float | None:
     return newest or None
 
 
+# What a number's last import result means for the owner (scripts/whatsapp-import.sh writes .status.<number>.json).
+WA_PROBLEM = {
+    "needs_key": "not imported: it needs its own 64-digit backup key (./install secret WHATSAPP_DECRYPTION_KEY_{n})",
+    "crypt14": "not imported: its backup is not end-to-end encrypted with a 64-digit key (turn that on in WhatsApp "
+               "on that phone, back up once, then ./install secret WHATSAPP_DECRYPTION_KEY_{n})",
+    "wrong_key": "not imported: the default key does not open its backup; it needs its own "
+                 "(./install secret WHATSAPP_DECRYPTION_KEY_{n})",
+    "signin": "not imported: its Google account needs a sign-in (./install module login whatsapp --number {n})",
+    "failed": "the last import failed (download or parse; daily-<date>.log)",
+    "stale": "its backup on Drive is much newer than the newest imported message (daily-<date>.log)",
+}
+
+
+def whatsapp_number_problems(numbers: list[str], statuses: dict, now: float) -> list[Problem]:
+    """One problem per WhatsApp number that did not import on its last run, or has not run for a while.
+    statuses: number -> {"state", "why", "at"} (None: never ran)."""
+    out = []
+    for n in numbers:
+        st = statuses.get(n)
+        if not st:
+            out.append(Problem(f"whatsapp:{n}:never", f"WhatsApp +{n}: never imported (job whatsapp-import)"))
+            continue
+        state, why = st.get("state", ""), st.get("why", "")
+        if state != "ok":
+            msg = WA_PROBLEM.get(why if why in ("crypt14", "wrong_key") else state, WA_PROBLEM["failed"])
+            out.append(Problem(f"whatsapp:{n}:{state or 'failed'}", f"WhatsApp +{n}: " + msg.format(n=n)))
+        elif now - float(st.get("at") or 0) > FRESHNESS_H["whatsapp"] * H:
+            out.append(Problem(f"whatsapp:{n}:old", f"WhatsApp +{n}: not imported in {FRESHNESS_H['whatsapp']}h"))
+    return out
+
+
+def whatsapp_statuses(home: str) -> dict:
+    out = {}
+    for path in glob.glob(f"{home}/.status.*.json"):
+        n = os.path.basename(path)[len(".status."):-len(".json")]
+        st = load_json(path)
+        if re.fullmatch(r"\d{6,15}", n) and isinstance(st, dict):
+            out[n] = st
+    return out
+
+
 def graph_query(q: str) -> subprocess.CompletedProcess:
     """One read query on the graph (Memgraph), credentials read inside its container (never on argv)."""
     return sh(["docker", "exec", f"{PROJECT}-memgraph-1", "sh", "-c",
@@ -640,6 +682,10 @@ def check_freshness(now: float, ctx: dict) -> list[Problem]:
     if p:
         p.msg += " (phone's Google Drive backup or the importer)"
         out.append(p)
+    if WHATSAPP_HOME:
+        statuses = whatsapp_statuses(WHATSAPP_HOME)
+        numbers = settings.get("WHATSAPP_NUMBERS", "").split() or sorted(statuses)
+        out += whatsapp_number_problems(numbers, statuses, now)
     cal = f"{LIVE}/data/calendar-events.jsonl"
     out.append(age_problem("calendar", "calendar export",
                            os.path.getmtime(cal) if os.path.exists(cal) else None, now))

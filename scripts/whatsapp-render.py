@@ -7,7 +7,9 @@ structure/format as the Telegram backup (telegram-backup/bin/build-vault.py):
   <vault>/WhatsApp/<slug>/<slug> (YYYY).md   (per-year files; chats over the threshold — e.g. a long family chat)
   <vault>/WhatsApp/+<number>/<slug>/…        (chats of every OTHER WhatsApp account than --primary,
                                              so the same partner on two numbers never collides and
-                                             the primary account's paths/links stay unchanged)
+                                             the primary account's paths/links stay unchanged;
+                                             their media keys are <prefix>/+<number>/…, as
+                                             scripts/whatsapp-import.sh uploads them)
 
 slug = chat name with spaces→underscores. Notes are OLDEST-FIRST with YAML frontmatter, blocks of
 `**YYYY-MM-DD HH:MM · Sender**` and `![label](S3-url)` media embeds. Number-only senders/chat titles
@@ -143,10 +145,11 @@ def media_rel(path: str) -> str:
     return p.rsplit("/", 1)[-1]
 
 
-def media_url(path: str, base: str) -> str:
+def media_url(path: str, base: str, sub: str = "") -> str:
+    """The link of a media file; `sub` is the account folder ('' for the primary, '+<number>')."""
     if not path:
         return ""
-    rel = media_rel(path)
+    rel = f"{sub}/{media_rel(path)}" if sub else media_rel(path)
     if PROXY_MODE:
         key = unicodedata.normalize("NFC", f"{MEDIA_KEY_PREFIX}/{rel}")
         return f"{MEDIA_PROXY_BASE}/m/{urllib.parse.quote(key)}?t={media_token(key)}"
@@ -194,9 +197,11 @@ def account_dir(account: str, primary: str) -> str:
     return "" if not account or account == primary else f"+{account}"
 
 
-def records_from(obj: dict, media_base: str = "", contacts: dict | None = None, account: str = ""):
+def records_from(obj: dict, media_base: str = "", contacts: dict | None = None, account: str = "",
+                 primary: str = ""):
     """Yield normalized message records grouped later by chat. chat=display name (enriched)."""
     contacts = contacts or {}
+    sub = account_dir(account, primary)                     # where its media is in the store, as its notes
     for jid, chat in obj.items():
         if not isinstance(chat, dict):
             continue
@@ -214,7 +219,7 @@ def records_from(obj: dict, media_base: str = "", contacts: dict | None = None, 
             rel = media_rel(mpath) if media else ""
             fn = rel.rsplit("/", 1)[-1] if rel else ""
             ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
-            url = media_url(mpath, media_base) if media else ""
+            url = media_url(mpath, media_base, sub) if media else ""
             yield {
                 "account": account,
                 "jid": jid,
@@ -417,7 +422,7 @@ def prune_orphans(kept_slugs: set[str], base: str | None = None) -> int:
     return removed
 
 
-def load_inputs(paths: list[str], media_base: str, contacts: dict) -> list[dict]:
+def load_inputs(paths: list[str], media_base: str, contacts: dict, primary: str = "") -> list[dict]:
     """Load every result(.<number>).json; records carry their account. Messages are unique per
     (account, chat jid, key id) — a repeated key (e.g. the same file passed twice) is dropped."""
     files: list[str] = []
@@ -434,7 +439,7 @@ def load_inputs(paths: list[str], media_base: str, contacts: dict) -> list[dict]
         except (OSError, json.JSONDecodeError) as e:
             print(f"  ✗ {fp}: {e}", file=sys.stderr)
             continue
-        recs += list(records_from(obj, media_base, contacts, account_of(fp)))
+        recs += list(records_from(obj, media_base, contacts, account_of(fp), primary))
     seen, out = set(), []
     for r in recs:
         k = (r["account"], r["jid"], r.get("key_id") or r["msg_id"])
@@ -460,11 +465,11 @@ def main() -> None:
     args = ap.parse_args()
 
     contacts = load_contacts(args.contacts)
-    recs = load_inputs(args.inputs, args.media_base_url, contacts)
+    primary = args.primary or next((account_of(p) for p in args.inputs if account_of(p)), "")
+    recs = load_inputs(args.inputs, args.media_base_url, contacts, primary)
     if not recs:
         sys.exit("no messages parsed (check the wtsexporter JSON path/schema)")
 
-    primary = args.primary or next((account_of(p) for p in args.inputs if account_of(p)), "")
     by_chat: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in recs:
         # group by destination folder slug, NOT by r["jid"]: a contact with multiple numbers

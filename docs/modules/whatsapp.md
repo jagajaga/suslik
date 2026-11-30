@@ -25,9 +25,59 @@ docker exec <project>-scheduler-1 python3 stack/scheduler/scheduler.py --once wh
 ```
 
 Settings (`config/instance.env`): `WHATSAPP_BACKUP_EMAIL`, `WHATSAPP_NUMBERS` (digits with the
-country code; several numbers separated by spaces, the first is the primary and the others
-render under `WhatsApp/+<number>/`). Each phone has its own key:
-`./install secret WHATSAPP_DECRYPTION_KEY_<number>`; `WHATSAPP_DECRYPTION_KEY` is the default.
+country code; several numbers separated by spaces, the first is the primary). Each phone has its
+own key: `./install secret WHATSAPP_DECRYPTION_KEY_<number>`; `WHATSAPP_DECRYPTION_KEY` is the
+default. More than one phone, or a backup in another Google account: next section.
+
+## Several numbers and Google accounts
+
+Each number in `WHATSAPP_NUMBERS` is imported on its own. Per number, all optional:
+
+| Setting or secret | Default | What |
+|---|---|---|
+| `WHATSAPP_BACKUP_EMAIL_<number>` | `WHATSAPP_BACKUP_EMAIL` | the Google account this phone backs up to |
+| `WHATSAPP_APP_<number>=business` | the ordinary app | the number is a WhatsApp Business account |
+| `WHATSAPP_DECRYPTION_KEY_<number>` (a secret) | `WHATSAPP_DECRYPTION_KEY` | this phone's 64-digit key |
+| `WHATSAPP_STALE_HOURS_<number>` | `WHATSAPP_STALE_HOURS` | the freshness limit (0: off) |
+
+Adding a phone whose backup is in another Google account:
+
+```
+# config/instance.env
+WHATSAPP_NUMBERS=15550100199 15550100143
+WHATSAPP_BACKUP_EMAIL_15550100143=other.account@example.org
+WHATSAPP_APP_15550100143=business          # only for a WhatsApp Business number
+
+./install secret WHATSAPP_DECRYPTION_KEY_15550100143
+./install module login whatsapp --number 15550100143    # signs in to that number's Google account
+./install doctor whatsapp
+```
+
+- **Sign-in per Google account.** The token of an account is `WHATSAPP_DATA_DIR/tokens/<email>_master.txt`,
+  as before, so numbers that share an account share one sign-in, and a single-account setup keeps
+  its token and paths unchanged. `./install module login whatsapp` without `--number` signs in the
+  default account; the apps' sign-in does too. (A host with its own `whatsapp.env` instead:
+  `whatsapp-importer/remint-token.sh <number>`.)
+- **Nothing collides.** The primary's chats stay at `vault/WhatsApp/<chat>/`, its media at
+  `WhatsApp/media/` in the store. Another number's chats render under `vault/WhatsApp/+<number>/`
+  and its media under `WhatsApp/media/+<number>/` (two phones both have an `IMG-…-WA0000.jpg`).
+  In the graph the same partner stays one namespace (`wa_<partner>`); each number's chat with them
+  has its own watermark and its episodes are named `WhatsApp +<number> · <chat> · <day>`. A group
+  that several of your numbers are in is fed once: from the primary's copy when it has one.
+- **One number failing does not stop the others.** The job goes on with the next number and renders
+  what it has; its result is written per number to `WHATSAPP_DATA_DIR/.status.<number>.json`, and
+  the health monitor reports a problem per number: no key, a backup without a 64-digit key
+  (crypt14), a key that does not open the backup, no Google sign-in or a revoked one, a failed
+  download, a backup newer than what was imported, or no import for 72 hours. A number you do not
+  want imported: take it out of `WHATSAPP_NUMBERS` (or `scripts/healthcheck.py --silence <key>`).
+- **A number without its own key** is tried with the default key; when that does not open its
+  backup, it is reported as needing its own key, not as a failed download.
+- **WhatsApp Business** is a separate Android app (`com.whatsapp.w4b`), and the downloader (`wabdd`)
+  asks Google for the ordinary app's backups only. `WHATSAPP_APP_<number>=business` makes it ask as
+  the Business app instead; everything after the download is the same. Not proven: no real Business
+  backup has been downloaded this way. When Google refuses, that number reports a sign-in problem
+  and the others go on; a Business number's "Export chat" files can always be imported by hand
+  (below).
 
 ### The Google sign-in (needs you; not proven by the test)
 
@@ -60,8 +110,7 @@ The import cleans up old notes and chat folders under `vault/WhatsApp/`, but onl
 that start like its own notes. One other file keeps a whole old folder, so old text can stay.
 Your own notes that start differently stay, and so do the export adapter's. **A note of the
 import that you edited can still be deleted or replaced**: see "Read-only, and what is deleted"
-in docs/VAULT_FORMAT.md. WhatsApp notes are searched by the assistant but are not
-fed into the knowledge graph yet.
+in docs/VAULT_FORMAT.md. Job `whatsapp-graph` feeds the notes into the knowledge graph.
 
 ## Checked by the install test (`E2E_FULL=1`)
 
@@ -77,7 +126,8 @@ nothing; the unmodified job fails for lack of a Google sign-in and `./install do
 whatsapp` says so.
 
 **Not checked — needs a real backup and account:** the Google sign-in, the download and its
-retries, a backup with `.mcrypt1`-encrypted media, several numbers, the freshness guard
+retries, a backup with `.mcrypt1`-encrypted media, several numbers in several Google accounts, a
+WhatsApp Business backup, the freshness guard
 against Drive's timestamp, a real database's full schema (group chats, calls, reactions).
 
 ## Without a backup key

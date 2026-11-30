@@ -420,3 +420,28 @@ def test_maps_upload_not_in_the_graph_after_six_hours_and_a_failed_run():
     assert hc.maps_graph_problems([], done, failed + ok, now) == []      # only the last run counts
     assert [p.key for p in hc.maps_graph_problems([], done, ok + ["aborted: 5 episodes failed in a row"], now)] == [
         "maps-graph:failed"]
+
+
+# ---------------- WhatsApp: one problem per number (scripts/whatsapp-import.sh writes .status.<number>.json)
+def test_whatsapp_numbers_report_each_their_own_problem():
+    now = 1_800_000_000
+    st = {"15550100199": {"state": "ok", "why": "", "at": now - 3600},
+          "15550100143": {"state": "needs_key", "why": "crypt14", "at": now - 3600},
+          "15550100144": {"state": "needs_key", "why": "no_key", "at": now - 3600},
+          "15550100145": {"state": "signin", "why": "no_signin", "at": now - 3600},
+          "15550100146": {"state": "ok", "why": "", "at": now - 100 * 3600}}
+    numbers = list(st) + ["15550100147"]
+    got = {p.key: p.msg for p in hc.whatsapp_number_problems(numbers, st, now)}
+    assert set(got) == {"whatsapp:15550100143:needs_key", "whatsapp:15550100144:needs_key",
+                        "whatsapp:15550100145:signin", "whatsapp:15550100146:old", "whatsapp:15550100147:never"}
+    assert "64-digit key" in got["whatsapp:15550100143:needs_key"] and "end-to-end" in got["whatsapp:15550100143:needs_key"]
+    assert "./install secret WHATSAPP_DECRYPTION_KEY_15550100144" in got["whatsapp:15550100144:needs_key"]
+    assert "--number 15550100145" in got["whatsapp:15550100145:signin"]
+    assert all(hc.KEY_MODULE[next(k for k in hc.KEY_MODULE if key.startswith(k))] == "whatsapp" for key in got)
+
+
+def test_whatsapp_statuses_read_only_number_files(tmp_path):
+    (tmp_path / ".status.15550100199.json").write_text('{"state": "ok", "why": "", "at": 1}')
+    (tmp_path / ".status.junk.json").write_text('{"state": "ok"}')
+    (tmp_path / ".status.15550100143.json").write_text("not json")
+    assert hc.whatsapp_statuses(str(tmp_path)) == {"15550100199": {"state": "ok", "why": "", "at": 1}, "15550100143": {}}

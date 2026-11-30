@@ -10,7 +10,8 @@
     ./install module list            modules, whether each is on, and what it needs
     ./install module add NAME        switch a module on (asks for what it needs)
     ./install module remove NAME     switch it off (its data stays)
-    ./install module login NAME      the interactive sign-in a module needs (telegram, google)
+    ./install module login NAME      the interactive sign-in a module needs (telegram, google;
+                                     whatsapp --number N: the Google account of another number)
     ./install doctor [NAME]          check the installation, or one module
     ./install secret KEY             set one secret (typed hidden) and apply it
     ./install auth local|domain      change how the web panel is reached
@@ -1556,12 +1557,29 @@ def suslik_login(settings: dict[str, str]) -> int:
     return 0
 
 
+def whatsapp_login_number(args: list[str]) -> str:
+    """`./install module login whatsapp [--number N]`: the number whose Google account to sign in ('' = the default)."""
+    if not args:
+        return ""
+    if len(args) == 2 and args[0] == "--number" and re.fullmatch(r"\d{7,15}", args[1]):
+        return args[1]
+    raise Stop("usage: ./install module login whatsapp [--number <digits with the country code>]")
+
+
+def whatsapp_email(settings: dict[str, str], number: str = "") -> str:
+    """The Google account a number backs up to: WHATSAPP_BACKUP_EMAIL_<number>, else WHATSAPP_BACKUP_EMAIL."""
+    return (settings.get(f"WHATSAPP_BACKUP_EMAIL_{number}") if number else "") or settings.get("WHATSAPP_BACKUP_EMAIL", "")
+
+
 def module_login(name: str, settings: dict[str, str]) -> int:
     project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
     if name == "whatsapp":
-        email = settings.get("WHATSAPP_BACKUP_EMAIL", "")
+        number = whatsapp_login_number(sys.argv[4:])
+        email = whatsapp_email(settings, number)
         if not email:
             raise Stop("set WHATSAPP_BACKUP_EMAIL in config/instance.env first (./install module add whatsapp asks for it)")
+        if number:
+            say(f"WhatsApp +{number} backs up to {email}.")
         take_ownership(settings)
         say("Signing the importer in to the Google account that holds the WhatsApp backup. Google has no\n"
             "ordinary consent screen for this storage: the tool prints the steps (sign in in a browser, copy\n"
@@ -1809,6 +1827,14 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
                      "the importer's data directory exists", "./install")
         ok &= _check(bool(email) and os.path.exists(os.path.join(wa, "tokens", f"{email}_master.txt")),
                      "the importer is signed in to that Google account", "./install module login whatsapp")
+        names = {l.split("=", 1)[0] for l in keys.splitlines() if "=" in l}
+        for n in settings.get("WHATSAPP_NUMBERS", "").split()[1:]:     # the other numbers: their own key and account
+            ok &= _check(f"WHATSAPP_DECRYPTION_KEY_{n}" in names, f"+{n} has its own 64-digit key",
+                         f"./install secret WHATSAPP_DECRYPTION_KEY_{n}")
+            acct = whatsapp_email(settings, n)
+            ok &= _check(os.path.exists(os.path.join(wa, "tokens", f"{acct}_master.txt")),
+                         f"+{n}: the importer is signed in to its Google account",
+                         f"./install module login whatsapp --number {n}")
         ok &= _check(own_image_here("whatsapp-importer"), "importer image is here",
                      f"scripts/stack {'pull' if settings.get('IMAGE_SOURCE', 'build') == 'pull' else 'build'} whatsapp-importer")
     elif name == "meetings":

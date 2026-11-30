@@ -57,6 +57,7 @@ class WaChat:
     chat_id: str = ""
     kind: str = "unknown"
     messages: list = None
+    account: str = ""          # another WhatsApp number of the owner's (its notes are under +<number>/)
 
 
 # --------------------------- host side: meta (group sizes + phone -> person) ---------------------------
@@ -169,12 +170,33 @@ def load_meta(path) -> dict | None:
 # --------------------------- notes ---------------------------
 
 def discover_chats(wa_dir) -> list[WaChat]:
-    out = []
+    """The primary number's chats (WhatsApp/<chat>/), then each other number's (WhatsApp/+<number>/<chat>/,
+    dir_name "+<number>/<chat>")."""
+    out, others = [], []
     for d in sorted(p for p in Path(wa_dir).iterdir() if p.is_dir()):
+        if re.fullmatch(r"\+\d{6,15}", d.name):
+            others.append(d)
+            continue
         mds = sorted(str(m) for m in d.glob("*.md"))
         if mds:
             out.append(WaChat(dir_name=d.name, paths=mds))
+    for acc in others:
+        for d in sorted(p for p in acc.iterdir() if p.is_dir()):
+            mds = sorted(str(m) for m in d.glob("*.md"))
+            if mds:
+                out.append(WaChat(dir_name=f"{acc.name}/{d.name}", paths=mds, account=acc.name[1:]))
     return out
+
+
+def chat_key(c: WaChat) -> str:
+    """The watermark key: the chat id; another number's chat with the same partner has its own."""
+    key = c.chat_id or c.dir_name
+    return f"+{c.account}/{key}" if c.account else key
+
+
+def source_of(c: WaChat) -> str:
+    """Episodes of another number are named "WhatsApp +<number> · …"."""
+    return f"WhatsApp +{c.account}" if c.account else "WhatsApp"
 
 
 def parse_chat(ref: WaChat) -> WaChat:
@@ -332,20 +354,24 @@ def main(argv=None, env=None, sink=None):
     left_out, todo = [], {}            # todo: month -> [chat index]
     plan = []                          # (WaChat ref, key)
     sent_before = 0                    # dry run: episodes already in the graph
+    groups_seen = set()                # a group several of the owner's numbers are in is fed once
     for ref in chats:
-        c = parse_chat(WaChat(dir_name=ref.dir_name, paths=ref.paths))
+        c = parse_chat(WaChat(dir_name=ref.dir_name, paths=ref.paths, account=ref.account))
         if c.kind != "private":
             ok, n = group_verdict(c, meta, max_members)
             if not ok:
                 left_out.append(f"{c.name} ({n if n is not None else 'unknown'})")
                 continue
-        key = c.chat_id or c.dir_name
+            if c.chat_id and c.chat_id in groups_seen:
+                continue
+            groups_seen.add(c.chat_id)
+        key = chat_key(c)
         eps = F.build_episodes(c.name, c.messages, since=since, until=until, max_msgs=max_msgs,
                                ingested_days=F.load_dayset(state, key), day_upto=F.load_dayupto(state, key),
-                               source="WhatsApp")
+                               source=source_of(c))
         if args.dry_run:               # what of this chat is in the graph already (memory_import.py's "done")
             sent_before += max(0, len(F.build_episodes(c.name, c.messages, since=since, until=until, max_msgs=max_msgs,
-                                                       source="WhatsApp")) - len(eps))
+                                                       source=source_of(c))) - len(eps))
         months = {e.day[:7] for e in eps}
         if months:
             plan.append((ref, key))
@@ -371,7 +397,7 @@ def main(argv=None, env=None, sink=None):
                 if stopped:
                     raise F._StopGraceful()
                 ref, key = plan[idx]
-                c = parse_chat(WaChat(dir_name=ref.dir_name, paths=ref.paths))
+                c = parse_chat(WaChat(dir_name=ref.dir_name, paths=ref.paths, account=ref.account))
                 gid, line, msgs, mode = ground(c, meta, self_name)
                 if not args.dry_run:
                     held = F.namespace_lock(lock_dir, gid)
@@ -387,7 +413,7 @@ def main(argv=None, env=None, sink=None):
                 eps = F.build_episodes(c.name, msgs, since=max(lo, since) if since else lo,
                                        until=min(datetime.fromtimestamp(hi, timezone.utc), until) if until
                                        else datetime.fromtimestamp(hi, timezone.utc),
-                                       max_msgs=max_msgs, ingested_days=ingested, day_upto=upto, source="WhatsApp")
+                                       max_msgs=max_msgs, ingested_days=ingested, day_upto=upto, source=source_of(c))
                 room = []
                 for e in eps:
                     if args.max_episodes is not None and planned >= args.max_episodes:

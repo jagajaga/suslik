@@ -910,3 +910,22 @@ def test_the_import_still_prunes_once_and_checks_for_other_files():
     code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     assert sum("scripts/whatsapp-render.py" in line and " --prune " in line for line in code) == 1
     assert """NON_MD="$(find "$VAULT_WA" -type f ! -name '*.md' 2>/dev/null | head -5)\"""" in text
+
+
+def test_another_numbers_media_links_carry_its_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(wr, "PROXY_MODE", False)
+    path = "/wa/backups/1/Media/WhatsApp Images/IMG-20200312-WA0000.jpg"
+    assert wr.media_url(path, S3) == S3 + "/WhatsApp%20Images/IMG-20200312-WA0000.jpg"          # the primary: unchanged
+    assert wr.media_url(path, S3, "+12025550143") == S3 + "/%2B12025550143/WhatsApp%20Images/IMG-20200312-WA0000.jpg"
+    m = {"from_me": False, "timestamp": TS, "media": True, "data": path, "mime": "image/jpeg", "key_id": "M"}
+    obj = {"1@s.whatsapp.net": {"name": "Ann", "messages": {"1": m}}}
+    mine = next(wr.records_from(obj, S3, {}, "79005550101", "79005550101"))
+    other = next(wr.records_from(obj, S3, {}, "12025550143", "79005550101"))
+    assert "%2B" not in mine["media_url"] and "/%2B12025550143/" in other["media_url"]
+
+
+def test_the_import_uploads_another_numbers_media_to_its_folder():
+    with open(os.path.join(_ROOT, "scripts", "whatsapp-import.sh"), encoding="utf-8") as f:
+        src = f.read()
+    assert 'DEST="$S3_MEDIA"; [ "$N" = "$PRIMARY" ] || DEST="$S3_MEDIA/+$N"' in src
+    assert src.count('"$MD" "$DEST"') == 2 and '"$MD" "$S3_MEDIA"' not in src

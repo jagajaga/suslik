@@ -208,3 +208,20 @@ def test_phone_people_follow_merges_and_prefer_the_roster_name(tmp_path):
         "79990001122": {"name": "Ilya Bobrikov", "tg": "100000776", "person": "p_1"},
         "79005550171": {"name": "Anna Petrova", "tg": None, "person": "p_3"},
     }
+
+
+def test_another_number_keeps_its_own_watermark_names_its_episodes_and_a_shared_group_goes_once(tmp_path):
+    wa, env = _setup(tmp_path)
+    other = wa / "+15550100143"
+    _note(other, "Ilya", "Илюха", "79990001122", "private", [("2026-11-05 12:00", "Илюха", "это с рабочего номера")])
+    _note(other, "Dacha", "Dacha", "111-222", "group", [("2026-09-10 12:00", "79005550171", "кто привезёт уголь")])
+    sink = FakeSink()
+    assert W.main(["--all"], env=env, sink=sink) == 0
+    names = [c["name"] for c in sink.calls]
+    # same day, same partner: both numbers' chats are sent (separate watermarks), in the partner's one namespace
+    assert "WhatsApp · Илюха · 2026-11-05" in names and "WhatsApp +15550100143 · Илюха · 2026-11-05" in names
+    assert {c["group_id"] for c in sink.calls if "+15550100143" in c["name"]} == {"wa_79990001122"}
+    assert sum(1 for n in names if "Dacha" in n) == 1                    # the group is fed once, from the primary
+    again = FakeSink()
+    W.main(["--all"], env=env, sink=again)
+    assert again.calls == []

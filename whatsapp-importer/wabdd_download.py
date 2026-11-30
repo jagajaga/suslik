@@ -7,17 +7,35 @@ numbers/devices) — which can't run headless. This monkeypatches inquirer.promp
 the backup whose label contains WHATSAPP_BACKUP_NAME (a phone-number substring), so the import is
 repeatable and scriptable. LIST_ONLY=1 just prints the available backups and exits.
 
+WHATSAPP_APP=business: the number is a WhatsApp Business account. wabdd asks Google for the ordinary
+app's (com.whatsapp) backups only; this asks as the Business app (com.whatsapp.w4b) instead. Unproven
+against a real Business backup (docs/modules/whatsapp.md).
+
 All real CLI args (--token-file, --output, --decryption-key-file, --exclude, …) pass straight
 through to the wrapped `wabdd download` command.
 """
 import os
 import sys
 
+import gpsoauth
 import inquirer
 from wabdd.commands.download import download
 
 WANT = os.environ.get("WHATSAPP_BACKUP_NAME", "").strip()
 LIST_ONLY = os.environ.get("LIST_ONLY") == "1"
+APPS = {"": "com.whatsapp", "business": "com.whatsapp.w4b"}
+
+
+def ask_as(app: str, perform=None):
+    """gpsoauth's auth request, asking for `app`'s backups instead of the ordinary app's. wabdd's
+    gpsoauth_helper builds the request inline with app=com.whatsapp; anything else is left alone."""
+    perform = perform or gpsoauth._perform_auth_request
+
+    def _perform(data, proxies=None):
+        if data.get("app") == APPS[""] and "drive.appdata" in str(data.get("service", "")):
+            data = {**data, "app": app}
+        return perform(data, proxies)
+    return _perform
 
 
 def _norm_choice(c):
@@ -51,6 +69,11 @@ def _auto_select(questions, *a, **k):
 
 
 inquirer.prompt = _auto_select
+_app = os.environ.get("WHATSAPP_APP", "").strip()
+if _app not in APPS:
+    sys.exit(f"WHATSAPP_APP must be empty or business, not {_app!r}")
+if _app:
+    gpsoauth._perform_auth_request = ask_as(APPS[_app])
 
 if __name__ == "__main__":
     download.main(sys.argv[1:], standalone_mode=False)

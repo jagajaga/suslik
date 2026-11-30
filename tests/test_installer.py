@@ -967,3 +967,14 @@ def test_required_secrets_follow_the_installation(settings, required):
     got = ins.required_secrets(settings)
     assert set(got) == required
     assert "TELEGRAM_BOT_TOKEN" not in got and "UPLOAD_TOKEN" not in got
+
+
+def test_whatsapp_login_takes_a_number_and_its_own_google_account():
+    s = {"WHATSAPP_BACKUP_EMAIL": "a@example.org", "WHATSAPP_BACKUP_EMAIL_15550100143": "b@example.org"}
+    assert ins.whatsapp_login_number([]) == "" and ins.whatsapp_login_number(["--number", "15550100143"]) == "15550100143"
+    for bad in (["--number"], ["--number", "+1555"], ["15550100143"]):
+        with pytest.raises(ins.Stop):
+            ins.whatsapp_login_number(bad)
+    assert ins.whatsapp_email(s) == "a@example.org"                       # the default: unchanged
+    assert ins.whatsapp_email(s, "15550100143") == "b@example.org"
+    assert ins.whatsapp_email(s, "15550100199") == "a@example.org"        # no own account: the default
