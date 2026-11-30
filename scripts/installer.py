@@ -1549,7 +1549,7 @@ def suslik_login(settings: dict[str, str]) -> int:
         raise Stop("the Suslik server did not make a pairing code (is it running? ./install status)")
     origin = f"https://{host}"
     left = max(0, expires - int(time.time())) // 60
-    when = time.strftime("%H:%M", time.localtime(expires))
+    when = time.strftime("%H:%M %Z", time.localtime(expires)).strip()      # the server's zone, said
     say(f"Pair an app with this server (one use per device, valid until {when}; about {left} minutes):\n"
         f"  Open on the phone:  {origin}/pair?code={code}\n"
         f"  App link:           suslik://pair?server={urllib.parse.quote(origin, safe='')}&code={code}\n"

@@ -380,16 +380,18 @@ const STRIP_HEIGHT = 160;
 // midpoint (margin x1.28 at 360, x1.43 at 768, x1.62 at 1280, x1.77 at 1920 on either side).
 const MEDIAN_LIMIT = 2;
 const MEAN_LIMIT = { 360: 2.33, 768: 3.03, 1280: 3.98, 1920: 4.97 };
+const TALL = { 360: 320, 768: 120, 1280: 0, 1920: 0 };
 
 test('background has no banding', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
   for (const width of WIDTHS) {
-    // The claim is long: at 360 the footer runs into the bottom 160 px of a phone-height viewport, so the
-    // viewport is made tall enough for the strip to be bare background.
-    const { context, page } = await frozenBackground(browser, width, width === 360 ? 240 : 0);
+    // The claim is long: at 360 and 768 the footer runs into the bottom 160 px of a phone-height viewport, so the
+    // viewport is made tall enough for the strip to be bare background. The first card's line about the
+    // API key took the footer to 883 px at 360 (past a 240 px extra's strip at 860) and 778 px at 768.
+    const { context, page } = await frozenBackground(browser, width, TALL[width]);
     // The background is drawn by WebGL, not the canvas-2D fallback.
     expect(await page.locator('canvas').evaluate((c) => c.getContext('2d') === null)).toBe(true);
-    const height = viewport(width).height + (width === 360 ? 240 : 0);
+    const height = viewport(width).height + TALL[width];
     const strip = { x: 0, y: height - STRIP_HEIGHT, width, height: STRIP_HEIGHT };
     const below = await page.locator('footer').evaluate((f) => f.getBoundingClientRect().bottom);
     expect(below, 'nothing drawn over the strip').toBeLessThan(strip.y);

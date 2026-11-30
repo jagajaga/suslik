@@ -40,9 +40,9 @@
 <ul class="tiles">
 <li><h3>A server</h3><p>Linux, 2&nbsp;CPUs, 4&nbsp;GB of memory, 20&nbsp;GB of disk. 8&nbsp;GB is comfortable. A Mac with macOS&nbsp;26 can run it too.</p></li>
 <li><h3>No domain</h3><p>Setup gives your server an HTTPS address of its own. Your own domain is optional.</p></li>
-<li><h3>An AI key</h3><p>One Anthropic or OpenAI key. Or a model you run yourself, on any OpenAI-compatible endpoint.</p></li>
+<li><h3>An AI key</h3><p>A paid API key from Anthropic or OpenAI, billed by use. A Claude subscription alone is not enough.</p></li>
 </ul>
-<p class="note">Memory of facts (the graph) needs an Anthropic or OpenAI key and about 4&nbsp;GB of memory. A Claude subscription alone has no key for it.</p>
+<p class="note">Memory of facts (the graph) also needs about 4&nbsp;GB of memory.</p>
 </section>
 
 <section class="card" id="install" aria-labelledby="install-h">
@@ -73,7 +73,7 @@
 <details><summary>What does it cost?</summary><p>The software is free. You pay for your server and for what you use at your AI provider.</p></details>
 <details><summary>Is it ready?</summary><p>Not quite. The core installs and runs from scratch. Most modules are experimental, and each one says what has been tested.</p></details>
 <details><summary>Can I read what it stores?</summary><p>Yes. Everything it imports or writes is a Markdown file in one folder, and it outlives this software.</p></details>
-<details><summary>Can I run it without a cloud AI?</summary><p>Yes. Point it at a model you run yourself, on any OpenAI-compatible endpoint that supports tool calls.</p></details>
+<details><summary>Can I run it without a cloud AI?</summary><p>Not from the setup page: it needs a paid Anthropic or OpenAI API key. Installing by hand, you can point the assistant at a model you run yourself, as the install guide describes; memory of facts still needs a key.</p></details>
 <details><summary>Does it need Telegram?</summary><p>No. The apps are enough. Telegram is an extra.</p></details>
 <details><summary>Where is the source?</summary><p>On <a href="https://github.com/jagajaga/suslik">GitHub</a>: the server, the setup page and the install guide.</p></details>
 </section>

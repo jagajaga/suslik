@@ -13,7 +13,7 @@ Risks: [SECURITY.md](SECURITY.md).
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
 | Telegram (optional) | a bot token: message @BotFather, `/newbot`, copy the token. Without one you use the Suslik apps only |
-| Model | one of: an Anthropic key; an OpenAI key; an OpenAI-compatible endpoint of your own. The knowledge graph needs an Anthropic or OpenAI key to read facts out of notes, and about 3.8 GB of memory (a 4 GB machine) for its embedder, which runs on this machine; a subscription with neither key leaves it off (the README says which key does what) |
+| Model | a paid API key from Anthropic or OpenAI (billed by use). A Claude subscription alone is not enough. The knowledge graph needs an Anthropic or OpenAI key to read facts out of notes, and about 3.8 GB of memory (a 4 GB machine) for its embedder, which runs on this machine; a subscription with neither key leaves it off (the README says which key does what) |
 
 ```
 git clone <repository> suslik && cd suslik
@@ -78,6 +78,8 @@ the gateway config are kept, unchanged containers are not recreated. Use it afte
 or to change an answer.
 
 ### A local model instead of a provider
+
+Advanced, by hand only: the setup page and the apps assume a provider's key.
 
 ```
 BOT_MODEL=local/<model id>

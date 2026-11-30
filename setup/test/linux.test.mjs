@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linuxCardModel, linuxCommand, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
+import { LINUX_REACHABLE, linuxCardModel, linuxCommand, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
 import '../src/prerelease.js';
 import { macModel, renderMac } from '../src/mac.js';
 
@@ -45,6 +45,16 @@ test('the card shows the build checksum and sends the pasted address', () => {
   kids[0].onInput('https://203-0-113-7.sslip.io');
   assert.deepEqual(sent, [{ kind: 'setLinuxServer', text: 'https://203-0-113-7.sslip.io' }]);
   assert.deepEqual(linuxServerEvent('x'), { kind: 'setLinuxServer', text: 'x' });
+});
+
+test('the card says, before the command, that the machine must be reachable on 80 and 443', () => {
+  // a fresh install behind NAT ran the command first and learnt it from the failure (30 Nov)
+  const deps = { card: (title, body) => ({ title, body }), message: (t, tone) => ({ message: t, tone }), codeBlock: (t, id) => ({ code: t, id }),
+    field: (o) => ({ field: o.testid }), emit() {} };
+  const body = renderLinux(linuxCardModel(rel, CODE), deps).body.filter(Boolean);
+  const said = body.findIndex((b) => b.message === LINUX_REACHABLE);
+  assert.ok(said >= 0 && said < body.findIndex((b) => b.id === 'linux-command'));
+  for (const words of ['public IP address', 'ports 80 and 443', 'SUSLIK_PUBLIC_NAME', 'AWS or Google Cloud']) assert.ok(LINUX_REACHABLE.includes(words), words);
 });
 
 test('the answers go once, when the server asks for them', () => {

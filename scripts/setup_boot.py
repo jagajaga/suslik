@@ -162,8 +162,8 @@ def public_ipv4(run) -> str:
     ip = ipaddress.ip_address(m.group(1))
     if any(ip in net for net in NOT_PUBLIC):
         raise BootError("this machine has no public IPv4 address, so it cannot get an HTTPS certificate; "
-                        "use a server with a public address, or forward ports 80 and 443 to this one and set "
-                        "SUSLIK_PUBLIC_NAME in /etc/suslik/answers.env (docs/INSTALL.md)")
+                        "use a server with a public address, or forward ports 80 and 443 to this one and give it a "
+                        "public name, as the install guide says")
     return str(ip)
 
 

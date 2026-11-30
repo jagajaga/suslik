@@ -18,6 +18,11 @@ export function linuxCommand(info, setupCode) {
   return 'curl -fsSL https://github.com/jagajaga/suslik/releases/download/' + info.release + '/setup.sh | sudo sh -s -- ' + setupCode;
 }
 
+// Said before the command: the page and Let's Encrypt connect to the machine (setup.sh stops on a private address).
+export const LINUX_REACHABLE = 'The machine needs a public IP address, with ports 80 and 443 reachable from the internet. '
+  + 'Behind a router or a cloud\'s NAT (a home server, an AWS or Google Cloud VM), forward both ports to it and set '
+  + 'SUSLIK_PUBLIC_NAME in /etc/suslik/answers.env, as the install guide says.';
+
 // What the Linux card shows: the command, the note and the checksum of setup.sh from the build.
 export function linuxCardModel(info, setupCode) {
   return {
@@ -41,6 +46,7 @@ export function linuxStatusEvent(status, answersSent) {
 
 export function renderLinux(model, deps) {
   return deps.card('Run it on your own Linux machine', [
+    deps.message(LINUX_REACHABLE, 'note'),
     model.note ? deps.message(model.note) : null,
     deps.codeBlock(model.command, 'linux-command'),
     deps.message(model.sha256 ? 'setup.sh SHA-256, to check it before running it:' : 'setup.sh SHA-256: not available in this build', 'note'),

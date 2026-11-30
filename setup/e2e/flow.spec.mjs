@@ -394,6 +394,8 @@ test('a server that never answers: the failure panel names the wait and shows th
 async function linuxCommandShown(page, m) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  // up front, before any path is chosen
+  await expect(page.getByTestId('hero-key-needed')).toHaveText('You need a paid API key from Anthropic or OpenAI. A Claude subscription alone is not enough.');
   await page.getByTestId('path-linux').click();
 }
 
@@ -407,6 +409,8 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
   await linuxCommandShown(page, m);
   await fillAi(page);
   await page.getByTestId('linux-continue').click();
+  // said before the command, so that a machine behind NAT is not found out by a failure
+  await expect(page.getByText('The machine needs a public IP address, with ports 80 and 443 reachable')).toBeVisible();
   const command = await page.getByTestId('linux-command').innerText();
   expect(command).toMatch(/^curl -fsSL https:\/\/github\.com\/jagajaga\/suslik\/releases\/download\/v0\.0\.0-test\/setup\.sh \| sudo sh -s -- [A-Z2-7]{52}$/);
   const code = command.split(' ').at(-1);
