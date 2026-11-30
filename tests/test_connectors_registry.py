@@ -818,7 +818,7 @@ def test_an_owner_module_is_a_row_every_app_draws_after_the_catalog_with_no_swit
     # the shape the apps already draw: a connector of kind form with no way in, no field, no memory, no key
     assert row["kind"] == "form" and row["auth"] == [] and row["fields"] == [] and row["memory"] is None
     assert row["needsKeys"] == [] and row["needsSignin"] is False and row["source"] == "owner"
-    assert "installed this module yourself" in row["reads"] and "OWNER_MODULES" in row["reads"]
+    assert "installed this module on your server yourself" in row["reads"] and "OWNER_MODULES" not in row["reads"]   # plain words in the apps, no setting names
     # read-only: no route switches it
     with pytest.raises(R.Refused) as e:
         reg.set_on("linkedin", False)

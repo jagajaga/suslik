@@ -89,8 +89,8 @@ CATALOG_DIR = str(CONNECTORS_DIR / "catalog")
 PLATFORM_DIR = str(CONNECTORS_DIR / "platform")
 DESTINATIONS_DIR = str(CONNECTORS_DIR / "destinations")
 # What the apps say under one of the owner's own modules (owner_entries): why it has no switch there.
-OWNER_READS = ("You installed this module yourself: Suslik neither ships nor updates it. It is switched on the server, "
-               "in OWNER_MODULES (config/instance.env).")
+OWNER_READS = ("You installed this module on your server yourself: Suslik neither ships nor updates it. "
+               "You turn it on or off on the server.")
 RELOGIN_WAIT_S = 12 * 3600       # how long a module's failed sign-in waits for him (the LinkedIn example's BACKOFF_S)
 
 
