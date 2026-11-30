@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en" class="schemes">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Suslik is a personal assistant that runs on your own server and remembers your chats, mail, calendar and notes.">
+<title>Suslik: a personal assistant on your own server</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<img class="mascot" src="{{MASCOT}}" alt="" aria-hidden="true" width="437" height="559" decoding="async">
+<main class="page">
+
+<section class="card hero" aria-labelledby="top">
+<h1 id="top">Suslik</h1>
+<p>A personal assistant that runs on your own server. You talk to it in the Suslik apps on iPhone, Android and Mac. It remembers your chats, mail, calendar, contacts, meetings and notes, and keeps them as files you can read.</p>
+<div class="actions">
+<a class="button" href="#apps">Get the apps</a>
+<a class="button quiet" href="#install">Install the server</a>
+</div>
+<p class="note">Pre-release. Free software under the GNU AGPL&nbsp;3.0.</p>
+</section>
+
+<section class="card" aria-labelledby="what">
+<h2 id="what">What it does</h2>
+<ul class="points">
+<li><h3>Answers only you</h3><p>Chat in the apps, or on Telegram if you like. It can search your notes, look things up on the web and write notes for you.</p></li>
+<li><h3>Remembers</h3><p>What it learns goes into a folder of plain Markdown notes (it opens in Obsidian) and a knowledge graph of people, places and events.</p></li>
+<li><h3>Brings your history in</h3><p>Optional modules import Telegram, WhatsApp, Gmail, Google Calendar and Contacts. Most of them are still experimental.</p></li>
+<li><h3>Asks first</h3><p>The defaults are the cautious ones. It sends mail drafts, not mail, and changes its own setup only with your approval.</p></li>
+</ul>
+</section>
+
+<section class="card" aria-labelledby="need">
+<h2 id="need">What you need</h2>
+<ul class="tiles">
+<li><h3>A server</h3><p>Linux, 2&nbsp;CPUs, 4&nbsp;GB of memory, 20&nbsp;GB of disk. 8&nbsp;GB is comfortable. A Mac with macOS&nbsp;26 can run it too.</p></li>
+<li><h3>No domain</h3><p>Setup gives your server an HTTPS address of its own. Your own domain is optional.</p></li>
+<li><h3>An AI key</h3><p>One Anthropic or OpenAI key. Or a model you run yourself, on any OpenAI-compatible endpoint.</p></li>
+</ul>
+<p class="note">Memory of facts (the graph) needs an Anthropic or OpenAI key and about 4&nbsp;GB of memory. A Claude subscription alone has no key for it.</p>
+</section>
+
+<section class="card" id="install" aria-labelledby="install-h">
+<h2 id="install-h">Install</h2>
+<p>The <a href="https://jagajaga.github.io/suslik/">setup page</a> does it for you: it creates a cloud server at Hetzner or DigitalOcean from your browser, or gives you one command for a Linux machine you have. It ends with a QR code that pairs your phone.</p>
+<p>Or by hand, on a Linux machine with Docker:</p>
+<pre class="code"><code><span>git clone https://github.com/jagajaga/suslik</span><span>cd suslik</span><span>./install check</span><span>./install</span></code></pre>
+<p>It asks a few questions, then builds and starts everything. That takes ten to twenty minutes, mostly downloads. On a Mac, use <b>Run Suslik on This Mac</b> in the Mac app instead.</p>
+</section>
+
+<section class="card" id="apps" aria-labelledby="apps-h">
+<h2 id="apps-h">The apps</h2>
+<ul class="apps">
+<li><a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><p>Beta, through TestFlight.</p></li>
+<li><a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><p>The newest APK.</p></li>
+<li><a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip">Mac</a><p>macOS&nbsp;26 or newer. Signed and notarized.</p></li>
+</ul>
+<p class="note">Each app connects to your own server. You pair it with the link or QR code your server gives you.</p>
+</section>
+
+<section class="card" aria-labelledby="privacy">
+<h2 id="privacy">Privacy</h2>
+<p>Your data stays on your server. There is no telemetry and nothing calls home; the author receives nothing. Your messages, and the notes the assistant pulls in to answer them, go to the AI provider you chose, or to nobody if you run your own model. If you use Telegram, Telegram sees those chats. The <a href="https://github.com/jagajaga/suslik#data-flow-and-privacy">full list</a> says who receives what, and how to avoid it.</p>
+</section>
+
+<section class="card faq" aria-labelledby="faq">
+<h2 id="faq">Questions</h2>
+<details><summary>What does it cost?</summary><p>The software is free. You pay for your server and for what you use at your AI provider.</p></details>
+<details><summary>Is it ready?</summary><p>Not quite. The core installs and runs from scratch. Most modules are experimental, and each one says what has been tested.</p></details>
+<details><summary>Can I read what it stores?</summary><p>Yes. Everything it imports or writes is a Markdown file in one folder, and it outlives this software.</p></details>
+<details><summary>Can I run it without a cloud AI?</summary><p>Yes. Point it at a model you run yourself, on any OpenAI-compatible endpoint that supports tool calls.</p></details>
+<details><summary>Does it need Telegram?</summary><p>No. The apps are enough. Telegram is an extra.</p></details>
+<details><summary>Where is the source?</summary><p>On <a href="https://github.com/jagajaga/suslik">GitHub</a>: the server, the setup page and the install guide.</p></details>
+</section>
+
+</main>
+<footer class="stamp">Suslik · <a href="https://github.com/jagajaga/suslik">Source</a> · GNU AGPL&nbsp;3.0</footer>
+</body>
+</html>

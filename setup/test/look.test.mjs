@@ -16,7 +16,7 @@ const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(?:
 
 // The knobs a component of the look offers (custom properties look.css sets on a rule other than
 // :root, such as the mascot's --fade-from): a page may turn those. Tokens (on :root) it may not.
-const KNOBS = new Set([...stripComments(LOOK).replace(/:root\s*\{[^}]*\}/, '').matchAll(/(?:^|[\s;{])(--[\w-]+)\s*:/g)].map((m) => m[1]));
+const KNOBS = new Set([...stripComments(LOOK).replace(/:root[^{]*\{[^}]*\}/g, '').matchAll(/(?:^|[\s;{])(--[\w-]+)\s*:/g)].map((m) => m[1]));
 
 /** What a page's own CSS writes that only look.css may: a list of problems, empty when it keeps to the look. */
 export function ownLook(css) {
@@ -50,9 +50,10 @@ test('look.css holds the colours, the background and THE card and button', () =>
   assert.ok(ownLook(LOOK).length > 0, 'the guard finds what look.css writes');
 });
 
-test("neither page's own CSS writes a colour, a token, or a card or button of its own", () => {
+test("no page's own CSS writes a colour, a token, or a card or button of its own", () => {
   assert.deepEqual(ownLook(readFileSync(join(repo, 'setup/style.css'), 'utf8')), [], 'setup/style.css');
   assert.deepEqual(ownLook(pairLayout()), [], 'the pairing page (suslik/src/pair-page.js LAYOUT)');
+  assert.deepEqual(ownLook(readFileSync(join(repo, 'site/style.css'), 'utf8')), [], 'the landing page (site/style.css)');
 });
 
 test('the guard catches each way of drifting', () => {

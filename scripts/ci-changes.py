@@ -36,7 +36,8 @@ pull request, not the last push; a moved file counts at its old path and its new
     code      everything else
 
 The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
-under tests/setup-e2e/ (its page job drives the page with that harness), and for the server's files the page
+under site/ (the landing page, built and tested in its page job), under tests/setup-e2e/ (its page job drives
+the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
 assets script and the server's package.json.
@@ -62,7 +63,7 @@ SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD v
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
             "scripts/dev", "Makefile", "scripts/ci-tmpfs.sh",
             ".github/workflows/setup.yml"}
-SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
+SETUP_PREFIXES = ("setup/", "site/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
                   "scripts/ci-containers.sh",
                   # the look and the mascot the page is built with, and the server's page held to the same look
                   "suslik/assets/look.css", "suslik/assets/mascot.webp", "suslik/src/pair-page.js")

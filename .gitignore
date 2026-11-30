@@ -166,3 +166,4 @@ openclaw/linkedin-mcp/
 !tests/fixtures/owner-shape/data/home/.local/state/
 # scripts/feeder-guard.sh: the host-wide feeder slots (lock files)
 .feeder-slots/
+site/dist/

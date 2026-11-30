@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The landing page's own layout. Colours, type, the background, THE card and THE button are the look
+   all of Suslik's pages share: suslik/assets/look.css, which build.mjs puts in front of this file
+   (setup/test/look.test.mjs holds this file to it: no colour, token, card or button of its own). */
+body { margin: 0; background: transparent; min-height: 100vh; }
+.page {
+  box-sizing: border-box; max-width: 46rem; margin: 0 auto; padding: 0.25rem 1rem 1rem;
+  display: flex; flex-direction: column; gap: 1rem;
+}
+.page ul { list-style: none; margin: 0; padding: 0; }
+.page h3 { color: var(--ink); }
+.note { font-size: 0.9rem; }
+.card b { color: var(--ink); font-weight: 600; }
+
+.hero h1 { font-size: clamp(2rem, 1.6rem + 1.6vw, 2.6rem); }
+.hero > p:first-of-type { font-size: 1.1rem; color: var(--ink); }
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+/* On a phone the two buttons stack, full width, as every card button does there (look.css). */
+@media (max-width: 30rem) { .actions { flex-direction: column; } }
+
+/* What it does: a list on a phone, two columns from a tablet up. */
+.points { display: grid; gap: 1.1rem 1.5rem; }
+.points li, .tiles li { display: flex; flex-direction: column; gap: 0.3rem; }
+@media (min-width: 40rem) { .points { grid-template-columns: 1fr 1fr; } }
+
+/* What you need: three tiles side by side once they fit, edged like fields. */
+.tiles { display: grid; gap: 0.75rem; }
+.tiles li { border: 1px solid var(--field-edge); border-radius: var(--radius-small); padding: 0.9rem 1rem; }
+@media (min-width: 44rem) { .tiles { grid-template-columns: repeat(3, 1fr); } }
+
+.code {
+  margin: 0; padding: 0.9rem 1rem; overflow-x: auto;
+  background: var(--grain), var(--log-fill); border: 1px solid var(--field-edge); border-radius: var(--radius-small);
+  font-family: var(--font-mono); font-size: 0.92rem; line-height: 1.55; color: var(--ink);
+}
+/* One command a line; a line that wraps hangs under its first word, so it never reads as a second command. */
+.code span { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
+/* A phone is narrower than the clone line: smaller type, and the address wraps rather than hides. */
+@media (max-width: 30rem) { .code { font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; } }
+
+/* The apps: one row of three buttons, each with its line under it; stacked on a phone. */
+.apps { display: grid; gap: 1rem; }
+.apps li { display: flex; flex-direction: column; gap: 0.45rem; }
+.apps .button { align-self: stretch; }
+.apps p { font-size: 0.9rem; }
+@media (min-width: 36rem) { .apps { grid-template-columns: repeat(3, 1fr); } }
+
+.faq details { border-top: 1px solid var(--card-edge); padding: 0.85rem 0 0; }
+.faq details + details { margin-top: -0.15rem; }
+.faq summary { cursor: pointer; font-weight: 600; line-height: 1.4; color: var(--ink); }
+.faq summary:hover { color: var(--accent-hover); }
+.faq details p { margin-top: 0.5rem; }
+
+.stamp {
+  box-sizing: border-box; max-width: 46rem; margin: 0 auto;
+  padding: 0.5rem calc(1rem + var(--card-pad) + 1px) 2rem; font-size: 0.85rem; color: var(--ink-soft);
+}

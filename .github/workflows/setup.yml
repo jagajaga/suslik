@@ -141,6 +141,8 @@ jobs:
         run: node setup/check-network.mjs
       - name: node --test setup/test/*.test.mjs
         run: node --test setup/test/*.test.mjs
+      - name: The landing page (site/) builds and passes its tests
+        run: node --test site/test/*.test.mjs && node site/build.mjs
       - name: Build suslik-setup.html
         run: node setup/build.mjs --commit "$GITHUB_SHA"
       - name: Upload suslik-setup.html
