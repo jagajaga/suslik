@@ -27,7 +27,9 @@ docker exec <project>-scheduler-1 python3 stack/scheduler/scheduler.py --once wh
 Settings (`config/instance.env`): `WHATSAPP_BACKUP_EMAIL`, `WHATSAPP_NUMBERS` (digits with the
 country code; several numbers separated by spaces, the first is the primary). Each phone has its
 own key: `./install secret WHATSAPP_DECRYPTION_KEY_<number>`; `WHATSAPP_DECRYPTION_KEY` is the
-default. More than one phone, or a backup in another Google account: next section.
+default. The apps list each further phone's key in Settings ▸ Secrets as "WhatsApp backup key
+(+<last 4 digits>)"; setting it there writes the same secret. More than one phone, or a backup in
+another Google account: next section.
 
 ## Several numbers and Google accounts
 

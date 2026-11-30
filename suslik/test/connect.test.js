@@ -335,6 +335,25 @@ test('secrets on a set-up server: keys only, a device set up with the owner code
   assert.match(r.json().message, /need the web panel/);
 });
 
+test('a further WhatsApp phone\'s own key: listed as the connector sends it, set from the app under its own name', async () => {
+  const st = baseState();
+  const name = 'WHATSAPP_DECRYPTION_KEY_15550100143';
+  st.keys[name] = { set: false, last4: null };
+  st.catalog.splice(3, 0, { key: name, label: 'WhatsApp backup key (+0143)', description: 'The 64 digits', pattern: '^ *(?:[0-9] *){64}$', hint: '64 digits', required: true });
+  const { call, owner, fake } = await setup({ st });
+  const v = (await call('GET', '/api/v1/secrets')).json();
+  const s = v.secrets.find((x) => x.key === name);
+  assert.deepEqual([s.label, s.set, s.required, s.format], ['WhatsApp backup key (+0143)', false, true, { hint: '64 digits', pattern: '^ *(?:[0-9] *){64}$' }]);
+  const key = new DeviceKey();
+  let r = await call('POST', '/api/v1/secrets/changes', changeFor(owner, key, 'device.enroll', { name: 'Pixel 9', code: totpAt(SECRET, step() + 1) }).body);
+  assert.equal(r.json().ok, true, r.body);
+  const digits = '7'.repeat(64);
+  const c = changeFor(owner, key, 'secret.set', { key: name, value: digits });
+  r = await call('POST', '/api/v1/secrets/changes', c.body);
+  assert.equal(r.json().ok, true, r.body);
+  assert.deepEqual(fake.calls.find((x) => x.path === '/v1/keys').body.changes, { [name]: digits });
+});
+
 test('nothing the apps show in Connections names a variable (UPPER_SNAKE): only the key fields carry them', () => {
   const UPPER_SNAKE = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
   const KEY_FIELDS = new Set(['key', 'needs', 'id', 'kind', 'state', 'name']);

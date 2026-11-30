@@ -1049,6 +1049,66 @@ def test_the_whatsapp_key_is_taken_as_whatsapp_shows_it(host, conn):
     assert host._secrets["WHATSAPP_DECRYPTION_KEY"] == "1234567890123456789012345678901234567890123456789012345678901234"
 
 
+# -- each further WhatsApp phone's own key, set from the apps ----------------------------------
+
+PHONES = "15550100199 15550100143 15550100144"
+
+
+def test_each_further_whatsapp_phone_has_its_own_key_in_the_catalog(host, conn):
+    host._settings.update(WHATSAPP_NUMBERS=PHONES, MODULES="suslik,auth,media,whatsapp")
+    host._secrets = {"WHATSAPP_DECRYPTION_KEY_15550100143": "2" * 64}
+    st = conn.state()
+    cat = [k for k in st["catalog"] if k["key"].startswith("WHATSAPP_DECRYPTION_KEY")]
+    assert [k["key"] for k in cat] == ["WHATSAPP_DECRYPTION_KEY", "WHATSAPP_DECRYPTION_KEY_15550100143",
+                                       "WHATSAPP_DECRYPTION_KEY_15550100144"]
+    assert [k["label"] for k in cat] == ["WhatsApp backup key", "WhatsApp backup key (+0143)", "WhatsApp backup key (+0144)"]
+    assert all(k["pattern"] == cat[0]["pattern"] and k["hint"] == "64 digits" and k["required"] for k in cat)
+    assert "15550100143" not in cat[1]["label"] + cat[1]["description"]          # only the last four digits
+    assert st["keys"]["WHATSAPP_DECRYPTION_KEY_15550100143"] == {"set": True, "last4": "2222"}
+    assert st["keys"]["WHATSAPP_DECRYPTION_KEY_15550100144"] == {"set": False, "last4": None}
+    assert "2" * 64 not in json.dumps(st)
+    assert "WHATSAPP_DECRYPTION_KEY_15550100199" not in st["keys"]                # the first phone uses the shared key
+
+
+def test_the_app_pattern_takes_the_key_as_whatsapp_shows_it_and_the_server_keeps_64_digits():
+    import re as _re
+    pattern = next(k["pattern"] for k in C.catalog({"WHATSAPP_NUMBERS": PHONES}) if k["key"].endswith("_15550100143"))
+    assert _re.match(pattern, "1" * 64) and _re.match(pattern, " ".join(["1234"] * 16))
+    assert not _re.match(pattern, "1" * 63) and not _re.match(pattern, "1" * 65) and not _re.match(pattern, "a" * 64)
+
+
+def test_a_further_phones_key_is_saved_under_its_own_name(host, conn):
+    host._settings["WHATSAPP_NUMBERS"] = PHONES
+    conn.set_keys(RID, {"WHATSAPP_DECRYPTION_KEY_15550100144": " ".join(["9876"] * 16)})
+    assert host._secrets == {"WHATSAPP_DECRYPTION_KEY_15550100144": "9876" * 16}
+    with pytest.raises(C.Refused) as e:
+        conn.set_keys("b" * 16, {"WHATSAPP_DECRYPTION_KEY_15550100143": "123"})
+    assert e.value.code == "bad_value" and "WhatsApp backup key" in e.value.args[0] and "1555" not in e.value.args[0]
+
+
+@pytest.mark.parametrize("key", ["WHATSAPP_DECRYPTION_KEY_15550100199",     # the first phone: the shared key
+                                 "WHATSAPP_DECRYPTION_KEY_15550100777",     # not one of his phones
+                                 "WHATSAPP_DECRYPTION_KEY_X"])
+def test_only_his_further_phones_keys_can_be_set(host, conn, key):
+    host._settings["WHATSAPP_NUMBERS"] = PHONES
+    with pytest.raises(C.Refused) as e:
+        conn.set_keys(RID, {key: "1" * 64})
+    assert e.value.code == "unknown_key" and host._secrets == {}
+
+
+def test_a_further_phones_key_reaches_the_importer_only():
+    """stack-init hands every WHATSAPP_DECRYPTION_KEY_<number> to the importer's own secrets file, so the next
+    import (whatsapp-importer/import.sh) reads it by the same name."""
+    init = C._load("stack_init", "scripts/stack-init.py")
+    assert all(init.WHATSAPP_KEYS.match(k) for k in C.wa_number_keys({"WHATSAPP_NUMBERS": PHONES}))
+    sh = open(os.path.join(ROOT, "whatsapp-importer", "import.sh"), encoding="utf-8").read()
+    assert 'KEYVAR="WHATSAPP_DECRYPTION_KEY_$N"' in sh
+
+
+def test_messages_name_a_further_phones_key_by_its_label():
+    assert C.human("Set WHATSAPP_DECRYPTION_KEY_15550100143 first") == "Set the WhatsApp backup key (+0143) first"
+
+
 def test_no_history_is_imported_before_he_opts_in():
     """A set-up server runs neither import (their modules are off); the feeders, the memory import and the
     scheduler's jobs follow the modules; only a sign-in the owner starts switches one on."""

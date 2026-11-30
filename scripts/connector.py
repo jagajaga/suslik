@@ -123,6 +123,12 @@ PATTERNS = {
     "TELEGRAM_BOT_TOKEN": (r"^[0-9]{5,12}:[A-Za-z0-9_-]{30,}$", "like 123456789:AAE…, from @BotFather"),
 }
 BOT_TOKEN = re.compile(PATTERNS["TELEGRAM_BOT_TOKEN"][0])
+# The apps check a WhatsApp key as he types it: 64 digits, maybe in WhatsApp's groups of four (set_keys keeps the digits).
+APP_PATTERNS = {"WHATSAPP_DECRYPTION_KEY": (r"^ *(?:[0-9] *){64}$", "64 digits")}
+# Each further phone in WHATSAPP_NUMBERS has its own backup key (whatsapp-importer/import.sh reads it by this name;
+# scripts/stack-init.py hands it to the importer only). The first phone uses WHATSAPP_DECRYPTION_KEY.
+WA_KEY = "WHATSAPP_DECRYPTION_KEY"
+WA_NUMBER_KEY_RE = re.compile(r"^WHATSAPP_DECRYPTION_KEY_([0-9]{7,15})$")
 VALUE_OK = re.compile(r"^[\x21-\x7e]{1,4096}$")          # printable ASCII, no spaces: every key here
 ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
 LABEL_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
@@ -185,17 +191,31 @@ def last4(value: str) -> str | None:
     return value[-4:] if len(value) >= 12 else None
 
 
+def wa_number_keys(settings: dict | None) -> dict[str, str]:
+    """{WHATSAPP_DECRYPTION_KEY_<number>: label} for each phone after the first in WHATSAPP_NUMBERS, in its order.
+    The label names the phone by its last four digits only."""
+    numbers = str((settings or {}).get("WHATSAPP_NUMBERS", "")).split()
+    first = numbers[0] if numbers else ""
+    return {f"{WA_KEY}_{n}": wa_number_label(n) for n in numbers[1:] if n != first and re.fullmatch(r"[0-9]{7,15}", n)}
+
+
+def wa_number_label(number: str) -> str:
+    return f"{KEY_LABELS[WA_KEY]} (+{number[-4:]})"
+
+
 def problem(key: str, value) -> str:
     """'' when `value` may be saved as `key`, else why not (never the value)."""
     if not isinstance(value, str) or not VALUE_OK.match(value):
         return "a key is one line of letters, digits and signs, without spaces"
-    if key in PATTERNS and not re.match(PATTERNS[key][0], value):
-        return f"the {KEY_LABELS.get(key, 'key')} is {PATTERNS[key][1]}"
+    rule = WA_KEY if WA_NUMBER_KEY_RE.match(key) else key
+    if rule in PATTERNS and not re.match(PATTERNS[rule][0], value):
+        return f"the {KEY_LABELS.get(rule, 'key')} is {PATTERNS[rule][1]}"
     return human(secret_formats.problem(key, value))
 
 
 def human(text: str) -> str:
     """`text` with each key's variable name replaced by what the apps call it."""
+    text = re.sub(r"WHATSAPP_DECRYPTION_KEY_([0-9]{7,15})\b", lambda m: "the " + wa_number_label(m[1]), text)
     for key, label in sorted(KEY_LABELS.items(), key=lambda kv: -len(kv[0])):
         text = text.replace(key, f"the {label}")
     return text
@@ -208,9 +228,14 @@ def catalog(settings: dict | None = None) -> list[dict]:
     out = []
     for key, label, text in KEYS:
         fmt = secret_formats.hint(key)
-        pattern, hint = PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
+        pattern, hint = APP_PATTERNS.get(key) or PATTERNS.get(key, (fmt.get("pattern", ""), fmt.get("hint", "")))
         out.append({"key": key, "label": label, "description": text, "pattern": pattern, "hint": hint,
                     "required": key in needed})
+        if key == WA_KEY:     # each further phone's own key, right after the first phone's
+            for extra, extra_label in wa_number_keys(settings).items():
+                out.append({**out[-1], "key": extra, "label": extra_label,
+                            "description": f"The 64 digits that unlock the WhatsApp backup of the phone ending "
+                                           f"in {extra[-4:]}"})
     return out
 
 
@@ -743,7 +768,7 @@ class Connector:
         have = self.host.secrets()
         settings = self.host.settings()
         keys = {}
-        for key in KEY_NAMES:
+        for key in KEY_NAMES + list(wa_number_keys(settings)):
             value = have.get(key, "")
             keys[key] = {"set": bool(value), "last4": last4(value) if value else None}
         with self.lock:
@@ -905,8 +930,9 @@ class Connector:
             raise Refused(400, "bad_request", "bad request")
         changes = {k: (re.sub(r"\D", "", v) if isinstance(v, str) and k.startswith("WHATSAPP_DECRYPTION_KEY") else v)
                    for k, v in changes.items()}    # the 64 digits as WhatsApp shows them: in groups, maybe on lines
+        phones = wa_number_keys(self.host.settings()) if any(WA_NUMBER_KEY_RE.match(str(k)) for k in changes) else {}
         for key, value in changes.items():
-            if key not in KEY_NAMES and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):
+            if key not in KEY_NAMES and key not in phones and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):
                 raise Refused(400, "unknown_key", "no such key on this server")
             if key.startswith("GOOGLE_REFRESH_TOKEN_") and value is not None:
                 raise Refused(400, "bad_request", "a Google account is linked by signing in (Settings ▸ Connections)")
