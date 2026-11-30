@@ -43,6 +43,13 @@ x-hardening: &hardening
   security_opt:
     - no-new-privileges:true
 
+# On every image this project builds (and on the published ones, .github/workflows/images.yml): a host's
+# nightly `docker image prune -a` keeps what carries it with --filter "label!=me.jagajaga.suslik.keep".
+# The jobs' images (backup, telegram-backup, whatsapp-importer, ...) are used by `run` only, so no
+# container holds them between runs and an unfiltered prune -a deletes them (docs/INSTALL.md "Cleaning up images").
+x-image-labels: &image-labels
+  me.jagajaga.suslik.keep: "true"
+
 x-config: &config ./config:/opt/mybot/config:ro      # instance settings + rule files + their loader
 
 # The graph's Bolt connection. The NEO4J_* names are what graphiti's MCP server and the Bolt driver
@@ -85,6 +92,7 @@ services:
     # Upstream at a pinned version plus a browser (stack/gateway/Dockerfile).
     build:
       context: ./stack/gateway
+      labels: *image-labels
       args:
         OPENCLAW_BASE: ${OPENCLAW_BASE_IMAGE:-ghcr.io/openclaw/openclaw:2026.10.2@sha256:32490a7091ca02acde649af3a214704d5c0fa9d774890f6ab231a8c2c958c36f}
         WITH_BROWSER: ${GATEWAY_BROWSER:-1}
@@ -129,7 +137,8 @@ services:
       - NET_ADMIN
     networks:
       # `gateway` holds this service and the auth proxy only; the proxy's address is pinned
-      # and is the single entry of gateway.trustedProxies in openclaw.json.
+      # and is the single entry of gateway.trustedProxies in openclaw.json. A host's own front
+      # door reaches it on SUSLIK_AUTH_NETWORK instead (stack/optional/suslik).
       - gateway
       - mcp
       - browser
@@ -201,6 +210,7 @@ services:
     # Upstream's MCP server with graphiti-core patched to drive Memgraph (graphiti/memgraph).
     build:
       context: ./graphiti/memgraph
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file:
@@ -254,6 +264,7 @@ services:
     <<: *hardening
     build:
       context: ./graph-tools
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
@@ -290,6 +301,7 @@ services:
     <<: *hardening
     build:
       context: ./embedder
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/embedder:${IMAGE_TAG:-latest}
     profiles: ["embedder"]
     restart: unless-stopped
@@ -328,6 +340,7 @@ services:
     <<: *hardening
     build:
       context: ./stack/scheduler
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -514,6 +527,7 @@ services:
     <<: *hardening
     build:
       context: ./secrets-panel
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/secrets-panel:${IMAGE_TAG:-latest}
     profiles: ["auth"]
     restart: unless-stopped
@@ -538,6 +552,7 @@ services:
     <<: *hardening
     build:
       context: ./graph-ui
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/graph-ui:${IMAGE_TAG:-latest}
     profiles: ["auth"]
     restart: unless-stopped
@@ -592,6 +607,7 @@ services:
     <<: *hardening
     build:
       context: ./stack/sync/bridge
+      labels: *image-labels
       args:
         BRIDGE_REPO: ${LIVESYNC_BRIDGE_REPO:-https://github.com/vrtmrz/livesync-bridge.git}
         BRIDGE_REF: ${LIVESYNC_BRIDGE_REF:-95e8ce6d567e1b928a1c269711c5df1330f2727d}
@@ -624,6 +640,7 @@ services:
     <<: *hardening
     build:
       context: ./media-proxy
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/media-proxy:${IMAGE_TAG:-latest}
     profiles: ["media"]
     restart: unless-stopped
@@ -651,6 +668,7 @@ services:
     <<: *hardening
     build:
       context: ${MEETINGS_SERVER_DIR:-./suslik/meetings/server}
+      labels: *image-labels
     image: ${MEETING_SYNC_IMAGE:-${IMAGE_PREFIX:-mybot}/meeting-sync:${IMAGE_TAG:-latest}}
     profiles: ["meetings"]
     restart: unless-stopped
@@ -696,6 +714,7 @@ services:
     <<: *hardening
     build:
       context: ./suslik
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/suslik-gateway:${IMAGE_TAG:-latest}
     profiles: ["suslik"]
     restart: unless-stopped
@@ -1028,6 +1047,7 @@ services:
     <<: *hardening
     build:
       context: ./telegram-backup
+      labels: *image-labels
       args:
         # tools-prebuilt when the release's Go tools are in telegram-backup/prebuilt (scripts/stack decides)
         TOOLS_STAGE: ${TELEGRAM_TOOLS_STAGE:-tools-compile}
@@ -1062,6 +1082,7 @@ services:
     <<: *hardening
     build:
       context: ./whatsapp-importer
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/whatsapp-importer:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -1108,6 +1129,7 @@ services:
     <<: *hardening
     build:
       context: ./stack/backup
+      labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/backup:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
     user: "${PUID:-1000}:${PGID:-1000}"

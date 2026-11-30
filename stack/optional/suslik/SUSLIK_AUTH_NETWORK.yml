@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# The Suslik server also on a network of the host's own, outside this project: the one its front door (a
-# reverse proxy that reaches it as suslik-gateway:8000) and the login portal of AUTHELIA_URL live on.
-# scripts/stack adds this file only with the module on and SUSLIK_AUTH_NETWORK set (docs/modules/suslik.md).
+# The stack's front-door upstreams also on a network of the host's own, outside this project: the one its front
+# door (a reverse proxy) and the login portal of AUTHELIA_URL live on. The front door reaches them there by service
+# name, so it never has to join a network of this project (nothing would join it again after a reboot or a
+# recreate). Here: the Suslik server (suslik-gateway:8000) and the assistant's control panel
+# (openclaw-gateway:18789); stack/optional/auth and stack/optional/media add the panels of those modules.
+# The front door's address on this network goes into GATEWAY_TRUSTED_PROXIES (docs/modules/suslik.md).
+# scripts/stack adds this file only with the module on and SUSLIK_AUTH_NETWORK set.
 services:
   suslik-gateway:
+    networks:
+      front-door: {}
+  openclaw-gateway:
     networks:
       front-door: {}
 

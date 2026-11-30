@@ -140,7 +140,8 @@ def test_the_gateway_s_image_does_not_take_in_its_tests():
     # an ignore file of the Dockerfile's own would replace .dockerignore; another build context could hold the tests
     assert not os.path.exists(os.path.join(ROOT, "suslik", "Dockerfile.dockerignore"))
     services = yaml.safe_load(text("stack/compose.yml"))["services"]
-    assert services["suslik-gateway"]["build"] == {"context": "./suslik"}
+    build = services["suslik-gateway"]["build"]
+    assert build["context"] == "./suslik" and set(build) <= {"context", "labels"}     # no other Dockerfile or context
     for line in ("COPY test ./test", "COPY . .", "COPY ./test/x.js ./", "COPY t* ./", "ADD ../ /x", "COPY src \\",
                  'COPY ["test", "./"]', "copy test ./test", "RUN --mount=type=bind,target=/x true", "COPY <<EOF /x"):
         assert takes_in_tests(dockerfile + line + "\n", ignore) == line, line

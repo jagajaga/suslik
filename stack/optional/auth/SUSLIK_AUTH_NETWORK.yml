@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The people panel on the host's front-door network too (stack/optional/suslik/SUSLIK_AUTH_NETWORK.yml says why):
+# the front door reaches it as graph-ui:8000. Not secrets-panel: it answers only this stack's own auth proxy
+# (PANEL_TRUSTED_PROXY: edge), and a front door that runs a panel of its own already has a `secrets-panel` there,
+# whose name the two would then share. scripts/stack adds this file only with `auth` on and SUSLIK_AUTH_NETWORK set.
+services:
+  graph-ui:
+    networks:
+      front-door: {}
+
+networks:
+  front-door:
+    external: true
+    name: ${SUSLIK_AUTH_NETWORK:?}

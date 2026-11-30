@@ -95,7 +95,7 @@ every other install runs with.
 | `SUSLIK_PUBLIC_ORIGIN`, `SUSLIK_BASE_PATH` | the address the apps use and the path under it | `https://SUSLIK_PUBLIC_NAME`, no path |
 | `SUSLIK_TRUSTED_PROXIES` | who may set `X-Forwarded-For` (the front door's name) | `public-edge` |
 | `SUSLIK_OWNER_NAME` | the owner's name in the apps | `OWNER_NAME` |
-| `SUSLIK_AUTH_NETWORK` | a docker network outside the stack the server also joins: its front door reaches it there as `suslik-gateway:8000` | not joined |
+| `SUSLIK_AUTH_NETWORK` | a docker network outside the stack that the services the front door proxies to also join, so it reaches them there by name: `suslik-gateway:8000` and `openclaw-gateway:18789`, with `auth` on `graph-ui:8000`, with `media` on `media-proxy:8000` (below) | not joined |
 | `AUTHELIA_URL`, `AUTHELIA_HOST`, `AUTHELIA_ALLOWED_USERS` | owner sign-in with the portal's account (its address with path, its cookie's host name, the accounts allowed) | off |
 | `SUSLIK_APP_CERT_SHA256` | the signing certificates of the owner's own APK builds, for passkeys | the published APK's only |
 | `SUSLIK_FCM_KEY_HOST_FILE`, `SUSLIK_FCM_DIR` | Google push: the Firebase key file, mounted read-only as `/fcm/firebase-service-account.json` (`SUSLIK_FCM_DIR` defaults to `/fcm` once the file is set) | no push |
@@ -109,6 +109,22 @@ every other install runs with.
 | `SUSLIK_MEMORY_IMPORT_AI` | who pays for the memory import: `subscription` or `api-key` | told by the owner's cap |
 | `SUSLIK_TRACE_EVENTS` | `1`: streaming timings and sizes in the log | off |
 | `SUSLIK_BOT_PORT`, `OPENCLAW_AGENT_ID` | the bot's notifications listener, the OpenClaw agent | `8002`, `main` |
+
+**The front door's network.** With `SUSLIK_AUTH_NETWORK` set, the front door joins none of the stack's networks:
+the stack's services join its network instead, with every start and recreate, so a reboot or a recreated proxy
+loses nothing. Its Caddyfile's upstreams are the service names above. `secrets-panel` is not among them: it answers
+only the stack's own `edge`, and a front door with a panel of its own already has a `secrets-panel` on that network.
+A name on that network belongs to every container that answers to it, so no other container there may be called
+`suslik-gateway`, `openclaw-gateway`, `graph-ui` or `media-proxy`.
+
+The assistant takes the signed-in owner from the `Remote-User` header of a trusted proxy only, and it trusts
+addresses, not names. `GATEWAY_TRUSTED_PROXIES` therefore holds the front door's own address on that network, a
+single address and never the network's subnet (every container on it could then sign in as the owner;
+`docs/SECURITY.md`), and with `suslik` on also the Suslik server's (`STACK_NET.106`; with `auth` on, the stack's own
+proxy `STACK_NET.2`). That address must not change when the front door is recreated: pin it in the front door's own
+compose file (`ipv4_address` on that network, an address far from the ones Docker hands out first; older Docker
+engines take one only on a network whose `ipam` names its subnet). `SUSLIK_TRUSTED_PROXIES` takes names, so the front
+door's name on that network is enough there.
 
 The meetings service (module `meetings`) has the same kind of settings:
 

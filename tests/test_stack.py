@@ -756,6 +756,27 @@ def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
     assert rc != 0 and "build or pull" in out
 
 
+KEEP_LABEL = "me.jagajaga.suslik.keep"
+
+
+def test_every_own_image_carries_the_label_a_hosts_image_prune_keeps():
+    """The jobs' images are `run`, never `up`: no container holds them between runs, so a host's nightly
+    `docker image prune -a` takes them unless it skips this label (docs/INSTALL.md "Cleaning up images")."""
+    own = lambda image: image.split("}/", 1)[1].split(":", 1)[0] if "IMAGE_PREFIX" in image else None  # noqa: E731
+    built = {own(svc["image"]): svc for svc in SERVICES.values() if "build" in svc}
+    for name, svc in built.items():
+        assert svc["build"]["labels"] == {KEEP_LABEL: "true"}, name
+    # every image of the stack's own that a service or a job uses is one of those builds
+    used = {own(svc["image"]) for svc in SERVICES.values() if own(svc.get("image", ""))}
+    assert used <= set(built) and {"backup", "telegram-backup", "whatsapp-importer", "scheduler",
+                                   "graphiti-memgraph"} <= used
+    # and the published ones carry it too (IMAGE_SOURCE=pull)
+    workflow = open(os.path.join(ROOT, ".github", "workflows", "images.yml"), encoding="utf-8").read()
+    assert f"{KEEP_LABEL}=true" in workflow.split("id: meta", 1)[1].split("- name:", 1)[0]
+    doc = open(os.path.join(ROOT, "docs", "INSTALL.md"), encoding="utf-8").read()
+    assert f'docker image prune -a -f --filter "label!={KEEP_LABEL}"' in doc
+
+
 def _stack_tools(tmp_path, machine, names, sums=True):
     """The image stage scripts/stack chooses for telegram-backup's Go tools, in a checkout whose
     telegram-backup/prebuilt holds `names`, on a machine `uname -m` calls `machine`."""
@@ -1031,27 +1052,54 @@ def test_meetings_data_is_where_the_host_says_and_unset_stays_where_it_was():
         assert _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
 
 
+# SUSLIK_AUTH_NETWORK, the host's front-door network: per module, the services its front door proxies to, which join
+# that network so the front door never joins one of the stack's (nothing would join it again after a reboot or a
+# recreate). Not secrets-panel: it answers only the stack's own `edge`, and the first host's front door runs a
+# `secrets-panel` of its own on that network, whose name the two would share.
+FRONT_DOOR = {"suslik": {"suslik-gateway", "openclaw-gateway"}, "auth": {"graph-ui"}, "media": {"media-proxy"}}
+
+
 def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_service():
-    assert set(OPTIONAL) == {"suslik", "meetings"}
-    own = {"suslik": "suslik-gateway", "meetings": "meeting-sync"}
+    assert set(OPTIONAL) == {"suslik", "meetings", "auth", "media"}
+    own = {"suslik": {"suslik-gateway"}, "meetings": {"meeting-sync"}}
     for profile, pieces in OPTIONAL.items():
         assert pieces, profile
         for key, piece in pieces.items():
             text = open(os.path.join(ROOT, "stack", "optional", profile, f"{key}.yml"), encoding="utf-8").read()
-            assert set(piece) <= {"services", "networks"} and set(piece["services"]) == {own[profile]}, key
-            assert profile in SERVICES[own[profile]]["profiles"], key
-            svc = piece["services"][own[profile]]
-            assert set(svc) <= {"environment", "volumes", "networks", "ports"}, key
+            front_door = key == "SUSLIK_AUTH_NETWORK"
+            assert set(piece) <= {"services", "networks"}, key
+            assert set(piece["services"]) == (FRONT_DOOR[profile] if front_door else own[profile]), (profile, key)
+            for name, svc in piece["services"].items():
+                # a module's own service, or a core one (no profile: always there) for the front door
+                assert profile in SERVICES[name].get("profiles", [profile] if front_door else []), (key, name)
+                assert set(svc) <= {"environment", "volumes", "networks", "ports"}, key
+                if front_door:
+                    assert svc == {"networks": {"front-door": {}}}, (profile, name)   # one more network, nothing else
+                for port in svc.get("ports", []):
+                    assert port.startswith("127.0.0.1:"), (key, port)            # loopback only, for the host's proxy
+                for volume in svc.get("volumes", []):
+                    assert "docker.sock" not in volume and "secrets" not in volume, (key, volume)
             # only ever added with its setting set, so it may require it
             assert f"${{{key}:?}}" in text and _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
             assert not re.findall(r"\$\{(?!" + key + r"[:}])[A-Z]", text.split("services:", 1)[1].replace(
                 "${SUSLIK_FCM_DIR:-/fcm}", "")), key                          # no other setting decides it
-            for port in svc.get("ports", []):
-                assert port.startswith("127.0.0.1:"), (key, port)            # loopback only, for the host's proxy
             for net in piece.get("networks", {}).values():
                 assert net["external"] is True, key                           # a network of the host's, never one made here
-            for volume in svc.get("volumes", []):
-                assert "docker.sock" not in volume and "secrets" not in volume, (key, volume)
+
+
+def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
+    pieces = {p: OPTIONAL[p]["SUSLIK_AUTH_NETWORK"] for p in FRONT_DOOR}
+    for profile, piece in pieces.items():
+        # all of them the one network SUSLIK_AUTH_NETWORK names, under one key, never one of the stack's
+        assert piece["networks"] == {"front-door": {"external": True, "name": "${SUSLIK_AUTH_NETWORK:?}"}}, profile
+        for name in piece["services"]:
+            assert "front-door" not in SERVICES[name].get("networks", {}), name
+            # no alias: the front door asks for the service's own name (its Caddyfile's upstream)
+            assert "aliases" not in str(piece["services"][name]), name
+    joined = set().union(*FRONT_DOOR.values())
+    assert "secrets-panel" not in joined and "edge" not in joined and "authelia" not in joined
+    assert SERVICES["secrets-panel"]["environment"]["PANEL_TRUSTED_PROXY"] == "edge"
+    assert "front-door" not in STACK["networks"]
 
 
 def test_scripts_stack_adds_an_optional_piece_only_with_its_module_on_and_its_setting_set(tmp_path):
@@ -1070,9 +1118,14 @@ def test_scripts_stack_adds_an_optional_piece_only_with_its_module_on_and_its_se
         assert piece(p, k) not in out, k
     # before the settings files and the profiles, with the other compose files
     assert out.index(piece("suslik", "SUSLIK_AUTH_NETWORK")) < out.index("--env-file") < out.index("--profile")
+    # the front door's network for every module that is on: auth and media bring their panels to it
+    rc, out = _stack(tmp_path, {**on, "MODULES": "auth,media,suslik"}, "config")
+    assert rc == 0 and all(piece(p, "SUSLIK_AUTH_NETWORK") in out for p in ("suslik", "auth", "media"))
+    rc, out = _stack(tmp_path, {**on, "MODULES": "auth,media,suslik", "SUSLIK_AUTH_NETWORK": ""}, "config")
+    assert rc == 0 and "stack/optional" not in out.replace(piece("suslik", "SUSLIK_FCM_KEY_HOST_FILE"), "")
     # a module that is off, or a meetings server outside the stack, brings none of its pieces
     rc, out = _stack(tmp_path, {**on, "MODULES": "auth"}, "config")
-    assert rc == 0 and "stack/optional" not in out
+    assert rc == 0 and "stack/optional" not in out.replace(piece("auth", "SUSLIK_AUTH_NETWORK"), "")
     rc, out = _stack(tmp_path, {**on, "MEETINGS_SERVER": "external"}, "config")
     assert rc == 0 and piece("suslik", "SUSLIK_AUTH_NETWORK") in out and "stack/optional/meetings" not in out
 

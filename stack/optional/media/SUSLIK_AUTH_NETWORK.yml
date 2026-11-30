@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The media proxy on the host's front-door network too (stack/optional/suslik/SUSLIK_AUTH_NETWORK.yml says why):
+# the front door reaches it as media-proxy:8000. scripts/stack adds this file only with `media` on and
+# SUSLIK_AUTH_NETWORK set.
+services:
+  media-proxy:
+    networks:
+      front-door: {}
+
+networks:
+  front-door:
+    external: true
+    name: ${SUSLIK_AUTH_NETWORK:?}

@@ -183,8 +183,10 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          # me.jagajaga.suslik.keep: a host's nightly `image prune -a` skips it (stack/compose.yml x-image-labels)
           labels: |
             org.opencontainers.image.title=${{ matrix.image.name }}
+            me.jagajaga.suslik.keep=true
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

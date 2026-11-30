@@ -153,6 +153,19 @@ With `pull`, a change you make to the source of one of those images (`graph-tool
 panels) is not built into it; go back to `build` to run your own changes. Keep the checkout
 on a release tag, so the scripts it mounts into the containers and the images match.
 
+**Cleaning up images.** The jobs' images (`backup`, `telegram-backup`, `whatsapp-importer`, the
+scheduler's, `graphiti-memgraph` for the feeders) are used by `run` only, so between runs no container
+holds them and `docker image prune -a` deletes them; the next run then fails or rebuilds. Every image the
+stack builds or publishes carries the label `me.jagajaga.suslik.keep`, so a host's own clean-up keeps them
+with a filter:
+
+```
+docker image prune -a -f --filter "label!=me.jagajaga.suslik.keep"
+```
+
+A plain `docker image prune -f` (dangling images only) needs no filter: it removes the old builds that a
+rebuild left untagged, which carry the label too.
+
 ## 4. Modules
 
 ```
