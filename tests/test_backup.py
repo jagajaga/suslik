@@ -374,3 +374,36 @@ def test_excluded_by_name_matches_any_component_only_for_name_patterns():
     assert b.excluded_by_name("a/node_modules/x.json", ex)
     assert not b.excluded_by_name("feeder-state/feeder-state.json", ex)
     assert not b.excluded_by_name("feeder-state/x.lockfile", ex)
+
+
+def test_mirror_delete_limit_scales_with_the_mirror_and_keeps_a_floor():
+    assert b.max_delete_for(0) == b.MIRROR_DELETE_FLOOR == 500
+    assert b.max_delete_for(1000) == 500
+    assert b.max_delete_for(12000) == 3000      # a double prune (~2200 packs) now fits
+    # a source that is empty or wrong would delete the whole mirror: still over the limit
+    for n in (600, 5000, 12000, 100000):
+        assert n > b.max_delete_for(n)
+
+
+def _fake_rclone(monkeypatch, rc, stdout):
+    seen = []
+
+    def fake(args, **kw):
+        seen.append(args)
+        return b.subprocess.CompletedProcess(args, rc, stdout, "")
+    monkeypatch.setattr(b, "rclone", fake)
+    return seen
+
+
+def test_mirror_delete_limit_is_counted_on_the_mirror(monkeypatch):
+    monkeypatch.setattr(b, "MIRROR", "dropbox:suslik-mirror")
+    seen = _fake_rclone(monkeypatch, 0, json.dumps({"count": 12000, "bytes": 4 * 10**11}))
+    assert b.mirror_max_delete() == 3000
+    assert seen == [["size", "--json", "dropbox:suslik-mirror"]]
+
+
+def test_mirror_delete_limit_falls_back_to_the_floor_when_the_mirror_cannot_be_counted(monkeypatch):
+    monkeypatch.setattr(b, "MIRROR", "dropbox:suslik-mirror")
+    for rc, out in ((1, ""), (0, "not json"), (0, "{}"), (0, json.dumps({"count": None}))):
+        _fake_rclone(monkeypatch, rc, out)
+        assert b.mirror_max_delete() == 500, (rc, out)

@@ -448,6 +448,29 @@ def rclone(args: list[str], **kw) -> subprocess.CompletedProcess:
     return run(in_stack("backup", "rclone", *args) if HARDENED else [RCLONE, *args], **kw)
 
 
+MIRROR_DELETE_FLOOR = 500       # files the mirror may lose in one sync, whatever its size
+MIRROR_DELETE_SHARE = 0.25      # ... or this share of the files it holds, if that is more
+
+
+def max_delete_for(mirror_files: int) -> int:
+    """How many files one mirror sync may delete. A prune legitimately removes old packs, and
+    two prunes in a row removed ~2200 at once, past any fixed limit. The limit grows with the
+    mirror instead, so a source that is empty or wrong (it would delete most of the mirror)
+    still trips rclone's --max-delete and the mirror is kept."""
+    return max(MIRROR_DELETE_FLOOR, int(mirror_files * MIRROR_DELETE_SHARE))
+
+
+def mirror_max_delete() -> int:
+    """--max-delete for this run, from the mirror's own file count (one listing, no transfer).
+    If the mirror cannot be counted (absent, unreachable), the floor applies."""
+    r = rclone(["size", "--json", MIRROR], check=False, timeout=1800, capture=True)
+    try:
+        count = int(json.loads(r.stdout)["count"]) if r.returncode == 0 else 0
+    except (ValueError, KeyError, TypeError):
+        count = 0
+    return max_delete_for(count)
+
+
 def own(path: str) -> None:
     """Run by root on the host (./install): hand what was created to the containers' user."""
     if os.getuid() == 0:
@@ -783,7 +806,8 @@ def do_backup(st: dict, weekday: int) -> dict:
         st.pop("last_mirror_ok", None)
     else:
         m = rclone(["sync", f"{BUCKET}/restic", MIRROR, "--size-only", "--transfers", "4",
-                    "--tpslimit", "10", "--max-delete", "500", "--stats-one-line", "-q"],
+                    "--tpslimit", "10", "--max-delete", str(mirror_max_delete()),
+                    "--stats-one-line", "-q"],
                    check=False, timeout=4 * 3600, capture=True)
     stats["mirror_s"] = round(time.time() - t)
     if HARDENED and not MIRROR:
