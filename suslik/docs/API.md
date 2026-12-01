@@ -1135,7 +1135,7 @@ GoogleSetup = {
   links: { personal, project, apis, consent, publish, client, clients, permissions },
                                            // Google Cloud pages to open (with ?project=<number> once the client is known)
   client: { set, project, type, path, checkedAt },   // project: the number in the client ID; never the ID or secret
-  accounts: [{ label, email, parts: ["gmail"|"calendar"|"contacts"] | null, actions, triage, linkedAt, expiresAt }],
+  accounts: [{ label, email, parts: ["gmail"|"calendar"|"contacts"] | null, actions, triage, drive: "full"|"read"|null, linkedAt, expiresAt }],
                                            // parts: what Google granted (null: linked before the server kept it);
                                            // expiresAt > 0: linked while the app was in Testing (Google ends it then)
   testing: bool,                           // some account has expiresAt
@@ -1151,7 +1151,7 @@ GoogleSetup = {
 | `GET /api/v1/connect/google/setup` | | `GoogleSetup` |
 | `POST /api/v1/connect/google/redirects` | `{}` | `GoogleSetup`, after asking Google which `redirectUris` the client has |
 | `POST /api/v1/connect/google/check` | `{}` | `GoogleSetup` with a fresh `check` |
-| `POST /api/v1/connect/google/login` | `{ label, via: "server", parts?, actions?, triage? }` | `Login` (`open_url`) |
+| `POST /api/v1/connect/google/login` | `{ label, via: "server", parts?, actions?, triage?, drive? }` | `Login` (`open_url`) |
 | `GET /api/v1/connect/google/callback` | public: Google's `?state&code` or `?state&error` | an HTML page "go back to Suslik" (`suslik://settings/google-setup`) |
 
 - **The client** is a signed change (Secrets above), one confirmation for both halves:
@@ -1169,7 +1169,11 @@ GoogleSetup = {
   https name (`SUSLIK_PUBLIC_ORIGIN`). Otherwise link with the device's loopback address as in Connections.
 - **The check** refreshes each account's token and makes one read per linked part: Gmail's profile
   (`messagesTotal`), the calendar list, the contacts (`totalPeople`). A disabled API is `disabled` with `fixUrl`; a
-  token Google ended (access removed, the 7-day Testing limit) is `token.ok: false`.
+  token Google ended (access removed, the 7-day Testing limit) is `token.ok: false`. Linking an account again asks exactly what is sent, so the
+  Google page adds an access (Calendar, Contacts, Gmail read, drafts and events) by linking again with it ticked and
+  removes one by linking again without it. An account with full Drive keeps it unless `drive: false`; Drive itself is
+  added with the Google Drive row's Allow with Google and removed with its account's Remove
+  (`DELETE /api/v1/connect/ext/google-drive/accounts/:label`).
 
 ## Naming a voice (progress)
 

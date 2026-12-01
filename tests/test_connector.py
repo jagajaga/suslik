@@ -487,6 +487,7 @@ class FakeGoogle:
         real = C._load("gl", "scripts/google-link.py")
         self.consent_url, self.scopes_for, self.add_account, self.email_of = (
             real.consent_url, real.scopes_for, real.add_account, real.email_of)
+        self.DRIVE_SCOPES, self.DRIVE_READ_SCOPES = real.DRIVE_SCOPES, real.DRIVE_READ_SCOPES
 
     def exchange(self, cid, secret, code, verifier, redirect):
         self.calls.append((cid, secret, code, verifier, redirect))
@@ -1469,3 +1470,43 @@ def test_full_access_unticked_keeps_read_only(host, conn):
     wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
     assert "Read-only Drive access" in conn.login("google")["message"]
     assert conn.drive_ext()["accounts"][0]["name"].endswith("read-only: Allow with Google again for full access")
+
+
+# -- the Google page's accesses: what each account allows, and changing them by linking again ------------------------
+
+def test_each_account_says_its_drive_access(host, conn):
+    linked(host)
+    assert conn.state()["google"]["accounts"][0]["drive"] is None
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    assert conn.state()["google"]["accounts"][0]["drive"] == "read"
+    meta = conn._google_meta()
+    meta["accounts"]["home"] = {"parts": ["gmail"], "drive": ["full"]}
+    conn._save_google_meta(meta)
+    assert conn.state()["google"]["accounts"][0]["drive"] == "full"
+
+
+def test_linking_again_with_fewer_parts_keeps_drive_unless_asked(host, conn):
+    linked(host)
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    meta = conn._google_meta()
+    meta["accounts"]["home"] = {"parts": ["gmail", "calendar"], "actions": True, "drive": ["full"]}
+    conn._save_google_meta(meta)
+    conn._gl = FakeGoogle({"refresh_token": "1//new", "id_token": id_token("ann@gmail.com"),
+                           "scope": f"openid email {G}calendar.readonly {G}drive"})
+    login = conn.start_login("google", {"label": "home", "redirectUri": "http://127.0.0.1:43123/", "parts": ["calendar"]})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    scopes = set(q["scope"][0].split())
+    assert G + "drive" in scopes and G + "gmail.readonly" not in scopes and "include_granted_scopes" not in q
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    a = conn.state()["google"]["accounts"][0]
+    assert a["parts"] == ["calendar"] and a["actions"] is False and a["drive"] == "full"
+    # Drive dropped on purpose (drive: false): the new token has none, and the gate goes with it
+    conn._gl.tokens = {"refresh_token": "1//new2", "id_token": id_token("ann@gmail.com"), "scope": f"openid email {G}calendar.readonly"}
+    login = conn.start_login("google", {"label": "home", "redirectUri": "http://127.0.0.1:43123/", "parts": ["calendar"],
+                                        "drive": False})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert G + "drive" not in q["scope"][0].split()
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.state()["google"]["accounts"][0]["drive"] is None and "GOOGLE_DRIVE_READ_HOME" not in host._secrets

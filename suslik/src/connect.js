@@ -228,6 +228,7 @@ export function googleSetup (st, callback) {
     label: String(a.label), email: String(a.email || ''),
     parts: Array.isArray(a.parts) ? a.parts.filter((p) => GOOGLE_PARTS.includes(p)) : null,
     actions: a.actions === true, triage: a.triage === true, linkedAt: n0(a.linkedAt), expiresAt: n0(a.expiresAt),
+    drive: a.drive === 'full' || a.drive === 'read' ? a.drive : null,
   }));
   const check = shapeCheck(g.check);
   const linkedAt = Math.max(0, ...accounts.map((a) => a.linkedAt));
@@ -573,7 +574,7 @@ export class Connect {
       }
       out.parts = [...new Set(b.parts)];
     }
-    for (const k of ['actions', 'triage']) {
+    for (const k of ['actions', 'triage', 'drive']) {
       if (b[k] === undefined) continue;
       if (typeof b[k] !== 'boolean') throw new ConnectError(400, 'bad_request', `${k} is true or false`);
       out[k] = b[k];

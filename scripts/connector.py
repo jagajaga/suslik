@@ -744,6 +744,9 @@ class Connector:
                             # linked before these notes were kept: what was asked then is unknown
                             "parts": [p for p in n.get("parts", []) if p in GOOGLE_SCOPES] if n else None,
                             "actions": bool(n.get("actions")), "triage": bool(n.get("triage")),
+                            # Drive through the Google Drive row: full, read (an older grant) or none
+                            "drive": ("full" if "full" in (n.get("drive") or []) else "read")
+                            if str(have.get(DRIVE_GATE + label.upper(), "")).lower() == "on" else None,
                             "linkedAt": int(n.get("linkedAt") or 0), "expiresAt": int(n.get("expiresAt") or 0)})
         return out
 
@@ -1246,8 +1249,12 @@ class Connector:
             need = [k for k in ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET") if not have.get(k)]
             if need:
                 raise Refused(400, "needs_keys", "Add your Google OAuth client first", needs=need)
+            # linking an account again with fewer parts takes those away (the new token has only what is asked);
+            # Drive is kept unless `drive` is false (the Google page's Remove on Drive clears its gate instead)
+            had = next((a for a in self._google_accounts() if a["label"] == label), None)
             ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts], "actions": body.get("actions") is True,
-                   "triage": body.get("triage") is True and "gmail" in parts}
+                   "triage": body.get("triage") is True and "gmail" in parts,
+                   "keep_drive": bool(had and had["drive"] == "full") and body.get("drive") is not False}
             handoff = ""
             if CALLBACK_RE.match(redirect):              # Google answers the server (not this device): see _google_answer_to
                 redirect, handoff = self._google_answer_to(have["GOOGLE_OAUTH_CLIENT_ID"], redirect)
@@ -1396,8 +1403,9 @@ class Connector:
                                  hint=ask.get("hint", ""), redirect=redirect, incremental=True)
             return self._set_login("google", state="open_url", url=url, drive=True,
                                    message="Choose your Google account, allow full access to your Drive, then come back")
-        url = gl.consent_url(client_id, gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]), state, challenge,
-                             redirect=redirect)
+        scopes = gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]) + \
+            (list(gl.DRIVE_SCOPES.values()) if ask.get("keep_drive") else [])
+        url = gl.consent_url(client_id, scopes, state, challenge, redirect=redirect)
         return self._set_login("google", state="open_url", url=url, message="Approve in your browser, then come back")
 
     def _google_pending(self, state: str) -> dict | None:
@@ -1464,11 +1472,14 @@ class Connector:
         except (TypeError, ValueError):
             lasts = 0
         meta = self._google_meta()
+        full = bool(granted) and set(gl.DRIVE_SCOPES.values()) <= granted
         meta["accounts"][label] = {
             "parts": parts, "actions": bool({G + "gmail.compose", G + "calendar.events"} & granted),
             "triage": G + "gmail.modify" in granted, "linkedAt": int(self.host.now()),
-            "expiresAt": int(self.host.now()) + lasts if lasts else 0}
+            "expiresAt": int(self.host.now()) + lasts if lasts else 0, **({"drive": ["full"]} if full else {})}
         self._save_google_meta(meta)
+        if granted and not full and self.host.secrets().get(DRIVE_GATE + label.upper()):
+            self.host.set_secrets({DRIVE_GATE + label.upper(): None})       # its new token has no Drive scope
         testing = (" Google ends this link in 7 days because your Google app is still in Testing: publish it "
                    "(Audience ▸ Publish app), then link this account again.") if lasts else ""
         s = self.host.settings()
