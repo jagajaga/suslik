@@ -19,7 +19,7 @@ STALE_S = 3 * 86400            # the job runs daily; three days without a check 
 SECTIONS = ("new", "fixed", "security")
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 MAX_LINES, MAX_TEXT = 40, 300
-UPDATE_NOW = "Updating from the app is not available yet: a new release is installed on the server, as its update guide says."
+UPDATE_NOW = ""                   # no placeholder text in the apps: the note shows only when updating from the app exists
 
 
 def _git(root: str, *args: str) -> str:

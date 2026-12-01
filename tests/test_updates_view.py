@@ -39,7 +39,7 @@ def test_a_server_behind_lists_what_came_after_its_release_newest_first(tmp_path
     assert [r["version"] for r in v["changes"]] == ["v1.3.0"] and v["changes"][0]["security"] == ["Patched"]
     assert v["current"]["new"] == ["Two"]
     assert v["checkedAt"] == int(NOW - 3600) and len(v["commit"]) >= 4
-    assert v["updateNow"]["available"] is False and v["updateNow"]["detail"]
+    assert v["updateNow"] == {"available": False, "detail": ""}       # no placeholder text in the apps
 
 
 def test_up_to_date_has_no_changes_but_says_what_the_release_brought(tmp_path):
