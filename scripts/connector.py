@@ -178,18 +178,18 @@ GOOGLE_APIS = (
     ("contacts", "people.googleapis.com",
      "https://people.googleapis.com/v1/people/me/connections?personFields=names&pageSize=1"),
 )
-# Read-only Drive and Sheets for the assistant, added to a linked account from the apps: one extension row in both lists
-# the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for these two scopes
-# on top of what the account allows (docs/modules/google.md "Drive and Sheets"). GOOGLE_DRIVE_READ_<LABEL>=on in
+# Full Drive access for the assistant, added to a linked account from the apps: one extension row in both lists
+# the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for the full drive scope
+# on top of what the account allows (docs/modules/google.md "Google Drive"). GOOGLE_DRIVE_READ_<LABEL>=on in
 # secrets.env is the gate google-actions checks; removing the access clears it.
 DRIVE_ID = "google-drive"
 DRIVE_GATE = "GOOGLE_DRIVE_READ_"
-DRIVE_APIS = "drive.googleapis.com,sheets.googleapis.com"
-DRIVE_TITLE = "Google Drive and Sheets"
-DRIVE_BLURB = ("Lets the assistant find files in your Google Drive and read Sheets and Docs. Read-only: it can't change, "
-               "share or delete anything.")
+DRIVE_APIS = "drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com"
+DRIVE_TITLE = "Google Drive"
+DRIVE_BLURB = ("Gives the assistant full access to your Drive: it finds, reads, creates, edits, moves, shares and deletes "
+               "files when you ask it to. Docs, Sheets and Slides included.")
 DRIVE_STEPS = ["Press Allow with Google and choose the Google account (the linked one, or another).",
-               "On Google's page tick Drive and Sheets, then Continue.",
+               "On Google's page allow full access to your Drive, then Continue.",
                "Only if Google later says an API is off: tap the link below once."]
 EMBEDDED_SETUP = "https://accounts.google.com/EmbeddedSetup"
 GOOGLE_STATE_S = 600
@@ -915,7 +915,7 @@ class Connector:
                 "memory": None, "backup": None, "settings": [], "actions": []}
 
     def with_drive(self, more: dict) -> dict:
-        """`more` with the Drive and Sheets row after its connectors, or as it was when the row cannot be made."""
+        """`more` with the Google Drive row after its connectors, or as it was when the row cannot be made."""
         try:
             if not self.drive_shown():
                 return more
@@ -1391,11 +1391,11 @@ class Connector:
         if handoff:
             self._handoff(state, handoff)
         if ask.get("drive"):
-            # only the two read-only scopes; Google adds them to what the account allowed before
+            # only full Drive; Google adds it to what the account allowed before
             url = gl.consent_url(client_id, ["openid", "email", *gl.DRIVE_SCOPES.values()], state, challenge,
                                  hint=ask.get("hint", ""), redirect=redirect, incremental=True)
             return self._set_login("google", state="open_url", url=url, drive=True,
-                                   message="Choose your Google account, tick Drive and Sheets, then come back")
+                                   message="Choose your Google account, allow full access to your Drive, then come back")
         url = gl.consent_url(client_id, gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]), state, challenge,
                              redirect=redirect)
         return self._set_login("google", state="open_url", url=url, message="Approve in your browser, then come back")
@@ -1428,7 +1428,7 @@ class Connector:
             raise Refused(400, "bad_request", "That is not a Google code")
         drive = bool(pend.get("ask", {}).get("drive"))
         self._set_login("google", state="waiting", drive=drive,
-                        message="Adding Drive and Sheets…" if drive else "Linking your Google account…")
+                        message="Adding Google Drive…" if drive else "Linking your Google account…")
         threading.Thread(target=self._guard, args=("google", lambda ev: self._google_finish(pend, code), threading.Event()),
                          daemon=True).start()
         return self.login("google")
@@ -1494,7 +1494,7 @@ class Connector:
             except Refused as e:
                 done(False, str(e))
 
-    # -- Drive and Sheets, read-only (DRIVE_ID): one more access on a linked account, granted and removed in the apps
+    # -- Google Drive, full access (DRIVE_ID): one more access on a linked account, granted and removed in the apps
     def _drive_failed(self, message: str) -> None:
         self._set_login("google", state="failed", drive=True, message=message)
 
@@ -1504,9 +1504,10 @@ class Connector:
         when Google allowed neither Drive nor Sheets."""
         gl = self.google_link()
         granted = set(str(tokens.get("scope") or "").split())
-        got = [k for k, scope in gl.DRIVE_SCOPES.items() if scope in granted]
+        got = ["full"] if set(gl.DRIVE_SCOPES.values()) <= granted else \
+            ["read"] if set(gl.DRIVE_READ_SCOPES) & granted else []
         if not got:
-            return self._drive_failed("Google did not allow Drive or Sheets (both were unticked); nothing changed")
+            return self._drive_failed("Google did not allow Drive access (it was unticked); nothing changed")
         if not address:
             return self._drive_failed("Google did not say which account this is; nothing changed. Try again")
         accounts = self._google_accounts()
@@ -1535,14 +1536,14 @@ class Connector:
             if not s.get("GOOGLE_PRIMARY_ACCOUNT"):
                 updates["GOOGLE_PRIMARY_ACCOUNT"] = label
             self.host.set_settings(updates)
-        self.log(f"google account {label}: drive read allowed")
+        self.log(f"google account {label}: drive {got[0]} allowed")
         ok, message = self.restart_for_keys()
-        what = " and ".join(k.capitalize() for k in got)
+        what = "Full Drive access" if got == ["full"] else "Read-only Drive access (full access was unticked)"
         self._set_login("google", state="done" if ok else "failed", drive=True,
-                        message=f"{what} allowed for {address}" if ok else message)
+                        message=f"{what} for {address}" if ok else message)
 
     def _drive_accounts(self, have: dict | None = None) -> list[dict]:
-        """The linked accounts the gate lets google-actions read Drive and Sheets for, as the apps list accounts."""
+        """The linked accounts the gate lets google-actions use Drive for, as the apps list accounts."""
         have = have if have is not None else self.host.secrets()
         notes = self._google_meta()["accounts"]
         out = []
@@ -1550,9 +1551,9 @@ class Connector:
             if str(have.get(DRIVE_GATE + a["label"].upper(), "")).lower() != "on":
                 continue
             n = notes.get(a["label"]) if isinstance(notes.get(a["label"]), dict) else {}
-            got = [k for k in n.get("drive", ["drive", "sheets"]) if k in ("drive", "sheets")] or ["drive", "sheets"]
-            what = " and ".join(k.capitalize() for k in got)
-            out.append({"label": a["label"], "name": f"{a['email'] or a['label']} · {what}, read-only"})
+            full = "full" in (n.get("drive") or [])          # earlier grants were read-only ("drive", "sheets")
+            out.append({"label": a["label"], "full": full, "name": f"{a['email'] or a['label']} · " + (
+                "full access" if full else "read-only: Allow with Google again for full access")})
         return out
 
     def drive_shown(self) -> bool:
@@ -1578,7 +1579,9 @@ class Connector:
         elif login.get("state") == "failed":
             state, detail = "failed", login.get("message", "")
         elif accounts:
-            state, detail = "connected", "The assistant can read Drive and Sheets of the accounts below."
+            state, detail = "connected", ("The assistant has full access to the Drive of the accounts below."
+                                          if all(a["full"] for a in accounts) else
+                                          "Read-only for some accounts: Allow with Google again gives full access.")
         else:
             state, detail = "off", "Not allowed for any account yet."
         return {"state": state, "detail": detail, "accounts": accounts, "login": login, "link": link}
@@ -1591,12 +1594,12 @@ class Connector:
             login = {"kind": "oauth2", "state": "open_url", "detail": v["login"].get("message", ""), "fields": [],
                      "url": v["login"]["url"]}
         return {"id": DRIVE_ID, "title": DRIVE_TITLE, "blurb": DRIVE_BLURB, "icon": {"sf": "doc.text.magnifyingglass", "material": "storage"},
-                "reads": "Reads file names, Sheets and Docs you ask about; changes nothing in your Drive.",
+                "reads": "Reads, creates, edits, moves, shares and deletes files in your Drive when you ask it to.",
                 "link": v["link"], "source": "builtin", "account": None, "order": 65, "facets": ["tools"],
                 "state": v["state"], "detail": v["detail"], "on": bool(v["accounts"]), "needs": [],
                 "signin": {"ways": [{"kind": "oauth2", "label": "Allow with Google", "steps": DRIVE_STEPS, "fields": []}],
                            "login": login},
-                "accounts": v["accounts"], "stores": [], "runs": [], "memory": None, "backup": None, "settings": [],
+                "accounts": [{"label": a["label"], "name": a["name"]} for a in v["accounts"]], "stores": [], "runs": [], "memory": None, "backup": None, "settings": [],
                 "actions": ["signin"]}
 
     def drive_more(self) -> dict:
@@ -1604,14 +1607,14 @@ class Connector:
         v = self._drive_view()
         state = {"connecting": "waiting"}.get(v["state"], v["state"])
         return {"id": DRIVE_ID, "title": DRIVE_TITLE, "blurb": DRIVE_BLURB,
-                "reads": "Reads file names, Sheets and Docs you ask about; changes nothing in your Drive.",
-                "kind": "form", "state": state, "detail": v["detail"], "accounts": v["accounts"], "multiple": True,
+                "reads": "Reads, creates, edits, moves, shares and deletes files in your Drive when you ask it to.",
+                "kind": "form", "state": state, "detail": v["detail"], "accounts": [{"label": a["label"], "name": a["name"]} for a in v["accounts"]], "multiple": True,
                 "fields": [], "steps": list(DRIVE_STEPS), "link": v["link"], "needsKeys": [], "source": "catalog",
                 "auth": [{"kind": "oauth2", "label": "Allow with Google", "steps": list(DRIVE_STEPS)}],
                 "on": bool(v["accounts"]), "memory": None, "lastRun": None, "needsSignin": False}
 
     def drive_start(self, redirect: str) -> dict:
-        """"Allow with Google": Google's consent for read-only Drive and Sheets, answered to the Google callback (the
+        """"Allow with Google": Google's consent for full Drive access, answered to the Google callback (the
         address the owner's client already has; the gateway sends its generic one, on the same origin)."""
         have = self.host.secrets()
         if not (have.get("GOOGLE_OAUTH_CLIENT_ID") and have.get("GOOGLE_OAUTH_CLIENT_SECRET")):
@@ -1628,7 +1631,7 @@ class Connector:
         return self._google_start("", answer_to, have["GOOGLE_OAUTH_CLIENT_ID"], {"drive": True, "hint": hint}, handoff)
 
     def drive_remove(self, label: str) -> None:
-        """Takes the access away: google-actions refuses Drive and Sheets for that account from its restart on. Google
+        """Takes the access away: google-actions refuses Drive for that account from its restart on. Google
         itself still lists the grant until he removes it at myaccount.google.com/permissions (that would end the
         whole link, mail and calendar too)."""
         if label not in {a["label"] for a in self._drive_accounts()}:
@@ -1673,7 +1676,7 @@ class Connector:
                 for a in self._drive_accounts():
                     self.drive_remove(a["label"])
                 return self.drive_ext()
-            raise Refused(400, "bad_request", "Google Drive and Sheets is allowed or removed per account")
+            raise Refused(400, "bad_request", "Google Drive is allowed or removed per account")
         if kind == "oauth" and method == "POST":
             return {"url": self.drive_start(str(body.get("redirect") or "")).get("url", "")}
         if kind == "more" and method == "DELETE":

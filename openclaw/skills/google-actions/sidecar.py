@@ -13,8 +13,9 @@ gateway shares with its tool servers. It can do exactly what the skill's command
                       Refused unless GOOGLE_ACTIONS_SEND=on.
     POST /drive/find  find files he can open, by name or content ({account?, name, text, kind, limit}); read-only
     POST /drive/export  one file's content from its id or link ({account?, file_id | url, sheet}); read-only.
-                      Both only for an account the owner allowed Drive and Sheets for in the app
-                      (GOOGLE_DRIVE_READ_<LABEL>=on, set by Settings ▸ Connections ▸ Google Drive and Sheets).
+    POST /drive/write/<op>  create, edit, rename, move, share, trash or delete (gactions.DRIVE_WRITES).
+                      All only for an account the owner allowed Drive for in the app
+                      (GOOGLE_DRIVE_READ_<LABEL>=on, set by Settings ▸ Connections ▸ Google Drive).
     POST /gmail/call  one Gmail / Calendar / People API call for the `gmail` skill
                       ({account, method, path, data, params}), through that skill's own
                       gate: only those three APIs, and never send, import, insert or
@@ -154,6 +155,19 @@ def to_args(verb: str, payload) -> argparse.Namespace:
     return argparse.Namespace(**values)
 
 
+def drive_write_args(cmd: str, payload) -> argparse.Namespace:
+    """A Drive write's request: only its own fields (gactions.WRITE_ARGS) and account, each text."""
+    allowed = ("account", *gactions.WRITE_ARGS[cmd])
+    if not isinstance(payload, dict) or set(payload) - set(allowed):
+        gactions.fail("fields are " + ", ".join(allowed))
+    if not all(isinstance(v, str) and len(v) <= gactions.EXPORT_MAX for v in payload.values()):
+        gactions.fail("every field is text")
+    account = payload.get("account", "")
+    if account and not re.fullmatch(r"[a-z0-9_]{1,40}", account):
+        gactions.fail("account must be a label such as 'personal'")
+    return argparse.Namespace(**{k: payload.get(k, "") for k in allowed})
+
+
 def contacts_caller(address: str) -> bool:
     """Whether a request comes from the contacts network (GOOGLE_ACTIONS_CONTACTS_NET; unset: nobody does)."""
     net = os.environ.get("GOOGLE_ACTIONS_CONTACTS_NET", "").strip()
@@ -198,6 +212,13 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             act = {"/drive/find": gactions.drive_find, "/drive/export": gactions.drive_export,
                    "/draft/delete": gactions.draft_delete}[path]
             return 200, act(to_args(path[1:], payload))
+        if method == "POST" and path.startswith("/drive/write/") and path[len("/drive/write/"):] in gactions.DRIVE_WRITES:
+            cmd = path[len("/drive/write/"):]
+            try:
+                payload = json.loads(raw or b"{}")
+            except ValueError:
+                return 400, {"error": "the request body is not JSON"}
+            return 200, gactions.DRIVE_WRITES[cmd](drive_write_args(cmd, payload))
         if method == "POST" and path == "/gmail/call":
             try:
                 payload = json.loads(raw or b"{}")
@@ -207,7 +228,7 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
     except gactions.ActionError as e:
         return 400, {"error": e.message}
     return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /draft/delete, /send, "
-                          "/drive/find, /drive/export and /gmail/call"}
+                          "/drive/find, /drive/export, /drive/write/<op> and /gmail/call"}
 
 
 class Handler(BaseHTTPRequestHandler):

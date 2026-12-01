@@ -65,8 +65,8 @@ server, a web panel, a terminal or a code change, and never say an access "needs
 - **A new OAuth client** (`the Google OAuth client changed`): the same Google page walks them
   through saving the new client, then linking each account again.
 - **An access the account lacks** (Gmail, Calendar, Contacts, drafts and events): the same page,
-  **Link it again** with that part ticked. **Drive and Sheets** (read-only): Settings ▸ Connections ▸
-  Google Drive and Sheets ▸ Allow with Google ([open it](suslik://settings/ext-google-drive)).
+  **Link it again** with that part ticked. **Google Drive** (full access): Settings ▸ Connections ▸
+  Google Drive ▸ Allow with Google ([open it](suslik://settings/ext-google-drive)).
 - To see what is wrong first, the `self-admin` skill's `health` / `explain gtoken:<label>` helps.
 
 Say what is missing in one sentence and show a `suslik_card` with a link button to that page

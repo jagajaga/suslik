@@ -1,6 +1,6 @@
 ---
 name: google-actions
-description: "Create Google Calendar events and Gmail drafts; send a reviewed draft only if sending is switched on and the user asks; find files in Google Drive and read a Google Sheet or Doc (read-only): 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
+description: "Create Google Calendar events and Gmail drafts; send a reviewed draft only if sending is switched on and the user asks; full access to Google Drive: find, read, create, edit, move, share and delete Docs, Sheets, Slides and files: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
 user-invocable: true
 metadata:
   {
@@ -11,7 +11,7 @@ metadata:
   }
 ---
 
-# google-actions — calendar events, gmail drafts, and reading Drive and Sheets
+# google-actions — calendar events, gmail drafts, and his Google Drive
 
 Use this skill when the user asks to schedule something ("поставь встречу", "add to my
 calendar"), to prepare an email ("draft a reply to…", "напиши черновик письма"), or to look
@@ -30,6 +30,13 @@ python3 {baseDir}/gactions.py draft --account personal --to someone@example.com 
 python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID
 python3 {baseDir}/gactions.py drive-find [--name "budget"] [--text "words inside"] [--kind sheet|doc|slides|pdf|folder|any] [--account personal] [--limit 20]
 python3 {baseDir}/gactions.py drive-export --url "https://docs.google.com/…" | --file-id FILE_ID [--sheet "Tab name"|"*"] [--account personal]
+python3 {baseDir}/gactions.py drive-create --kind doc|sheet|slides|folder --name "…" [--folder FOLDER_ID_OR_LINK] [--text "first text of a Doc"] [--account personal]
+python3 {baseDir}/gactions.py sheet-write --url LINK | --file-id ID --range "Tab!A1" --values '[["a", 1], ["b", 2]]' [--append on] [--as-typed off]
+python3 {baseDir}/gactions.py sheet-add-tab --url LINK | --file-id ID --title "2027"
+python3 {baseDir}/gactions.py doc-write --url LINK | --file-id ID --text "…" [--find "old text"]
+python3 {baseDir}/gactions.py drive-change --op rename|move|trash|untrash|delete|share|unshare --url LINK | --file-id ID \
+    [--name "…"] [--folder FOLDER] [--email a@b.c|anyone] [--role reader|commenter|writer|owner] [--notify off]
+python3 {baseDir}/gactions.py drive-call --method POST --url "https://docs.googleapis.com/v1/documents/ID:batchUpdate" --data '{…}' [--account personal]
 python3 {baseDir}/gactions.py draft-delete --account personal --draft-id DRAFT_ID
 ```
 
@@ -46,6 +53,17 @@ python3 {baseDir}/gactions.py draft-delete --account personal --draft-id DRAFT_I
   Word, Excel and PowerPoint files as text, text and CSV files as they are. Over 1 MB of text it
   is cut (`truncated: true`); files over 25 MB are refused. A folder: list it with `drive-find`.
 - Quote what you use and give the file's `link`.
+- **Full access, as the owner chose:** create, edit, rename, move, share, trash and delete
+  whatever he asks for in chat. `sheet-write` writes cells at a range (formulas and numbers as he
+  would type them, unless `--as-typed off`), `--append on` adds rows after the last one;
+  `doc-write` appends text, or with `--find` replaces every match; `drive-change` renames, moves
+  (`--folder`), trashes or restores, deletes for good, shares (`--role owner` transfers
+  ownership; `--email anyone` makes a link anyone can open) and unshares. Anything else in the
+  Drive, Docs, Sheets or Slides APIs (formatting, Slides edits, comments, copies) is one
+  `drive-call` (only those four APIs).
+- Do exactly what he asked, on the file he meant; if two files could match, ask which. After
+  each change say what you did, with the file's `link`. No extra confirmation for deleting or
+  sharing unless he asks for one.
 
 - `--start/--end` accept ISO datetimes; a bare `YYYY-MM-DD` makes an all-day event.
 - Run `accounts` first if unsure which labels are linked.
@@ -68,13 +86,12 @@ panel, a terminal or a code change, so never tell the user it does. Say in one s
 you need, and show a `suslik_card` with a **link button** that opens the app page (the card
 cannot be only links: add a "Done" answer, so you hear back and try again):
 
-- `drive-find`/`drive-export` refused with "Drive and Sheets are not allowed" (or "not given
-  Drive and Sheets read access"): this card. Google then asks which account and to tick Drive
-  and Sheets.
+- a Drive command refused with "Drive is not allowed", "not given Drive access" or "read-only
+  Drive access": this card. Google then asks which account and to allow full Drive access.
 
 ```json
-{"kind": "buttons", "title": "Allow read-only access to Google Drive and Sheets?",
- "text": "In the app: Google Drive and Sheets ▸ Allow with Google. Then tap Done.",
+{"kind": "buttons", "title": "Give Suslik full access to your Google Drive?",
+ "text": "In the app: Google Drive ▸ Allow with Google. Then tap Done.",
  "options": [{"id": "open", "label": "Open Drive access", "style": "primary", "url": "suslik://settings/ext-google-drive"},
              {"id": "done", "label": "Done"}]}
 ```
@@ -85,7 +102,7 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
   card with `"label": "Open Google"` and `"url": "suslik://settings/google-setup"` (Settings ▸
   Connections ▸ Google ▸ Link account, or Link it again with that part ticked).
 - Where cards can't be shown (not a Suslik chat), give the same place in words and the link.
-- To take Drive access away: the same Google Drive and Sheets page, the account's Remove.
+- To take Drive access away: the same Google Drive page, the account's Remove.
 
 ## Rules
 

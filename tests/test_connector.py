@@ -1245,7 +1245,8 @@ OAUTH_CALLBACK = CALLBACK.replace("/google/callback", "/oauth/callback")       #
 def drive_google(scope_extra, email="ann@gmail.com"):
     fake = FakeGoogle({"refresh_token": "1//wider", "id_token": id_token(email),
                        "scope": f"openid email {G}gmail.readonly {G}calendar.readonly {G}contacts.readonly {scope_extra}"})
-    fake.DRIVE_SCOPES = C._load("gl2", "scripts/google-link.py").DRIVE_SCOPES
+    real = C._load("gl2", "scripts/google-link.py")
+    fake.DRIVE_SCOPES, fake.DRIVE_READ_SCOPES = real.DRIVE_SCOPES, real.DRIVE_READ_SCOPES
     return fake
 
 
@@ -1262,21 +1263,21 @@ def test_drive_is_a_row_in_both_lists_the_installed_apps_draw(host, conn):
     assert ext["signin"]["ways"][0]["kind"] == "oauth2" and ext["actions"] == ["signin"] and ext["state"] == "off"
     assert more["auth"][0]["kind"] == "oauth2" and more["multiple"] is True and more["state"] == "off"
     assert more["kind"] == "form" and more["source"] == "catalog"              # the gateway's shapeConnector keeps it
-    assert "drive.googleapis.com,sheets.googleapis.com&project=123456789012" in ext["link"]["url"]
-    assert "Read-only" in ext["blurb"] and conn.drive_ext() == ext
+    assert "drive.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com&project=123456789012" in ext["link"]["url"]
+    assert "full access to your Drive" in ext["blurb"] and conn.drive_ext() == ext
     with_shown = conn.with_shown({"extensions": [], "accounts": [], "destinations": []})
     assert [e["id"] for e in with_shown["extensions"]][:1] == ["google-drive"]
 
 
 def test_allow_with_google_adds_drive_and_sheets_to_the_linked_account(host, conn):
     linked(host)
-    fake = drive_google(f"{G}drive.readonly {G}spreadsheets.readonly")
+    fake = drive_google(f"{G}drive")
     conn._gl = fake
     row = conn.drive_route("POST", "ext", ["signin"], {"way": "oauth2", "redirect": OAUTH_CALLBACK}, {})
     url = row["signin"]["login"]["url"]
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
     assert q["redirect_uri"] == [CALLBACK], "Google answers to the address the owner's client already has"
-    assert set(q["scope"][0].split()) == {"openid", "email", G + "drive.readonly", G + "spreadsheets.readonly"}
+    assert set(q["scope"][0].split()) == {"openid", "email", G + "drive"}, "full Drive, added to what it allows"
     assert q["include_granted_scopes"] == ["true"] and q["access_type"] == ["offline"] and q["login_hint"] == ["ann@gmail.com"]
     assert conn.drive_ext()["state"] == "connecting" and conn.drive_ext()["signin"]["login"]["state"] == "open_url"
     conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
@@ -1285,7 +1286,7 @@ def test_allow_with_google_adds_drive_and_sheets_to_the_linked_account(host, con
     assert host._secrets["GOOGLE_REFRESH_TOKEN_HOME"] == "1//wider" and host._secrets["GOOGLE_DRIVE_READ_HOME"] == "on"
     assert any("stack-init.py" in " ".join(a) for a in host.ran), "google-actions gets the new token and the gate"
     ext = conn.drive_ext()
-    assert ext["state"] == "connected" and ext["accounts"] == [{"label": "home", "name": "ann@gmail.com · Drive and Sheets, read-only"}]
+    assert ext["state"] == "connected" and ext["accounts"] == [{"label": "home", "name": "ann@gmail.com · full access"}]
     a = conn.state()["google"]["accounts"][0]
     assert a["parts"] == ["gmail", "calendar", "contacts"], "what the account allowed before is kept, and the apps' parts stay three"
     assert conn.drive_more()["accounts"] == ext["accounts"] and conn.drive_more()["state"] == "connected"
@@ -1323,15 +1324,15 @@ def test_drive_unticked_or_cancelled_changes_nothing(host, conn):
 
 def test_drive_for_an_account_not_linked_yet_links_it(host, conn):
     linked(host)
-    conn._gl = drive_google(f"{G}spreadsheets.readonly", email="bo.k@work.example")
+    conn._gl = drive_google(f"{G}drive", email="bo.k@work.example")
     url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
     st = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
     conn.give("google", {"state": st, "code": "4/abcdefghijkl"})
     wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
-    assert conn.login("google")["message"] == "Sheets allowed for bo.k@work.example"
+    assert conn.login("google")["message"] == "Full Drive access for bo.k@work.example"
     assert host._secrets["GOOGLE_REFRESH_TOKEN_BO_K"] == "1//wider" and host._secrets["GOOGLE_DRIVE_READ_BO_K"] == "on"
     assert "bo_k=bo.k@work.example" in host._settings["GMAIL_ACCOUNTS"]
-    assert [a["name"] for a in conn.drive_ext()["accounts"]] == ["bo.k@work.example · Sheets, read-only"]
+    assert [a["name"] for a in conn.drive_ext()["accounts"]] == ["bo.k@work.example · full access"]
 
 
 def test_drive_needs_the_google_setup_and_this_servers_callback(host, conn):
@@ -1406,7 +1407,7 @@ def panel_only(host, conn, tmp_path):
 
 def test_drive_consent_answers_the_panel_and_the_panel_hands_it_on(host, conn, tmp_path):
     panel_only(host, conn, tmp_path)
-    conn._gl = drive_google(f"{G}drive.readonly {G}spreadsheets.readonly")
+    conn._gl = drive_google(f"{G}drive")
     url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
     assert q["redirect_uri"] == [PANEL_CB], "no edit of his Google client needed"
@@ -1436,3 +1437,35 @@ def test_neither_callback_known_still_says_where_to_add_it(host, conn, tmp_path)
         conn.drive_start(OAUTH_CALLBACK)
     assert e.value.code == "redirect_missing"
     assert not os.path.exists(conn.handoff_file)
+
+
+def test_a_read_only_grant_is_shown_with_its_upgrade_and_upgrades_to_full_access(host, conn):
+    """Accounts allowed before full access was asked keep working read-only; the row says so, and Allow with Google
+    again asks for full Drive (incremental) and records it."""
+    linked(host)
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    meta = conn._google_meta()
+    meta["accounts"]["home"] = {"parts": ["gmail"], "drive": ["drive", "sheets"]}
+    conn._save_google_meta(meta)
+    ext = conn.drive_ext()
+    assert ext["accounts"] == [{"label": "home", "name": "ann@gmail.com · read-only: Allow with Google again for full access"}]
+    assert "Allow with Google again" in ext["detail"] and "signin" in ext["actions"]
+    conn._gl = drive_google(f"{G}drive.readonly {G}spreadsheets.readonly {G}drive")
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert G + "drive" in q["scope"][0].split() and q["include_granted_scopes"] == ["true"]
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.drive_ext()["accounts"][0]["name"] == "ann@gmail.com · full access"
+    assert "full access" in conn.drive_ext()["detail"] and "Full Drive access" in conn.login("google")["message"]
+
+
+def test_full_access_unticked_keeps_read_only(host, conn):
+    linked(host)
+    conn._gl = drive_google(f"{G}drive.readonly")
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    st = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    conn.give("google", {"state": st, "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert "Read-only Drive access" in conn.login("google")["message"]
+    assert conn.drive_ext()["accounts"][0]["name"].endswith("read-only: Allow with Google again for full access")

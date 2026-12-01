@@ -541,7 +541,7 @@ def test_drive_needs_the_owners_allowance_in_the_app(drive, monkeypatch):
     for path, body in (("/drive/find", {}), ("/drive/find", {"account": "personal"}),
                        ("/drive/export", {"account": "personal", "file_id": fid("s1")}), ("/drive/export", {"file_id": fid("s1")})):
         status, out = post(path, body)
-        assert status == 400 and "Settings ▸ Connections ▸ Google Drive and Sheets" in out["error"]
+        assert status == 400 and "Settings ▸ Connections ▸ Google Drive" in out["error"]
         assert "suslik://settings/ext-google-drive" in out["error"] and "panel" not in out["error"]
     assert drive == []
     monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
@@ -578,7 +578,7 @@ def test_drive_refusals_say_where_the_owner_fixes_them(google, monkeypatch):
         return urlopen
     monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}'))
     status, out = post("/drive/find", {"account": "personal"})
-    assert status == 400 and "API is off" in out["error"] and "Google Drive and Sheets" in out["error"]
+    assert status == 400 and "API is off" in out["error"] and "Google Drive" in out["error"]
     monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'))
     status, out = post("/drive/find", {"account": "personal"})
     assert status == 400 and "Allow with Google" in out["error"]
@@ -655,3 +655,135 @@ def test_a_label_check_refuses_what_is_not_a_draft(google, monkeypatch):
 def test_nothing_else_becomes_deletable(gmail_drafts, method, path):
     assert side.handle(method, path, json.dumps({"account": "personal", "draft_id": "r1"}).encode())[0] == 404
     assert gmail_drafts == []
+
+
+# ── Drive, full access: every change he can ask for goes through ────────────────────────────────────────────────────
+@pytest.fixture
+def drive_rw(google, monkeypatch):
+    """`personal` allowed Drive; a stand-in records each write (method, url, body) and answers like Google."""
+    sent = []
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+
+    def get(url, tok, raw=False, binary=False):
+        if "/permissions?" in url:
+            return {"permissions": [{"id": "p1", "type": "user", "emailAddress": "Pat@Example.com"}, {"id": "p2", "type": "anyone"}]}
+        if "fields=parents" in url:
+            return {"parents": ["old1", "old2"]}
+        return {"id": "f1abcdefghij", "name": "Plan", "webViewLink": "https://docs.google.com/document/d/f1abcdefghij"}
+
+    def send(method, url, tok, payload=None):
+        assert url.startswith(ga.WRITE_HOSTS)
+        sent.append((method, url, payload))
+        if url.endswith("/files?supportsAllDrives=true&fields=id"):
+            return {"id": "n1abcdefghij"}
+        if "replaceAllText" in json.dumps(payload or {}):
+            return {"replies": [{"replaceAllText": {"occurrencesChanged": 3}}]}
+        if ":append" in url:
+            return {"updates": {"updatedRange": "Tab!A5:B5"}}
+        if method == "PUT" and "/values/" in url:
+            return {"updatedRange": "Tab!A1:B2", "updatedCells": 4}
+        return {}
+    monkeypatch.setattr(ga, "api_get", get)
+    monkeypatch.setattr(ga, "api_send", send)
+    return sent
+
+
+def write(op, body):
+    status, out = post("/drive/write/" + op, body)
+    assert status == 200, out
+    return out
+
+
+F = "f1abcdefghij"
+
+
+def test_create_a_doc_with_text_a_sheet_and_a_folder(drive_rw):
+    out = write("drive-create", {"kind": "doc", "name": "Plan", "text": "Hello"})
+    assert out["done"] == "created" and out["link"].startswith("https://docs.google.com/")
+    assert drive_rw[0][2] == {"name": "Plan", "mimeType": "application/vnd.google-apps.document"}
+    assert drive_rw[1][1].endswith("/documents/n1abcdefghij:batchUpdate") and "Hello" in json.dumps(drive_rw[1][2])
+    write("drive-create", {"kind": "sheet", "name": "Budget", "folder": "https://drive.google.com/drive/folders/d1abcdefghij"})
+    assert drive_rw[-1][2]["parents"] == ["d1abcdefghij"]
+    write("drive-create", {"kind": "folder", "name": "Trips"})
+    assert post("/drive/write/drive-create", {"kind": "exe", "name": "x"})[0] == 400
+
+
+def test_sheets_cells_rows_and_tabs(drive_rw):
+    out = write("sheet-write", {"url": f"https://docs.google.com/spreadsheets/d/{F}/edit", "range": "Tab!A1",
+                                "values": '[["a", 1], ["b", 2]]'})
+    assert out["done"] == "updated" and out["cells"] == 4
+    assert drive_rw[-1][0] == "PUT" and "/values/Tab%21A1?valueInputOption=USER_ENTERED" in drive_rw[-1][1]
+    out = write("sheet-write", {"file_id": F, "range": "Tab", "values": '[["c", 3]]', "append": "on", "as_typed": "off"})
+    assert out["done"] == "appended" and ":append?valueInputOption=RAW" in drive_rw[-1][1]
+    assert write("sheet-add-tab", {"file_id": F, "title": "2027"})["tab"] == "2027"
+    assert drive_rw[-1][2] == {"requests": [{"addSheet": {"properties": {"title": "2027"}}}]}
+    assert post("/drive/write/sheet-write", {"file_id": F, "range": "A1", "values": "not json"})[0] == 400
+
+
+def test_docs_append_and_replace(drive_rw):
+    assert write("doc-write", {"file_id": F, "text": "\nNew line"})["done"] == "appended"
+    assert drive_rw[-1][2]["requests"][0]["insertText"]["endOfSegmentLocation"] == {}
+    out = write("doc-write", {"file_id": F, "find": "2026", "text": "2027"})
+    assert out["done"] == "replaced" and out["occurrences"] == 3
+
+
+def test_rename_move_trash_restore_delete(drive_rw):
+    assert write("drive-change", {"op": "rename", "file_id": F, "name": "Plan v2"})["done"] == "renamed"
+    assert drive_rw[-1][:1] == ("PATCH",) and drive_rw[-1][2] == {"name": "Plan v2"}
+    write("drive-change", {"op": "move", "file_id": F, "folder": "d1abcdefghij"})
+    assert "addParents=d1abcdefghij&removeParents=old1,old2" in drive_rw[-1][1]
+    assert write("drive-change", {"op": "trash", "file_id": F})["done"] == "trashed" and drive_rw[-1][2] == {"trashed": True}
+    assert write("drive-change", {"op": "untrash", "file_id": F})["done"] == "restored"
+    out = write("drive-change", {"op": "delete", "file_id": F})
+    assert out["done"] == "deleted" and drive_rw[-1][0] == "DELETE" and drive_rw[-1][1].endswith(f"/files/{F}?supportsAllDrives=true")
+
+
+def test_share_unshare_and_transfer(drive_rw):
+    out = write("drive-change", {"op": "share", "file_id": F, "email": "pat@example.com", "role": "writer", "notify": "off"})
+    assert out["done"] == "shared" and drive_rw[-1][2] == {"type": "user", "role": "writer", "emailAddress": "pat@example.com"}
+    assert "sendNotificationEmail=false" in drive_rw[-1][1]
+    write("drive-change", {"op": "share", "file_id": F, "email": "anyone", "role": "reader"})
+    assert drive_rw[-1][2] == {"type": "anyone", "role": "reader"}
+    write("drive-change", {"op": "share", "file_id": F, "email": "pat@example.com", "role": "owner"})
+    assert "transferOwnership=true" in drive_rw[-1][1]
+    write("drive-change", {"op": "unshare", "file_id": F, "email": "pat@example.com"})
+    assert drive_rw[-1][0] == "DELETE" and drive_rw[-1][1].endswith("/permissions/p1?supportsAllDrives=true")
+    assert post("/drive/write/drive-change", {"op": "unshare", "file_id": F, "email": "nobody@example.com"})[0] == 400
+    assert post("/drive/write/drive-change", {"op": "share", "file_id": F, "email": "pat@example.com", "role": "god"})[0] == 400
+
+
+def test_any_other_drive_docs_sheets_or_slides_call(drive_rw):
+    url = "https://slides.googleapis.com/v1/presentations/k1abcdefghij:batchUpdate"
+    write("drive-call", {"method": "post", "url": url, "data": '{"requests": []}'})
+    assert drive_rw[-1] == ("POST", url, {"requests": []})
+
+
+@pytest.mark.parametrize("url", ["https://evil.example/drive/v3/files", "https://www.googleapis.com/gmail/v1/users/me",
+                                 "https://www.googleapis.com/drive/v3../x", "http://www.googleapis.com/drive/v3/files",
+                                 "https://www.googleapis.com/drive/v3/files\r\nX: 1"])
+def test_a_token_goes_only_to_the_drive_docs_sheets_and_slides_apis(google, monkeypatch, url):
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+    monkeypatch.setattr(ga.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent")))
+    status, out = post("/drive/write/drive-call", {"method": "GET", "url": url})
+    assert status == 400 and "only the Drive, Docs, Sheets and Slides APIs" in out["error"]
+
+
+def test_writes_need_the_gate_and_say_how_to_get_full_access(google, monkeypatch):
+    status, out = post("/drive/write/drive-create", {"kind": "doc", "name": "x"})
+    assert status == 400 and "suslik://settings/ext-google-drive" in out["error"]
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b'{"error":{"status":"PERMISSION_DENIED","details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'))
+    monkeypatch.setattr(ga.urllib.request, "urlopen", refuse)
+    status, out = post("/drive/write/drive-create", {"kind": "doc", "name": "x"})
+    assert status == 400 and "read-only Drive access" in out["error"] and "Allow with Google again" in out["error"]
+
+
+def test_bad_write_requests_reach_nobody(drive_rw):
+    for op, body in (("drive-create", {"kind": "doc", "name": "x", "extra": "1"}), ("drive-change", {"op": "explode", "file_id": F}),
+                     ("drive-change", {"op": "rename", "url": "https://evil.example/d/x"}), ("sheet-write", {"file_id": "../x"}),
+                     ("doc-write", {"file_id": F, "text": 5}), ("drive-create", {"account": "Bad!", "kind": "doc", "name": "x"})):
+        assert post("/drive/write/" + op, body)[0] == 400, (op, body)
+    assert drive_rw == []
+    assert side.handle("POST", "/drive/write/rm-rf", b"{}")[0] == 404

@@ -19,6 +19,7 @@ Its two Google skills call the `google-actions` service instead, which offers:
 | create a mail draft | `google-actions` | not sent. A reply can go into the original thread (`--thread-id`, `--in-reply-to`) |
 | delete one mail draft | `google-actions` | drafts only: the id is checked against the drafts first, so a message (sent or received) is never deleted. Gmail deletes a draft at once. The skill deletes only a draft the owner asks for |
 | send a mail draft | `google-actions` | refused unless `GOOGLE_ACTIONS_SEND=on`. Takes only the id of a draft that already exists, so nothing is composed and sent in one step; the skill sends only when you ask it to send that message |
+| Drive writes: create a Doc, Sheet, Slides or folder; write or append Sheet cells, add a tab; append or replace Doc text; rename, move, trash, restore, delete, share, unshare; any other Drive/Docs/Sheets/Slides API call | `google-actions` | the gate below; tokens only to those four APIs |
 | find Drive files by name or content (My Drive, shared with him, shared drives, every allowed account); read one by id or pasted link: a Sheet (one tab or all) as CSV, a Doc or Slides as text, a PDF's text, Word/Excel/PowerPoint as text, text files | `google-actions` | read-only (`drive.readonly`, `spreadsheets.readonly`), and only for an account the owner allowed in the app (below), which sets `GOOGLE_DRIVE_READ_<LABEL>=on`; at most 1 MB of text |
 | one Gmail, Calendar or People API call | `gmail` | passes the `gmail` skill's own gate: only those three API hosts (matched exactly, so a token cannot be sent elsewhere), and never send, import, insert or permanent delete. Calendar writes are refused here (use the event operation). `GOOGLE_MAIL_TOOL=off` removes this operation |
 
@@ -48,19 +49,23 @@ It ends with a live check per account (Google takes the token; Gmail, Calendar a
 says how to fix what does not (a disabled API opens the console page that turns it on). The API: suslik/docs/API.md
 "Google setup".
 
-## Drive and Sheets (read-only), from the apps
+## Google Drive (full access), from the apps
 
-**Settings ▸ Connections ▸ Google Drive and Sheets** (listed once the Google client is saved) ▸ **Allow with Google**
-opens Google's page in the browser. It asks only for read-only Drive and Sheets, added to what the account already
-allows (incremental consent, `include_granted_scopes`), so mail and calendar keep working. The answer goes to the
-same `…/api/v1/connect/google/callback` the client already has; the server stores the account's new refresh token
-and sets `GOOGLE_DRIVE_READ_<LABEL>=on`, and google-actions restarts with both. Picking an account that is not linked
-yet links it. The first time, the page's link turns the Drive and Sheets APIs on in the Google Cloud project.
+**Settings ▸ Connections ▸ Google Drive** (listed once the Google client is saved) ▸ **Allow with Google** opens
+Google's page in the browser. It asks for the `drive` scope (full access to every file the account can open; it also
+covers the Docs, Sheets and Slides APIs), added to what the account already allows (incremental consent,
+`include_granted_scopes`), so mail and calendar keep working. Google answers to the server's own callback, or, when the
+client was set up through the secrets panel and only knows the panel's address, to the panel, which hands the answer
+on. The server stores the account's new refresh token and sets `GOOGLE_DRIVE_READ_<LABEL>=on`, and google-actions
+restarts with both. Picking an account that is not linked yet links it. Accounts allowed when the row was read-only
+show "read-only: Allow with Google again for full access" until they do.
 
-**Remove** on that page clears `GOOGLE_DRIVE_READ_<LABEL>`: google-actions refuses Drive and Sheets for the account
-from then on. Google still lists the grant at myaccount.google.com/permissions; removing it there ends the whole link.
+With it the assistant finds, reads, creates, edits, renames, moves, shares, trashes and deletes files when the owner
+asks in chat (the owner's choice: no operation is held back). **Remove** on that page clears the gate: google-actions
+refuses Drive for the account from then on. Google still lists the grant at myaccount.google.com/permissions;
+removing it there ends the whole link.
 
-The assistant, when it lacks this access, says so and links `suslik://settings/ext-google-drive`.
+The assistant, when it lacks this access, shows a button to `suslik://settings/ext-google-drive`.
 
 ## One-time setup in Google Cloud
 

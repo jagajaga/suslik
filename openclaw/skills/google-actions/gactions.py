@@ -18,9 +18,12 @@ draft that already exists (never a one-shot compose and send):
                                                       — READ: a Sheet as CSV (a tab, or all), a Doc or
                                                         Slides as text, a PDF's or Office file's text
 
-Drive and Sheets are read-only (drive.readonly, spreadsheets.readonly) and only for an account the
-owner allowed them for in the app (Settings ▸ Connections ▸ Google Drive and Sheets), which sets
-GOOGLE_DRIVE_READ_<LABEL>=on.
+  * drive-create, sheet-write, sheet-add-tab, doc-write, drive-change (rename, move, trash, untrash,
+    delete, share, unshare), drive-call       — WRITE: full access to his Drive (the owner's choice)
+
+Drive works only for an account the owner allowed it for in the app (Settings ▸ Connections ▸
+Google Drive), which sets GOOGLE_DRIVE_READ_<LABEL>=on; Google's `drive` scope then covers reading
+and writing. An account allowed before full access existed has read-only scopes until it allows again.
   * draft-delete --account … --draft-id …             — DELETE one draft (only a draft: the id is
                                                         checked to be one first; never sent mail)
 
@@ -59,7 +62,7 @@ SHEETS_API = "https://sheets.googleapis.com/v4"
 TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
 DRIVE_GATE = "GOOGLE_DRIVE_READ_"
 # Where the owner gives an access the assistant lacks: a page of the Suslik app, never the server.
-DRIVE_PLACE = ("the Suslik app: Settings ▸ Connections ▸ Google Drive and Sheets ▸ Allow with Google "
+DRIVE_PLACE = ("the Suslik app: Settings ▸ Connections ▸ Google Drive ▸ Allow with Google "
                "(suslik://settings/ext-google-drive)")
 LINK_PLACE = "the Suslik app: Settings ▸ Connections ▸ Google ▸ Link account (suslik://settings/google-setup)"
 EXPORT_MAX = 1_000_000                  # characters of a file's text the assistant gets; the rest is cut
@@ -265,7 +268,7 @@ def api_get(url: str, tok: str, raw: bool = False, binary: bool = False):
             fail("the Drive or Sheets API is off in the owner's Google Cloud project. The owner turns it on with the "
                  "link on " + DRIVE_PLACE + ", waits a minute, and asks again")
         if e.code == 403 and ("insufficient" in body.lower() or "SCOPE" in body):
-            fail("this account was not given Drive and Sheets read access. The owner allows it in " + DRIVE_PLACE)
+            fail("this account was not given Drive access. The owner allows it in " + DRIVE_PLACE)
         if e.code == 403 and "exportSizeLimitExceeded" in body:
             fail("Google refuses to export a file this large; ask for one tab of a Sheet, or a smaller part")
         if e.code == 404:
@@ -287,7 +290,7 @@ def drive_token(label: str) -> str:
     if label not in linked_accounts():
         access_token(label)                       # says the account is not linked and where to link it
     if not drive_allowed(label):
-        fail(f"Drive and Sheets are not allowed for '{label}'. Tell the owner they can allow read-only access in "
+        fail(f"Drive is not allowed for '{label}'. Tell the owner they can allow it in "
              f"{DRIVE_PLACE}; nothing on the server needs changing")
     return access_token(label)
 
@@ -545,6 +548,218 @@ def drive_export(args: argparse.Namespace) -> dict:
     raise NotVisible()
 
 
+# ── Drive, full access: create, edit, move, rename, share, trash and delete (the owner's choice) ─────────────────────
+# The `drive` scope the app's Drive row asks for covers all of it; nothing is refused here beyond the gate (the owner
+# allowed Drive for the account) and well-formed requests. Writes go only to Google's own Drive, Docs, Sheets and Slides
+# API hosts, so a token is never sent anywhere else.
+DOCS_API = "https://docs.googleapis.com/v1"
+SLIDES_API = "https://slides.googleapis.com/v1"
+UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
+WRITE_HOSTS = (DRIVE_API + "/", UPLOAD_API + "/", DOCS_API + "/", SHEETS_API + "/", SLIDES_API + "/")
+NEW_KINDS = {"doc": KINDS["doc"], "sheet": KINDS["sheet"], "slides": KINDS["slides"], "folder": KINDS["folder"]}
+ROLES = ("reader", "commenter", "writer", "organizer", "fileOrganizer", "owner")
+
+
+def api_send(method: str, url: str, tok: str, payload=None) -> dict:
+    """One write to the Drive, Docs, Sheets or Slides API (exact host prefixes); Google's refusals as sentences."""
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE") or not url.startswith(WRITE_HOSTS) or \
+            any(ch in url for ch in "\r\n \\") or ".." in url:
+        fail("only the Drive, Docs, Sheets and Slides APIs, with GET, POST, PUT, PATCH or DELETE")
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read(EXPORT_MAX * 4 + 1)
+            return json.loads(body) if body.strip() else {}
+    except urllib.error.HTTPError as e:
+        text = e.read()[:2000].decode("utf-8", "replace")
+        if e.code == 403 and ("insufficient" in text.lower() or "SCOPE" in text):
+            fail("this account has read-only Drive access. The owner gives full access in " + DRIVE_PLACE +
+                 " (Allow with Google again)")
+        if e.code == 403 and ("SERVICE_DISABLED" in text or "has not been used" in text):
+            fail("that Google API is off in the owner's Google Cloud project; the link on " + DRIVE_PLACE +
+                 " turns it on")
+        if e.code == 404:
+            raise NotVisible() from None
+        fail(f"HTTP {e.code}: {text[:300]}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"request failed: {e}")
+    raise AssertionError  # unreachable
+
+
+def _json_arg(value, what: str, kind=list):
+    if isinstance(value, kind):
+        return value
+    try:
+        out = json.loads(value)
+    except (TypeError, ValueError):
+        fail(f"{what} is JSON")
+    if not isinstance(out, kind):
+        fail(f"{what} is a JSON {'array' if kind is list else 'object'}")
+    return out
+
+
+def _target(args) -> tuple[str, str, str]:
+    """(account, file id, token) for a change to one file: the account asked for, or the first allowed one that can
+    see the file."""
+    fid, _ = file_ref(getattr(args, "url", "") or getattr(args, "file_id", ""))
+    for account in drive_accounts(getattr(args, "account", "") or ""):
+        tok = drive_token(account)
+        try:
+            api_get(f"{DRIVE_API}/files/{fid}?fields=id&supportsAllDrives=true", tok)
+            return account, fid, tok
+        except NotVisible:
+            continue
+    raise NotVisible()
+
+
+def _done(account: str, fid: str, tok: str, what: str, **extra) -> dict:
+    meta = api_get(f"{DRIVE_API}/files/{fid}?fields=id,name,webViewLink,trashed&supportsAllDrives=true", tok) \
+        if what != "deleted" else {"id": fid}
+    return {"done": what, "account": account, "id": fid, "name": meta.get("name"), "link": meta.get("webViewLink"),
+            **extra}
+
+
+def drive_create(args) -> dict:
+    """A new Doc, Sheet, Slides or folder (in `folder`, else My Drive), with optional starting text for a Doc."""
+    kind = getattr(args, "kind", "") or ""
+    if kind not in NEW_KINDS:
+        fail("kind is " + ", ".join(NEW_KINDS))
+    name = _line(getattr(args, "name", ""), "name")
+    if not name:
+        fail("give the new file a name")
+    accounts = drive_accounts(getattr(args, "account", "") or "")
+    if len(accounts) > 1:
+        fail("several accounts have Drive: say which one with account (" + ", ".join(accounts) + ")")
+    account, tok = accounts[0], drive_token(accounts[0])
+    body = {"name": name, "mimeType": NEW_KINDS[kind]}
+    folder = getattr(args, "folder", "") or ""
+    if folder:
+        body["parents"] = [file_ref(folder)[0]]
+    made = api_send("POST", f"{DRIVE_API}/files?supportsAllDrives=true&fields=id", tok, body)
+    text = str(getattr(args, "text", "") or "")
+    if text and kind == "doc":
+        api_send("POST", f"{DOCS_API}/documents/{made['id']}:batchUpdate", tok,
+                 {"requests": [{"insertText": {"location": {"index": 1}, "text": text}}]})
+    return _done(account, made["id"], tok, "created", kind=kind)
+
+
+def sheet_write(args) -> dict:
+    """Write `values` (rows of cells) at `range` ("Tab!A1"), or append them after the last row of `range` ("Tab")."""
+    account, fid, tok = _target(args)
+    rng = _line(getattr(args, "range", ""), "range")
+    if not rng:
+        fail("range is a tab or cells, e.g. Sheet1!A1")
+    values = _json_arg(getattr(args, "values", ""), "values")
+    if not all(isinstance(r, list) for r in values):
+        fail("values is a list of rows, each a list of cells")
+    mode = "USER_ENTERED" if (getattr(args, "as_typed", "on") or "on") == "on" else "RAW"
+    q = urllib.parse.quote(rng, safe="")
+    if getattr(args, "append", "") == "on":
+        out = api_send("POST", f"{SHEETS_API}/spreadsheets/{fid}/values/{q}:append?valueInputOption={mode}"
+                       "&insertDataOption=INSERT_ROWS", tok, {"values": values})
+        return _done(account, fid, tok, "appended", range=(out.get("updates") or {}).get("updatedRange"))
+    out = api_send("PUT", f"{SHEETS_API}/spreadsheets/{fid}/values/{q}?valueInputOption={mode}", tok, {"values": values})
+    return _done(account, fid, tok, "updated", range=out.get("updatedRange"), cells=out.get("updatedCells"))
+
+
+def sheet_add_tab(args) -> dict:
+    account, fid, tok = _target(args)
+    title = _line(getattr(args, "title", ""), "title")
+    if not title:
+        fail("give the tab a title")
+    api_send("POST", f"{SHEETS_API}/spreadsheets/{fid}:batchUpdate", tok,
+             {"requests": [{"addSheet": {"properties": {"title": title}}}]})
+    return _done(account, fid, tok, "tab added", tab=title)
+
+
+def doc_write(args) -> dict:
+    """Append `text` to a Doc, or replace every `find` with `text`."""
+    account, fid, tok = _target(args)
+    text = str(getattr(args, "text", "") or "")
+    find = str(getattr(args, "find", "") or "")
+    if find:
+        out = api_send("POST", f"{DOCS_API}/documents/{fid}:batchUpdate", tok, {"requests": [{"replaceAllText": {
+            "containsText": {"text": find, "matchCase": True}, "replaceText": text}}]})
+        n = ((out.get("replies") or [{}])[0].get("replaceAllText") or {}).get("occurrencesChanged", 0)
+        return _done(account, fid, tok, "replaced", occurrences=n)
+    if not text:
+        fail("give text to append (or find and text to replace)")
+    api_send("POST", f"{DOCS_API}/documents/{fid}:batchUpdate", tok,
+             {"requests": [{"insertText": {"endOfSegmentLocation": {}, "text": text}}]})
+    return _done(account, fid, tok, "appended")
+
+
+def drive_change(args) -> dict:
+    """rename, move (to `folder`), trash, untrash, delete (for good), share (`email`, `role`), unshare (`email`)."""
+    op = getattr(args, "op", "")
+    account, fid, tok = _target(args)
+    base = f"{DRIVE_API}/files/{fid}"
+    if op == "rename":
+        name = _line(getattr(args, "name", ""), "name")
+        if not name:
+            fail("give the new name")
+        api_send("PATCH", base + "?supportsAllDrives=true", tok, {"name": name})
+        return _done(account, fid, tok, "renamed")
+    if op == "move":
+        folder = file_ref(getattr(args, "folder", "") or "")[0]
+        parents = api_get(base + "?fields=parents&supportsAllDrives=true", tok).get("parents") or []
+        api_send("PATCH", base + f"?addParents={folder}&removeParents={','.join(parents)}&supportsAllDrives=true", tok, {})
+        return _done(account, fid, tok, "moved")
+    if op in ("trash", "untrash"):
+        api_send("PATCH", base + "?supportsAllDrives=true", tok, {"trashed": op == "trash"})
+        return _done(account, fid, tok, "trashed" if op == "trash" else "restored")
+    if op == "delete":
+        api_send("DELETE", base + "?supportsAllDrives=true", tok)
+        return _done(account, fid, tok, "deleted")
+    email = _line(getattr(args, "email", ""), "email")
+    if op in ("share", "unshare") and ("@" not in email and email != "anyone"):
+        fail("email is the person's address (or anyone, for everyone with the link)")
+    if op == "share":
+        role = getattr(args, "role", "reader") or "reader"
+        if role not in ROLES:
+            fail("role is " + ", ".join(ROLES))
+        perm = {"type": "anyone", "role": role} if email == "anyone" else {"type": "user", "role": role, "emailAddress": email}
+        notify = "true" if (getattr(args, "notify", "on") or "on") == "on" else "false"
+        extra = "&transferOwnership=true" if role == "owner" else ""
+        api_send("POST", f"{base}/permissions?supportsAllDrives=true&sendNotificationEmail={notify}{extra}", tok, perm)
+        return _done(account, fid, tok, "shared", email=email, role=role)
+    if op == "unshare":
+        perms = api_get(f"{base}/permissions?supportsAllDrives=true&fields=permissions(id,type,emailAddress)", tok)
+        gone = [p["id"] for p in perms.get("permissions") or []
+                if (email == "anyone" and p.get("type") == "anyone") or (p.get("emailAddress") or "").lower() == email.lower()]
+        if not gone:
+            fail(f"{email} has no access to this file")
+        for pid in gone:
+            api_send("DELETE", f"{base}/permissions/{pid}?supportsAllDrives=true", tok)
+        return _done(account, fid, tok, "unshared", email=email)
+    fail("op is rename, move, trash, untrash, delete, share or unshare")
+    raise AssertionError  # unreachable
+
+
+def drive_call(args) -> dict:
+    """Any other Drive, Docs, Sheets or Slides API call (formatting, Slides edits, comments…): method, url, data."""
+    accounts = drive_accounts(getattr(args, "account", "") or "")
+    if len(accounts) > 1:
+        fail("several accounts have Drive: say which one with account (" + ", ".join(accounts) + ")")
+    data = getattr(args, "data", "") or ""
+    payload = _json_arg(data, "data", dict) if data else None
+    return api_send(str(getattr(args, "method", "GET") or "GET").upper(), str(getattr(args, "url", "") or ""),
+                    drive_token(accounts[0]), payload)
+
+
+# each write's fields besides account (the command line's flags and the service's request fields)
+WRITE_ARGS = {"drive-create": ("kind", "name", "folder", "text"),
+              "sheet-write": ("file_id", "url", "range", "values", "append", "as_typed"),
+              "sheet-add-tab": ("file_id", "url", "title"),
+              "doc-write": ("file_id", "url", "text", "find"),
+              "drive-change": ("op", "file_id", "url", "name", "folder", "email", "role", "notify"),
+              "drive-call": ("method", "url", "data")}
+DRIVE_WRITES = {"drive-create": drive_create, "sheet-write": sheet_write, "sheet-add-tab": sheet_add_tab,
+                "doc-write": doc_write, "drive-change": drive_change, "drive-call": drive_call}
+
+
 def sidecar_base() -> str:
     return (os.environ.get("GOOGLE_SIDECAR_URL") or os.environ.get("GOOGLE_ACTIONS_URL") or "").rstrip("/")
 
@@ -617,6 +832,11 @@ def main() -> None:
     pdd = sub.add_parser("draft-delete")
     pdd.add_argument("--account", required=True)
     pdd.add_argument("--draft-id", required=True, dest="draft_id", help="id of the Gmail draft to delete")
+    for cmd, spec in WRITE_ARGS.items():
+        pw = sub.add_parser(cmd)
+        pw.add_argument("--account", default="")
+        for flag in spec:
+            pw.add_argument("--" + flag.replace("_", "-"), dest=flag, default="")
     args = ap.parse_args()
     if args.cmd == "drive-export" and not (args.file_id or args.url):
         ap.error("drive-export needs --file-id or --url")
@@ -624,8 +844,8 @@ def main() -> None:
         fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
         if args.cmd == "event":
             fields["meet"] = "on" if args.meet else "off"
-        path = {"drive-find": "/drive/find", "drive-export": "/drive/export",
-                "draft-delete": "/draft/delete"}.get(args.cmd, f"/{args.cmd}")
+        path = {"drive-find": "/drive/find", "drive-export": "/drive/export", "draft-delete": "/draft/delete",
+                **{c: "/drive/write/" + c for c in DRIVE_WRITES}}.get(args.cmd, f"/{args.cmd}")
         out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(path, fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
@@ -639,6 +859,8 @@ def main() -> None:
         out = drive_export(args)
     elif args.cmd == "draft-delete":
         out = draft_delete(args)
+    elif args.cmd in DRIVE_WRITES:
+        out = DRIVE_WRITES[args.cmd](args)
     else:
         out = send_draft(args)
     print(json.dumps(out, ensure_ascii=False))

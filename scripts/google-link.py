@@ -54,9 +54,12 @@ G = "https://www.googleapis.com/auth/"
 READ_SCOPES = {"gmail": [G + "gmail.readonly"], "calendar": [G + "calendar.readonly"],
                "contacts": [G + "contacts.readonly"]}
 ACTION_SCOPES = {"gmail": [G + "gmail.compose"], "calendar": [G + "calendar.events"]}
-# Read-only Drive and Sheets for the assistant (google-actions' drive-find and drive-export), asked on their own and
-# added to what the account already allows (incremental consent): Settings ▸ Connections ▸ Google Drive and Sheets.
-DRIVE_SCOPES = {"drive": G + "drive.readonly", "sheets": G + "spreadsheets.readonly"}
+# Full access to his Google Drive for the assistant (google-actions' drive verbs: read, create, edit, move, share,
+# delete), asked on its own and added to what the account already allows (incremental consent): Settings ▸ Connections
+# ▸ Google Drive. The one `drive` scope covers the Drive, Docs, Sheets and Slides APIs on every file he can open.
+DRIVE_SCOPES = {"full": G + "drive"}
+# what earlier grants of the Drive row asked: read-only (an upgrade asks DRIVE_SCOPES again)
+DRIVE_READ_SCOPES = (G + "drive.readonly", G + "spreadsheets.readonly")
 SECRETS_ENV = os.path.join(ROOT, "secrets.env")
 INSTANCE_ENV = os.path.join(ROOT, "config", "instance.env")
 
