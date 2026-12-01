@@ -31,6 +31,9 @@ test('frontmatter and wiki-links', () => {
   assert.deepEqual(fm.tags, ['person']);
   assert.match(body, /^# Greg HW/);
   assert.deepEqual(wikiLinks('a [[X|y]] ![[img.png]] [[Z#h]]'), [{ target: 'X', embed: false }, { target: 'img.png', embed: true }, { target: 'Z', embed: false }]);
+  // In a table the label's pipe is escaped: [[Name\|label]] still links to Name.
+  assert.deepEqual(wikiLinks('| [[Greg HW\\|Greg]] | [[Z#h\\|z]] | ![[a.png\\|200]] |'),
+    [{ target: 'Greg HW', embed: false }, { target: 'Z', embed: false }, { target: 'a.png', embed: true }]);
 });
 
 test('vault: index, browse, search, note with links and backlinks, person / meeting / daily', async () => {

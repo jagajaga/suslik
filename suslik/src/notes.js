@@ -42,11 +42,14 @@ function unquote (s) {
   return (s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) ? s.slice(1, -1) : s;
 }
 
-/** [[target]], [[target|label]], [[target#heading]]; embeds (![[...]]) too, flagged. */
+/**
+ * [[target]], [[target|label]], [[target#heading]]; embeds (![[...]]) too, flagged. Inside a table Obsidian writes
+ * [[target\|label]] (the pipe escaped from the table): that backslash is not part of the target.
+ */
 export function wikiLinks (body) {
   const out = [];
   for (const m of body.matchAll(/(!?)\[\[([^\]\n|#]+)(#[^\]\n|]*)?(\|[^\]\n]*)?\]\]/g)) {
-    out.push({ target: m[2].trim(), embed: m[1] === '!' });
+    out.push({ target: m[2].trim().replace(/\\$/, '').trim(), embed: m[1] === '!' });
   }
   return out;
 }
