@@ -190,9 +190,11 @@ DRIVE_BLURB = ("Lets the assistant find files in your Google Drive and read Shee
                "share or delete anything.")
 DRIVE_STEPS = ["Press Allow with Google and choose the Google account (the linked one, or another).",
                "On Google's page tick Drive and Sheets, then Continue.",
-               "The first time, also turn on the Drive and Sheets APIs with the link below, so Google answers."]
+               "Only if Google later says an API is off: tap the link below once."]
 EMBEDDED_SETUP = "https://accounts.google.com/EmbeddedSetup"
 GOOGLE_STATE_S = 600
+# The secrets panel's Google callback (secrets-panel/app.py), which clients set up through the panel already allow
+PANEL_CALLBACK = "/secure/secrets/oauth/google/callback"
 LOGIN_TIMEOUT_S = 15 * 60
 TELEGRAM_API = "https://api.telegram.org"
 
@@ -675,6 +677,8 @@ class Connector:
         self.google_pending: dict[str, dict] = {}  # state -> {label, verifier, redirect, at}
         self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
         self.state_dir = state_dir
+        # where the secrets panel reads which Google answers to send on (its data folder: ./secrets-panel/data)
+        self.handoff_file = os.path.join(self.host.root, "secrets-panel", "data", "google-handoff.json")
         self._tailnet: tuple[float, str] = (0.0, "")
         self.settle_s = 1.5                       # after restarting a proxy, before the first request through it
         self.more = more_mod.More(self, base=more_dir)
@@ -1244,7 +1248,10 @@ class Connector:
                 raise Refused(400, "needs_keys", "Add your Google OAuth client first", needs=need)
             ask = {"parts": [p for p in GOOGLE_SCOPES if p in parts], "actions": body.get("actions") is True,
                    "triage": body.get("triage") is True and "gmail" in parts}
-            return self._google_start(label, redirect, have["GOOGLE_OAUTH_CLIENT_ID"], ask)
+            handoff = ""
+            if CALLBACK_RE.match(redirect):              # Google answers the server (not this device): see _google_answer_to
+                redirect, handoff = self._google_answer_to(have["GOOGLE_OAUTH_CLIENT_ID"], redirect)
+            return self._google_start(label, redirect, have["GOOGLE_OAUTH_CLIENT_ID"], ask, handoff)
         if conn == "whatsapp":
             email, numbers = str(body.get("email") or "").strip(), " ".join(str(body.get("numbers") or "").split())
             if not EMAIL_RE.match(email) or not NUMBERS_RE.match(numbers):
@@ -1342,7 +1349,37 @@ class Connector:
             self._gl = _load("suslik_google_link", "scripts/google-link.py")
         return self._gl
 
-    def _google_start(self, label: str, redirect: str, client_id: str, ask: dict | None = None) -> dict:
+    def _google_answer_to(self, client_id: str, callback: str) -> tuple[str, str]:
+        """(the redirect address to give Google, the path to hand its answer on to or ""). This server's own callback
+        when the owner's client has it (or when Google could not be asked); else the secrets panel's callback on the
+        same origin, which clients set up through the panel have: the panel then sends the answer on to `callback`
+        (secrets-panel/app.py, HANDOFF_FILE), so he never has to edit his client. Neither known: refused, and the
+        Google page shows the address to add."""
+        if self._redirect_state(client_id, callback) != "missing":
+            return callback, ""
+        u = urllib.parse.urlsplit(callback)
+        panel = f"{u.scheme}://{u.netloc}{PANEL_CALLBACK}"
+        if self._redirect_state(client_id, panel) == "ok":
+            return panel, u.path
+        self.check_redirects(callback)                   # the Google page then shows the address and how to add it
+        raise Refused(400, "redirect_missing", "Google doesn't accept this server's address yet. Open Settings ▸ "
+                      "Connections ▸ Google: it shows the address to add to your Google client, then try again")
+
+    def _handoff(self, state: str, to: str) -> None:
+        """Tell the secrets panel to send Google's answer for `state` on to `to` (a path on its origin)."""
+        now = self.host.now()
+        old = self.host.read_json(self.handoff_file)
+        keep = {s: e for s, e in (old if isinstance(old, dict) else {}).items()
+                if isinstance(e, dict) and now - float(e.get("at") or 0) <= GOOGLE_STATE_S}
+        keep[state] = {"to": to, "at": now}
+        try:
+            self.host.write_json(self.handoff_file, keep)
+        except OSError as e:
+            self.log(f"google handoff not saved: {e.__class__.__name__}")
+            raise Refused(502, "connector_error", "The server could not prepare the Google sign-in; try again") from None
+
+    def _google_start(self, label: str, redirect: str, client_id: str, ask: dict | None = None,
+                      handoff: str = "") -> dict:
         gl = self.google_link()
         ask = ask or {"parts": list(GOOGLE_SCOPES), "actions": False, "triage": False}
         now = self.host.now()
@@ -1351,6 +1388,8 @@ class Connector:
         state, verifier = pysecrets.token_urlsafe(24), pysecrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         self.google_pending[state] = {"label": label, "verifier": verifier, "redirect": redirect, "at": now, "ask": ask}
+        if handoff:
+            self._handoff(state, handoff)
         if ask.get("drive"):
             # only the two read-only scopes; Google adds them to what the account allowed before
             url = gl.consent_url(client_id, ["openid", "email", *gl.DRIVE_SCOPES.values()], state, challenge,
@@ -1529,7 +1568,7 @@ class Connector:
             login = dict(self.logins.get("google") or {})
         login = login if login.get("drive") else {}
         m = CLIENT_ID_RE.match(have.get("GOOGLE_OAUTH_CLIENT_ID", ""))
-        link = {"title": "Turn on the Drive and Sheets APIs in Google Cloud",
+        link = {"title": "Turn on Drive in Google Cloud (only if asked)",
                 "url": f"https://console.cloud.google.com/flows/enableapi?apiid={DRIVE_APIS}"
                        + (f"&project={m.group(1)}" if m else "")}
         if not (have.get("GOOGLE_OAUTH_CLIENT_ID") and have.get("GOOGLE_OAUTH_CLIENT_SECRET")):
@@ -1581,15 +1620,12 @@ class Connector:
         callback = re.sub(r"/api/v1/connect/oauth/callback$", "/api/v1/connect/google/callback", str(redirect or ""))
         if not callback.endswith("/api/v1/connect/google/callback") or not CALLBACK_RE.match(callback):
             raise Refused(400, "no_callback", "This server has no public https address Google could answer to")
-        if self._redirect_state(have["GOOGLE_OAUTH_CLIENT_ID"], callback) == "missing":
-            self.check_redirects(callback)               # the Google page then shows the address and how to add it
-            raise Refused(400, "redirect_missing", "Google doesn't accept this server's address yet. Open Settings ▸ "
-                          "Connections ▸ Google: it shows the address to add to your Google client, then try again")
+        answer_to, handoff = self._google_answer_to(have["GOOGLE_OAUTH_CLIENT_ID"], callback)
         if self._running("google"):
             self.cancel_login("google")
         accounts = self._google_accounts()
         hint = accounts[0]["email"] if len(accounts) == 1 else ""
-        return self._google_start("", callback, have["GOOGLE_OAUTH_CLIENT_ID"], {"drive": True, "hint": hint})
+        return self._google_start("", answer_to, have["GOOGLE_OAUTH_CLIENT_ID"], {"drive": True, "hint": hint}, handoff)
 
     def drive_remove(self, label: str) -> None:
         """Takes the access away: google-actions refuses Drive and Sheets for that account from its restart on. Google

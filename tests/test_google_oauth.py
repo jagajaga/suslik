@@ -54,7 +54,7 @@ def panel(tmp_path, monkeypatch):
                      ("AUDIT_FILE", "audit.log"), ("OAUTH_CONFIG_FILE", "oauth-config.json"),
                      ("ACCOUNTS_FILE", "google-accounts.json"),
                      ("OAUTH_REQ_FILE", "oauth-request.json"),
-                     ("OAUTH_PENDING_FILE", "oauth-pending.json")]:
+                     ("OAUTH_PENDING_FILE", "oauth-pending.json"), ("HANDOFF_FILE", "google-handoff.json")]:
         monkeypatch.setattr(app, attr, str(tmp_path / fn))
     (tmp_path / "status.json").write_text("{}")
     (tmp_path / "schema.json").write_text("{}")
@@ -121,6 +121,38 @@ def test_start_redirects_to_google_with_pkce(server):
 def test_callback_bad_state_403(server):
     base, _ = server
     assert _get(base, "/oauth/google/callback?code=x&state=nope").code == 403
+
+
+def test_an_apps_sign_in_answered_here_goes_on_to_the_suslik_server(server):
+    """The owner's client knows only this callback: the connector names the state it issued (HANDOFF_FILE), and the
+    panel sends Google's answer on, unchanged, to the server's own callback on this origin, once. The panel's own
+    flow is untouched; other states, stale entries and other targets stay refused."""
+    import time as _t
+    base, data = server
+    to = "/secure/suslik-app/api/v1/connect/google/callback"
+    (data / "google-handoff.json").write_text(json.dumps({
+        "s" * 32: {"to": to, "at": _t.time()}, "o" * 32: {"to": to, "at": _t.time() - 3600},
+        "e" * 32: {"to": "https://evil.example/api/v1/connect/google/callback", "at": _t.time()},
+        "p" * 32: {"to": "//evil.example/api/v1/connect/google/callback", "at": _t.time()}}))
+    r = _get(base, f"/oauth/google/callback?state={'s' * 32}&code=4/abc&scope=openid+email&authuser=0")
+    assert r.code == 303
+    loc = urllib.parse.urlsplit(r.headers["Location"])
+    assert loc.path == to and not loc.netloc
+    assert urllib.parse.parse_qs(loc.query) == {"state": ["s" * 32], "code": ["4/abc"]}
+    assert _get(base, f"/oauth/google/callback?state={'s' * 32}&code=4/abc").code == 403, "once"
+    for st in ("o" * 32, "e" * 32, "p" * 32, "z" * 32):
+        assert _get(base, f"/oauth/google/callback?state={st}&code=4/abc").code == 403
+    assert not (data / "oauth-request.json").exists(), "the panel's own link flow staged nothing"
+    r = _get(base, f"/oauth/google/callback?state={'s' * 31}x&error=access_denied")
+    assert r.code == 403
+
+
+def test_a_cancelled_apps_sign_in_goes_on_too(server):
+    import time as _t
+    base, data = server
+    (data / "google-handoff.json").write_text(json.dumps({"c" * 32: {"to": "/api/v1/connect/google/callback", "at": _t.time()}}))
+    r = _get(base, f"/oauth/google/callback?state={'c' * 32}&error=access_denied")
+    assert r.code == 303 and r.headers["Location"] == f"/api/v1/connect/google/callback?state={'c' * 32}&error=access_denied"
 
 
 def test_full_dance_stages_request_for_host(server):

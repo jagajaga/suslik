@@ -109,6 +109,33 @@ def _pending_put(state: str, entry: dict) -> None:
     _pending_save(p)
 
 
+# Google answers the apps' sign-ins (Link account, Allow with Google) here too, when the owner's OAuth client knows only
+# this address: the connector (scripts/connector.py) then writes {state: {to, at}} to this file, `to` being the path of
+# the Suslik server's own Google callback on this origin. A state the panel did not issue but finds here is sent on to
+# that path with Google's answer unchanged; the connector checks the state again and finishes the sign-in.
+HANDOFF_FILE = os.path.join(DATA, "google-handoff.json")
+HANDOFF_PARAMS = frozenset(("state", "code", "error"))   # Google's answer, as OAuth 2.0 (RFC 6749 §4.1.2) names it
+HANDOFF_TO = re.compile(r"^/(?:[A-Za-z0-9._~-]+/)*api/v1/connect/google/callback$")
+
+
+def _handoff_pop(state: str) -> str:
+    """The path to send this state's answer on to, once ("" when it is not a handed-off state)."""
+    p = _load(HANDOFF_FILE, {})
+    entry = p.pop(state, None) if isinstance(p, dict) else None
+    if entry is None:
+        return ""
+    try:
+        tmp = HANDOFF_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(p, f)
+        os.replace(tmp, HANDOFF_FILE)
+    except OSError:
+        pass
+    to = entry.get("to") if isinstance(entry, dict) else ""
+    fresh = isinstance(entry, dict) and time.time() - float(entry.get("at") or 0) <= OAUTH_TTL
+    return to if fresh and isinstance(to, str) and HANDOFF_TO.match(to) else ""
+
+
 def _pending_pop(state: str) -> dict | None:
     p = _pending_load()
     entry = p.pop(state, None)
@@ -920,6 +947,11 @@ class Handler(BaseHTTPRequestHandler):
         (the panel never sees client_secret or the refresh token)."""
         state = (query.get("state") or [""])[0]
         pend = _pending_pop(state) if state else None
+        if not pend and state:
+            to = _handoff_pop(state)               # an app's sign-in: Google's answer goes on to the Suslik server
+            if to:
+                return self._send(HTTPStatus.SEE_OTHER, b"", extra=[("Location", to + "?" + urlencode(
+                    {k: v[0] for k, v in query.items() if k in HANDOFF_PARAMS}))])
         if (not pend or time.time() - pend["ts"] > OAUTH_TTL
                 or pend.get("provider", "google") != "google"):
             return self._send(HTTPStatus.FORBIDDEN, b"oauth state invalid or expired - start again",

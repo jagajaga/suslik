@@ -1389,3 +1389,50 @@ def test_drive_routes_over_http(host, conn):
         assert call("POST", "/v1/more/google-drive", {"values": {}})[0] == 400
     finally:
         srv.shutdown()
+
+
+# -- a client set up through the secrets panel: Google answers the panel, which hands it on ----------------------------
+
+PANEL_CB = "https://203-0-113-7.sslip.io/secure/secrets/oauth/google/callback"
+
+
+def panel_only(host, conn, tmp_path):
+    """The owner's client allows only the panel's callback (as on a server set up through the panel)."""
+    linked(host)
+    host.probe_answers = [(CALLBACK, (302, auth_error("redirect_uri_mismatch"))),
+                          (PANEL_CB, (302, "https://accounts.google.com/v3/signin/identifier?x=1"))]
+    conn.handoff_file = str(tmp_path / "secrets-panel-data" / "google-handoff.json")
+
+
+def test_drive_consent_answers_the_panel_and_the_panel_hands_it_on(host, conn, tmp_path):
+    panel_only(host, conn, tmp_path)
+    conn._gl = drive_google(f"{G}drive.readonly {G}spreadsheets.readonly")
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert q["redirect_uri"] == [PANEL_CB], "no edit of his Google client needed"
+    state = q["state"][0]
+    handoff = json.load(open(conn.handoff_file))
+    assert handoff[state]["to"] == "/api/v1/connect/google/callback"
+    # the panel sends Google's answer on to the server's callback, which gives it to the connector
+    conn.give("google", {"state": state, "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.login("google")["state"] == "done", conn.login("google")
+    assert conn._gl.calls[0][4] == PANEL_CB, "the code is exchanged with the address Google was given"
+    assert host._secrets["GOOGLE_DRIVE_READ_HOME"] == "on"
+
+
+def test_link_account_from_the_apps_also_answers_the_panel(host, conn, tmp_path):
+    panel_only(host, conn, tmp_path)
+    login = conn.start_login("google", {"label": "work", "redirectUri": CALLBACK})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(login["url"]).query)
+    assert q["redirect_uri"] == [PANEL_CB] and q["state"][0] in json.load(open(conn.handoff_file))
+
+
+def test_neither_callback_known_still_says_where_to_add_it(host, conn, tmp_path):
+    panel_only(host, conn, tmp_path)
+    host.probe_answers = [(CALLBACK, (302, auth_error("redirect_uri_mismatch"))),
+                          (PANEL_CB, (302, auth_error("redirect_uri_mismatch")))]
+    with pytest.raises(C.Refused) as e:
+        conn.drive_start(OAUTH_CALLBACK)
+    assert e.value.code == "redirect_missing"
+    assert not os.path.exists(conn.handoff_file)
