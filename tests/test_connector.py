@@ -1545,3 +1545,24 @@ def test_a_switch_refuses_unknown_keys_and_values(host, conn):
         with pytest.raises(C.Refused):
             conn.assistant_route("PUT", [], body)
     assert "GOOGLE_CLIENT_SECRET" not in host._settings
+
+
+def test_a_drive_gate_change_recreates_google_actions_and_the_gateway_that_hold_it(host, conn):
+    """Live bug: the gate reached google.env and gateway.env but no container (a restart keeps the old
+    environment), so the skill still refused Drive. Both are recreated even when stack-init names nothing."""
+    linked(host)
+    host._settings["GATEWAY_GOOGLE_ACTIONS"] = "on"
+    host.running_extra = ["google-actions"]
+    host.answers["stack-init.py"] = (0, "secrets/google: 3 key(s)\nrestart:")
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    conn.drive_route("DELETE", "ext", ["accounts", "home"], {}, {})
+    ups = [a for a in host.ran if "up" in a and "--force-recreate" in a]
+    assert len(ups) == 1 and ups[0][-2:] == ["google-actions", "openclaw-gateway"] and "--no-deps" in ups[0]
+    assert not [a for a in host.ran if "restart" in a and "docker" in a[:1]], "recreate, never restart"
+    assert any("system" in a and "event" in a and any("removed Google Drive" in x for x in a) for a in host.ran)
+    host.ran.clear()
+    host._settings["GATEWAY_GOOGLE_ACTIONS"] = "off"
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    conn.drive_route("DELETE", "ext", ["accounts", "home"], {}, {})
+    ups = [a for a in host.ran if "up" in a and "--force-recreate" in a]
+    assert len(ups) == 1 and ups[0][-1] == "google-actions" and "openclaw-gateway" not in ups[0]

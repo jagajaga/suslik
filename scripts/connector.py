@@ -1019,14 +1019,25 @@ class Connector:
             raise Refused(404, "not_found", "no such change")
         return dict(a)
 
-    def restart_for_keys(self) -> tuple[bool, str]:
+    def google_services(self) -> list[str]:
+        """The services that hold the Google tokens and Drive gates in their environment (stack-init.py scoped()):
+        google-actions, and the gateway when GATEWAY_GOOGLE_ACTIONS=on (its skill calls Google itself)."""
+        on = self.host.settings().get("GATEWAY_GOOGLE_ACTIONS", "off").strip().lower() in ("on", "1", "true", "yes")
+        return ["google-actions", *(["openclaw-gateway"] if on else [])]
+
+    def restart_for_keys(self, also: list[str] | None = None) -> tuple[bool, str]:
+        """Writes the per-service key files and recreates (never restarts: a restart keeps the old environment) the
+        running services whose file changed, and `also` these: the ones a change is known to reach, recreated even
+        when stack-init.py's restart line misses them."""
         rc, out = self.host.run([sys.executable, os.path.join(self.host.root, "scripts", "stack-init.py"), "--secrets"],
                                 timeout=300)
         if rc != 0:
+            self.log(f"stack-init --secrets: exit {rc}")
             return False, "The server could not write the keys where its services read them"
         line = next((l for l in out.splitlines() if l.startswith("restart:")), "restart:")
         running = set(self.running())     # one that is off stays off: a recreate would start it
-        names = [s for s in line[len("restart:"):].split() if s in running and s != SELF]
+        wanted = [*line[len("restart:"):].split(), *(also or [])]
+        names = [s for s in dict.fromkeys(wanted) if s in running and s != SELF]
         if not names:
             return True, "Saved (nothing needed a restart)"
         why = self.up(names, recreate=True)
@@ -1511,7 +1522,7 @@ class Connector:
             message=(f"Connected: {address or label}.{testing}" if ok and testing else
                      f"Connected: {address or label}" if ok else message))
         if set(MODULES["google"]) <= set(csv(self.host.settings().get("MODULES", ""))):
-            ok, message = self.restart_for_keys()
+            ok, message = self.restart_for_keys(also=self.google_services())
             done(ok, message)
         else:
             self._set_login("google", state="waiting", message="Linked. Switching on Gmail and Calendar…")
@@ -1563,7 +1574,10 @@ class Connector:
                 updates["GOOGLE_PRIMARY_ACCOUNT"] = label
             self.host.set_settings(updates)
         self.log(f"google account {label}: drive {got[0]} allowed")
-        ok, message = self.restart_for_keys()
+        ok, message = self.restart_for_keys(also=self.google_services())
+        if ok:
+            self.tell_assistant(f"The owner allowed {got[0]} Google Drive access for the Google account '{label}' "
+                                "in the app; Drive tools work for it now.")
         what = "Full Drive access" if got == ["full"] else "Read-only Drive access (full access was unticked)"
         self._set_login("google", state="done" if ok else "failed", drive=True,
                         message=f"{what} for {address}" if ok else message)
@@ -1671,7 +1685,9 @@ class Connector:
             if (self.logins.get("google") or {}).get("drive"):
                 self.logins.pop("google", None)
         self.log(f"google account {label}: drive read removed")
-        ok, message = self.restart_for_keys()
+        ok, message = self.restart_for_keys(also=self.google_services())
+        if ok:
+            self.tell_assistant(f"The owner removed Google Drive access for the Google account '{label}' in the app.")
         if not ok:
             raise Refused(502, "connector_error", message)
 
@@ -1765,9 +1781,7 @@ class Connector:
         self.log("google assistant: " + ", ".join(f"{k}={'on' if v == 'true' else 'off'}" for k, v in changed.items()))
         # google-actions reads all three; the gateway reads GOOGLE_ACTIONS_SEND only on the older layout, where its
         # skill calls Google itself (stack/compose.yml)
-        services = [ASSISTANT_SERVICE]
-        if "GOOGLE_ACTIONS_SEND" in changed and self.host.settings().get("GATEWAY_GOOGLE_ACTIONS", "").lower() == "on":
-            services.append("openclaw-gateway")
+        services = self.google_services() if "GOOGLE_ACTIONS_SEND" in changed else [ASSISTANT_SERVICE]
         services = [s for s in services if s in self.running()]
         if services:
             why = self.up(services, recreate=True)
