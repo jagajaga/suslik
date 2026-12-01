@@ -395,7 +395,7 @@ async function linuxCommandShown(page, m) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
   // up front, before any path is chosen
-  await expect(page.getByTestId('hero-key-needed')).toHaveText('You need a paid API key from Anthropic or OpenAI. A Claude subscription alone is not enough.');
+  await expect(page.getByTestId('hero-key-needed')).toHaveText('You need a paid API key from Anthropic or OpenAI, or a Claude Pro or Max subscription that you sign in with here.');
   await page.getByTestId('path-linux').click();
 }
 
@@ -489,7 +489,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   });
   await linuxCommandShown(page, m);
   await page.getByTestId('ai-subscriptions').click();
-  await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.")).toBeVisible();
+  await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
   await page.getByTestId('ai-choice-claude-subscription').click();
   // the import runs on the subscription: its share is offered, and the optional key says what it is for
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');

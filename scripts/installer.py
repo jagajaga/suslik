@@ -472,7 +472,8 @@ def embedding_errors(s: dict[str, str]) -> list[str]:
 
 # The graph's extraction LLM: graphiti-mcp (GRAPH_MCP_LLM_PROVIDER, graphiti/config.yaml) and the importers
 # (GRAPH_LLM_*). graphiti's Anthropic client takes an API key only: it sends no OAuth beta header and none of
-# the Claude Code system block a subscription token needs, so a Claude subscription alone cannot extract.
+# the Claude Code system block a subscription token needs, so graphiti-mcp cannot extract on a Claude subscription.
+# The importers can (SUBSCRIPTION_IMPORT, graphiti-feeder/subscription_cap.py).
 GRAPH_ANTHROPIC_MODEL = "claude-haiku-5-5"          # the cheap Claude model, in the pinned OpenClaw catalogue
 GRAPH_OPENAI_MODEL = "gpt-4o-mini"
 GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")

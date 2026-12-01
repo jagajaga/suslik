@@ -16,7 +16,7 @@ test('anthropic key is the default choice, listed first, subscriptions hidden un
 });
 
 test('subscription choices show the exact warning', () => {
-  const w = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.";
+  const w = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.";
   assert.equal(AI_WARNING, w);
   assert.equal(aiModel('claude-subscription', {}).warning, w);
   assert.equal(aiModel('chatgpt-subscription', {}).warning, w);

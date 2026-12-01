@@ -99,8 +99,11 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 
 With only an Anthropic key everything works, graph memory included: Claude extracts the facts
 and the graph's embedder (voyage-4-nano) runs on this machine, about 2 GB of memory. Below about
-3.8 GB of memory (a 4 GB machine is enough) the graph is off and the rest works. A Claude
-subscription alone has no key the graph can use: graph memory waits for an Anthropic or OpenAI key.
+3.8 GB of memory (a 4 GB machine is enough) the graph is off and the rest works. On a Claude
+Pro or Max subscription the assistant and the memory import (chats and mail into the graph) run on the
+subscription, under a weekly share; what the assistant saves to memory while you chat needs an API key
+(an optional OpenAI key), and the proactive jobs' written briefs and the people panel's nickname
+suggestions need an Anthropic key.
 
 ## Quick start
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI step and the owner fields: what is asked, what is refused. Pure; rendering is elsewhere.
-export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits. API keys are the dependable choice.";
+export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.";
 // Claude's subscription: the import of chats and mail runs on it; graphiti's own extraction (what the assistant
 // saves to memory while you chat) takes an API key only, so that is the one thing the optional OpenAI key is for.
 export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';

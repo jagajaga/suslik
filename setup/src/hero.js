@@ -2,7 +2,7 @@
 // The first card: what Suslik is, and the three ways to get a server.
 import { block, button, card, para } from './ui.js';
 
-export const HERO_KEY_NEEDED = 'You need a paid API key from Anthropic or OpenAI. A Claude subscription alone is not enough.';
+export const HERO_KEY_NEEDED = 'You need a paid API key from Anthropic or OpenAI, or a Claude Pro or Max subscription that you sign in with here.';
 
 // onChoose('cloud' | 'linux' | 'mac')
 export function renderHero(onChoose) {
