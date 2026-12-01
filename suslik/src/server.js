@@ -36,6 +36,7 @@ import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
 import { registerLive } from './live.js';
+import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
 import { ConnectError, registerConnect, registerGoogleCallback } from './connect.js';
 import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
@@ -267,23 +268,27 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     if (push) await push.wake(userId, { kind: 'inbox', id: item.id });
   });
 
-  /** Admin test: a notification to one device, by Google push if it has a token and over its live socket if open. */
+  /** Admin test: a notification to one device, by its push (Google or Apple) if it has a token and over its live socket if open. */
   app.decorate('notifyTest', async (deviceId) => {
     const d = deviceId
       ? store.db.prepare('SELECT id, user_id, name FROM devices WHERE id = ? AND revoked_at IS NULL').get(Number(deviceId))
       : store.db.prepare('SELECT id, user_id, name FROM devices WHERE user_id = 1 AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 1').get();
     if (!d) return { error: 'no such signed-in device' };
     const out = { deviceId: d.id, device: d.name, paths: [] };
-    const token = push?.enabled ? push.tokenFor(d.id) : null;
-    if (token) {
+    const provider = push?.providerFor(d.id) || null;
+    const key = provider === 'apns' ? 'apns' : 'fcm';
+    const name = key === 'apns' ? 'apple push' : 'google push';
+    if (provider && push.providerEnabled(provider)) {
       try {
-        out.fcm = await push.sender.send(token, { kind: 'test', sentAt: String(Date.now()) });
-        if (out.fcm === 'dead') push.unregister(d.id); else out.paths.push('fcm');
+        out[key] = await push.sendTo(d.id, { kind: 'test', sentAt: String(Date.now()) });
+        if (out[key] === 'sent') out.paths.push(key);
       } catch (e) {
-        out.fcm = `error: ${e.message}`;
+        out[key] = `error: ${e.message}`;
       }
+    } else if (provider) {
+      out[key] = `${name} is off on this server`;
     } else {
-      out.fcm = push?.enabled ? 'no token registered for this device' : 'google push is off on this server';
+      out.fcm = push?.enabled ? 'no token registered for this device' : 'push is off on this server';
     }
     const live = [...sockets].filter((s) => s.readyState === 1 && s.suslikDevice === d.id);
     for (const s of live) s.send(JSON.stringify({ type: 'notify.test', at: Date.now() }));
@@ -984,19 +989,32 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       }
       return settingsJson(req.device.user_id);
     });
-    api.get('/api/v1/push', async (req) => ({ fcm: !!push?.enabled, registered: !!push?.hasToken(req.device.id) }));
+    api.get('/api/v1/push', async (req) => ({
+      fcm: !!push?.providerEnabled('fcm'), apns: !!push?.providerEnabled('apns'), registered: !!push?.hasToken(req.device.id),
+    }));
     api.put('/api/v1/push/fcm', async (req, reply) => {
-      if (!push?.enabled) return reply.code(501).send({ error: 'Push is not enabled on this server' });
+      if (!push?.providerEnabled('fcm')) return reply.code(501).send({ error: 'Push is not enabled on this server' });
       const token = (req.body || {}).token;
       if (typeof token !== 'string' || !token.trim() || token.length > 4096) return reply.code(400).send({ error: 'Bad token' });
-      push.register(req.device.id, token);
+      push.register(req.device.id, token, 'fcm');
       push.log(`push: device ${req.device.id} registered a token`);
       return { registered: true };
     });
-    api.delete('/api/v1/push/fcm', async (req) => {
+    // iPhone: its APNs device token (hex). Accepted only while Apple push is configured, as Google's is.
+    api.put('/api/v1/push/apns', async (req, reply) => {
+      if (!push?.providerEnabled('apns')) return reply.code(501).send({ error: 'Apple push is not enabled on this server' });
+      const token = (req.body || {}).token;
+      if (!isApnsToken(token)) return reply.code(400).send({ error: 'Bad token' });
+      push.register(req.device.id, token.toLowerCase(), 'apns');
+      push.log(`push: device ${req.device.id} registered an apple token`);
+      return { registered: true };
+    });
+    const forget = async (req) => {
       push?.unregister(req.device.id);
       return {};
-    });
+    };
+    api.delete('/api/v1/push/fcm', forget);
+    api.delete('/api/v1/push/apns', forget);
 
     // Resumable uploads (tus-like): create, then PATCH chunks at Upload-Offset; HEAD/GET to resume.
     const needFiles = () => {

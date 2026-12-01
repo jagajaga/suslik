@@ -99,6 +99,7 @@ every other install runs with.
 | `AUTHELIA_URL`, `AUTHELIA_HOST`, `AUTHELIA_ALLOWED_USERS` | owner sign-in with the portal's account (its address with path, its cookie's host name, the accounts allowed) | off |
 | `SUSLIK_APP_CERT_SHA256` | the signing certificates of the owner's own APK builds, for passkeys | the published APK's only |
 | `SUSLIK_FCM_KEY_HOST_FILE`, `SUSLIK_FCM_DIR` | Google push: the Firebase key file, mounted read-only as `/fcm/firebase-service-account.json` (`SUSLIK_FCM_DIR` defaults to `/fcm` once the file is set) | no push |
+| `SUSLIK_APNS_KEY_HOST_FILE`, `SUSLIK_APNS_KEY_ID`, `SUSLIK_APNS_TEAM_ID`, `SUSLIK_APNS_TOPIC`, `SUSLIK_APNS_SANDBOX` | Apple push for the iPhone app: the APNs `.p8` key file, mounted read-only as `/apns/AuthKey.p8`, its key id and team id; the topic defaults to `me.jagajaga.suslik.ios`, `SANDBOX=1` only for Xcode builds | no iPhone push |
 | `SUSLIK_TELEGRAM_MIRROR` | the owner's chats mirrored into his DM with the bot; `0` = off | on |
 | `SUSLIK_TELEGRAM_BACKUP_HOST_DIR` | the Telegram backup's home: `data/messages` and `config/users.json`, read-only at `/tg`, for the dossiers | no Telegram index |
 | `SUSLIK_TELEGRAM_BUSINESS_HOST_DIR` | the Telegram Business store's folder, at `/tg-business` (read-write: SQLite's `-shm` file) | not mounted |

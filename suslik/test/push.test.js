@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { FcmSender, PushService, loadServiceAccount } from '../src/push.js';
+import { ApnsSender, FcmSender, PushService, apnsMessage, isApnsToken, loadApnsKey, loadServiceAccount } from '../src/push.js';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const KEY = {
@@ -142,4 +142,120 @@ test('tokenFor returns the stored token of a device', () => {
   p.register(1, 'tok-1');
   assert.equal(p.tokenFor(1), 'tok-1');
   assert.equal(p.tokenFor(2), null);
+});
+
+// ---- Apple push ----
+
+const ec = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const APNS = { pem: ec.privateKey.export({ type: 'pkcs8', format: 'pem' }), keyId: 'ABCDE12345', teamId: 'TEAM123456', topic: 'me.jagajaga.suslik.ios', sandbox: false };
+const TOKEN = 'a'.repeat(64);
+
+/** Fake Apple: checks the provider JWT, records requests, answers from a script of [status, reason?]. */
+function fakeApple (script = []) {
+  const calls = [];
+  const request = async ({ path: p, headers, body }) => {
+    const jwt = headers.authorization.replace(/^bearer /, '');
+    const [h, c, sig] = jwt.split('.');
+    assert.ok(crypto.verify('sha256', Buffer.from(`${h}.${c}`), { key: ec.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')), 'ES256 signed');
+    assert.deepEqual(JSON.parse(Buffer.from(h, 'base64url')), { alg: 'ES256', kid: 'ABCDE12345' });
+    assert.equal(JSON.parse(Buffer.from(c, 'base64url')).iss, 'TEAM123456');
+    calls.push({ path: p, headers, body: JSON.parse(body), jwt });
+    const [status, reason] = script.shift() || [200];
+    if (status === 'throw') throw new Error('socket hang up');
+    return { status, text: reason ? JSON.stringify({ reason }) : '' };
+  };
+  return { request, calls };
+}
+
+test('apple: a reply is a fixed-words alert with the ids, collapsed per chat; read/deleted/inbox are silent', async () => {
+  const a = fakeApple();
+  const s = new ApnsSender({ key: APNS, request: a.request, sleep });
+  assert.equal(await s.send(TOKEN, { kind: 'message', chatId: '5', messageId: '9' }), 'sent');
+  const m = a.calls[0];
+  assert.equal(m.path, `/3/device/${TOKEN}`);
+  assert.equal(m.headers['apns-topic'], 'me.jagajaga.suslik.ios');
+  assert.equal(m.headers['apns-push-type'], 'alert');
+  assert.equal(m.headers['apns-priority'], '10');
+  assert.equal(m.headers['apns-collapse-id'], 'chat-5');
+  assert.deepEqual(m.body, { aps: { alert: { title: 'Suslik', body: 'New reply' }, sound: 'default', 'thread-id': 'chat-5', category: 'suslik.reply' }, kind: 'message', chatId: '5', messageId: '9' });
+
+  for (const kind of ['read', 'deleted', 'inbox']) {
+    const x = apnsMessage({ kind, chatId: '5' });
+    assert.equal(x.pushType, 'background', kind);
+    assert.equal(x.priority, 5, kind);
+    assert.deepEqual(x.payload.aps, { 'content-available': 1 }, kind);
+  }
+  assert.equal(apnsMessage({ kind: 'test', sentAt: '1' }).payload.aps.alert.body, 'Test notification: Apple push works');
+  assert.equal(apnsMessage({ kind: 'test' }).collapseId, undefined);
+});
+
+test('apple: the provider token is reused for 50 minutes and renewed once when Apple says it expired', async () => {
+  let now = 1_000_000;
+  const a = fakeApple([[200], [200], [403, 'ExpiredProviderToken'], [200]]);
+  const s = new ApnsSender({ key: APNS, request: a.request, clock: () => now, sleep });
+  await s.send(TOKEN, { kind: 'message', chatId: '1' });
+  now += 49 * 60_000;
+  await s.send(TOKEN, { kind: 'message', chatId: '1' });
+  assert.equal(a.calls[0].jwt, a.calls[1].jwt);
+  now += 2 * 60_000;
+  assert.equal(await s.send(TOKEN, { kind: 'message', chatId: '1' }), 'sent');
+  assert.notEqual(a.calls[2].jwt, a.calls[1].jwt, 'renewed after 50 minutes');
+  assert.notEqual(a.calls[3].jwt, a.calls[2].jwt, 'renewed again on ExpiredProviderToken');
+});
+
+test('apple: gone tokens are dead, 429/5xx/network retry with backoff, other errors throw at once', async () => {
+  for (const answer of [[410, 'Unregistered'], [400, 'BadDeviceToken'], [400, 'DeviceTokenNotForTopic']]) {
+    assert.equal(await new ApnsSender({ key: APNS, request: fakeApple([answer]).request, sleep }).send(TOKEN, { kind: 'message' }), 'dead', answer[1]);
+  }
+  noSleep.length = 0;
+  let a = fakeApple([[503], ['throw'], [200]]);
+  assert.equal(await new ApnsSender({ key: APNS, request: a.request, sleep }).send(TOKEN, { kind: 'message' }), 'sent');
+  assert.deepEqual(noSleep, [500, 2000]);
+  a = fakeApple([[429, 'TooManyRequests'], [429], [429]]);
+  await assert.rejects(new ApnsSender({ key: APNS, request: a.request, sleep }).send(TOKEN, { kind: 'message' }), /apns send failed: 429/);
+  assert.equal(a.calls.length, 3);
+  a = fakeApple([[403, 'InvalidProviderToken']]);
+  await assert.rejects(new ApnsSender({ key: APNS, request: a.request, sleep }).send(TOKEN, { kind: 'message' }), /403 InvalidProviderToken/);
+  assert.equal(a.calls.length, 1, 'a bad key is not retried');
+});
+
+test('apple: off until the key file, key id and team id are all there', () => {
+  assert.deepEqual(loadApnsKey({}), { key: null, problem: null });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apns-'));
+  const file = path.join(dir, 'AuthKey.p8');
+  assert.match(loadApnsKey({ keyFile: file, keyId: 'ABCDE12345', teamId: 'TEAM123456' }).problem, /cannot be read/);
+  fs.writeFileSync(file, KEY.private_key);
+  assert.match(loadApnsKey({ keyFile: file, keyId: 'ABCDE12345', teamId: 'TEAM123456' }).problem, /not an APNs/, 'an RSA key is not one');
+  fs.writeFileSync(file, APNS.pem);
+  assert.match(loadApnsKey({ keyFile: file, teamId: 'TEAM123456' }).problem, /SUSLIK_APNS_KEY_ID/);
+  assert.match(loadApnsKey({ keyFile: file, keyId: 'abcde12345', teamId: 'x' }).problem, /SUSLIK_APNS_TEAM_ID/);
+  const { key, problem } = loadApnsKey({ keyFile: file, keyId: 'abcde12345', teamId: 'team123456', sandbox: true });
+  assert.equal(problem, null);
+  assert.deepEqual({ ...key, pem: undefined }, { pem: undefined, keyId: 'ABCDE12345', teamId: 'TEAM123456', topic: 'me.jagajaga.suslik.ios', sandbox: true });
+  assert.equal(new ApnsSender({ key }).origin, 'https://api.sandbox.push.apple.com');
+  assert.equal(new ApnsSender({ key: APNS }).origin, 'https://api.push.apple.com');
+  fs.rmSync(dir, { recursive: true });
+  assert.ok(isApnsToken(TOKEN) && !isApnsToken('xyz') && !isApnsToken('a'.repeat(63)) && !isApnsToken(42));
+});
+
+test('each device is woken through its own provider; a provider that is off skips its devices', async () => {
+  const sent = [];
+  const mk = (name, deadToken) => ({ send: async (t, d) => { sent.push([name, t, d.kind]); return t === deadToken ? 'dead' : 'sent'; } });
+  let p = new PushService({ db: db(), sender: mk('fcm'), apns: mk('apns', 'gone') });
+  p.register(1, 'android'); p.register(2, TOKEN, 'apns');
+  assert.equal(p.enabled && p.providerEnabled('apns') && p.providerEnabled('fcm'), true);
+  assert.equal(await p.wake(1, { kind: 'message', chatId: 5 }), 2);
+  assert.deepEqual(sent.sort(), [['apns', TOKEN, 'message'], ['fcm', 'android', 'message']]);
+  p.register(2, 'gone', 'apns');
+  await p.wake(1, { kind: 'read', chatId: 5 });
+  assert.equal(p.hasToken(2), false, 'a dead apple token is dropped');
+  assert.equal(p.providerFor(1), 'fcm');
+
+  sent.length = 0;
+  p = new PushService({ db: db(), sender: mk('fcm') });
+  p.register(1, 'android'); p.register(2, TOKEN, 'apns');
+  assert.equal(await p.wake(1, { kind: 'message', chatId: 5 }), 1);
+  assert.deepEqual(sent, [['fcm', 'android', 'message']], 'no apple sender: the iPhone is skipped, quietly');
+  assert.equal(await p.sendTo(2, { kind: 'test' }), null);
+  assert.equal(p.hasToken(2), true, 'kept for when the key arrives');
 });

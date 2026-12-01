@@ -29,7 +29,7 @@ import { PanelClient, Secrets } from './secrets.js';
 import { Connect, ConnectClient, LocalPanel, googleCallback, oauthCallback, connectorOp } from './connect.js';
 import { Connectors } from './connectors.js';
 import { buildServer, buildInternalServer, buildBotServer, botNotify } from './server.js';
-import { FcmSender, PushService, loadServiceAccount } from './push.js';
+import { ApnsSender, FcmSender, PushService, loadApnsKey, loadServiceAccount } from './push.js';
 import { Inbox } from './inbox.js';
 import { Vault } from './notes.js';
 import { Workspace } from './workspace-docs.js';
@@ -73,7 +73,9 @@ const tidy = new Tidy({ store, bridge, folders, config, log });
 const newThread = new NewThread({ store, bridge, folders, namer, config, log });
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
 const fcmKey = loadServiceAccount(config.fcmDir);
-const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, log });
+const apnsKey = loadApnsKey(config.apns);
+if (apnsKey.problem) log(`apple push: off, ${apnsKey.problem}`);
+const push = new PushService({ db, sender: fcmKey ? new FcmSender({ key: fcmKey, log }) : null, apns: apnsKey.key ? new ApnsSender({ key: apnsKey.key, log }) : null, log });
 const inbox = new Inbox({ db, checkCard: normalizeCard, checkEmoji: oneEmoji });
 const vault = config.vaultDir ? new Vault({ root: config.vaultDir, indexFile: path.join(config.dataDir, 'notes-index.sqlite'), log }) : null;
 const workspace = config.workspace.dir
@@ -166,7 +168,7 @@ const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbo
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });
-log(`suslik-gateway listening on ${config.port}; owner sign-in: ${authelia ? `Authelia (${config.authelia.allowedUsers.join(', ')})` : 'local'}; google push: ${fcmKey ? `on (${fcmKey.project_id})` : 'off'}; telegram mirror: ${bridge.mirror ? 'on' : 'off'}; read aloud: ${tts.enabled ? `ElevenLabs ${config.tts.model}` : 'off'}`);
+log(`suslik-gateway listening on ${config.port}; owner sign-in: ${authelia ? `Authelia (${config.authelia.allowedUsers.join(', ')})` : 'local'}; google push: ${fcmKey ? `on (${fcmKey.project_id})` : 'off'}; apple push: ${apnsKey.key ? `on (${apnsKey.key.topic}${apnsKey.key.sandbox ? ', sandbox' : ''})` : 'off'}; telegram mirror: ${bridge.mirror ? 'on' : 'off'}; read aloud: ${tts.enabled ? `ElevenLabs ${config.tts.model}` : 'off'}`);
 
 // Say once what the first run left off (never again after a restart or a dismissal).
 await sendSetupNotices({ inbox, notify, setup: config.setup, log });

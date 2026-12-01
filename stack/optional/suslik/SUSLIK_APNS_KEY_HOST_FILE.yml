@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Apple push: the APNs signing key (only that file, read-only). scripts/stack adds this file only with the module on
+# and SUSLIK_APNS_KEY_HOST_FILE set (docs/modules/suslik.md); the key id and team id are in the gateway's environment.
+services:
+  suslik-gateway:
+    environment:
+      SUSLIK_APNS_KEY_FILE: /apns/AuthKey.p8
+    volumes:
+      - ${SUSLIK_APNS_KEY_HOST_FILE:?}:/apns/AuthKey.p8:ro

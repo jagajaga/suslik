@@ -55,6 +55,14 @@ export function loadConfig (env = process.env) {
     appDir: env.SUSLIK_APP_DIR || path.join(dataDir, 'app'),
     /** Directory holding the Firebase service-account key (*-firebase-adminsdk-*.json); empty = no Google push. */
     fcmDir: env.SUSLIK_FCM_DIR || '',
+    /** Apple push (iPhone): the APNs .p8 key file, its key id and the team id; any missing = no Apple push. */
+    apns: {
+      keyFile: env.SUSLIK_APNS_KEY_FILE || '',
+      keyId: env.SUSLIK_APNS_KEY_ID || '',
+      teamId: env.SUSLIK_APNS_TEAM_ID || '',
+      topic: env.SUSLIK_APNS_TOPIC || '',
+      sandbox: env.SUSLIK_APNS_SANDBOX === '1' || env.SUSLIK_APNS_SANDBOX === 'true',
+    },
     // Created by the first successful pairing; the setup status server reads it as "setup consumed".
     setupPairedFile: env.SUSLIK_SETUP_PAIRED_FILE || '',
     /** The bot's notify listener (internal network only) and its secret (generated into keys/ on first start). */

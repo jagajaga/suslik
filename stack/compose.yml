@@ -746,6 +746,11 @@ services:
       AUTHELIA_ALLOWED_USERS: ${AUTHELIA_ALLOWED_USERS:-}
       # Signing certificates of the owner's own APK builds (public), for passkeys via assetlinks.json.
       SUSLIK_APP_CERT_SHA256: ${SUSLIK_APP_CERT_SHA256:-}
+      # Apple push for the iPhone app: the key's id and the team (the .p8 itself: stack/optional/suslik).
+      SUSLIK_APNS_KEY_ID: ${SUSLIK_APNS_KEY_ID:-}
+      SUSLIK_APNS_TEAM_ID: ${SUSLIK_APNS_TEAM_ID:-}
+      SUSLIK_APNS_TOPIC: ${SUSLIK_APNS_TOPIC:-}
+      SUSLIK_APNS_SANDBOX: ${SUSLIK_APNS_SANDBOX:-}
       SUSLIK_TIME_ZONE: ${OWNER_TZ:-UTC}
       SUSLIK_KEYBOARD_LAYOUTS: ${KEYBOARD_LAYOUTS:-}
       SUSLIK_TELEGRAM_CHAT_ID: ${TELEGRAM_OWNER_ID:-}

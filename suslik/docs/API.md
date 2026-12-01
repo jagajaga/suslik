@@ -150,8 +150,9 @@ that file (setup is then consumed).
 | `POST /api/v1/tts` | Read aloud (owner only; test accounts with `suslik-admin tts grant <id>`). `{ chatId, messageId, voice? }`, `messageId` = the answer's last bot message: its bot messages back to the owner's last one, as speech (markdown stripped, links and chips by title, code blocks skipped). `audio/mpeg` streamed as ElevenLabs makes it; headers `X-Tts-Cache: hit\|miss`, `X-Tts-Chars`, `X-Tts-Truncated`, `X-Tts-Voice`; `Range` on cache hits. Errors before any audio as `{ error, code }`: 403 `tts_forbidden`, 404, 409 `tts_streaming`, 422 `tts_empty`, 429 `tts_day_limit`/`tts_busy`, 402 `tts_quota`, 502 `tts_key`/`tts_upstream`, 503 `tts_off` |
 | `GET /api/v1/tts/voices` / `POST /api/v1/tts/preview` | `{ available, model, format, defaultVoice, voices: [{id, name, gender, description}], limits: {perRequest, perDay}, usedToday }` / `{ voice }` → the voice's fixed Russian + English sample (cached like any other) |
 | `GET /api/v1/settings` / `PATCH /api/v1/settings` | `{ telegramMirror: { available, enabled } }` / `{ telegramMirror: true\|false }` (409 when not available: not configured, or not the owner). The owner's switch for the Telegram copy of his chats (on by default) |
-| `GET /api/v1/push` | `{ fcm, registered }`: whether this server sends Google push, and whether this device has a token |
+| `GET /api/v1/push` | `{ fcm, apns, registered }`: whether this server sends Google push, Apple push, and whether this device has a token |
 | `PUT /api/v1/push/fcm` / `DELETE /api/v1/push/fcm` | `{ token }`: this device's FCM token / forget it (also dropped on logout and device sign-out) |
+| `PUT /api/v1/push/apns` / `DELETE /api/v1/push/apns` | `{ token }`: this iPhone's APNs device token (hex) / forget it; 501 while Apple push is not configured, 400 for a token that is not hex |
 | `GET /api/v1/background` | `{ items: [Background] }`: the account's background work running now, or finished in the last 24 h, oldest first (helpers included; see "Background work") |
 | `GET /api/v1/chats/:id/background` | `{ items: [Background] }`: the chat's newest 20 background tasks of any age, with their helpers, oldest first |
 | `POST /api/v1/background/:id/cancel` | Stop a running task and its helpers → `{ item: Background }` (still `running` until OpenClaw confirms; the `background` event then says `cancelled`). 404 unknown or another account's, 503 bot unreachable |
@@ -1240,6 +1241,24 @@ high-priority, data-only push with **no message content**: `data = { kind, chatI
 or `deleted` (chat deleted). The app then fetches what it needs over HTTPS. Tokens Google
 reports as unregistered are deleted. The server key lives in `SUSLIK_FCM_DIR` (a service-account
 JSON file); without it push is off and apps keep their own background connection.
+
+## Apple push (APNs, iPhone)
+
+The same events reach an iPhone that registered with `PUT /api/v1/push/apns`, straight from the gateway to Apple
+(token auth, HTTP/2), with the same rule: **no message content**. iOS wakes an app reliably only for a visible alert,
+so:
+
+- `message`: an alert with fixed words, `{ aps: { alert: { title: "Suslik", body: "New reply" }, sound, "thread-id":
+  "chat-<chatId>", category: "suslik.reply" }, kind, chatId, messageId }`, collapsed per chat (`apns-collapse-id`).
+  The app opens the chat on a tap; the category's Reply and Mark as Read actions use the normal HTTPS API.
+- `test`: an alert "Test notification: Apple push works" (`suslik-admin notify-test <device>`).
+- `read`, `deleted`, `inbox`: a background push (`content-available: 1`, priority 5) with the same keys as Google's;
+  the app clears that chat's delivered notifications.
+
+Apple's 410 and `BadDeviceToken`/`DeviceTokenNotForTopic` drop the token; an expired provider token is renewed once;
+429 and 5xx are retried. Configuration: `SUSLIK_APNS_KEY_FILE` (the `.p8`), `SUSLIK_APNS_KEY_ID`,
+`SUSLIK_APNS_TEAM_ID`, optional `SUSLIK_APNS_TOPIC` (default `me.jagajaga.suslik.ios`) and `SUSLIK_APNS_SANDBOX=1`
+(Xcode builds). Anything missing: Apple push is off (`apns: false`) and the gateway logs why once at start.
 
 ## Events (WebSocket, server → app)
 
