@@ -438,6 +438,10 @@ def release_notes(root: str, running, versions: list[tuple[int, ...]]) -> list[d
     ordered = sorted({v for v in versions if v}, key=cmp_key)
     wanted = [v for v in ordered if not running or cmp_key(v) >= cmp_key(running)][-RELEASES_KEPT:]
     out = []
+    # the change-log lines as the newest of these releases has them: lines written after a release (a PR
+    # merged before squash merges carried its description) still reach that release's notes
+    newest = next((f"v{vstr(v)}" for v in reversed(wanted) if release_ref(root, f"v{vstr(v)}")), "")
+    later = changelog.lines_at(newest, cwd=root) if newest else {}
     for v in reversed(wanted):
         tag = f"v{vstr(v)}"
         earlier = [p for p in ordered if cmp_key(p) < cmp_key(v)]
@@ -445,7 +449,8 @@ def release_notes(root: str, running, versions: list[tuple[int, ...]]) -> list[d
         if not release_ref(root, tag) or (previous and not release_ref(root, previous)):
             continue
         try:
-            changes = changelog.user_changes(changelog.commits_between(previous, tag, cwd=root))
+            changes = changelog.user_changes(changelog.commits_between(previous, tag, cwd=root),
+                                             {**changelog.lines_at(tag, cwd=root), **later})
             date = changelog.git("log", "-1", "--format=%cs", tag, cwd=root) or None
         except (OSError, subprocess.CalledProcessError):
             continue

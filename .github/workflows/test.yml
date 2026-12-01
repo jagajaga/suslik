@@ -331,6 +331,10 @@ jobs:
           fi
           echo "range: $range"
           "$(scripts/dev gitleaks)" git . --no-banner --redact --config .gitleaks.toml --log-opts="$range"
+      # A warning, not a failure (yet): the release notes and the apps' Updates screen read this line.
+      - name: The pull request's change-log line (warns only)
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/changelog.py --check-pr "$GITHUB_EVENT_PATH"
       - name: No key files or dependency trees in git
         run: |
           bad=$(git ls-files -- '**/keys/*' 'keys/*' '**/node_modules/*' '*.token' '*.key' '*.pem' '*.p12' '*.p8' '*.jks' '*.keystore' '.env' '**/.env')

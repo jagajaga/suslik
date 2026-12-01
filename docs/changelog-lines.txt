@@ -1,0 +1,26 @@
+# The change-log line of a pull request merged before its description reached the commit
+# (scripts/changelog.py: the release notes' "What's new" and the apps' Settings > Updates).
+# One per line, `#<PR> <one plain sentence, second person>` or `#<PR> none` for work nobody sees.
+# A line here wins over the commit's own; a PR merged since squash merges carry the description
+# needs none here, its `Changelog:` line is in the commit.
+#85 none
+#87 Setup on a machine without a public address now stops and tells you what to do, and running setup again after a failure works.
+#88 none
+#89 You can set each WhatsApp phone's own backup key from the apps.
+#90 none
+#91 none
+#92 Setup offers a Claude subscription as an equal choice to an API key.
+#93 Wiki-links inside tables in your notes open correctly.
+#94 You can let Suslik read your Google Drive and Sheets: allow it in the apps under Settings > Connections > Google Drive and Sheets.
+#95 none
+#96 none
+#97 You can ask Suslik to delete a Gmail draft, and it deletes just that draft.
+#98 Settings ▸ Updates in the apps shows which release your server runs, the newest one and what changed.
+#99 When Suslik needs a key or a Google sign-in, it opens the right page in the app instead of the server panel.
+#100 Suslik can find and read any Google Drive document you can open.
+#101 "Allow with Google" in the apps works with the Google client you set up in the secrets panel.
+#102 The apps no longer show an outdated note that updates are not available yet.
+#103 You can give Suslik full access to your Google Drive, so it can edit your documents from chat.
+#104 The apps show each Google account's Drive access, and relinking an account keeps it.
+#105 You can choose in the apps what Suslik may do with Gmail and Calendar: read mail, send drafts and answer invitations.
+#106 Turning Drive access on takes effect at once.

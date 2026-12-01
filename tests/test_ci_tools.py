@@ -4,6 +4,7 @@ release.yml (scripts/ci-scan-gate.py, scripts/changelog.py)."""
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -133,6 +134,59 @@ def test_the_change_log_people_read_keeps_what_they_notice_in_plain_words():
     assert text.index("**New**") < text.index("**Fixed**") < text.index("**Security**")
     assert "#97" not in text and "google-actions" not in text and "Long developer" not in text
     assert "maintenance" in changelog.render_user(changelog.user_changes([("ci: x", "")]))
+
+
+def test_a_change_log_line_from_the_lines_file_wins_and_none_leaves_the_pr_out(tmp_path):
+    lines = changelog.parse_lines("# comment\n#12 You can pin a chat.\n#13 none\n\n#x not a number\n#14   Setup asks less.\n")
+    assert lines == {"12": "You can pin a chat.", "13": "none", "14": "Setup asks less."}
+    commits = [("feat(chat): pin chats for the owner (#12)", "Changelog: Pin chats"),   # the file wins over the commit
+               ("fix(api): a thing he sees (#13)", ""),                                 # none: left out
+               ("docs(setup): explain the key (#14)", ""),                              # a docs PR with a line: New
+               ("chore(deps): bump caddy (#15)", "Changelog: Faster start"),            # any other type with a line: Fixed
+               ("feat(x): untouched (#16)", "")]                                       # no line anywhere: the title
+    assert changelog.user_changes(commits, lines) == {
+        "new": ["You can pin a chat", "Setup asks less", "Untouched"], "fixed": ["Faster start"], "security": []}
+    assert changelog.user_changes(commits)["new"] == ["Pin chats", "Untouched"]
+
+
+def test_the_pull_request_check_warns_without_a_change_log_line_and_never_fails(tmp_path):
+    script = os.path.join(ROOT, "scripts", "changelog.py")
+    for body, warns in (("What changes\n\nChangelog: You can pin a chat.\n", False), ("Changelog: none", False),
+                        ("Changelog-Security: Links expire sooner", False), ("**For the change log**\n\nChangelog: \n", True),
+                        ("no line at all", True), (None, True)):
+        event = tmp_path / "event.json"
+        event.write_text(json.dumps({"pull_request": {"title": "feat(x): y", "body": body}}))
+        r = subprocess.run([sys.executable, script, "--check-pr", str(event)], capture_output=True, text=True)
+        assert r.returncode == 0, body
+        assert ("::warning title=Changelog line::" in r.stdout) is warns, body
+
+
+def test_the_backfilled_change_log_lines_are_plain_and_one_per_pull_request():
+    with open(os.path.join(ROOT, changelog.LINES_FILE), encoding="utf-8") as f:
+        text = f.read()
+    entries = [l for l in text.splitlines() if l.startswith("#") and l[1:2].isdigit()]
+    lines = changelog.parse_lines(text)
+    assert len(lines) == len(entries) > 0                       # every entry parses, no PR twice
+    for number, line in lines.items():
+        assert line == "none" or (line.lstrip('"')[0].isupper() and not re.search(r"\b(he|his|him|the owner)\b", line, re.I)), number
+
+
+def test_release_notes_read_the_lines_file_of_the_tag(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=tmp_path,
+                       check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "chore: skeleton")
+    git("tag", "v0.1.0")
+    git("commit", "-q", "--allow-empty", "-m", "feat(a): show one thing to him (#7)")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "changelog-lines.txt").write_text("#7 You can see one thing.\n")
+    git("add", "docs")
+    git("commit", "-q", "-m", "docs: backfill the change-log lines")
+    git("tag", "v0.2.0")
+    script = os.path.join(ROOT, "scripts", "changelog.py")
+    out = subprocess.run([sys.executable, script, "v0.2.0", "--user"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    assert "- You can see one thing\n" in out and "to him" not in out
 
 
 def test_release_notes_start_with_the_change_log_people_read(tmp_path):

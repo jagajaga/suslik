@@ -17,7 +17,15 @@ chore, refactor, docs, build and style, and a PR that changes only tests, CI, do
 site. The line is the title without its type and scope, as a sentence, with the names the project's
 documents capitalise capitalised; a
 `Changelog: <line>` line in the PR description replaces it, and `Changelog: none` leaves the PR
-out. update-check.py uses the same rules for the server's Settings > Updates. Stdlib only.
+out. A squash merge writes the PR description into the commit body, which is where this reads it.
+A PR merged before that (its commit body holds no line) gets its line from docs/changelog-lines.txt
+as the release's tag has it (`#<PR> <line>` or `#<PR> none`), which wins over the commit. A line given
+for a docs PR is New; for any other type but feat it is Fixed. update-check.py uses the same rules for
+the server's Settings > Updates.
+
+    changelog.py --check-pr EVENT_JSON   CI: warn (never fail) when a pull request's description has no
+                                         `Changelog:` line, or only the template's empty one
+Stdlib only.
 """
 from __future__ import annotations
 
@@ -87,6 +95,9 @@ SECURITY_WORDS = re.compile(r"\b(security|cve-\d{4}-\d+)\b", re.I)
 OVERRIDE = re.compile(r"^changelog:[ \t]*(.*)$", re.I | re.M)
 SECURITY_OVERRIDE = re.compile(r"^changelog-security:[ \t]*(.+)$", re.I | re.M)
 PR_REF = re.compile(r"\s*\(#\d+\)$")
+PR_NUMBER = re.compile(r"\(#(\d+)\)$")
+LINES_FILE = "docs/changelog-lines.txt"
+LINE_ENTRY = re.compile(r"^#(\d+)[ \t]+(\S.*)$")
 WORD = re.compile(r"(?<![\w`/.-])([^\W\d_][^\W_]*)(?![\w`/(-])")
 
 
@@ -155,16 +166,36 @@ def user_entry(subject: str, body: str = "", files: list[str] | None = None) -> 
     elif kind in ("fix", "perf"):
         section = "fixed"
     elif over:
-        section = "fixed"
+        section = "new" if kind == "docs" else "fixed"
     else:
         return None
     return section, _sentence(text)
 
 
-def user_changes(commits: list[tuple]) -> dict[str, list[str]]:
-    """[(subject, body[, files])] -> {"new": [...], "fixed": [...], "security": [...]}, oldest first, no repeats."""
+def parse_lines(text: str) -> dict[str, str]:
+    """docs/changelog-lines.txt -> {"<PR>": line}; `#` lines without a number and blank lines are comments."""
+    out = {}
+    for raw in text.splitlines():
+        m = LINE_ENTRY.match(raw.strip())
+        if m:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def lines_at(ref: str, cwd: str | None = None) -> dict[str, str]:
+    """The change-log lines as `ref` has them ({} when it has no such file)."""
+    r = subprocess.run(["git", "show", f"{ref}:{LINES_FILE}"], cwd=cwd, capture_output=True, text=True)
+    return parse_lines(r.stdout) if r.returncode == 0 else {}
+
+
+def user_changes(commits: list[tuple], lines: dict[str, str] | None = None) -> dict[str, list[str]]:
+    """[(subject, body[, files])] -> {"new": [...], "fixed": [...], "security": [...]}, oldest first, no repeats.
+    `lines` ({"<PR>": line}, docs/changelog-lines.txt) wins over the commit body's own line."""
     out: dict[str, list[str]] = {k: [] for k, _ in USER_SECTIONS}
     for subject, body, *files in commits:
+        m = PR_NUMBER.search(subject.strip())
+        if lines and m and m.group(1) in lines:
+            body = f"Changelog: {lines[m.group(1)]}\n{body}"
         e = user_entry(subject, body, files[0] if files else None)
         if e and e[1] not in out[e[0]]:
             out[e[0]].append(e[1])
@@ -194,7 +225,27 @@ def render_user(changes: dict[str, list[str]]) -> str:
     return "\n".join(lines)
 
 
+def check_pr(event_path: str) -> str:
+    """A warning when the pull request of this GitHub event has no `Changelog:` line, else ""."""
+    import json
+    with open(event_path, encoding="utf-8") as f:
+        pr = json.load(f).get("pull_request") or {}
+    body = pr.get("body") or ""
+    if any(o.group(1).strip() for o in OVERRIDE.finditer(body)) or SECURITY_OVERRIDE.search(body):
+        return ""
+    return ("The description has no `Changelog:` line. Add one plain sentence a user understands, in the second "
+            "person (\"You can ...\"), or `Changelog: none` for work nobody sees: the release notes and the apps' "
+            "Updates screen use it (scripts/changelog.py).")
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--check-pr"] and len(argv) == 2:
+        warning = check_pr(argv[1])
+        if warning:
+            print(f"::warning title=Changelog line::{warning}")
+        else:
+            print("changelog line: ok")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("tag")
     ap.add_argument("--repo", default="")
@@ -203,7 +254,7 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     previous = previous_tag(args.tag) if args.previous is None else args.previous
     commits = commits_between(previous, args.tag)
-    user = render_user(user_changes(commits))
+    user = render_user(user_changes(commits, lines_at(args.tag)))
     if args.user:
         print(user)
         return 0

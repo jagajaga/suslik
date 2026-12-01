@@ -2,7 +2,7 @@
 
 **What changes, and why**
 
-**For the change log** (one plain sentence a user understands, or `none`; scripts/changelog.py)
+**For the change log** (one plain sentence a user understands, in the second person: "You can ..."; or `none` for work nobody sees. The release notes and the apps' Updates screen show it; scripts/changelog.py)
 
 Changelog: 
 

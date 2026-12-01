@@ -315,3 +315,21 @@ def test_the_server_keeps_the_change_log_of_its_release_and_each_newer_one(tmp_p
     assert all(n["date"] and len(n["date"]) == 10 for n in notes)
     assert "unreleased" not in str(notes)
     assert uc.release_notes(str(clone), (1, 1, 0), [(1, 1, 0), (9, 9, 9)])[-1]["version"] == "v1.1.0"   # a tag origin lacks is left out
+
+
+def test_a_change_log_line_written_after_a_release_reaches_its_notes(tmp_path):
+    import subprocess
+    origin = tmp_path / "origin"
+    git = _repo(origin, HISTORY[:5])            # v1.0.0, v1.1.0 (holds #2), no lines file yet
+    (origin / "docs").mkdir()
+    (origin / "docs" / "changelog-lines.txt").write_text("#2 You can mend the second thing.\n")
+    git("add", "docs")
+    git("commit", "-q", "-m", "docs: backfill the change-log lines")
+    git("tag", "v1.2.0")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--no-tags", str(origin), str(clone)], check=True, capture_output=True)
+    notes = uc.release_notes(str(clone), (1, 0, 0), [(1, 0, 0), (1, 1, 0), (1, 2, 0)])
+    assert [n["version"] for n in notes] == ["v1.2.0", "v1.1.0", "v1.0.0"]
+    assert notes[1]["fixed"] == ["You can mend the second thing"]       # v1.1.0 itself has no lines file
+    only_old = uc.release_notes(str(clone), (1, 0, 0), [(1, 0, 0), (1, 1, 0)])
+    assert only_old[0]["fixed"] == ["Mend the second"]                  # without a newer release: the title
