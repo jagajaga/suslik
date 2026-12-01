@@ -44,9 +44,9 @@ function shot(name, alt, eager) {
     + '</picture>';
 }
 
-// The mark: a tile with the S, drawn in the look's colours (site/style.css).
-const MARK = '<svg class="mark" viewBox="0 0 48 48" width="48" height="48" aria-hidden="true">'
-  + '<rect width="48" height="48" rx="13"/><text x="24" y="34.5" text-anchor="middle">S</text></svg>';
+// The Suslik picture, as the setup and pairing pages show it: head and shoulders above the first card
+// (look.css's .mascot), inline so it costs no request. Its rights: REUSE.toml.
+export const MASCOT = join(here, '../suslik/assets/mascot.webp');
 
 // Step 1 of every path: the key, just before it is needed.
 const KEY_STEP = `<li><h3>Get a paid API key, or use your Claude subscription</h3>
@@ -71,7 +71,7 @@ export function build() {
     .replaceAll('{{KEY_STEP}}', () => KEY_STEP)
     .replaceAll('{{APP_STEP}}', () => APP_STEP)
     .replaceAll('{{SETUP_URL}}', () => SETUP_URL)
-    .replace('{{MARK}}', () => MARK)
+    .replace('{{MASCOT}}', () => `data:image/webp;base64,${readFileSync(MASCOT).toString('base64')}`)
     .replace(/\{\{SHOT (\w+) (.+?)( eager)?\}\}/g, (_, name, alt, eager) => shot(name, alt, Boolean(eager)));
   if (/\{\{[A-Z_]+/.test(page)) throw new Error('site/index.html has a placeholder build.mjs does not fill');
   return page;

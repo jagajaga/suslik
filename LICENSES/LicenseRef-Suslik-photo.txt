@@ -1,0 +1,7 @@
+© Arseniy Seroka, all rights reserved; used with permission.
+
+The picture of Suslik (the photograph and the cut-outs made from it) is not covered by the
+GNU AGPL or any other licence in this repository. Its owner allows it to be used in Suslik's
+own pages and apps as distributed from this repository. No other permission is granted: to
+use the picture anywhere else, or in a changed or forked product under its own name, ask
+the owner first, or replace it.

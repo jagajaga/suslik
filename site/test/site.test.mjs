@@ -21,7 +21,7 @@ test('the command line writes index.html and every image it uses', () => {
   try {
     execFileSync(process.execPath, [join(import.meta.dirname, '../build.mjs'), '--out', out]);
     assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), page);
-    for (const [, src] of page.matchAll(/(?:src|srcset)="([^"]*)"/g)) {
+    for (const [, src] of page.matchAll(/(?:src|srcset)="((?!data:)[^"]*)"/g)) {
       for (const part of src.split(',')) {
         const file = part.trim().split(' ')[0];
         assert.ok(existsSync(join(out, file)), file);
@@ -70,7 +70,10 @@ test('the chooser offers three paths; each needs no script, says what it needs, 
 });
 
 test('every screenshot has alt text and its size; those below the first screen load lazily', () => {
-  const imgs = [...body.matchAll(/<img [^>]*>/g)].map((m) => m[0]);
+  const all = [...body.matchAll(/<img [^>]*>/g)].map((m) => m[0]);
+  // the picture above the first card is decoration (the h1 says Suslik), as on the setup page
+  assert.match(all[0], /^<img class="mascot" src="data:image\/webp;base64,[^"]+" alt="" aria-hidden="true"/);
+  const imgs = all.slice(1);
   assert.ok(imgs.length >= 4 + 9);
   for (const img of imgs) {
     assert.match(img, / alt="[^"]+"/, img);

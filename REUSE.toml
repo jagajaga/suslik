@@ -10,6 +10,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Arseniy Seroka (@jagajaga)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
+# The picture of Suslik (the setup page, the pairing page, the landing page and the main chat's
+# picture): not AGPL. The owner holds the rights and allows its use here; see the licence file.
+[[annotations]]
+path = ["suslik/assets/mascot.webp", "suslik/assets/suslik-main.jpg"]
+precedence = "override"
+SPDX-FileCopyrightText = "Arseniy Seroka, all rights reserved; used with permission"
+SPDX-License-Identifier = "LicenseRef-Suslik-photo"
+
 # Changes to upstream livesync-bridge, applied when its image is built. The patch quotes
 # upstream lines as context and as the lines it replaces, and upstream publishes no licence:
 # see docs/modules/sync.md and THIRD_PARTY_LICENSES.md.
