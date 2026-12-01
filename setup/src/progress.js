@@ -9,6 +9,8 @@ const PROGRESS_POLL_LIVE_MS = 3000;
 const PROGRESS_DELETE_OP = 7;
 const PROGRESS_ANSWERS_OP = 9;
 const PROGRESS_POLL_KEEP_MS = 60000;
+// A failed step on the user's own machine: the panel says "run the command again", and the page must see that run.
+const PROGRESS_POLL_FAILED_MS = 10000;
 // A lost or 5xx answers upload is sent again on a later status that still asks, after this
 // long, doubling up to a minute.
 const PROGRESS_ANSWERS_RETRY_MS = 3000;
@@ -331,8 +333,12 @@ function progressModelFinish(m, now) {
   for (const id of Object.keys(m.runningSince)) {
     if (now - m.runningSince[id] > PROGRESS_SLOW_MS) m.slow = PROGRESS_TEXT.slow;
   }
+  // Not a cloud server's: the owner may run the command again on the machine, which clears the failure
+  // (a fresh install of v1.0.0-rc2 sat on the old failure after the rerun had finished setup).
+  const rerunnable = m.failure && m.failure.kind === 'step' && m.mode !== 'cloud' && !m.deleted && !m.done;
   const stopped = m.deleted || m.done || m.failure;
-  if (stopped) m.pollEveryMs = 0;
+  if (rerunnable) m.pollEveryMs = PROGRESS_POLL_FAILED_MS;
+  else if (stopped) m.pollEveryMs = 0;
   else if (m.keeping) m.pollEveryMs = PROGRESS_POLL_KEEP_MS;
   else m.pollEveryMs = m.answered && !m.reconnecting ? PROGRESS_POLL_LIVE_MS : PROGRESS_POLL_WAITING_MS;
   return m;

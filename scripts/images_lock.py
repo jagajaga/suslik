@@ -137,6 +137,7 @@ def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None
         services = tuple(out.split())
     names = sorted({mine[s] for s in services if s in mine})
     failed: dict[str, str] = {}
+    first_reason = ""                    # the registry's own words for the first failed pull, for the message
     for name in names:
         if name not in lock.images:
             failed[name] = f"{LOCK_NAME} has no {name}"
@@ -155,6 +156,7 @@ def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None
         else:
             tail = (out or "").strip().splitlines()[-1:] or [""]
             failed[name] = f"the pull of {lock.ref(name)} failed (exit {rc} after {took} s): {tail[0][:300]}"
+            first_reason = first_reason or tail[0].rsplit(": ", 1)[-1].strip()[:120]
     if not failed:
         return []
     for name, why in failed.items():
@@ -164,7 +166,11 @@ def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None
     rc, out = run([stack, "build", *targets])
     log(f"$ {stack} build {' '.join(targets)}\n{(out or '').strip()}\nexit {rc} after {int(clock() - started)} s")
     if rc != 0:
-        raise RuntimeError(f"building {', '.join(sorted(failed))} after the pull failed (exit {rc})")
+        # Said in the apps (the connector, which cannot build): the pull's reason first, not only the build's.
+        # A fresh install of v1.0.0-rc2 showed "building graph-ui, … after the pull failed (exit 1)" for a
+        # registry that had answered "unauthorized".
+        why = f" ({first_reason})" if first_reason else ""
+        raise RuntimeError(f"could not download {', '.join(sorted(failed))}{why}, and building them here failed (exit {rc})")
     log(f"images: built {', '.join(sorted(failed))} from this checkout instead of pulling")
     return sorted(failed)
 

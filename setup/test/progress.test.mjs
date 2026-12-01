@@ -89,6 +89,22 @@ test('a failed step shows its log tail and delete/keep', () => {
   assert.match(lm.failure.hint, /run the command again/);
 });
 
+test('on the Linux path a failed step keeps polling, so running the command again reaches the page', () => {
+  // v1.0.0-rc2 fresh install: the rerun finished setup, the page sat on the old failure until Try again
+  const failed = { step: 'install', message: 'the key was refused', log_tail: '' };
+  let m = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed }), T0 + MIN);
+  assert.equal(m.failure.kind, 'step');
+  assert.equal(m.pollEveryMs, 10000);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'running']) }), T0 + 2 * MIN);
+  assert.equal(m.failure, null);
+  assert.equal(m.pollEveryMs, 3000);
+  const result = { server_url: 'https://203-0-113-7.sslip.io', pair_code: 'ABCD2345' };
+  m = progressModel(m, status({ steps: steps(Array(8).fill('done')), done: true, result }), T0 + 3 * MIN);
+  assert.deepEqual(m.done, result);
+  assert.equal(m.pollEveryMs, 0);
+});
+
 test("the server's failure message is shown as a sentence, word for word after its first letter", () => {
   for (const [given, shown] of [
     ['the Anthropic API key was refused (HTTP 401): check it and enter it again', 'The Anthropic API key was refused (HTTP 401): check it and enter it again'],

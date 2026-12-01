@@ -135,8 +135,11 @@ def test_an_image_the_lock_does_not_name_is_built():
 def test_a_build_that_fails_after_a_failed_pull_fails_the_fetch():
     lock, run = il.parse(lock_text(), "v1.2.3"), Run()
     run.fail_pull, run.build_rc = {"openclaw"}, 1
-    with pytest.raises(RuntimeError, match="openclaw"):
+    with pytest.raises(RuntimeError, match="openclaw") as e:
         il.fetch(lock, ROOT, STACK, run, lambda t: None)
+    # the registry's reason comes first: the apps show this message (v1.0.0-rc2: ghcr said "unauthorized")
+    assert str(e.value).startswith("could not download openclaw (denied), ")
+    assert str(e.value).endswith("and building them here failed (exit 1)")
 
 
 def test_named_services_fetch_only_their_images():
