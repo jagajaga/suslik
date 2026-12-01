@@ -59,7 +59,7 @@ const APP_STEP = `<li class="final"><h3>Get the app and scan the code</h3>
 <ul class="apps">
 <li>${shot('hero-phone', 'Suslik on iPhone: a chat')}<a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><span>Beta, through TestFlight</span></li>
 <li>${shot('android', 'Suslik on Android: a chat')}<a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><span>The newest APK</span></li>
-<li>${shot('meetings', 'Suslik on the Mac: live meeting notes')}<a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip">Mac</a><span>macOS 26 or newer</span></li>
+<li>${shot('meetings', 'Suslik on the Mac: live meeting notes')}<a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg">Mac</a><span>macOS 26 or later</span></li>
 </ul></li>`;
 
 

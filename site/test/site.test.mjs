@@ -84,10 +84,13 @@ test('the chooser offers three paths; each needs no script, says what it needs, 
     assert.match(s, /<li class="final"><h3>Get the app and scan the code<\/h3>[\s\S]*<\/ol>/);
     assert.ok(s.includes('href="https://testflight.apple.com/join/ABY4YEQX"'), `${id}: iPhone`);
     assert.ok(s.includes('href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk"'), `${id}: Android`);
-    assert.ok(s.includes('href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip"'), `${id}: Mac`);
+    assert.ok(s.includes('href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg">Mac</a><span>macOS 26 or later</span>'), `${id}: Mac`);
   }
   assert.match(section('linux'), /public IP address, with ports 80 and 443/);
   assert.match(section('mac'), /Run Suslik on This Mac/);
+  // The Mac's download is the disk image (drag to Applications), never the zip Sparkle updates from.
+  assert.doesNotMatch(page, /Suslik\.zip/);
+  assert.match(section('mac'), /href="https:\/\/github\.com\/jagajaga\/suslik-mac\/releases\/latest\/download\/Suslik\.dmg">Download for Mac</);
   assert.match(chooser, /never need a domain/);
 });
 
