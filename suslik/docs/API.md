@@ -1203,6 +1203,31 @@ the name typed. The task's own `voice` can change as the meetings service merges
 restarts mid-way still knows which row it was naming. No WebSocket event: the apps poll the task (about once a second
 while one is running).
 
+## Updates (Settings ▸ Updates)
+
+`GET /api/v1/updates` (owner only: another account 403 `owner_only`; `Cache-Control: no-store`): which release this
+server runs, the newest published one, what changed in between, when it last looked, and the newest app builds it
+offers. Read only: nothing here updates anything.
+
+```
+GET /api/v1/updates → { server: Server | null, apps: { android: AppBuild | null, mac: AppBuild | null } }
+Server = { running: "v1.2.0" | "untagged",      // the release the checkout is at, read live (right just after an update)
+  commit: "6e67cf4" | null,                     // its commit (the server's own commits on top count)
+  latest: "v1.3.0" | null,                      // the newest published release; null before the first check or release
+  newer: bool,                                  // latest is newer than running
+  checkedAt: epoch | null,                      // the last daily check (update-check job)
+  problem: null | "never_checked" | "check_failed",   // check_failed: it failed, or has not run for three days
+  changes: [Release],                           // the releases after running up to latest, newest first; [] when up to date
+  current: Release | null,                      // what the running release brought
+  updateNow: { available: false, detail: text } }     // not built yet: show detail
+Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }
+AppBuild = { version, build?: int, publishedAt: iso | null }   // from /app/version.json and /app/mac/builds.json
+```
+
+`server` is null when this server has no connector or an older one: say "This server doesn't report updates yet" and
+still show the app's own version. A 404 for the route itself means an older server; say the same. The lines are the
+change log people read (scripts/changelog.py): plain sentences, never a PR number or an internal name.
+
 ## Google push (FCM)
 
 A device that has registered an FCM token and has no open `/api/v1/events` socket gets a

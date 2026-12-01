@@ -134,6 +134,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/backup.py", "EXTRA_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/backup.py", "MISSING_IN_THIS_SQLITE"): "SQLite's own error messages for a missing extension",
     ("scripts/changelog.py", "SECTIONS"): "conventional-commit types and their release-note headings",
+    ("scripts/changelog.py", "USER_SECTIONS"): "the change log's API keys (docs/API.md Release) and its headings shown to the user",
+    ("scripts/changelog.py", "USER_HIDDEN_TYPES"): "conventional-commit types that change nothing a user sees",
     ("scripts/ci-changes.py", "main"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/docs_check.py", "CHECKED"): "file extensions, MIME types or file-system names",
     ("scripts/graph_reembed.py", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",

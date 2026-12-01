@@ -103,3 +103,50 @@ def test_the_changelog_reads_tags_from_git(tmp_path):
     first = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "changelog.py"), "v0.1.0"],
                            cwd=tmp_path, capture_output=True, text=True, check=True).stdout
     assert "- add project skeleton" in first and "one" not in first
+
+
+def test_the_change_log_people_read_keeps_what_they_notice_in_plain_words():
+    commits = [
+        ("feat(google-actions): delete one gmail draft the owner asks for (#97)", "Long developer text."),
+        ("fix(notes): resolve escaped wiki-links in tables (#93)", ""),
+        ("perf(find): answer a search in half the time", ""),
+        ("fix(security): refuse a forged pairing code", ""),
+        ("chore(deps): bump caddy for CVE-2026-1234", ""),
+        ("chore(deps): bump the python group", ""),
+        ("feat(site): lead with one start button", "", ["site/index.html", "tests/test_site.py"]),   # only the landing site
+        ("fix(api): answer telegram and whatsapp chats", "", ["suslik/src/a.js", "suslik/test/a.test.js"]),
+        ("ci: cache layers", ""), ("test(e2e): more", ""), ("docs(install): explain", ""),
+        ("feat(stack): add the definition engine", "What changes\n\nChangelog: Connect your own services from the app\n"),
+        ("fix(ui): a thing", "Changelog: none"),
+        ("refactor(api): split a module", "Changelog-Security: Sign-in links expire after ten minutes"),
+        ("feat(chat): template left blank", "**For the change log**\n\nChangelog: \n\nmore"),
+        ('Revert "feat(chat): something"', ""), ("Merge whatever", ""),
+        ("feat(google-actions): delete one gmail draft the owner asks for (#98)", ""),
+    ]
+    assert changelog.user_changes(commits) == {
+        "new": ["Delete one Gmail draft the owner asks for", "Connect your own services from the app", "Template left blank"],
+        "fixed": ["Resolve escaped wiki-links in tables", "Answer a search in half the time",
+                  "Answer Telegram and WhatsApp chats"],      # names as the project's documents write them
+        "security": ["Refuse a forged pairing code", "Bump Caddy for CVE-2026-1234", "Sign-in links expire after ten minutes"],
+    }
+    text = changelog.render_user(changelog.user_changes(commits))
+    assert text.index("**New**") < text.index("**Fixed**") < text.index("**Security**")
+    assert "#97" not in text and "google-actions" not in text and "Long developer" not in text
+    assert "maintenance" in changelog.render_user(changelog.user_changes([("ci: x", "")]))
+
+
+def test_release_notes_start_with_the_change_log_people_read(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=tmp_path,
+                       check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    for subject, tag in (("chore: skeleton", "v0.1.0"), ("feat(a): show one thing (#1)", None), ("ci: two", "v0.2.0")):
+        git("commit", "-q", "--allow-empty", "-m", subject)
+        if tag:
+            git("tag", tag)
+    script = os.path.join(ROOT, "scripts", "changelog.py")
+    out = subprocess.run([sys.executable, script, "v0.2.0"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    assert out.startswith("## What's new\n\n**New**\n\n- Show one thing\n")
+    assert out.index("## All changes") < out.index("- **a:** show one thing (#1)") and "two" in out
+    user = subprocess.run([sys.executable, script, "v0.2.0", "--user"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout
+    assert "All changes" not in user and "Show one thing" in user

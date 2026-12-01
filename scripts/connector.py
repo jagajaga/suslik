@@ -14,6 +14,7 @@ only the fixed things below. Contract with the server: suslik/src/connect.js; fo
 suslik/docs/API.md "Connections".
 
     GET    /v1/state                    keys (set, last 4), modules, the running switch, sign-ins, accounts
+    GET    /v1/updates                  Settings > Updates: running and newest release, change logs (scripts/updates_view.py)
     PUT    /v1/keys          {id, changes: {KEY: value | null}, by}     secrets.env, then the services that read them
     GET    /v1/keys/<id>                how that change's apply went
     PUT    /v1/modules/<conn> {on}      switch the module(s) behind a connection (and what they need)
@@ -88,6 +89,10 @@ installer = _load("suslik_installer", "scripts/installer.py")
 more_mod = _load("suslik_connectors_more", "scripts/connectors_more.py")
 sys.path.insert(0, HERE)
 import extension_api as ext_mod  # noqa: E402  (one module: its dataclasses and Refused are the registry's own)
+try:
+    import updates_view  # noqa: E402  (Settings > Updates: read only; a tree mixed with older files has none)
+except ImportError:
+    updates_view = None
 sys.path.insert(0, ROOT)
 from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
@@ -2111,6 +2116,8 @@ def make_handler(conn: Connector, token: callable):
             try:
                 if method == "GET" and path == "/v1/state":
                     return self._send(200, conn.state())
+                if method == "GET" and path == "/v1/updates" and updates_view:
+                    return self._send(200, updates_view.view(ROOT, updates_view.load_status(updates_view.status_file())))
                 if parts[:2] == ["v1", "keys"]:
                     if method == "PUT" and len(parts) == 2:
                         b = self._body()

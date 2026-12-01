@@ -74,6 +74,37 @@ before the last one. A release's images stay as `mybot/NAME:vX.Y.Z` on the serve
 be tagged `:latest` by hand to return to an older one. A release that migrated stored data may
 need the backup restored as well (`scripts/backup.py`).
 
+## What the owner sees: the change log and Settings ▸ Updates
+
+Each release's notes start with **What's new**, the change log people read, grouped as New, Fixed
+and Security; the developer list follows under "All changes". `scripts/changelog.py` writes both
+(`--user` for the first alone). Its lines come from the merged pull requests (title and description
+of each squash commit): `feat` is New, `fix` and `perf` are Fixed, and Security is the `security`
+scope, a CVE or "security" in the title, or a `Changelog-Security: <line>` line. CI, tests, chores,
+refactors, docs, the landing site and plain dependency bumps are left out. The title loses its type,
+scope and PR number and becomes a sentence. A `Changelog: <line>` line in the PR description (the
+pull request template asks for it) replaces the title's words, and `Changelog: none` leaves it out.
+The repository keeps no CHANGELOG.md: the release is where the notes live.
+
+The daily `update-check` keeps, for the running release and each newer one (at most ten), that
+change log in `update-status.json` (`components.suslik.releases`), from the release tags' commits;
+a missing tag is fetched from origin alone. The apps read it in **Settings ▸ Updates** through
+`GET /api/v1/updates` (suslik/docs/API.md "Updates"; `scripts/updates_view.py` in suslik-connect):
+"running vX, latest vY", What's new for every release in between, when it last checked, and the
+app's own version against the newest build this server offers.
+
+### Update now (designed, not built)
+
+The server never builds, and a public server has no build machine of its own, so an update started
+from the app has to pull. The plan: a signed step-up request from the app (`update.apply`, like
+`connector.on`) that suslik-connect runs. It downloads the release's `images.lock`, pulls each image
+by digest through the Docker proxy, tags the running images `:prev`, rehearses and then rebases the
+server's own commits onto the tag (as `ship-release` does), runs `scripts/stack up -d --no-build`,
+waits for health and puts `:prev` back if health fails, reporting its steps for the app to poll.
+It needs the images.lock pull path proven on a fresh install first. Until then
+`updateNow.available` is false, and `scripts/ship-release` (built on the build machine, streamed)
+stays the way to update.
+
 ## Third-party software
 
 `python3 scripts/update-check.py --print` shows each component's running and newest version, the

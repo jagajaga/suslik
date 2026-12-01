@@ -2,16 +2,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Release notes from conventional commit subjects (.github/workflows/release.yml).
 
-    changelog.py TAG [--repo OWNER/NAME] [--previous TAG]
+    changelog.py TAG [--repo OWNER/NAME] [--previous TAG] [--user]
 
-Prints Markdown: the commits between the previous release tag and TAG, grouped by their
-`type(scope): subject` type, then where the install guide for that tag is. The previous tag
-is the nearest earlier `v*` tag reachable from TAG; for the first release, every commit up to
-TAG. Subjects only: bodies stay in git. Stdlib only.
+Prints Markdown: first "What's new", the plain-language change log people read (below), then the
+commits between the previous release tag and TAG grouped by their `type(scope): subject` type, then
+where the install guide for that tag is. `--user` prints the change log alone. The previous tag is
+the nearest earlier `v*` tag reachable from TAG; for the first release, every commit up to TAG.
+
+The change log people read comes from the merged pull requests: each is one squash commit whose
+subject is the PR title and whose body is the PR description. feat is New, fix and perf are Fixed,
+and Security is a fix whose scope is security, or any PR that names a CVE or says "security" in its
+title, or has a `Changelog-Security: <line>` line. Work nobody sees is left out: the types ci, test,
+chore, refactor, docs, build and style, and a PR that changes only tests, CI, docs or the landing
+site. The line is the title without its type and scope, as a sentence, with the names the project's
+documents capitalise capitalised; a
+`Changelog: <line>` line in the PR description replaces it, and `Changelog: none` leaves the PR
+out. update-check.py uses the same rules for the server's Settings > Updates. Stdlib only.
 """
 from __future__ import annotations
 
 import argparse
+import glob
+import os
 import re
 import subprocess
 import sys
@@ -20,10 +32,11 @@ SECTIONS = [("feat", "New"), ("fix", "Fixed"), ("perf", "Faster"), ("docs", "Doc
             ("refactor", "Internal"), ("test", "Internal"), ("ci", "Internal"), ("chore", "Internal")]
 SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?: (?P<text>.+)$")
 REVERT = re.compile(r'^Revert "(.+)"$')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+def git(*args: str, cwd: str | None = None) -> str:
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True, cwd=cwd).stdout.strip()
 
 
 def previous_tag(tag: str) -> str:
@@ -66,16 +79,136 @@ def render(tag: str, previous: str, subjects: list[str], repo: str) -> str:
     return "\n".join(lines)
 
 
+USER_SECTIONS = (("new", "New"), ("fixed", "Fixed"), ("security", "Security"))
+USER_HIDDEN_TYPES = {"ci", "test", "chore", "refactor", "docs", "build", "style"}
+# where only developers look: a PR that changes nothing else is left out (tests, CI, docs, the landing site)
+DEVELOPER_PATHS = ("tests/", ".github/", "docs/", "site/", "suslik/test/", "setup/test/")
+SECURITY_WORDS = re.compile(r"\b(security|cve-\d{4}-\d+)\b", re.I)
+OVERRIDE = re.compile(r"^changelog:[ \t]*(.*)$", re.I | re.M)
+SECURITY_OVERRIDE = re.compile(r"^changelog-security:[ \t]*(.+)$", re.I | re.M)
+PR_REF = re.compile(r"\s*\(#\d+\)$")
+WORD = re.compile(r"(?<![\w`/.-])([^\W\d_][^\W_]*)(?![\w`/(-])")
+
+
+def doc_names(root: str = ROOT) -> dict[str, str]:
+    """{lower: Written} for the words the project's own documents write capitalised in mid-sentence more often
+    than not (Gmail, WhatsApp, Tailscale): the names a lowercase PR title spells in lower case. No list of names:
+    the documents are the source (docs/NO_VOCABULARIES.md)."""
+    if root in _NAMES:
+        return _NAMES[root]
+    caps: dict[str, dict[str, int]] = {}
+    lower: dict[str, int] = {}
+    paths = [os.path.join(root, "README.md")] + sorted(glob.glob(os.path.join(root, "docs", "**", "*.md"), recursive=True))
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = re.sub(r"```.*?```|`[^`]*`|\([^)]*\)", " ", f.read(), flags=re.S)
+        except OSError:
+            continue
+        for sentence in re.split(r"(?<=[.!?:])\s+|\n\s*\n|\n[#>*|-]", text):
+            for i, m in enumerate(WORD.finditer(sentence)):
+                w = m.group(1)
+                if i == 0:
+                    continue
+                if w[0].isupper() and not w.isupper():
+                    caps.setdefault(w.lower(), {}).setdefault(w, 0)
+                    caps[w.lower()][w] += 1
+                elif w.islower():
+                    lower[w] = lower.get(w, 0) + 1
+    _NAMES[root] = {k: max(v, key=v.get) for k, v in caps.items() if sum(v.values()) >= 3 and sum(v.values()) > 3 * lower.get(k, 0)}
+    return _NAMES[root]
+
+
+_NAMES: dict[str, dict[str, str]] = {}
+
+
+def _sentence(text: str) -> str:
+    names = doc_names()
+    words = [names.get(w.lower(), w) if w.isalpha() and w.islower() else w for w in text.strip().rstrip(".").split(" ")]
+    out = " ".join(words)
+    return (out[:1].upper() + out[1:]) if out else out
+
+
+def user_entry(subject: str, body: str = "", files: list[str] | None = None) -> tuple[str, str] | None:
+    """One merged PR -> ("new" | "fixed" | "security", line), or None when people do not see it."""
+    subject = PR_REF.sub("", subject.strip())
+    developer_only = bool(files) and all(f.startswith(DEVELOPER_PATHS) for f in files)
+    if REVERT.match(subject):
+        return None
+    m = SUBJECT.match(subject)
+    sec = SECURITY_OVERRIDE.search(body or "")
+    if sec:
+        return "security", _sentence(sec.group(1))
+    over = next((o for o in OVERRIDE.finditer(body or "") if o.group(1).strip()), None)   # a blank one is the template's
+    if over and over.group(1).strip().strip("`").lower() in ("none", "skip", "-"):
+        return None
+    kind, scope, text = (m.group("type"), (m.group("scope") or "").lower(), m.group("text")) if m else ("", "", subject)
+    security = scope == "security" or bool(SECURITY_WORDS.search(subject))
+    if over:
+        text = over.group(1).strip().strip("`")
+    elif not security and (kind in USER_HIDDEN_TYPES or developer_only or not m):
+        return None
+    if security:
+        section = "security"
+    elif kind == "feat":
+        section = "new"
+    elif kind in ("fix", "perf"):
+        section = "fixed"
+    elif over:
+        section = "fixed"
+    else:
+        return None
+    return section, _sentence(text)
+
+
+def user_changes(commits: list[tuple]) -> dict[str, list[str]]:
+    """[(subject, body[, files])] -> {"new": [...], "fixed": [...], "security": [...]}, oldest first, no repeats."""
+    out: dict[str, list[str]] = {k: [] for k, _ in USER_SECTIONS}
+    for subject, body, *files in commits:
+        e = user_entry(subject, body, files[0] if files else None)
+        if e and e[1] not in out[e[0]]:
+            out[e[0]].append(e[1])
+    return out
+
+
+def commits_between(previous: str, tag: str, cwd: str | None = None) -> list[tuple[str, str, list[str]]]:
+    """[(subject, body, files)] of the commits in previous..tag (every commit up to tag when previous is empty),
+    oldest first."""
+    rng = f"{previous}..{tag}" if previous else tag
+    raw = git("log", "--no-merges", "--reverse", "--name-only", "--format=%x1e%s%x1f%b%x1f", rng, cwd=cwd)
+    out = []
+    for rec in raw.split("\x1e"):
+        if rec.strip():
+            subject, body, files = (rec.split("\x1f") + ["", ""])[:3]
+            out.append((subject.strip(), body.strip(), [f for f in files.split("\n") if f.strip()]))
+    return out
+
+
+def render_user(changes: dict[str, list[str]]) -> str:
+    lines = ["## What's new", ""]
+    for key, heading in USER_SECTIONS:
+        if changes.get(key):
+            lines += [f"**{heading}**", ""] + [f"- {i}" for i in changes[key]] + [""]
+    if len(lines) == 2:
+        lines += ["Nothing you will notice: this release is maintenance.", ""]
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("tag")
     ap.add_argument("--repo", default="")
     ap.add_argument("--previous", default=None)
+    ap.add_argument("--user", action="store_true", help="print only the change log people read")
     args = ap.parse_args(argv)
     previous = previous_tag(args.tag) if args.previous is None else args.previous
-    rng = f"{previous}..{args.tag}" if previous else args.tag
-    subjects = [s for s in git("log", "--no-merges", "--format=%s", rng).splitlines() if s]
-    print(render(args.tag, previous, subjects, args.repo))
+    commits = commits_between(previous, args.tag)
+    user = render_user(user_changes(commits))
+    if args.user:
+        print(user)
+        return 0
+    subjects = [c[0] for c in reversed(commits) if c[0]]
+    print(user + "\n## All changes\n\n" + render(args.tag, previous, subjects, args.repo))
     return 0
 
 

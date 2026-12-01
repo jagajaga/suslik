@@ -31,6 +31,7 @@ import { SkillError } from './skills.js';
 import { registerTts } from './tts.js';
 import { SecureError, registerSecure } from './secure.js';
 import { registerMacUpdates } from './mac-updates.js';
+import { registerUpdates } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
@@ -790,6 +791,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerSecrets(api, secrets);
     // Settings ▸ Connections (connect.js): sign-ins and module switches through the stack's connector.
     registerConnect(api, connect);
+    // Settings ▸ Updates (updates.js): the running and newest release and the change log, read through the connector.
+    registerUpdates(api, { connect, appDir: config.appDir });
     // The connector framework's routes (connectors.js): proposals, sign-in, off, memory, a pasted token.
     registerConnectors(api, connectors);
     // Every service as one extension (extensions.js): /api/v1/connect/ext/…; the routes above stay as aliases.

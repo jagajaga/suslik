@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Settings ▸ Updates (src/updates.js): the connector's answer reaches the apps in the documented shape only, the app
+// builds come from the files CI publishes, an older connector or none gives `server: null` (the apps say the server does
+// not report updates yet), and only the owner sees it. scripts/updates_view.py is checked in tests/test_updates_view.py.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { registerUpdates, shapeServer, appBuilds } from '../src/updates.js';
+import { ConnectError } from '../src/connect.js';
+
+const REL = { version: 'v1.3.0', date: '2026-12-01', new: ['Settings ▸ Updates shows what changed'], fixed: ['A fix'], security: [] };
+const ANSWER = {
+  running: 'v1.2.0', commit: '6e67cf4', latest: 'v1.3.0', newer: true, checkedAt: 1800000000.7, problem: null,
+  changes: [REL, { version: 'not a tag' }], current: { ...REL, version: 'v1.2.0', date: 'yesterday' },
+  updateNow: { available: true, detail: 'Not yet', path: '/srv/suslik' }, where: '/srv/suslik',
+};
+
+function route (connect, appDir) {
+  let handler;
+  registerUpdates({ get: (p, h) => { assert.equal(p, '/api/v1/updates'); handler = h; } }, { connect, appDir });
+  return async (userId = 1) => {
+    const reply = { status: 200, headers: {}, body: undefined,
+      header (k, v) { this.headers[k] = v; return this; }, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
+    const out = await handler({ device: { user_id: userId } }, reply);
+    return { status: reply.status, headers: reply.headers, body: out === reply ? reply.body : out };
+  };
+}
+
+test('the connector answer is cut to the contract: no other field, no path, no false "update now"', () => {
+  const s = shapeServer(ANSWER);
+  assert.deepEqual(Object.keys(s), ['running', 'commit', 'latest', 'newer', 'checkedAt', 'problem', 'changes', 'current', 'updateNow']);
+  assert.deepEqual(s.changes, [REL]);
+  assert.equal(s.current.date, null);
+  assert.equal(s.checkedAt, 1800000000);
+  assert.deepEqual(s.updateNow, { available: false, detail: 'Not yet' });
+  assert.ok(!JSON.stringify(s).includes('/srv/'));
+  assert.deepEqual(shapeServer({ running: 'untagged', latest: '?', newer: true, problem: 'whatever' }),
+    { running: 'untagged', commit: null, latest: null, newer: false, checkedAt: null, problem: null, changes: [], current: null,
+      updateNow: { available: false, detail: '' } });
+});
+
+test('the app builds come from what CI published, and are null when nothing was', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updates-'));
+  assert.deepEqual(appBuilds(dir), { android: null, mac: null });
+  fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ versionCode: 9, versionName: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z' }));
+  fs.mkdirSync(path.join(dir, 'mac'));
+  fs.writeFileSync(path.join(dir, 'mac', 'builds.json'), JSON.stringify([
+    { version: '1.5.0', build: 20261130, pubDate: 'Mon, 30 Nov 2026 12:00:00 GMT' }, { version: '1.4.0', build: 20261120 }]));
+  assert.deepEqual(appBuilds(dir), {
+    android: { version: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z' },
+    mac: { version: '1.5.0', build: 20261130, publishedAt: '2026-11-30T12:00:00.000Z' },
+  });
+});
+
+test('GET /api/v1/updates: owner only, no-store, server null without a connector or with an older one', async () => {
+  const calls = [];
+  const connect = { enabled: true, client: { call: async (m, p) => { calls.push(`${m} ${p}`); return ANSWER; } } };
+  const get = route(connect, null);
+  const ok = await get();
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['cache-control'], 'no-store');
+  assert.equal(ok.body.server.latest, 'v1.3.0');
+  assert.deepEqual(ok.body.apps, { android: null, mac: null });
+  assert.deepEqual(calls, ['GET /v1/updates']);
+  const other = await get(2);
+  assert.equal(other.status, 403);
+  assert.equal(other.body.code, 'owner_only');
+  assert.equal(calls.length, 1);
+
+  const old = route({ enabled: true, client: { call: async () => { throw new ConnectError(404, 'not_found', 'not found'); } } }, null);
+  assert.equal((await old()).body.server, null);
+  assert.equal((await route(null, null)()).body.server, null);
+  assert.equal((await route({ enabled: false }, null)()).body.server, null);
+  const broken = route({ enabled: true, client: { call: async () => { throw new TypeError('bug'); } } }, null);
+  await assert.rejects(broken(), TypeError);
+});

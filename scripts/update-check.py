@@ -14,7 +14,9 @@ It only writes ~/.local/state/suslik/update-status.json. The health monitor
   * everything that is merely behind becomes ONE "Updates:" line in the Monday summary,
     and only when something is behind.
 Suslik itself counts as behind when origin has a newer published release (a vX.Y.Z tag; a draft has
-no tag) than the one this checkout is at; scripts/ship-release installs it.
+no tag) than the one this checkout is at; scripts/ship-release installs it. For the apps' Settings >
+Updates it also keeps, per release from the running one to the newest, the change log people read
+(scripts/changelog.py, from the tag's commits: the tags are fetched from origin when missing).
 Procedures for each component: docs/UPDATES.md. Stdlib only.
 """
 from __future__ import annotations
@@ -43,6 +45,7 @@ try:
     PINNED = pins.pinned_versions()
 except Exception:  # noqa: BLE001 — a tree without those files still gets its running versions checked
     PINNED = {}
+import changelog  # noqa: E402  (the change log people read: one set of rules with the release notes)
 PROJECT = settings.get("COMPOSE_PROJECT_NAME", "suslik")
 UA = "suslik-update-check"
 DAY = 86400
@@ -417,6 +420,39 @@ def own_releases(spec: dict) -> list[dict]:
     return github_releases(spec["github"])
 
 
+RELEASES_KEPT = 10                    # the change logs a server keeps: the running release and what is newer
+
+
+def release_ref(root: str, tag: str) -> bool:
+    """True when the tag is here, fetching it (and only it) from origin when it is not."""
+    if sh(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"]):
+        return True
+    sh(["git", "-C", root, "-c", "credential.interactive=never", "fetch", "-q", "--no-tags", "origin",
+        f"+refs/tags/{tag}:refs/tags/{tag}"], timeout=120)
+    return bool(sh(["git", "-C", root, "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"]))
+
+
+def release_notes(root: str, running, versions: list[tuple[int, ...]]) -> list[dict]:
+    """[{version, date, new, fixed, security}] for the running release and every newer one, newest first.
+    Each release's range starts at the release before it; one whose tag cannot be had is left out."""
+    ordered = sorted({v for v in versions if v}, key=cmp_key)
+    wanted = [v for v in ordered if not running or cmp_key(v) >= cmp_key(running)][-RELEASES_KEPT:]
+    out = []
+    for v in reversed(wanted):
+        tag = f"v{vstr(v)}"
+        earlier = [p for p in ordered if cmp_key(p) < cmp_key(v)]
+        previous = f"v{vstr(earlier[-1])}" if earlier else ""
+        if not release_ref(root, tag) or (previous and not release_ref(root, previous)):
+            continue
+        try:
+            changes = changelog.user_changes(changelog.commits_between(previous, tag, cwd=root))
+            date = changelog.git("log", "-1", "--format=%cs", tag, cwd=root) or None
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        out.append({"version": tag, "date": date, **changes})
+    return out
+
+
 def osv_advisories(ecosystem: str, package: str, version: str) -> list[dict]:
     """Known vulnerabilities of exactly this version (osv.dev mirrors the GitHub advisory DB)."""
     if ("osv", ecosystem, package, version) not in _CACHE:
@@ -463,6 +499,8 @@ def check_component(name: str, spec: dict, prev: dict, now: float) -> dict:
         c["latest"] = vstr(latest)
         c["behind"] = bool(latest) and (not running or is_behind(running, latest))
         c["security_releases"] = security_notes(releases, running or (0,))
+        c["commit"] = sh(["git", "-C", spec["git"], "rev-parse", "--short", "HEAD"]).strip() or None
+        c["releases"] = release_notes(spec["git"], running, stable_release_versions(releases))
         return c
     if "run" in spec:
         running = parse_version(sh(spec["run"]))

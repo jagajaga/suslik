@@ -2,6 +2,10 @@
 
 **What changes, and why**
 
+**For the change log** (one plain sentence a user understands, or `none`; scripts/changelog.py)
+
+Changelog: 
+
 **How it was tested** (commands; and what was not tested)
 
 **Checklist**

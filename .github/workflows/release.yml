@@ -1,4 +1,4 @@
-# A release: push a tag `vX.Y.Z` and this writes the GitHub release — a changelog from the
+# A release: push a tag `vX.Y.Z` and this writes the GitHub release — "What's new" for people, then a changelog from the
 # conventional commit subjects since the previous tag (scripts/changelog.py) and a link to
 # the install guide of that tag. Needs nothing but the workflow's own GITHUB_TOKEN. It never uploads
 # or replaces assets (release-draft.yml builds them once) and edits only the notes of a release that

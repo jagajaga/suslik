@@ -278,3 +278,40 @@ def test_in_a_container_the_os_check_reports_nothing_rather_than_a_false_alarm(m
     assert o.get("host_unseen") is True and "auto_security_updates" not in o and "security_pending" not in o
     assert not [p for p in uc.security_problems({"checked_at": 1_000_000.0, "components": {}, "os": o})
                 if p["key"].startswith("update:security:os")]
+
+
+def _repo(path, history):
+    import subprocess
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgSign=false",
+                        "-c", "commit.gpgSign=false", *args], cwd=path, check=True, capture_output=True)
+    path.mkdir()
+    git("init", "-q", "-b", "main")
+    for subject, tag in history:
+        git("commit", "-q", "--allow-empty", "-m", subject)
+        if tag:
+            git("tag", tag)
+    return git
+
+
+HISTORY = (("feat(a): first thing", "v1.0.0"), ("fix(b): mend the second (#2)", None), ("ci: noise", "v1.1.0"),
+           ("feat(c): show a third", None), ("fix(security): close a hole", None), ("feat(d): unreleased", None))
+
+
+def test_the_server_keeps_the_change_log_of_its_release_and_each_newer_one(tmp_path):
+    import subprocess
+    origin = tmp_path / "origin"
+    git = _repo(origin, HISTORY[:5])
+    git("tag", "v1.2.0")
+    git("commit", "-q", "--allow-empty", "-m", HISTORY[5][0])
+    clone = tmp_path / "clone"          # a server checkout at v1.1.0 that has none of the newer tags yet
+    subprocess.run(["git", "clone", "-q", "--no-tags", str(origin), str(clone)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(clone), "fetch", "-q", "--no-tags", "origin", "+refs/tags/v1.1.0:refs/tags/v1.1.0"],
+                   check=True, capture_output=True)
+    notes = uc.release_notes(str(clone), (1, 1, 0), [(1, 0, 0), (1, 1, 0), (1, 2, 0), None])
+    assert [n["version"] for n in notes] == ["v1.2.0", "v1.1.0"]                 # newest first, nothing older than running
+    assert notes[0]["new"] == ["Show a third"] and notes[0]["security"] == ["Close a hole"] and notes[0]["fixed"] == []
+    assert notes[1]["fixed"] == ["Mend the second"] and notes[1]["new"] == []    # v1.0.0..v1.1.0, ci left out
+    assert all(n["date"] and len(n["date"]) == 10 for n in notes)
+    assert "unreleased" not in str(notes)
+    assert uc.release_notes(str(clone), (1, 1, 0), [(1, 1, 0), (9, 9, 9)])[-1]["version"] == "v1.1.0"   # a tag origin lacks is left out

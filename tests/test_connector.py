@@ -921,6 +921,9 @@ def test_the_http_side_wants_the_bearer_and_answers_errors_as_json(host, conn):
         assert call("GET", "/v1/logins/telegram") == (404, {"error": "no sign-in ran", "code": "no_login"})
         assert call("PUT", "/v1/keys", {"id": RID, "changes": {"PATH": "x"}})[1]["code"] == "unknown_key"
         assert call("GET", "/nowhere")[0] == 404
+        assert call("GET", "/v1/updates", token="wrong")[0] == 401
+        status, up = call("GET", "/v1/updates")          # Settings > Updates (scripts/updates_view.py)
+        assert status == 200 and {"running", "latest", "newer", "checkedAt", "changes", "updateNow"} <= set(up)
     finally:
         srv.shutdown()
 
