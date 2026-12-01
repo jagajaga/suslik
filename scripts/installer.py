@@ -43,6 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import ai_models  # noqa: E402  (which models an API key can use; the orders are config/models.json)
 import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and the Dockerfiles)
 import images_lock  # noqa: E402  (a release's own images, pinned by digest)
+import build_inputs  # noqa: E402  (what a locally built image is built from: skip a build that changes nothing)
 import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
 CONFIG = os.path.join(ROOT, "config")
 INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
@@ -1245,7 +1246,62 @@ def fetch_images(settings: dict[str, str], *services: str) -> None:
         return
     if not services:
         say("\nBuilding images (the first time this downloads several GB)...")
-    stack("build", *services, quiet=True, timeout=3600)
+    build_changed(settings, services)
+
+
+def _image_id(image: str) -> str:
+    return out_of(["docker", "image", "inspect", "-f", "{{.Id}}", image])
+
+
+def build_changed(settings: dict[str, str], services: tuple[str, ...] = ()) -> list[str]:
+    """Build the stack's own images whose inputs changed since this machine built them (scripts/build_inputs.py),
+    and record what each was built from in STATE_DIR/image-sources.json. An unchanged image is not rebuilt, so
+    it keeps its ID and `up -d` recreates nothing: a builder may give an unchanged build a new ID (a timestamp
+    in its metadata, a cache it lost). Returns the services built. Without the compose config, builds them all."""
+    record_path = os.path.join(settings.get("STATE_DIR") or os.path.join(ROOT, "state"), "image-sources.json")
+    try:
+        cfg = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "config", "--format", "json"], cwd=ROOT,
+                             capture_output=True, text=True, timeout=300)
+        todo = build_inputs.built_services(json.loads(cfg.stdout), services) if cfg.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        todo = None
+    if not todo:
+        stack("build", *services, quiet=True, timeout=3600)
+        return list(services)
+    try:
+        with open(record_path, encoding="utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        record = {}
+    if not isinstance(record, dict):
+        record = {}
+    wanted, stale = {}, []
+    for name, b in sorted(todo.items()):
+        try:
+            wanted[name] = build_inputs.source_hash(b["context"], b["dockerfile"], b["args"], b["target"])
+        except OSError:
+            wanted[name] = ""
+        seen = record.get(b["image"]) or {}
+        if not wanted[name] or seen.get("source") != wanted[name] or not seen.get("id") \
+                or seen.get("id") != _image_id(b["image"]):
+            stale.append(name)
+    # a service asked for by name that compose does not show (its profile is off) is built as before
+    missing = [s for s in services if s not in todo]
+    if stale or missing:
+        stack("build", *stale, *missing, quiet=True, timeout=3600)
+    for name in stale:
+        image = todo[name]["image"]
+        if wanted[name] and (image_id := _image_id(image)):
+            record[image] = {"source": wanted[name], "id": image_id}
+    if stale:
+        os.makedirs(os.path.dirname(record_path), exist_ok=True)
+        tmp = record_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=1, sort_keys=True)
+        os.replace(tmp, record_path)
+    if not stale and not missing and not services:
+        say("  every image is up to date with its source; nothing to build")
+    return stale + missing
 
 
 def apply(settings: dict[str, str], build: bool = True) -> None:

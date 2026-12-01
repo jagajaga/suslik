@@ -37,6 +37,13 @@ else
 fi
 export IMAGE_PREFIX IMAGE_TAG
 
+# A local build attaches a provenance attestation by default, and it carries the build's start and end
+# time, so every `build` of an unchanged checkout gives the image a new ID and the next `up` recreates
+# each container built here (embedder, graph-tools, scheduler, ...). Without it, an unchanged build is
+# all cache and keeps its ID: running the installer again, or `module add`, leaves them running.
+# Published images get their provenance in .github/workflows/images.yml, not here.
+export BUILDX_NO_DEFAULT_ATTESTATIONS="${BUILDX_NO_DEFAULT_ATTESTATIONS:-1}"
+
 # The Telegram backup's Go tools: a release ships them prebuilt (contract §6), and setup.sh puts the ones
 # for this machine's architecture in telegram-backup/prebuilt, checked against SHA256SUMS. With them its
 # image installs them (telegram-backup/Dockerfile, stage tools-prebuilt); without them it compiles them,

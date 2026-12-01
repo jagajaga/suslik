@@ -824,6 +824,22 @@ def test_own_images_are_built_locally_unless_the_settings_say_pull(tmp_path):
     assert rc != 0 and "build or pull" in out
 
 
+def test_a_local_build_carries_no_timestamped_attestation(tmp_path):
+    """The default provenance attestation holds the build's times, so every build of an unchanged checkout
+    got a new image ID and a re-run of the installer (or `module add`) recreated every container built here."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "docker").write_text('#!/bin/sh\n[ "$1 $2" = "compose version" ] && exit 0\n'
+                                             'echo "ATTEST=$BUILDX_NO_DEFAULT_ATTESTATIONS"\n', encoding="utf-8")
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    import subprocess
+    for layout in ("hardened", "legacy"):
+        (tmp_path / "instance.env").write_text(f"STACK_LAYOUT={layout}\nMODULES=auth\n", encoding="utf-8")
+        env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "MYBOT_INSTANCE_ENV": str(tmp_path / "instance.env"),
+               "HOME": str(tmp_path)}
+        r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "build"], capture_output=True, text=True, env=env)
+        assert r.returncode == 0 and r.stdout.strip() == "ATTEST=1", (layout, r.stdout, r.stderr)
+
+
 KEEP_LABEL = "me.jagajaga.suslik.keep"
 
 

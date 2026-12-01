@@ -240,11 +240,16 @@ for _ in $(seq 1 45); do [ "$(inside docker inspect --format '{{.State.Health.St
 
 say "== 9. running the installer again changes nothing =="
 h1="$(sh_in 'cat .env state/auth/password.bcrypt openclaw/openclaw.json | sha256sum')"
-before="$(ids)"
+# Every container of the installation, not a sample: a rebuilt image (a new ID for the same
+# source) recreates exactly the services built here, which the four above do not all cover.
+all_ids() { inside docker ps -a --filter label=com.docker.compose.project=mybot --format '{{.Names}} {{.ID}}' | sort; }
+before="$(all_ids)"
 if out="$(sh_in './install --answers /root/answers.env' 2>&1)"; then ok "second run exits 0"; else bad "second run"; printf '%s\n' "$out" | tail -15; fi
 h2="$(sh_in 'cat .env state/auth/password.bcrypt openclaw/openclaw.json | sha256sum')"
 [ "$h1" = "$h2" ] && ok "generated passwords and gateway config are unchanged" || bad "generated files changed on re-run"
-[ "$before" = "$(ids)" ] && ok "no container was recreated" || bad "containers were recreated on re-run"
+after="$(all_ids)"
+[ -n "$before" ] && [ "$before" = "$after" ] && ok "no container was recreated" \
+  || { bad "containers were recreated on re-run"; diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^/      | /' || true; }
 
 say "== 10. doctor =="
 if sh_in './install doctor core'; then ok "doctor core"; else bad "doctor core"; fi
