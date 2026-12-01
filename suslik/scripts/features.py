@@ -4,18 +4,23 @@
 
 The registry is suslik/features.yml in jagajaga/suslik (the one source of truth). The Android and Mac repos carry a
 vendored copy of features.yml and of this script (scripts/sync-features.sh refreshes both), so their CI works offline.
+The Mac repository also holds the iPhone app (iOS/App), and both Apple apps share Sources/SuslikUI and SuslikKit.
 
   features.py lint    [--registry features.yml]
-  features.py check   --platform android|mac [--registry features.yml] [--root .] [--paths a b ...]
-  features.py report  [--registry features.yml] [--platform android|mac]
+  features.py check   --platform android|mac|ios [--registry features.yml] [--root .] [--paths a b ...]
+  features.py report  [--registry features.yml] [--platform android|mac|ios]
   features.py ids     [--registry features.yml]
 
-Rules (docs: "a feature lands on both, or the registry says why not"):
-  1. every feature has a unique id, a title, and a status per platform: done | partial | missing | n/a
-  2. a feature that is done/partial on one platform and missing on the other needs `deferred: <reason>`
-     (deferred may also explain a done/partial difference; it is refused when both statuses are equal)
+Rules (docs: "a feature lands on every app, or the registry says why not"):
+  1. every feature has a unique id, a title, and a status per platform (android, mac, ios): done | partial | missing | n/a
+  2. a feature that is done/partial on one platform and missing on another needs a reason for that platform:
+     `<platform>_by_design: <reason>` (it will never come there; prefer n/a when it makes no sense there) or
+     `<platform>_deferred: <work item>` (it comes later; name the PR or work item). `by_design:` / `deferred:`
+     without a platform cover every platform that lacks it. A deferred reason may also explain a partial status;
+     it is refused on a done or n/a platform, by_design on a done one, and both together for one platform.
   3. (check) every feature done/partial on this platform has a `feature: <id>` comment in this platform's code
-  4. (check) every `feature: <id>` comment names a known id whose status on this platform is done/partial
+  4. (check) every `feature: <id>` comment names a known id whose status on this platform is done/partial; in code
+     the Mac and iPhone apps share (Sources/SuslikUI, Sources/SuslikKit) done/partial on either Apple app is enough
 
 Python 3.9 standard library only (the owner's Mac runner has 3.9). The registry is a small YAML subset: a top-level
 `features:` list of flat maps with scalar values (plain, 'single' or "double" quoted). Comments with #.
@@ -26,17 +31,26 @@ import re
 import subprocess
 import sys
 
-PLATFORMS = ("android", "mac")
+PLATFORMS = ("android", "mac", "ios")
 STATUSES = ("done", "partial", "missing", "n/a")
 HAS = ("done", "partial")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
-KEYS = {"id", "title", "android", "mac", "notes", "android_notes", "mac_notes", "deferred", "gateway"}
+REASONS = ("deferred", "by_design")
+KEYS = ({"id", "title", "notes", "gateway"} | set(PLATFORMS) | set(REASONS)
+        | {"%s_%s" % (p, k) for p in PLATFORMS for k in ("notes",) + REASONS})
 # A marker is a comment line: `// feature: a.b`, `// feature: a.b, c.d`, also inside /* */ or # comments.
 MARKER_RE = re.compile(r"^\s*(?://+|/\*+|\*|#)\s*feature:\s*([^\n*]+?)\s*(?:\*/)?\s*$")
 CODE_EXT = (".kt", ".java", ".swift")
 DEFAULT_PATHS = {
     "android": ["app/src/main", "sus/src/main"],
     "mac": ["Sources"],
+    # the iPhone shell, and the code it builds with the Mac app
+    "ios": ["iOS/App", "Sources/SuslikUI", "Sources/SuslikKit"],
+}
+# Code two apps build: a marker there may serve either of them (rule 4). Its markers still count for rule 3.
+SHARED = {
+    "mac": ("ios", ("Sources/SuslikUI/", "Sources/SuslikKit/")),
+    "ios": ("mac", ("Sources/SuslikUI/", "Sources/SuslikKit/")),
 }
 
 
@@ -105,14 +119,41 @@ def lint(features, path):
             s = ft.get(p)
             if s not in STATUSES:
                 errors.append("%s: %s: %s is %r, must be one of %s" % (where, fid, p, s, " | ".join(STATUSES)))
-        a, m = ft.get("android"), ft.get("mac")
-        one_sided = (a in HAS and m == "missing") or (m in HAS and a == "missing")
-        if one_sided and not ft.get("deferred"):
-            have, lack = ("android", "mac") if a in HAS else ("mac", "android")
-            errors.append("%s: %s is %s on %s but missing on %s: land it on both, or add `deferred: <reason>`"
-                          % (where, fid, ft[have], have, lack))
-        if ft.get("deferred") and a == m:
-            errors.append("%s: %s has `deferred:` but both platforms are %s: remove it" % (where, fid, a))
+        errors += reasons(ft, where, fid)
+    return errors
+
+
+def reason(ft, p):
+    """(kind, text) that explains why platform p lacks ft, or (None, None)."""
+    for k in REASONS:
+        if ft.get("%s_%s" % (p, k)):
+            return k, ft["%s_%s" % (p, k)]
+    for k in REASONS:
+        if ft.get(k):
+            return k, ft[k]
+    return None, None
+
+
+def reasons(ft, where, fid):
+    errors = []
+    st = {p: ft.get(p) for p in PLATFORMS}
+    for p in PLATFORMS:
+        have = [o for o in PLATFORMS if o != p and st[o] in HAS]
+        if st[p] == "missing" and have and reason(ft, p)[0] is None:
+            errors.append("%s: %s is %s but missing on %s: land it there, or add `%s_deferred: <PR or work item>` "
+                          "(it comes later) or `%s_by_design: <reason>` (it never will; or make it n/a)"
+                          % (where, fid, ", ".join("%s on %s" % (st[o], o) for o in have), p, p, p))
+        if ft.get(p + "_deferred") and ft.get(p + "_by_design"):
+            errors.append("%s: %s has both %s_deferred and %s_by_design: keep the true one" % (where, fid, p, p))
+        if ft.get(p + "_deferred") and st[p] in ("done", "n/a"):
+            errors.append("%s: %s has `%s_deferred:` but %s is %s: remove it" % (where, fid, p, p, st[p]))
+        if ft.get(p + "_by_design") and st[p] == "done":
+            errors.append("%s: %s has `%s_by_design:` but %s is done: remove it" % (where, fid, p, p))
+    if ft.get("deferred") and ft.get("by_design"):
+        errors.append("%s: %s has both deferred and by_design: name the platform each is for" % (where, fid))
+    for k in REASONS:
+        if ft.get(k) and len(set(st.values())) == 1:
+            errors.append("%s: %s has `%s:` but every platform is %s: remove it" % (where, fid, k, st["android"]))
     return errors
 
 
@@ -164,8 +205,11 @@ def check(features, platform, root, paths):
             errors.append("%s: marker names unknown feature %r: add it to the registry (jagajaga/suslik suslik/features.yml, "
                           "then scripts/sync-features.sh) or fix the id" % (places[0], fid))
         elif ft.get(platform) not in HAS:
-            errors.append("%s: marker for %r but the registry says %s is %s: update the registry"
-                          % (places[0], fid, platform, ft.get(platform)))
+            sibling, shared = SHARED.get(platform, (None, ()))
+            bad = [w for w in places if not (w.startswith(shared) and ft.get(sibling) in HAS)]
+            if bad:
+                errors.append("%s: marker for %r but the registry says %s is %s: update the registry"
+                              % (bad[0], fid, platform, ft.get(platform)))
     for ft in features:
         fid = ft.get("id")
         if ft.get(platform) in HAS and fid not in found:
@@ -175,26 +219,28 @@ def check(features, platform, root, paths):
 
 
 def report(features, only=None):
-    other = {"android": "mac", "mac": "android"}
     out = []
     for p in PLATFORMS:
         if only and p != only:
             continue
-        o = other[p]
-        lacking = [ft for ft in features if ft.get(o) in HAS and ft.get(p) in ("missing", "partial")
-                   and not (ft.get(p) == "partial" and ft.get(o) == "partial")]
-        out.append("== %s: %d gap(s) against %s ==" % (p, len(lacking), o))
+        others = [o for o in PLATFORMS if o != p]
+        best = lambda ft: "done" if any(ft.get(o) == "done" for o in others) else (
+            "partial" if any(ft.get(o) == "partial" for o in others) else None)
+        lacking = [ft for ft in features if best(ft) and ft.get(p) in ("missing", "partial")
+                   and not (ft.get(p) == "partial" and best(ft) == "partial")]
+        out.append("== %s: %d gap(s) against %s ==" % (p, len(lacking), " and ".join(others)))
         for ft in sorted(lacking, key=lambda f: (f.get(p) != "missing", f["id"])):
             note = ft.get("%s_notes" % p) or ft.get("notes") or ""
-            line = "  %-34s %-8s (%s: %s)  %s" % (ft["id"], ft[p], o, ft[o], ft.get("title", ""))
-            out.append(line)
+            have = ", ".join("%s: %s" % (o, ft.get(o)) for o in others)
+            out.append("  %-34s %-8s (%s)  %s" % (ft["id"], ft[p], have, ft.get("title", "")))
             if note:
                 out.append("      note: %s" % note)
-            if ft.get("deferred"):
-                out.append("      deferred: %s" % ft["deferred"])
-        only_here = [ft["id"] for ft in features if ft.get(p) in HAS and ft.get(o) == "n/a"]
+            kind, why = reason(ft, p)
+            if kind:
+                out.append("      %s: %s" % (kind.replace("_", " "), why))
+        only_here = [ft["id"] for ft in features if ft.get(p) in HAS and all(ft.get(o) == "n/a" for o in others)]
         if only_here:
-            out.append("  %s-only (n/a on %s): %s" % (p, o, ", ".join(only_here)))
+            out.append("  %s-only (n/a elsewhere): %s" % (p, ", ".join(only_here)))
         out.append("")
     counts = {p: {s: 0 for s in STATUSES} for p in PLATFORMS}
     for ft in features:
@@ -220,7 +266,7 @@ def main(argv):
     errors += lint(features, a.registry)
     if a.cmd == "ids":
         for ft in features:
-            print("%s\t%s\t%s\t%s" % (ft.get("id"), ft.get("android"), ft.get("mac"), ft.get("title")))
+            print("\t".join([ft.get("id", "")] + [ft.get(p) or "" for p in PLATFORMS] + [ft.get("title", "")]))
         return 0
     if a.cmd == "report":
         print(report(features, a.platform))

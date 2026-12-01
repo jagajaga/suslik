@@ -69,9 +69,9 @@ live call is going on (`suslik-admin live status`; `--wait[=MIN]` waits for it t
 separation, summaries, notes into the vault), which the gateway proxies at `/api/v1/meetings/*`. It is Python, with
 its own tests and image; see [meetings/README.md](meetings/README.md).
 
-## Features on both apps
+## Features on every app
 
-The Android and Mac apps have the same features, or [`features.yml`](features.yml) says why not. Rules and workflow:
+The Android, Mac and iPhone apps have the same features, or [`features.yml`](features.yml) says why not. Rules and workflow:
 [docs/FEATURES.md](docs/FEATURES.md); gaps: `scripts/parity-report`.
 
 ## Repository hygiene

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Prints the features one Suslik app has and the other lacks (from features.yml).
-#   scripts/parity-report [android|mac]      both platforms when no argument
+# Prints, per Suslik app, the features another app has and it lacks (from features.yml).
+#   scripts/parity-report [android|mac|ios]      every platform when no argument
 # Here it reads the registry itself (suslik/features.yml); in the apps, their vendored copy (scripts/sync-features.sh).
 set -u
 cd "$(dirname "$0")/.." || exit
