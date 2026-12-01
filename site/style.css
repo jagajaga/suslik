@@ -4,54 +4,108 @@
    (setup/test/look.test.mjs holds this file to it: no colour, token, card or button of its own). */
 body { margin: 0; background: transparent; min-height: 100vh; }
 .page {
-  box-sizing: border-box; max-width: 46rem; margin: 0 auto; padding: 0.25rem 1rem 1rem;
+  box-sizing: border-box; max-width: 48rem; margin: 0 auto; padding: var(--page-top) 1rem 1rem;
   display: flex; flex-direction: column; gap: 1rem;
 }
-.page ul { list-style: none; margin: 0; padding: 0; }
+.page ul, .page ol { list-style: none; margin: 0; padding: 0; }
 .page h3 { color: var(--ink); }
 .note { font-size: 0.9rem; }
-.card b { color: var(--ink); font-weight: 600; }
+.card b, .card strong { color: var(--ink); font-weight: 600; }
+.card q { quotes: "\201C" "\201D"; color: var(--ink); }
 
+/* The first screen: what it is, and one button. */
+.hero { align-items: flex-start; gap: 1.1rem; }
+.brand { display: flex; align-items: center; gap: 0.85rem; }
 .hero h1 { font-size: clamp(2rem, 1.6rem + 1.6vw, 2.6rem); }
-.hero > p:first-of-type { font-size: 1.1rem; color: var(--ink); }
-.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
-/* On a phone the two buttons stack, full width, as every card button does there (look.css). */
-@media (max-width: 30rem) { .actions { flex-direction: column; } }
+.mark { width: 3rem; height: 3rem; flex: none; }
+.mark rect { fill: var(--accent); }
+.mark text { fill: var(--accent-ink); font: 700 30px var(--font); }
+.hero .lede { font-size: clamp(1.1rem, 1rem + 0.5vw, 1.3rem); color: var(--ink); max-width: 34rem; }
+.hero .start { font-size: 1.1rem; padding: 0.85rem 2rem; min-height: 3.25rem; }
+@media (max-width: 30rem) { .hero { align-items: stretch; } }
 
-/* What it does: a list on a phone, two columns from a tablet up. */
-.points { display: grid; gap: 1.1rem 1.5rem; }
-.points li, .tiles li { display: flex; flex-direction: column; gap: 0.3rem; }
-@media (min-width: 40rem) { .points { grid-template-columns: 1fr 1fr; } }
+/* Screenshots: phone frames as the apps draw their cards. */
+.shot { display: block; }
+.shot img { display: block; width: 100%; height: auto; border-radius: var(--radius-small); border: 1px solid var(--card-edge); box-sizing: border-box; }
 
-/* What you need: three tiles side by side once they fit, edged like fields. */
-.tiles { display: grid; gap: 0.75rem; }
-.tiles li { border: 1px solid var(--field-edge); border-radius: var(--radius-small); padding: 0.9rem 1rem; }
-@media (min-width: 44rem) { .tiles { grid-template-columns: repeat(3, 1fr); } }
+/* The strip under the first card: four small frames, the Mac panel wider (its own proportions). */
+.strip { display: grid; grid-template-columns: 200fr 200fr 200fr 290fr; gap: clamp(0.5rem, 0.2rem + 1.2vw, 1rem); align-items: end; padding: 0 0.25rem; }
+.strip li { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+.strip span { font-size: 0.8rem; color: var(--ink-soft); text-align: center; line-height: 1.3; }
+@media (max-width: 30rem) { .strip span { font-size: 0.7rem; } }
+
+/* The chooser: three large options, each a link to its path. */
+.options { display: grid; gap: 0.75rem; }
+.options li { display: flex; }
+.options .option { flex: 1; }
+.option {
+  display: flex; flex-direction: column; gap: 0.3rem; padding: 1rem 1.15rem; text-decoration: none;
+  color: var(--ink-soft); border: 1px solid var(--field-edge); border-radius: var(--radius-small); line-height: 1.45;
+}
+.option strong { font-size: 1.1rem; }
+.option:hover { background: var(--accent-quiet); border-color: var(--accent); color: var(--ink-soft); }
+.option .meta { font-size: 0.88rem; color: var(--ink-soft); }
+.option .tag {
+  align-self: flex-start; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; color: var(--accent);
+  border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: var(--radius-chip); padding: 0.1rem 0.45rem;
+}
+.options li:first-child .option { border-color: var(--info-edge); background: var(--info-fill); }
+@media (min-width: 46rem) { .options { grid-template-columns: repeat(3, 1fr); } }
+
+/* A path: hidden until its option is chosen (#cloud, #linux, #mac), so it works without a script. */
+.path:not(:target) { display: none; }
+.path { scroll-margin-top: 1rem; }
+.back { align-self: flex-start; font-size: 0.9rem; }
+.back::before { content: "\2190\00a0"; }
+.needs { border: 1px solid var(--field-edge); border-radius: var(--radius-small); padding: 0.9rem 1.1rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.needs ul { display: flex; flex-direction: column; gap: 0.45rem; }
+.needs li { color: var(--ink-soft); line-height: 1.5; padding-inline-start: 1rem; position: relative; }
+.needs li::before { content: ""; position: absolute; inset-inline-start: 0.1rem; top: 0.62em; width: 0.35rem; height: 0.35rem; border-radius: 50%; background: var(--accent); }
+
+/* Numbered steps: the number in a ring on the left, the step beside it. */
+.steps { counter-reset: step; display: flex; flex-direction: column; gap: 1.35rem; }
+.steps > li { counter-increment: step; position: relative; padding-inline-start: 2.6rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.steps > li::before {
+  content: counter(step); position: absolute; inset-inline-start: 0; top: -0.1rem; width: 1.8rem; height: 1.8rem;
+  border-radius: 50%; border: 1px solid var(--info-edge); background: var(--info-fill); color: var(--accent);
+  font-weight: 700; font-size: 0.95rem; display: grid; place-items: center;
+}
+.links { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+@media (max-width: 30rem) { .steps > li { padding-inline-start: 0; } .steps > li::before { position: static; } .steps .button { align-self: stretch; } }
 
 .code {
-  margin: 0; padding: 0.9rem 1rem; overflow-x: auto;
+  margin: 0; padding: 0.8rem 1rem; overflow-x: auto;
   background: var(--grain), var(--log-fill); border: 1px solid var(--field-edge); border-radius: var(--radius-small);
-  font-family: var(--font-mono); font-size: 0.92rem; line-height: 1.55; color: var(--ink);
+  font-family: var(--font-mono); font-size: 0.85rem; line-height: 1.55; color: var(--ink);
 }
 /* One command a line; a line that wraps hangs under its first word, so it never reads as a second command. */
-.code span { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
-/* A phone is narrower than the clone line: smaller type, and the address wraps rather than hides. */
-@media (max-width: 30rem) { .code { font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; } }
+.code span { display: block; padding-inline-start: 2ch; text-indent: -2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 30rem) { .code { font-size: 0.78rem; } }
 
-/* The apps: one row of three buttons, each with its line under it; stacked on a phone. */
-.apps { display: grid; gap: 1rem; }
-.apps li { display: flex; flex-direction: column; gap: 0.45rem; }
-.apps .button { align-self: stretch; }
-.apps p { font-size: 0.9rem; }
-@media (min-width: 36rem) { .apps { grid-template-columns: repeat(3, 1fr); } }
+/* The last step: the three apps, each with what it looks like. */
+.apps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; align-items: end; margin-top: 0.25rem; }
+.apps li { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+/* The three frames stand on one line at one height, each in its own proportions. */
+.apps .shot img { width: auto; height: auto; max-width: 100%; max-height: 15rem; margin: 0 auto; }
+.apps .button { align-self: stretch; padding-inline: 0.5rem; }
+.apps span { font-size: 0.82rem; color: var(--ink-soft); text-align: center; line-height: 1.35; }
 
-.faq details { border-top: 1px solid var(--card-edge); padding: 0.85rem 0 0; }
-.faq details + details { margin-top: -0.15rem; }
-.faq summary { cursor: pointer; font-weight: 600; line-height: 1.4; color: var(--ink); }
-.faq summary:hover { color: var(--accent-hover); }
-.faq details p { margin-top: 0.5rem; }
+/* Everything else: small sections that open, below the choice. */
+.about { gap: 0; padding-block: 0.4rem; }
+.about > details + details { border-top: 1px solid var(--card-edge); }
+.about summary, .more summary { cursor: pointer; font-weight: 600; line-height: 1.4; color: var(--ink); padding: 0.75rem 0; }
+.about summary:hover, .more summary:hover { color: var(--accent-hover); }
+.about details > :not(summary) { margin-bottom: 1rem; }
+.more { display: flex; flex-direction: column; gap: 0.6rem; border-top: 1px solid var(--card-edge); }
+.more[open] { padding-bottom: 0.25rem; }
+.points { display: grid; gap: 1rem 1.5rem; }
+.points li { display: flex; flex-direction: column; gap: 0.3rem; }
+@media (min-width: 40rem) { .points { grid-template-columns: 1fr 1fr; } }
+.faq { margin: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+.faq dt { font-weight: 600; color: var(--ink); margin-top: 0.5rem; }
+.faq dd { margin: 0; color: var(--ink-soft); line-height: 1.5; }
 
 .stamp {
-  box-sizing: border-box; max-width: 46rem; margin: 0 auto;
+  box-sizing: border-box; max-width: 48rem; margin: 0 auto;
   padding: 0.5rem calc(1rem + var(--card-pad) + 1px) 2rem; font-size: 0.85rem; color: var(--ink-soft);
 }
