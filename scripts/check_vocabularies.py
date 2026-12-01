@@ -74,6 +74,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("setup/src/ai.js", "IMPORT_AI_NAMES"): "interface text shown to the user (i18n output)",
     ("setup/src/ai-step.js", "control.options"): "interface text shown to the user (i18n output)",
     ("graph-tools/engine.py", "Engine.VIEW_MODES"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("openclaw/skills/google-actions/gactions.py", "KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("graph-tools/evidence.py", "STRONG_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("graph-tools/graph_view.py", "STRINGS"): "interface text shown to the user (i18n output)",
     ("graph-tools/graph_view.py", "PAGE_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",

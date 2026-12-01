@@ -28,17 +28,24 @@ python3 {baseDir}/gactions.py event --account personal --title "Coffee with Mish
 python3 {baseDir}/gactions.py draft --account personal --to someone@example.com \
     --subject "…" --body "…" [--cc x@y.z] [--thread-id …] [--in-reply-to '<…>']
 python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID
-python3 {baseDir}/gactions.py drive-find --account personal [--name "budget"] [--kind sheet|doc|any] [--limit 20]
-python3 {baseDir}/gactions.py drive-export --account personal --file-id FILE_ID [--sheet "Tab name"]
+python3 {baseDir}/gactions.py drive-find [--name "budget"] [--text "words inside"] [--kind sheet|doc|slides|pdf|folder|any] [--account personal] [--limit 20]
+python3 {baseDir}/gactions.py drive-export --url "https://docs.google.com/…" | --file-id FILE_ID [--sheet "Tab name"|"*"] [--account personal]
 python3 {baseDir}/gactions.py draft-delete --account personal --draft-id DRAFT_ID
 ```
 
-- `drive-find` lists files whose name contains `--name` (newest first), shared ones included:
-  `id`, `name`, `kind`, `modified`, `link`. A docs.google.com link the user pastes has the id
-  in it (`/d/<id>/`): use it directly.
-- `drive-export` gives a Sheet's tab as CSV (the first tab unless `--sheet`; `tabs` lists them
-  all) or a Doc as text. Over 1 MB the content is cut (`truncated: true`). Both are read-only:
-  nothing can be changed, shared or deleted in Drive.
+- **Use Drive whenever the user mentions or pastes a Google document** (a docs.google.com or
+  drive.google.com link, "the spreadsheet Anna shared", "my notes doc", "что в таблице"): read it
+  yourself instead of asking them to copy text. A pasted link goes straight to `drive-export --url`.
+- `drive-find` searches everything they can open: My Drive, files shared with them and shared
+  drives, in every account Drive is allowed for (or `--account`). `--name` matches the name,
+  `--text` the content. Each file says `account`, `where` (my drive / shared with me / shared
+  drive), `owner`, `modified` and `link`; newest first.
+- `drive-export` reads one file through the first allowed account that can see it: a Sheet as
+  CSV (the tab a link's `#gid` points at, `--sheet "Tab"`, `--sheet "*"` for every tab, else the
+  first; `tabs` lists them), a Doc or Slides as text, a PDF's text (scans have none: say so),
+  Word, Excel and PowerPoint files as text, text and CSV files as they are. Over 1 MB of text it
+  is cut (`truncated: true`); files over 25 MB are refused. A folder: list it with `drive-find`.
+- Quote what you use and give the file's `link`.
 
 - `--start/--end` accept ISO datetimes; a bare `YYYY-MM-DD` makes an all-day event.
 - Run `accounts` first if unsure which labels are linked.

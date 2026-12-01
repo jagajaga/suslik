@@ -11,9 +11,12 @@ draft that already exists (never a one-shot compose and send):
                                                         --thread-id / --in-reply-to put it in a thread
   * send    --account … --draft-id …                  — SEND a draft that already exists, and
                                                         only when GOOGLE_ACTIONS_SEND=on
-  * drive-find   --account … [--name …] [--kind sheet|doc|any] [--limit N]
-                                                      — READ: find files in Drive by name
-  * drive-export --account … --file-id … [--sheet …]  — READ: a Sheet as CSV (one tab), a Doc as text
+  * drive-find   [--account …] [--name …] [--text …] [--kind …] [--limit N]
+                                                      — READ: find files he can open (My Drive, shared
+                                                        with him, shared drives), by name or content
+  * drive-export [--account …] --file-id … | --url … [--sheet …|*]
+                                                      — READ: a Sheet as CSV (a tab, or all), a Doc or
+                                                        Slides as text, a PDF's or Office file's text
 
 Drive and Sheets are read-only (drive.readonly, spreadsheets.readonly) and only for an account the
 owner allowed them for in the app (Settings ▸ Connections ▸ Google Drive and Sheets), which sets
@@ -40,6 +43,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -59,7 +63,11 @@ DRIVE_PLACE = ("the Suslik app: Settings ▸ Connections ▸ Google Drive and Sh
                "(suslik://settings/ext-google-drive)")
 LINK_PLACE = "the Suslik app: Settings ▸ Connections ▸ Google ▸ Link account (suslik://settings/google-setup)"
 EXPORT_MAX = 1_000_000                  # characters of a file's text the assistant gets; the rest is cut
-KINDS = {"sheet": "application/vnd.google-apps.spreadsheet", "doc": "application/vnd.google-apps.document"}
+DOWNLOAD_MAX = 25_000_000              # bytes of a PDF or Office file fetched to take its text from
+KINDS = {"sheet": "application/vnd.google-apps.spreadsheet", "doc": "application/vnd.google-apps.document",
+         "slides": "application/vnd.google-apps.presentation", "pdf": "application/pdf",
+         "folder": "application/vnd.google-apps.folder"}
+ID_RE = re.compile(r"[A-Za-z0-9_-]{10,200}")
 ON = ("on", "1", "true", "yes")
 SEND_OFF = ("sending is switched off here: the draft stays in Gmail for the owner to send. To let the "
             "assistant send drafts, the owner sets GOOGLE_ACTIONS_SEND=on in config/instance.env")
@@ -236,12 +244,18 @@ def send_draft(args: argparse.Namespace) -> dict:
             "note": "message sent via Gmail"}
 
 
-def api_get(url: str, tok: str, raw: bool = False):
-    """GET with the account's token: JSON, or text when `raw`. Google's refusals become sentences that say where the
-    owner fixes them (the app, or the console page that turns an API on)."""
+def api_get(url: str, tok: str, raw: bool = False, binary: bool = False):
+    """GET with the account's token: JSON, text when `raw`, bytes (at most DOWNLOAD_MAX) when `binary`. Google's
+    refusals become sentences that say where the owner fixes them (the app, or the console page that turns an API on).
+    """
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
+            if binary:
+                data = r.read(DOWNLOAD_MAX + 1)
+                if len(data) > DOWNLOAD_MAX:
+                    fail(f"this file is over {DOWNLOAD_MAX // 1_000_000} MB; too large to read here")
+                return data
             if raw:
                 return r.read(EXPORT_MAX * 4 + 1).decode("utf-8", "replace")
             return json.load(r)
@@ -252,12 +266,21 @@ def api_get(url: str, tok: str, raw: bool = False):
                  "link on " + DRIVE_PLACE + ", waits a minute, and asks again")
         if e.code == 403 and ("insufficient" in body.lower() or "SCOPE" in body):
             fail("this account was not given Drive and Sheets read access. The owner allows it in " + DRIVE_PLACE)
+        if e.code == 403 and "exportSizeLimitExceeded" in body:
+            fail("Google refuses to export a file this large; ask for one tab of a Sheet, or a smaller part")
         if e.code == 404:
-            fail("no such file, or this account cannot see it")
+            raise NotVisible() from None
         fail(f"HTTP {e.code}: {body[:300]}")
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
         fail(f"request failed: {e}")
     raise AssertionError  # unreachable
+
+
+class NotVisible(ActionError):
+    """404: no such file, or this account cannot see it (another account may)."""
+
+    def __init__(self):
+        super().__init__("no such file, or none of the allowed accounts can see it")
 
 
 def drive_token(label: str) -> str:
@@ -269,33 +292,89 @@ def drive_token(label: str) -> str:
     return access_token(label)
 
 
+def drive_accounts(account: str = "") -> list[str]:
+    """The account asked for, or every linked account the owner allowed Drive for (in label order)."""
+    if account:
+        return [account]
+    allowed = sorted(a for a in linked_accounts() if drive_allowed(a))
+    if not allowed:
+        fail(f"Drive is not allowed for any account yet. Tell the owner they can allow it in {DRIVE_PLACE}")
+    return allowed
+
+
 def _q(text: str) -> str:
     """A value inside a Drive query's single quotes."""
     return text.replace("\\", "\\\\").replace("'", "\\'")
 
 
-def drive_find(args: argparse.Namespace) -> dict:
-    """Files whose name contains `name` (all files when empty), newest first: id, name, kind, modified, link."""
-    name = str(getattr(args, "name", "") or "").strip()
-    kind = getattr(args, "kind", "any") or "any"
-    if kind not in ("any", *KINDS):
-        fail("kind is sheet, doc or any")
+def file_ref(text: str) -> tuple[str, str]:
+    """(file id, the Sheet tab's gid or "") from a file id or any Google Docs, Sheets, Slides or Drive link:
+    docs.google.com/{document,spreadsheets,presentation,forms}/d/<id>/…#gid=<n>, drive.google.com/file/d/<id>/…,
+    drive.google.com/open?id=<id>, …/uc?id=<id>, drive.google.com/drive/folders/<id>."""
+    text = str(text or "").strip()
+    if ID_RE.fullmatch(text):
+        return text, ""
+    u = urllib.parse.urlsplit(text)
+    if u.scheme not in ("http", "https") or not u.hostname or not (u.hostname == "docs.google.com"
+                                                                  or u.hostname == "drive.google.com"):
+        fail("give a file id, or a docs.google.com or drive.google.com link")
+    parts = [x for x in u.path.split("/") if x]
+    fid = parts[parts.index("d") + 1] if "d" in parts[:-1] else \
+        parts[parts.index("folders") + 1] if "folders" in parts[:-1] else \
+        (urllib.parse.parse_qs(u.query).get("id") or [""])[0]
+    gid = (urllib.parse.parse_qs(u.fragment).get("gid") or urllib.parse.parse_qs(u.query).get("gid") or [""])[0]
+    if not ID_RE.fullmatch(fid or ""):
+        fail("no file id in that link")
+    return fid, gid if gid.isdigit() else ""
+
+
+def _limit(args) -> int:
     try:
-        limit = max(1, min(50, int(getattr(args, "limit", 20) or 20)))
+        return max(1, min(50, int(getattr(args, "limit", 20) or 20)))
     except (TypeError, ValueError):
         fail("limit is a number from 1 to 50")
-    if len(name) > 200 or any(ch in name for ch in "\r\n"):
-        fail("name is one line of up to 200 characters")
-    tok = drive_token(args.account)
+    raise AssertionError  # unreachable
+
+
+def _line(value, what: str) -> str:
+    value = str(value or "").strip()
+    if len(value) > 200 or any(ch in value for ch in "\r\n"):
+        fail(f"{what} is one line of up to 200 characters")
+    return value
+
+
+def _where(f: dict) -> str:
+    return "shared drive" if f.get("driveId") else "my drive" if f.get("ownedByMe") else "shared with me"
+
+
+def drive_find(args: argparse.Namespace) -> dict:
+    """Files he can open, newest first, in every place: My Drive, Shared with me and shared drives, of the account
+    asked for or of every allowed one. `name`: part of the name; `text`: words in the content (Drive's full-text
+    search); `kind`: one of KINDS or any."""
+    name, text = _line(getattr(args, "name", ""), "name"), _line(getattr(args, "text", ""), "text")
+    kind = getattr(args, "kind", "any") or "any"
+    if kind not in ("any", *KINDS):
+        fail("kind is " + ", ".join(KINDS) + " or any")
+    limit = _limit(args)
     q = ["trashed = false"] + ([f"name contains '{_q(name)}'"] if name else []) + \
-        ([f"mimeType = '{KINDS[kind]}'"] if kind in KINDS else [])
-    params = {"q": " and ".join(q), "pageSize": str(limit), "orderBy": "modifiedTime desc",
-              "fields": "files(id,name,mimeType,modifiedTime,webViewLink)", "supportsAllDrives": "true",
-              "includeItemsFromAllDrives": "true", "corpora": "allDrives"}
-    out = api_get(f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}", tok)
+        ([f"fullText contains '{_q(text)}'"] if text else []) + ([f"mimeType = '{KINDS[kind]}'"] if kind in KINDS else [])
     kinds = {v: k for k, v in KINDS.items()}
-    return {"files": [{"id": f.get("id"), "name": f.get("name"), "kind": kinds.get(f.get("mimeType"), f.get("mimeType")),
-                       "modified": f.get("modifiedTime"), "link": f.get("webViewLink")} for f in out.get("files") or []]}
+    files = []
+    for account in drive_accounts(getattr(args, "account", "") or ""):
+        tok = drive_token(account)
+        params = {"q": " and ".join(q), "pageSize": str(limit), "supportsAllDrives": "true",
+                  "includeItemsFromAllDrives": "true", "corpora": "allDrives",
+                  "fields": "files(id,name,mimeType,modifiedTime,webViewLink,driveId,ownedByMe,owners(displayName))"}
+        if not text:                               # Drive refuses an order with full-text search
+            params["orderBy"] = "modifiedTime desc"
+        out = api_get(f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}", tok)
+        for f in out.get("files") or []:
+            files.append({"account": account, "id": f.get("id"), "name": f.get("name"),
+                          "kind": kinds.get(f.get("mimeType"), f.get("mimeType")), "where": _where(f),
+                          "owner": ", ".join(o.get("displayName", "") for o in f.get("owners") or []),
+                          "modified": f.get("modifiedTime"), "link": f.get("webViewLink")})
+    files.sort(key=lambda f: f.get("modified") or "", reverse=True)
+    return {"files": files[:limit * 2]}
 
 
 def _csv(rows: list) -> str:
@@ -308,36 +387,162 @@ def _csv(rows: list) -> str:
     return buf.getvalue()
 
 
-def drive_export(args: argparse.Namespace) -> dict:
-    """A Sheet as CSV (its first tab, or `sheet`), a Doc as plain text, a text or CSV file as it is. Read-only."""
-    fid = str(getattr(args, "file_id", "") or "")
-    if not fid or not all(c.isalnum() or c in "-_" for c in fid) or len(fid) > 200:
-        fail("file_id is the id drive-find gives (letters, digits, - and _)")
-    sheet = str(getattr(args, "sheet", "") or "")
-    if len(sheet) > 100 or any(ch in sheet for ch in "\r\n"):
-        fail("sheet is a tab's name, one line")
-    tok = drive_token(args.account)
-    meta = api_get(f"{DRIVE_API}/files/{fid}?fields=id,name,mimeType&supportsAllDrives=true", tok)
-    mime = meta.get("mimeType", "")
-    out = {"id": fid, "name": meta.get("name")}
-    if mime == KINDS["sheet"]:
-        info = api_get(f"{SHEETS_API}/spreadsheets/{fid}?fields=sheets.properties.title", tok)
-        tabs = [str((x.get("properties") or {}).get("title") or "") for x in info.get("sheets") or []]
-        tab = sheet or (tabs[0] if tabs else "")
-        if sheet and sheet not in tabs:
+def _sheet_text(fid: str, tok: str, sheet: str, gid: str, out: dict) -> str:
+    """CSV of one tab (`sheet` by name, `gid` from a link, else the first) or of every tab (`sheet` = "*"), each
+    under a `## <tab>` line."""
+    info = api_get(f"{SHEETS_API}/spreadsheets/{fid}?fields=sheets.properties(title,sheetId)", tok)
+    props = [x.get("properties") or {} for x in info.get("sheets") or []]
+    tabs = [str(p.get("title") or "") for p in props]
+    out["tabs"] = tabs
+    if sheet == "*":
+        chosen = tabs
+    elif sheet:
+        if sheet not in tabs:
             fail(f"no tab '{sheet}' (tabs: {', '.join(tabs)})")
+        chosen = [sheet]
+    else:
+        by_gid = [str(p.get("title") or "") for p in props if gid and str(p.get("sheetId")) == gid]
+        chosen = by_gid[:1] or tabs[:1]
+    parts = []
+    for tab in chosen:
         rng = urllib.parse.quote("'" + tab.replace("'", "''") + "'", safe="")
         values = api_get(f"{SHEETS_API}/spreadsheets/{fid}/values/{rng}?valueRenderOption=FORMATTED_VALUE", tok)
-        text, out["format"], out["tab"], out["tabs"] = _csv(values.get("values") or []), "csv", tab, tabs
-    elif mime == KINDS["doc"]:
+        parts.append((f"## {tab}\n" if len(chosen) > 1 else "") + _csv(values.get("values") or []))
+        if sum(len(x) for x in parts) > EXPORT_MAX:
+            break
+    out["tab"] = chosen[0] if len(chosen) == 1 else "*"
+    return "\n".join(parts)
+
+
+def _xml_text(xml: bytes, tag: str, para: str) -> str:
+    """The text of every `tag` element, a new line at each `para` element (OOXML: Word w:t/w:p, PowerPoint a:t/a:p)."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for el in ET.fromstring(xml).iter():
+        name = el.tag.rsplit("}", 1)[-1]
+        if name == tag and el.text:
+            out.append(el.text)
+        elif name == para:
+            out.append("\n")
+    return "".join(out).strip() + "\n"
+
+
+def office_text(data: bytes, kind: str) -> str:
+    """Text of a .docx, .pptx or .xlsx (zip of XML; stdlib only). xlsx: every sheet as CSV."""
+    import io
+    import re
+    import xml.etree.ElementTree as ET
+    import zipfile
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        if kind == "docx":
+            return _xml_text(z.read("word/document.xml"), "t", "p")
+        if kind == "pptx":
+            names = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                           key=lambda n: int(re.findall(r"\d+", n)[-1]))
+            return "\n".join(f"## Slide {i}\n" + _xml_text(z.read(n), "t", "p") for i, n in enumerate(names, 1))
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            for si in ET.fromstring(z.read("xl/sharedStrings.xml")):
+                shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+        parts = []
+        for n in sorted(n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)):
+            rows = []
+            for row in ET.fromstring(z.read(n)).iter():
+                if not row.tag.endswith("}row"):
+                    continue
+                cells = []
+                for c in row:
+                    v = next((x.text for x in c if x.tag.endswith("}v")), None) or \
+                        "".join(t.text or "" for t in c.iter() if t.tag.endswith("}t"))
+                    cells.append(shared[int(v)] if c.get("t") == "s" and str(v).isdigit() and int(v) < len(shared) else v)
+                rows.append(cells)
+            parts.append(f"## {n.rsplit('/', 1)[-1][:-4]}\n" + _csv(rows))
+        return "\n".join(parts)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError):
+        fail(f"this .{kind} file could not be read")
+    raise AssertionError  # unreachable
+
+
+def pdf_text(data: bytes) -> str:
+    """The text a PDF draws with plain strings (Tj, TJ, ' and "), from its uncompressed and Flate streams; stdlib only.
+    Best effort: fonts with their own encodings (many scanned or CJK PDFs) give little or nothing, which is said."""
+    import re
+    import zlib
+    chunks = []
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.S):
+        body = m.group(1)
+        head = data[max(0, m.start() - 300):m.start()]
+        if b"FlateDecode" in head:
+            try:
+                body = zlib.decompress(body)
+            except zlib.error:
+                continue
+        elif b"/Filter" in head:
+            continue                                # images and other encodings carry no text we can read
+        for bt in re.finditer(rb"BT(.*?)ET", body, re.S):
+            line = []
+            for s in re.finditer(rb"\((?:\\.|[^\\)])*\)|\[(?:[^\]])*\]\s*TJ|T\*|Td|TD|'", bt.group(1)):
+                tok = s.group(0)
+                if tok in (b"T*", b"Td", b"TD", b"'"):
+                    line.append(b"\n")
+                    continue
+                for lit in re.findall(rb"\(((?:\\.|[^\\)])*)\)", tok if tok.startswith(b"[") else tok):
+                    line.append(re.sub(rb"\\([nrt()\\])", lambda e: {b"n": b"\n", b"r": b"", b"t": b"\t"}.get(
+                        e.group(1), e.group(1)), lit))
+            chunks.append(b"".join(line))
+    text = b"\n".join(chunks).decode("latin-1", "replace")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text + "\n" if text else ""
+
+
+OFFICE = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx"}
+
+
+def _read_one(fid: str, gid: str, tok: str, sheet: str) -> dict:
+    meta = api_get(f"{DRIVE_API}/files/{fid}?fields=id,name,mimeType,webViewLink,size&supportsAllDrives=true", tok)
+    mime = meta.get("mimeType", "")
+    out = {"id": fid, "name": meta.get("name"), "link": meta.get("webViewLink")}
+    media = f"{DRIVE_API}/files/{fid}?alt=media&supportsAllDrives=true"
+    if mime == KINDS["sheet"]:
+        text, out["format"] = _sheet_text(fid, tok, sheet, gid, out), "csv"
+    elif mime in (KINDS["doc"], KINDS["slides"]):
         text, out["format"] = api_get(f"{DRIVE_API}/files/{fid}/export?mimeType=text/plain", tok, raw=True), "text"
-    elif mime.startswith("text/") or mime in ("application/json",):
-        text, out["format"] = api_get(f"{DRIVE_API}/files/{fid}?alt=media&supportsAllDrives=true", tok, raw=True), "text"
+    elif mime == KINDS["pdf"]:
+        text, out["format"] = pdf_text(api_get(media, tok, binary=True)), "text"
+        if not text:
+            out["note"] = "this PDF has no text we could read (a scan, or fonts with their own encoding)"
+    elif mime in OFFICE:
+        text, out["format"] = office_text(api_get(media, tok, binary=True), OFFICE[mime]), "text"
+    elif mime.startswith("text/") or mime in ("application/json", "application/xml"):
+        text, out["format"] = api_get(media, tok, raw=True), "text"
+    elif mime == KINDS["folder"]:
+        fail("this is a folder: use drive-find to list what is in it (by name or words)")
     else:
-        fail(f"this file is {mime or 'of an unknown kind'}; only Sheets, Docs and text files can be read")
+        fail(f"this file is {mime or 'of an unknown kind'}; Docs, Sheets, Slides, PDFs, Word, Excel, PowerPoint and "
+             "text files can be read")
     out["truncated"] = len(text) > EXPORT_MAX
     out["content"] = text[:EXPORT_MAX]
     return out
+
+
+def drive_export(args: argparse.Namespace) -> dict:
+    """One file's content: from its id or a pasted Google link, through the account asked for or the first allowed
+    account that can see it. A Sheet as CSV (a tab by name, the tab a link points at, "*" for every tab, else the
+    first), a Doc or Slides as text, a PDF's text, Word/Excel/PowerPoint as text, text files as they are. Read-only;
+    at most EXPORT_MAX characters (`truncated` says when cut)."""
+    fid, gid = file_ref(getattr(args, "url", "") or getattr(args, "file_id", ""))
+    sheet = str(getattr(args, "sheet", "") or "")
+    if len(sheet) > 100 or any(ch in sheet for ch in "\r\n"):
+        fail("sheet is a tab's name (or * for every tab), one line")
+    for account in drive_accounts(getattr(args, "account", "") or ""):
+        try:
+            return {"account": account, **_read_one(fid, gid, drive_token(account), sheet)}
+        except NotVisible:
+            continue
+    raise NotVisible()
 
 
 def sidecar_base() -> str:
@@ -399,18 +604,22 @@ def main() -> None:
     ps.add_argument("--account", required=True)
     ps.add_argument("--draft-id", required=True, dest="draft_id", help="id of an existing Gmail draft")
     pf = sub.add_parser("drive-find")
-    pf.add_argument("--account", required=True)
+    pf.add_argument("--account", default="", help="one account; default: every account Drive is allowed for")
     pf.add_argument("--name", default="", help="part of the file's name; empty lists the newest files")
-    pf.add_argument("--kind", default="any", choices=("any", "sheet", "doc"))
+    pf.add_argument("--text", default="", help="words in the file's content (Drive's full-text search)")
+    pf.add_argument("--kind", default="any", choices=("any", *KINDS))
     pf.add_argument("--limit", default="20")
     px = sub.add_parser("drive-export")
-    px.add_argument("--account", required=True)
-    px.add_argument("--file-id", required=True, dest="file_id", help="id from drive-find")
-    px.add_argument("--sheet", default="", help="a Sheet's tab (default: the first)")
+    px.add_argument("--account", default="", help="one account; default: the first allowed account that can see it")
+    px.add_argument("--file-id", default="", dest="file_id", help="id from drive-find")
+    px.add_argument("--url", default="", help="a pasted docs.google.com or drive.google.com link instead of --file-id")
+    px.add_argument("--sheet", default="", help="a Sheet's tab, or * for every tab (default: the first, or the link's)")
     pdd = sub.add_parser("draft-delete")
     pdd.add_argument("--account", required=True)
     pdd.add_argument("--draft-id", required=True, dest="draft_id", help="id of the Gmail draft to delete")
     args = ap.parse_args()
+    if args.cmd == "drive-export" and not (args.file_id or args.url):
+        ap.error("drive-export needs --file-id or --url")
     if use_sidecar():
         fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
         if args.cmd == "event":

@@ -11,8 +11,8 @@ gateway shares with its tool servers. It can do exactly what the skill's command
     POST /draft/delete  delete one draft ({account, draft_id}); the id must be a draft's, never a message's
     POST /send        send a draft that already exists ({account, draft_id}); never composes.
                       Refused unless GOOGLE_ACTIONS_SEND=on.
-    POST /drive/find  find Drive files by name ({account, name, kind, limit}); read-only
-    POST /drive/export  a Sheet tab as CSV or a Doc as text ({account, file_id, sheet}); read-only.
+    POST /drive/find  find files he can open, by name or content ({account?, name, text, kind, limit}); read-only
+    POST /drive/export  one file's content from its id or link ({account?, file_id | url, sheet}); read-only.
                       Both only for an account the owner allowed Drive and Sheets for in the app
                       (GOOGLE_DRIVE_READ_<LABEL>=on, set by Settings ▸ Connections ▸ Google Drive and Sheets).
     POST /gmail/call  one Gmail / Calendar / People API call for the `gmail` skill
@@ -68,8 +68,8 @@ FIELDS = {
     "draft": {"required": ("account", "to", "subject", "body"),
               "optional": {"cc": "", "thread_id": "", "in_reply_to": ""}},
     "send": {"required": ("account", "draft_id"), "optional": {}},
-    "drive/find": {"required": ("account",), "optional": {"name": "", "kind": "any", "limit": "20"}},
-    "drive/export": {"required": ("account", "file_id"), "optional": {"sheet": ""}},
+    "drive/find": {"required": (), "optional": {"account": "", "name": "", "text": "", "kind": "any", "limit": "20"}},
+    "drive/export": {"required": (), "optional": {"account": "", "file_id": "", "url": "", "sheet": ""}},
     "draft/delete": {"required": ("account", "draft_id"), "optional": {}},
 }
 GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -127,8 +127,10 @@ def to_args(verb: str, payload) -> argparse.Namespace:
     missing = [k for k in spec["required"] if not values.get(k)]
     if missing:
         gactions.fail(f"missing field(s): {', '.join(missing)}")
-    if not re.fullmatch(r"[a-z0-9_]{1,40}", values["account"]):
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", values["account"]) and not (verb.startswith("drive/") and not values["account"]):
         gactions.fail("account must be a label such as 'personal'")
+    if verb == "drive/export" and not (values["file_id"] or values["url"]):
+        gactions.fail("give file_id or url")
     if verb == "event":
         for key in ("start", "end"):
             if not WHEN.fullmatch(values[key]):

@@ -3,6 +3,7 @@
 import base64
 import io
 import urllib.error
+import urllib.parse
 import importlib.util
 import json
 import os
@@ -356,76 +357,210 @@ def test_only_the_contacts_network_is_a_contacts_caller(monkeypatch):
     assert not side.contacts_caller("10.213.7.20")
 
 
-# ── Drive and Sheets, read-only, behind the app's gate (GOOGLE_DRIVE_READ_<LABEL>) ──────────────────────────────
+# ── Drive, read-only, behind the app's gate (GOOGLE_DRIVE_READ_<LABEL>) ─────────────────────────────────────────
+SHEET, DOC, SLIDES = ("application/vnd.google-apps." + k for k in ("spreadsheet", "document", "presentation"))
+OFFICE = "application/vnd.openxmlformats-officedocument."
+
+
+def office_file(kind):
+    """A tiny .docx, .pptx or .xlsx, as Word, PowerPoint and Excel write them (zip of XML)."""
+    import zipfile
+    w, a, x = ("http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+               "http://schemas.openxmlformats.org/drawingml/2006/main",
+               "http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        if kind == "docx":
+            z.writestr("word/document.xml", f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>Hello</w:t></w:r>'
+                       f'<w:r><w:t xml:space="preserve"> world</w:t></w:r></w:p><w:p><w:r><w:t>Line 2</w:t></w:r></w:p>'
+                       '</w:body></w:document>')
+        elif kind == "pptx":
+            for n, t in ((2, "Second"), (1, "First"), (10, "Tenth")):
+                z.writestr(f"ppt/slides/slide{n}.xml", f'<p:sld xmlns:p="p" xmlns:a="{a}"><a:p><a:r><a:t>{t}</a:t>'
+                           '</a:r></a:p></p:sld>')
+        else:
+            z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{x}"><si><t>Item</t></si><si><t>Rent, flat</t></si></sst>')
+            z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{x}"><sheetData><row><c t="s"><v>0</v></c>'
+                       '<c><v>Cost</v></c></row><row><c t="s"><v>1</v></c><c><v>1000</v></c></row></sheetData></worksheet>')
+    return buf.getvalue()
+
+
+def pdf_file():
+    import zlib
+    page = zlib.compress(b"BT /F1 12 Tf 72 712 Td (Invoice 42) Tj T* [(Total: ) -20 (EUR 10\\))] TJ ET")
+    return (b"%PDF-1.4\n1 0 obj << /Length " + str(len(page)).encode() + b" /Filter /FlateDecode >>\nstream\n" + page +
+            b"\nendstream\nendobj\n2 0 obj << /Filter /DCTDecode >>\nstream\n\xff\xd8 (not text) Tj\nendstream\n%%EOF")
+
+
+FILES = {"s1": ("Budget", SHEET), "d1": ("Notes", DOC), "k1": ("Deck", SLIDES), "p1": ("Invoice", "application/pdf"),
+         "w1": ("Letter", OFFICE + "wordprocessingml.document"), "x1": ("Book", OFFICE + "spreadsheetml.sheet"),
+         "t1": ("Talk", OFFICE + "presentationml.presentation"), "c1": ("Data", "text/csv"),
+         "f1": ("Folder", "application/vnd.google-apps.folder"), "z1": ("Zip", "application/zip")}
+FILES = {fid + "abcdefghij": v for fid, v in FILES.items()}            # Drive ids are long; links carry them
+
+
+def fid(short):
+    return short + "abcdefghij"
+
+
 @pytest.fixture
 def drive(google, monkeypatch):
-    """The gate on for `personal`, and a stand-in for the Drive and Sheets APIs that records each GET."""
+    """The gate on for `personal` (and `work`, which sees only its own file w2), and a stand-in for the Drive and
+    Sheets APIs that records each (account token, GET)."""
     gets = []
     monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
-    sheet, doc = "application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.document"
+    monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_WORK", "refresh-work")
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_WORK", "on")
+    monkeypatch.setattr(ga, "access_token", lambda label: "tok-" + label if label in ga.linked_accounts() else
+                        ga.fail(f"account '{label}' is not linked"))
 
-    def get(url, tok, raw=False):
-        gets.append(url)
+    def get(url, tok, raw=False, binary=False):
+        gets.append((tok, url))
         if "/files?" in url:
-            return {"files": [{"id": "s1", "name": "Budget", "mimeType": sheet, "modifiedTime": "2026-11-30T10:00:00Z",
-                               "webViewLink": "https://docs.google.com/spreadsheets/d/s1"}]}
-        if url.endswith("fields=id,name,mimeType&supportsAllDrives=true"):
-            fid = url.split("/files/")[1].split("?")[0]
-            return {"id": fid, "name": fid, "mimeType": {"s1": sheet, "d1": doc, "p1": "application/pdf"}[fid]}
-        if url.endswith("?fields=sheets.properties.title"):
-            return {"sheets": [{"properties": {"title": "Q1"}}, {"properties": {"title": "Q 2's"}}]}
+            mine = {"tok-personal": [("s1", "2026-11-30T10:00:00Z", {"ownedByMe": True}),
+                                     ("d1", "2026-11-01T10:00:00Z", {"driveId": "team"})],
+                    "tok-work": [("k1", "2026-11-20T10:00:00Z", {})]}[tok]
+            return {"files": [{"id": fid(i), "name": FILES[fid(i)][0], "mimeType": FILES[fid(i)][1], "modifiedTime": m,
+                               "webViewLink": f"https://docs.google.com/x/d/{fid(i)}", "owners": [{"displayName": "Ann"}],
+                               **extra} for i, m, extra in mine]}
+        f = url.split("/files/")[1].split("?")[0].split("/")[0] if "/files/" in url else \
+            url.split("/spreadsheets/")[1].split("?")[0].split("/")[0]
+        if tok == "tok-personal" and f not in FILES:
+            raise ga.NotVisible()
+        if tok == "tok-work" and f != fid("w2"):
+            raise ga.NotVisible()
+        if "fields=id,name,mimeType" in url:
+            name, mime = FILES.get(f, ("Work letter", "text/plain"))
+            return {"id": f, "name": name, "mimeType": mime, "webViewLink": "https://drive.google.com/file/d/" + f}
+        if "fields=sheets.properties" in url:
+            return {"sheets": [{"properties": {"title": "Q1", "sheetId": 0}}, {"properties": {"title": "Q 2's", "sheetId": 77}}]}
         if "/values/" in url:
-            return {"values": [["Item", "Cost"], ["Rent, flat", "1000"], ["Food"]]}
+            tab = urllib.parse.unquote(url.split("/values/")[1].split("?")[0])[1:-1].replace("''", "'")
+            return {"values": [["Tab", tab], ["Rent, flat", "1000"]]}
         if "/export?mimeType=text/plain" in url:
-            return "A doc"
+            return "A doc" if f == fid("d1") else "Slide one\nSlide two"
+        if "alt=media" in url:
+            if binary:
+                return {fid("p1"): pdf_file(), fid("w1"): office_file("docx"), fid("x1"): office_file("xlsx"),
+                        fid("t1"): office_file("pptx")}[f]
+            return "a,b\n1,2\n" if f == fid("c1") else "hello"
         raise AssertionError(url)
     monkeypatch.setattr(ga, "api_get", get)
     return gets
 
 
-def test_drive_find_lists_files_read_only(drive):
-    status, out = post("/drive/find", {"account": "personal", "name": "Bud'get", "kind": "sheet", "limit": "5"})
-    assert status == 200 and out["files"][0] == {"id": "s1", "name": "Budget", "kind": "sheet",
-                                                 "modified": "2026-11-30T10:00:00Z",
-                                                 "link": "https://docs.google.com/spreadsheets/d/s1"}
-    q = ga.urllib.parse.parse_qs(ga.urllib.parse.urlsplit(drive[0]).query)
-    assert q["q"] == ["trashed = false and name contains 'Bud\\'get' and mimeType = 'application/vnd.google-apps.spreadsheet'"]
-    assert q["pageSize"] == ["5"]
+def read(body):
+    status, out = post("/drive/export", body)
+    assert status == 200, out
+    return out
 
 
-def test_drive_export_a_sheet_tab_as_csv_and_a_doc_as_text(drive):
-    status, out = post("/drive/export", {"account": "personal", "file_id": "s1"})
-    assert status == 200 and out["format"] == "csv" and out["tab"] == "Q1" and out["tabs"] == ["Q1", "Q 2's"]
-    assert out["content"] == 'Item,Cost\n"Rent, flat",1000\nFood\n' and out["truncated"] is False
-    status, out = post("/drive/export", {"account": "personal", "file_id": "s1", "sheet": "Q 2's"})
-    assert status == 200 and "/values/%27Q%202%27%27s%27?" in drive[-1]
-    assert post("/drive/export", {"account": "personal", "file_id": "s1", "sheet": "Nope"})[0] == 400
-    status, out = post("/drive/export", {"account": "personal", "file_id": "d1"})
-    assert status == 200 and out == {"id": "d1", "name": "d1", "format": "text", "truncated": False, "content": "A doc"}
-    status, out = post("/drive/export", {"account": "personal", "file_id": "p1"})
-    assert status == 400 and "only Sheets, Docs and text files" in out["error"]
+def test_find_searches_every_place_and_every_allowed_account(drive):
+    status, out = post("/drive/find", {"name": "Bud'get", "kind": "sheet", "limit": "5"})
+    assert status == 200
+    assert [(f["account"], f["name"], f["where"]) for f in out["files"]] == [
+        ("personal", "Budget", "my drive"), ("work", "Deck", "shared with me"), ("personal", "Notes", "shared drive")]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(drive[0][1]).query)
+    assert q["q"] == ["trashed = false and name contains 'Bud\\'get' and mimeType = '" + SHEET + "'"]
+    assert q["corpora"] == ["allDrives"] and q["includeItemsFromAllDrives"] == ["true"] and q["supportsAllDrives"] == ["true"]
+    assert {t for t, _ in drive} == {"tok-personal", "tok-work"}
+
+
+def test_find_by_content_and_one_account(drive):
+    status, out = post("/drive/find", {"account": "personal", "text": "rent"})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(drive[0][1]).query)
+    assert status == 200 and q["q"] == ["trashed = false and fullText contains 'rent'"] and "orderBy" not in q
+    assert {t for t, _ in drive} == {"tok-personal"}
+
+
+@pytest.mark.parametrize("link,want", [
+    ("https://docs.google.com/spreadsheets/d/s1abcdefghij/edit#gid=77", ("s1abcdefghij", "77")),
+    ("https://docs.google.com/document/d/d1abcdefghij/edit?usp=sharing", ("d1abcdefghij", "")),
+    ("https://docs.google.com/presentation/d/k1abcdefghij/view", ("k1abcdefghij", "")),
+    ("https://drive.google.com/file/d/p1abcdefghij/view?usp=drive_link", ("p1abcdefghij", "")),
+    ("https://drive.google.com/open?id=w1abcdefghij", ("w1abcdefghij", "")),
+    ("https://drive.google.com/uc?id=w1abcdefghij&export=download", ("w1abcdefghij", "")),
+    ("https://drive.google.com/drive/folders/f1abcdefghij", ("f1abcdefghij", "")),
+    ("https://docs.google.com/spreadsheets/u/1/d/s1abcdefghij/edit?gid=0", ("s1abcdefghij", "0")),
+    ("x1abcdefghij", ("x1abcdefghij", "")),
+])
+def test_a_pasted_link_gives_the_file(link, want):
+    assert ga.file_ref(link) == want
+
+
+@pytest.mark.parametrize("bad", ["https://evil.example/d/s1abcdefghij", "https://docs.google.com.evil.example/d/s1abcdefghij",
+                                 "https://docs.google.com/document/u/0/", "../files", "s1?alt=media", "javascript:alert(1)"])
+def test_other_links_are_refused(bad):
+    with pytest.raises(ga.ActionError):
+        ga.file_ref(bad)
+
+
+def test_read_every_kind(drive):
+    out = read({"url": "https://docs.google.com/spreadsheets/d/s1abcdefghij/edit#gid=77"})
+    assert out["format"] == "csv" and out["tab"] == "Q 2's" and out["tabs"] == ["Q1", "Q 2's"] and out["account"] == "personal"
+    assert out["content"] == "Tab,Q 2's\n\"Rent, flat\",1000\n"
+    out = read({"file_id": fid("s1"), "sheet": "*"})
+    assert out["tab"] == "*" and out["content"].startswith("## Q1\nTab,Q1\n") and "## Q 2's\nTab,Q 2's\n" in out["content"]
+    assert read({"file_id": fid("s1")})["tab"] == "Q1"
+    assert post("/drive/export", {"file_id": fid("s1"), "sheet": "Nope"})[0] == 400
+    assert read({"file_id": fid("d1")})["content"] == "A doc"
+    assert read({"url": "https://docs.google.com/presentation/d/k1abcdefghij/edit"})["content"] == "Slide one\nSlide two"
+    pdf = read({"file_id": fid("p1")})["content"]
+    assert "Invoice 42" in pdf and "Total: EUR 10)" in pdf and "not text" not in pdf
+    assert read({"file_id": fid("w1")})["content"] == "Hello world\nLine 2\n"
+    assert read({"file_id": fid("x1")})["content"] == "## sheet1\nItem,Cost\n\"Rent, flat\",1000\n"
+    deck = read({"file_id": fid("t1")})["content"]
+    assert deck.index("First") < deck.index("Second") < deck.index("Tenth")
+    assert read({"file_id": fid("c1")})["content"] == "a,b\n1,2\n"
+    status, out = post("/drive/export", {"file_id": fid("f1")})
+    assert status == 400 and "folder" in out["error"]
+    status, out = post("/drive/export", {"file_id": fid("z1")})
+    assert status == 400 and "can be read" in out["error"]
+
+
+def test_the_first_account_that_can_see_it_reads_it(drive):
+    out = read({"file_id": fid("w2")})
+    assert out["account"] == "work" and out["content"] == "hello"
+    status, out = post("/drive/export", {"file_id": fid("q9")})
+    assert status == 400 and "none of the allowed accounts" in out["error"]
+    status, out = post("/drive/export", {"account": "personal", "file_id": fid("w2")})
+    assert status == 400
+
+
+def test_text_is_capped(drive, monkeypatch):
+    monkeypatch.setattr(ga, "EXPORT_MAX", 5)
+    out = read({"file_id": fid("d1")})
+    assert out["content"] == "A doc" and out["truncated"] is False
+    out = read({"file_id": fid("c1")})
+    assert out["content"] == "a,b\n1" and out["truncated"] is True
 
 
 def test_drive_needs_the_owners_allowance_in_the_app(drive, monkeypatch):
     monkeypatch.delenv("GOOGLE_DRIVE_READ_PERSONAL")
-    for path, body in (("/drive/find", {"account": "personal"}), ("/drive/export", {"account": "personal", "file_id": "s1"})):
+    monkeypatch.delenv("GOOGLE_DRIVE_READ_WORK")
+    for path, body in (("/drive/find", {}), ("/drive/find", {"account": "personal"}),
+                       ("/drive/export", {"account": "personal", "file_id": fid("s1")}), ("/drive/export", {"file_id": fid("s1")})):
         status, out = post(path, body)
         assert status == 400 and "Settings ▸ Connections ▸ Google Drive and Sheets" in out["error"]
         assert "suslik://settings/ext-google-drive" in out["error"] and "panel" not in out["error"]
     assert drive == []
     monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
-    status, out = post("/drive/find", {"account": "work"})
+    status, out = post("/drive/find", {"account": "home"})
     assert status == 400 and "not linked" in out["error"] and drive == []
 
 
 @pytest.mark.parametrize("path,body", [
-    ("/drive/find", {"account": "personal", "kind": "pdf"}),
-    ("/drive/find", {"account": "personal", "limit": "lots"}),
-    ("/drive/find", {"account": "personal", "name": "a\nb"}),
-    ("/drive/find", {"account": "personal", "q": "trashed = true"}),
-    ("/drive/export", {"account": "personal", "file_id": "../files"}),
-    ("/drive/export", {"account": "personal", "file_id": "s1?alt=media"}),
-    ("/drive/export", {"account": "personal"}),
+    ("/drive/find", {"kind": "exe"}),
+    ("/drive/find", {"limit": "lots"}),
+    ("/drive/find", {"name": "a\nb"}),
+    ("/drive/find", {"text": "x" * 201}),
+    ("/drive/find", {"q": "trashed = true"}),
+    ("/drive/find", {"account": "Bad Label"}),
+    ("/drive/export", {"file_id": "../files"}),
+    ("/drive/export", {"file_id": "s1?alt=media"}),
+    ("/drive/export", {"url": "https://evil.example/d/s1abcdefghij"}),
+    ("/drive/export", {}),
+    ("/drive/export", {"file_id": fid("s1"), "sheet": "a\nb"}),
 ])
 def test_bad_drive_requests_reach_nobody(drive, path, body):
     assert post(path, body)[0] == 400
@@ -447,6 +582,8 @@ def test_drive_refusals_say_where_the_owner_fixes_them(google, monkeypatch):
     monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'))
     status, out = post("/drive/find", {"account": "personal"})
     assert status == 400 and "Allow with Google" in out["error"]
+
+
 # ── deleting one draft (drafts only) ──────────────────────────────────────────────────────────────────────────────
 @pytest.fixture
 def gmail_drafts(google, monkeypatch):
