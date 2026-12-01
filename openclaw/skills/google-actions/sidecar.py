@@ -8,6 +8,7 @@ gateway shares with its tool servers. It can do exactly what the skill's command
     GET  /accounts    labels of the linked accounts
     POST /event       create a calendar event   (fields of `gactions.py event`)
     POST /draft       create a mail draft       (fields of `gactions.py draft`); not sent
+    POST /draft/delete  delete one draft ({account, draft_id}); the id must be a draft's, never a message's
     POST /send        send a draft that already exists ({account, draft_id}); never composes.
                       Refused unless GOOGLE_ACTIONS_SEND=on.
     POST /drive/find  find Drive files by name ({account, name, kind, limit}); read-only
@@ -69,6 +70,7 @@ FIELDS = {
     "send": {"required": ("account", "draft_id"), "optional": {}},
     "drive/find": {"required": ("account",), "optional": {"name": "", "kind": "any", "limit": "20"}},
     "drive/export": {"required": ("account", "file_id"), "optional": {"sheet": ""}},
+    "draft/delete": {"required": ("account", "draft_id"), "optional": {}},
 }
 GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?")
@@ -145,7 +147,7 @@ def to_args(verb: str, payload) -> argparse.Namespace:
             gactions.fail("thread_id must be a Gmail thread id")
         if values["in_reply_to"] and not re.fullmatch(r"<[^<>\s]{1,500}>", values["in_reply_to"]):
             gactions.fail("in_reply_to must be one Message-ID, such as <abc@mail.example>")
-    if verb == "send" and not GMAIL_ID.fullmatch(values["draft_id"]):
+    if verb in ("send", "draft/delete") and not GMAIL_ID.fullmatch(values["draft_id"]):
         gactions.fail("draft_id must be a Gmail draft id")
     return argparse.Namespace(**values)
 
@@ -186,13 +188,14 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             args = to_args(verb, payload)
             act = {"event": gactions.create_event, "draft": gactions.create_draft, "send": gactions.send_draft}[verb]
             return 200, act(args)
-        if method == "POST" and path in ("/drive/find", "/drive/export"):
+        if method == "POST" and path in ("/drive/find", "/drive/export", "/draft/delete"):
             try:
                 payload = json.loads(raw or b"{}")
             except ValueError:
                 return 400, {"error": "the request body is not JSON"}
-            args = to_args(path[1:], payload)
-            return 200, (gactions.drive_find if path == "/drive/find" else gactions.drive_export)(args)
+            act = {"/drive/find": gactions.drive_find, "/drive/export": gactions.drive_export,
+                   "/draft/delete": gactions.draft_delete}[path]
+            return 200, act(to_args(path[1:], payload))
         if method == "POST" and path == "/gmail/call":
             try:
                 payload = json.loads(raw or b"{}")
@@ -201,8 +204,8 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             return 200, gmail_call(payload)
     except gactions.ActionError as e:
         return 400, {"error": e.message}
-    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /send, /drive/find, "
-                          "/drive/export and /gmail/call"}
+    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /draft/delete, /send, "
+                          "/drive/find, /drive/export and /gmail/call"}
 
 
 class Handler(BaseHTTPRequestHandler):

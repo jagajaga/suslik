@@ -18,10 +18,13 @@ draft that already exists (never a one-shot compose and send):
 Drive and Sheets are read-only (drive.readonly, spreadsheets.readonly) and only for an account the
 owner allowed them for in the app (Settings ▸ Connections ▸ Google Drive and Sheets), which sets
 GOOGLE_DRIVE_READ_<LABEL>=on.
+  * draft-delete --account … --draft-id …             — DELETE one draft (only a draft: the id is
+                                                        checked to be one first; never sent mail)
 
 Drafts by default: `send` is refused unless the owner sets GOOGLE_ACTIONS_SEND=on. Even then it
 only takes the id of a draft Gmail already has, so the assistant cannot make up a message and
-push it out in one step: its content was in the drafts folder first. No delete, no modify. The
+push it out in one step: its content was in the drafts folder first. The only delete is of one draft;
+no message can be deleted or modified. The
 OAuth scope (gmail.compose) would allow sending, so these limits are enforced HERE, at the
 tool layer.
 
@@ -185,6 +188,39 @@ def create_draft(args: argparse.Namespace) -> dict:
     d = api_post(f"{GMAIL_API}/users/me/drafts", {"message": message}, tok)
     return {"created": "draft", "id": d.get("id"),
             "note": "draft saved in Gmail — NOT sent; review and send it yourself"}
+
+
+def draft_delete(args: argparse.Namespace) -> dict:
+    """Delete one draft. Only drafts: the id is looked up among the drafts first (users.drafts.get), so a message
+    id, a thread id or anything sent is refused before anything is deleted. Gmail deletes a draft at once (no Trash).
+    The scope the account has for drafts (gmail.compose, or gmail.modify) covers it."""
+    draft_id = str(getattr(args, "draft_id", "") or "").strip()
+    if not draft_id or not all(c.isalnum() or c in "-_" for c in draft_id) or len(draft_id) > 128:
+        fail("draft-delete needs --draft-id, the id of a draft (from 'draft' or the drafts list)")
+    tok = access_token(args.account)
+    url = f"{GMAIL_API}/users/me/drafts/{draft_id}"
+    try:
+        req = urllib.request.Request(url + "?format=minimal", headers={"Authorization": f"Bearer {tok}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            found = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 404):
+            fail(f"'{draft_id}' is not a draft of '{args.account}'; only drafts can be deleted")
+        fail(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"request failed: {e}")
+    message = found.get("message") or {}
+    if found.get("id") != draft_id or "DRAFT" not in (message.get("labelIds") or ["DRAFT"]):
+        fail(f"'{draft_id}' is not a draft of '{args.account}'; only drafts can be deleted")
+    try:
+        req = urllib.request.Request(url, method="DELETE", headers={"Authorization": f"Bearer {tok}"})
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+    except urllib.error.HTTPError as e:
+        fail(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+    except (urllib.error.URLError, OSError) as e:
+        fail(f"request failed: {e}")
+    return {"deleted": "draft", "id": draft_id, "note": "the draft is deleted from Gmail (drafts are not kept in Trash)"}
 
 
 def send_draft(args: argparse.Namespace) -> dict:
@@ -371,12 +407,16 @@ def main() -> None:
     px.add_argument("--account", required=True)
     px.add_argument("--file-id", required=True, dest="file_id", help="id from drive-find")
     px.add_argument("--sheet", default="", help="a Sheet's tab (default: the first)")
+    pdd = sub.add_parser("draft-delete")
+    pdd.add_argument("--account", required=True)
+    pdd.add_argument("--draft-id", required=True, dest="draft_id", help="id of the Gmail draft to delete")
     args = ap.parse_args()
     if use_sidecar():
         fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
         if args.cmd == "event":
             fields["meet"] = "on" if args.meet else "off"
-        path = {"drive-find": "/drive/find", "drive-export": "/drive/export"}.get(args.cmd, f"/{args.cmd}")
+        path = {"drive-find": "/drive/find", "drive-export": "/drive/export",
+                "draft-delete": "/draft/delete"}.get(args.cmd, f"/{args.cmd}")
         out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(path, fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
@@ -388,6 +428,8 @@ def main() -> None:
         out = drive_find(args)
     elif args.cmd == "drive-export":
         out = drive_export(args)
+    elif args.cmd == "draft-delete":
+        out = draft_delete(args)
     else:
         out = send_draft(args)
     print(json.dumps(out, ensure_ascii=False))

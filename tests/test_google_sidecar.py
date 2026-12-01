@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The google-actions service: additive verbs, a send that is off by default, nothing else (docs/SECURITY.md)."""
 import base64
+import io
+import urllib.error
 import importlib.util
 import json
 import os
@@ -445,3 +447,74 @@ def test_drive_refusals_say_where_the_owner_fixes_them(google, monkeypatch):
     monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'))
     status, out = post("/drive/find", {"account": "personal"})
     assert status == 400 and "Allow with Google" in out["error"]
+# ── deleting one draft (drafts only) ──────────────────────────────────────────────────────────────────────────────
+@pytest.fixture
+def gmail_drafts(google, monkeypatch):
+    """A stand-in for Gmail's drafts API: r1 is a draft; anything else (a message id, a thread id) is not."""
+    seen = []
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=0):
+        method = req.get_method()
+        seen.append((method, req.full_url))
+        assert req.full_url.startswith("https://gmail.googleapis.com/gmail/v1/users/me/drafts/")
+        did = req.full_url.split("/drafts/")[1].split("?")[0]
+        if did != "r1":
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b'{"error":{"code":404}}'))
+        if method == "GET":
+            return Answer(json.dumps({"id": "r1", "message": {"id": "m1", "labelIds": ["DRAFT"]}}).encode())
+        return Answer(b"")
+    monkeypatch.setattr(ga.urllib.request, "urlopen", urlopen)
+    return seen
+
+
+def test_a_draft_is_deleted_after_it_is_found_among_the_drafts(gmail_drafts):
+    status, out = post("/draft/delete", {"account": "personal", "draft_id": "r1"})
+    assert status == 200 and out["deleted"] == "draft" and out["id"] == "r1"
+    assert [m for m, _ in gmail_drafts] == ["GET", "DELETE"]
+    assert gmail_drafts[1][1] == "https://gmail.googleapis.com/gmail/v1/users/me/drafts/r1"
+
+
+def test_an_id_that_is_not_a_draft_is_refused_and_nothing_is_deleted(gmail_drafts):
+    status, out = post("/draft/delete", {"account": "personal", "draft_id": "m1"})          # a message's id
+    assert status == 400 and "only drafts can be deleted" in out["error"]
+    assert [m for m, _ in gmail_drafts] == ["GET"]
+
+
+@pytest.mark.parametrize("body", [
+    {"account": "personal"}, {"account": "personal", "draft_id": ""}, {"account": "personal", "draft_id": "../messages/m1"},
+    {"account": "personal", "draft_id": "r1?x=1"}, {"account": "personal", "draft_id": "r1", "message_id": "m1"},
+    {"account": "work", "draft_id": "r1"},
+])
+def test_bad_delete_requests_delete_nothing(gmail_drafts, body):
+    assert post("/draft/delete", body)[0] == 400
+    assert not [m for m, _ in gmail_drafts if m == "DELETE"]
+
+
+def test_a_label_check_refuses_what_is_not_a_draft(google, monkeypatch):
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    calls = []
+    monkeypatch.setattr(ga.urllib.request, "urlopen", lambda req, timeout=0: calls.append(req.get_method()) or Answer(
+        json.dumps({"id": "r1", "message": {"id": "m1", "labelIds": ["SENT"]}}).encode()))
+    status, out = post("/draft/delete", {"account": "personal", "draft_id": "r1"})
+    assert status == 400 and "only drafts" in out["error"] and calls == ["GET"]
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/message/delete"), ("POST", "/messages/delete"), ("POST", "/thread/delete"), ("DELETE", "/draft"),
+    ("POST", "/draft/delete/"), ("POST", "/drafts/delete"), ("POST", "/delete"),
+])
+def test_nothing_else_becomes_deletable(gmail_drafts, method, path):
+    assert side.handle(method, path, json.dumps({"account": "personal", "draft_id": "r1"}).encode())[0] == 404
+    assert gmail_drafts == []
