@@ -395,7 +395,12 @@ export class Bridge extends EventEmitter {
     /** What is typed but not sent, per chat (drafts.js): one truth for every device of the account. */
     this.draftStore = new Drafts({ store, emit: (draft, userId) => this.emit('draft', draft, userId) });
     oc.on('ready', () => this.onReady().catch((e) => this.log(`sync failed: ${e.message}`)));
-    oc.on('down', () => { this.subscribed.clear(); this.emit('status', { connected: false }); });
+    oc.on('down', () => {
+      this.subscribed.clear();
+      // Runs at work lost their end events with the connection: no chat stays "thinking…" or "typing…" for ever.
+      for (const chatId of new Set(this.activity.stopAll())) this.emitTyping(chatId, false);
+      this.emit('status', { connected: false });
+    });
     oc.on('event', (name, payload) => {
       if (this.config?.traceEvents && (name === 'chat' || name === 'agent' || name === 'session.message')) {
         // Diagnostics only: timing and sizes, never text.
@@ -996,6 +1001,8 @@ export class Bridge extends EventEmitter {
     } else if (stream === 'lifecycle' && d.phase === 'start') {
       const chat = this.activityChat(p);
       if (chat) this.activity.start(p.runId, chat.id, Number(d.startedAt) || Number(p.ts) || Date.now());
+    } else if (stream === 'lifecycle' && (d.phase === 'end' || d.phase === 'error')) {
+      this.activity.ended(p.runId);
     }
   }
 
@@ -1836,7 +1843,10 @@ export class Bridge extends EventEmitter {
   /** Starts the health sweep: due retries and give-ups even while OpenClaw stays away. */
   startOutbox ({ intervalMs = 30_000 } = {}) {
     clearInterval(this.outboxSweep);
-    this.outboxSweep = setInterval(() => this.pumpAllOutbox().catch((e) => this.log(`outbox: sweep failed: ${e.message}`)), intervalMs);
+    this.outboxSweep = setInterval(() => {
+      this.activity.expire(); // a run whose end was lost stops showing "thinking…" for apps already connected too
+      this.pumpAllOutbox().catch((e) => this.log(`outbox: sweep failed: ${e.message}`));
+    }, intervalMs);
     this.outboxSweep.unref?.();
     return this.pumpAllOutbox();
   }

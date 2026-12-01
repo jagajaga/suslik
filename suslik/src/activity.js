@@ -238,12 +238,19 @@ export function thinkingSummary (text) {
  * Steps of the turns running now, per run. Snapshots are small and complete, so the app just
  * replaces what it shows. Finished runs are kept briefly so a socket opened right after still sees
  * the final "thought for" state.
+ *
+ * A run whose end never arrives must not stay "thinking…" for ever (owner, 2026-12-01: chats last
+ * active days ago said "thinking…" after restarts): it ends when OpenClaw's connection drops
+ * ([stopAll]), shortly after its lifecycle ends without a chat final ([ended]), and after
+ * [staleMs] with no event at all.
  */
 export class ActivityTracker {
-  constructor ({ now = () => Date.now(), emit = () => {}, thinkingEveryMs = 600 } = {}) {
+  constructor ({ now = () => Date.now(), emit = () => {}, thinkingEveryMs = 600, endGraceMs = 30_000, staleMs = 30 * 60_000 } = {}) {
     this.now = now;
     this.emitSnapshot = emit;
     this.thinkingEveryMs = thinkingEveryMs;
+    this.endGraceMs = endGraceMs;
+    this.staleMs = staleMs;
     /** runId → run state */
     this.runs = new Map();
     this.timers = new Map();
@@ -252,9 +259,10 @@ export class ActivityTracker {
   run (runId, chatId, at) {
     let r = this.runs.get(runId);
     if (!r) {
-      r = { runId, chatId, startedAt: at ?? this.now(), endedAt: null, answerAt: null, phase: 'working', steps: [], byTool: new Map(), thinking: null, lastEmit: 0, messageId: null };
+      r = { runId, chatId, startedAt: at ?? this.now(), endedAt: null, answerAt: null, phase: 'working', steps: [], byTool: new Map(), thinking: null, lastEmit: 0, messageId: null, seenAt: 0 };
       this.runs.set(runId, r);
     }
+    r.seenAt = this.now();
     return r;
   }
 
@@ -343,6 +351,7 @@ export class ActivityTracker {
 
   toolEnd (runId, { toolCallId, isError }, at = this.now()) {
     const r = this.runs.get(runId);
+    if (r) r.seenAt = this.now();
     const s = r?.byTool.get(String(toolCallId || ''));
     if (!s || s.nested || s.endedAt) return;
     s.endedAt = at;
@@ -353,6 +362,7 @@ export class ActivityTracker {
   /** Reply text started streaming: the live element goes away (steps stay for "Show steps"). */
   answering (runId, chatId, at = this.now()) {
     const r = this.runs.get(runId);
+    if (r) r.seenAt = this.now();
     if (!r || r.phase !== 'working') return;
     this.closeThinking(r, at);
     r.phase = 'answering';
@@ -382,8 +392,35 @@ export class ActivityTracker {
     return this.snapshot(r);
   }
 
+  /**
+   * The run's lifecycle ended (OpenClaw's `agent` lifecycle end or error). Its chat final normally follows at once
+   * and finishes it with its reply; a run that never sends one (an internal run on the chat's session, a final lost
+   * in a reconnect) is finished after [endGraceMs].
+   */
+  ended (runId) {
+    const r = this.runs.get(runId);
+    if (!r || r.phase === 'done') return;
+    setTimeout(() => this.finish(runId), this.endGraceMs).unref?.();
+  }
+
+  /**
+   * OpenClaw's connection dropped (it restarted, or the network did): the end events of the runs at work are lost, so
+   * they end here. A run that goes on after the reconnect starts no new "thinking…" (its run id stays done).
+   */
+  stopAll (at = this.now()) {
+    const stopped = [];
+    for (const r of [...this.runs.values()]) if (r.phase !== 'done' && this.finish(r.runId, { at })) stopped.push(r.chatId);
+    return stopped;
+  }
+
+  /** Runs with no event for [staleMs] end: nothing at work stays silent that long without its end being lost. */
+  expire (at = this.now()) {
+    for (const r of [...this.runs.values()]) if (r.phase !== 'done' && at - r.seenAt >= this.staleMs) this.finish(r.runId, { at });
+  }
+
   /** Snapshots of runs still working, or finished in the last few minutes, for these chats. */
   current (chatIds) {
+    this.expire();
     const want = new Set(chatIds);
     return [...this.runs.values()].filter((r) => want.has(r.chatId)).map((r) => this.snapshot(r));
   }

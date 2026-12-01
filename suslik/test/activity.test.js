@@ -176,3 +176,53 @@ test('bridge forwards activity to the account only, stores nothing, mirrors noth
   assert.deepEqual(bridge.activity.current([chat.id]).map((a) => a.phase), ['done'], 'a socket opened right after sees the final state');
   assert.deepEqual(bridge.activity.current([999]), []);
 });
+
+// --- runs whose end is lost (owner, 2026-12-01: old chats said "thinking…" after restarts) ---
+
+test('a run with no event for staleMs ends; one still sending events does not', () => {
+  const { tr, out, at } = tracker();
+  tr.start('quiet', 1, 1000);
+  tr.start('busy', 2, 1000);
+  at(1000 + 29 * 60_000);
+  tr.toolStart('busy', 2, { toolCallId: 'x', name: 'web_search', args: { query: 'q' } });
+  at(1000 + 30 * 60_000);
+  assert.deepEqual(tr.current([1, 2]).map((a) => [a.chatId, a.active]), [[1, false], [2, true]]);
+  assert.equal(out.at(-1).chatId, 1, 'connected apps are told the quiet run ended');
+  assert.equal(out.at(-1).active, false);
+});
+
+test('a lifecycle end with no chat final ends the run after the grace period', async () => {
+  const tr = new ActivityTracker({ emit: () => {}, thinkingEveryMs: 0, endGraceMs: 5 });
+  tr.start('internal', 3);
+  tr.ended('internal');
+  assert.equal(tr.current([3])[0].active, true, 'the chat final normally follows: no early end');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(tr.current([3])[0].active, false);
+});
+
+test('bridge: OpenClaw going away ends the runs at work and their typing', async () => {
+  const store = new Store(openDb(':memory:'));
+  const oc = new FakeOpenClaw();
+  const bridge = new Bridge({ store, oc, config: loadConfig({ SUSLIK_PACE_MS: '0' }) });
+  const acts = [];
+  const typing = [];
+  bridge.on('activity', (a) => acts.push(a));
+  bridge.on('typing', (t) => typing.push(t));
+  oc.connect();
+  await settle();
+  const chat = store.createChat({ sessionKey: 'agent:main:dashboard:y', title: 't', origin: 'app' });
+  oc.push('chat', { runId: 'cut', sessionKey: chat.session_key, state: 'status' });
+  oc.push('agent', { runId: 'cut', sessionKey: chat.session_key, stream: 'thinking', ts: 20, data: { text: 'Looking.' } });
+  await settle();
+  assert.equal(bridge.activity.current([chat.id])[0].active, true);
+  oc.disconnect();
+  await settle();
+  assert.equal(acts.at(-1).active, false, 'apps are told the run ended');
+  assert.deepEqual(typing.at(-1), { chatId: chat.id, active: false });
+  assert.deepEqual(bridge.activity.current([chat.id]).map((a) => a.active), [false], 'an app connecting later sees it ended');
+  // The run going on after a reconnect does not bring "thinking…" back.
+  oc.connect();
+  oc.push('agent', { runId: 'cut', sessionKey: chat.session_key, stream: 'thinking', ts: 30, data: { text: 'Still looking.' } });
+  await settle();
+  assert.equal(bridge.activity.current([chat.id])[0].active, false);
+});
