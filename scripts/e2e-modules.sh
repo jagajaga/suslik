@@ -47,7 +47,8 @@ modules_people_proactive() {
   add_module people
   add_module proactive
   local seen=0
-  for _ in $(seq 1 18); do inside docker logs mybot-scheduler-1 2>&1 | grep -q 'jobs changed: +.*proactive-brief' && { seen=1; break; }; sleep 5; done
+  # the scheduler re-reads its jobs once a minute; on a loaded CI box allow three rounds (about 3 minutes)
+  for _ in $(seq 1 40); do inside docker logs mybot-scheduler-1 2>&1 | grep -q 'jobs changed: +.*proactive-brief' && { seen=1; break; }; sleep 5; done
   [ "$seen" = 1 ] && ok "the running scheduler picked up the new modules' jobs without a restart" || bad "the scheduler did not notice the new modules"
   for job in people-digest people-notes proactive-brief proactive-promises proactive-nudges; do
     if run_job "$job"; then ok "job $job succeeds with no source at all"; else bad "job $job on an empty installation"; fi
