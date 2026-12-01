@@ -1,37 +1,176 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-<html lang="en" class="schemes">
+<html lang="en" class="light liquid">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="light">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Suslik is a personal assistant on your own server. You chat with it on your phone, and it remembers your chats, mail, calendar and notes.">
-<title>Suslik: a personal assistant on your own server</title>
+<meta name="description" content="Suslik is an AI assistant that knows your chats, mail, calendar and meetings, and runs on a server you own. Free and open source.">
+<title>Suslik: the assistant that knows your life, on a server you own</title>
 <style>{{STYLE}}</style>
+<script type="module" src="js/aurora.js"></script>
+<script type="module" src="js/motion.js"></script>
 </head>
 <body>
+<a class="skip" href="#start">Skip to setup</a>
+<svg class="lens" width="0" height="0" aria-hidden="true" focusable="false"><filter id="liquid-lens" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='rgb(255,0,0)'/%3E%3Cstop offset='0.12' stop-color='rgb(128,0,0)'/%3E%3Cstop offset='0.88' stop-color='rgb(128,0,0)'/%3E%3Cstop offset='1' stop-color='rgb(0,0,0)'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="rx"/><feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='rgb(0,255,0)'/%3E%3Cstop offset='0.12' stop-color='rgb(0,128,0)'/%3E%3Cstop offset='0.88' stop-color='rgb(0,128,0)'/%3E%3Cstop offset='1' stop-color='rgb(0,0,0)'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="gy"/><feComposite in="rx" in2="gy" operator="arithmetic" k2="1" k3="1" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="44" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<nav class="nav glass frost" aria-label="Sections"><a class="nav-brand" href="#top">Suslik</a><a class="nav-more" href="#p1-h">Features</a><a href="#why-h">Compare</a><a href="#faq">FAQ</a><a class="nav-start" href="#start">Start</a></nav>
 <img class="mascot" src="{{MASCOT}}" alt="" aria-hidden="true" width="437" height="559" decoding="async">
 <main class="page">
 
-<section class="card hero" aria-labelledby="top">
-<h1 id="top">Suslik</h1>
-<p class="lede">A personal assistant on your own server. You chat with it on your phone, and it remembers your chats, mail, calendar and notes.</p>
+<header class="hero" aria-labelledby="top">
+<p class="eyebrow">Suslik</p>
+<h1 id="top">The assistant that knows your life. On a server you own.</h1>
+<p class="lede">It reads your chats, mail, calendar and meetings, remembers them, and answers you on your phone. Your data stays with you.</p>
 <a class="button start" href="#start">Start using</a>
-<p class="note">Free software. You pay only for your server and your AI use.</p>
+<p class="note">Free and open source. About 10 minutes to set up.</p>
+</header>
+
+<figure class="showcase" aria-label="Suslik on a Mac and an iPhone, with made-up demo data">
+<div class="showcase-mac window">{{SHOT hero-mac Suslik on the Mac: a chat with the assistant, next to the list of chats eager}}</div>
+<div class="showcase-phone">{{SHOT hero-phone Suslik on iPhone: the assistant sums up a project and drafts a plan eager}}</div>
+</figure>
+
+<ul class="proof" aria-label="In short">
+<li><strong>Open source</strong><span>GNU AGPL 3.0</span></li>
+<li><strong>No telemetry</strong><span>Nothing calls home</span></li>
+<li><strong>Your server</strong><span>Your files, your rules</span></li>
+<li><strong>Your AI</strong><span>Claude or OpenAI</span></li>
+</ul>
+
+
+<section class="band pillar" aria-labelledby="p1-h">
+<p class="kicker">1 · Integration</p>
+<h2 id="p1-h" class="band-title">Everything, in one assistant</h2>
+<p class="band-lede">Your chats, mail, calendar, files, meetings, notes and health data flow into one place. Add any service you use.</p>
+{{HUB Telegram · WhatsApp · Gmail · Calendar · Contacts · Drive · Slack · Meetings · Notes · Oura · Garmin · LinkedIn · Your own}}
 </section>
 
-<ul class="strip" aria-label="What the apps look like">
-<li>{{SHOT chat Chat with the assistant eager}}<span>Chat</span></li>
-<li>{{SHOT services Connections to your services eager}}<span>Your services</span></li>
-<li>{{SHOT memory What goes into its memory eager}}<span>Memory</span></li>
-<li class="wide">{{SHOT mac Live meeting notes on the Mac eager}}<span>On the Mac</span></li>
+<section class="band pillar" aria-labelledby="p2-h">
+<p class="kicker">2 · Interconnection</p>
+<h2 id="p2-h" class="band-title">The same person, across every app</h2>
+<p class="band-lede">A Telegram chat, an email thread, a calendar guest and a voice in a meeting become one person. So it knows who's who.</p>
+<div class="duo">
+<div class="wide-shot window">{{SHOT graph The people graph on the Mac: circles of friends, colleagues and classmates, linked}}</div>
+<div class="panel-shot window">{{SHOT person One person on the Mac: last contact, open threads, facts and contacts from every source}}</div>
+</div>
+<ul class="asks two">
+<li class="card ask"><p class="q">Who do I know at Acme?</p>
+<p class="a">Three people. Ann Lee, from the Northwind kick-off. Bob Stone, who emails you about invoices. And Leo Park, from your climbing chat, who joined in May.</p>
+<p class="from"><span class="sr">From: </span><span>Contacts</span><span>Meeting</span><span>Gmail</span><span>Telegram</span></p></li>
+<li class="card ask"><p class="q">When did I last talk to Dad, and what about?</p>
+<p class="a">On Sunday, on WhatsApp: his new garden and your visit at Christmas. He asked you to bring the old photos.</p>
+<p class="from"><span class="sr">From: </span><span>WhatsApp</span><span>Contacts</span></p></li>
 </ul>
+</section>
+
+<section class="band pillar" aria-labelledby="p3-h">
+<p class="kicker">3 · Memory</p>
+<h2 id="p3-h" class="band-title">It remembers. For good.</h2>
+<p class="band-lede">Everything lands in one memory: plain Markdown files you own, and a graph of who, what and when. It finds things by meaning, not just by words.</p>
+<div class="memory">
+{{SHOT memory The memory screen: Gmail connected, history importing, more sources to add}}
+<ul class="asks stack">
+<li class="card ask"><p class="q">What did Maria promise me last month?</p>
+<p class="a">Two things. To send the signed lease by the 15th, and to introduce you to her accountant. The lease came by email on the 14th, so one is done.</p>
+<p class="from"><span class="sr">From: </span><span>WhatsApp</span><span>Meeting</span><span>Gmail</span></p></li>
+<li class="card ask"><p class="q">What did we decide about the budget?</p>
+<p class="a">€40k for three months, paid upfront. Agreed on the kick-off call on 12 November; Ann confirmed it in Slack the next day.</p>
+<p class="from"><span class="sr">From: </span><span>Meeting</span><span>Slack</span></p></li>
+</ul>
+</div>
+</section>
+
+<section class="band pillar" aria-labelledby="p4-h">
+<p class="kicker">4 · Complicated requests</p>
+<h2 id="p4-h" class="band-title">Ask for the hard thing</h2>
+<p class="band-lede">Several steps across several apps, in one message. It shows you what it made; nothing is sent without you.</p>
+<ul class="asks">
+<li class="card ask"><p class="q">Find Sarah's sheet, compare it with my investor list, and draft replies to the overlaps.</p>
+<ol class="steps-row" aria-label="What it does"><li>Finds the sheet</li><li>Reads it</li><li>Compares</li><li>Writes 3 drafts</li></ol>
+<p class="a">Three investors are on both lists. Three replies are waiting in your Gmail drafts.</p>
+<p class="from"><span class="sr">From: </span><span>Drive</span><span>Notes</span><span>Gmail</span></p></li>
+<li class="card ask"><p class="q">Book 30 minutes with Ann next week, and draft her the agenda from yesterday's meeting.</p>
+<ol class="steps-row" aria-label="What it does"><li>Checks your week</li><li>Adds the event</li><li>Reads the notes</li><li>Drafts the mail</li></ol>
+<p class="a">Tuesday at 15:00 is in your calendar, with a Meet link. The agenda, three points from the call, is in drafts.</p>
+<p class="from"><span class="sr">From: </span><span>Calendar</span><span>Meeting</span><span>Gmail</span></p></li>
+<li class="card ask"><p class="q">What changed in the Northwind deal this month?</p>
+<ol class="steps-row" aria-label="What it does"><li>Searches mail</li><li>Reads Slack</li><li>Reads the call</li><li>Sums up</li></ol>
+<p class="a">The price went from €45k to €40k (email, 3 Nov). Legal review moved to December (Slack). On the call, Bob asked for a pilot first.</p>
+<p class="from"><span class="sr">From: </span><span>Gmail</span><span>Slack</span><span>Meeting</span></p></li>
+</ul>
+</section>
+
+<section class="band pillar" aria-labelledby="p5-h">
+<p class="kicker">5 · Full automation</p>
+<h2 id="p5-h" class="band-title">It works while you don't</h2>
+<p class="band-lede">It writes to you first, keeps track of what you promised, and runs its jobs on its own. Money moves only after your OK.</p>
+<div class="auto">
+<ul class="asks stack">
+<li class="card ask ask-first"><p class="q"><span class="tag">It writes first</span> Morning brief, 8:00</p>
+<p class="a">At 14:00 you meet Bob Stone. You promised him the revised quote by Friday. You slept 7&nbsp;h&nbsp;40&nbsp;min.</p>
+<p class="from"><span class="sr">From: </span><span>Calendar</span><span>Telegram</span><span>Oura</span></p></li>
+</ul>
+<ul class="jobs">
+<li><strong>Morning briefs</strong><span>Your meetings, who you're meeting, what's due.</span></li>
+<li><strong>Promises</strong><span>What you promised, in chats and meetings, tracked until done.</span></li>
+<li><strong>Nudges</strong><span>People you used to talk to and have gone quiet with.</span></li>
+<li><strong>Reminders and routines</strong><span>"Remind me Friday", or a report every morning: it schedules them itself.</span></li>
+<li><strong>Nightly imports</strong><span>New chats, mail and meetings join the memory every day.</span></li>
+<li><strong>Payments, with your OK</strong><span>It fills in the checkout; you approve with a code, every time. <span class="tag">Beta</span></span></li>
+</ul>
+{{SHOT pay The payment card screen: payments only after your approval, with limits and a list of attempts}}
+</div>
+</section>
+
+<section class="band" aria-labelledby="also-h">
+<h2 id="also-h" class="sr">Also</h2>
+<ul class="also">
+<li><strong>Apps for iPhone, Android and Mac</strong><span>Chat, inbox, meetings and notes everywhere.</span></li>
+<li><strong>Run it from your phone</strong><span>Accounts, keys and features, in the app. No terminal.</span></li>
+<li><strong>Backups that restore</strong><span>Nightly and encrypted, with a restore test.</span></li>
+<li><strong>Your AI</strong><span>A Claude Pro/Max subscription, or an Anthropic or OpenAI key.</span></li>
+</ul>
+</section>
+
+<section class="band" aria-labelledby="why-h">
+<h2 id="why-h" class="band-title">How it compares</h2>
+<p class="band-lede">Personal agents like Muse, Instinct and Poke are quick to start and good at errands on the web. Suslik is for the whole context of your life, kept on a server you own.</p>
+<div class="card compare-card">
+<table class="compare">
+<thead><tr><th scope="col"><span class="sr">What matters</span></th><th scope="col" class="us">Suslik</th><th scope="col">Muse (Meta)</th><th scope="col">Instinct</th><th scope="col">Poke</th><th scope="col">OpenClaw</th></tr></thead>
+<tbody>
+<tr><th scope="row">Your messengers, mail, calendar, meetings and notes</th><td data-label="Suslik" class="us"><span>All of them, with your full Telegram and WhatsApp history</span></td><td data-label="Muse (Meta)"><span>Limited: WhatsApp and the apps you connect</span></td><td data-label="Instinct"><span>Limited: mail, calendar, Drive and your messages</span></td><td data-label="Poke"><span>Limited: lives in your messaging apps</span></td><td data-label="OpenClaw"><span>Mail, calendar and chat apps, if you wire them up</span></td></tr>
+<tr><th scope="row">The same person across apps</th><td data-label="Suslik" class="us"><span>Yes: one person across chats, mail, calendar and meetings</span></td><td data-label="Muse (Meta)"><span>Limited</span></td><td data-label="Instinct"><span>Limited</span></td><td data-label="Poke"><span>Limited</span></td><td data-label="OpenClaw"><span>Limited</span></td></tr>
+<tr><th scope="row">Long-term memory you own</th><td data-label="Suslik" class="us"><span>Markdown files and a graph, on your server</span></td><td data-label="Muse (Meta)"><span>In Meta’s cloud; you can ask it to forget</span></td><td data-label="Instinct"><span>Indexed in its cloud</span></td><td data-label="Poke"><span>Account memory in its cloud</span></td><td data-label="OpenClaw"><span>Editable memory files on your host</span></td></tr>
+<tr><th scope="row">Acts on its own</th><td data-label="Suslik" class="us"><span>Briefs, promises, nudges, routines</span></td><td data-label="Muse (Meta)"><span>Suggestions; works in the background</span></td><td data-label="Instinct"><span>Texts and calls you first</span></td><td data-label="Poke"><span>Scheduled and triggered tasks</span></td><td data-label="OpenClaw"><span>Scheduled tasks you set up</span></td></tr>
+<tr><th scope="row">Hard, multi-step requests</th><td data-label="Suslik" class="us"><span>Across all your sources; drafts wait for you</span></td><td data-label="Muse (Meta)"><span>Strong at web errands, on a cloud computer</span></td><td data-label="Instinct"><span>Acts as you, on phone and web</span></td><td data-label="Poke"><span>Tasks in your apps; Ultra adds human helpers</span></td><td data-label="OpenClaw"><span>Yes, with the tools you add</span></td></tr>
+<tr><th scope="row">Where your data lives</th><td data-label="Suslik" class="us"><span>Your server or your Mac</span></td><td data-label="Muse (Meta)"><span>Meta’s cloud, a computer per person</span></td><td data-label="Instinct"><span>Its cloud</span></td><td data-label="Poke"><span>Its cloud</span></td><td data-label="OpenClaw"><span>Your host</span></td></tr>
+<tr><th scope="row">Which AI</th><td data-label="Suslik" class="us"><span>Claude (subscription or key) or OpenAI</span></td><td data-label="Muse (Meta)"><span>Meta’s own model</span></td><td data-label="Instinct"><span>Its own model</span></td><td data-label="Poke"><span>Not disclosed</span></td><td data-label="OpenClaw"><span>Any provider, or a local model</span></td></tr>
+<tr><th scope="row">Open source</th><td data-label="Suslik" class="us"><span>Yes, GNU AGPL</span></td><td data-label="Muse (Meta)"><span>No</span></td><td data-label="Instinct"><span>No</span></td><td data-label="Poke"><span>Not stated</span></td><td data-label="OpenClaw"><span>Yes</span></td></tr>
+<tr><th scope="row">Cost</th><td data-label="Suslik" class="us"><span>Free software; a server from a few euros a month, and your AI</span></td><td data-label="Muse (Meta)"><span>Free tier; $20 or $100 a month</span></td><td data-label="Instinct"><span>Free in private beta</span></td><td data-label="Poke"><span>Free; $19 or $199 a month</span></td><td data-label="OpenClaw"><span>Free software; hosting and AI</span></td></tr>
+<tr><th scope="row">Getting started</th><td data-label="Suslik" class="us"><span>About 10 minutes, guided</span></td><td data-label="Muse (Meta)"><span>Install an app <span class="tag">Easier</span></span></td><td data-label="Instinct"><span>By invitation</span></td><td data-label="Poke"><span>Text it <span class="tag">Easier</span></span></td><td data-label="OpenClaw"><span>You set up everything</span></td></tr>
+</tbody>
+</table>
+</div>
+<p class="band-foot">The others are easier to start: there is no server. Our cloud setup closes most of that gap, in about 10 minutes. Suslik is built on OpenClaw and adds the memory, the people graph, the importers, the apps and the setup. Checked against each product’s own pages and reviews, December 2026.</p>
+</section>
+
+
+<section class="band" aria-labelledby="how-h">
+<h2 id="how-h" class="band-title">How it works</h2>
+<ol class="how">
+<li><h3>Choose where it runs</h3><p>In the cloud, set up for you. Or on your own Linux server, or your Mac.</p></li>
+<li><h3>Connect your AI and accounts</h3><p>A Claude subscription or an API key. Then Telegram, WhatsApp and Google, in the app.</p></li>
+<li><h3>Chat on your phone</h3><p>Scan the QR code. Ask anything: it already knows the context.</p></li>
+</ol>
+</section>
 
 <section class="card" id="start" aria-labelledby="start-h">
 <h2 id="start-h">Where should Suslik run?</h2>
-<p>Pick one. Each way takes about 20 minutes, mostly waiting for downloads. You never need a domain.</p>
+<p>Pick one. Each way takes about 10 minutes, mostly waiting for downloads. You never need a domain.</p>
 <ul class="options">
 <li><a class="option" href="#cloud"><span class="tag">Recommended</span><strong>In the cloud, set up for you</strong><span>For most people: no server of your own needed.</span><span class="meta">A small server at Hetzner or DigitalOcean, a few euros or dollars a month</span></a></li>
 <li><a class="option" href="#linux"><strong>On my own Linux server</strong><span>You have a Linux machine with a public IP address.</span><span class="meta">No extra cost</span></a></li>
@@ -49,7 +188,7 @@
 <p>The setup page asks for an API token with Read &amp; Write access, and shows where to find it. The server is paid to them, a few euros or dollars a month.</p>
 <p class="links"><a href="https://www.hetzner.com/cloud">Hetzner Cloud</a> <a href="https://www.digitalocean.com/">DigitalOcean</a></p></li>
 <li><h3>Open the setup page and choose <q>Create a server for me</q></h3>
-<p>Paste the key, or sign in with your subscription, and paste the token. The page creates the server and installs Suslik, in about 16 minutes. The server gets an HTTPS address of its own: no domain needed.</p>
+<p>Paste the key, or sign in with your subscription, and paste the token. The page creates the server and installs Suslik, in about 10 minutes. The server gets an HTTPS address of its own: no domain needed.</p>
 <a class="button" href="{{SETUP_URL}}">Open the setup page</a></li>
 {{APP_STEP}}
 </ol>
@@ -69,7 +208,7 @@
 <p>Answer a few questions. It gives you one command to run on the server; it looks like this:</p>
 <pre class="code"><code><span>curl -fsSL https://github.com/jagajaga/suslik/releases/download/…/setup.sh | sudo sh -s -- YOUR-CODE</span></code></pre>
 <a class="button" href="{{SETUP_URL}}">Open the setup page</a></li>
-<li><h3>Wait about 16 minutes</h3>
+<li><h3>Wait about 10 minutes</h3>
 <p>Mostly downloads. The setup page shows the progress. The server gets an HTTPS address of its own: no domain needed.</p></li>
 {{APP_STEP}}
 </ol>
@@ -93,37 +232,27 @@
 <p>Unzip it, move Suslik to Applications and open it. It is signed and notarized by Apple.</p>
 <a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip">Download for Mac</a></li>
 <li><h3>Choose <q>Run Suslik on This Mac</q></h3>
-<p>It is on the sign-in screen. It asks for your key or subscription and a few answers, downloads what it needs and asks you to sign in to Tailscale. About 20 minutes.</p></li>
+<p>It is on the sign-in screen. It asks for your key or subscription and a few answers, downloads what it needs and asks you to sign in to Tailscale. About 10 minutes.</p></li>
 {{APP_STEP}}
 </ol>
 </section>
 
-<section class="card about" aria-label="More about Suslik">
-<details><summary>What it does</summary>
-<ul class="points">
-<li><h3>Answers only you</h3><p>Chat in the apps, or on Telegram if you like. It can search your notes, look things up on the web and write notes for you.</p></li>
-<li><h3>Remembers</h3><p>What it learns goes into a folder of plain Markdown notes (it opens in Obsidian) and a knowledge graph of people, places and events.</p></li>
-<li><h3>Brings your history in</h3><p>Optional modules import Telegram, WhatsApp, Gmail, Google Calendar and Contacts. Most of them are still experimental.</p></li>
-<li><h3>Asks first</h3><p>The defaults are the cautious ones. It writes mail as drafts, never sends it, and changes its own setup only with your approval.</p></li>
-</ul>
-</details>
+
+<section class="card about" id="faq" aria-labelledby="faq-h">
+<h2 id="faq-h">Privacy and questions</h2>
 <details><summary>Privacy</summary>
 <p>Your data stays on your server. There is no telemetry and nothing calls home; the author receives nothing. Your messages, and the notes the assistant pulls in to answer them, go to the AI provider you chose. If you use Telegram, Telegram sees those chats. The <a href="https://github.com/jagajaga/suslik#data-flow-and-privacy">full list</a> says who receives what, and how to avoid it.</p>
 </details>
-<details><summary>Questions</summary>
-<dl class="faq">
-<dt>What does it cost?</dt><dd>The software is free. You pay for your server, if it is in the cloud, and for your AI: use billed by your provider, or your Claude subscription.</dd>
-<dt>Which AI do I need?</dt><dd>A paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. You sign in with the subscription during setup.</dd>
-<dt>Can I run it without a cloud AI?</dt><dd>Not from the setup page: it needs a paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. Installing by hand, you can point the assistant at a model you run yourself, as the <a href="https://github.com/jagajaga/suslik/blob/main/docs/INSTALL.md">install guide</a> describes; memory of facts still needs a key.</dd>
-<dt>Do I need a domain?</dt><dd>No. Your server gets an HTTPS address of its own.</dd>
-<dt>Is it ready?</dt><dd>Not quite: it is a pre-release. The core installs and runs from scratch. Most modules are experimental, and each one says what has been tested.</dd>
-<dt>Can I read what it stores?</dt><dd>Yes. Everything it imports or writes is a Markdown file in one folder, and it outlives this software.</dd>
-<dt>Where is the source?</dt><dd>On <a href="https://github.com/jagajaga/suslik">GitHub</a>, under the GNU AGPL&nbsp;3.0.</dd>
-</dl>
-</details>
+<details><summary>What does it cost?</summary><p>The software is free. You pay for your server, if it is in the cloud, and for your AI: use billed by your provider, or your Claude subscription.</p></details>
+<details><summary>Which AI do I need?</summary><p>A paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. You sign in with the subscription during setup.</p></details>
+<details><summary>Do I need a domain?</summary><p>No. Your server gets an HTTPS address of its own.</p></details>
+<details><summary>Is it ready?</summary><p>Not quite: it is a pre-release. The core installs and runs from scratch. Parts marked Beta are experimental, and each module says what has been tested.</p></details>
+<details><summary>What if I stop using it?</summary><p>Your notes stay: everything it imports or writes is a Markdown file in one folder, and it outlives this software.</p></details>
+<details><summary>Can I run it without a cloud AI?</summary><p>Not from the setup page: it needs a paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. Installing by hand, you can point the assistant at a model you run yourself, as the <a href="https://github.com/jagajaga/suslik/blob/main/docs/INSTALL.md">install guide</a> describes; memory of facts still needs a key.</p></details>
+<details><summary>Where is the source?</summary><p>On <a href="https://github.com/jagajaga/suslik">GitHub</a>, under the GNU AGPL&nbsp;3.0.</p></details>
 </section>
 
 </main>
-<footer class="stamp">Suslik · <a href="https://github.com/jagajaga/suslik">Source</a> · GNU AGPL&nbsp;3.0</footer>
+<footer class="stamp">Suslik · <a href="https://github.com/jagajaga/suslik">Source</a> · <a href="#faq">Privacy</a> · GNU AGPL&nbsp;3.0</footer>
 </body>
 </html>

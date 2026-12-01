@@ -22,6 +22,24 @@
   --info-fill: rgb(123 227 165 / 0.08);
   --info-edge: rgb(123 227 165 / 0.3);
   --focus-ring: #c4f7d8;
+  /* The bezel round a phone's screenshot: dark in both looks, as phones are. */
+  --bezel: #000000;
+  /* Liquid glass (html.liquid, the landing page): the rim light, the top sheen, the drop under a pane,
+     the drifting colour behind everything, and the fill a pane falls back to without backdrop-filter. */
+  --glass-rim: rgb(255 255 255 / 0.14);
+  --glass-rim-soft: rgb(255 255 255 / 0.05);
+  --glass-sheen: rgb(255 255 255 / 0.07);
+  --glass-drop: rgb(0 0 0 / 0.35);
+  --glass-solid: rgb(10 18 13 / 0.92);
+  --glass-glow: rgb(123 227 165 / 0.35);
+  --glass-fill: rgb(8 14 10 / 0.42);
+  --glass-frost: rgb(8 14 10 / 0.72);
+  --glass-edge-warm: rgb(255 210 160 / 0.10);
+  --glass-edge-cool: rgb(150 220 255 / 0.12);
+  --glass-depth: rgb(0 0 0 / 0.25);
+  --blob-a: rgb(40 190 120 / 0.30);
+  --blob-b: rgb(110 200 60 / 0.22);
+  --blob-c: rgb(40 170 170 / 0.24);
   --warn-fill: #3a2d08;
   --warn-ink: #ffe08a;
   --warn-edge: rgb(255 224 138 / 0.4);
@@ -59,38 +77,53 @@
      fill over the glass (fields, code) lays it again: the fill halves the grain under it. */
   --grain: url(data:image/png;base64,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);
 }
-/* The light look, for a page that offers it (`<html class="schemes">`, the landing page in site/): the
+/* The light look, for a page that wears it (`<html class="light">`, the landing page in site/): the
    same tokens in daylight, as the apps draw their light theme (pale mint glass, deep green ink). The
    setup page and the pairing page do not opt in and stay dark. The grain stays: it dithers the light
    aurora as it does the dark one. */
-@media (prefers-color-scheme: light) {
-  :root.schemes {
-    color-scheme: light;
-    --backdrop: #eef6f1;
-    --ink: #0f2418;
-    --ink-soft: #3b5747;
-    --ink-faint: rgb(59 87 71 / 0.6);
-    --card-fill: rgb(255 255 255 / 0.6);
-    --card-edge: rgb(20 90 50 / 0.13);
-    --field-fill: rgb(255 255 255 / 0.7);
-    --field-edge: rgb(20 90 50 / 0.22);
-    --log-fill: rgb(255 255 255 / 0.55);
-    --accent: #17784a;
-    --accent-hover: #10633b;
-    --accent-ink: #ffffff;
-    --accent-quiet: rgb(23 120 74 / 0.1);
-    --info-fill: rgb(23 120 74 / 0.06);
-    --info-edge: rgb(23 120 74 / 0.28);
-    --focus-ring: #0b5530;
-    --aurora-still:
-      linear-gradient(112deg,
-        transparent 4%, rgb(120 210 150 / 0.05) 9%, rgb(120 210 150 / 0.16) 14%, rgb(120 210 150 / 0.22) 18%, rgb(120 210 150 / 0.16) 22%, rgb(120 210 150 / 0.05) 27%, transparent 32%,
-        transparent 46%, rgb(90 200 170 / 0.04) 51%, rgb(90 200 170 / 0.13) 56%, rgb(90 200 170 / 0.18) 60%, rgb(90 200 170 / 0.13) 64%, rgb(90 200 170 / 0.04) 69%, transparent 74%,
-        transparent 78%, rgb(150 215 120 / 0.04) 82%, rgb(150 215 120 / 0.12) 86%, rgb(150 215 120 / 0.16) 89%, rgb(150 215 120 / 0.12) 92%, rgb(150 215 120 / 0.04) 96%, transparent 100%),
-      radial-gradient(ellipse 75% 55% at 88% 6%, rgb(60 190 140 / 0.16), rgb(60 190 140 / 0.06) 40%, transparent 72%),
-      radial-gradient(ellipse 75% 55% at 10% 96%, rgb(120 200 90 / 0.16), rgb(120 200 90 / 0.06) 40%, transparent 72%),
-      linear-gradient(180deg, #f4faf6, #dcefe3);
-  }
+:root.light {
+  color-scheme: light;
+  --backdrop: #f7fbf8;
+  --ink: #0f2418;
+  --ink-soft: #3b5747;
+  --ink-faint: rgb(59 87 71 / 0.6);
+  --card-fill: rgb(255 255 255 / 0.6);
+  --card-edge: rgb(20 90 50 / 0.13);
+  --field-fill: rgb(255 255 255 / 0.7);
+  --field-edge: rgb(20 90 50 / 0.22);
+  --log-fill: rgb(255 255 255 / 0.55);
+  --accent: #17784a;
+  --accent-hover: #10633b;
+  --accent-ink: #ffffff;
+  --accent-quiet: rgb(23 120 74 / 0.1);
+  --info-fill: rgb(23 120 74 / 0.06);
+  --info-edge: rgb(23 120 74 / 0.28);
+  --focus-ring: #0b5530;
+  --bezel: #0d1712;
+  --glass-rim: rgb(255 255 255 / 0.85);
+  --glass-rim-soft: rgb(255 255 255 / 0.4);
+  --glass-sheen: rgb(255 255 255 / 0.55);
+  --glass-drop: rgb(20 70 40 / 0.14);
+  --glass-solid: rgb(250 253 251 / 0.94);
+  --glass-glow: rgb(23 120 74 / 0.3);
+  --glass-fill: rgb(255 255 255 / 0.24);
+  --glass-frost: rgb(255 255 255 / 0.68);
+  --glass-edge-warm: rgb(255 190 120 / 0.22);
+  --glass-edge-cool: rgb(90 190 255 / 0.22);
+  --glass-depth: rgb(30 90 60 / 0.10);
+  --blob-a: rgb(90 200 140 / 0.38);
+  --blob-b: rgb(170 220 120 / 0.34);
+  --blob-c: rgb(90 200 200 / 0.30);
+  --aurora-still:
+      linear-gradient(104deg,
+        transparent 1.0%, rgb(120 220 170 / 0.036) 2.8%, rgb(120 220 170 / 0.114) 4.5%, rgb(120 220 170 / 0.234) 6.2%, rgb(120 220 170 / 0.300) 8.0%, rgb(120 220 170 / 0.234) 9.8%, rgb(120 220 170 / 0.114) 11.5%, rgb(120 220 170 / 0.036) 13.2%, transparent 15.0%,
+        transparent 18.0%, rgb(90 210 200 / 0.031) 19.5%, rgb(90 210 200 / 0.099) 21.0%, rgb(90 210 200 / 0.203) 22.5%, rgb(90 210 200 / 0.260) 24.0%, rgb(90 210 200 / 0.203) 25.5%, rgb(90 210 200 / 0.099) 27.0%, rgb(90 210 200 / 0.031) 28.5%, transparent 30.0%,
+        transparent 32.0%, rgb(150 225 120 / 0.029) 34.0%, rgb(150 225 120 / 0.091) 36.0%, rgb(150 225 120 / 0.187) 38.0%, rgb(150 225 120 / 0.240) 40.0%, rgb(150 225 120 / 0.187) 42.0%, rgb(150 225 120 / 0.091) 44.0%, rgb(150 225 120 / 0.029) 46.0%, transparent 48.0%,
+        transparent 52.0%, rgb(70 200 160 / 0.034) 53.5%, rgb(70 200 160 / 0.106) 55.0%, rgb(70 200 160 / 0.218) 56.5%, rgb(70 200 160 / 0.280) 58.0%, rgb(70 200 160 / 0.218) 59.5%, rgb(70 200 160 / 0.106) 61.0%, rgb(70 200 160 / 0.034) 62.5%, transparent 64.0%,
+        transparent 67.0%, rgb(110 215 220 / 0.029) 68.8%, rgb(110 215 220 / 0.091) 70.5%, rgb(110 215 220 / 0.187) 72.2%, rgb(110 215 220 / 0.240) 74.0%, rgb(110 215 220 / 0.187) 75.8%, rgb(110 215 220 / 0.091) 77.5%, rgb(110 215 220 / 0.029) 79.2%, transparent 81.0%,
+        transparent 84.0%, rgb(170 230 140 / 0.026) 85.5%, rgb(170 230 140 / 0.084) 87.0%, rgb(170 230 140 / 0.172) 88.5%, rgb(170 230 140 / 0.220) 90.0%, rgb(170 230 140 / 0.172) 91.5%, rgb(170 230 140 / 0.084) 93.0%, rgb(170 230 140 / 0.026) 94.5%, transparent 96.0%),
+      radial-gradient(ellipse 70% 50% at 85% 0%, rgb(255 236 200 / 0.35), transparent 70%),
+      radial-gradient(ellipse 80% 60% at 10% 100%, rgb(140 220 190 / 0.30), transparent 72%);
 }
 
 /* The background is the root's: it covers the whole document, however long, and is dithered. */
@@ -172,3 +205,83 @@ a.button:hover { color: var(--accent-ink); }
 a.button.quiet:hover { color: var(--ink); }
 /* On a phone every button in a card takes the full width: one thumb target, no ragged right edge. */
 @media (max-width: 30rem) { .card .button { align-self: stretch; } }
+
+/* ---- Liquid glass: the landing page's look (html.liquid), in the spirit of the apps' frosted glass. ----
+   A slow drift of soft colour behind everything (paused for reduced motion), dithered by a grain layer
+   above it; THE card becomes a pane of glass with a rim of light and a sheen on top; buttons are glass
+   pills. Without backdrop-filter a pane is near-opaque instead, so text stays readable. */
+html.liquid body::before, html.liquid body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; }
+html.liquid body::before {
+  inset: -15%;
+  background:
+    var(--aurora-still),
+    radial-gradient(38% 34% at 22% 28%, var(--blob-a), transparent 70%),
+    radial-gradient(34% 30% at 78% 22%, var(--blob-c), transparent 70%),
+    radial-gradient(40% 36% at 64% 78%, var(--blob-b), transparent 70%),
+    radial-gradient(30% 28% at 18% 84%, var(--blob-c), transparent 70%);
+  will-change: transform;
+}
+html.liquid body::after { background: var(--grain); }
+/* The root's own aurora is the drifting layer above; the root keeps only the floor colour. */
+html.liquid { background: var(--backdrop); }
+@media (prefers-reduced-motion: no-preference) {
+  html.liquid body::before { animation: liquid-drift 60s ease-in-out infinite alternate; }
+}
+@keyframes liquid-drift {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50% { transform: translate3d(3%, -2%, 0) rotate(6deg) scale(1.05); }
+  100% { transform: translate3d(-3%, 2%, 0) rotate(-4deg) scale(1.02); }
+}
+/* THE pane of glass. Thin and clear: the aurora shows through, bent a little at the edges where the page's
+   page's script adds a lens (an SVG displacement in the page; Chromium only), blurred and saturated everywhere. A bright rim on top, a cool and a warm fringe on the sides (the chromatic edge), an
+   inner shadow for thickness, and a highlight that follows the pointer (--mx, --my, set by the page's script). */
+html.liquid .card, html.liquid .glass {
+  --mx: 30%; --my: 0%;
+  position: relative; isolation: isolate;
+  border-radius: 28px;
+  border: 1px solid var(--glass-rim-soft);
+  background:
+    radial-gradient(120% 90% at var(--mx) var(--my), var(--glass-sheen), transparent 55%),
+    linear-gradient(180deg, var(--glass-sheen), transparent 30%),
+    var(--grain), var(--glass-fill);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  backdrop-filter: blur(18px) saturate(190%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim),
+    inset 1.5px 0 0 var(--glass-edge-cool), inset -1.5px 0 0 var(--glass-edge-warm),
+    inset 0 -10px 24px -14px var(--glass-depth),
+    inset 0 0 0 1px var(--glass-rim-soft),
+    0 22px 48px -22px var(--glass-drop);
+}
+/* Frosted glass, for a pane that passes over text (the floating navigation): denser and blurrier, so what is
+   under it reads as a soft blur, never as bent letters. It never takes the lens. */
+html.liquid .glass.frost {
+  background: linear-gradient(180deg, var(--glass-sheen), transparent 40%), var(--grain), var(--glass-frost);
+  -webkit-backdrop-filter: blur(30px) saturate(160%);
+  backdrop-filter: blur(30px) saturate(160%);
+}
+html.liquid .button { border-radius: 999px; }
+html.liquid .button:not(.quiet):not(.danger) {
+  background: radial-gradient(90% 120% at var(--mx, 30%) 0%, var(--glass-sheen), transparent 60%), var(--accent);
+  box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -6px 12px -8px var(--glass-depth), 0 12px 30px -10px var(--glass-glow);
+}
+html.liquid .button.quiet {
+  background: linear-gradient(180deg, var(--glass-sheen), transparent 55%), var(--glass-fill);
+  -webkit-backdrop-filter: blur(16px) saturate(180%); backdrop-filter: blur(16px) saturate(180%);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html.liquid .button { transition: transform 0.18s cubic-bezier(0.3, 1.6, 0.5, 1), box-shadow 0.25s ease; }
+  html.liquid .button:hover:not(.quiet):not(.danger) { box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 -6px 12px -8px var(--glass-depth), 0 16px 40px -10px var(--glass-glow); }
+  /* The press: the pill squashes, as a drop would, and glows. */
+  html.liquid .button:active { transform: scale(1.04, 0.92); }
+}
+/* A screenshot of an app window lifted off the page: the same drop as a pane of glass. */
+html.liquid .window img { box-shadow: 0 24px 50px -24px var(--glass-drop); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html.liquid .card, html.liquid .glass, html.liquid .button.quiet { background: var(--glass-solid); }
+}
+/* coaurora on a light page (html.liquid.light: the landing page's site/aurora.js). coaurora adds its curtains
+   onto a dark floor and has no light mode; inverted, then its hue turned back, the floor becomes near-white and
+   each curtain a pale tint of its own hue, its dithering intact. Above the still aurora, under the grain. */
+html.liquid.light body > canvas { filter: invert(1) hue-rotate(180deg) saturate(1.6) !important; }

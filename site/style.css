@@ -2,35 +2,222 @@
 /* The landing page's own layout. Colours, type, the background, THE card and THE button are the look
    all of Suslik's pages share: suslik/assets/look.css, which build.mjs puts in front of this file
    (setup/test/look.test.mjs holds this file to it: no colour, token, card or button of its own). */
-body { margin: 0; background: transparent; min-height: 100vh; }
+body { margin: 0; background: transparent; min-height: 100vh; overflow-x: clip; }
+.skip { position: absolute; left: 1rem; top: -4rem; z-index: 2; }
+.skip:focus { top: 1rem; }
 .page {
-  box-sizing: border-box; max-width: 48rem; margin: 0 auto; padding: var(--page-top) 1rem 1rem;
+  box-sizing: border-box; max-width: 76rem; margin: 0 auto; padding: var(--page-top) 1rem 1rem;
   display: flex; flex-direction: column; gap: 1rem;
 }
+/* Text lives in cards of reading width; the hero, the showcase and the feature bands use the full width. */
+.page > .card { box-sizing: border-box; width: 100%; max-width: 48rem; align-self: center; }
 .page ul, .page ol { list-style: none; margin: 0; padding: 0; }
 .page h3 { color: var(--ink); }
 .note { font-size: 0.9rem; }
 .card b, .card strong { color: var(--ink); font-weight: 600; }
 .card q { quotes: "\201C" "\201D"; color: var(--ink); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tag {
+  display: inline-block; align-self: flex-start; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4;
+  color: var(--accent); border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: var(--radius-chip); padding: 0.1rem 0.45rem;
+}
 
-/* The first screen: what it is, and one button. */
-.hero { align-items: flex-start; gap: 1.1rem; }
-.hero h1 { font-size: clamp(2rem, 1.6rem + 1.6vw, 2.6rem); }
-/* The picture stands above the first card, as on the setup and pairing pages (look.css). */
-.mascot + .page { padding-top: 0.25rem; }
-.hero .lede { font-size: clamp(1.1rem, 1rem + 0.5vw, 1.3rem); color: var(--ink); max-width: 34rem; }
-.hero .start { font-size: 1.1rem; padding: 0.85rem 2rem; min-height: 3.25rem; }
-@media (max-width: 30rem) { .hero { align-items: stretch; } }
-
-/* Screenshots: phone frames as the apps draw their cards. */
+/* Screenshots: framed as the apps draw their cards. */
 .shot { display: block; }
 .shot img { display: block; width: 100%; height: auto; border-radius: var(--radius-small); border: 1px solid var(--card-edge); box-sizing: border-box; }
 
-/* The strip under the first card: four small frames, the Mac panel wider (its own proportions). */
-.strip { display: grid; grid-template-columns: 200fr 200fr 200fr 290fr; gap: clamp(0.5rem, 0.2rem + 1.2vw, 1rem); align-items: end; padding: 0 0.25rem; }
-.strip li { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
-.strip span { font-size: 0.8rem; color: var(--ink-soft); text-align: center; line-height: 1.3; }
-@media (max-width: 30rem) { .strip span { font-size: 0.7rem; } }
+/* The floating navigation: a glass pill at the top (the glass is look.css's). */
+.nav {
+  position: fixed; top: 0.75rem; left: 50%; transform: translateX(-50%); z-index: 3; box-sizing: border-box;
+  display: flex; align-items: center; gap: clamp(0.6rem, 0.3rem + 1.5vw, 1.6rem); padding: 0.5rem 0.6rem 0.5rem 1.2rem; border-radius: 999px;
+  max-width: calc(100% - 1.5rem); white-space: nowrap; font-size: 0.92rem;
+}
+html.liquid .nav { border-radius: 999px; position: fixed; }
+.nav a { color: var(--ink-soft); text-decoration: none; font-weight: 600; }
+.nav a:hover { color: var(--ink); }
+.nav .nav-brand { color: var(--ink); font-weight: 800; letter-spacing: 0.01em; margin-inline-end: auto; }
+.nav .nav-start { color: var(--accent); border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: 999px; padding: 0.3rem 0.85rem; }
+.nav .nav-start:hover { color: var(--accent-hover); }
+@media (max-width: 30rem) { .nav .nav-more { display: none; } .nav { font-size: 0.85rem; } }
+.mascot { margin-top: 4.25rem; }
+:target, [id] { scroll-margin-top: 4.5rem; }
+
+/* The first screen: the promise, one button, the product. */
+.mascot + .page { padding-top: 0.25rem; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1.25rem; padding: 0.5rem 0 0; }
+.eyebrow { margin: 0; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; font-size: 0.85rem; color: var(--accent); }
+.hero h1 { margin: 0; font-size: clamp(2.2rem, 1.3rem + 3.6vw, 4rem); line-height: 1.08; letter-spacing: -0.025em; max-width: 15em; text-wrap: balance; }
+.hero .lede { margin: 0; font-size: clamp(1.1rem, 0.95rem + 0.6vw, 1.4rem); line-height: 1.5; color: var(--ink-soft); max-width: 34rem; text-wrap: pretty; }
+.hero .start { align-self: center; font-size: 1.15rem; padding: 0.9rem 2.4rem; min-height: 3.4rem; margin-top: 0.4rem; }
+.hero .note { margin: -0.4rem 0 0; color: var(--ink-soft); text-wrap: balance; }
+@media (max-width: 30rem) { .hero .start { align-self: stretch; } }
+
+/* The showcase: the Mac window, the iPhone standing in front of its right corner. */
+.showcase { position: relative; margin: 2.5rem auto 0; width: 100%; max-width: 64rem; padding: 0 10% 7% 0; box-sizing: border-box; }
+.showcase-mac .shot img { border-radius: 0.75rem; }
+.showcase-phone { position: absolute; right: 0; bottom: 0; width: 24%; }
+@media (max-width: 40rem) { .showcase { padding: 0 14% 16% 0; } .showcase-phone { width: 36%; } }
+@media (prefers-reduced-motion: no-preference) {
+  .hero, .showcase { animation: rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+  .showcase { animation-delay: 0.12s; }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+
+/* Proof at a glance: four short facts in a row. */
+.proof { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; max-width: 56rem; width: 100%; margin: 2.5rem auto 1rem; }
+.proof li { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 0.2rem; padding: 0 0.5rem; }
+.proof li + li { border-inline-start: 1px solid var(--card-edge); }
+.proof strong { font-size: 1.05rem; color: var(--ink); }
+.proof span { font-size: 0.9rem; color: var(--ink-soft); }
+@media (max-width: 40rem) {
+  .proof { grid-template-columns: 1fr 1fr; row-gap: 1.25rem; }
+  .proof li + li { border-inline-start: 0; }
+  .proof li:nth-child(even) { border-inline-start: 1px solid var(--card-edge); }
+}
+
+/* A band: a section of the full width, with a big centred title. */
+.band { display: flex; flex-direction: column; align-items: center; gap: 1rem; margin-top: clamp(3rem, 2rem + 4vw, 6rem); }
+.band-title { margin: 0; text-align: center; font-size: clamp(1.75rem, 1.2rem + 2.2vw, 2.8rem); line-height: 1.15; letter-spacing: -0.02em; max-width: 22em; text-wrap: balance; }
+.band-lede, .band-foot { margin: 0; text-align: center; color: var(--ink-soft); font-size: 1.08rem; line-height: 1.55; max-width: 38rem; text-wrap: pretty; }
+.band-foot { font-size: 0.98rem; margin-top: 0.5rem; }
+
+/* Pillars: each band starts with a small kicker naming the theme. */
+.kicker { margin: 0 0 -0.4rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.8rem; color: var(--accent); }
+
+/* Pillar 1: the sources on a ring, lines to one memory in the middle. */
+.hub { position: relative; width: 100%; max-width: 52rem; aspect-ratio: 16 / 9; margin: 1.5rem 0 0; }
+.hub-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hub-lines line { stroke: var(--info-edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.hub-sources li {
+  position: absolute; transform: translate(-50%, -50%); white-space: nowrap; font-weight: 600; font-size: 0.95rem; color: var(--ink);
+  padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid var(--card-edge); background: var(--grain), var(--card-fill);
+}
+.hub-core {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center;
+  padding: 1.1rem 1.6rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+}
+.hub-core strong { font-size: 1.35rem; line-height: 1.1; }
+.hub-core span { font-size: 0.85rem; font-weight: 600; }
+/* On a phone the ring does not fit: the memory first, the sources as a cloud of chips under it. */
+@media (max-width: 40rem) {
+  .hub { aspect-ratio: auto; display: flex; flex-direction: column; align-items: center; gap: 1.25rem; }
+  .hub-lines { display: none; }
+  .hub-core { position: static; transform: none; order: -1; }
+  .hub-sources { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+  .hub-sources li { position: static; transform: none; font-size: 0.85rem; padding: 0.35rem 0.75rem; }
+}
+
+/* Pillar 2: the people graph and one person's card, side by side, as two windows of the app. */
+.duo { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: clamp(0.75rem, 0.5rem + 1.5vw, 1.5rem); align-items: center; width: 100%; max-width: 50rem; margin-top: 1.25rem; }
+.duo .shot img { border-radius: 1rem; }
+@media (max-width: 36rem) { .duo { grid-template-columns: 1fr; } .duo .panel-shot { width: 80%; justify-self: center; } }
+
+/* Pillar 3: a phone beside two answers. */
+.memory { display: grid; grid-template-columns: minmax(0, 15.5rem) minmax(0, 1fr); gap: clamp(1.5rem, 1rem + 3vw, 4rem); align-items: center; width: 100%; max-width: 56rem; margin-top: 1.25rem; }
+.memory .shot img, .auto > .shot img { border-radius: 1.6rem; border: 0.4rem solid var(--bezel); }
+@media (max-width: 44rem) { .memory { grid-template-columns: 1fr; justify-items: center; } .memory > .shot { width: min(15rem, 70%); } }
+
+/* Pillar 4: the steps it took, as a row of small chips. */
+.steps-row { display: flex; flex-wrap: wrap; gap: 0.3rem; counter-reset: s; }
+.steps-row li { counter-increment: s; font-size: 0.78rem; color: var(--accent); border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: var(--radius-chip); padding: 0.12rem 0.5rem; }
+.steps-row li::before { content: counter(s) ". "; font-weight: 700; }
+
+/* Pillar 5: the brief and the jobs it runs, the payment screen beside them. */
+.auto { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 14rem); gap: clamp(1rem, 0.5rem + 2vw, 2.5rem); align-items: start; width: 100%; max-width: 64rem; margin-top: 1.25rem; }
+.jobs { display: flex; flex-direction: column; gap: 0.9rem; }
+.jobs li, .also li { display: flex; flex-direction: column; gap: 0.15rem; }
+.jobs strong, .also strong { color: var(--ink); }
+.jobs span, .also span { color: var(--ink-soft); line-height: 1.5; font-size: 0.95rem; }
+@media (max-width: 60rem) { .auto { grid-template-columns: minmax(0, 1fr) minmax(0, 14rem); } .auto > .asks { grid-column: 1 / -1; } }
+@media (max-width: 40rem) { .auto { grid-template-columns: 1fr; } .auto > .shot { width: min(15rem, 70%); justify-self: center; } }
+
+.also { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.25rem; width: 100%; max-width: 64rem; padding-top: 1.5rem; border-top: 1px solid var(--card-edge); }
+@media (max-width: 60rem) { .also { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 30rem) { .also { grid-template-columns: 1fr; } }
+
+/* Ask about your life: questions and answers, each with the sources it came from. */
+.asks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; width: 100%; max-width: 68rem; margin-top: 1rem; }
+.asks.two { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 52rem; }
+.asks.stack { grid-template-columns: 1fr; margin-top: 0; }
+.ask { gap: 0.85rem; }
+.ask .q {
+  align-self: flex-end; max-width: 88%; margin: 0; padding: 0.6rem 0.95rem; border-radius: 1.1rem 1.1rem 0.3rem 1.1rem;
+  background: var(--accent); color: var(--accent-ink); font-weight: 600; line-height: 1.4;
+}
+.ask .a { margin: 0; color: var(--ink); line-height: 1.55; }
+.ask .from { margin: auto 0 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.ask .from span:not(.sr) { font-size: 0.78rem; font-weight: 600; color: var(--ink-soft); border: 1px solid var(--field-edge); border-radius: 999px; padding: 0.12rem 0.6rem; }
+.ask-first .q .tag { white-space: nowrap; }
+.ask-first .q { align-self: flex-start; background: transparent; color: var(--ink); padding: 0; border-radius: 0; display: flex; align-items: center; gap: 0.5rem; }
+@media (max-width: 60rem) { .asks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 36rem) { .asks, .asks.two { grid-template-columns: 1fr; } }
+
+/* Features: text and a phone, side by side, the phone alternating sides. */
+.feature {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 15.5rem); gap: clamp(1.5rem, 1rem + 4vw, 5rem);
+  align-items: center; width: 100%; max-width: 56rem; margin-top: clamp(1.5rem, 1rem + 2vw, 3rem);
+}
+.feature:nth-of-type(even) { grid-template-columns: minmax(0, 15.5rem) minmax(0, 1fr); }
+.feature:nth-of-type(even) .feature-text { order: 2; }
+.feature-text { display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; }
+.feature-text .tag { align-self: auto; }
+.feature-text h3 { margin: 0; font-size: clamp(1.45rem, 1.15rem + 1.2vw, 2rem); line-height: 1.2; letter-spacing: -0.015em; }
+.feature-text p { margin: 0; font-size: clamp(1.02rem, 0.95rem + 0.3vw, 1.15rem); line-height: 1.6; color: var(--ink-soft); max-width: 28rem; }
+.feature .shot img, .showcase-phone .shot img { border-radius: 1.6rem; border: 0.4rem solid var(--bezel); }
+/* The Mac's meeting panel is a window, not a phone: its own rounded edge, no bezel. */
+.feature .panel .shot img { border: 1px solid var(--card-edge); border-radius: 1.1rem; }
+@media (max-width: 44rem) {
+  .feature .panel { width: min(18rem, 80%); }
+  .feature, .feature:nth-of-type(even) { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  .feature:nth-of-type(even) .feature-text { order: 0; }
+  .feature-text { align-items: center; }
+  .feature .shot { width: min(16rem, 72%); }
+}
+@media (max-width: 40rem) { .showcase-phone .shot img { border-radius: 1rem; border-width: 0.25rem; } }
+
+/* And more: four tiles, each a card with the top of its screen. */
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; width: 100%; max-width: 64rem; margin-top: 1rem; }
+.tile { padding: 0; overflow: hidden; gap: 0.5rem; }
+.tile .shot img { border: 0; border-radius: 0; border-bottom: 1px solid var(--card-edge); aspect-ratio: 4 / 3.2; object-fit: cover; object-position: top; }
+.tile h3, .tile p { padding: 0 1.1rem; }
+.tile h3 { margin-top: 0.5rem; font-size: 1.1rem; }
+.tile p { padding-bottom: 1.2rem; font-size: 0.95rem; }
+@media (max-width: 60rem) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 30rem) { .grid { grid-template-columns: 1fr; } }
+
+/* The comparison: a table in a card; below 60rem each row becomes a block, one line per product. */
+.compare-card { width: 100%; max-width: 72rem; box-sizing: border-box; margin-top: 1rem; }
+.compare { width: 100%; border-collapse: collapse; font-size: 0.9rem; line-height: 1.45; }
+.compare th, .compare td { text-align: start; vertical-align: top; padding: 0.75rem 0.7rem; border-bottom: 1px solid var(--card-edge); }
+.compare tbody tr:last-child > * { border-bottom: 0; }
+.compare thead th { font-size: 0.95rem; color: var(--ink); font-weight: 700; padding-top: 0.2rem; }
+.compare thead th.us { color: var(--accent); }
+.compare tbody th { color: var(--ink); font-weight: 600; width: 16%; }
+.compare td { color: var(--ink-soft); }
+.compare td.us { color: var(--ink); background: var(--info-fill); }
+.compare .tag { margin-inline-start: 0.3rem; vertical-align: 0.1em; }
+@media (max-width: 60rem) {
+  .compare thead { display: none; }
+  .compare tr { display: grid; grid-template-columns: minmax(6.5rem, max-content) 1fr; gap: 0.35rem 0.9rem; padding: 1rem 0; border-bottom: 1px solid var(--card-edge); }
+  .compare tbody tr:last-child { border-bottom: 0; }
+  .compare th, .compare td, .compare tbody th { border: 0; padding: 0; width: auto; background: none; }
+  .compare tbody th { grid-column: 1 / -1; font-size: 1rem; margin-bottom: 0.2rem; }
+  .compare td { display: contents; }
+  .compare td::before { content: attr(data-label); font-weight: 600; font-size: 0.82rem; color: var(--ink-soft); }
+  .compare td.us::before { color: var(--accent); }
+}
+
+/* How it works: three numbered steps in a row. */
+.how { counter-reset: how; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1rem, 0.5rem + 2vw, 2.5rem); width: 100%; max-width: 60rem; margin-top: 1rem; }
+.how li { counter-increment: how; display: flex; flex-direction: column; gap: 0.5rem; }
+.how li::before {
+  content: counter(how); width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid var(--info-edge); background: var(--info-fill); color: var(--accent); font-weight: 700; font-size: 1.1rem; margin-bottom: 0.25rem;
+}
+.how h3 { margin: 0; font-size: 1.2rem; }
+.how p { margin: 0; color: var(--ink-soft); line-height: 1.55; }
+@media (max-width: 44rem) { .how { grid-template-columns: 1fr; } }
+#start { margin-top: clamp(2rem, 1rem + 3vw, 4rem); }
 
 /* The chooser: three large options, each a link to its path. */
 .options { display: grid; gap: 0.75rem; }
@@ -43,10 +230,7 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 .option strong { font-size: 1.1rem; }
 .option:hover { background: var(--accent-quiet); border-color: var(--accent); color: var(--ink-soft); }
 .option .meta { font-size: 0.88rem; color: var(--ink-soft); }
-.option .tag {
-  align-self: flex-start; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; color: var(--accent);
-  border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: var(--radius-chip); padding: 0.1rem 0.45rem;
-}
+.option .tag { margin-bottom: 0.1rem; }
 .options li:first-child .option { border-color: var(--info-edge); background: var(--info-fill); }
 @media (min-width: 46rem) { .options { grid-template-columns: repeat(3, 1fr); } }
 
@@ -90,6 +274,8 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 
 /* Everything else: small sections that open, below the choice. */
 .about { gap: 0; padding-block: 0.4rem; }
+.about h2 { margin: 0.9rem 0 0.6rem; }
+.about > h2 + details { border-top: 1px solid var(--card-edge); }
 .about > details + details { border-top: 1px solid var(--card-edge); }
 .about summary, .more summary { cursor: pointer; font-weight: 600; line-height: 1.4; color: var(--ink); padding: 0.75rem 0; }
 .about summary:hover, .more summary:hover { color: var(--accent-hover); }
@@ -107,3 +293,45 @@ body { margin: 0; background: transparent; min-height: 100vh; }
   box-sizing: border-box; max-width: 48rem; margin: 0 auto;
   padding: 0.5rem calc(1rem + var(--card-pad) + 1px) 2rem; font-size: 0.85rem; color: var(--ink-soft);
 }
+
+
+/* ---- Motion (site/motion.js adds html.motion; without it, or with reduced motion, nothing here applies). ---- */
+.lens { position: absolute; }
+html.motion .reveal { opacity: 0; transform: translate3d(0, 22px, 0) scale(0.985); transition: opacity 0.7s ease, transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1); }
+html.motion .reveal.in { opacity: 1; transform: none; }
+html.motion .compare tbody tr.reveal { transform: translate3d(-14px, 0, 0); }
+html.motion .compare tbody tr.reveal.in { transform: none; }
+/* The answers write themselves in, word by word. */
+html.motion .typing .w { opacity: 0; transition: opacity 0.3s ease; }
+html.motion .typing.in .w { opacity: 1; }
+/* Cards follow the pointer back to rest smoothly. */
+html.motion .ask, html.motion .option, html.motion .tile { transition: opacity 0.7s ease, transform 0.45s cubic-bezier(0.2, 0.7, 0.2, 1); will-change: transform; }
+/* The sources flow in to the ring; the lines follow; the memory breathes. */
+@media (min-width: 40.01rem) {
+  html.motion .hub-sources li { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px) * 6), calc(-50% + var(--dy, 0px) * 6)) scale(0.7); transition: opacity 0.6s ease, transform 1.1s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  html.motion .hub.in .hub-sources li { opacity: 1; transform: translate(-50%, -50%); }
+  html.motion .hub-lines { opacity: 0; transition: opacity 1s ease 0.6s; }
+  html.motion .hub.in .hub-lines { opacity: 1; }
+}
+html.motion .hub-sources li:nth-child(1) { transition-delay: 60ms; }
+html.motion .hub-sources li:nth-child(2) { transition-delay: 120ms; }
+html.motion .hub-sources li:nth-child(3) { transition-delay: 180ms; }
+html.motion .hub-sources li:nth-child(4) { transition-delay: 240ms; }
+html.motion .hub-sources li:nth-child(5) { transition-delay: 300ms; }
+html.motion .hub-sources li:nth-child(6) { transition-delay: 360ms; }
+html.motion .hub-sources li:nth-child(7) { transition-delay: 420ms; }
+html.motion .hub-sources li:nth-child(8) { transition-delay: 480ms; }
+html.motion .hub-sources li:nth-child(9) { transition-delay: 540ms; }
+html.motion .hub-sources li:nth-child(10) { transition-delay: 600ms; }
+html.motion .hub-sources li:nth-child(11) { transition-delay: 660ms; }
+html.motion .hub-sources li:nth-child(12) { transition-delay: 720ms; }
+html.motion .hub-sources li:nth-child(13) { transition-delay: 780ms; }
+html.motion .hub.in .hub-core { animation: breathe 4s ease-in-out 1.2s infinite; }
+@keyframes breathe { 50% { transform: translate(-50%, -50%) scale(1.04); } }
+@media (max-width: 40rem) { html.motion .hub.in .hub-core { animation-name: breathe-flat; } @keyframes breathe-flat { 50% { transform: scale(1.04); } } }
+/* The showcase floats while on screen; the script moves the two apart on scroll. */
+html.motion .showcase-mac, html.motion .showcase-phone { will-change: transform; }
+html.motion .showcase-phone .shot, html.motion .showcase-mac .shot { animation: float 7s ease-in-out infinite; animation-play-state: paused; }
+html.motion .showcase-mac .shot { animation-duration: 9s; animation-delay: -3s; }
+html.motion .showcase.live .shot { animation-play-state: running; }
+@keyframes float { 50% { transform: translate3d(0, -8px, 0); } }

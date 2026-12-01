@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 // Builds the landing page into site/dist/: index.html (the look and the layout inline, no script) and
-// img/ (the app screenshots it shows, WebP at 1x and 2x with a PNG for a browser without WebP).
+// img/ (the app screenshots it shows, AVIF and WebP at 1x and 2x, with a PNG for a browser without either).
 // Serving it is copying the folder.
 //   node site/build.mjs [--out <dir>]
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,13 +14,13 @@ export const LOOK = join(here, '../suslik/assets/look.css');
 export const SETUP_URL = 'https://jagajaga.github.io/suslik/';
 
 // The screenshots (demo mode only, invented people and data) are the files in site/img, named
-// <shot>[-light|-dark]-<width>.webp at 1x and 2x and <shot>[-light|-dark]-<width>.png at 1x: a light and a
-// dark capture where the app has both, picked by the reader's colour scheme. Sizes come from the PNG.
+// <shot>-<width>.{avif,webp} at 1x and 2x and <shot>-<width>.png at 1x: AVIF first, WebP next, the PNG
+// for a browser with neither. The page is light, so are the captures. Sizes come from the PNG.
 const IMG = join(here, 'img');
 
 /** The files a shot uses, relative to img/. */
 export function shotFiles(name) {
-  const files = readdirSync(IMG).filter((f) => new RegExp(`^${name}(-light|-dark)?-\\d+\\.(webp|png)$`).test(f));
+  const files = readdirSync(IMG).filter((f) => new RegExp(`^${name}-\\d+\\.(avif|webp|png)$`).test(f));
   if (files.length === 0) throw new Error(`site/img has no ${name}-*`);
   return files.sort();
 }
@@ -31,21 +31,20 @@ function pngSize(file) {
 }
 
 function shot(name, alt, eager) {
-  const files = shotFiles(name);
-  const schemes = files.some((f) => f.startsWith(`${name}-light-`));
-  const dark = schemes ? `${name}-dark` : name;
-  const png = files.find((f) => f.startsWith(`${dark}-`) && f.endsWith('.png'));
+  const png = shotFiles(name).find((f) => f.endsWith('.png'));
   const { w, h } = pngSize(png);
-  const set = (v) => `img/${v}-${w}.webp 1x, img/${v}-${w * 2}.webp 2x`;
+  const set = (ext) => `img/${name}-${w}.${ext} 1x, img/${name}-${w * 2}.${ext} 2x`;
   return '<picture class="shot">'
-    + (schemes ? `<source media="(prefers-color-scheme: light)" type="image/webp" srcset="${set(`${name}-light`)}">` : '')
-    + `<source type="image/webp" srcset="${set(dark)}">`
-    + `<img src="img/${png}" width="${w}" height="${h}" alt="${alt}" decoding="async"${eager ? '' : ' loading="lazy"'}>`
+    + ['avif', 'webp'].map((ext) => `<source type="image/${ext}" srcset="${set(ext)}">`).join('')
+    + `<img src="img/${png}" width="${w}" height="${h}" alt="${alt}" decoding="async"${eager ? ' fetchpriority="high"' : ' loading="lazy"'}>`
     + '</picture>';
 }
 
 // The Suslik picture, as the setup and pairing pages show it: head and shoulders above the first card
 // (look.css's .mascot), inline so it costs no request. Its rights: REUSE.toml.
+/** coaurora, vendored once for the setup page; the landing page serves the same pinned files. */
+export const COAURORA = join(here, '../setup/vendor/coaurora/src');
+
 export const MASCOT = join(here, '../suslik/assets/mascot.webp');
 
 // Step 1 of every path: the key, just before it is needed.
@@ -58,31 +57,52 @@ const KEY_STEP = `<li><h3>Get a paid API key, or use your Claude subscription</h
 const APP_STEP = `<li class="final"><h3>Get the app and scan the code</h3>
 <p>At the end you see a QR code. Install the app on your phone and scan the code with its camera, or open the link shown under it.</p>
 <ul class="apps">
-<li>${shot('iphone', 'Suslik on iPhone: a chat')}<a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><span>Beta, through TestFlight</span></li>
-<li>${shot('chat', 'Suslik on Android: a chat')}<a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><span>The newest APK</span></li>
-<li>${shot('mac', 'Suslik on the Mac: live meeting notes')}<a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip">Mac</a><span>macOS 26 or newer</span></li>
+<li>${shot('hero-phone', 'Suslik on iPhone: a chat')}<a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><span>Beta, through TestFlight</span></li>
+<li>${shot('android', 'Suslik on Android: a chat')}<a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><span>The newest APK</span></li>
+<li>${shot('meetings', 'Suslik on the Mac: live meeting notes')}<a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip">Mac</a><span>macOS 26 or newer</span></li>
 </ul></li>`;
+
+
+// Pillar 1's picture: every source the assistant reads (named in site/index.html's {{HUB …}}, separated by
+// " · "), on a ring round one memory; positions are worked out here so the page needs no script.
+function hub(list) {
+  const SOURCES = list.split(' · ');
+  const at = SOURCES.map((_, i) => {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / SOURCES.length;
+    return [50 + 41 * Math.cos(a), 50 + 40 * Math.sin(a)].map((v) => Math.round(v * 10) / 10);
+  });
+  const lines = at.map(([x, y]) => `<line x1="50" y1="50" x2="${x}" y2="${y}"/>`).join('');
+  const chips = SOURCES.map((name, i) => `<li style="left:${at[i][0]}%;top:${at[i][1]}%">${name}</li>`).join('');
+  return `<figure class="hub" aria-label="${SOURCES.join(', ')}: all flowing into one memory">`
+    + `<svg class="hub-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines}</svg>`
+    + `<ul class="hub-sources" aria-hidden="true">${chips}</ul>`
+    + '<div class="hub-core" aria-hidden="true"><strong>Suslik</strong><span>one memory</span></div></figure>';
+}
 
 /** The page as a string. */
 export function build() {
   const style = readFileSync(LOOK, 'utf8') + readFileSync(join(here, 'style.css'), 'utf8');
   const page = readFileSync(join(here, 'index.html'), 'utf8')
     .replace('{{STYLE}}', () => style)
+    .replace(/\{\{HUB ([^}]+)\}\}/, (_, list) => hub(list))
     .replaceAll('{{KEY_STEP}}', () => KEY_STEP)
     .replaceAll('{{APP_STEP}}', () => APP_STEP)
     .replaceAll('{{SETUP_URL}}', () => SETUP_URL)
     .replace('{{MASCOT}}', () => `data:image/webp;base64,${readFileSync(MASCOT).toString('base64')}`)
-    .replace(/\{\{SHOT (\w+) (.+?)( eager)?\}\}/g, (_, name, alt, eager) => shot(name, alt, Boolean(eager)));
+    .replace(/\{\{SHOT ([\w-]+) (.+?)( eager)?\}\}/g, (_, name, alt, eager) => shot(name, alt, Boolean(eager)));
   if (/\{\{[A-Z_]+/.test(page)) throw new Error('site/index.html has a placeholder build.mjs does not fill');
   return page;
 }
 
 /** Writes index.html and the images it uses into out. */
 export function write(out) {
-  rmSync(join(out, 'img'), { recursive: true, force: true });   // only what this script writes
+  for (const d of ['img', 'js']) rmSync(join(out, d), { recursive: true, force: true });   // only what this script writes
   mkdirSync(join(out, 'img'), { recursive: true });
   const page = build();
   writeFileSync(join(out, 'index.html'), page);
+  mkdirSync(join(out, 'js', 'coaurora'), { recursive: true });
+  for (const f of ['aurora.js', 'motion.js']) copyFileSync(join(here, f), join(out, 'js', f));
+  for (const f of readdirSync(COAURORA)) copyFileSync(join(COAURORA, f), join(out, 'js', 'coaurora', f));
   for (const f of usedImages(page)) {
     if (!existsSync(join(IMG, f))) throw new Error(`site/img/${f} is missing`);
     copyFileSync(join(IMG, f), join(out, 'img', f));

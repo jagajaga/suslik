@@ -61,7 +61,7 @@ test('the guard catches each way of drifting', () => {
     'body { background: #f6f5f1; }', 'a { color: rgb(31 95 74); }', 'p { color: white; }', ':root { --btn: x; }',
     '.button { padding: 0; }', 'main, .card { gap: 0; }', '.button.quiet:hover { opacity: 1; }', 'main { box-shadow: 0 0 1px; }',
   ]) assert.notDeepEqual(ownLook(bad), [], bad);
-  assert.deepEqual([...KNOBS].sort(), ['--fade', '--fade-from', '--rim']);
+  assert.deepEqual([...KNOBS].sort(), ['--fade', '--fade-from', '--mx', '--my', '--rim']);
   assert.notDeepEqual(ownLook(':root { --accent: x; }'), [], 'a token is not a knob');
   for (const ok of ['.mascot { --fade-from: 76%; }', 'main .button { align-self: stretch; }', '.more { border-top: 1px solid var(--card-edge); }', '/* #fff, rgb(0 0 0) */ p { margin: 0; }', 'pre { mask-image: linear-gradient(transparent, #000 2rem); }']) {
     assert.deepEqual(ownLook(ok), [], ok);

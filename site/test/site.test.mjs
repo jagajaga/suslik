@@ -12,8 +12,10 @@ import { test } from 'node:test';
 import { build, usedImages } from '../build.mjs';
 
 const page = build();
-const body = page.replace(/<style>[\s\S]*?<\/style>/, '');
-const section = (id) => { const m = new RegExp(`<section[^>]*id="${id}"[\\s\\S]*?</section>`).exec(body); assert.ok(m, id); return m[0]; };
+// The lens (an SVG filter whose maps are data: images) is checked on its own; the rest of the page without it.
+const LENS = /<svg class="lens"[\s\S]*?<\/svg>/.exec(page)?.[0] ?? '';
+const body = page.replace(/<style>[\s\S]*?<\/style>/, '').replace(LENS, '');
+const section = (id) => { const m = new RegExp(`<section[^>]*(?:id|aria-labelledby)="${id}"[\\s\\S]*?</section>`).exec(body); assert.ok(m, id); return m[0]; };
 const count = (s, needle) => s.split(needle).length - 1;
 
 test('the command line writes index.html and every image it uses', () => {
@@ -27,23 +29,43 @@ test('the command line writes index.html and every image it uses', () => {
         assert.ok(existsSync(join(out, file)), file);
       }
     }
+    for (const f of ['js/aurora.js', 'js/motion.js', 'js/coaurora/index.js', 'js/coaurora/gl.js', 'js/coaurora/cpu.js']) assert.ok(existsSync(join(out, f)), f);
     const shipped = readdirSync(join(out, 'img'));
     assert.deepEqual(shipped.sort(), usedImages(page), 'only the images the page uses');
     assert.deepEqual(readdirSync(join(import.meta.dirname, '../img')).sort(), usedImages(page), 'site/img holds no image the page does not use');
     const total = shipped.reduce((n, f) => n + statSync(join(out, 'img', f)).size, 0);
-    assert.ok(total < 700_000, `images ${total} bytes`);
-    for (const f of shipped.filter((f) => f.endsWith('.webp'))) assert.ok(statSync(join(out, 'img', f)).size < 60_000, f);
+    assert.ok(total < 4_000_000, `images ${total} bytes`);
+    for (const f of shipped) assert.ok(statSync(join(out, 'img', f)).size < 220_000, f);
+    // the first screen loads fast: its two pictures at 2x, in the format a browser takes first (one scheme)
+    const showcase = /<figure class="showcase"[\s\S]*?<\/figure>/.exec(page)[0];
+    const first = [...showcase.matchAll(/img\/([^ ]+\.avif) 2x/g)].map((m) => m[1]);
+    const firstBytes = first.reduce((n, f) => n + statSync(join(out, 'img', f)).size, 0);
+    assert.ok(first.length === 2 && firstBytes < 450_000, `first screen ${first} ${firstBytes} bytes`);
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
 
-test('the page wears the look and offers light and dark', () => {
+test('without the script, or with reduced motion, nothing is hidden: motion styles need html.motion', () => {
+  const css = readFileSync(join(import.meta.dirname, '../style.css'), 'utf8');
+  for (const m of css.matchAll(/^([^{}@/][^{]*)\{[^}]*opacity:\s*0[;\s]/gm)) assert.match(m[1], /html\.motion/, m[1]);
+  const js = readFileSync(join(import.meta.dirname, '../motion.js'), 'utf8');
+  assert.match(js, /if \(!matchMedia\('\(prefers-reduced-motion: reduce\)'\)\.matches\) \{\n  root\.classList\.add\('motion'\);/);
+});
+
+test('one setup time everywhere: about 10 minutes', () => {
+  const times = [...body.matchAll(/(?:about|About) (\d+) minutes/g)].map((m) => m[1]);
+  assert.ok(times.length >= 5);
+  assert.deepEqual([...new Set(times)], ['10']);
+});
+
+test('the page wears the look, light, as liquid glass', () => {
   assert.ok(page.includes(readFileSync(join(import.meta.dirname, '../../suslik/assets/look.css'), 'utf8')));
-  assert.match(page, /<html lang="en" class="schemes">/);
+  assert.match(page, /<html lang="en" class="light liquid">/);
+  assert.doesNotMatch(page, /prefers-color-scheme: light/, "one look: light");
   assert.doesNotMatch(page, /\{\{/);
 });
 
 test('the first screen has one button, "Start using", to the chooser', () => {
-  const hero = /<section class="card hero"[\s\S]*?<\/section>/.exec(body)[0];
+  const hero = /<header class="hero"[\s\S]*?<\/header>/.exec(body)[0];
   assert.deepEqual([...hero.matchAll(/<a class="button[^"]*" href="([^"]*)">([^<]*)</g)].map((m) => [m[1], m[2]]), [['#start', 'Start using']]);
   assert.equal(count(hero, '<a '), 1, 'nothing else to click there');
 });
@@ -74,19 +96,30 @@ test('every screenshot has alt text and its size; those below the first screen l
   // the picture above the first card is decoration (the h1 says Suslik), as on the setup page
   assert.match(all[0], /^<img class="mascot" src="data:image\/webp;base64,[^"]+" alt="" aria-hidden="true"/);
   const imgs = all.slice(1);
-  assert.ok(imgs.length >= 4 + 9);
+  assert.ok(imgs.length >= 6 + 9);
   for (const img of imgs) {
     assert.match(img, / alt="[^"]+"/, img);
     assert.match(img, / width="\d+" height="\d+"/, img);
   }
-  for (const img of imgs.slice(4)) assert.match(img, /loading="lazy"/, img);
+  // the two in the showcase load first; every other one when it scrolls near
+  const showcase = /<figure class="showcase"[\s\S]*?<\/figure>/.exec(body)[0];
+  for (const img of imgs) {
+    if (showcase.includes(img)) assert.match(img, /fetchpriority="high"/, img);
+    else assert.match(img, /loading="lazy"/, img);
+  }
 });
 
-test('it loads nothing from elsewhere: no script, no stylesheet, no remote image; a CSP that says so', () => {
-  assert.doesNotMatch(page, /<script|<link |<iframe|@import/i);
-  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:)/);
-  assert.doesNotMatch(page, /url\((?!data:)/);
-  assert.match(page, /Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:/);
+test('it loads nothing from elsewhere: two scripts of its own (the aurora, the motion), no stylesheet, no remote image; a CSP that says so', () => {
+  assert.deepEqual([...page.matchAll(/<script[^>]*>/g)].map((m) => m[0]), ['<script type="module" src="js/aurora.js">', '<script type="module" src="js/motion.js">']);
+  assert.doesNotMatch(readFileSync(join(import.meta.dirname, '../motion.js'), 'utf8'), /\bimport\b|fetch\(|XMLHttpRequest/);
+  assert.doesNotMatch(page, /<link |<iframe|@import/i);
+  const aurora = readFileSync(join(import.meta.dirname, '../aurora.js'), 'utf8');
+  assert.deepEqual([...aurora.matchAll(/from '([^']+)'/g)].map((m) => m[1]), ['./coaurora/index.js']);
+  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:|js\/(?:aurora|motion)\.js")/);
+  assert.doesNotMatch(page.replace(LENS, ''), /url\((?!data:|#liquid-lens\))/);
+  for (const [, href] of LENS.matchAll(/href="([^"]*)"/g)) assert.match(href, /^data:image\/svg\+xml,/);
+  assert.ok(LENS.includes('<filter id="liquid-lens"'));
+  assert.match(page, /Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:/);
 });
 
 test('every link is https or an anchor on the page', () => {
@@ -96,13 +129,49 @@ test('every link is https or an anchor on the page', () => {
   }
 });
 
+test('the story is five pillars, in order, each with a picture or examples', () => {
+  const kickers = [...body.matchAll(/<p class="kicker">\d · ([^<]+)<\/p>/g)].map((m) => m[1]);
+  assert.deepEqual(kickers, ['Integration', 'Interconnection', 'Memory', 'Complicated requests', 'Full automation']);
+  for (const n of [1, 2, 3, 4, 5]) {
+    const s = section(`p${n}-h`.replace(/-h$/, '') + '-h');
+    assert.match(s, /<h2 id="p\d-h" class="band-title">[^<]+<\/h2>\s*<p class="band-lede">[^<]+<\/p>/);
+    assert.ok(/<picture class="shot">|<figure class="hub"|class="card ask/.test(s), `pillar ${n} shows something`);
+  }
+  assert.match(section('p1-h'), /<figure class="hub" aria-label="[^"]{40,}">/);
+  assert.ok(body.indexOf('id="p1-h"') < body.indexOf('id="why-h"'), 'the pillars come before the comparison');
+});
+
+test('the examples ask one question and answer it from several sources, named', () => {
+  const asks = [...body.matchAll(/<li class="card ask[^"]*">([\s\S]*?<\/p>)<\/li>/g)].map((m) => m[1]);
+  assert.ok(asks.length >= 6 && asks.length <= 10, `${asks.length} examples`);
+  for (const a of asks) {
+    assert.match(a, /<p class="q">[\s\S]+?<\/p>\s*(?:<ol class="steps-row"[\s\S]*?<\/ol>\s*)?<p class="a">[^<]+/);
+    assert.ok(count(a.replace(/<span class="sr">[^<]*<\/span>/, ''), '<span>') >= 1, a);
+  }
+  assert.ok(asks.filter((a) => count(a, '<span>') >= 2).length >= asks.length - 1, 'most combine sources');
+  assert.ok(body.indexOf('class="card ask') < body.indexOf('id="why-h"'), 'early: in the pillars, before the comparison');
+});
+
+test('the comparison is with personal agents, row by row, and fair about where they are easier', () => {
+  const table = /<table class="compare">[\s\S]*?<\/table>/.exec(body)[0];
+  const products = [...table.matchAll(/<th scope="col"[^>]*>([^<]+)<\/th>/g)].map((m) => m[1]);
+  assert.deepEqual(products, ['Suslik', 'Muse (Meta)', 'Instinct', 'Poke', 'OpenClaw']);
+  const rows = [...table.matchAll(/<tr><th scope="row">([^<]+)<\/th>([\s\S]*?)<\/tr>/g)];
+  assert.ok(rows.length >= 9, `${rows.length} rows`);
+  for (const [, , cells] of rows) {
+    assert.deepEqual([...cells.matchAll(/data-label="([^"]+)"/g)].map((m) => m[1]), products, 'every cell names its product');
+  }
+  assert.ok(count(table, '<span class="tag">Easier</span>') >= 1);
+  assert.match(body, /The others are easier to start: there is no server/);
+});
+
 test('a Claude subscription is an equal way: the page never says it is not enough', () => {
   assert.doesNotMatch(body, /not enough|no key for it/i);
   assert.match(section('start'), /paid API key from Anthropic or OpenAI, or a Claude Pro\/Max subscription/);
 });
 
 test('no personal data: no e-mail address, phone number or server address', () => {
-  const text = body.replace(/(?:src|srcset)="[^"]*"/g, '');
+  const text = body.replace(/(?:src|srcset|style)="[^"]*"/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '');
   assert.doesNotMatch(text, /[\w.+-]+@[\w-]+\.[\w.]+/);
   assert.doesNotMatch(text, /\+?\d[\d ()-]{8,}\d/);
   assert.doesNotMatch(text, /\b\d{1,3}(\.\d{1,3}){3}\b|suslik\.example\.net/);
