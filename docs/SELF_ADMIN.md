@@ -100,8 +100,8 @@ in there already is everything ([SECURITY.md](SECURITY.md), "someone with root")
 | | `pending`, `grants`, `audit` | waiting requests; standing grants; the last audit lines |
 | **safe** - runs at once, only reduces | `lock` | refuse everything until you unlock |
 | | `grant.revoke <id>`, `cancel <id>` | drop an "always allow"; withdraw a waiting request |
-| **link** - runs at once, changes nothing | `secret.request <KEY>` | the host sends you the panel link showing that one field |
-| | `google.relink <label>` | the host sends you the sign-in link for that account |
+| **link** - runs at once, changes nothing | `secret.request <KEY>` | the assistant shows you a button to that key's page in the app (Settings ▸ Secrets) |
+| | `google.relink <label>` | the assistant shows you a button to Settings ▸ Connections ▸ Google, where you link the account again |
 | **propose** - sandboxed, changes nothing live | `code.propose` | see "Code" |
 | **low** - your approval; "always allow this kind" is offered | `job.run <job>` | start one job (not the backup) |
 | | `restart <service>` | restart one service of this stack (not the graph database, not the panel or proxy) |
@@ -118,9 +118,9 @@ in there already is everything ([SECURITY.md](SECURITY.md), "someone with root")
 
 Two deliberate differences from a plain "everything needs approval":
 
-- **`secret.request` and `google.relink` need no code.** They change nothing. The host sends
-  you a link to your own panel; typing the value or signing in to Google there, behind your
-  login, is the approval. Asking for a code to receive a link would add a step and no safety.
+- **`secret.request` and `google.relink` need no code.** They change nothing. The assistant
+  shows you a button to the page in the Suslik app; typing the value or signing in to Google
+  there, on your paired device, is the approval. Asking for a code to receive a link would add a step and no safety.
 - **`lock`, `grant.revoke`, `cancel` need none either.** They can only take power away.
 
 Every state-changing execution: pre-check → snapshot for undo → apply → health check →

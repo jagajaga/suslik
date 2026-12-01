@@ -210,7 +210,7 @@ class Ops:
         reason = self.redactor.text(reason)
         if self.redactor.deep(verbs.public_args(args)) != verbs.public_args(args):
             return self._reply(rid, verb, "rejected", "an argument looks like a credential or an address; "
-                               "secrets never go through me (secret.request sends the owner a panel link)", "rejected")
+                               "secrets never go through me (secret.request gives the owner the app page for it)", "rejected")
         tier = verbs.VERBS[verb].tier
         over = self._over_limit(verb, tier)
         if over:

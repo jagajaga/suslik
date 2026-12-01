@@ -313,8 +313,8 @@ def v_backup(ops, args):
 
 
 EXPLAIN = [
-    ("gtoken:", "A Google refresh token expired or was revoked. Fix: google.relink <label>; the owner signs in "
-                "again in the panel. If the OAuth client itself was replaced, first secret.request "
+    ("gtoken:", "A Google refresh token expired or was revoked. Fix: google.relink <label>; the owner links it "
+                "again in the app (Settings ▸ Connections ▸ Google). If the OAuth client itself was replaced, first secret.request "
                 "GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET, then relink every account.", "docs/modules/google.md"),
     ("unit:", "The last run of that job failed. Read `logs <job>`, then `job.run <job>` once the cause is clear.", "docs/HEALTH.md"),
     ("stale:", "A job has not run within its limit. `status` shows its timer; `job.run <job>` starts it.", "docs/HEALTH.md"),
@@ -330,7 +330,7 @@ EXPLAIN = [
     ("telegram:", "The Telegram history run did not finish cleanly. Its log is on the host; a human looks.", "docs/HEALTH.md"),
     ("scheduler:", "The scheduler container is not running jobs. A human restarts it.", "docs/HEALTH.md"),
     ("google:oauth-client", "The Google OAuth client was replaced or deleted. Fix: secret.request GOOGLE_OAUTH_CLIENT_ID, "
-                            "secret.request GOOGLE_OAUTH_CLIENT_SECRET (the owner types both in the panel), then google.relink "
+                            "secret.request GOOGLE_OAUTH_CLIENT_SECRET (the owner sets both in the app), then google.relink "
                             "for every account. Never OAuth Playground, never values in chat.", "docs/modules/google.md"),
     ("selfadmin", "Self-administration: what I may ask for, how approvals work, the kill switch.", "docs/SELF_ADMIN.md"),
 ]
@@ -388,22 +388,42 @@ def v_cancel(ops, args):
 
 # ----------------------------------------------------------------------------- link verbs
 
+# The owner gives a key or signs in to Google in the Suslik app, never on the server's web panel (the owner's rule:
+# "must be done through apps"). These verbs answer with the app page's link and a ready card whose button opens it;
+# the assistant shows the card in his chat. The host also tells him in one message where to go, without a link to
+# the panel.
+DONE_OPTION = dict(id="done", label="Done")     # the card's one answer
+
+
+def _app_card(title: str, text: str, label: str, link: str) -> dict:
+    """A suslik_card (suslik/src/cards.js): a link button to the app page and a Done answer (a card can't be only
+    links), so the assistant hears back and checks again."""
+    return {"kind": "buttons", "title": title, "text": text,
+            "options": [{"id": "open", "label": label, "style": "primary", "url": link}, DONE_OPTION]}
+
+
 def v_google_relink(ops, args):
-    link = panel_url() + "?oauth=start&label=" + args["label"]
-    sent = ops.notify(f"🔗 To sign in to the Google account \"{args['label']}\" again, open your panel:",
-                      [("Sign in with Google", link)])
-    return ("The owner signs in at this link (their panel, behind their login). The host exchanges the "
-            "code; allow about 3 minutes, then check `health`."), {"link": link, "sent_to_owner": sent}, None
+    label = args["label"]
+    link = "suslik://settings/google-setup"
+    sent = ops.notify(f"🔗 Google account \"{label}\" needs to be linked again. In the Suslik app: Settings ▸ "
+                      "Connections ▸ Google ▸ Link it again.", [])
+    card = _app_card(f"Link the Google account \"{label}\" again?",
+                     "In the app: Settings ▸ Connections ▸ Google ▸ Link it again. Then tap Done.", "Open Google", link)
+    return ("Show the owner `card` with suslik_card: its button opens Settings ▸ Connections ▸ Google in the app, "
+            "where he links the account again. Allow about 3 minutes after Done, then check `health`."), \
+        {"link": link, "card": card, "sent_to_owner": sent}, None
 
 
 def v_secret_request(ops, args):
     key = args["key"]
-    link = panel_url() + "?key=" + key
-    sent = ops.notify(f"🔑 A new value is needed for {key}. Type it in your panel, never in chat:",
-                      [(f"Set {key}", link)])
-    return ("The owner types the value at this link (their panel, behind their login). I never see it. "
-            "`config.show` tells whether the key is set and when it was last applied."), \
-        {"link": link, "sent_to_owner": sent, "key": key}, None
+    link = "suslik://settings/secrets-key-" + key
+    sent = ops.notify(f"🔑 A new value is needed for {key}. Set it in the Suslik app: Settings ▸ Secrets ▸ {key}. "
+                      "Never in chat.", [])
+    card = _app_card(f"Set {key} in the app?", f"Settings ▸ Secrets ▸ {key}. The value never goes through the chat. "
+                     "Then tap Done.", "Open the key", link)
+    return ("Show the owner `card` with suslik_card: its button opens that key's page in the app, where he types the "
+            "value. I never see it. `config.show` tells whether the key is set and when it was last applied."), \
+        {"link": link, "card": card, "sent_to_owner": sent, "key": key}, None
 
 
 # ----------------------------------------------------------------------------- settings file

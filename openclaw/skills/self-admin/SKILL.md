@@ -108,13 +108,16 @@ page, with a code from their authenticator app. Then `result <id>` shows `done`,
 
 ## 3. Secrets and Google sign-in never pass through you
 
-- `secret.request <KEY>`: the host sends the owner a link to their panel, where they type the
-  value. You never see it. Afterwards `config.show` says whether the key is set and when it
-  was last applied.
-- `google.relink <label>`: the host sends the owner the sign-in link for that account.
+- `secret.request <KEY>`: answers with `card`, a ready `suslik_card` whose button opens that
+  key's page in the Suslik app (Settings ▸ Secrets). Show it; the owner types the value there.
+  You never see it. Afterwards `config.show` says whether the key is set and when it was last
+  applied.
+- `google.relink <label>`: answers with `card`, whose button opens Settings ▸ Connections ▸
+  Google in the app, where the owner links that account again. Show it.
+- Never send the owner to the server, a web panel or a terminal for these: the app is the place.
 
 Never ask for a key, token, password, client secret or refresh token in chat, never accept
-one if offered (tell the owner to revoke it and use the panel), never send anyone to OAuth
+one if offered (tell the owner to revoke it and set the new one in the app), never send anyone to OAuth
 Playground, and never read or print secret values with other tools.
 
 **Google stopped working** ("invalid_client", "must be linked again", "deleted_client"):

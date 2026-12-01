@@ -635,7 +635,7 @@ def test_secret_values_never_reach_results_audit_records_or_the_page(env, monkey
     # a reason that carries a secret (an injected instruction might try to smuggle one out)
     rid2, _ = send(o, "restart", {"service": "graph-tools"}, reason=f"please use {STORE_VALUE} and {FAKE_KEY}")
     rid3, res3 = send(o, "secret.request", {"key": "OPENAI_API_KEY"}, reason="")
-    assert res3["ok"] and res3["data"]["link"].endswith("?key=OPENAI_API_KEY")
+    assert res3["ok"] and res3["data"]["link"] == "suslik://settings/secrets-key-OPENAI_API_KEY"
     send(o, "config.show", reason="")
     assert send(o, "setting.set", {"key": "BOT_NAME", "value": STORE_VALUE})[1]["state"] == "rejected"
     leak = send(o, "code.propose", {"title": "docs(x): add a note", "files": {"docs/x.md": f"key {STORE_VALUE}\n"}})[1]
@@ -740,12 +740,21 @@ def test_skill_set_goes_through_the_gateways_own_config_command(env):
     assert decide(env, u)["state"] == "done" and value["v"] == "unset"
 
 
-def test_links_are_sent_by_the_host_and_change_nothing(env):
+def test_links_open_the_app_page_never_the_panel_and_change_nothing(env):
+    """The owner's rule: keys and sign-ins are given in the Suslik app. The verbs answer with the app page and a card
+    whose button opens it; the host's own message names the page, with no link to the web panel."""
     rid, res = send(env, "google.relink", {"label": "personal"}, reason="")
-    assert res["state"] == "done" and res["data"]["link"].endswith("?oauth=start&label=personal")
-    msg = json.load(open(store.spath("outbox", os.listdir(store.spath("outbox"))[0])))
-    assert msg["buttons"] == [["Sign in with Google", res["data"]["link"]]]
-    assert env.host.calls == []
+    assert res["state"] == "done" and res["data"]["link"] == "suslik://settings/google-setup"
+    card = res["data"]["card"]
+    assert card["kind"] == "buttons" and [o.get("url") for o in card["options"]] == ["suslik://settings/google-setup", None]
+    assert "suslik_card" in res["message"]
+    rid, res = send(env, "secret.request", {"key": "OPENAI_API_KEY"}, reason="")
+    assert res["data"]["card"]["options"][0]["url"] == "suslik://settings/secrets-key-OPENAI_API_KEY"
+    for name in sorted(os.listdir(store.spath("outbox"))):
+        msg = json.load(open(store.spath("outbox", name)))
+        assert msg["buttons"] == [] and "/secure/" not in msg["text"] and "panel" not in msg["text"]
+        assert "Suslik app" in msg["text"]
+    assert "panel" not in json.dumps(res) and env.host.calls == []
 
 
 def test_updates_are_off_by_default_and_roll_back_on_failure(env, monkeypatch):
