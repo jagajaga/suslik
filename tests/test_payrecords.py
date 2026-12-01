@@ -10,7 +10,9 @@ The invariants:
     is shown as unclear, counted in the monthly limit and warned about in the next summary;
   * off always works and is the rollback.
 """
+import json
 import os
+import re
 import sys
 
 import pytest
@@ -18,10 +20,13 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from test_payments import MAIN, fill, model, pay, summarise  # noqa: E402,F401
+from test_payments import CVC, MAIN, NUMBER, fill, model, pay, summarise  # noqa: E402,F401
 from test_selfadmin import env, send  # noqa: E402,F401
 from selfadmin import ops as opsmod, payments, payrecords  # noqa: E402
 from selfadmin.execute import Refused  # noqa: E402
+
+
+CARD_KEYS = {"card", "number", "cvc", "exp"}
 
 
 class Crash(BaseException):
@@ -72,7 +77,15 @@ def test_on_journals_start_before_input_and_the_outcome_after(pay, monkeypatch):
         [("started", None), ("outcome", "paid")]
     assert payrecords.unresolved() == []
     text = open(os.path.join(payrecords.rdir(), "journal.jsonl"), encoding="utf-8").read()
-    assert "4242424242424242" not in text and "314" not in text.replace(ref, "")
+    assert NUMBER not in text
+    # The CVC as a field or a number of its own, not as a substring: "314" sits inside timestamps
+    # such as 1796113140, which made a substring check fail at random.
+    for line in text.splitlines():
+        entry = json.loads(line)
+        assert not CARD_KEYS & set(entry), entry
+        for value in entry.values():
+            if value != ref:
+                assert CVC not in re.findall(r"\d+", str(value)), entry
 
 
 def test_an_unsaved_record_means_nothing_is_typed(pay, monkeypatch):

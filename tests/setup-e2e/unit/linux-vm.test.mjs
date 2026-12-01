@@ -126,7 +126,9 @@ test('sampleVm logs one line per sample, keeps the last ones in full and stops',
   };
   const lines = [];
   const s = sampleVm({ssh: sshFn, ip: '203.0.113.9', keyPath: '/k', everyMs: 5, keep: 2, log: (l) => lines.push(l)});
-  await new Promise((r) => setTimeout(r, 60));
+  // Until the failed third sample and one after it are logged, not a fixed 60 ms: a loaded CI box
+  // took fewer than three samples in that time.
+  while (lines.length < 4) await new Promise((r) => setTimeout(r, 5));
   s.stop();
   const after = calls.length;
   await new Promise((r) => setTimeout(r, 30));

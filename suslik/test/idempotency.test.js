@@ -253,8 +253,8 @@ test('the hourly sweep runs by itself and stops with the server', async () => {
   const a = Fastify();
   registerIdempotency(a, idem, { sweepEveryMs: 10 });
   await a.ready();
-  await new Promise((r) => setTimeout(r, 45));
-  assert.ok(swept >= 2, `swept ${swept} times`);
+  // until two sweeps, not a fixed 45 ms: a loaded CI box ran only one in that time
+  while (swept < 2) await new Promise((r) => setTimeout(r, 5));
   await a.close();
   const after = swept;
   await new Promise((r) => setTimeout(r, 30));

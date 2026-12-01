@@ -42,6 +42,34 @@ async function ready(page, mocks) {
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
 }
 
+// The live background holds still while a test drives the page to a state, and moves again for
+// the pictures. At 1920 px software GL draws ~5 Mpx 30 times a second; under CI load a click then
+// sat 20 s in the renderer, the page's 15 s request timeout fired on the mocked token check ("The
+// provider answered 0."), and the test waited out its 2 minutes for a form that never came
+// (main, 2026-12-01). Held, the page runs as in a background tab, which it supports (flow.spec);
+// the pictures still show the background moving, as users see it.
+async function holdMotion(page) {
+  await page.addInitScript(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    let held = [];
+    window.requestAnimationFrame = (cb) => {
+      if (held === null) return raf(cb);
+      held.push(cb);
+      return 0;
+    };
+    window.__releaseMotion = () => new Promise((resolve) => {
+      const queued = held ?? [];
+      held = null;
+      for (const cb of queued) raf(cb);
+      raf(() => raf(() => resolve()));
+    });
+  });
+}
+
+async function releaseMotion(page) {
+  await page.evaluate(() => window.__releaseMotion?.());
+}
+
 async function fillAi(page) {
   await page.getByTestId('ai-anthropic-key').fill('sk-ant-api03-' + 'A1b2C3d4'.repeat(5));
   await page.getByTestId('owner-name').fill('Ada Example');
@@ -340,7 +368,9 @@ for (const [state, reach] of Object.entries(STATES)) {
   for (const width of WIDTHS) {
     test(`${state} at ${width}: screenshots, no clipped text, one card component`, async ({ page, browserName }) => {
       await page.setViewportSize(viewport(width));
+      await holdMotion(page);
       await reach(page);
+      await releaseMotion(page);
       await page.evaluate(() => document.fonts.ready);
       if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
@@ -440,7 +470,9 @@ for (const state of ['cloud', 'done']) {
     test(`${state} at ${width}: the background has no edge, on screen and in a full-page capture`, async ({ page, browserName }) => {
       test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
       await page.setViewportSize(viewport(width));
+      await holdMotion(page);
       await STATES[state](page);
+      await releaseMotion(page);
       expect(await page.evaluate(() => document.documentElement.scrollHeight), 'a screen longer than the viewport').toBeGreaterThan(viewport(width).height);
       mkdirSync(OUT, { recursive: true });
       for (const [where, png] of Object.entries(await backgroundShots(page))) {

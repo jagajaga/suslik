@@ -62,20 +62,27 @@ test('search: every word must match, title hits first, one page at a time', asyn
   assert.deepEqual(v.search('lamp', { offset: '1e30' }), { notes: [], hasMore: false }, 'past the end, however far');
 });
 
-/** Notes like the live vault: many small ones and some exported chats of a megabyte, all with a common word. */
+/** Notes like the live vault: many small ones and some exported chats of a megabyte, all with a common word.
+ * The words are drawn once into a 2 MB text and each note is a slice of it: drawing 40 MB a word at a
+ * time took 4 s of CPU on its own, and under CI load (six test files at once) ran this test past its
+ * 30 s timeout before a search was even timed. */
 function bigVault () {
   const syl = ['ka', 'lo', 'mi', 'ne', 'ru', 'sa', 'to', 'vi', 'ze', 'po'];
   let seed = 7;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const word = () => Array.from({ length: 2 + Math.floor(rnd() * 3) }, () => syl[Math.floor(rnd() * syl.length)]).join('');
+  const parts = [];
+  for (let len = 0; len < 2 * 1024 * 1024;) { const w = rnd() < 0.02 ? 'meeting' : word(); parts.push(w); len += w.length + 1; }
+  const text = parts.join(' ');
+  const slice = (size) => {
+    const start = text.indexOf(' ', Math.floor(rnd() * (text.length - size - 64))) + 1;
+    return text.slice(start, text.lastIndexOf(' ', start + size));
+  };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-search-big-'));
   for (let i = 0; i < 400; i++) {
-    const size = (i < 40 ? 1000 : 4) * 1024;
-    const parts = [];
-    for (let len = 0; len < size;) { const w = rnd() < 0.02 ? 'meeting' : word(); parts.push(w); len += w.length + 1; }
-    if (i % 100 === 0) parts.push('lighthousekeeper');
+    const body = slice((i < 40 ? 1000 : 4) * 1024) + (i % 100 === 0 ? ' lighthousekeeper' : '');
     fs.mkdirSync(path.join(root, `d${i % 10}`), { recursive: true });
-    fs.writeFileSync(path.join(root, `d${i % 10}`, `n${i}.md`), `# Note ${i}\n\n${parts.join(' ')}\n`);
+    fs.writeFileSync(path.join(root, `d${i % 10}`, `n${i}.md`), `# Note ${i}\n\n${body}\n`);
   }
   return root;
 }
