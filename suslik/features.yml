@@ -651,15 +651,15 @@ features:
     title: "Secrets vault (cards, passwords) entered on the device"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "Settings ▸ Secrets, the shared pane (suslik-mac#60)"
     mac_notes: "now Settings ▸ Secrets on /api/v1/secrets (secrets.*); the same Secure Enclave key"
   - id: secrets.keys
     title: "Secrets: every API key with set / not set, last 4, description, format hint and last change; set, rotate or clear one"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     notes: "the web panel's keys through GET /api/v1/secrets and signed secret.set / secret.clear (docs/API.md Secrets); replaces the key list of settings.secrets"
     mac_notes: "Settings ▸ Secrets ▸ API Keys: required and optional keys, set in a secure field (format checked as he types), cleared with a confirmation"
     android_notes: "Settings → Secrets → API keys & secrets: every key with its description, state, last 4 and last change; a key page with a write-only field checked as he types, Save and Clear"
@@ -667,8 +667,8 @@ features:
     title: "Set this device up once with the authenticator code; confirm every change with fingerprint, face or passcode"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     notes: "P-256 key in the keystore / Secure Enclave, usable only after the check; each change signed, checked by the gateway and the host"
     mac_notes: "Secure Enclave P-256 key behind Touch ID or the password (.userPresence), the same Keychain key as the older Secrets & Payments pane; set up once with the authenticator code"
     android_notes: "keystore P-256 key (StrongBox when there is one), every signature after a strong biometric or the passcode; the same key as Secrets & payments; set up once with the authenticator code"
@@ -676,40 +676,40 @@ features:
     title: "Google accounts: list with state, connect and re-login in the system browser, unlink"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     mac_notes: "Google page: accounts, Re-login / Connect in the default browser (reloads when the app is in front again), unlink, the OAuth client keys"
     android_notes: "Google accounts page: state, Re-login and Connect (nickname) in a Custom Tab, reload on return, unlink"
   - id: secrets.slack
     title: "Slack workspaces: state and last result, link by pasting the user token or by Slack sign-in, unlink"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     mac_notes: "Slack page: each workspace with its three keys, last try, sign-in link, unlink; Add a Workspace sheet"
     android_notes: "Slack workspaces page: each workspace with its state, last try, three keys, Slack sign-in, unlink; Add a workspace"
   - id: secrets.payments
     title: "Payment card (brand and last 4 only), limits, on / off, the month's spending and payment attempts"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     mac_notes: "Payments page: on/off, card (brand + last 4), Card and Limits sheet (card.save / pay.save), limits, attempts"
     android_notes: "Payment card page: on/off (off unsigned), card brand + last 4, card form (card.save), limits (pay.limits), this month, attempts"
   - id: secrets.selfadmin
     title: "Self-administration: waiting requests with diff and screenshot, approve once / always / deny, lock and unlock, standing permissions"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     mac_notes: "Requests page: waiting requests with summary, diff sheet and screenshot sheet; approve once / always / deny; lock, unlock; grants; history"
     android_notes: "Self-administration page: requests with summary, full diff and the host screenshot; approve once / always / deny; lock, unlock; grants; history"
   - id: secrets.apply_status
     title: "After a change: staged, applying, applied or failed, with the reason"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-secrets: the Secrets pages move to SuslikUI for both Apple apps (in progress)"
+    ios: done
+    ios_notes: "the shared Secrets pane (suslik-mac#60)"
     mac_notes: "the bar at the bottom: the host's message as it is, then staged / applying / applied / failed"
     android_notes: "a row on the root and the key pages: staged, applying (assistant restarts), applied or failed with the host message"
   - id: connect.list
@@ -837,16 +837,16 @@ features:
     title: "Live meeting assistant: listens to a call (your mic + the call app's sound), live transcript on the device"
     android: partial
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios: partial
+    ios_notes: "the room's microphone only: an iPhone cannot hear another app's call (suslik-mac#59)"
     notes: "transcript only, never audio; Russian and English, detected per call; any call app (gateway /api/v1/live)"
     android_notes: "in-person meetings only (live.room): Android gives no app a call's sound and silences the microphone for other apps during a call; calls are followed from the Mac (live.companion)"
   - id: live.ask
     title: "Ask during a call: a shortcut opens the question box, typed or spoken, answer from the transcript and memory"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios: done
+    ios_notes: "ask during a room meeting (suslik-mac#59)"
     notes: "answers on screen only, with the quoted moments"
     android_notes: "type in the live screen's ask field, or hold its mic row and speak (the transcript pauses meanwhile)"
   - id: live.panel
@@ -855,23 +855,23 @@ features:
     mac: done
     ios: missing
     ios_notes: "on the iPhone a Live Activity instead of a floating panel"
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios_deferred: "iPhone app parity: after the room meeting (suslik-mac#59)"
     notes: "consent reminder line; start/stop in the panel and the menu bar"
     android_notes: "a live screen (FLAG_SECURE: left out of screenshots and screen sharing), not floating over other apps; the listening notification with Stop and a quick-settings tile show and stop it"
   - id: live.meeting
     title: "After the call: a Meetings entry from the transcript (summary, decisions, action items, people)"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios: done
+    ios_notes: "a Meetings entry after the room meeting (suslik-mac#59)"
     notes: "through the meetings service POST /v1/transcripts, no audio; lands in the vault and the graph like any meeting"
     android_notes: "opens by itself after Stop"
   - id: live.room
     title: "In-person meeting: the phone on the table listens to the room (one microphone, speakers not told apart)"
     android: done
     mac: missing
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios: done
+    ios_notes: "the phone on the table listens to the room, with the short-call warning (suslik-mac#59)"
     notes: "gateway live.start mode room, speaker room; on-device recognition, the sound fed to the recognizer from memory so restarts lose nothing"
     mac_deferred: "the Mac hears calls; in-person mode on the Mac is v2 in the design notes"
   - id: live.companion
@@ -879,15 +879,15 @@ features:
     android: done
     mac: missing
     ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios_deferred: "iPhone app parity: after the room meeting (suslik-mac#59)"
     notes: "gateway live.join; questions asked on the phone are answered on the phone"
     mac_deferred: "the Mac runs the call itself; it does not show the phone's questions yet (it would send live.join)"
   - id: live.quick
     title: "Quick actions during a live meeting: suggest questions, catch up on the last minute, summary so far, action items"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "suslik-mac feat/ios-live: live meetings on the iPhone (in progress)"
+    ios: done
+    ios_notes: "quick actions during a room meeting (suslik-mac#59)"
     notes: "one tap sends a predefined ask (gateway live.ask with action); the last minute is cut from the transcript's timestamps on the server; the answer streams into the usual answer card with quotes"
     android_notes: "in the room and while following the Mac's call"
   - id: local_mcp.host
