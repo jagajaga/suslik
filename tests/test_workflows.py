@@ -121,14 +121,23 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
     assert wf["on"]["workflow_call"]["inputs"]["release"]["required"] is True
     assert wf["jobs"]["build"]["env"]["PUBLISH"] == "${{ needs.plan.outputs.publish }}"
     builds = [s for _j, s in _steps(wf) if "docker/build-push-action" in s.get("uses", "")]
-    assert len(builds) == 2
-    scan, multi = builds
+    assert len(builds) == 3
+    scan, multi, again = builds
     assert scan["with"].get("push") is None and scan["with"]["load"] is True and scan["with"]["platforms"] == "linux/amd64"
-    # by digest, never a tag: a release cannot move an earlier release's images
-    assert multi["with"].get("push") is None and multi["with"].get("tags") is None
-    assert multi["with"]["outputs"] == ("${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,"
-                                        "name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}")
-    assert multi["with"]["platforms"] == "linux/amd64,linux/arm64"
+    # ghcr now and then refuses one push token of a release run: the push is tried exactly once more, the
+    # same build, only when publishing and only when the first failed; nothing else may swallow a failure
+    assert multi["with"] == again["with"] and multi.get("env") == again.get("env")
+    assert multi["continue-on-error"] == "${{ env.PUBLISH == 'true' }}" and "continue-on-error" not in again
+    assert again["if"] == "env.PUBLISH == 'true' && steps.build.outcome == 'failure'"
+    assert [s.get("name") for _j, s in _steps(wf) if "continue-on-error" in s] == [multi["name"]]
+    assert "steps.build.outputs.digest }}" not in text
+    assert text.count("${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}") == 4
+    for push in (multi, again):
+        # by digest, never a tag: a release cannot move an earlier release's images
+        assert push["with"].get("push") is None and push["with"].get("tags") is None
+        assert push["with"]["outputs"] == ("${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,"
+                                           "name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}")
+        assert push["with"]["platforms"] == "linux/amd64,linux/arm64"
     # everything in the build that talks to the registry, signs or records a digest is behind the same switch
     for _job, step in [(j, s) for j, s in _steps(wf) if j == "build"]:
         if re.search(r"login-action|attest-", step.get("uses", "")) or "digest" in step.get("name", "").lower():
