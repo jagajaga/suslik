@@ -497,7 +497,7 @@ test('the setup state: both ways through, what is done, the next step, the pages
   assert.equal(v.via, 'server');
   assert.equal(v.clientType, 'web');
   assert.deepEqual(v.redirectUris.map((r) => [r.uri, r.required, r.state]), [[CALLBACK, true, 'unknown'], ['http://localhost:8765/', false, 'unknown']]);
-  assert.equal(v.links.apis, 'https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com');
+  assert.equal(v.links.apis, 'https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com,drive.googleapis.com,sheets.googleapis.com');
   assert.equal(v.links.personal, 'https://console.cloud.google.com/auth/overview/personal?clientType=web');
   assert.equal(v.links.publish, 'https://console.cloud.google.com/auth/audience');
   assert.equal(v.links.client, 'https://console.cloud.google.com/auth/clients/create');
@@ -517,7 +517,7 @@ test('the setup state: both ways through, what is done, the next step, the pages
   assert.equal(v.next.external, 'client');
   assert.equal(v.redirectUris[0].state, 'missing');
   assert.equal(v.links.clients, 'https://console.cloud.google.com/auth/clients?project=123456789012');
-  assert.equal(v.links.apis, `https://console.cloud.google.com/flows/enableapi?apiid=${'gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com'}&project=123456789012`);
+  assert.equal(v.links.apis, `https://console.cloud.google.com/flows/enableapi?apiid=${'gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com,drive.googleapis.com,sheets.googleapis.com'}&project=123456789012`);
   // added: linking is next; an account in Testing leaves "publish" undone; a disabled API leaves "apis" undone
   st.google.client.redirects[CALLBACK] = 'ok';
   assert.equal(googleSetup(st, CALLBACK).next.external, 'apis');

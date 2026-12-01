@@ -18,6 +18,7 @@ Its two Google skills call the `google-actions` service instead, which offers:
 | create a calendar event | `google-actions` | guests are refused unless `GOOGLE_ACTIONS_INVITES=on`, because Google mails every guest an invitation — a way for a manipulated assistant to send text to an address of its choice. A Google Meet link is attached unless the skill passes `--no-meet` |
 | create a mail draft | `google-actions` | not sent. A reply can go into the original thread (`--thread-id`, `--in-reply-to`) |
 | send a mail draft | `google-actions` | refused unless `GOOGLE_ACTIONS_SEND=on`. Takes only the id of a draft that already exists, so nothing is composed and sent in one step; the skill sends only when you ask it to send that message |
+| find Drive files by name; a Sheet tab as CSV or a Doc as text | `google-actions` | read-only (`drive.readonly`, `spreadsheets.readonly`), and only for an account the owner allowed in the app (below), which sets `GOOGLE_DRIVE_READ_<LABEL>=on`; at most 1 MB of text |
 | one Gmail, Calendar or People API call | `gmail` | passes the `gmail` skill's own gate: only those three API hosts (matched exactly, so a token cannot be sent elsewhere), and never send, import, insert or permanent delete. Calendar writes are refused here (use the event operation). `GOOGLE_MAIL_TOOL=off` removes this operation |
 
 No operation returns a token. What the last row means in practice: **with the `gmail` skill
@@ -46,10 +47,24 @@ It ends with a live check per account (Google takes the token; Gmail, Calendar a
 says how to fix what does not (a disabled API opens the console page that turns it on). The API: suslik/docs/API.md
 "Google setup".
 
+## Drive and Sheets (read-only), from the apps
+
+**Settings ▸ Connections ▸ Google Drive and Sheets** (listed once the Google client is saved) ▸ **Allow with Google**
+opens Google's page in the browser. It asks only for read-only Drive and Sheets, added to what the account already
+allows (incremental consent, `include_granted_scopes`), so mail and calendar keep working. The answer goes to the
+same `…/api/v1/connect/google/callback` the client already has; the server stores the account's new refresh token
+and sets `GOOGLE_DRIVE_READ_<LABEL>=on`, and google-actions restarts with both. Picking an account that is not linked
+yet links it. The first time, the page's link turns the Drive and Sheets APIs on in the Google Cloud project.
+
+**Remove** on that page clears `GOOGLE_DRIVE_READ_<LABEL>`: google-actions refuses Drive and Sheets for the account
+from then on. Google still lists the grant at myaccount.google.com/permissions; removing it there ends the whole link.
+
+The assistant, when it lacks this access, says so and links `suslik://settings/ext-google-drive`.
+
 ## One-time setup in Google Cloud
 
 1. https://console.cloud.google.com/projectcreate > create a project.
-2. https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com
+2. https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com,drive.googleapis.com,sheets.googleapis.com
    enables **Gmail API**, **Google Calendar API** and **People API** at once.
 3. Google Auth Platform (https://console.cloud.google.com/auth/overview) > **Get started**: app name and your
    address, Audience **External**, contact address, agree.

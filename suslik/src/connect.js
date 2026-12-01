@@ -139,7 +139,7 @@ export function shapeLogin (l) {
 // step opens. Kept here, not in the apps, so a page Google moves is fixed with a server update. `project`: the client's
 // project number, once the client is known (the console then opens that project instead of asking).
 const CONSOLE = 'https://console.cloud.google.com';
-const API_IDS = 'gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com';
+const API_IDS = 'gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com,drive.googleapis.com,sheets.googleapis.com';
 export function googleLinks (project = '', clientType = 'web') {
   const p = /^[0-9]{4,20}$/.test(project) ? `project=${project}` : '';
   const q = (u, sep = '?') => (p ? `${u}${sep}${p}` : u);

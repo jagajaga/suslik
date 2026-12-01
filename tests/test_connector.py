@@ -1232,3 +1232,157 @@ def test_the_whole_google_setup_over_http_against_a_fake_google(host, conn, monk
 
 
 TOKEN_FOR_E2E = "t" * 40
+
+
+# -- Drive and Sheets, read-only, from the apps (DRIVE_ID) ----------------------------------------------------------
+
+OAUTH_CALLBACK = CALLBACK.replace("/google/callback", "/oauth/callback")       # what the gateway sends for oauth2 ways
+
+
+def drive_google(scope_extra, email="ann@gmail.com"):
+    fake = FakeGoogle({"refresh_token": "1//wider", "id_token": id_token(email),
+                       "scope": f"openid email {G}gmail.readonly {G}calendar.readonly {G}contacts.readonly {scope_extra}"})
+    fake.DRIVE_SCOPES = C._load("gl2", "scripts/google-link.py").DRIVE_SCOPES
+    return fake
+
+
+def linked(host):
+    host._secrets = {"GOOGLE_OAUTH_CLIENT_ID": CID, "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-sec", "GOOGLE_REFRESH_TOKEN_HOME": "1//old"}
+    host._settings.update({"MODULES": "suslik,gmail,calendar", "GMAIL_ACCOUNTS": "home=ann@gmail.com"})
+
+
+def test_drive_is_a_row_in_both_lists_the_installed_apps_draw(host, conn):
+    linked(host)
+    st = conn.state()
+    ext = next(e for e in st["extensions"] if e["id"] == "google-drive")
+    more = next(c for c in st["more"]["connectors"] if c["id"] == "google-drive")
+    assert ext["signin"]["ways"][0]["kind"] == "oauth2" and ext["actions"] == ["signin"] and ext["state"] == "off"
+    assert more["auth"][0]["kind"] == "oauth2" and more["multiple"] is True and more["state"] == "off"
+    assert more["kind"] == "form" and more["source"] == "catalog"              # the gateway's shapeConnector keeps it
+    assert "drive.googleapis.com,sheets.googleapis.com&project=123456789012" in ext["link"]["url"]
+    assert "Read-only" in ext["blurb"] and conn.drive_ext() == ext
+    with_shown = conn.with_shown({"extensions": [], "accounts": [], "destinations": []})
+    assert [e["id"] for e in with_shown["extensions"]][:1] == ["google-drive"]
+
+
+def test_allow_with_google_adds_drive_and_sheets_to_the_linked_account(host, conn):
+    linked(host)
+    fake = drive_google(f"{G}drive.readonly {G}spreadsheets.readonly")
+    conn._gl = fake
+    row = conn.drive_route("POST", "ext", ["signin"], {"way": "oauth2", "redirect": OAUTH_CALLBACK}, {})
+    url = row["signin"]["login"]["url"]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert q["redirect_uri"] == [CALLBACK], "Google answers to the address the owner's client already has"
+    assert set(q["scope"][0].split()) == {"openid", "email", G + "drive.readonly", G + "spreadsheets.readonly"}
+    assert q["include_granted_scopes"] == ["true"] and q["access_type"] == ["offline"] and q["login_hint"] == ["ann@gmail.com"]
+    assert conn.drive_ext()["state"] == "connecting" and conn.drive_ext()["signin"]["login"]["state"] == "open_url"
+    conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.login("google")["state"] == "done", conn.login("google")
+    assert host._secrets["GOOGLE_REFRESH_TOKEN_HOME"] == "1//wider" and host._secrets["GOOGLE_DRIVE_READ_HOME"] == "on"
+    assert any("stack-init.py" in " ".join(a) for a in host.ran), "google-actions gets the new token and the gate"
+    ext = conn.drive_ext()
+    assert ext["state"] == "connected" and ext["accounts"] == [{"label": "home", "name": "ann@gmail.com · Drive and Sheets, read-only"}]
+    a = conn.state()["google"]["accounts"][0]
+    assert a["parts"] == ["gmail", "calendar", "contacts"], "what the account allowed before is kept, and the apps' parts stay three"
+    assert conn.drive_more()["accounts"] == ext["accounts"] and conn.drive_more()["state"] == "connected"
+
+
+def test_removing_drive_clears_the_gate_and_keeps_the_link(host, conn):
+    linked(host)
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    assert conn.drive_ext()["state"] == "connected"
+    out = conn.drive_route("DELETE", "ext", ["accounts", "home"], {}, {})
+    assert "GOOGLE_DRIVE_READ_HOME" not in host._secrets and host._secrets["GOOGLE_REFRESH_TOKEN_HOME"] == "1//old"
+    assert out["state"] == "off" and out["accounts"] == []
+    with pytest.raises(C.Refused):
+        conn.drive_route("DELETE", "ext", ["accounts", "home"], {}, {})
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"                     # the Mac's Disconnect (more, ?account=)
+    assert conn.drive_route("DELETE", "more", [], {}, {"account": "home"})["state"] == "off"
+    assert "GOOGLE_DRIVE_READ_HOME" not in host._secrets
+
+
+def test_drive_unticked_or_cancelled_changes_nothing(host, conn):
+    linked(host)
+    conn._gl = drive_google("")
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    st = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    conn.give("google", {"state": st, "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.login("google")["state"] == "failed" and "unticked" in conn.login("google")["message"]
+    assert host._secrets["GOOGLE_REFRESH_TOKEN_HOME"] == "1//old" and "GOOGLE_DRIVE_READ_HOME" not in host._secrets
+    assert conn.drive_ext()["state"] == "failed"
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    st = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    assert conn.give("google", {"state": st, "error": "access_denied"})["state"] == "failed"
+    assert "nothing changed" in conn.drive_ext()["detail"]
+
+
+def test_drive_for_an_account_not_linked_yet_links_it(host, conn):
+    linked(host)
+    conn._gl = drive_google(f"{G}spreadsheets.readonly", email="bo.k@work.example")
+    url = conn.drive_route("POST", "oauth", [], {"redirect": OAUTH_CALLBACK}, {})["url"]
+    st = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    conn.give("google", {"state": st, "code": "4/abcdefghijkl"})
+    wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
+    assert conn.login("google")["message"] == "Sheets allowed for bo.k@work.example"
+    assert host._secrets["GOOGLE_REFRESH_TOKEN_BO_K"] == "1//wider" and host._secrets["GOOGLE_DRIVE_READ_BO_K"] == "on"
+    assert "bo_k=bo.k@work.example" in host._settings["GMAIL_ACCOUNTS"]
+    assert [a["name"] for a in conn.drive_ext()["accounts"]] == ["bo.k@work.example · Sheets, read-only"]
+
+
+def test_drive_needs_the_google_setup_and_this_servers_callback(host, conn):
+    st = conn.state()
+    assert not any(e["id"] == "google-drive" for e in st["extensions"] + st["more"]["connectors"]), "listed once Google is set up"
+    with pytest.raises(C.Refused) as e:
+        conn.drive_start(OAUTH_CALLBACK)
+    assert e.value.code == "needs_keys" and "Settings ▸ Connections ▸ Google" in str(e.value)
+    assert conn.drive_ext()["state"] == "off" and "Set up Google first" in conn.drive_ext()["detail"]
+    linked(host)
+    for bad in ("", "https://evil.example/x", "http://203-0-113-7.sslip.io/api/v1/connect/oauth/callback",
+                OAUTH_CALLBACK + "?x=1"):
+        with pytest.raises(C.Refused):
+            conn.drive_start(bad)
+
+
+def test_drive_says_where_to_add_a_missing_redirect_address(host, conn):
+    linked(host)
+    host.probe_answers = [(CALLBACK, (302, auth_error("redirect_uri_mismatch")))]
+    with pytest.raises(C.Refused) as e:
+        conn.drive_start(OAUTH_CALLBACK)
+    assert e.value.code == "redirect_missing" and "Settings ▸ Connections ▸ Google" in str(e.value)
+    assert conn.state()["google"]["client"]["redirects"][CALLBACK] == "missing", "the Google page shows what to add"
+    assert "google" not in conn.logins
+
+
+def test_drive_routes_over_http(host, conn):
+    from http.server import ThreadingHTTPServer
+    linked(host)
+    host._secrets["GOOGLE_DRIVE_READ_HOME"] = "on"
+    conn._gl = drive_google(f"{G}drive.readonly")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": "Bearer t0ken", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        assert call("GET", "/v1/ext/google-drive")[1]["state"] == "connected"
+        assert any(e["id"] == "google-drive" for e in call("GET", "/v1/ext")[1]["extensions"])
+        assert any(c["id"] == "google-drive" for c in call("GET", "/v1/connectors")[1]["connectors"])
+        status, out = call("POST", "/v1/connectors/google-drive/oauth", {"device": "d1", "redirect": OAUTH_CALLBACK})
+        assert status == 200 and out["url"].startswith("https://accounts.google.com/")
+        status, out = call("POST", "/v1/ext/google-drive/signin", {"way": "oauth2", "device": "d1", "redirect": OAUTH_CALLBACK})
+        assert status == 200 and out["signin"]["login"]["state"] == "open_url"
+        assert call("DELETE", "/v1/ext/google-drive/signin")[0] == 200
+        status, out = call("DELETE", "/v1/more/google-drive?account=home")
+        assert status == 200 and out["state"] == "off" and "GOOGLE_DRIVE_READ_HOME" not in host._secrets
+        assert call("POST", "/v1/more/google-drive", {"values": {}})[0] == 400
+    finally:
+        srv.shutdown()

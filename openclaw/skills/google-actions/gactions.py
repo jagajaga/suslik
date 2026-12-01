@@ -11,6 +11,13 @@ draft that already exists (never a one-shot compose and send):
                                                         --thread-id / --in-reply-to put it in a thread
   * send    --account … --draft-id …                  — SEND a draft that already exists, and
                                                         only when GOOGLE_ACTIONS_SEND=on
+  * drive-find   --account … [--name …] [--kind sheet|doc|any] [--limit N]
+                                                      — READ: find files in Drive by name
+  * drive-export --account … --file-id … [--sheet …]  — READ: a Sheet as CSV (one tab), a Doc as text
+
+Drive and Sheets are read-only (drive.readonly, spreadsheets.readonly) and only for an account the
+owner allowed them for in the app (Settings ▸ Connections ▸ Google Drive and Sheets), which sets
+GOOGLE_DRIVE_READ_<LABEL>=on.
 
 Drafts by default: `send` is refused unless the owner sets GOOGLE_ACTIONS_SEND=on. Even then it
 only takes the id of a draft Gmail already has, so the assistant cannot make up a message and
@@ -40,10 +47,23 @@ from email.message import EmailMessage
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CAL_API = "https://www.googleapis.com/calendar/v3"
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
+DRIVE_API = "https://www.googleapis.com/drive/v3"
+SHEETS_API = "https://sheets.googleapis.com/v4"
 TOKEN_PREFIX = "GOOGLE_REFRESH_TOKEN_"
+DRIVE_GATE = "GOOGLE_DRIVE_READ_"
+# Where the owner gives an access the assistant lacks: a page of the Suslik app, never the server.
+DRIVE_PLACE = ("the Suslik app: Settings ▸ Connections ▸ Google Drive and Sheets ▸ Allow with Google "
+               "(suslik://settings/ext-google-drive)")
+LINK_PLACE = "the Suslik app: Settings ▸ Connections ▸ Google ▸ Link account (suslik://settings/google-setup)"
+EXPORT_MAX = 1_000_000                  # characters of a file's text the assistant gets; the rest is cut
+KINDS = {"sheet": "application/vnd.google-apps.spreadsheet", "doc": "application/vnd.google-apps.document"}
 ON = ("on", "1", "true", "yes")
 SEND_OFF = ("sending is switched off here: the draft stays in Gmail for the owner to send. To let the "
             "assistant send drafts, the owner sets GOOGLE_ACTIONS_SEND=on in config/instance.env")
+
+
+def drive_allowed(label: str) -> bool:
+    return os.environ.get(DRIVE_GATE + label.upper(), "off").strip().lower() in ON
 
 
 class ActionError(SystemExit):
@@ -73,7 +93,7 @@ def access_token(label: str) -> str:
     tokens = linked_accounts()
     if label not in tokens:
         fail(f"account '{label}' is not linked (have: {', '.join(sorted(tokens)) or 'none'}). "
-             "Link it in the secrets panel first.")
+             f"The owner links it in {LINK_PLACE}.")
     cid = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
     csec = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
     if not cid or not csec:
@@ -180,6 +200,110 @@ def send_draft(args: argparse.Namespace) -> dict:
             "note": "message sent via Gmail"}
 
 
+def api_get(url: str, tok: str, raw: bool = False):
+    """GET with the account's token: JSON, or text when `raw`. Google's refusals become sentences that say where the
+    owner fixes them (the app, or the console page that turns an API on)."""
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if raw:
+                return r.read(EXPORT_MAX * 4 + 1).decode("utf-8", "replace")
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        body = e.read()[:2000].decode("utf-8", "replace")
+        if e.code == 403 and ("SERVICE_DISABLED" in body or "has not been used" in body or "accessNotConfigured" in body):
+            fail("the Drive or Sheets API is off in the owner's Google Cloud project. The owner turns it on with the "
+                 "link on " + DRIVE_PLACE + ", waits a minute, and asks again")
+        if e.code == 403 and ("insufficient" in body.lower() or "SCOPE" in body):
+            fail("this account was not given Drive and Sheets read access. The owner allows it in " + DRIVE_PLACE)
+        if e.code == 404:
+            fail("no such file, or this account cannot see it")
+        fail(f"HTTP {e.code}: {body[:300]}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"request failed: {e}")
+    raise AssertionError  # unreachable
+
+
+def drive_token(label: str) -> str:
+    if label not in linked_accounts():
+        access_token(label)                       # says the account is not linked and where to link it
+    if not drive_allowed(label):
+        fail(f"Drive and Sheets are not allowed for '{label}'. Tell the owner they can allow read-only access in "
+             f"{DRIVE_PLACE}; nothing on the server needs changing")
+    return access_token(label)
+
+
+def _q(text: str) -> str:
+    """A value inside a Drive query's single quotes."""
+    return text.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def drive_find(args: argparse.Namespace) -> dict:
+    """Files whose name contains `name` (all files when empty), newest first: id, name, kind, modified, link."""
+    name = str(getattr(args, "name", "") or "").strip()
+    kind = getattr(args, "kind", "any") or "any"
+    if kind not in ("any", *KINDS):
+        fail("kind is sheet, doc or any")
+    try:
+        limit = max(1, min(50, int(getattr(args, "limit", 20) or 20)))
+    except (TypeError, ValueError):
+        fail("limit is a number from 1 to 50")
+    if len(name) > 200 or any(ch in name for ch in "\r\n"):
+        fail("name is one line of up to 200 characters")
+    tok = drive_token(args.account)
+    q = ["trashed = false"] + ([f"name contains '{_q(name)}'"] if name else []) + \
+        ([f"mimeType = '{KINDS[kind]}'"] if kind in KINDS else [])
+    params = {"q": " and ".join(q), "pageSize": str(limit), "orderBy": "modifiedTime desc",
+              "fields": "files(id,name,mimeType,modifiedTime,webViewLink)", "supportsAllDrives": "true",
+              "includeItemsFromAllDrives": "true", "corpora": "allDrives"}
+    out = api_get(f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}", tok)
+    kinds = {v: k for k, v in KINDS.items()}
+    return {"files": [{"id": f.get("id"), "name": f.get("name"), "kind": kinds.get(f.get("mimeType"), f.get("mimeType")),
+                       "modified": f.get("modifiedTime"), "link": f.get("webViewLink")} for f in out.get("files") or []]}
+
+
+def _csv(rows: list) -> str:
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    for row in rows:
+        w.writerow(["" if c is None else str(c) for c in row])
+    return buf.getvalue()
+
+
+def drive_export(args: argparse.Namespace) -> dict:
+    """A Sheet as CSV (its first tab, or `sheet`), a Doc as plain text, a text or CSV file as it is. Read-only."""
+    fid = str(getattr(args, "file_id", "") or "")
+    if not fid or not all(c.isalnum() or c in "-_" for c in fid) or len(fid) > 200:
+        fail("file_id is the id drive-find gives (letters, digits, - and _)")
+    sheet = str(getattr(args, "sheet", "") or "")
+    if len(sheet) > 100 or any(ch in sheet for ch in "\r\n"):
+        fail("sheet is a tab's name, one line")
+    tok = drive_token(args.account)
+    meta = api_get(f"{DRIVE_API}/files/{fid}?fields=id,name,mimeType&supportsAllDrives=true", tok)
+    mime = meta.get("mimeType", "")
+    out = {"id": fid, "name": meta.get("name")}
+    if mime == KINDS["sheet"]:
+        info = api_get(f"{SHEETS_API}/spreadsheets/{fid}?fields=sheets.properties.title", tok)
+        tabs = [str((x.get("properties") or {}).get("title") or "") for x in info.get("sheets") or []]
+        tab = sheet or (tabs[0] if tabs else "")
+        if sheet and sheet not in tabs:
+            fail(f"no tab '{sheet}' (tabs: {', '.join(tabs)})")
+        rng = urllib.parse.quote("'" + tab.replace("'", "''") + "'", safe="")
+        values = api_get(f"{SHEETS_API}/spreadsheets/{fid}/values/{rng}?valueRenderOption=FORMATTED_VALUE", tok)
+        text, out["format"], out["tab"], out["tabs"] = _csv(values.get("values") or []), "csv", tab, tabs
+    elif mime == KINDS["doc"]:
+        text, out["format"] = api_get(f"{DRIVE_API}/files/{fid}/export?mimeType=text/plain", tok, raw=True), "text"
+    elif mime.startswith("text/") or mime in ("application/json",):
+        text, out["format"] = api_get(f"{DRIVE_API}/files/{fid}?alt=media&supportsAllDrives=true", tok, raw=True), "text"
+    else:
+        fail(f"this file is {mime or 'of an unknown kind'}; only Sheets, Docs and text files can be read")
+    out["truncated"] = len(text) > EXPORT_MAX
+    out["content"] = text[:EXPORT_MAX]
+    return out
+
+
 def sidecar_base() -> str:
     return (os.environ.get("GOOGLE_SIDECAR_URL") or os.environ.get("GOOGLE_ACTIONS_URL") or "").rstrip("/")
 
@@ -238,18 +362,32 @@ def main() -> None:
     ps = sub.add_parser("send")
     ps.add_argument("--account", required=True)
     ps.add_argument("--draft-id", required=True, dest="draft_id", help="id of an existing Gmail draft")
+    pf = sub.add_parser("drive-find")
+    pf.add_argument("--account", required=True)
+    pf.add_argument("--name", default="", help="part of the file's name; empty lists the newest files")
+    pf.add_argument("--kind", default="any", choices=("any", "sheet", "doc"))
+    pf.add_argument("--limit", default="20")
+    px = sub.add_parser("drive-export")
+    px.add_argument("--account", required=True)
+    px.add_argument("--file-id", required=True, dest="file_id", help="id from drive-find")
+    px.add_argument("--sheet", default="", help="a Sheet's tab (default: the first)")
     args = ap.parse_args()
     if use_sidecar():
         fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
         if args.cmd == "event":
             fields["meet"] = "on" if args.meet else "off"
-        out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(f"/{args.cmd}", fields)
+        path = {"drive-find": "/drive/find", "drive-export": "/drive/export"}.get(args.cmd, f"/{args.cmd}")
+        out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(path, fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
     elif args.cmd == "event":
         out = create_event(args)
     elif args.cmd == "draft":
         out = create_draft(args)
+    elif args.cmd == "drive-find":
+        out = drive_find(args)
+    elif args.cmd == "drive-export":
+        out = drive_export(args)
     else:
         out = send_draft(args)
     print(json.dumps(out, ensure_ascii=False))

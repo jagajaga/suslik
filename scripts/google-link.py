@@ -54,6 +54,9 @@ G = "https://www.googleapis.com/auth/"
 READ_SCOPES = {"gmail": [G + "gmail.readonly"], "calendar": [G + "calendar.readonly"],
                "contacts": [G + "contacts.readonly"]}
 ACTION_SCOPES = {"gmail": [G + "gmail.compose"], "calendar": [G + "calendar.events"]}
+# Read-only Drive and Sheets for the assistant (google-actions' drive-find and drive-export), asked on their own and
+# added to what the account already allows (incremental consent): Settings ▸ Connections ▸ Google Drive and Sheets.
+DRIVE_SCOPES = {"drive": G + "drive.readonly", "sheets": G + "spreadsheets.readonly"}
 SECRETS_ENV = os.path.join(ROOT, "secrets.env")
 INSTANCE_ENV = os.path.join(ROOT, "config", "instance.env")
 
@@ -76,10 +79,14 @@ def scopes_for(only: list[str], actions: bool, triage: bool = False) -> list[str
 
 
 def consent_url(client_id: str, scopes: list[str], state: str, challenge: str, hint: str = "",
-                redirect: str = REDIRECT) -> str:
+                redirect: str = REDIRECT, incremental: bool = False) -> str:
+    """incremental: Google keeps what the account allowed before and adds these, so the new refresh token covers
+    both (include_granted_scopes)."""
     params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
               "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent",
               "state": state, "code_challenge": challenge, "code_challenge_method": "S256"}
+    if incremental:
+        params["include_granted_scopes"] = "true"
     if hint:
         params["login_hint"] = hint
     return AUTH + "?" + urllib.parse.urlencode(params)

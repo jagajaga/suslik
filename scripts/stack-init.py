@@ -77,6 +77,8 @@ SCOPE_SERVICES = {"gateway": ["openclaw-gateway"], "graph": ["graphiti-mcp"], "g
 # first host) also hands them to the gateway, where a prompt-injected assistant with shell
 # access could read them; off by default.
 GOOGLE_KEYS = re.compile(r"^(GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|GOOGLE_REFRESH_TOKEN_[A-Z0-9_]+)$")
+# the app's gate for read-only Drive and Sheets per account (Settings ▸ Connections ▸ Google Drive and Sheets)
+GOOGLE_DRIVE_GATE = re.compile(r"^GOOGLE_DRIVE_READ_[A-Z0-9_]+$")
 # The 64-digit keys of the WhatsApp backups (one shared, or one per phone number). They decrypt
 # the owner's whole WhatsApp history and go to the importer's container only.
 WHATSAPP_KEYS = re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$")
@@ -229,7 +231,7 @@ def scoped(lines: dict[str, str], scope: str, google_in_gateway: bool = False, t
     table = scopes() if table is None else table
     keep = [lines[k] for k in table[scope] if k in lines and lines[k].split("=", 1)[1]]
     if scope == "google" or (scope == "gateway" and google_in_gateway):
-        keep += [line for k, line in sorted(lines.items()) if GOOGLE_KEYS.match(k) and line.split("=", 1)[1]]
+        keep += [line for k, line in sorted(lines.items()) if (GOOGLE_KEYS.match(k) or GOOGLE_DRIVE_GATE.match(k)) and line.split("=", 1)[1]]
     if scope == "whatsapp":
         keep += [line for k, line in sorted(lines.items()) if WHATSAPP_KEYS.match(k) and line.split("=", 1)[1]]
     return keep

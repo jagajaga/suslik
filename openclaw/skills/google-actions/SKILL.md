@@ -1,6 +1,6 @@
 ---
 name: google-actions
-description: "Create Google Calendar events and Gmail drafts; send a reviewed draft only if sending is switched on and the user asks: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма'."
+description: "Create Google Calendar events and Gmail drafts; send a reviewed draft only if sending is switched on and the user asks; find files in Google Drive and read a Google Sheet or Doc (read-only): 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
 user-invocable: true
 metadata:
   {
@@ -11,10 +11,11 @@ metadata:
   }
 ---
 
-# google-actions — create calendar events & gmail drafts
+# google-actions — calendar events, gmail drafts, and reading Drive and Sheets
 
 Use this skill when the user asks to schedule something ("поставь встречу", "add to my
-calendar") or to prepare an email ("draft a reply to…", "напиши черновик письма").
+calendar"), to prepare an email ("draft a reply to…", "напиши черновик письма"), or to look
+at a file in their Google Drive ("read the spreadsheet Anna shared", "что в таблице бюджета").
 
 ## Tools (the ONLY verbs that exist)
 
@@ -27,7 +28,16 @@ python3 {baseDir}/gactions.py event --account personal --title "Coffee with Mish
 python3 {baseDir}/gactions.py draft --account personal --to someone@example.com \
     --subject "…" --body "…" [--cc x@y.z] [--thread-id …] [--in-reply-to '<…>']
 python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID
+python3 {baseDir}/gactions.py drive-find --account personal [--name "budget"] [--kind sheet|doc|any] [--limit 20]
+python3 {baseDir}/gactions.py drive-export --account personal --file-id FILE_ID [--sheet "Tab name"]
 ```
+
+- `drive-find` lists files whose name contains `--name` (newest first), shared ones included:
+  `id`, `name`, `kind`, `modified`, `link`. A docs.google.com link the user pastes has the id
+  in it (`/d/<id>/`): use it directly.
+- `drive-export` gives a Sheet's tab as CSV (the first tab unless `--sheet`; `tabs` lists them
+  all) or a Doc as text. Over 1 MB the content is cut (`truncated: true`). Both are read-only:
+  nothing can be changed, shared or deleted in Drive.
 
 - `--start/--end` accept ISO datetimes; a bare `YYYY-MM-DD` makes an all-day event.
 - Run `accounts` first if unsure which labels are linked.
@@ -37,6 +47,22 @@ python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID
 - `send` dispatches a draft that already exists (the id from `draft`'s output, or one the user
   wrote); it never composes. It works only when the owner has switched sending on
   (`GOOGLE_ACTIONS_SEND=on`); otherwise it is refused, and the draft stays for the user to send.
+
+## When an access is missing: send the user to the app, never to the server
+
+The owner grants every Google access in the Suslik app. Nothing about it needs the server, a
+panel, a terminal or a code change, so never tell the user it does.
+
+- `drive-find`/`drive-export` refused with "Drive and Sheets are not allowed" (or "not given
+  Drive and Sheets read access"): say that you need read-only Drive access and give the place
+  as a link: **Settings ▸ Connections ▸ Google Drive and Sheets ▸ Allow with Google**
+  ([open it](suslik://settings/ext-google-drive)). Google then asks which account and to tick
+  Drive and Sheets. Ask them to tell you when it is done, then try again.
+- "the Drive or Sheets API is off": the same page has a link that turns both APIs on in their
+  Google Cloud project; after that, wait a minute and try again.
+- "account … is not linked", or an event or draft refused for missing access: **Settings ▸
+  Connections ▸ Google ▸ Link account** ([open it](suslik://settings/google-setup)).
+- To take Drive access away: the same Google Drive and Sheets page, the account's Remove.
 
 ## Rules
 

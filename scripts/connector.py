@@ -173,6 +173,19 @@ GOOGLE_APIS = (
     ("contacts", "people.googleapis.com",
      "https://people.googleapis.com/v1/people/me/connections?personFields=names&pageSize=1"),
 )
+# Read-only Drive and Sheets for the assistant, added to a linked account from the apps: one extension row in both lists
+# the installed apps draw (extensions[] and more.connectors[]), whose oauth2 sign-in asks Google for these two scopes
+# on top of what the account allows (docs/modules/google.md "Drive and Sheets"). GOOGLE_DRIVE_READ_<LABEL>=on in
+# secrets.env is the gate google-actions checks; removing the access clears it.
+DRIVE_ID = "google-drive"
+DRIVE_GATE = "GOOGLE_DRIVE_READ_"
+DRIVE_APIS = "drive.googleapis.com,sheets.googleapis.com"
+DRIVE_TITLE = "Google Drive and Sheets"
+DRIVE_BLURB = ("Lets the assistant find files in your Google Drive and read Sheets and Docs. Read-only: it can't change, "
+               "share or delete anything.")
+DRIVE_STEPS = ["Press Allow with Google and choose the Google account (the linked one, or another).",
+               "On Google's page tick Drive and Sheets, then Continue.",
+               "The first time, also turn on the Drive and Sheets APIs with the link below, so Google answers."]
 EMBEDDED_SETUP = "https://accounts.google.com/EmbeddedSetup"
 GOOGLE_STATE_S = 600
 LOGIN_TIMEOUT_S = 15 * 60
@@ -778,6 +791,8 @@ class Connector:
         session = self._telegram_session()
         token = self._whatsapp_token()
         more = self.more.state()
+        ext = self.extensions(more["connectors"])
+        more = self.with_drive(more)
         return {
             "keys": keys, "catalog": catalog(settings),
             "modules": csv(settings.get("MODULES", "")),
@@ -790,7 +805,7 @@ class Connector:
                     "username": settings.get("TELEGRAM_BOT_USERNAME", "")},
             "tailnet": {"state": self.tailnet_state()},
             "more": more,
-            **self.extensions(more["connectors"]),
+            **ext,
         }
 
     def extensions(self, rows: list[dict] | None = None) -> dict:
@@ -890,8 +905,23 @@ class Connector:
                 "on": on, "needs": [], "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [],
                 "memory": None, "backup": None, "settings": [], "actions": []}
 
+    def with_drive(self, more: dict) -> dict:
+        """`more` with the Drive and Sheets row after its connectors, or as it was when the row cannot be made."""
+        try:
+            if not self.drive_shown():
+                return more
+            return {**more, "connectors": [*more.get("connectors", []), self.drive_more()]}
+        except Exception as e:  # noqa: BLE001 - the list without it
+            self.log(f"google drive: no row ({e.__class__.__name__})")
+            return more
+
     def with_shown(self, out: dict) -> dict:
         """The overview with these rows after its own, or exactly as it was when they cannot be added."""
+        try:
+            if self.drive_shown():
+                out = {**out, "extensions": [*out["extensions"], self.drive_ext()]}
+        except Exception as e:  # noqa: BLE001 - the overview without it
+            self.log(f"google drive: no row ({e.__class__.__name__})")
         try:
             rows = self._shown_rows(self._shown().values())
             return {**out, "extensions": [*out["extensions"], *rows]} if rows else out
@@ -1316,6 +1346,12 @@ class Connector:
         state, verifier = pysecrets.token_urlsafe(24), pysecrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         self.google_pending[state] = {"label": label, "verifier": verifier, "redirect": redirect, "at": now, "ask": ask}
+        if ask.get("drive"):
+            # only the two read-only scopes; Google adds them to what the account allowed before
+            url = gl.consent_url(client_id, ["openid", "email", *gl.DRIVE_SCOPES.values()], state, challenge,
+                                 hint=ask.get("hint", ""), redirect=redirect, incremental=True)
+            return self._set_login("google", state="open_url", url=url, drive=True,
+                                   message="Choose your Google account, tick Drive and Sheets, then come back")
         url = gl.consent_url(client_id, gl.scopes_for(ask["parts"], ask["actions"], ask["triage"]), state, challenge,
                              redirect=redirect)
         return self._set_login("google", state="open_url", url=url, message="Approve in your browser, then come back")
@@ -1329,8 +1365,13 @@ class Connector:
 
     def _google_refused(self, state: str, error: str) -> dict:
         """Google's page answered with an error (he pressed Cancel): ends that sign-in, and only that one."""
-        if not self._google_pending(state):
+        pend = self._google_pending(state)
+        if not pend:
             raise Refused(409, "wrong_state", "This Google answer is old or was used; connect again")
+        if pend.get("ask", {}).get("drive"):
+            return self._set_login("google", state="failed", drive=True, message=(
+                "Google was not allowed to share Drive or Sheets; nothing changed" if error == "access_denied"
+                else f"Google answered {error[:40]}; nothing changed"))
         return self._set_login("google", state="failed", message=(
             "Google was not allowed to share the account; nothing was linked" if error == "access_denied"
             else f"Google answered {error[:40]}; nothing was linked"))
@@ -1341,7 +1382,9 @@ class Connector:
             raise Refused(409, "wrong_state", "This Google answer is old or was used; connect again")
         if not re.fullmatch(r"[A-Za-z0-9/._~-]{10,512}", code):
             raise Refused(400, "bad_request", "That is not a Google code")
-        self._set_login("google", state="waiting", message="Linking your Google account…")
+        drive = bool(pend.get("ask", {}).get("drive"))
+        self._set_login("google", state="waiting", drive=drive,
+                        message="Adding Drive and Sheets…" if drive else "Linking your Google account…")
         threading.Thread(target=self._guard, args=("google", lambda ev: self._google_finish(pend, code), threading.Event()),
                          daemon=True).start()
         return self.login("google")
@@ -1362,6 +1405,8 @@ class Connector:
             return
         address = gl.email_of(tokens.get("id_token", ""))
         label = pend["label"]
+        if pend.get("ask", {}).get("drive"):
+            return self._drive_finish(tokens, refresh, address)
         self.host.set_secrets({f"GOOGLE_REFRESH_TOKEN_{label.upper()}": refresh})
         # what Google granted (the consent screen lets him untick a part), and whether the app is still in Testing:
         # Google then ends the refresh token after 7 days and says so in refresh_token_expires_in
@@ -1404,6 +1449,200 @@ class Connector:
                 self.switch("google", True, then=done)
             except Refused as e:
                 done(False, str(e))
+
+    # -- Drive and Sheets, read-only (DRIVE_ID): one more access on a linked account, granted and removed in the apps
+    def _drive_failed(self, message: str) -> None:
+        self._set_login("google", state="failed", drive=True, message=message)
+
+    def _drive_finish(self, tokens: dict, refresh: str, address: str) -> None:
+        """Google's answer to "Allow with Google": the account it was given for (the linked one with that address, or
+        a new one), its new refresh token (it covers what the account allowed before too) and the gate. Nothing changes
+        when Google allowed neither Drive nor Sheets."""
+        gl = self.google_link()
+        granted = set(str(tokens.get("scope") or "").split())
+        got = [k for k, scope in gl.DRIVE_SCOPES.items() if scope in granted]
+        if not got:
+            return self._drive_failed("Google did not allow Drive or Sheets (both were unticked); nothing changed")
+        if not address:
+            return self._drive_failed("Google did not say which account this is; nothing changed. Try again")
+        accounts = self._google_accounts()
+        label = next((a["label"] for a in accounts if a["email"].lower() == address.lower()), "")
+        new = not label
+        if new:
+            base = (re.sub(r"[^a-z0-9_]", "_", address.split("@")[0].lower()).strip("_") or "google")
+            base = base if base[0].isalpha() else "g" + base
+            taken = {a["label"] for a in accounts}
+            label = next(c for c in [base[:16]] + [f"{base[:13]}_{i}" for i in range(2, 100)] if c not in taken)
+        G = "https://www.googleapis.com/auth/"
+        self.host.set_secrets({f"GOOGLE_REFRESH_TOKEN_{label.upper()}": refresh, DRIVE_GATE + label.upper(): "on"})
+        meta = self._google_meta()
+        note = meta["accounts"].get(label) if isinstance(meta["accounts"].get(label), dict) else {}
+        parts = [p for p in GOOGLE_SCOPES if set(gl.scopes_for([p], False)[2:]) & granted
+                 or (p == "gmail" and {G + "gmail.compose", G + "gmail.modify"} & granted)
+                 or (p == "calendar" and G + "calendar.events" in granted)]
+        meta["accounts"][label] = {**note, "parts": parts, "drive": got,
+                                   "actions": bool({G + "gmail.compose", G + "calendar.events"} & granted),
+                                   "triage": G + "gmail.modify" in granted,
+                                   "linkedAt": int(note.get("linkedAt") or self.host.now())}
+        self._save_google_meta(meta)
+        if new:
+            s = self.host.settings()
+            updates = {"GMAIL_ACCOUNTS": gl.add_account(s.get("GMAIL_ACCOUNTS", ""), label, address)}
+            if not s.get("GOOGLE_PRIMARY_ACCOUNT"):
+                updates["GOOGLE_PRIMARY_ACCOUNT"] = label
+            self.host.set_settings(updates)
+        self.log(f"google account {label}: drive read allowed")
+        ok, message = self.restart_for_keys()
+        what = " and ".join(k.capitalize() for k in got)
+        self._set_login("google", state="done" if ok else "failed", drive=True,
+                        message=f"{what} allowed for {address}" if ok else message)
+
+    def _drive_accounts(self, have: dict | None = None) -> list[dict]:
+        """The linked accounts the gate lets google-actions read Drive and Sheets for, as the apps list accounts."""
+        have = have if have is not None else self.host.secrets()
+        notes = self._google_meta()["accounts"]
+        out = []
+        for a in self._google_accounts():
+            if str(have.get(DRIVE_GATE + a["label"].upper(), "")).lower() != "on":
+                continue
+            n = notes.get(a["label"]) if isinstance(notes.get(a["label"]), dict) else {}
+            got = [k for k in n.get("drive", ["drive", "sheets"]) if k in ("drive", "sheets")] or ["drive", "sheets"]
+            what = " and ".join(k.capitalize() for k in got)
+            out.append({"label": a["label"], "name": f"{a['email'] or a['label']} · {what}, read-only"})
+        return out
+
+    def drive_shown(self) -> bool:
+        """Its rows are listed once Google is set up (the OAuth client is saved): before that it could not work."""
+        return bool(self.host.secrets().get("GOOGLE_OAUTH_CLIENT_ID"))
+
+    def _drive_view(self) -> dict:
+        """What both rows say: on (an account has the access), the state and its sentence, the sign-in shown, the
+        console link that turns the two APIs on (Google refuses the calls until they are)."""
+        have = self.host.secrets()
+        accounts = self._drive_accounts(have)
+        with self.lock:
+            login = dict(self.logins.get("google") or {})
+        login = login if login.get("drive") else {}
+        m = CLIENT_ID_RE.match(have.get("GOOGLE_OAUTH_CLIENT_ID", ""))
+        link = {"title": "Turn on the Drive and Sheets APIs in Google Cloud",
+                "url": f"https://console.cloud.google.com/flows/enableapi?apiid={DRIVE_APIS}"
+                       + (f"&project={m.group(1)}" if m else "")}
+        if not (have.get("GOOGLE_OAUTH_CLIENT_ID") and have.get("GOOGLE_OAUTH_CLIENT_SECRET")):
+            state, detail = "off", "Set up Google first: Settings ▸ Connections ▸ Google."
+        elif login.get("state") in ("open_url", "waiting"):
+            state, detail = "connecting", login.get("message", "")
+        elif login.get("state") == "failed":
+            state, detail = "failed", login.get("message", "")
+        elif accounts:
+            state, detail = "connected", "The assistant can read Drive and Sheets of the accounts below."
+        else:
+            state, detail = "off", "Not allowed for any account yet."
+        return {"state": state, "detail": detail, "accounts": accounts, "login": login, "link": link}
+
+    def drive_ext(self) -> dict:
+        """Its row in extensions[] (the one extension standard's shape; Android draws it)."""
+        v = self._drive_view()
+        login = None
+        if v["login"].get("state") == "open_url" and v["login"].get("url"):
+            login = {"kind": "oauth2", "state": "open_url", "detail": v["login"].get("message", ""), "fields": [],
+                     "url": v["login"]["url"]}
+        return {"id": DRIVE_ID, "title": DRIVE_TITLE, "blurb": DRIVE_BLURB, "icon": {"sf": "doc.text.magnifyingglass", "material": "storage"},
+                "reads": "Reads file names, Sheets and Docs you ask about; changes nothing in your Drive.",
+                "link": v["link"], "source": "builtin", "account": None, "order": 65, "facets": ["tools"],
+                "state": v["state"], "detail": v["detail"], "on": bool(v["accounts"]), "needs": [],
+                "signin": {"ways": [{"kind": "oauth2", "label": "Allow with Google", "steps": DRIVE_STEPS, "fields": []}],
+                           "login": login},
+                "accounts": v["accounts"], "stores": [], "runs": [], "memory": None, "backup": None, "settings": [],
+                "actions": ["signin"]}
+
+    def drive_more(self) -> dict:
+        """Its row in more.connectors[] (the Mac and iPhone draw it): a catalog connector with an oauth2 way."""
+        v = self._drive_view()
+        state = {"connecting": "waiting"}.get(v["state"], v["state"])
+        return {"id": DRIVE_ID, "title": DRIVE_TITLE, "blurb": DRIVE_BLURB,
+                "reads": "Reads file names, Sheets and Docs you ask about; changes nothing in your Drive.",
+                "kind": "form", "state": state, "detail": v["detail"], "accounts": v["accounts"], "multiple": True,
+                "fields": [], "steps": list(DRIVE_STEPS), "link": v["link"], "needsKeys": [], "source": "catalog",
+                "auth": [{"kind": "oauth2", "label": "Allow with Google", "steps": list(DRIVE_STEPS)}],
+                "on": bool(v["accounts"]), "memory": None, "lastRun": None, "needsSignin": False}
+
+    def drive_start(self, redirect: str) -> dict:
+        """"Allow with Google": Google's consent for read-only Drive and Sheets, answered to the Google callback (the
+        address the owner's client already has; the gateway sends its generic one, on the same origin)."""
+        have = self.host.secrets()
+        if not (have.get("GOOGLE_OAUTH_CLIENT_ID") and have.get("GOOGLE_OAUTH_CLIENT_SECRET")):
+            raise Refused(400, "needs_keys", "Set up Google first: Settings ▸ Connections ▸ Google",
+                          needs=[k for k in ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET") if not have.get(k)])
+        callback = re.sub(r"/api/v1/connect/oauth/callback$", "/api/v1/connect/google/callback", str(redirect or ""))
+        if not callback.endswith("/api/v1/connect/google/callback") or not CALLBACK_RE.match(callback):
+            raise Refused(400, "no_callback", "This server has no public https address Google could answer to")
+        if self._redirect_state(have["GOOGLE_OAUTH_CLIENT_ID"], callback) == "missing":
+            self.check_redirects(callback)               # the Google page then shows the address and how to add it
+            raise Refused(400, "redirect_missing", "Google doesn't accept this server's address yet. Open Settings ▸ "
+                          "Connections ▸ Google: it shows the address to add to your Google client, then try again")
+        if self._running("google"):
+            self.cancel_login("google")
+        accounts = self._google_accounts()
+        hint = accounts[0]["email"] if len(accounts) == 1 else ""
+        return self._google_start("", callback, have["GOOGLE_OAUTH_CLIENT_ID"], {"drive": True, "hint": hint})
+
+    def drive_remove(self, label: str) -> None:
+        """Takes the access away: google-actions refuses Drive and Sheets for that account from its restart on. Google
+        itself still lists the grant until he removes it at myaccount.google.com/permissions (that would end the
+        whole link, mail and calendar too)."""
+        if label not in {a["label"] for a in self._drive_accounts()}:
+            raise Refused(404, "unknown", "No such account")
+        self.host.set_secrets({DRIVE_GATE + label.upper(): None})
+        meta = self._google_meta()
+        if isinstance(meta["accounts"].get(label), dict):
+            meta["accounts"][label].pop("drive", None)
+            self._save_google_meta(meta)
+        with self.lock:
+            if (self.logins.get("google") or {}).get("drive"):
+                self.logins.pop("google", None)
+        self.log(f"google account {label}: drive read removed")
+        ok, message = self.restart_for_keys()
+        if not ok:
+            raise Refused(502, "connector_error", message)
+
+    def drive_route(self, method: str, kind: str, rest: list[str], body: dict, query: dict) -> dict | None:
+        """/v1/ext/google-drive/..., /v1/connectors/google-drive/oauth and /v1/more/google-drive: its answers, or None
+        when the path is not one of its own."""
+        if kind == "ext":
+            if rest == [] and method == "GET":
+                return self.drive_ext()
+            if rest == ["signin"] and method == "POST":
+                if body.get("way") != "oauth2":
+                    raise Refused(400, "bad_request", "Its way in is oauth2")
+                out = self.drive_start(str(body.get("redirect") or ""))
+                row = self.drive_ext()
+                row["signin"]["login"] = {"kind": "oauth2", "state": "open_url", "detail": out.get("message", ""),
+                                          "fields": [], "url": out.get("url", "")}
+                return row
+            if rest == ["signin"] and method == "GET":
+                return self.drive_ext()["signin"]
+            if rest == ["signin"] and method == "DELETE":
+                if self._running("google") and (self.logins.get("google") or {}).get("drive"):
+                    self.cancel_login("google")
+                return self.drive_ext()["signin"]
+            if len(rest) == 2 and rest[0] == "accounts" and method == "DELETE":
+                self.drive_remove(urllib.parse.unquote(rest[1]))
+                return self.drive_ext()
+            if rest == [] and method == "PUT" and body.get("on") is False:
+                for a in self._drive_accounts():
+                    self.drive_remove(a["label"])
+                return self.drive_ext()
+            raise Refused(400, "bad_request", "Google Drive and Sheets is allowed or removed per account")
+        if kind == "oauth" and method == "POST":
+            return {"url": self.drive_start(str(body.get("redirect") or "")).get("url", "")}
+        if kind == "more" and method == "DELETE":
+            labels = [query["account"]] if query.get("account") else [a["label"] for a in self._drive_accounts()]
+            for label in labels:
+                self.drive_remove(label)
+            return self.drive_more()
+        if kind == "more":
+            raise Refused(400, "bad_request", "Use Allow with Google")
+        return None
 
     # the guided setup (Settings ▸ Connections ▸ Google): the client, its redirect addresses, the live check
     def set_client(self, rid: str, body: dict) -> dict:
@@ -1776,7 +2015,9 @@ def make_handler(conn: Connector, token: callable):
             """/v1/connectors/...: the registry's routes; bodies are checked here, the registry checks the rest."""
             reg = conn.more.registry
             if method == "GET" and not rest:
-                return conn.more.state()
+                return conn.with_drive(conn.more.state())
+            if rest[:1] == [DRIVE_ID] and rest[1:] == ["oauth"]:
+                return conn.drive_route(method, "oauth", [], self._body(), {})
             if rest[:1] == ["proposals"]:
                 if method == "POST" and len(rest) == 1:
                     b = self._body()
@@ -1828,6 +2069,8 @@ def make_handler(conn: Connector, token: callable):
         def _ext(self, method: str, rest: list[str]) -> dict:
             """/v1/ext/...: the one extension standard's routes (scripts/extension_api.py checks the rest)."""
             ext = conn.ext
+            if rest[:1] == [DRIVE_ID]:
+                return conn.drive_route(method, "ext", rest[1:], self._body() if method in ("POST", "PUT") else {}, {})
             shown = conn.shown_ext(method, rest)
             if shown is not None:
                 return shown
@@ -1897,6 +2140,9 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.login(c))
                     if len(parts) == 3 and method == "DELETE":
                         return self._send(200, conn.cancel_login(c))
+                if parts[:2] == ["v1", "more"] and len(parts) == 3 and parts[2] == DRIVE_ID:
+                    query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
+                    return self._send(200, conn.drive_route(method, "more", [], {}, query))
                 if parts[:2] == ["v1", "more"] and len(parts) == 3:
                     if method == "POST":
                         return self._send(200, conn.more.connect(parts[2], self._body().get("values")))

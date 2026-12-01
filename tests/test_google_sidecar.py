@@ -352,3 +352,96 @@ def test_only_the_contacts_network_is_a_contacts_caller(monkeypatch):
     assert not side.contacts_caller("not-an-address")
     monkeypatch.delenv("GOOGLE_ACTIONS_CONTACTS_NET")
     assert not side.contacts_caller("10.213.7.20")
+
+
+# ── Drive and Sheets, read-only, behind the app's gate (GOOGLE_DRIVE_READ_<LABEL>) ──────────────────────────────
+@pytest.fixture
+def drive(google, monkeypatch):
+    """The gate on for `personal`, and a stand-in for the Drive and Sheets APIs that records each GET."""
+    gets = []
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+    sheet, doc = "application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.document"
+
+    def get(url, tok, raw=False):
+        gets.append(url)
+        if "/files?" in url:
+            return {"files": [{"id": "s1", "name": "Budget", "mimeType": sheet, "modifiedTime": "2026-11-30T10:00:00Z",
+                               "webViewLink": "https://docs.google.com/spreadsheets/d/s1"}]}
+        if url.endswith("fields=id,name,mimeType&supportsAllDrives=true"):
+            fid = url.split("/files/")[1].split("?")[0]
+            return {"id": fid, "name": fid, "mimeType": {"s1": sheet, "d1": doc, "p1": "application/pdf"}[fid]}
+        if url.endswith("?fields=sheets.properties.title"):
+            return {"sheets": [{"properties": {"title": "Q1"}}, {"properties": {"title": "Q 2's"}}]}
+        if "/values/" in url:
+            return {"values": [["Item", "Cost"], ["Rent, flat", "1000"], ["Food"]]}
+        if "/export?mimeType=text/plain" in url:
+            return "A doc"
+        raise AssertionError(url)
+    monkeypatch.setattr(ga, "api_get", get)
+    return gets
+
+
+def test_drive_find_lists_files_read_only(drive):
+    status, out = post("/drive/find", {"account": "personal", "name": "Bud'get", "kind": "sheet", "limit": "5"})
+    assert status == 200 and out["files"][0] == {"id": "s1", "name": "Budget", "kind": "sheet",
+                                                 "modified": "2026-11-30T10:00:00Z",
+                                                 "link": "https://docs.google.com/spreadsheets/d/s1"}
+    q = ga.urllib.parse.parse_qs(ga.urllib.parse.urlsplit(drive[0]).query)
+    assert q["q"] == ["trashed = false and name contains 'Bud\\'get' and mimeType = 'application/vnd.google-apps.spreadsheet'"]
+    assert q["pageSize"] == ["5"]
+
+
+def test_drive_export_a_sheet_tab_as_csv_and_a_doc_as_text(drive):
+    status, out = post("/drive/export", {"account": "personal", "file_id": "s1"})
+    assert status == 200 and out["format"] == "csv" and out["tab"] == "Q1" and out["tabs"] == ["Q1", "Q 2's"]
+    assert out["content"] == 'Item,Cost\n"Rent, flat",1000\nFood\n' and out["truncated"] is False
+    status, out = post("/drive/export", {"account": "personal", "file_id": "s1", "sheet": "Q 2's"})
+    assert status == 200 and "/values/%27Q%202%27%27s%27?" in drive[-1]
+    assert post("/drive/export", {"account": "personal", "file_id": "s1", "sheet": "Nope"})[0] == 400
+    status, out = post("/drive/export", {"account": "personal", "file_id": "d1"})
+    assert status == 200 and out == {"id": "d1", "name": "d1", "format": "text", "truncated": False, "content": "A doc"}
+    status, out = post("/drive/export", {"account": "personal", "file_id": "p1"})
+    assert status == 400 and "only Sheets, Docs and text files" in out["error"]
+
+
+def test_drive_needs_the_owners_allowance_in_the_app(drive, monkeypatch):
+    monkeypatch.delenv("GOOGLE_DRIVE_READ_PERSONAL")
+    for path, body in (("/drive/find", {"account": "personal"}), ("/drive/export", {"account": "personal", "file_id": "s1"})):
+        status, out = post(path, body)
+        assert status == 400 and "Settings ▸ Connections ▸ Google Drive and Sheets" in out["error"]
+        assert "suslik://settings/ext-google-drive" in out["error"] and "panel" not in out["error"]
+    assert drive == []
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+    status, out = post("/drive/find", {"account": "work"})
+    assert status == 400 and "not linked" in out["error"] and drive == []
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/drive/find", {"account": "personal", "kind": "pdf"}),
+    ("/drive/find", {"account": "personal", "limit": "lots"}),
+    ("/drive/find", {"account": "personal", "name": "a\nb"}),
+    ("/drive/find", {"account": "personal", "q": "trashed = true"}),
+    ("/drive/export", {"account": "personal", "file_id": "../files"}),
+    ("/drive/export", {"account": "personal", "file_id": "s1?alt=media"}),
+    ("/drive/export", {"account": "personal"}),
+])
+def test_bad_drive_requests_reach_nobody(drive, path, body):
+    assert post(path, body)[0] == 400
+    assert drive == []
+
+
+def test_drive_refusals_say_where_the_owner_fixes_them(google, monkeypatch):
+    monkeypatch.setenv("GOOGLE_DRIVE_READ_PERSONAL", "on")
+    import io
+    import urllib.error
+
+    def refuse(body):
+        def urlopen(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(body))
+        return urlopen
+    monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"SERVICE_DISABLED"}]}}'))
+    status, out = post("/drive/find", {"account": "personal"})
+    assert status == 400 and "API is off" in out["error"] and "Google Drive and Sheets" in out["error"]
+    monkeypatch.setattr(ga.urllib.request, "urlopen", refuse(b'{"error":{"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}'))
+    status, out = post("/drive/find", {"account": "personal"})
+    assert status == 400 and "Allow with Google" in out["error"]

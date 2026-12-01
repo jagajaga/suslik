@@ -10,6 +10,10 @@ gateway shares with its tool servers. It can do exactly what the skill's command
     POST /draft       create a mail draft       (fields of `gactions.py draft`); not sent
     POST /send        send a draft that already exists ({account, draft_id}); never composes.
                       Refused unless GOOGLE_ACTIONS_SEND=on.
+    POST /drive/find  find Drive files by name ({account, name, kind, limit}); read-only
+    POST /drive/export  a Sheet tab as CSV or a Doc as text ({account, file_id, sheet}); read-only.
+                      Both only for an account the owner allowed Drive and Sheets for in the app
+                      (GOOGLE_DRIVE_READ_<LABEL>=on, set by Settings ▸ Connections ▸ Google Drive and Sheets).
     POST /gmail/call  one Gmail / Calendar / People API call for the `gmail` skill
                       ({account, method, path, data, params}), through that skill's own
                       gate: only those three APIs, and never send, import, insert or
@@ -63,6 +67,8 @@ FIELDS = {
     "draft": {"required": ("account", "to", "subject", "body"),
               "optional": {"cc": "", "thread_id": "", "in_reply_to": ""}},
     "send": {"required": ("account", "draft_id"), "optional": {}},
+    "drive/find": {"required": ("account",), "optional": {"name": "", "kind": "any", "limit": "20"}},
+    "drive/export": {"required": ("account", "file_id"), "optional": {"sheet": ""}},
 }
 GMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?)?")
@@ -180,6 +186,13 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             args = to_args(verb, payload)
             act = {"event": gactions.create_event, "draft": gactions.create_draft, "send": gactions.send_draft}[verb]
             return 200, act(args)
+        if method == "POST" and path in ("/drive/find", "/drive/export"):
+            try:
+                payload = json.loads(raw or b"{}")
+            except ValueError:
+                return 400, {"error": "the request body is not JSON"}
+            args = to_args(path[1:], payload)
+            return 200, (gactions.drive_find if path == "/drive/find" else gactions.drive_export)(args)
         if method == "POST" and path == "/gmail/call":
             try:
                 payload = json.loads(raw or b"{}")
@@ -188,7 +201,8 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             return 200, gmail_call(payload)
     except gactions.ActionError as e:
         return 400, {"error": e.message}
-    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /send and /gmail/call"}
+    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /send, /drive/find, "
+                          "/drive/export and /gmail/call"}
 
 
 class Handler(BaseHTTPRequestHandler):
