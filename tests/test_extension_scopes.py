@@ -385,3 +385,60 @@ def test_a_store_inside_another_extensions_is_named():
                {"id": "p", "place": "platform", "stores": [{"name": "all", "path": "/srv/example/data"}]}]
     assert g.store_overlaps(entries) == ["the store a/x holds b/y", "the store a/x is the same directory as c/z",
                                          "the store b/y is inside c/z"]
+
+
+# ── the meetings file: its keys, and never one without the upload token ─────────────────────────────────
+
+
+def _meetings_install(tmp_path, secrets, token_file=None):
+    state, keys = tmp_path / "state", tmp_path / "data" / "suslik" / "keys"
+    keys.mkdir(parents=True)
+    (tmp_path / ".env").write_text("NEO4J_PASSWORD=x\n", encoding="utf-8")
+    (tmp_path / "secrets.env").write_text("".join(f"{k}={v}\n" for k, v in secrets.items()), encoding="utf-8")
+    if token_file is not None:
+        (keys / "meetings.token").write_text(token_file, encoding="utf-8")
+    return str(state), str(keys)
+
+
+def _meetings_env(state):
+    return (pathlib.Path(state) / "secrets" / "meetings.env").read_text(encoding="utf-8")
+
+
+def test_the_meetings_file_carries_the_fireflies_key(tmp_path):
+    """meeting-sync polls Fireflies; the key reaches its file through the fireflies description's scope."""
+    state, keys = _meetings_install(tmp_path, {"UPLOAD_TOKEN": "invented-upload", "FIREFLIES_API_KEY": "invented-ff"})
+    init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset({"meetings"}),
+                             keys_dir=keys)
+    assert "FIREFLIES_API_KEY=invented-ff\n" in _meetings_env(state)
+    assert "FIREFLIES_API_KEY" not in (pathlib.Path(state) / "secrets" / "gateway.env").read_text(encoding="utf-8")
+
+
+def test_a_lost_upload_token_comes_from_the_servers_key_file(tmp_path):
+    """Live, 2026-12-01: secrets.env had no UPLOAD_TOKEN, the file was rewritten without it, and meeting-sync
+    crash-looped ("UPLOAD_TOKEN must be set"). The Suslik server's meetings.token holds the same secret."""
+    state, keys = _meetings_install(tmp_path, {"ANTHROPIC_API_KEY": "invented-a"}, token_file="invented-upload\n")
+    init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset({"meetings"}),
+                             keys_dir=keys)
+    assert "UPLOAD_TOKEN=invented-upload\n" in _meetings_env(state)
+    # secrets.env still wins over the file
+    (tmp_path / "secrets.env").write_text("UPLOAD_TOKEN=invented-newer\n", encoding="utf-8")
+    init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset({"meetings"}),
+                             keys_dir=keys)
+    assert "UPLOAD_TOKEN=invented-newer\n" in _meetings_env(state)
+
+
+def test_no_upload_token_anywhere_keeps_the_old_file_and_fails(tmp_path):
+    state, keys = _meetings_install(tmp_path, {"UPLOAD_TOKEN": "invented-upload"})
+    init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset({"meetings"}),
+                             keys_dir=keys)
+    before = _meetings_env(state)
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=invented-a\n", encoding="utf-8")
+    with pytest.raises(init.MissingKeys) as e:
+        init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset({"meetings"}),
+                                 keys_dir=keys)
+    assert "UPLOAD_TOKEN" in e.value.args[0] and "invented" not in str(e.value.args)
+    assert _meetings_env(state) == before
+    assert "gateway" in e.value.args[2]                     # the other files were still written
+    # the meetings module off: no token needed, the file follows secrets.env as before
+    init.write_secret_scopes(state, False, root=str(tmp_path), cat=None, modules=frozenset(), keys_dir=keys)
+    assert "UPLOAD_TOKEN" not in _meetings_env(state)

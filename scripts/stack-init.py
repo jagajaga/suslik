@@ -346,15 +346,50 @@ def rendered_keys(lines: dict[str, str], google_in_gateway: bool, cat=None) -> d
     return {scope: [line.split("=", 1)[0] for line in scoped(lines, scope, google_in_gateway, table)] for scope in table}
 
 
-def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, cat=None) -> tuple[list[str], list[str]]:
+# Keys a scope must hold while its module is on: without them its service does not start ("UPLOAD_TOKEN must be
+# set"), so a file without one is never written; the old file stays and stack-init fails loudly.
+REQUIRED_KEYS = {"meetings": ("meetings", ["UPLOAD_TOKEN"])}
+# Generated keys the Suslik server also keeps as a file (GATEWAY_KEYS): when secrets.env has lost one, the file
+# is the same secret (the recorder app holds it), so it is taken from there rather than dropped.
+FROM_KEY_FILES = ("UPLOAD_TOKEN",)
+
+
+class MissingKeys(RuntimeError):
+    pass
+
+
+def _key_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except (FileNotFoundError, IsADirectoryError):
+        return ""
+
+
+def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, cat=None,
+                        modules: frozenset = frozenset(), keys_dir: str = "") -> tuple[list[str], list[str]]:
     """Rewrite the per-service files (and the ext-<id> key directories). Returns (report lines, scopes whose content
-    changed); an unchanged file is left alone, so its service is not recreated."""
+    changed); an unchanged file is left alone, so its service is not recreated. A key secrets.env lacks but the
+    Suslik server's key file (`keys_dir`, GATEWAY_KEYS) holds is taken from that file. A scope missing a key
+    REQUIRED_KEYS names while its module is on is not rewritten: raises MissingKeys after the others are written."""
     lines = {**read_env_lines(os.path.join(root, ".env")),
              **read_env_lines(os.path.join(root, "secrets.env"))}
+    if keys_dir:
+        for name in FROM_KEY_FILES:
+            if not (lines.get(name, "=").split("=", 1)[1].strip()):
+                value = _key_file(os.path.join(keys_dir, GATEWAY_KEYS[name]))
+                if value and "\n" not in value:
+                    lines[name] = f"{name}={value}"
     table = scopes(cat)
-    report, changed = [], []
+    report, changed, missing = [], [], []
     for scope in table:
         kept = scoped(lines, scope, google_in_gateway, table)
+        module, required = REQUIRED_KEYS.get(scope, ("", []))
+        lacking = [k for k in required if module in modules and not any(l.startswith(k + "=") for l in kept)]
+        if lacking:
+            missing.append(f"{scope}: {', '.join(lacking)}")
+            report.append(f"{scope}: left as it was (no {', '.join(lacking)})")
+            continue
         if scope.startswith(extension_gen.EXT_SCOPE):
             values = {line.split("=", 1)[0]: _value(line) for line in kept}
             if write_key_files(os.path.join(state, "secrets", scope), values):
@@ -382,6 +417,8 @@ def write_secret_scopes(state: str, google_in_gateway: bool, root: str = ROOT, c
             with contextlib.suppress(OSError):
                 os.rmdir(directory)
             report.append(f"{name}: removed")
+    if missing:
+        raise MissingKeys("; ".join(missing), report, changed)
     return report, changed
 
 
@@ -723,9 +760,18 @@ def main(argv: list[str]) -> int:
         print(f"descriptions: {line}", file=sys.stderr)
     for line in unknown_scopes(cat):
         print(f"descriptions: {line}: no service reads that scope; its keys reach nothing", file=sys.stderr)
-    report, changed = write_secret_scopes(state, google, cat=cat)
+    keys_dir = os.path.join(get("DATA_DIR"), "suslik", "keys") if get("DATA_DIR") else ""
+    lacking = ""
+    try:
+        report, changed = write_secret_scopes(state, google, cat=cat, modules=frozenset(modules), keys_dir=keys_dir)
+    except MissingKeys as e:
+        lacking, report, changed = e.args
     for line in report:
         print(f"secrets/{line}")
+    if lacking:
+        # Everything else is still done; the exit status says it, so ./install and secrets-apply stop here.
+        print(f"stack-init: secrets.env lacks a key a module that is on needs ({lacking}); that file was left as it "
+              "was. Set the key: ./install secret NAME", file=sys.stderr)
     key_made = ensure_vault_key(state)
     if key_made:
         print("secrets/connector-vault.key: made")
@@ -758,7 +804,7 @@ def main(argv: list[str]) -> int:
         services = scope_services(cat)
         print("restart:" + "".join(f" {svc}" for scope in changed for svc in services.get(scope, []))
               + (" suslik-gateway" if keys else ""))
-        return 0
+        return 1 if lacking else 0
 
     for d in (get("VAULT_HOST_DIR"), os.path.join(get("VAULT_HOST_DIR"), "Telegram"),
               os.path.join(get("DATA_DIR"), "home"), os.path.join(ROOT, "secrets-panel", "data"),
@@ -887,9 +933,9 @@ def main(argv: list[str]) -> int:
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "render-openclaw.py"),
                             "--write", oc], check=False)
         print("gateway: rendered openclaw.json" if r.returncode == 0 else "gateway: render FAILED")
-        return r.returncode
+        return r.returncode or (1 if lacking else 0)
     print("gateway: openclaw.json exists; left as is (scripts/render-openclaw.py --compare shows drift)")
-    return 0
+    return 1 if lacking else 0
 
 
 if __name__ == "__main__":
