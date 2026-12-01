@@ -758,10 +758,9 @@ features:
   - id: connect.extensions
     title: "Settings ▸ Connections: every service as one extension, one row and one sheet per kind of sign-in (keys, token, form, owner client, device link, web sign-in), its reads line and setup link, state, runs and memory"
     android: partial
-    mac: missing
-    ios: missing
-    mac_deferred: "suslik-mac#36 (shared SuslikUI, both Apple apps)"
-    ios_deferred: "suslik-mac#36 (shared SuslikUI, both Apple apps)"
+    mac: partial
+    ios: partial
+    ios_notes: "the shared SuslikUI rows and sheets (suslik-mac#36); not yet tried on a phone against a server"
     notes: "GET /api/v1/connect extensions[] and /connect/ext/:id (docs/API.md Extensions); connectors/catalog.json for the first paint; the visual check on both apps is not done yet"
   - id: memory.page
     title: "Memory: its own item in the left navigation with the memory import's progress, backlog, cap and pauses, each import source with its opt-in, data health per source and a way to Connections; a badge when something needs attention"
