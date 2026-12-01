@@ -1510,3 +1510,38 @@ def test_linking_again_with_fewer_parts_keeps_drive_unless_asked(host, conn):
     conn.give("google", {"state": q["state"][0], "code": "4/abcdefghijkl"})
     wait_for(lambda: conn.login("google")["state"] in ("done", "failed"), 10)
     assert conn.state()["google"]["accounts"][0]["drive"] is None and "GOOGLE_DRIVE_READ_HOME" not in host._secrets
+
+
+# -- Gmail and Calendar for the assistant: switches the apps draw (ASSISTANT_ID) -------------------------------------
+
+def test_assistant_switches_are_a_row_in_both_lists_with_the_stack_defaults(host, conn):
+    linked(host)
+    st = conn.state()
+    ext = next(e for e in st["extensions"] if e["id"] == "google-assistant")
+    more = next(c for c in st["more"]["connectors"] if c["id"] == "google-assistant")
+    want = [("GOOGLE_MAIL_TOOL", "true"), ("GOOGLE_ACTIONS_SEND", "false"), ("GOOGLE_ACTIONS_INVITES", "false")]
+    assert [(s["key"], s["value"]) for s in ext["settings"]] == want, "compose.yml's defaults when instance.env is silent"
+    assert all(s["type"] == "switch" for s in ext["settings"]) and more["settings"] == ext["settings"]
+    assert ext["state"] == "connected" and "reading and sorting mail" in ext["detail"]
+
+
+def test_a_switch_writes_instance_env_and_recreates_only_google_actions(host, conn):
+    linked(host)
+    host.running_extra = ["google-actions"]
+    out = conn.assistant_route("PUT", [], {"settings": {"GOOGLE_ACTIONS_SEND": "true", "GOOGLE_MAIL_TOOL": "true"}})
+    assert host._settings["GOOGLE_ACTIONS_SEND"] == "on" and "GOOGLE_MAIL_TOOL" not in host._settings, "only what changed"
+    ups = [a for a in host.ran if "up" in a and "--force-recreate" in a]
+    assert len(ups) == 1 and ups[0][-1] == "google-actions" and "--no-deps" in ups[0]
+    assert dict((s["key"], s["value"]) for s in out["settings"])["GOOGLE_ACTIONS_SEND"] == "true"
+    host.ran.clear()
+    conn.assistant_route("PUT", [], {"settings": {"GOOGLE_ACTIONS_SEND": "true"}})
+    assert not [a for a in host.ran if "--force-recreate" in a], "no change, no restart"
+
+
+def test_a_switch_refuses_unknown_keys_and_values(host, conn):
+    linked(host)
+    for body in ({"settings": {"GOOGLE_CLIENT_SECRET": "true"}}, {"settings": {"GOOGLE_ACTIONS_SEND": "on"}},
+                 {"settings": {}}, {}):
+        with pytest.raises(C.Refused):
+            conn.assistant_route("PUT", [], body)
+    assert "GOOGLE_CLIENT_SECRET" not in host._settings

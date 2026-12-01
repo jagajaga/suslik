@@ -27,7 +27,13 @@ No operation returns a token. What the last row means in practice: **with the `g
 the assistant can read your mail**, as far as the linked account's scopes go. That is its
 purpose, and it is also the largest thing an injected instruction could abuse: mail it reads
 can be quoted to you, and, with web access on, leaked (docs/SECURITY.md). If you want events
-and drafts but not mail reading, set `GOOGLE_MAIL_TOOL=off`.
+and drafts but not mail reading, turn off "Read and sort my mail" (`GOOGLE_MAIL_TOOL`).
+
+These three settings are switches in the apps, on the row **Gmail and Calendar for the assistant**
+(Settings ▸ Connections, once Google is set up): reading mail (`GOOGLE_MAIL_TOOL`, on by default), sending a
+draft (`GOOGLE_ACTIONS_SEND`, off) and inviting guests (`GOOGLE_ACTIONS_INVITES`, off). A switch writes
+`config/instance.env` and recreates only `google-actions` (and, on the older layout, the gateway for sending);
+`PUT /v1/ext/google-assistant {"settings": {"KEY": "true"|"false"}}`.
 
 On the older layout (credentials in the gateway's environment) both skills call Google
 directly, with the same refusals; that path is unchanged.

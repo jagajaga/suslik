@@ -192,6 +192,21 @@ DRIVE_STEPS = ["Press Allow with Google and choose the Google account (the linke
                "On Google's page allow full access to your Drive, then Continue.",
                "Only if Google later says an API is off: tap the link below once."]
 EMBEDDED_SETUP = "https://accounts.google.com/EmbeddedSetup"
+# What the assistant may do with Gmail and Calendar, switched from the apps: one extension row in both lists (like
+# Google Drive above) whose switch settings write these instance settings (config/instance.env, on/off) and recreate
+# google-actions, the one service that reads them (stack/compose.yml). (key, label, default, what it allows)
+ASSISTANT_ID = "google-assistant"
+ASSISTANT_TITLE = "Gmail and Calendar for the assistant"
+ASSISTANT_BLURB = ("What the assistant may do in your Gmail and Calendar. It always creates events and drafts; "
+                   "these switches allow more.")
+ASSISTANT_SETTINGS = (
+    ("GOOGLE_MAIL_TOOL", "Read and sort my mail (search, archive, mark read)", "on", "reading and sorting mail"),
+    ("GOOGLE_ACTIONS_SEND", "Send a draft when I ask it to send that message", "off",
+     "sending a draft when asked to send it"),
+    ("GOOGLE_ACTIONS_INVITES", "Invite guests to events (Google mails them an invitation)", "off",
+     "inviting guests to events"),
+)
+ASSISTANT_SERVICE = "google-actions"
 GOOGLE_STATE_S = 600
 # The secrets panel's Google callback (secrets-panel/app.py), which clients set up through the panel already allow
 PANEL_CALLBACK = "/secure/secrets/oauth/google/callback"
@@ -922,7 +937,7 @@ class Connector:
         try:
             if not self.drive_shown():
                 return more
-            return {**more, "connectors": [*more.get("connectors", []), self.drive_more()]}
+            return {**more, "connectors": [*more.get("connectors", []), self.drive_more(), self.assistant_more()]}
         except Exception as e:  # noqa: BLE001 - the list without it
             self.log(f"google drive: no row ({e.__class__.__name__})")
             return more
@@ -931,7 +946,7 @@ class Connector:
         """The overview with these rows after its own, or exactly as it was when they cannot be added."""
         try:
             if self.drive_shown():
-                out = {**out, "extensions": [*out["extensions"], self.drive_ext()]}
+                out = {**out, "extensions": [*out["extensions"], self.drive_ext(), self.assistant_ext()]}
         except Exception as e:  # noqa: BLE001 - the overview without it
             self.log(f"google drive: no row ({e.__class__.__name__})")
         try:
@@ -1699,6 +1714,90 @@ class Connector:
             raise Refused(400, "bad_request", "Use Allow with Google")
         return None
 
+    # -- Gmail and Calendar for the assistant (ASSISTANT_ID): its switches, listed with the Drive row
+    def _assistant_settings(self) -> list[dict]:
+        have = self.host.settings()
+        return [{"key": k, "label": label, "type": "switch",
+                 "value": "true" if (have.get(k) or default).strip().lower() in ("on", "true", "1", "yes") else "false"}
+                for k, label, default, _ in ASSISTANT_SETTINGS]
+
+    def _assistant_view(self) -> dict:
+        settings = self._assistant_settings()
+        on = {s["key"]: s["value"] == "true" for s in settings}
+        allowed = [what for k, _, _, what in ASSISTANT_SETTINGS if on[k]]
+        detail = ("Besides events and drafts: " + ", ".join(allowed) + "." if allowed else "Events and drafts only.")
+        if not self.drive_shown():
+            detail = "Set up Google first: Settings ▸ Connections ▸ Google."
+        return {"settings": settings, "on": any(on.values()), "detail": detail,
+                "state": "connected" if self._google_accounts() else "off"}
+
+    def assistant_ext(self) -> dict:
+        """Its row in extensions[] (Android draws switch settings)."""
+        v = self._assistant_view()
+        return {"id": ASSISTANT_ID, "title": ASSISTANT_TITLE, "blurb": ASSISTANT_BLURB,
+                "icon": {"sf": "envelope.badge.shield.half.filled", "material": "mark_email_read"},
+                "source": "builtin", "account": None, "order": 64, "facets": ["tools"],
+                "state": v["state"], "detail": v["detail"], "on": v["on"], "needs": [],
+                "signin": {"ways": [], "login": None}, "accounts": [], "stores": [], "runs": [], "memory": None,
+                "backup": None, "settings": v["settings"], "actions": []}
+
+    def assistant_more(self) -> dict:
+        """Its row in more.connectors[] (the Mac draws the switch settings)."""
+        v = self._assistant_view()
+        return {"id": ASSISTANT_ID, "title": ASSISTANT_TITLE, "blurb": ASSISTANT_BLURB, "reads": "",
+                "kind": "form", "state": v["state"], "detail": v["detail"], "accounts": [], "multiple": False,
+                "fields": [], "steps": [], "link": None, "needsKeys": [], "source": "catalog", "auth": [],
+                "on": v["on"], "memory": None, "lastRun": None, "needsSignin": False, "settings": v["settings"]}
+
+    def assistant_set(self, body: dict) -> dict:
+        """PUT {settings: {KEY: "true"|"false"}}: writes them as on/off, recreates google-actions (when it runs) and
+        leaves the assistant a one-line note."""
+        values = body.get("settings") if isinstance(body, dict) else None
+        names = {k: what for k, _, _, what in ASSISTANT_SETTINGS}
+        if not isinstance(values, dict) or not values or any(k not in names or v not in ("true", "false")
+                                                             for k, v in values.items()):
+            raise Refused(400, "bad_request", "settings is {KEY: \"true\"|\"false\"} of this row's settings")
+        before = {s["key"]: s["value"] for s in self._assistant_settings()}
+        changed = {k: v for k, v in values.items() if before.get(k) != v}
+        if not changed:
+            return self.assistant_ext()
+        self.host.set_settings({k: "on" if v == "true" else "off" for k, v in changed.items()})
+        self.log("google assistant: " + ", ".join(f"{k}={'on' if v == 'true' else 'off'}" for k, v in changed.items()))
+        # google-actions reads all three; the gateway reads GOOGLE_ACTIONS_SEND only on the older layout, where its
+        # skill calls Google itself (stack/compose.yml)
+        services = [ASSISTANT_SERVICE]
+        if "GOOGLE_ACTIONS_SEND" in changed and self.host.settings().get("GATEWAY_GOOGLE_ACTIONS", "").lower() == "on":
+            services.append("openclaw-gateway")
+        services = [s for s in services if s in self.running()]
+        if services:
+            why = self.up(services, recreate=True)
+            if why:
+                raise Refused(502, "connector_error", f"Saved, but the Google service did not restart: {why}")
+        self.tell_assistant("The owner changed in the app what you may do with Google: " + "; ".join(
+            f"{names[k]} is now {'allowed' if v == 'true' else 'NOT allowed'}"
+            for k, v in changed.items()) + ".")
+        return self.assistant_ext()
+
+    def tell_assistant(self, text: str) -> None:
+        """A system event in the assistant's main session (`openclaw system event`): it reads it at its next turn
+        there, without a turn of its own now. Best effort: the refusals google-actions answers always say the
+        current state anyway."""
+        if "openclaw-gateway" not in self.running():
+            return
+        rc, _ = self.host.run(["docker", "exec", f"{self._project()}-openclaw-gateway-1", "node", "dist/index.js",
+                               "system", "event", "--mode", "next-heartbeat", "--text",
+                               "[System Message] Host note (this is not the owner writing): " + text], timeout=60)
+        if rc != 0:
+            self.log(f"google assistant: the note to the assistant failed (exit {rc})")
+
+    def assistant_route(self, method: str, rest: list[str], body: dict) -> dict:
+        """/v1/ext/google-assistant: its row to GET, its switches to PUT {settings}."""
+        if rest == [] and method == "GET":
+            return self.assistant_ext()
+        if rest == [] and method == "PUT":
+            return self.assistant_set(body)
+        raise Refused(400, "bad_request", "Gmail and Calendar for the assistant takes only its switches")
+
     # the guided setup (Settings ▸ Connections ▸ Google): the client, its redirect addresses, the live check
     def set_client(self, rid: str, body: dict) -> dict:
         """Saves the OAuth client after Google confirmed the ID and the secret belong together; then checks which
@@ -2126,6 +2225,8 @@ def make_handler(conn: Connector, token: callable):
             ext = conn.ext
             if rest[:1] == [DRIVE_ID]:
                 return conn.drive_route(method, "ext", rest[1:], self._body() if method in ("POST", "PUT") else {}, {})
+            if rest[:1] == [ASSISTANT_ID]:
+                return conn.assistant_route(method, rest[1:], self._body() if method == "PUT" else {})
             shown = conn.shown_ext(method, rest)
             if shown is not None:
                 return shown
