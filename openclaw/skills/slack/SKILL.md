@@ -50,6 +50,7 @@ approved the exact text and the exact destination.**
 
 - No `slack-*` tools: the workspace is not linked (or is switched off). Do not set it up
   yourself: no `openclaw mcp login`/`mcp add` for Slack, no requests to slack.com, never ask for
-  a client secret or a token. Send him the panel link from AGENTS.md ("Slack").
+  a client secret or a token. Send him to the Suslik app: Settings ▸ Connections ▸ Slack
+  ([open it](suslik://settings/ext-slack)), where he pastes his User OAuth Token.
 - `invalid_auth`, `token_revoked`, `invalid_token` or HTTP 401: on that page he pastes a fresh
   User OAuth Token (`xoxp-`, his Slack app → OAuth & Permissions) with his code. `missing_scope`: the app lacks that scope; tell him which tool needed it.

@@ -52,6 +52,8 @@ API = "https://gmail.googleapis.com"
 ALLOWED_HOSTS = ("https://gmail.googleapis.com", "https://www.googleapis.com/calendar", "https://people.googleapis.com")
 CACHE_DIR = os.environ.get("GMAIL_TOKEN_CACHE", "/tmp/.gmail-tokens")
 PREFIX = "GOOGLE_REFRESH_TOKEN_"
+# Where the owner links an account again: a page of the Suslik app, never the server.
+APP_GOOGLE = "the Suslik app: Settings ▸ Connections ▸ Google ▸ Link it again (suslik://settings/google-setup)"
 
 
 class Fail(Exception):
@@ -122,10 +124,10 @@ def access_token(account: str, env=os.environ, http=_http, now=time.time, sleep=
         except urllib.error.HTTPError as e:
             err = _error_name(e.read())
             if err == "invalid_grant":   # the refresh token itself is revoked/expired: retrying cannot help
-                raise Fail(f"Google account '{label}' must be linked again in the secrets panel (invalid_grant)")
+                raise Fail(f"Google account '{label}' must be linked again in {APP_GOOGLE} (invalid_grant)")
             if err in ("deleted_client", "unauthorized_client"):   # the OAuth client was replaced/removed
-                raise Fail(f"the Google OAuth client changed ({err}): every account must be linked again in the "
-                           "secrets panel, after the new client id and secret are saved there")
+                raise Fail(f"the Google OAuth client changed ({err}): the owner saves the new client and links every "
+                           f"account again in {APP_GOOGLE}")
             last = f"HTTP {e.code} {err}"
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             last = type(e).__name__

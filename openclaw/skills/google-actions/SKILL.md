@@ -48,20 +48,30 @@ python3 {baseDir}/gactions.py drive-export --account personal --file-id FILE_ID 
   wrote); it never composes. It works only when the owner has switched sending on
   (`GOOGLE_ACTIONS_SEND=on`); otherwise it is refused, and the draft stays for the user to send.
 
-## When an access is missing: send the user to the app, never to the server
+## When an access is missing: a button to the app page, never the server
 
 The owner grants every Google access in the Suslik app. Nothing about it needs the server, a
-panel, a terminal or a code change, so never tell the user it does.
+panel, a terminal or a code change, so never tell the user it does. Say in one sentence what
+you need, and show a `suslik_card` with a **link button** that opens the app page (the card
+cannot be only links: add a "Done" answer, so you hear back and try again):
 
 - `drive-find`/`drive-export` refused with "Drive and Sheets are not allowed" (or "not given
-  Drive and Sheets read access"): say that you need read-only Drive access and give the place
-  as a link: **Settings ▸ Connections ▸ Google Drive and Sheets ▸ Allow with Google**
-  ([open it](suslik://settings/ext-google-drive)). Google then asks which account and to tick
-  Drive and Sheets. Ask them to tell you when it is done, then try again.
-- "the Drive or Sheets API is off": the same page has a link that turns both APIs on in their
-  Google Cloud project; after that, wait a minute and try again.
-- "account … is not linked", or an event or draft refused for missing access: **Settings ▸
-  Connections ▸ Google ▸ Link account** ([open it](suslik://settings/google-setup)).
+  Drive and Sheets read access"): this card. Google then asks which account and to tick Drive
+  and Sheets.
+
+```json
+{"kind": "buttons", "title": "Allow read-only access to Google Drive and Sheets?",
+ "text": "In the app: Google Drive and Sheets ▸ Allow with Google. Then tap Done.",
+ "options": [{"id": "open", "label": "Open Drive access", "style": "primary", "url": "suslik://settings/ext-google-drive"},
+             {"id": "done", "label": "Done"}]}
+```
+
+- "the Drive or Sheets API is off": the same card; that page also has the link that turns both
+  APIs on in their Google Cloud project. After that, wait a minute and try again.
+- "account … is not linked", or an event or draft refused for missing access: the same kind of
+  card with `"label": "Open Google"` and `"url": "suslik://settings/google-setup"` (Settings ▸
+  Connections ▸ Google ▸ Link account, or Link it again with that part ticked).
+- Where cards can't be shown (not a Suslik chat), give the same place in words and the link.
 - To take Drive access away: the same Google Drive and Sheets page, the account's Remove.
 
 ## Rules

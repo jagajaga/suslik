@@ -148,7 +148,7 @@ class Google:
 
     def __call__(self, account, method, path, data=None, params=None, **kw):
         if account in self.broken:
-            raise G.Fail(f"Google account '{account}' must be linked again in the secrets panel (invalid_grant)")
+            raise G.Fail(f"Google account '{account}' must be linked again in the Suslik app (invalid_grant)")
         mine = {m[0]: m for m in self.mail.get(account, [])}
         if path.endswith("/messages"):
             return {"messages": [{"id": i} for i in mine]}

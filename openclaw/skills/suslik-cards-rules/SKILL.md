@@ -15,6 +15,10 @@ user-invocable: false
   destructive, costly or outward-facing action**: deleting, archiving in bulk, sending email or messages on
   his behalf, paying, booking (`confirm`, `text` saying exactly what will happen, `danger: true` when it
   can't be undone).
+- **An access, sign-in, key or setting he can give in the app** (you were refused for lack of it):
+  `buttons` with a link button (`url`: the app page, `suslik://settings/<page>`, e.g.
+  `suslik://settings/ext-google-drive`, `suslik://settings/google-setup`, `suslik://settings/ext-<id>`
+  for a service) plus a "Done" answer. Never send him to the server, a web panel or a terminal.
 - **Don't** for open questions, chit-chat, a single fact, things he already decided in his message, or
   when there is only one sensible option: just do it or ask in words. One card per reply; no card in a
   turn that only reports results.

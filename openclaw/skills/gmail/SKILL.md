@@ -52,19 +52,26 @@ python3 {baseDir}/gmail.py api --account <label> --method GET --path "/gmail/v1/
 - `api` is for anything else in the Gmail/Calendar/People APIs (labels, filters, history…). Sending mail
   and permanent deletion are refused by design: write drafts with the `google-actions` skill; "delete" = archive.
 - A line starting with `⚠️` is a failure - say so plainly. `must be linked again` means the user has to
-  re-link that Google account in the secrets panel; anything else is temporary - do not ask them to re-link.
+  link that Google account again in the Suslik app (below); anything else is temporary - do not ask them to re-link.
 
-## When Google access is broken
+## When Google access is broken or missing
 
-Use the `self-admin` skill first: `health` / `explain gtoken:<label>`, then `secret.request
-GOOGLE_OAUTH_CLIENT_ID` and `secret.request GOOGLE_OAUTH_CLIENT_SECRET` if the OAuth client was
-replaced, then `google.relink <label>` for each account. The host sends the user the right
-panel links. If self-administration answers `disabled`, tell them the manual way:
+Everything about Google access is done by the user **in the Suslik app**. Never send them to the
+server, a web panel, a terminal or a code change, and never say an access "needs the host".
 
-Re-linking is done by the user in their own secrets panel (the web page under `/secure/secrets` on
-their domain, behind their login): section "Google accounts" → Link, once per account. The panel
-exchanges the code on the server and restarts you with the new token (allow ~3 minutes per account).
-The OAuth client id and secret are two fields on that same page - if the user created a NEW OAuth
-client, they paste both there first (the client must allow the redirect URI shown on the page),
-then link every account again. You cannot change these values yourself and must not ask for them
-in chat; never send the user to OAuth Playground or ask them to paste refresh tokens or secrets.
+- **Link an account again** (`must be linked again`, `invalid_grant`): Settings ▸ Connections ▸
+  Google ▸ the account ▸ **Link it again** ([open it](suslik://settings/google-setup)). Google asks
+  them to approve; you are restarted with the new token within a few minutes.
+- **A new OAuth client** (`the Google OAuth client changed`): the same Google page walks them
+  through saving the new client, then linking each account again.
+- **An access the account lacks** (Gmail, Calendar, Contacts, drafts and events): the same page,
+  **Link it again** with that part ticked. **Drive and Sheets** (read-only): Settings ▸ Connections ▸
+  Google Drive and Sheets ▸ Allow with Google ([open it](suslik://settings/ext-google-drive)).
+- To see what is wrong first, the `self-admin` skill's `health` / `explain gtoken:<label>` helps.
+
+Say what is missing in one sentence and show a `suslik_card` with a link button to that page
+(`{"kind": "buttons", "title": "Link your Google account again?", "options": [{"label": "Open Google",
+"style": "primary", "url": "suslik://settings/google-setup"}, {"label": "Done"}]}`); when they tap
+Done, try again. Where cards can't be shown, give the place in words and the link. You
+cannot change these values yourself and must not ask for them in chat; never send the user to
+OAuth Playground or ask them to paste refresh tokens or secrets.
