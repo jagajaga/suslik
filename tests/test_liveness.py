@@ -45,6 +45,16 @@ class FakeMcp:
                 if fake.mode == "hang":
                     fake.release.wait(30)
                     return
+                if fake.mode == "rebind" and not (self.headers.get("Host") or "").startswith("localhost"):
+                    self.send_response(421)            # an MCP server's DNS-rebinding guard, as the LinkedIn module
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if fake.mode == "fail":
+                    self.send_response(500)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if self.headers.get("Authorization") != f"Bearer {KEY}":
                     self.send_response(401)
                     self.send_header("Content-Length", "0")
@@ -117,8 +127,20 @@ def test_a_port_nobody_answers_on_fails(mcp):
     assert liveness.probe_mcp(url, KEY, 1).startswith("cannot be reached")
 
 
-def test_a_refused_key_is_reported_not_hidden(mcp):
-    assert liveness.probe_mcp(mcp("ok").url, "wrong", 5) == "HTTP 401"
+def test_a_server_that_answers_4xx_is_alive_and_never_restarted(mcp):
+    # 2026-12-02: the LinkedIn module answered 421 to the probe's Host and was restarted although it worked.
+    # A quick 4xx is the probe's fault (a key, a Host, a path); only silence or a 5xx count as failing.
+    assert liveness.probe_mcp(mcp("ok").url, "wrong", 5) == ""
+
+
+def test_the_probe_names_localhost_so_a_rebinding_guard_lets_it_in(mcp):
+    s = mcp("rebind")
+    assert liveness.probe_mcp(s.url, KEY, 5) == ""
+    assert [c[0] for c in s.calls][:3] == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_a_server_failing_with_5xx_counts_as_failing(mcp):
+    assert liveness.probe_mcp(mcp("fail").url, KEY, 5) == "HTTP 500"
 
 
 # ── deciding ───────────────────────────────────────────────────────────────────────────────────

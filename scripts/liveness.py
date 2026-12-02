@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Callable, NamedTuple
 
@@ -135,6 +136,10 @@ def _answer(resp, want_id: int, deadline: float) -> dict | None:
 def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S) -> str:
     """'' when the MCP server at `url` lists its tools within `timeout` a request; else why not (no secret in it)."""
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    # MCP servers guard against DNS rebinding and answer 421 to a Host they do not know: the module's name on the
+    # modules network is one of those (the LinkedIn module did, 2026-12-02). localhost is what they all accept.
+    port = urllib.parse.urlsplit(url).port
+    headers["Host"] = f"localhost:{port}" if port else "localhost"
     if key:
         headers["Authorization"] = f"Bearer {key}"
     session = ""
@@ -158,7 +163,9 @@ def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S) -> str:
             return "tools/list had no list of tools"
         return ""
     except urllib.error.HTTPError as e:
-        return f"HTTP {e.code}"
+        # It answered, and in time: a hung server answers nothing. A 4xx is the probe's own fault (a Host, a key, a
+        # path) and never a reason to restart a working module; a 5xx is the server failing, and counts.
+        return "" if 400 <= e.code < 500 else f"HTTP {e.code}"
     except http.client.HTTPException as e:    # a reply cut off or not HTTP
         return f"a broken reply ({e.__class__.__name__})"
     except (TimeoutError, OSError) as e:      # a timeout, a refused or reset connection
