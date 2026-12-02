@@ -20,22 +20,45 @@ Contact: a@jagajaga.me (commercial licences, security reports)
 
 Speaker-recognition models
 --------------------------
-Suslik's meetings service (suslik/meetings/) can use two speaker-embedding models. They are not part of this
-repository's tree; the author's deployment keeps them in $SUSLIK_MEETINGS_HOME/models, pinned by
-suslik/deploy/meetings-models.sha256 (suslik/deploy/deploy.sh fetches them from this repository's `models-v1` release).
-
-* redimnet2plus_b6.onnx — an ONNX export (suslik/meetings/server/tools/export_redimnet2plus.py) of ReDimNet2+ / ReDimNet2-B6
-  weights from https://github.com/lab260ru/redimnet2-plus (Apache License 2.0, per that repository),
-  fine-tuned by the author for codec and channel robustness. ReDimNet2 builds on ReDimNet by ID R&D
-  (https://github.com/IDRnD/redimnet, MIT License). Modified work: fine-tuned and exported to ONNX.
+Suslik's meetings service (suslik/meetings/) uses two speaker-embedding models. Neither is in this repository's
+tree; suslik/deploy/deploy.sh downloads them, pinned by checksum and URL in suslik/deploy/meetings-models.sha256.
 
 * nemo_en_titanet_large.onnx — NVIDIA TitaNet-Large speaker verification model
   (https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_large,
   https://huggingface.co/nvidia/speakerverification_en_titanet_large), © NVIDIA, licensed under the
   Creative Commons Attribution 4.0 International licence (CC-BY-4.0,
   https://creativecommons.org/licenses/by/4.0/). ONNX conversion as distributed by the k2-fsa/sherpa-onnx
-  project (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0), used through the sherpa-onnx
-  Python package. Modified work: fine-tuned by the author.
+  project (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0), downloaded from there and used unmodified.
+
+* redimnet2plus_b6.onnx — ReDimNet2+ / ReDimNet2-B6 speaker embedding model by LAB260
+  (https://github.com/lab260ru/redimnet2-plus, MIT License, Copyright (c) 2026 LAB260; the same weights are
+  published at https://huggingface.co/lab260/redimnet2-plus under the Apache License 2.0). ReDimNet2 builds on
+  ReDimNet by ID R&D (https://github.com/IDRnD/redimnet, MIT License). Modified work: the public weights
+  (weights/pytorch_model_fsdp.bin at commit 2a8d6dbd) exported unchanged to ONNX with the mel frontend included,
+  by suslik/meetings/server/tools/export_public_redimnet2plus.sh; distributed as the asset of this repository's
+  `public-models-v1` release under this MIT License:
+
+    MIT License
+
+    Copyright (c) 2026 LAB260
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
 suslik/meetings/server/tests/test_models_real.py checks the models on sherpa-onnx's public speaker-recognition test
 recordings (REAL_SAMPLES_DIR); they are not redistributed here.

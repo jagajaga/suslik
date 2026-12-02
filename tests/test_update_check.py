@@ -220,7 +220,7 @@ def test_both_layouts_check_memgraph_and_nothing_checks_neo4j():
 
 # ----------------------------------------------------------------------------- Suslik itself
 
-LS_REMOTE = ("aaa\trefs/tags/v0.9.0-setup.17\nbbb\trefs/tags/models-v1\nccc\trefs/tags/v1.2.0\n"
+LS_REMOTE = ("aaa\trefs/tags/v0.9.0-setup.17\nbbb\trefs/tags/assets-v1\nccc\trefs/tags/v1.2.0\n"
              "ddd\trefs/tags/v1.10.0\neee\trefs/tags/v2.0.0-rc.1\nfff\trefs/heads/v9.9.9\n")
 
 

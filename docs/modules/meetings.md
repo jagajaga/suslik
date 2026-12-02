@@ -22,8 +22,9 @@ The service `meeting-sync` in `stack/compose.yml` is built from `suslik/meetings
 (`MEETINGS_SERVER_DIR` in `config/instance.env` names another checkout; `MEETING_SYNC_IMAGE` runs an image of
 your own instead). The proxy serves it at `meetings.DOMAIN`; point the recorder (the Suslik Android app)
 at that address with `UPLOAD_TOKEN`. Speaker recognition needs the speaker models in
-`$MEETING_SYNC_DATA/models` (`NOTICE` and `suslik/deploy/meetings-models.sha256`); without them
-voices are not recognised and the rest works.
+`$MEETING_SYNC_DATA/models`: NVIDIA TitaNet-Large and ReDimNet2+ (public weights), whose URLs and checksums are in
+`suslik/deploy/meetings-models.sha256` (licences in `NOTICE`); download them there and check them with `sha256sum`.
+Without them voices are not recognised and the rest works.
 
 The author's host runs the same server as part of the Suslik server's own compose project, next to the
 older layout: `suslik/deploy/deploy.sh` ([suslik/meetings/README.md](../../suslik/meetings/README.md)).

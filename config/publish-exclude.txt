@@ -3,6 +3,7 @@
 #
 #   -PATH     leave out this file, or everything under this directory (trailing /)
 #   +PATH     keep it after all (wins over a - line)
+#   -*.EXT    a pattern with * matches a file's name in any directory (fnmatch)
 
 # The first host's own files
 -HANDOFF.md
@@ -67,3 +68,14 @@
 +docs/LICENSING.md
 +docs/LOGIN_PROVIDERS.md
 +docs/MEMGRAPH.md
+
+# Model weights (the author's speaker models are private and never published; public ones are downloaded from their
+# upstream, suslik/deploy/meetings-models.sha256). publish-export.sh also refuses to run while one is tracked.
+-*.onnx
+-*.pt
+-*.pth
+-*.safetensors
+-*.ckpt
+-*.gguf
+-*.tflite
+-*.bin

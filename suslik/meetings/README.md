@@ -55,11 +55,11 @@ the speaker models against `deploy/meetings-models.sha256`, writes the gateway's
 - Every host folder the container mounts (vault, timeline, bot exports, voice notes, people registry) is
   named in `deploy/.env` (`SUSLIK_MEETINGS_*_DIR`, see `deploy/.env.example`); `deploy/deploy.sh` refuses to start
   while one is unset or missing. Point the optional ones at empty directories to switch those features off.
-- Speaker models: see "Models" under *Who is speaking* below. The fine-tuned weights are not in the
-  repository's tree (see `../../NOTICE`). `deploy.sh` uses the ones in `$SUSLIK_MEETINGS_HOME/models`; a missing one
-  is fetched from this repository's GitHub release `models-v1` (`GH_TOKEN` with read access;
-  `GITHUB_REPOSITORY` points at another repository's release), or with
-  `SUSLIK_MEETINGS_MODELS=optional` the server starts without it and voice recognition is off.
+- Speaker models: see "Models" under *Who is speaking* below. `deploy.sh` uses the ones in
+  `$SUSLIK_MEETINGS_HOME/models`; a missing or different public one is fetched from its URL in
+  `deploy/meetings-models.sha256`. Models of your own go in a manifest of the same shape kept outside the repository
+  (`SUSLIK_MEETINGS_MODELS_LOCAL`); its line for a file name replaces the public one, so your file is kept. With `SUSLIK_MEETINGS_MODELS=optional` a model
+  that cannot be fetched is skipped.
 
 ### Host layout
 
@@ -67,7 +67,7 @@ the speaker models against `deploy/meetings-models.sha256`, writes the gateway's
 |---|---|
 | `$SUSLIK_MEETINGS_ENV_FILE` | secrets (see `deploy/meetings.env.example`), chmod 600 |
 | `$SUSLIK_MEETINGS_HOME/data/` | job queue, dedupe index, voices, discussions |
-| `$SUSLIK_MEETINGS_HOME/models/` | speaker models, checked against `deploy/meetings-models.sha256` |
+| `$SUSLIK_MEETINGS_HOME/models/` | speaker models, checked against `deploy/meetings-models.sha256` (and `SUSLIK_MEETINGS_MODELS_LOCAL`) |
 | `/etc/caddy/Caddyfile` | `meetings.example.com` → `127.0.0.1:8792` (`deploy/meetings.Caddyfile.snippet`) |
 | `$SUSLIK_MEETINGS_VAULT_MEETINGS_DIR` | output; the only part of the vault the container can write |
 
@@ -138,10 +138,13 @@ clips vs 2.5% / 4.3%; 0% on 3–10 s clips).
 - The same API (`/v1/voices`, `/v1/voices/unknown`, `/v1/voices/{id}/sample`,
   `/v1/recordings/{id}/detail`, `/v1/recordings/{id}/audio`) is there for the app.
 
-Models: pinned in `../deploy/meetings-models.sha256` and fetched by `../deploy/deploy.sh` from the repository's
-`models-v1` release (private: the author's fine-tuned weights). `server/tools/export_redimnet2plus.py`
-reproduces the ONNX export from the public ReDimNet weights; TitaNet-Large comes from NVIDIA NeMo
-(CC-BY-4.0). Attributions: `../../NOTICE`.
+Models: a public install gets both, pinned by checksum and URL in `../deploy/meetings-models.sha256`: NVIDIA
+TitaNet-Large (CC-BY-4.0, sherpa-onnx's ONNX export, from its upstream release) and the public base ReDimNet2+ weights
+of lab260ru/redimnet2-plus exported to ONNX (release `public-models-v1`; `server/tools/export_public_redimnet2plus.sh`
+reproduces that file byte for byte from the upstream commit). The thresholds above were calibrated with a ReDimNet2+
+fine-tuned for codec and channel robustness, which is not distributed; with the base weights they still separate
+sherpa-onnx's public test speakers (same person ≥ 0.68, different ≤ 0.26 fused, against 0.55), but expect somewhat
+weaker recognition on phone-quality or compressed audio. Attributions: `../../NOTICE`.
 
 ### Robust recognition across conditions (v2 voice bank)
 

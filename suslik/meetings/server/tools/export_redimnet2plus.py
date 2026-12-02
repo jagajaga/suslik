@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Reproduce models/redimnet2plus_b6.onnx (ReDimNet2+ with its mel frontend, raw waveform in).
+"""Export ReDimNet2+ weights to redimnet2plus_b6.onnx (ReDimNet2+ with its mel frontend, raw waveform in).
 
-    git clone https://github.com/lab260ru/redimnet2-plus   # weights/pytorch_model_fsdp.bin, Apache-2.0
+export_public_redimnet2plus.sh runs this in a pinned environment and reproduces the public release asset byte for byte.
+
+    git clone https://github.com/lab260ru/redimnet2-plus   # weights/pytorch_model_fsdp.bin (MIT; Apache-2.0 on Hugging Face)
     pip install torch torchaudio omegaconf hydra-core scipy onnx onnxruntime
     PYTHONPATH=redimnet2-plus python export_redimnet2plus.py redimnet2-plus/weights/pytorch_model_fsdp.bin out.onnx
 

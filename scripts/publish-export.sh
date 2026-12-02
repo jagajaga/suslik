@@ -18,13 +18,22 @@ mode=dir; dest="${1:-}"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 git -C "$ROOT" ls-files -z > "$tmp/all"
 python3 - "$LIST" "$tmp/all" > "$tmp/keep" <<'PY'
-import sys
+import fnmatch, os, sys
 rules = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip() and not l.startswith("#")]
 minus = [r[1:] for r in rules if r.startswith("-")]
 plus = [r[1:] for r in rules if r.startswith("+")]
-hit = lambda path, rule: path == rule or (rule.endswith("/") and path.startswith(rule))
-for path in open(sys.argv[2], encoding="utf-8").read().split("\0"):
-    if path and (any(hit(path, r) for r in plus) or not any(hit(path, r) for r in minus)):
+def hit(path, rule):
+    if "*" in rule:
+        return fnmatch.fnmatchcase(os.path.basename(path), rule)
+    return path == rule or (rule.endswith("/") and path.startswith(rule))
+paths = [p for p in open(sys.argv[2], encoding="utf-8").read().split("\0") if p]
+# Model weights must never be tracked at all: this repository's own history would hold them.
+weights = [p for p in paths if any(hit(p, r) for r in minus if r.startswith("*."))]
+if weights:
+    sys.exit("publish-export: model weights are tracked (keep them out of git, see config/publish-exclude.txt): "
+             + ", ".join(weights))
+for path in paths:
+    if any(hit(path, r) for r in plus) or not any(hit(path, r) for r in minus):
         sys.stdout.write(path + "\0")
 PY
 mkdir "$tmp/tree"

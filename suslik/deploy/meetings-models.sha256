@@ -1,2 +1,2 @@
-9280cac89b049d4acce5d011376bd849e00661a0ad2964c08a66579b2957a38f  redimnet2plus_b6.onnx
-d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77  nemo_en_titanet_large.onnx
+d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77  nemo_en_titanet_large.onnx  https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_large.onnx
+8be840af8c6df49e2e5d6bf9839b2b64a0538ae04c0ad9827b4f94788a5b14c2  redimnet2plus_b6.onnx  https://github.com/jagajaga/suslik/releases/download/public-models-v1/redimnet2plus_b6.onnx

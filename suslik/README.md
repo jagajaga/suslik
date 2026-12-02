@@ -60,8 +60,8 @@ deploy/deploy.sh            # build + restart both, wait until both are healthy 
 
 `deploy.sh` refuses to run while a required setting is missing or a meetings host folder does not exist, and while a
 live call is going on (`suslik-admin live status`; `--wait[=MIN]` waits for it to end, `--force` deploys anyway).
-`SUSLIK_DEPLOY_ENV=/path/to/file` uses a settings file kept elsewhere. Speaker models missing from
-`$SUSLIK_MEETINGS_HOME/models` are fetched from this repository's `models-v1` release (`GH_TOKEN`).
+`SUSLIK_DEPLOY_ENV=/path/to/file` uses a settings file kept elsewhere. Public speaker models missing from
+`$SUSLIK_MEETINGS_HOME/models` are fetched from their upstream URLs (`deploy/meetings-models.sha256`).
 
 ## Meetings service
 

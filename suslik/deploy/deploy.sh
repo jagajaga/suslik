@@ -115,23 +115,42 @@ docker run --rm -v "$SUSLIK_HOME:/h" -v "$OPENCLAW_HOST_DIR/media/inbound:/inbou
 printf '%s\n' "$UPLOAD_TOKEN" | docker run --rm -i -v "$SUSLIK_HOME/keys:/k" alpine:3 sh -c \
   'umask 077 && cat > /k/.meetings.token && chown 1000:1000 /k/.meetings.token && mv -f /k/.meetings.token /k/meetings.token'
 
-# Speaker models: pinned by checksum (deploy/meetings-models.sha256), fetched when missing from the models-v1 release of
-# the GitHub repository GITHUB_REPOSITORY (owner/name, default this one; needs GH_TOKEN with access to it).
-# SUSLIK_MEETINGS_MODELS=optional deploys without them (voice recognition off).
-GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-jagajaga/suslik}
+# Speaker models: each line of deploy/meetings-models.sha256 is "sha256 name url" of a public model, fetched when
+# missing or different. SUSLIK_MEETINGS_MODELS_LOCAL names a manifest of the same shape kept outside the repository
+# for models of your own (its URLs are fetched with GH_TOKEN when it is set, e.g. a private release asset's API URL);
+# its line for a name replaces the public one, so your own file of that name is kept, never overwritten.
+# Other files in $SUSLIK_MEETINGS_HOME/models are left alone and used. SUSLIK_MEETINGS_MODELS=optional: a model that
+# cannot be fetched is skipped (voice recognition then uses what is there, or is off).
 MODELS=$SUSLIK_MEETINGS_HOME/models
-absent=$(docker run --rm -i -v "$MODELS:/m:ro" alpine:3 sh -c \
-  'cd /m && while read -r sum name; do [ -n "$name" ] || continue; echo "$sum  $name" | sha256sum -c -s 2>/dev/null || echo "$name"; done' \
-  < deploy/meetings-models.sha256)
+local_manifest=/dev/null
+if [[ -n "${SUSLIK_MEETINGS_MODELS_LOCAL:-}" ]]; then
+  [[ -r "$SUSLIK_MEETINGS_MODELS_LOCAL" ]] || { echo "deploy: SUSLIK_MEETINGS_MODELS_LOCAL=$SUSLIK_MEETINGS_MODELS_LOCAL is not readable" >&2; exit 1; }
+  local_manifest=$SUSLIK_MEETINGS_MODELS_LOCAL
+fi
+# Plain arrays, no associative ones: bash 3.2 (macOS) runs this too.
+names=() sums=() urls=() owns=()
+model_index () { local i; for i in "${!names[@]}"; do [[ "${names[i]}" == "$1" ]] && { echo "$i"; return 0; }; done; return 1; }
+for f in "$local_manifest" deploy/meetings-models.sha256; do
+  while read -r sum name url _; do
+    [[ -n "${name:-}" && "$sum" != \#* ]] || continue
+    model_index "$name" >/dev/null && continue       # a line of your own wins over the public pin of that name
+    names+=("$name"); sums+=("$sum"); urls+=("$url"); owns+=("$([[ $f == "$local_manifest" ]] && echo 1 || true)")
+  done < "$f"
+done
+manifest=""
+for i in "${!names[@]}"; do manifest+="${sums[i]}  ${names[i]}"$'\n'; done
+absent=$(printf '%s\n' "$manifest" | docker run --rm -i -v "$MODELS:/m:ro" alpine:3 sh -c \
+  'cd /m && while read -r sum name url; do [ -n "$name" ] || continue; echo "$sum  $name" | sha256sum -c -s 2>/dev/null || echo "$name"; done')
 for name in $absent; do
-  if [[ -z "${GH_TOKEN:-}" && "${SUSLIK_MEETINGS_MODELS:-}" == optional ]]; then echo "model $name missing: voice recognition off"; continue; fi
+  i=$(model_index "$name"); sum=${sums[i]}; url=${urls[i]}
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ && "$url" == https://* ]] || { echo "deploy: model $name: needs a plain name and an https URL" >&2; exit 1; }
   echo "fetching model $name"
-  : "${GH_TOKEN:?GH_TOKEN needed to download models from $GITHUB_REPOSITORY (or SUSLIK_MEETINGS_MODELS=optional)}"
-  sum=$(awk -v n="$name" '$2 == n { print $1 }' deploy/meetings-models.sha256)
+  auth=(); [[ -n "${GH_TOKEN:-}" && -n "${owns[i]}" ]] && auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/octet-stream")
   dl=$(mktemp -d); trap 'rm -rf "$dl" "${tmp_dir:-}"' EXIT
-  asset=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/models-v1" |
-    python3 -c "import json,sys; print(next(a['url'] for a in json.load(sys.stdin)['assets'] if a['name']=='$name'))")
-  curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o "$dl/$name" "$asset"
+  if ! curl -fsSL "${auth[@]}" -o "$dl/$name" "$url"; then
+    if [[ "${SUSLIK_MEETINGS_MODELS:-}" == optional ]]; then echo "model $name could not be fetched: skipped"; rm -rf "$dl"; continue; fi
+    echo "deploy: could not fetch model $name (SUSLIK_MEETINGS_MODELS=optional deploys without it)" >&2; exit 1
+  fi
   echo "$sum  $dl/$name" | sha256sum -c --status || { echo "checksum mismatch for $name" >&2; exit 1; }
   docker run --rm -i -v "$MODELS:/m" -e "N=$name" alpine:3 sh -c \
     'cat > "/m/.$N.tmp" && chown 1000:1000 "/m/.$N.tmp" && mv -f "/m/.$N.tmp" "/m/$N"' < "$dl/$name"

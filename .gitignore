@@ -168,3 +168,11 @@ openclaw/linkedin-mcp/
 # scripts/feeder-guard.sh: the host-wide feeder slots (lock files)
 .feeder-slots/
 site/dist/
+# Model weights never go into git (config/publish-exclude.txt, tests/test_private_models.py)
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.gguf
+*.tflite
