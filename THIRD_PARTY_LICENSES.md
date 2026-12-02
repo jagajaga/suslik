@@ -52,7 +52,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
 | `node` | 24.22.3-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |
 | `public.ecr.aws/docker/library/python` | 3.12.15-slim-trixie | PSF-2.0 | base of the Suslik meetings image (Docker's python image, via AWS ECR Public) | https://github.com/docker-library/python |
-| `python` | 3.12.15-slim-bookworm, 3.12.15-slim-trixie, 3.12.16-slim-bookworm | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
+| `python` | 3.12.15-slim-trixie, 3.12.16-slim-bookworm | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
 | `rclone` | 1.75.2 | MIT | binary in the telegram-backup image | https://github.com/rclone/rclone |
 | `rclone/rclone` | 1.75.2, 1.76.0 | MIT | binary copied into images | https://github.com/rclone/rclone |
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
