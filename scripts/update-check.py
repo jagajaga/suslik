@@ -391,12 +391,24 @@ def get_text(url: str, timeout: int = 30) -> str:
     return _CACHE[url]
 
 
+GITHUB_WEB, GITHUB_API = "https://github.com", "https://api.github.com"   # anonymous: a private repository is a 404
+
+
+def unreachable(e: BaseException) -> bool:
+    """The releases could not be read at all: a private or unpublished repository answers anonymous reads 404, and
+    an offline host cannot connect. Nothing is known to be newer and there is nothing to do (Settings > Updates
+    shows no "couldn't check" line); any other failure is one."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code == 404
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
 def github_releases(repo: str) -> list[dict]:
     """The releases Atom feed (not rate-limited like the API) has the newest 10; fall back to the
     API when none of those is a stable release (e.g. a burst of betas)."""
-    rel = atom_entries(get_text(f"https://github.com/{repo}/releases.atom"))
+    rel = atom_entries(get_text(f"{GITHUB_WEB}/{repo}/releases.atom"))
     if not stable_release_versions(rel):
-        rel = get_json(f"https://api.github.com/repos/{repo}/releases?per_page=40")
+        rel = get_json(f"{GITHUB_API}/repos/{repo}/releases?per_page=40")
     return rel
 
 
@@ -585,7 +597,8 @@ def run(now: float) -> dict:
                 name, spec, prev.get("components", {}).get(name, {}), now)
         except Exception as e:  # noqa: BLE001 — one dead source must not hide the others
             old = prev.get("components", {}).get(name, {})
-            status["components"][name] = {**old, "error": f"{type(e).__name__}: {e}"[:200]}
+            status["components"][name] = {**old, "error": f"{type(e).__name__}: {e}"[:200],
+                                           "unreachable": unreachable(e)}
     try:
         status["os"] = check_os(prev.get("os", {}), now)
     except Exception as e:  # noqa: BLE001

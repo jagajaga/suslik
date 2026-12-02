@@ -15,10 +15,17 @@ import re
 import subprocess
 import time
 
+try:
+    import changelog                # scripts/changelog.py: the `Changelog:` lines of the commits
+except ImportError:                 # a tree mixed with older files
+    changelog = None
+
 STALE_S = 3 * 86400            # the job runs daily; three days without a check means it does not run
 SECTIONS = ("new", "fixed", "security")
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 MAX_LINES, MAX_TEXT = 40, 300
+BAKED = "suslik-whats-new.json"   # written by scripts/updates/ship-target.sh update, in the checkout's git dir
+MAX_DAYS = 31
 UPDATE_NOW = ""                   # no placeholder text in the apps: the note shows only when updating from the app exists
 
 
@@ -52,6 +59,50 @@ def _release(r: dict) -> dict | None:
     return out
 
 
+_WHATS_NEW: dict[str, dict] = {}
+
+
+def _days(data) -> list[dict]:
+    out = []
+    for d in (data.get("days") if isinstance(data, dict) and isinstance(data.get("days"), list) else [])[:MAX_DAYS]:
+        if not isinstance(d, dict) or not re.fullmatch(r"\d{4}-\d\d-\d\d", str(d.get("date"))):
+            continue
+        items = [str(i)[:MAX_TEXT] for i in d.get("items") or [] if isinstance(i, str) and i.strip()][:MAX_LINES]
+        if items:
+            out.append({"date": d["date"], "items": items})
+    return out
+
+
+def whats_new(root: str) -> dict:
+    """What the running build brought since the release under it (or in the last two weeks without one), from the
+    `Changelog:` lines of its commits: {since, days: [{date, items}]}. The copy ship-release left in the git dir when
+    it is for this commit, else read from the checkout's own history (local git, no network), once per commit."""
+    head = _git(root, "rev-parse", "--short", "HEAD")
+    if not head:
+        return {"since": None, "days": []}
+    if head not in _WHATS_NEW:
+        data = None
+        git_dir = _git(root, "rev-parse", "--absolute-git-dir")
+        try:
+            with open(os.path.join(git_dir, BAKED), encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or data.get("commit") != head:
+                data = None
+        except (OSError, ValueError):
+            data = None
+        if data is None and changelog is not None:
+            try:
+                data = changelog.whats_new("HEAD", cwd=root)
+            except (OSError, subprocess.SubprocessError):
+                data = None
+        if data is None:
+            return {"since": None, "days": []}
+        since = data.get("since")
+        _WHATS_NEW.clear()
+        _WHATS_NEW[head] = {"since": since if _version(since) else None, "days": _days(data)}
+    return _WHATS_NEW[head]
+
+
 def load_status(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as f:
@@ -79,7 +130,9 @@ def view(root: str, status: dict, now: float | None = None) -> dict:
     checked = float(checked) if isinstance(checked, (int, float)) and checked > 0 else None
     if checked is None:
         problem = "never_checked"
-    elif comp.get("error") or now - checked > STALE_S:
+    # a private/unpublished repository (404) or an offline host (update-check's "unreachable"): nothing is known to be
+    # newer and there is nothing to do, so the apps show no "couldn't check" line
+    elif now - checked > STALE_S or (comp.get("error") and comp.get("unreachable") is not True):
         problem = "check_failed"
     else:
         problem = None
@@ -92,6 +145,7 @@ def view(root: str, status: dict, now: float | None = None) -> dict:
         "problem": problem,
         "changes": changes,
         "current": current,
+        "whatsNew": whats_new(root),
         "updateNow": {"available": False, "detail": UPDATE_NOW},
     }
 

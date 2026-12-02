@@ -217,6 +217,7 @@ step "$TARGET" "rebase the local commits onto $REF and start the stack (never do
 if [ -n "$DRY_RUN" ]; then
   plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh update $TARGET_DIR $SHA" \
        "   git rebase --onto $SHA <base of the local commits>   (a conflict is undone and stops here)" \
+       "   scripts/changelog.py --whats-new HEAD --out .git/suslik-whats-new.json   (Settings > Updates)" \
        "   scripts/stack up -d --no-build"
 else
   remote "$TARGET" "$TARGET_SCRIPT" update "$TARGET_DIR" "$SHA"

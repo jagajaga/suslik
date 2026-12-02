@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { AuthError } from './auth.js';
 import { parseRange } from './files.js';
+import { recordAppNotes, parseNotes } from './updates.js';
 
 export const MAC_KEEP = 5;
 const ZIP_NAME = /^Suslik-[\w.]+\.zip$/;
@@ -144,6 +145,9 @@ export function registerMacUpdates (app, { config, publishAllowed, log = null })
       writeAtomic('appcast.xml', renderAppcast(kept, config.publicOrigin + config.basePath));
       const keep = new Set(kept.map((b) => b.file));
       for (const name of fs.readdirSync(dir)) if (ZIP_NAME.test(name) && !keep.has(name)) fs.rmSync(file(name), { force: true });
+      try {
+        recordAppNotes(config.appDir, 'mac', { version, build, notes: parseNotes(q.notes) });
+      } catch (e) { log?.(`app notes not kept: ${e.message}`); }
     });
     queue = run.catch(() => {});
     await run;

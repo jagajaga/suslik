@@ -97,6 +97,14 @@ scope and PR number and becomes a sentence. A `Changelog: <line>` line in the PR
 pull request template asks for it) replaces the title's words, and `Changelog: none` leaves it out.
 The repository keeps no CHANGELOG.md: the release is where the notes live.
 
+A server that runs a development build (main, not a release tag) shows **What's new in this build** instead: the
+`Changelog:` paragraphs (a line continues until a blank line; `none` is left out) of every commit since the release
+under it, or of the last 14 days without one, by day, newest first, in the words the PR wrote
+(`scripts/changelog.py --whats-new`). `ship-release` writes it into the checkout's git dir on every deploy
+(`.git/suslik-whats-new.json`); the connector reads it, or the same from the checkout's own history. No network.
+When the daily check cannot reach the releases because the repository is private or the host is offline, the apps
+show no "couldn't check" line: nothing is known to be newer and there is nothing to do.
+
 The daily `update-check` keeps, for the running release and each newer one (at most ten), that
 change log in `update-status.json` (`components.suslik.releases`), from the release tags' commits;
 a missing tag is fetched from origin alone. The apps read it in **Settings ▸ Updates** through

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerUpdates, shapeServer, appBuilds } from '../src/updates.js';
+import { registerUpdates, shapeServer, appBuilds, recordAppNotes, parseNotes } from '../src/updates.js';
 import { ConnectError } from '../src/connect.js';
 
 const REL = { version: 'v1.3.0', date: '2026-12-01', new: ['Settings ▸ Updates shows what changed'], fixed: ['A fix'], security: [] };
@@ -31,7 +31,7 @@ function route (connect, appDir) {
 
 test('the connector answer is cut to the contract: no other field, no path, no false "update now"', () => {
   const s = shapeServer(ANSWER);
-  assert.deepEqual(Object.keys(s), ['running', 'commit', 'latest', 'newer', 'checkedAt', 'problem', 'changes', 'current', 'updateNow']);
+  assert.deepEqual(Object.keys(s), ['running', 'commit', 'latest', 'newer', 'checkedAt', 'problem', 'changes', 'current', 'whatsNew', 'updateNow']);
   assert.deepEqual(s.changes, [REL]);
   assert.equal(s.current.date, null);
   assert.equal(s.checkedAt, 1800000000);
@@ -39,7 +39,16 @@ test('the connector answer is cut to the contract: no other field, no path, no f
   assert.ok(!JSON.stringify(s).includes('/srv/'));
   assert.deepEqual(shapeServer({ running: 'untagged', latest: '?', newer: true, problem: 'whatever' }),
     { running: 'untagged', commit: null, latest: null, newer: false, checkedAt: null, problem: null, changes: [], current: null,
-      updateNow: { available: false, detail: '' } });
+      whatsNew: { since: null, days: [] }, updateNow: { available: false, detail: '' } });
+});
+
+test('a development build says what it brought, by day, in the words its pull requests wrote', () => {
+  const s = shapeServer({ ...ANSWER, running: 'untagged', whatsNew: { since: 'v1.2.0', where: '/srv', days: [
+    { date: '2026-12-02', items: ['Чаты открываются быстрее', '', 7, 'x'.repeat(400)] },
+    { date: 'today', items: ['dropped: no date'] }, { date: '2026-12-01', items: [] }, { date: '2026-11-30', items: ['You can pin a chat'] }] } });
+  assert.deepEqual(s.whatsNew, { since: 'v1.2.0', days: [
+    { date: '2026-12-02', items: ['Чаты открываются быстрее', 'x'.repeat(300)] }, { date: '2026-11-30', items: ['You can pin a chat'] }] });
+  assert.deepEqual(shapeServer({ ...ANSWER, whatsNew: { since: 'main', days: 'no' } }).whatsNew, { since: null, days: [] });
 });
 
 test('the app builds come from what CI published, and are null when nothing was', () => {
@@ -50,9 +59,27 @@ test('the app builds come from what CI published, and are null when nothing was'
   fs.writeFileSync(path.join(dir, 'mac', 'builds.json'), JSON.stringify([
     { version: '1.5.0', build: 20261130, pubDate: 'Mon, 30 Nov 2026 12:00:00 GMT' }, { version: '1.4.0', build: 20261120 }]));
   assert.deepEqual(appBuilds(dir), {
-    android: { version: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z' },
-    mac: { version: '1.5.0', build: 20261130, publishedAt: '2026-11-30T12:00:00.000Z' },
+    android: { version: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z', releases: [] },
+    mac: { version: '1.5.0', build: 20261130, publishedAt: '2026-11-30T12:00:00.000Z', releases: [] },
   });
+});
+
+test('each published app build keeps what it brought; the apps show the installed and the offered version', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updates-'));
+  fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ versionCode: 9, versionName: '1.4.2' }));
+  assert.deepEqual(parseNotes('not json'), []);
+  assert.deepEqual(parseNotes(JSON.stringify({ a: 1 })), []);
+  recordAppNotes(dir, 'android', { version: '1.4.1', build: 8, notes: parseNotes(JSON.stringify(['You can pin a chat', ''])) });
+  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: parseNotes(JSON.stringify(['Заметки открываются сразу'])) });
+  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: parseNotes(JSON.stringify(['Заметки открываются сразу'])) });
+  recordAppNotes(dir, 'mac', { version: '1.5.0', build: 3, notes: [] });
+  const today = new Date().toISOString().slice(0, 10);
+  assert.deepEqual(appBuilds(dir).android.releases, [
+    { version: '1.4.2', build: 9, date: today, notes: ['Заметки открываются сразу'] },     // a re-publish replaces, never repeats
+    { version: '1.4.1', build: 8, date: today, notes: ['You can pin a chat'] }]);
+  assert.equal(appBuilds(dir).mac, null, 'no Mac build published: the notes alone do not make one');
+  for (let i = 0; i < 15; i++) recordAppNotes(dir, 'android', { version: `2.0.${i}`, build: 100 + i });
+  assert.equal(appBuilds(dir).android.releases.length, 10);
 });
 
 test('GET /api/v1/updates: owner only, no-store, server null without a connector or with an older one', async () => {

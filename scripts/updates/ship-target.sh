@@ -8,7 +8,7 @@
 #   ship-target.sh preflight DIR SHA        clean tree, fetch tags, rehearse the rebase in a throwaway worktree
 #   ship-target.sh rotate IMAGE=ID...       tag each IMAGE (name:latest) that differs from ID as name:prev
 #   ship-target.sh tag VERSION IMAGE...     tag each IMAGE (name:latest) as name:VERSION as well
-#   ship-target.sh update DIR SHA           rebase the local commits onto SHA, then `scripts/stack up -d --no-build`
+#   ship-target.sh update DIR SHA           rebase the local commits onto SHA, write what's new, then `scripts/stack up -d --no-build`
 #   ship-target.sh health DIR SECONDS       wait until every running service is up and healthy; print them
 #   ship-target.sh rollback DIR             :prev back to :latest, the checkout back to before the update, up
 set -euo pipefail
@@ -125,6 +125,10 @@ cmd_update() {
 Run scripts/ship-release --rollback to put the old images back as :latest" 4
   fi
   echo "checkout: $(git symbolic-ref --short HEAD) now $(git log -1 --format='%h %s' HEAD) (was ${head:0:12})"
+  # Settings > Updates "What's new in this build": the Changelog lines of what was just deployed, from local git
+  # (scripts/updates_view.py reads it; without it the connector reads the same from the checkout itself).
+  python3 scripts/changelog.py --whats-new HEAD --out "$(git rev-parse --absolute-git-dir)/suslik-whats-new.json" \
+    || echo "ship-target: what's new not written (the Updates screen reads it from git instead)" >&2
   scripts/stack up -d --no-build
 }
 

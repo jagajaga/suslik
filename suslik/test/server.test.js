@@ -146,7 +146,7 @@ test('live events reach a connected app over the WebSocket', async () => {
 });
 
 test('CI publishes an APK with its token; anyone can then fetch the manifest and the APK', async () => {
-  const { app } = await setup({ SUSLIK_PUBLISH_TOKEN: 'publish-token-xyz' });
+  const { app, appDir } = await setup({ SUSLIK_PUBLISH_TOKEN: 'publish-token-xyz' });
   assert.equal((await app.inject({ url: '/app/version.json' })).statusCode, 404);
   const apkBytes = Buffer.concat([Buffer.from('PK'), crypto.randomBytes(4000)]);
   const publish = (token, payload = apkBytes, q = 'versionCode=7&versionName=0.1.7') => app.inject({
@@ -157,7 +157,8 @@ test('CI publishes an APK with its token; anyone can then fetch the manifest and
   assert.equal((await publish('publish-token-xyw')).statusCode, 401);
   assert.equal((await publish('publish-token-xyz', Buffer.alloc(5000))).statusCode, 400, 'not a zip');
   assert.equal((await publish('publish-token-xyz', apkBytes, 'versionName=x')).statusCode, 400);
-  const ok = await publish('publish-token-xyz');
+  const ok = await publish('publish-token-xyz', apkBytes,
+    `versionCode=7&versionName=0.1.7&notes=${encodeURIComponent(JSON.stringify(['You can pin a chat']))}`);
   assert.equal(ok.statusCode, 201, ok.body);
   const v = (await app.inject({ url: '/app/version.json' })).json();
   assert.equal(v.versionCode, 7);
@@ -165,6 +166,8 @@ test('CI publishes an APK with its token; anyone can then fetch the manifest and
   const apk = await app.inject({ url: '/app/suslik.apk' });
   assert.equal(apk.statusCode, 200);
   assert.deepEqual(apk.rawPayload, apkBytes);
+  const kept = JSON.parse(fs.readFileSync(path.join(appDir, 'notes.json'), 'utf8')).android;   // Settings ▸ Updates shows them
+  assert.deepEqual(kept.map((r) => [r.version, r.build, r.notes]), [['0.1.7', 7, ['You can pin a chat']]]);
   assert.equal(apk.headers['content-type'], 'application/vnd.android.package-archive');
   assert.equal(apk.headers['accept-ranges'], 'bytes');
   assert.equal(apk.headers.etag, `"${v.sha256}"`);

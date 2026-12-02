@@ -31,7 +31,7 @@ import { SkillError } from './skills.js';
 import { registerTts } from './tts.js';
 import { SecureError, registerSecure } from './secure.js';
 import { registerMacUpdates } from './mac-updates.js';
-import { registerUpdates } from './updates.js';
+import { registerUpdates, recordAppNotes, parseNotes } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
@@ -531,6 +531,9 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const manifest = { versionCode, versionName, sha256, size, publishedAt: new Date().toISOString(), url: 'app/suslik.apk' };
     fs.writeFileSync(appFile('.version.json.tmp'), JSON.stringify(manifest));
     fs.renameSync(appFile('.version.json.tmp'), appFile('version.json'));
+    try {
+      recordAppNotes(config.appDir, 'android', { version: versionName, build: versionCode, notes: parseNotes(req.query.notes) });
+    } catch (e) { requestLog?.(`app notes not kept: ${e.message}`); }
     reply.code(201);
     return manifest;
   });

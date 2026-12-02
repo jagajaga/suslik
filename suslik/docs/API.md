@@ -1227,13 +1227,23 @@ Server = { running: "v1.2.0" | "untagged",      // the release the checkout is a
   latest: "v1.3.0" | null,                      // the newest published release; null before the first check or release
   newer: bool,                                  // latest is newer than running
   checkedAt: epoch | null,                      // the last daily check (update-check job)
-  problem: null | "never_checked" | "check_failed",   // check_failed: it failed, or has not run for three days
+  problem: null | "never_checked" | "check_failed",   // check_failed: it failed, or has not run for three days;
+                                                // null when the releases are merely private/unpublished (404) or offline
   changes: [Release],                           // the releases after running up to latest, newest first; [] when up to date
   current: Release | null,                      // what the running release brought
+  whatsNew: { since: "v1.2.0" | null,           // the release under the running build (null: none, the last 14 days)
+    days: [{ date: "YYYY-MM-DD", items: [text] }] },   // "What's new in this build": the `Changelog:` lines of the
+                                                // commits since `since`, newest day and line first; [] for a release
   updateNow: { available: false, detail: text } }     // not built yet: show detail
 Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }
-AppBuild = { version, build?: int, publishedAt: iso | null }   // from /app/version.json and /app/mac/builds.json
+AppBuild = { version, build?: int, publishedAt: iso | null,   // from /app/version.json and /app/mac/builds.json
+  releases: [{ version, build: int | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
+                                                // what each published build brought (the installed and the offered one)
 ```
+
+CI sends a build's notes with its upload: `notes=<URL-encoded JSON array of text>` on `POST /api/v1/app/publish` and
+`/api/v1/app/publish-mac` (the `Changelog:` lines of the app's commits since its previous tag; up to 40 lines of 300
+characters). Notes that are missing or malformed are an empty list and never fail the upload.
 
 `server` is null when this server has no connector or an older one: say "This server doesn't report updates yet" and
 still show the app's own version. A 404 for the route itself means an older server; say the same. The lines are the

@@ -137,3 +137,14 @@ test('every feed read and zip download is logged with its status and Sparkle\'s 
   assert.ok(!lines.some((l) => /127\.0\.0\.1|remote/.test(l)), 'no address in the log');
   await app.close();
 });
+
+test('a Mac build published with its notes shows them in Settings ▸ Updates; bad notes never fail a publish', async () => {
+  const { app, appDir } = await setup();
+  const notes = encodeURIComponent(JSON.stringify(['You can open a note in another app', 'Окна запоминают размер']));
+  assert.equal((await publish(app, { version: '1.5.0', build: 11, extra: `&notes=${notes}` })).statusCode, 201);
+  assert.equal((await publish(app, { version: '1.5.1', build: 12, extra: '&notes=%7Bbroken' })).statusCode, 201);
+  const kept = JSON.parse(fs.readFileSync(path.join(appDir, 'notes.json'), 'utf8')).mac;
+  assert.deepEqual(kept.map((r) => [r.version, r.build, r.notes]), [
+    ['1.5.1', 12, []], ['1.5.0', 11, ['You can open a note in another app', 'Окна запоминают размер']]]);
+  await app.close();
+});

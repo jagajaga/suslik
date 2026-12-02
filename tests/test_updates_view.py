@@ -51,7 +51,8 @@ def test_the_state_says_when_the_check_never_ran_failed_or_stopped(tmp_path):
     root = checkout(tmp_path, "v1.3.0")
     assert uv.view(root, {}, NOW)["problem"] == "never_checked"
     assert uv.view(root, {}, NOW)["latest"] is None and uv.view(root, {}, NOW)["newer"] is False
-    assert uv.view(root, status(error="URLError: down"), NOW)["problem"] == "check_failed"
+    assert uv.view(root, status(error="HTTPError: HTTP Error 502: Bad Gateway"), NOW)["problem"] == "check_failed"
+    assert uv.view(root, status(error="URLError: down", unreachable=True), NOW)["problem"] is None   # offline: nothing to do
     assert uv.view(root, status(checked=NOW - 4 * 86400), NOW)["problem"] == "check_failed"
     assert uv.view(root, status(latest="?"), NOW)["latest"] is None
 

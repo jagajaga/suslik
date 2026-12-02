@@ -150,13 +150,13 @@ def user_entry(subject: str, body: str = "", files: list[str] | None = None) -> 
     sec = SECURITY_OVERRIDE.search(body or "")
     if sec:
         return "security", _sentence(sec.group(1))
-    over = next((o for o in OVERRIDE.finditer(body or "") if o.group(1).strip()), None)   # a blank one is the template's
-    if over and over.group(1).strip().strip("`").lower() in ("none", "skip", "-"):
+    over = paragraph(body)          # "" is the template's blank one
+    if over and over.strip("`").lower() in ("none", "skip", "-"):
         return None
     kind, scope, text = (m.group("type"), (m.group("scope") or "").lower(), m.group("text")) if m else ("", "", subject)
     security = scope == "security" or bool(SECURITY_WORDS.search(subject))
     if over:
-        text = over.group(1).strip().strip("`")
+        text = over.strip("`")
     elif not security and (kind in USER_HIDDEN_TYPES or developer_only or not m):
         return None
     if security:
@@ -170,6 +170,58 @@ def user_entry(subject: str, body: str = "", files: list[str] | None = None) -> 
     else:
         return None
     return section, _sentence(text)
+
+
+def paragraph(body: str | None) -> str:
+    """The text of a commit body's first non-blank `Changelog:` line, with the lines that continue it (a PR
+    description wraps it until a blank line or a list), joined by spaces; "" when there is none."""
+    rows = (body or "").splitlines()
+    for i, row in enumerate(rows):
+        m = OVERRIDE.match(row)
+        if not m:
+            continue
+        text = [m.group(1).strip()]
+        for more in rows[i + 1:]:
+            if not more.strip() or OVERRIDE.match(more) or SECURITY_OVERRIDE.match(more) or more.lstrip()[:2] in ("- ", "* ", "##"):
+                break
+            text.append(more.strip())
+        joined = " ".join(t for t in text if t)
+        if joined:
+            return joined
+    return ""
+
+
+SKIP = ("none", "skip", "-")
+DEV_DAYS = 14                      # a checkout with no release under it: the change log of the last two weeks
+DEV_MAX_ITEMS = 80
+
+
+def whats_new(ref: str = "HEAD", cwd: str | None = None, days: int = DEV_DAYS) -> dict:
+    """What a build at `ref` brought since the release under it, from its commits' `Changelog:` lines alone (a PR
+    with none, or `Changelog: none`, is left out): {commit, since: "vX.Y.Z" | None, days: [{date, items}]}, newest
+    day first and newest line first within a day. With no release under `ref`, the last `days` days. Only local
+    git: no network. The Settings > Updates "What's new in this build" (scripts/updates_view.py)."""
+    commit = git("rev-parse", "--short", ref, cwd=cwd)
+    try:
+        since = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--exclude", "*-*", ref, cwd=cwd)
+    except subprocess.CalledProcessError:
+        since = ""
+    rng = [f"{since}..{ref}"] if since else [f"--since={days}.days.ago", ref]
+    raw = git("log", "--no-merges", "--format=%x1e%cs%x1f%B", *rng, cwd=cwd)
+    out: dict[str, list[str]] = {}
+    seen, n = set(), 0
+    for rec in raw.split("\x1e"):
+        if "\x1f" not in rec:
+            continue
+        date, body = rec.split("\x1f", 1)
+        text = paragraph(body)
+        if not text or text.strip("`").lower() in SKIP or text in seen or n >= DEV_MAX_ITEMS:
+            continue
+        seen.add(text)
+        n += 1
+        out.setdefault(date.strip(), []).append(text[:1].upper() + text[1:])   # as written, in any language
+    return {"commit": commit, "since": since or None,
+            "days": [{"date": d, "items": out[d]} for d in sorted(out, reverse=True)]}
 
 
 def parse_lines(text: str) -> dict[str, str]:
@@ -239,6 +291,17 @@ def check_pr(event_path: str) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--whats-new"]:
+        import json
+        data = json.dumps(whats_new(argv[1] if len(argv) > 1 else "HEAD"), ensure_ascii=False, indent=1)
+        if len(argv) > 3 and argv[2] == "--out":
+            tmp = argv[3] + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data + "\n")
+            os.replace(tmp, argv[3])
+        else:
+            print(data)
+        return 0
     if argv[:1] == ["--check-pr"] and len(argv) == 2:
         warning = check_pr(argv[1])
         if warning:

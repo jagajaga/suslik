@@ -11,8 +11,10 @@ The invariants:
   * every remote script reaches the other machine as `bash -s`, whatever its login shell.
 The remote halves run here against a real git checkout and a fake docker; nothing is contacted.
 """
+import json
 import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -206,6 +208,7 @@ def server(tmp_path):
     (seed / "scripts").mkdir()
     (seed / "scripts" / "stack").write_text(FAKE_STACK)
     (seed / "scripts" / "stack").chmod(0o755)
+    shutil.copy(os.path.join(ROOT, "scripts", "changelog.py"), seed / "scripts" / "changelog.py")
     (seed / "config").mkdir()
     (seed / "config" / "instance_settings.sh").write_text("instance_settings_file() { :; }\n")
     (seed / "skill.md").write_text("upstream\n")
@@ -215,7 +218,7 @@ def server(tmp_path):
     (co / "local.md").write_text("the owner's edit\n")
     git(co, "add", "-A"); git(co, "commit", "-qm", "owner's local edit")
     (seed / "release.txt").write_text("1.1.0\n")
-    git(seed, "add", "-A"); git(seed, "commit", "-qm", "B"); git(seed, "tag", "v1.1.0")
+    git(seed, "add", "-A"); git(seed, "commit", "-qm", "B", "-m", "Changelog: You can pin a chat\nto the top."); git(seed, "tag", "v1.1.0")
     git(seed, "push", "-q", "origin", "main", "v1.1.0")
     bin_ = tmp_path / "bin"; bin_.mkdir()
     (bin_ / "docker").write_text(FAKE_DOCKER); (bin_ / "docker").chmod(0o755)
@@ -294,6 +297,8 @@ def test_update_keeps_the_local_commit_on_top_and_starts_without_building(server
     assert git(co, "rev-parse", "HEAD^") == server["release"]
     assert git(co, "symbolic-ref", "--short", "HEAD") == "server-std"
     assert log(server).splitlines() == ["stack up -d --no-build"]
+    baked = json.loads((co / ".git" / "suslik-whats-new.json").read_text())   # Settings > Updates, no network needed
+    assert baked["commit"] == git(co, "rev-parse", "--short", "HEAD") and baked["since"] == "v1.1.0" and baked["days"] == []
 
 
 def test_rotate_keeps_the_running_images_as_prev_once(server):
