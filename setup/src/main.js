@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Page entry: starts the gate and walks the user through hero -> path (with the AI step) ->
-// progress -> done or failure. Every module it wires is given what it needs (DI); this file
+// Page entry: starts the gate and walks the user through hero -> the path's steps (steps.js: your AI,
+// about you, the server or the command) -> progress -> done or failure. Every module it wires is given what it needs (DI); this file
 // owns which card is on screen, the gate's lifetime and the unload warnings.
 import { aurora } from '../vendor/coaurora/src/index.js';
 import { createGate, lockdownMissed } from './gate-host.js';
@@ -20,6 +20,8 @@ import { linuxCardModel, renderLinux } from './linux.js';
 import { macModel, renderMac } from './mac.js';
 import { progressModel, renderProgress } from './progress.js';
 import { clearResume, loadResume } from './resume.js';
+import { stepReady, stepHint } from './ai.js';
+import { stepCard, stepper, wizardMemory } from './steps.js';
 import { block, button, card, codeBlock, field, message } from './ui.js';
 
 const MAIN_ADDRESS_SETTLE_MS = 600;
@@ -40,6 +42,18 @@ function show(...cards) {
   page.replaceChildren(...cards.filter((c) => c !== null && c !== undefined));
   window.scrollTo(0, 0);
 }
+
+// A new step: its title takes the focus, so a screen reader starts reading there.
+function showStep(...cards) {
+  show(...cards);
+  const title = page.querySelector('.card h1, .card h2');
+  if (title) {
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
+}
+
+const memory = wizardMemory();
 
 const GATE_TROUBLE = {
   lockdown: 'This browser did not let the page shut off its own network access, so it will not handle your keys. Try a current Firefox, Chrome or Safari.',
@@ -72,6 +86,7 @@ function runPage(gate) {
   let progress = null; // { dispose, mode }
   let done = null;
   let finished = false;
+  let wizardPath = null; // 'cloud' | 'linux' while a path's steps are on screen
 
   gate.onOutput((note) => {
     if (note.kind !== 'gateFailed' || failed) return;
@@ -124,22 +139,84 @@ function runPage(gate) {
     return hooks.renderToken({ field, emit: (ev) => { downloadToken = ev.value; gate.send(ev); onChange(); } });
   }
 
-  function choose(path) {
+  function choose(path, remembered) {
     if (current) current.dispose();
     freshGate();
-    if (path === 'cloud') current = showCloud();
-    else if (path === 'linux') current = showLinux();
+    wizardPath = path === 'mac' ? null : path;
+    if (path === 'cloud') current = showCloud(remembered ?? null);
+    else if (path === 'linux') current = showLinux(remembered ?? null);
     else current = showMac();
   }
 
   function showHero() {
     if (current) current.dispose();
     current = null;
-    show(renderHero(choose));
+    wizardPath = null;
+    memory.clear();
+    showStep(renderHero((path) => choose(path)));
   }
 
   function backLink() {
     return button('Choose another way', showHero, { kind: 'link', testid: 'path-back' });
+  }
+
+  // Steps 1 and 2 of both paths: which AI, then about you (and the optional keys). `answers` are the
+  // path's own (ai, keys, the pre-release token field); `onReady` goes to step 3.
+  function answerSteps(path, ai, keys, extra, onReady, nextTestid) {
+    let shown = null; // { at, next, hint }
+    const remember = (at) => {
+      const f = ai.form();
+      memory.save({ path, step: at, choice: f.choice, name: f.name, tz: f.tz });
+    };
+    const youReady = () => stepReady(ai.model(), 'you') && keys.model().ready && (extra.ready ? extra.ready() : true);
+    function refresh() {
+      if (shown === null) return;
+      const m = ai.model();
+      const ok = shown.at === 1 ? stepReady(m, 'think') : youReady();
+      shown.next.disabled = !ok;
+      const why = shown.at === 1 ? stepHint(m, 'think') : stepHint(m, 'you') ?? (ok ? null : 'Check the lines marked above to go on.');
+      shown.hint.textContent = why ?? '';
+      shown.hint.hidden = ok || why === null;
+      remember(shown.at);
+    }
+    function step(at) {
+      if (at === 1) {
+        const v = stepCard({
+          path, at: 1,
+          title: 'How will Suslik think?',
+          lede: 'Suslik answers you with an AI model. Use a Claude plan you already pay for, or pay as you go with an API key.',
+          time: 'about 2 minutes',
+          body: ai.parts.think,
+          next: { label: 'Continue', onClick: () => { if (stepReady(ai.model(), 'think')) step(2); }, testid: 'step-next' },
+          back: { label: 'Back', onClick: showHero },
+        });
+        shown = { at, next: v.next, hint: v.hint };
+        refresh();
+        showStep(v.element);
+        return;
+      }
+      const v = stepCard({
+        path, at: 2,
+        title: 'A little about you',
+        lede: 'So Suslik greets you by name and knows when your morning is. Everything under it is optional: skip it, or change it later in the app.',
+        time: 'about 1 minute',
+        body: [ai.parts.you, keys.element, extra.element],
+        next: { label: 'Continue', onClick: () => { if (youReady()) { shown = null; onReady(); } }, testid: nextTestid },
+        back: { label: 'Back', onClick: () => step(1) },
+      });
+      shown = { at, next: v.next, hint: v.hint };
+      refresh();
+      showStep(v.element);
+    }
+    // Where a reload comes back to: the remembered step, but never past a step whose answers
+    // (a key, typed again) are not there.
+    function start(at) {
+      if (at >= 2 && !stepReady(ai.model(), 'think')) at = 1;
+      if (at >= 3 && !youReady()) at = 2;
+      if (at >= 3) onReady();
+      else step(at);
+    }
+    return { refresh, step, start, remember };
   }
 
   // Tell the gate the address is on screen only once it is: status requests wait for this. The
@@ -174,7 +251,13 @@ function runPage(gate) {
       provider,
     });
     progress = { dispose: view.dispose, mode };
-    show(...before, card('Setting up your server', view.element));
+    for (const c of before) c.querySelector('.step-head')?.remove();
+    const box = card('Setting up your server', view.element);
+    if (wizardPath !== null) {
+      box.prepend(stepper(wizardPath, 4, 'about 10 minutes, keep this tab open'));
+      box.classList.add('step');
+    }
+    showStep(...before, box);
   }
 
   function showDone(result, provider) {
@@ -183,7 +266,12 @@ function runPage(gate) {
     current = null;
     progress.dispose();
     done = renderDone(doneModel(result, Date.now(), provider), { card, button, anchor, clearResume });
-    show(done.element);
+    if (wizardPath !== null) {
+      done.element.prepend(stepper(wizardPath, 5));
+      done.element.classList.add('step');
+    }
+    memory.clear();
+    showStep(done.element);
   }
 
   // The pasted address goes to the gate once typing stops, so a half-typed address is never polled.
@@ -206,63 +294,82 @@ function runPage(gate) {
     s.api.on('serverKnown', () => slot.replaceChildren());
   }
 
-  function showCloud() {
+  function showCloud(remembered) {
     const s = scope();
     const onAnswers = [];
     let ready = false;
+    let steps = null;
     const recheck = () => {
+      if (steps) steps.refresh();
       const now = answersReady(ai, keys, true);
       if (now === ready) return;
       ready = now;
       for (const cb of onAnswers) cb();
     };
-    const ai = renderAiStep({ cloud: true, onChange: recheck });
+    const ai = renderAiStep({ cloud: true, onChange: recheck, initial: remembered });
     const keys = renderKeysStep({ onChange: recheck });
-    const aiPart = block('ai-part', [ai.element, keys.element, tokenField(recheck)]);
-    const back = backLink();
+    const token = tokenField(recheck);
+    // Under step 3: back a step, not to the start, so the answers stay.
+    const back = button('Back to About you', () => steps.step(2), { kind: 'link', testid: 'path-back' });
     const trouble = block('address-trouble', []);
     addressTrouble(s, trouble);
     let cardEl = null;
-    // The card sends the answers right before a create or a cloud-init, outside its check of
-    // the gate's refusals, which judges the create (or cloud-init) alone.
-    const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, keys, true) };
-    cardEl = renderCloud({
-      api: cloudApi,
-      resetGate: freshGate,
-      // While a server may exist there is no way back that forgets it.
-      onServerMaybe: (maybe) => { back.hidden = maybe; },
-      onDispose: s.own,
-      buildInfo: info,
-      answersReady: () => answersReady(ai, keys, true),
-      onAnswersChange: (cb) => onAnswers.push(cb),
-      aiStep: () => aiPart,
-      linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
-      onLinux: () => choose('linux'),
-      onCreated: (srv) => startProgress('cloud', srv.provider, srv, []),
-      isDone: () => finished,
-    });
+    let serverMaybe = false;
+    // Step 3, made once: it holds the server (and its listeners) from the first look on.
+    function serverStep() {
+      if (cardEl === null) {
+        // The card sends the answers right before a create or a cloud-init, outside its check of
+        // the gate's refusals, which judges the create (or cloud-init) alone.
+        const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, keys, true) };
+        cardEl = renderCloud({
+          api: cloudApi,
+          title: 'Where will your server live?',
+          resetGate: freshGate,
+          // While a server may exist there is no way back that forgets it.
+          onServerMaybe: (maybe) => { serverMaybe = maybe; back.hidden = maybe; },
+          onDispose: s.own,
+          buildInfo: info,
+          answersReady: () => answersReady(ai, keys, true),
+          onAnswersChange: (cb) => onAnswers.push(cb),
+          linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
+          onLinux: () => choose('linux'),
+          onCreated: (srv) => startProgress('cloud', srv.provider, srv, []),
+          isDone: () => finished,
+        });
+        cardEl.prepend(stepper('cloud', 3, 'about 5 minutes'));
+        cardEl.classList.add('step');
+        cardEl.setAttribute('data-testid', 'step-cloud-3');
+      }
+      back.hidden = serverMaybe;
+      steps.remember(3);
+      showStep(cardEl, back);
+    }
+    steps = answerSteps('cloud', ai, keys, { element: token, ready: () => !(info.prerelease) || downloadToken !== '' }, serverStep, 'step-next');
     // Another provider: the server the user made shows its address here, then the progress.
     s.api.on('serverKnown', (note) => {
       if (note.id === '' && !progress) startProgress('linux', null, note, [cardEl]);
     });
-    show(cardEl, back);
+    // A billed server from before a reload: straight to step 3, which offers to resume or delete it.
+    const saved = loadResume();
+    if (saved !== null && (saved.provider === 'hetzner' || saved.provider === 'digitalocean')) serverStep();
+    else steps.start(remembered?.step ?? 1);
     return s;
   }
 
-  function showLinux() {
+  function showLinux(remembered) {
     const s = scope();
     s.api.chooseLinux();
-    const next = button('Continue', reveal, { testid: 'linux-continue', disabled: true });
     const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
     const ready = () => answersReady(ai, keys, false);
-    const recheck = () => { next.disabled = !ready(); resend.disabled = !ready(); };
-    const ai = renderAiStep({ heading: false, onChange: recheck });
+    let steps = null;
+    const recheck = () => { if (steps) steps.refresh(); resend.disabled = !ready(); };
+    const ai = renderAiStep({ heading: false, onChange: recheck, initial: remembered });
     const keys = renderKeysStep({ onChange: recheck });
     let code = '';
     let again = null;
-    next.disabled = !ready();
     const back = backLink();
-    show(card('AI and you', [ai.element, keys.element, next]), back);
+    steps = answerSteps('linux', ai, keys, { element: null }, reveal, 'linux-continue');
+    steps.start(remembered?.step ?? 1);
 
     function reveal() {
       if (!ready()) return;
@@ -279,17 +386,20 @@ function runPage(gate) {
       const trouble = block('address-trouble', []);
       addressTrouble(s, trouble);
       const linuxCard = renderLinux(model, { card, message, codeBlock, field: () => addressField(s, model.serverLabel), emit: () => {} });
+      linuxCard.prepend(stepper('linux', 3, 'about 2 minutes'));
+      linuxCard.classList.add('step');
       linuxCard.append(trouble);
       s.api.on('serverKnown', (note) => {
         if (!progress) startProgress('linux', null, note, [linuxCard], changeAnswers);
       });
-      show(linuxCard, back);
+      steps.remember(3);
+      showStep(linuxCard, back);
     }
 
     // The server refused the answers: the AI step comes back above the progress.
     function changeAnswers() {
       if (again !== null) return;
-      again = card('AI and you', [ai.element, keys.element, resend]);
+      again = card('Your AI and you', [ai.parts.think, ai.parts.you, keys.element, resend]);
       page.prepend(again);
       window.scrollTo(0, 0);
     }
@@ -314,9 +424,12 @@ function runPage(gate) {
     return { dispose: () => {} };
   }
 
-  // A reload after Create finds the billed server again: straight to the Cloud card's resume.
+  // A reload after Create finds the billed server again: straight to the Cloud card's resume. A reload
+  // before it comes back to the step it was on (steps.js wizardMemory: no key, no token).
   const saved = loadResume();
+  const remembered = memory.load();
   if (saved !== null && (saved.provider === 'hetzner' || saved.provider === 'digitalocean')) choose('cloud');
+  else if (remembered !== null) choose(remembered.path, remembered);
   else showHero();
 }
 

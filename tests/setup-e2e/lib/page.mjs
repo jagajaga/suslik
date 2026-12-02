@@ -205,6 +205,8 @@ export const AI_KEY_FIELDS = {
   'anthropic-key': {testid: 'ai-anthropic-key', field: 'anthropicKey', secret: 'anthropic-key'},
   'openai-key': {testid: 'ai-openai-key', field: 'openaiKey', secret: 'openai-key'},
 };
+// The page asks in steps (setup/src/steps.js): step 1 the AI and its key, "step-next", step 2 the name,
+// the time zone and the optional keys.
 async function fillYou(page, a, secrets, {cloud}) {
   const choice = a.aiChoice ?? 'anthropic-key';
   const key = AI_KEY_FIELDS[choice];
@@ -212,6 +214,7 @@ async function fillYou(page, a, secrets, {cloud}) {
   await tid(page, `ai-choice-${choice}`).click();
   await setField(page, key.testid, a[key.field], secrets, key.secret);
   await setField(page, 'ai-monthly-limit', a.monthlyLimit, secrets);
+  await tid(page, 'step-next').click();
   await setField(page, 'owner-name', a.ownerName, secrets);
   await setField(page, 'owner-tz', a.ownerTz, secrets);
   if (cloud && a.fetchToken) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
@@ -258,10 +261,13 @@ async function shownAddress(page) {
 // `shot(label)` (lib/shots.mjs) is called at each form, once it is filled in.
 const noShot = async () => {};
 
-// Hetzner: the token is checked first; only then the region, size and AI step appear.
+// Hetzner: the answers first (steps 1 and 2), then the token is checked, and only then the region
+// and size appear.
 export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
   await gateReady(page);
   await tid(page, 'path-cloud').click();
+  await fillYou(page, a, secrets, {cloud: true});
+  await tid(page, 'step-next').click();
   await tid(page, 'provider-hetzner').click();
   await setField(page, 'cloud-token', a.hcloudToken, secrets, 'hcloud-token');
   await shot('cloud-token');
@@ -269,7 +275,6 @@ export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
   await tid(page, 'cloud-region').waitFor({state: 'visible', timeout: 60_000});
   // the run's location (its servers rotate between locations, see bin/run.mjs ROTATION)
   if (a.region) await setField(page, 'cloud-region', a.region, secrets);
-  await fillYou(page, a, secrets, {cloud: true});
   await shot('cloud-ready');
   await tid(page, 'cloud-create').click();
   const shown = await shownAddress(page);

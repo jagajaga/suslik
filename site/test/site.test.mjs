@@ -79,8 +79,8 @@ test('the chooser offers three paths; each needs no script, says what it needs, 
     const s = section(id);
     assert.match(s, /class="card path"/);
     assert.match(s, /href="#start">Other choices</);
-    assert.match(s, /Get a paid API key, or use your Claude subscription[\s\S]*console\.anthropic\.com[\s\S]*platform\.openai\.com/);
-    assert.match(s, /A paid API key from Anthropic or OpenAI, or a Claude Pro\/Max subscription/);
+    // what you need comes first, the AI among it; the key's click path is the setup page's (its step 1)
+    assert.match(s, /<div class="needs"><h3>You'll need<\/h3>[\s\S]*a Claude Pro or Max subscription, or a paid API key from Anthropic or OpenAI/);
     assert.match(s, /<li class="final"><h3>Get the app and scan the code<\/h3>[\s\S]*<\/ol>/);
     assert.ok(s.includes('href="https://testflight.apple.com/join/ABY4YEQX"'), `${id}: iPhone`);
     assert.ok(s.includes('href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk"'), `${id}: Android`);
@@ -91,6 +91,14 @@ test('the chooser offers three paths; each needs no script, says what it needs, 
   // The Mac's download is the disk image (drag to Applications), never the zip Sparkle updates from.
   assert.doesNotMatch(page, /Suslik\.zip/);
   assert.match(section('mac'), /href="https:\/\/github\.com\/jagajaga\/suslik-mac\/releases\/latest\/download\/Suslik\.dmg">Download for Mac</);
+  // the cloud and Linux paths: one way on (to the setup page), then an overview of its steps, in its order
+  for (const id of ['cloud', 'linux']) {
+    const s = section(id);
+    assert.deepEqual([...s.matchAll(/<a class="button start-setup" href="([^"]+)">([^<]+)</g)].map((m) => m[2]), ['Start the setup'], id);
+    assert.ok(s.indexOf('start-setup') < s.indexOf('<ol class="steps">'), `${id}: the button before the overview`);
+    const steps = [...s.matchAll(/<li(?: class="final")?><h3>([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(steps, ['Your AI', 'About you', id === 'cloud' ? 'Your server' : 'Run one command', 'Install', 'Get the app and scan the code'], id);
+  }
   assert.match(chooser, /never need a domain/);
 });
 

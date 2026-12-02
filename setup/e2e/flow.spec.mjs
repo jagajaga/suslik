@@ -36,17 +36,23 @@ const test = base.extend({
   },
 });
 
-async function fillAi(page, { limit } = {}) {
+// Steps 1 and 2 of a path (steps.js): the AI and its key, then the name; `next` is step 2's button
+// (step-next on the cloud path, linux-continue on the Linux one).
+async function fillAi(page, { limit, next = 'step-next' } = {}) {
+  await page.getByTestId('ai-choice-anthropic-key').click();
   await page.getByTestId('ai-anthropic-key').fill(KEY_A);
   if (limit) await page.getByTestId('ai-monthly-limit').fill(limit);
+  await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
   await expect(page.getByTestId('owner-tz')).toHaveValue(TZ);
+  await page.getByTestId(next).click();
 }
 
-async function cloudReady(page, m, provider, token) {
+async function cloudReady(page, m, provider, token, ai = {}) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
   await page.getByTestId('path-cloud').click();
+  await fillAi(page, ai);
   await page.getByTestId('provider-' + provider).click();
   await page.getByTestId('cloud-token').fill(token);
   await page.getByTestId('cloud-check').click();
@@ -55,8 +61,7 @@ async function cloudReady(page, m, provider, token) {
 
 async function hetznerCreated(page, mocks, opts = {}) {
   const m = await mocks(opts);
-  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
-  await fillAi(page, { limit: '50' });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN, { limit: '50' });
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   return m;
@@ -113,7 +118,6 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
 test('digitalocean droplet gets its ip on a later poll', async ({ page, mocks }) => {
   const m = await mocks({ ip: '198.51.100.23', dropletIpAfter: 1, statuses: [doneStatus('https://198-51-100-23.sslip.io')] });
   await cloudReady(page, m, 'digitalocean', DO_TOKEN);
-  await fillAi(page);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('progress-step-waiting')).toBeVisible();
   await expect(page.getByTestId('server-address')).toHaveCount(0);
@@ -215,7 +219,6 @@ test('a page served from its own https origin names it in the answers and the se
 test('double click create sends one POST', async ({ page, mocks }) => {
   const m = await mocks({ statuses: [status(['running'])] });
   await cloudReady(page, m, 'hetzner', HZ_TOKEN);
-  await fillAi(page);
   await page.getByTestId('cloud-create').dblclick();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   await page.waitForTimeout(500);
@@ -229,7 +232,6 @@ for (const [why, createFails] of [['a lost answer', ['abort']], ['a 503', [503]]
   test(`${why} to the create finds the server by name, never creates twice`, async ({ page, mocks }) => {
     const m = await mocks({ createFails, findEmpty: 1, statuses: [status(['running'])] });
     await cloudReady(page, m, 'hetzner', HZ_TOKEN);
-    await fillAi(page);
     await page.getByTestId('cloud-create').click();
     // While the server may exist the page names it and offers no second Create.
     await expect(page.getByText('looking for it by name')).toBeVisible();
@@ -255,7 +257,6 @@ for (const [why, createFails] of [['a lost answer', ['abort']], ['a 503', [503]]
 test('a 401 while looking for a lost create asks for a token and resumes by name', async ({ page, mocks }) => {
   const m = await mocks({ createFails: ['abort'], findRefused: 1, findEmpty: 1, statuses: [status(['running'])] });
   await cloudReady(page, m, 'hetzner', HZ_TOKEN);
-  await fillAi(page);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByText('Paste a new one to keep looking for')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('looking for it by name')).toHaveCount(0);
@@ -279,6 +280,7 @@ test('back from one provider to another sends the token only to the one picked l
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
   await page.getByTestId('path-cloud').click();
+  await fillAi(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByTestId('provider-digitalocean').click();
@@ -291,21 +293,22 @@ test('back from one provider to another sends the token only to the one picked l
 
 test('the AI step says where the key goes on each path', async ({ page, mocks }) => {
   const m = await mocks();
-  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
-  await expect(page.getByText('Your key goes only to your provider (inside the new server\'s setup) and to your new server.')).toBeVisible();
-  await page.goto(m.pageOrigin + '/suslik/');
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await expect(page.getByText('A key goes only to your server provider (inside the new server\'s setup) and to your new server.')).toBeVisible();
+  await page.getByTestId('step-back').click();
   await page.getByTestId('path-linux').click();
-  await expect(page.getByText('Your key goes only to your new server.')).toBeVisible();
+  await expect(page.getByText('A key goes only to your new server.')).toBeVisible();
 });
 
 test('another provider after a pick still shows the cloud-init', async ({ page, mocks }) => {
   const m = await mocks();
   await m.open();
   await page.getByTestId('path-cloud').click();
+  await fillAi(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByTestId('provider-other').click();
-  await fillAi(page);
   await page.getByTestId('cloud-init-show').click();
   await expect(page.getByTestId('cloud-init')).toContainText('#cloud-config');
   expect(m.log).toHaveLength(0);
@@ -315,6 +318,7 @@ test('a token with a stray space works; one with a character no token has says s
   const m = await mocks();
   await m.open();
   await page.getByTestId('path-cloud').click();
+  await fillAi(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill('hz example!');
   await page.getByTestId('cloud-check').click();
@@ -336,6 +340,9 @@ test('delete after a reload, then a new server can be created', async ({ page, m
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-check').click();
   await expect(page.getByTestId('cloud-region')).toBeVisible();
+  // after a reload the answers are typed again: back to them, then on to the server step as it was
+  await page.getByTestId('path-back').click();
+  await page.getByTestId('step-back').click();
   await fillAi(page);
   await page.getByTestId('cloud-create').click();
   await expect.poll(() => m.requests('POST', '/v1/servers').length).toBe(2);
@@ -344,20 +351,30 @@ test('delete after a reload, then a new server can be created', async ({ page, m
 test('a key or limit cleared after a refused create is not in the next one', async ({ page, mocks }) => {
   const KEY_O = 'sk-proj-' + 'Z9y8X7w6'.repeat(4);
   const m = await mocks({ createFails: [422], statuses: [status(['running'])] });
-  await cloudReady(page, m, 'hetzner', HZ_TOKEN);
+  await m.open();
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  await page.getByTestId('path-cloud').click();
   await page.getByTestId('ai-choice-openai-key').click();
   await page.getByTestId('ai-openai-key').fill(KEY_O);
   await page.getByTestId('ai-monthly-limit').fill('50');
+  await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
+  await page.getByTestId('step-next').click();
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await page.getByTestId('cloud-check').click();
   await page.getByTestId('cloud-create').click();
   await expect(page.getByText('This size is not available in this region right now.')).toBeVisible();
   const first = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
   expect(first).toContain(`OPENAI_API_KEY="${KEY_O}"`);
   expect(first).toContain('AI_MONTHLY_LIMIT_USD="50"');
-  // Claude's subscription: no limit asked; the optional OpenAI key cleared.
-  await page.getByTestId('ai-subscriptions').click();
+  // Claude's subscription: no limit asked; the optional OpenAI key cleared. Back two steps, and on.
+  await page.getByTestId('path-back').click();
+  await page.getByTestId('step-back').click();
   await page.getByTestId('ai-choice-claude-subscription').click();
   await page.getByTestId('ai-openai-key').fill('');
+  await page.getByTestId('step-next').click();
+  await page.getByTestId('step-next').click();
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   const posts = m.requests('POST', '/v1/servers');
@@ -395,7 +412,7 @@ async function linuxCommandShown(page, m) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
   // up front, before any path is chosen
-  await expect(page.getByTestId('hero-key-needed')).toHaveText('You need a paid API key from Anthropic or OpenAI, or a Claude Pro or Max subscription that you sign in with here.');
+  await expect(page.getByTestId('hero-key-needed')).toHaveText('An AI for it to think with: a Claude Pro or Max subscription, or a paid API key from Anthropic or OpenAI.');
   await page.getByTestId('path-linux').click();
 }
 
@@ -407,8 +424,7 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
       : n < 4 ? status(['done', 'done', 'done', 'done', 'running']) : doneStatus('https://203-0-113-9.sslip.io')),
   });
   await linuxCommandShown(page, m);
-  await fillAi(page);
-  await page.getByTestId('linux-continue').click();
+  await fillAi(page, { next: 'linux-continue' });
   // said before the command, so that a machine behind NAT is not found out by a failure
   await expect(page.getByText('The machine needs a public IP address, with ports 80 and 443 reachable')).toBeVisible();
   const command = await page.getByTestId('linux-command').innerText();
@@ -449,8 +465,7 @@ for (const [why, answersFail] of [['lost', ['abort']], ['refused', [400]]]) {
         : doneStatus('https://203-0-113-9.sslip.io')),
     });
     await linuxCommandShown(page, m);
-    await fillAi(page);
-    await page.getByTestId('linux-continue').click();
+    await fillAi(page, { next: 'linux-continue' });
     const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
     await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
     if (why === 'refused') {
@@ -473,8 +488,7 @@ test('the address is reported shown without an animation frame', async ({ page, 
   await page.addInitScript(() => { window.requestAnimationFrame = () => 0; });
   const m = await mocks({ ip: '203.0.113.9', statuses: [doneStatus('https://203-0-113-9.sslip.io')] });
   await linuxCommandShown(page, m);
-  await fillAi(page);
-  await page.getByTestId('linux-continue').click();
+  await fillAi(page, { next: 'linux-continue' });
   await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
 });
@@ -488,12 +502,14 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
       : status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })),
   });
   await linuxCommandShown(page, m);
-  await page.getByTestId('ai-subscriptions').click();
+  await page.getByTestId('ai-choice-claude-subscription').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
   await page.getByTestId('ai-choice-claude-subscription').click();
-  // the import runs on the subscription: its share is offered, and the optional key says what it is for
-  await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
+  // the optional key says what it is for; the import runs on the subscription: its share is offered
+  await page.getByTestId('ai-openai-optional').locator('summary').click();
   await expect(page.getByText('Lets the assistant save what you tell it to your memory as you chat.', { exact: false })).toBeVisible();
+  await page.getByTestId('step-next').click();
+  await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-10.sslip.io');
@@ -513,8 +529,8 @@ test('other provider shows a cloud-init text with the answers', async ({ page, m
   const m = await mocks();
   await m.open();
   await page.getByTestId('path-cloud').click();
-  await page.getByTestId('provider-other').click();
   await fillAi(page);
+  await page.getByTestId('provider-other').click();
   await page.getByTestId('cloud-init-show').click();
   const text = await page.getByTestId('cloud-init').innerText();
   expect(text.startsWith('#cloud-config\n')).toBe(true);
@@ -546,4 +562,42 @@ test('every request goes to an allowed host', async ({ page, mocks }) => {
       expect(r.headers['x-setup-code']).toBe(code);
     }
   }
+});
+
+// A reload comes back to the step it was on (steps.js wizardMemory), with the AI choice and the name,
+// but never a key: the key is typed again, so a key choice comes back to step 1.
+test('a reload keeps the step and the answers, never a key', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
+  await page.getByTestId('path-cloud').click();
+  await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '1');
+  await page.getByTestId('ai-choice-anthropic-key').click();
+  await expect(page.getByTestId('step-next')).toBeDisabled();
+  await page.getByTestId('ai-anthropic-key').fill('sk-nope');
+  await expect(page.getByText("That doesn't look like an Anthropic API key")).toBeVisible();
+  await page.getByTestId('ai-anthropic-key').fill(KEY_A);
+  await expect(page.getByText('Looks like an Anthropic key.')).toBeVisible();
+  await page.getByTestId('step-next').click();
+  await page.getByTestId('owner-name').fill(NAME);
+  await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '2');
+  const kept = await page.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
+  expect(kept).not.toContain(KEY_A.slice(0, 16));
+  await page.reload();
+  await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '1');
+  await expect(page.getByTestId('ai-choice-anthropic-key')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('ai-anthropic-key')).toHaveValue('');
+  // the subscription needs no key: a reload on step 2 stays there, the name still typed
+  await page.getByTestId('ai-choice-claude-subscription').click();
+  await page.getByTestId('step-next').click();
+  await expect(page.getByTestId('owner-name')).toHaveValue(NAME);
+  await page.reload();
+  await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '2');
+  await expect(page.getByTestId('owner-name')).toHaveValue(NAME);
+  // back to the start forgets it all
+  await page.getByTestId('step-back').click();
+  await page.getByTestId('step-back').click();
+  await page.reload();
+  await expect(page.getByTestId('path-cloud')).toBeVisible();
+  expect(m.log).toHaveLength(0);
 });

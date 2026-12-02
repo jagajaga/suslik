@@ -113,10 +113,10 @@ export function codeBlock(text, testid) {
   return wrap;
 }
 
-// tone: 'error' | 'warn' (a caveat to read before choosing) | 'info' | 'note' (plain text, no box)
+// tone: 'error' | 'warn' (a caveat to read before choosing) | 'info' | 'ok' (a check passed) | 'note' (plain text, no box)
 export function message(text, tone) {
   const p = document.createElement('p');
-  p.className = tone === 'error' ? 'message error' : tone === 'warn' ? 'message warn' : tone === 'note' ? 'note' : 'message info';
+  p.className = tone === 'error' ? 'message error' : tone === 'warn' ? 'message warn' : tone === 'note' ? 'note' : tone === 'ok' ? 'message ok' : 'message info';
   if (tone !== 'note') p.setAttribute('role', 'status');
   p.textContent = text;
   return p;

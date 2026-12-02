@@ -47,11 +47,15 @@ export const COAURORA = join(here, '../setup/vendor/coaurora/src');
 
 export const MASCOT = join(here, '../suslik/assets/mascot.webp');
 
-// Step 1 of every path: the key, just before it is needed.
-const KEY_STEP = `<li><h3>Get a paid API key, or use your Claude subscription</h3>
-<p>A paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. With a key, set a monthly spending limit there too.</p>
-<p class="links"><a href="https://console.anthropic.com/settings/keys">Anthropic key</a> <a href="https://platform.openai.com/api-keys">OpenAI key</a></p>
-<p class="note">Or sign in with your Claude subscription during setup.</p></li>`;
+// What every path needs before it starts: an AI to think with. The setup page asks it in its step 1
+// ("How will Suslik think?") and shows, click by click, where a key comes from.
+const NEED_AI = '<li>An AI for it to think with: a Claude Pro or Max subscription, or a paid API key from Anthropic or OpenAI.</li>';
+
+// Steps 1 and 2 of the setup page, the same on the cloud and Linux paths (setup/src/steps.js WIZARD_STEPS).
+const ANSWER_STEPS = `<li><h3>Your AI</h3>
+<p>Choose your Claude subscription, or paste an API key. The page shows where to click to make one.</p></li>
+<li><h3>About you</h3>
+<p>Your name and time zone, so it greets you and knows when your morning is.</p></li>`;
 
 // The last step of every path, the same everywhere.
 const APP_STEP = `<li class="final"><h3>Get the app and scan the code</h3>
@@ -85,7 +89,8 @@ export function build() {
   const page = readFileSync(join(here, 'index.html'), 'utf8')
     .replace('{{STYLE}}', () => style)
     .replace(/\{\{HUB ([^}]+)\}\}/, (_, list) => hub(list))
-    .replaceAll('{{KEY_STEP}}', () => KEY_STEP)
+    .replaceAll('{{NEED_AI}}', () => NEED_AI)
+    .replaceAll('{{ANSWER_STEPS}}', () => ANSWER_STEPS)
     .replaceAll('{{APP_STEP}}', () => APP_STEP)
     .replaceAll('{{SETUP_URL}}', () => SETUP_URL)
     .replace('{{MASCOT}}', () => `data:image/webp;base64,${readFileSync(MASCOT).toString('base64')}`)

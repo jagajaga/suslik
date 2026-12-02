@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The "AI and you" step: which AI the assistant uses, its key and monthly limit, the memory import's cap, and the
 // owner's name and time zone. The rules are ai.js's (aiModel); this module only draws them.
-import { AI_DEFAULT_CHOICE, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
+import { AI_CHOICE_HINTS, AI_CHOICE_ORDER, AI_CHOICE_TITLES, AI_DEFAULT_CHOICE, AI_KEY_HOW, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
+import { choiceList } from './steps.js';
 import { anchor } from './links.js';
-import { block, button, field, message, para, selectField } from './ui.js';
+import { block, button, disclosure, field, message, para, selectField } from './ui.js';
 
-// deps: { onChange(model), heading } (both optional; heading false leaves out the step's own title
-// where the card around it already says it). Returns { element, form(), model() }: form() is what
-// answerEvents takes (less cloud/prerelease), model() is aiModel of it.
+// deps: { onChange(model), heading, initial } (all optional; heading false leaves out the step's own title
+// where the card around it already says it; initial: { choice, name, tz } remembered from before a reload).
+// Returns { element, parts: { think, you }, form(), model() }: the wizard (main.js) shows `think` (which
+// AI, its key) and `you` (name, time zone, memory import) as two steps; form() is what answerEvents takes
+// (less cloud/prerelease), model() is aiModel of it.
 export function renderAiStep(deps = {}) {
-  const form = { choice: AI_DEFAULT_CHOICE, name: '', tz: defaultTimeZone(), anthropicKey: '', openaiKey: '', monthlyLimit: '',
+  const init = deps.initial ?? {};
+  const form = { choice: AI_CHOICE_ORDER.includes(init.choice) ? init.choice : AI_DEFAULT_CHOICE,
+    name: typeof init.name === 'string' ? init.name : '', tz: typeof init.tz === 'string' && init.tz !== '' ? init.tz : defaultTimeZone(), anthropicKey: '', openaiKey: '', monthlyLimit: '',
     importUsd: IMPORT_DEFAULT_USD, importPeriod: IMPORT_DEFAULT_PERIOD, importShare: IMPORT_DEFAULT_SHARE };
-  let subscriptionsOpen = false;
   const current = () => aiModel(form.choice, form);
 
   const errorSlots = {};
@@ -34,18 +38,13 @@ export function renderAiStep(deps = {}) {
     ...input({ label: 'Your name', testid: 'owner-name' }, 'name'),
     ...input({ label: 'Your time zone', testid: 'owner-tz', placeholder: 'Europe/Berlin' }, 'tz'),
   ]);
-  const element = block('ai-step', [
-    deps.heading === false ? null : title,
-    para('The assistant thinks with an AI model of your choice. ' + (deps.cloud
-      // In the Cloud path the key rides in the server's cloud-init, which the provider stores.
-      ? 'Your key goes only to your provider (inside the new server\'s setup) and to your new server.'
-      : 'Your key goes only to your new server.')),
-    choices,
-    subscriptions,
-    keys,
-    owner,
-    memoryImport,
-  ]);
+  const intro = para(deps.cloud
+    // In the Cloud path the key rides in the server's cloud-init, which the provider stores.
+    ? 'A key goes only to your server provider (inside the new server\'s setup) and to your new server.'
+    : 'A key goes only to your new server.', 'note');
+  const think = block('ai-think', [choices, subscriptions, keys, intro]);
+  const you = block('ai-you', [owner, memoryImport]);
+  const element = block('ai-step', [deps.heading === false ? null : title, think, you]);
 
   function choose(id) {
     form.choice = id;
@@ -55,50 +54,65 @@ export function renderAiStep(deps = {}) {
     changed();
   }
 
-  function choiceButton(c) {
-    const b = button(c.label, () => choose(c.id), { testid: 'ai-choice-' + c.id, kind: 'quiet' });
-    b.setAttribute('aria-pressed', c.id === form.choice ? 'true' : 'false');
-    return b;
+  // One question, every way at once: the subscription first, preselected (ai.js AI_CHOICE_ORDER).
+  function drawChoices() {
+    const offered = aiVisibleChoices(true);
+    const order = AI_CHOICE_ORDER.filter((id) => offered.some((c) => c.id === id));
+    choices.replaceChildren(choiceList({
+      label: 'Your AI',
+      options: order.map((id) => ({ id, label: AI_CHOICE_TITLES[id] ?? offered.find((c) => c.id === id).label, hint: AI_CHOICE_HINTS[id], tag: id === 'claude-subscription' ? 'Recommended' : null, testid: 'ai-choice-' + id })),
+      value: form.choice,
+      onPick: choose,
+    }));
+    subscriptions.replaceChildren(...(current().warning ? [message(current().warning, 'warn')] : []));
   }
 
-  function drawChoices() {
-    const visible = aiVisibleChoices(subscriptionsOpen);
-    choices.replaceChildren(...visible.filter((c) => !c.subscription).map(choiceButton));
-    if (!subscriptionsOpen) {
-      subscriptions.replaceChildren(button('Use a subscription instead', () => { subscriptionsOpen = true; drawChoices(); }, { kind: 'link', testid: 'ai-subscriptions' }));
-      return;
+  // Where a key comes from, click by click, with the page it is made on opened in a new tab.
+  function keyHow(choice) {
+    const how = AI_KEY_HOW[choice];
+    if (!how) return null;
+    const list = document.createElement('ol');
+    list.className = 'click-path';
+    for (const step of how.steps) {
+      const li = document.createElement('li');
+      li.textContent = step;
+      list.append(li);
     }
-    subscriptions.replaceChildren(
-      message(AI_WARNING, 'warn'),
-      block('choices', visible.filter((c) => c.subscription).map(choiceButton)),
-    );
+    const visit = anchor('Open ' + how.site, how.url);
+    if (visit) visit.className = 'button quiet open-site';
+    return block('key-how', [para('Get your key (about 2 minutes):', 'field-caption'), list, visit, para('Then come back to this tab and paste it below.', 'note')]);
   }
 
   function drawKeys() {
     const m = current();
     const items = [];
-    if (form.choice === 'anthropic-key') items.push(...input({ label: 'Anthropic API key', testid: 'ai-anthropic-key', secret: true }, 'anthropicKey'));
-    if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true }, 'openaiKey'));
+    items.push(keyHow(form.choice));
+    if (form.choice === 'anthropic-key') items.push(...input({ label: 'Anthropic API key', testid: 'ai-anthropic-key', secret: true, placeholder: 'sk-ant-…' }, 'anthropicKey'));
+    if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'));
     if (m.asksOpenaiOptional) {
-      items.push(para('You sign in to Claude once the server is up; this page shows you how.'));
-      items.push(...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true }, 'openaiKey'));
-      items.push(para(AI_OPENAI_OPTIONAL_NOTE, 'note'));
+      items.push(para('Nothing to paste now. Once your server is up, this page shows you how to sign in with your Claude account.'));
+      items.push(disclosure('Optional: an OpenAI key', 'For memory while you chat', [
+        ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
+        para(AI_OPENAI_OPTIONAL_NOTE, 'note'),
+      ], { testid: 'ai-openai-optional', expanded: form.openaiKey !== '' }).element);
     }
     if (m.asksLimit) {
       items.push(...input({ label: 'Monthly limit in US dollars (optional)', testid: 'ai-monthly-limit', placeholder: '50' }, 'monthlyLimit'));
-      const note = para(m.limitNote + ' ');
+      const note = para(m.limitNote + ' ', 'note');
       const site = form.choice === 'openai-key' ? 'OpenAI' : 'Anthropic';
       const link = anchor('Set it at ' + site, m.limitLink);
       if (link) note.append(link);
       items.push(note);
     }
-    keys.replaceChildren(...items);
+    keys.replaceChildren(...items.filter((i) => i !== null));
   }
 
   // The memory import: what it is, and its cap (dollars a day or a month for a key, a share of the week for a
   // subscription). The note under it follows the amount as it is typed.
-  const importHead = document.createElement('h3');
-  importHead.textContent = 'Memory import';
+  // Optional, so closed: its row says the cap in force, and opens to change it.
+  const importBox = disclosure('Memory import', '', [], { testid: 'ai-import-box' });
+  const importBody = importBox.element.querySelector('.disclosure-body');
+  const importCap = (mi) => (mi.kind === 'share' ? 'Optional. Up to ' + mi.share + '% of your weekly limit' : 'Optional. Up to $' + (mi.usd ?? '') + ' a ' + mi.period);
   const importIntro = para('');
   const importNote = para('', 'note');
   importNote.setAttribute('data-testid', 'ai-import-note');
@@ -126,16 +140,24 @@ export function renderAiStep(deps = {}) {
         amountError,
       ]);
     }
-    memoryImport.replaceChildren(importHead, importIntro, control, importNote);
+    importBox.setNote(importCap(mi));
+    importBody.replaceChildren(importIntro, control, importNote);
+    if (memoryImport.firstChild !== importBox.element) memoryImport.replaceChildren(importBox.element);
   }
 
+  // A pasted key is checked as it is typed: what is wrong with it, or that it looks right.
+  const KEY_OK = { anthropicKey: 'Looks like an Anthropic key.', openaiKey: 'Looks like an OpenAI key.' };
   function drawErrors(m) {
     for (const [name, el] of Object.entries(errorSlots)) {
-      const text = m.errors[name];
-      if ((el.textContent || '') === (text || '')) continue;
-      el.replaceChildren(...(text ? [message(text, 'error')] : []));
+      const text = m.errors[name] || '';
+      const ok = text === '' && KEY_OK[name] && form[name] !== '' ? KEY_OK[name] : '';
+      const shown = text || ok;
+      if ((el.textContent || '') === shown && el.dataset.tone === (text ? 'error' : 'ok')) continue;
+      el.dataset.tone = text ? 'error' : 'ok';
+      el.replaceChildren(...(text ? [message(text, 'error')] : ok ? [message(ok, 'ok')] : []));
     }
     if (m.memoryImport) {
+      importBox.setNote(importCap(m.memoryImport));
       importNote.textContent = m.memoryImport.note;
       if (m.memoryImport.intro !== importIntro.textContent) importIntro.textContent = m.memoryImport.intro;
     }
@@ -151,5 +173,5 @@ export function renderAiStep(deps = {}) {
   drawKeys();
   drawImport();
   drawErrors(current());
-  return { element, form: () => ({ ...form }), model: current };
+  return { element, parts: { think, you }, form: () => ({ ...form }), model: current };
 }

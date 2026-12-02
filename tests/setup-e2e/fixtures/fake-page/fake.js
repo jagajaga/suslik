@@ -78,9 +78,12 @@
 
   // ---- paths (the real page marks <html data-gate="ready"> once its gate runs)
   document.documentElement.setAttribute('data-gate', 'ready');
-  $('path-cloud').onclick = () => { show(section('cloud'), true); };
-  $('cloud-check').onclick = () => { show(section('you'), true); show(section('cloud-ready'), true); };
-  $('path-linux').onclick = () => { show(section('you'), true); show($('linux-continue'), true); };
+  // The answers come first (the AI, then about you, each step ending in "step-next"), then the server.
+  let path = null;
+  $('path-cloud').onclick = () => { path = 'cloud'; show(section('you'), true); show($('prerelease-fetch-token'), true); };
+  $('step-next').onclick = () => { if (path === 'cloud') show(section('cloud'), true); };
+  $('cloud-check').onclick = () => { show(section('cloud-ready'), true); };
+  $('path-linux').onclick = () => { path = 'linux'; show(section('you'), true); show($('linux-continue'), true); };
   $('linux-continue').onclick = () => {
     show(section('linux'), true);
     $('linux-command').textContent =

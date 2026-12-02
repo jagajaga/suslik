@@ -70,14 +70,26 @@ async function releaseMotion(page) {
   await page.evaluate(() => window.__releaseMotion?.());
 }
 
-async function fillAi(page) {
+// Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
+// answered goes on with step 2's button.
+async function think(page) {
+  await page.getByTestId('ai-choice-anthropic-key').click();
   await page.getByTestId('ai-anthropic-key').fill('sk-ant-api03-' + 'A1b2C3d4'.repeat(5));
+}
+async function fillAi(page) {
+  await think(page);
+  await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill('Ada Example');
+}
+async function answered(page, next = 'step-next') {
+  await fillAi(page);
+  await page.getByTestId(next).click();
 }
 
 async function cloudCard(page) {
   await ready(page, await mockAll(page, { ip: IP }));
   await page.getByTestId('path-cloud').click();
+  await answered(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill('hz-example-token-0001');
   await page.getByTestId('cloud-check').click();
@@ -87,10 +99,10 @@ async function cloudCard(page) {
 async function created(page, statuses) {
   await ready(page, await mockAll(page, { ip: IP, statuses }));
   await page.getByTestId('path-cloud').click();
+  await answered(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill('hz-example-token-0001');
   await page.getByTestId('cloud-check').click();
-  await fillAi(page);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(IP);
 }
@@ -98,22 +110,43 @@ async function created(page, statuses) {
 // Each state, reached the way a user reaches it.
 const STATES = {
   hero: ready,
+  // Step 1 with a key pasted: where to get it, click by click, and the check of what was pasted.
+  'step-key': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await think(page);
+    await expect(page.getByText('Looks like an Anthropic key.')).toBeVisible();
+  },
+  'step-you': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await fillAi(page);
+    await expect(page.getByTestId('step-next')).toBeEnabled();
+  },
+  'step-server': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await answered(page);
+    await expect(page.getByTestId('provider-hetzner')).toBeVisible();
+  },
   cloud: async (page) => {
     await cloudCard(page);
-    await fillAi(page);
   },
+  // Step 1 as it opens: the subscription picked, its caveat under the choices.
   ai: async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
-    await page.getByTestId('ai-subscriptions').click();
     await expect(page.getByText('Subscription sign-in is not an officially supported way')).toBeVisible();
   },
   // The memory import's cap: dollars on an API key (with a monthly limit), a share of the week on a subscription.
   importkey: async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
-    await fillAi(page);
+    await think(page);
     await page.getByTestId('ai-monthly-limit').fill('50');
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('ai-import-box').locator('summary').click();
     await page.getByTestId('ai-import-period').selectOption('month');
     await page.getByTestId('ai-import-usd').fill('40');
     await expect(page.getByTestId('ai-import-note')).toContainText('$40 a month');
@@ -121,8 +154,9 @@ const STATES = {
   importsub: async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
-    await page.getByTestId('ai-subscriptions').click();
     await page.getByTestId('ai-choice-claude-subscription').click();
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('ai-import-box').locator('summary').click();
     await page.getByTestId('ai-import-share-20').waitFor();
     await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   },
@@ -169,10 +203,10 @@ const STATES = {
       features_off: ['ELEVENLABS_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'SERPAPI_KEY',
         'TRAVELPAYOUTS_TOKEN', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY'] })] }));
     await page.getByTestId('path-cloud').click();
+    await answered(page);
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await page.getByTestId('cloud-check').click();
-    await fillAi(page);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done-features-off')).toBeVisible({ timeout: 60_000 });
   },
@@ -180,22 +214,22 @@ const STATES = {
   token: async (page) => {
     await ready(page);
     await page.getByTestId('path-cloud').click();
+    await answered(page);
     await page.getByTestId('provider-hetzner').click();
     await expect(page.getByTestId('cloud-token')).toBeVisible();
   },
   other: async (page) => {
     await ready(page);
     await page.getByTestId('path-cloud').click();
+    await answered(page);
     await page.getByTestId('provider-other').click();
-    await fillAi(page);
     await page.getByTestId('cloud-init-show').click();
     await expect(page.getByTestId('cloud-init')).toBeVisible();
   },
   linux: async (page) => {
     await ready(page);
     await page.getByTestId('path-linux').click();
-    await fillAi(page);
-    await page.getByTestId('linux-continue').click();
+    await answered(page, 'linux-continue');
     await expect(page.getByTestId('linux-command')).toBeVisible();
   },
   // The keyboard focus ring on a quiet button.
@@ -215,8 +249,8 @@ const STATES = {
     const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })] }));
     await page.getByTestId('path-linux').click();
-    await page.getByTestId('ai-subscriptions').click();
     await page.getByTestId('ai-choice-claude-subscription').click();
+    await page.getByTestId('step-next').click();
     await page.getByTestId('owner-name').fill('Ada Example');
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
@@ -418,7 +452,11 @@ test('background has no banding', async ({ browser, browserName }) => {
     // The claim is long: at 360 and 768 the footer runs into the bottom 160 px of a phone-height viewport, so the
     // viewport is made tall enough for the strip to be bare background. The first card's line about the
     // API key took the footer to 883 px at 360 (past a 240 px extra's strip at 860) and 778 px at 768.
+    // The start card's "You'll need" list and the three ways to run (setup step by step) took it to
+    // about 1630 px: the cards and the footer are hidden for this picture instead (the canvas behind
+    // them is the same), so the strip keeps the place its limits were measured at.
     const { context, page } = await frozenBackground(browser, width, TALL[width]);
+    await page.evaluate(() => { for (const el of document.querySelectorAll('.stage, footer.stamp')) el.style.display = 'none'; });
     // The background is drawn by WebGL, not the canvas-2D fallback.
     expect(await page.locator('canvas').evaluate((c) => c.getContext('2d') === null)).toBe(true);
     const height = viewport(width).height + TALL[width];
@@ -488,26 +526,29 @@ for (const state of ['cloud', 'done']) {
   }
 }
 
-// Every control reached with the keyboard shows where the focus is.
-test('keyboard focus is visible on every control', async ({ page }) => {
-  await page.setViewportSize(viewport(1280));
-  await STATES.cloud(page);
-  await page.mouse.click(2, 2); // start the keyboard walk at the top of the page
-  const seen = [];
-  for (let i = 0; i < 40; i++) {
-    await page.keyboard.press('Tab');
-    const f = await page.evaluate(() => {
-      const el = document.activeElement;
-      if (!el || el === document.body) return null;
-      const s = getComputedStyle(el);
-      return { what: el.dataset.testid || el.textContent.trim().slice(0, 30) || el.tagName, style: s.outlineStyle, width: parseFloat(s.outlineWidth) };
-    });
-    if (f === null || seen.some((x) => x.what === f.what)) break;
-    seen.push(f);
-  }
-  expect(seen.length, JSON.stringify(seen)).toBeGreaterThan(8);
-  for (const f of seen) expect(f.style !== 'none' && f.width >= 2, `${f.what}: outline ${f.style} ${f.width}px`).toBe(true);
-});
+// Every control reached with the keyboard shows where the focus is: on step 1 (the AI's options, the
+// site's link, the key and its limit; the most controls of any step) and on the server step.
+for (const [state, least] of [['step-key', 8], ['cloud', 5]]) {
+  test(`keyboard focus is visible on every control (${state})`, async ({ page }) => {
+    await page.setViewportSize(viewport(1280));
+    await STATES[state](page);
+    await page.mouse.click(2, 2); // start the keyboard walk at the top of the page
+    const seen = [];
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press('Tab');
+      const f = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return null;
+        const s = getComputedStyle(el);
+        return { what: el.dataset.testid || el.textContent.trim().slice(0, 30) || el.tagName, style: s.outlineStyle, width: parseFloat(s.outlineWidth) };
+      });
+      if (f === null || seen.some((x) => x.what === f.what)) break;
+      seen.push(f);
+    }
+    expect(seen.length, JSON.stringify(seen)).toBeGreaterThan(least);
+    for (const f of seen) expect(f.style !== 'none' && f.width >= 2, `${f.what}: outline ${f.style} ${f.width}px`).toBe(true);
+  });
+}
 
 // The card's frosted glass blurs the dithered background smooth again and lays a translucent fill
 // over it: without its own grain it shows rings at 8x. Measured beside the title, inside the card.

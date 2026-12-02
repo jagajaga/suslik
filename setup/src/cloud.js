@@ -4,6 +4,8 @@
 import { newNamePrefix, newSetupCode } from './base32.js';
 import { defaultSize, doCatalog, hetznerCatalog, parseBody, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
+import { anchor } from './links.js';
+import { optionButton } from './steps.js';
 import { block, button, card, codeBlock, field, message, para, selectField, setOptions } from './ui.js';
 
 const NAME_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -60,6 +62,23 @@ export function refusalCopy(what) {
 }
 
 export const TOKEN_ADVICE = 'Create the token in a fresh project, and revoke it after setup.';
+
+// Where the token is made, click by click in that console's own words, and the page that opens there.
+export const CLOUD_TOKEN_HOW = {
+  hetzner: { site: 'Hetzner Console', url: 'https://console.hetzner.cloud/projects', steps: [
+    'Sign in, or sign up and add a payment card. A new account may wait a few minutes for approval.',
+    'Click + New project, name it Suslik, and open it.',
+    'In the menu on the left: Security ▸ API tokens ▸ Generate API token.',
+    'Name it Suslik, choose Read & Write, and click Generate API token.',
+    'Copy the token. Hetzner shows it only once.',
+  ] },
+  digitalocean: { site: 'DigitalOcean', url: 'https://cloud.digitalocean.com/account/api/tokens', steps: [
+    'Sign in, or sign up and add a payment card.',
+    'In the menu on the left: API ▸ Tokens ▸ Generate New Token.',
+    'Name it Suslik, choose Full Access (read and write), and click Generate Token.',
+    'Copy the token. DigitalOcean shows it only once.',
+  ] },
+};
 
 export function cloudHowTo(provider) {
   if (provider === 'hetzner') {
@@ -154,7 +173,7 @@ export function renderCloud(deps) {
 
   const body = document.createElement('div');
   body.className = 'cloud-body';
-  const root = card('Create a server for me', body);
+  const root = card(deps.title ?? 'Create a server for me', body);
 
   function go(event) {
     if (event !== 'deleted') notice = '';
@@ -219,16 +238,16 @@ export function renderCloud(deps) {
       go('pickProvider');
     };
     return [
-      para('Pick where the server should live. The page talks to the provider directly; nothing goes through us.'),
-      block('choices', [
-        button('Hetzner', pick('hetzner'), { testid: 'provider-hetzner' }),
-        button('DigitalOcean', pick('digitalocean'), { testid: 'provider-digitalocean' }),
-        button('Another provider', () => {
+      para('Pick a company to rent the server from. You pay them directly; this page talks to them from your browser, and nothing goes through us.', 'step-lede'),
+      block('option-list', [
+        optionButton({ label: 'Hetzner', tag: 'Recommended', hint: 'Low prices. Servers in Europe, the US and Singapore.', meta: 'A few euros a month', testid: 'provider-hetzner' }, pick('hetzner')),
+        optionButton({ label: 'DigitalOcean', hint: 'Servers in many countries. Pays by card or PayPal.', meta: 'Costs more for the same size', testid: 'provider-digitalocean' }, pick('digitalocean')),
+        optionButton({ label: 'Another provider', hint: 'Any company with Ubuntu 24.04 servers. You make the server; this page gives you what to paste.', testid: 'provider-other' }, () => {
           provider = null;
           resetGate();
           api.chooseLinux();
           go('pickOther');
-        }, { testid: 'provider-other' }),
+        }),
       ]),
     ];
   }
@@ -247,10 +266,25 @@ export function renderCloud(deps) {
     return button('Prefer a terminal? Use the Linux path instead.', () => deps.onLinux(), { kind: 'link' });
   }
 
+  // The click path at the provider, as a numbered list, and a button that opens its console in a new tab.
+  function tokenHow() {
+    const how = CLOUD_TOKEN_HOW[provider];
+    const list = document.createElement('ol');
+    list.className = 'click-path';
+    for (const step of how.steps) {
+      const li = document.createElement('li');
+      li.textContent = step;
+      list.append(li);
+    }
+    const visit = anchor('Open ' + how.site, how.url);
+    if (visit) visit.className = 'button quiet open-site';
+    return block('key-how', [para('Make a token at ' + providerName(provider) + ':', 'field-caption'), list, visit, para('Then come back to this tab and paste it below. ' + TOKEN_ADVICE, 'note')]);
+  }
+
   function tokenStep() {
     return [
-      para(cloudHowTo(provider)),
-      para(TOKEN_ADVICE),
+      para('This page needs a token: a password that lets it make one server in your ' + providerName(provider) + ' account.', 'step-lede'),
+      tokenHow(),
       tokenField(),
       block('actions', [
         button('Check token', () => sendToken(() => api.checkToken()), { testid: 'cloud-check' }),
@@ -363,10 +397,11 @@ export function renderCloud(deps) {
       onChange: (v) => { size = v; },
     });
     return [
-      message('Token accepted.', 'info'),
+      message('Token accepted. Last choice: where the server stands and how big it is. The suggested ones are fine.', 'ok'),
       regionSelect,
       sizeSelect,
-      para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.'),
+      para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.', 'note'),
+      para('Create makes the server and installs Suslik on it. It is billed by ' + providerName(provider) + ' from now until you delete it.', 'note'),
       deps.aiStep ? deps.aiStep() : null,
       gated.create = button('Create', create, { testid: 'cloud-create', disabled: !released || !answersReady() }),
       released ? null : para('This development build cannot create servers.'),

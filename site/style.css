@@ -236,7 +236,7 @@ html.liquid .nav { border-radius: 999px; position: fixed; }
 
 /* A path: hidden until its option is chosen (#cloud, #linux, #mac), so it works without a script. */
 .path:not(:target) { display: none; }
-.path { scroll-margin-top: 1rem; }
+.path { scroll-margin-top: 5rem; } /* clear of the floating navigation */
 .back { align-self: flex-start; font-size: 0.9rem; }
 .back::before { content: "\2190\00a0"; }
 .needs { border: 1px solid var(--field-edge); border-radius: var(--radius-small); padding: 0.9rem 1.1rem; display: flex; flex-direction: column; gap: 0.5rem; }
@@ -253,6 +253,10 @@ html.liquid .nav { border-radius: 999px; position: fixed; }
   font-weight: 700; font-size: 0.95rem; display: grid; place-items: center;
 }
 .links { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+/* The one way on from a path: right under what you'll need, before the overview of the steps. */
+.path > .start-setup { align-self: flex-start; }
+.path > .start-setup + .note { margin-top: 0.5rem; }
+@media (max-width: 30rem) { .path > .start-setup { align-self: stretch; text-align: center; } }
 @media (max-width: 30rem) { .steps > li { padding-inline-start: 0; } .steps > li::before { position: static; } .steps .button { align-self: stretch; } }
 
 .code {

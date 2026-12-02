@@ -176,20 +176,26 @@
 <li><a class="option" href="#linux"><strong>On my own Linux server</strong><span>You have a Linux machine with a public IP address.</span><span class="meta">No extra cost</span></a></li>
 <li><a class="option" href="#mac"><strong>On my Mac</strong><span>A Mac with macOS&nbsp;26 that stays on.</span><span class="meta">No extra cost</span></a></li>
 </ul>
-<p class="note">Every way also needs a paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. Step 1 shows where to get one.</p>
+<p class="note">Every way also needs a paid API key from Anthropic or OpenAI, or a Claude Pro/Max subscription. The setup page shows where to get one.</p>
 </section>
 
 <section class="card path" id="cloud" aria-labelledby="cloud-h">
 <a class="back" href="#start">Other choices</a>
 <h2 id="cloud-h">In the cloud, set up for you</h2>
+<div class="needs"><h3>You'll need</h3>
+<ul>
+{{NEED_AI}}
+<li>An account at Hetzner or DigitalOcean, with a payment card. The server costs a few euros or dollars a month, paid to them.</li>
+<li>About 10 minutes, mostly waiting.</li>
+</ul></div>
+<a class="button start-setup" href="{{SETUP_URL}}">Start the setup</a>
+<p class="note">The setup page takes you through five steps, one thing at a time:</p>
 <ol class="steps">
-{{KEY_STEP}}
-<li><h3>Make an account at Hetzner or DigitalOcean</h3>
-<p>The setup page asks for an API token with Read &amp; Write access, and shows where to find it. The server is paid to them, a few euros or dollars a month.</p>
-<p class="links"><a href="https://www.hetzner.com/cloud">Hetzner Cloud</a> <a href="https://www.digitalocean.com/">DigitalOcean</a></p></li>
-<li><h3>Open the setup page and choose <q>Create a server for me</q></h3>
-<p>Paste the key, or sign in with your subscription, and paste the token. The page creates the server and installs Suslik, in about 10 minutes. The server gets an HTTPS address of its own: no domain needed.</p>
-<a class="button" href="{{SETUP_URL}}">Open the setup page</a></li>
+{{ANSWER_STEPS}}
+<li><h3>Your server</h3>
+<p>Pick Hetzner or DigitalOcean and paste a token from there; the page says exactly where to click. Then Create.</p></li>
+<li><h3>Install</h3>
+<p>About 10 minutes, mostly downloads. The page shows each step. Your server gets an HTTPS address of its own: no domain needed.</p></li>
 {{APP_STEP}}
 </ol>
 </section>
@@ -197,19 +203,21 @@
 <section class="card path" id="linux" aria-labelledby="linux-h">
 <a class="back" href="#start">Other choices</a>
 <h2 id="linux-h">On my own Linux server</h2>
-<div class="needs"><h3>You need</h3>
+<div class="needs"><h3>You'll need</h3>
 <ul>
+{{NEED_AI}}
 <li>Linux on x86-64, 2&nbsp;CPUs, 4&nbsp;GB of memory, 20&nbsp;GB of free disk, and root access.</li>
 <li>A public IP address, with ports 80 and 443 reachable from the internet. Behind a router or a cloud's NAT (a home server, an AWS or Google Cloud VM), forward both ports to it and give it a public name, as the <a href="https://github.com/jagajaga/suslik/blob/main/docs/INSTALL.md">install guide</a> says.</li>
 </ul></div>
+<a class="button start-setup" href="{{SETUP_URL}}">Start the setup</a>
+<p class="note">The setup page takes you through five steps, one thing at a time:</p>
 <ol class="steps">
-{{KEY_STEP}}
-<li><h3>Open the setup page and choose <q>I have a Linux server</q></h3>
-<p>Answer a few questions. It gives you one command to run on the server; it looks like this:</p>
-<pre class="code"><code><span>curl -fsSL https://github.com/jagajaga/suslik/releases/download/…/setup.sh | sudo sh -s -- YOUR-CODE</span></code></pre>
-<a class="button" href="{{SETUP_URL}}">Open the setup page</a></li>
-<li><h3>Wait about 10 minutes</h3>
-<p>Mostly downloads. The setup page shows the progress. The server gets an HTTPS address of its own: no domain needed.</p></li>
+{{ANSWER_STEPS}}
+<li><h3>Run one command</h3>
+<p>The page gives you one command to run on the server; it looks like this:</p>
+<pre class="code"><code><span>curl -fsSL https://github.com/jagajaga/suslik/releases/download/…/setup.sh | sudo sh -s -- YOUR-CODE</span></code></pre></li>
+<li><h3>Install</h3>
+<p>About 10 minutes, mostly downloads. The page shows each step. The server gets an HTTPS address of its own: no domain needed.</p></li>
 {{APP_STEP}}
 </ol>
 <details class="more"><summary>By hand, without the setup page</summary>
@@ -221,18 +229,18 @@
 <section class="card path" id="mac" aria-labelledby="mac-h">
 <a class="back" href="#start">Other choices</a>
 <h2 id="mac-h">On my Mac</h2>
-<div class="needs"><h3>You need</h3>
+<div class="needs"><h3>You'll need</h3>
 <ul>
+{{NEED_AI}}
 <li>A Mac with macOS&nbsp;26 or newer, on while you use Suslik. Suslik runs in a small virtual machine there: 2&nbsp;CPUs and 4&nbsp;GB of memory.</li>
 <li>A free Tailscale account. It lets your phone reach your Mac from anywhere, without opening a port.</li>
 </ul></div>
 <ol class="steps">
-{{KEY_STEP}}
 <li><h3>Download Suslik for Mac</h3>
 <p>Open the download, drag Suslik to Applications and open it from there. It is signed and notarized by Apple. macOS&nbsp;26 or later.</p>
 <a class="button" href="https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg">Download for Mac</a></li>
 <li><h3>Choose <q>Run Suslik on This Mac</q></h3>
-<p>It is on the sign-in screen. It asks for your key or subscription and a few answers, downloads what it needs and asks you to sign in to Tailscale. About 10 minutes.</p></li>
+<p>It is on the sign-in screen. It asks for your AI, a few answers, downloads what it needs and asks you to sign in to Tailscale. About 10 minutes.</p></li>
 {{APP_STEP}}
 </ol>
 </section>

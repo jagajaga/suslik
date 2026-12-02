@@ -13,7 +13,28 @@ export const AI_CHOICES = [
   // Not offered at launch (the gate still accepts the value): aiVisibleChoices leaves it out.
   { id: 'chatgpt-subscription', label: 'Sign in with ChatGPT (Plus/Pro)', subscription: true, offered: false },
 ];
-export const AI_DEFAULT_CHOICE = 'anthropic-key';
+// The setup page asks one question first, "How will Suslik think?", with Claude's subscription
+// preselected and marked as the one to take if you have Pro or Max (the owner's call, 2026-12-01).
+export const AI_DEFAULT_CHOICE = 'claude-subscription';
+// The order the choices are offered in, and the line under each.
+export const AI_CHOICE_ORDER = ['claude-subscription', 'anthropic-key', 'openai-key'];
+export const AI_CHOICE_TITLES = {
+  'claude-subscription': 'My Claude subscription (Pro or Max)',
+  'anthropic-key': 'An Anthropic API key',
+  'openai-key': 'An OpenAI API key',
+};
+export const AI_CHOICE_HINTS = {
+  'claude-subscription': 'Best if you already pay for Claude. Nothing to paste now: you sign in at the end.',
+  'anthropic-key': 'Pay Anthropic for what you use. You paste a key that starts with sk-ant-.',
+  'openai-key': 'Pay OpenAI for what you use. You paste a key that starts with sk-.',
+};
+// Where each key is made, in the words of that site, and the page that opens there (links.js allows it).
+export const AI_KEY_HOW = {
+  'anthropic-key': { site: 'Anthropic Console', url: 'https://console.anthropic.com/settings/keys',
+    steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open Settings ▸ API keys ▸ Create key.', 'Name it Suslik, create it, and copy the key.'] },
+  'openai-key': { site: 'OpenAI Platform', url: 'https://platform.openai.com/api-keys',
+    steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open API keys ▸ Create new secret key.', 'Name it Suslik, create it, and copy the key.'] },
+};
 export const AI_LIMIT_LINKS = {
   'anthropic-key': 'https://console.anthropic.com/settings/limits',
   'openai-key': 'https://platform.openai.com/settings/organization/limits',
@@ -141,4 +162,27 @@ export function aiModel(choice, fields = {}) {
 // The choices to list: the two key choices, and Claude's subscription only once opened.
 export function aiVisibleChoices(subscriptionsOpen) {
   return AI_CHOICES.filter((c) => c.offered !== false && (subscriptionsOpen || !c.subscription));
+}
+
+// The wizard's two answer steps: 'think' (the AI choice, its key and limit) and 'you' (name, time zone,
+// the memory import's cap). A step is ready when nothing in it is missing or wrong.
+const STEP_FIELDS = {
+  think: ['anthropicKey', 'openaiKey', 'monthlyLimit'],
+  you: ['name', 'tz', 'importUsd'],
+};
+export function stepReady(model, step) {
+  const fields = STEP_FIELDS[step];
+  if (!fields) throw new Error('unknown step ' + String(step));
+  return !fields.some((f) => model.errors[f] || model.missing.includes(f));
+}
+
+// What is still in the way of a step, in a few words for the line under its button; null when ready.
+export function stepHint(model, step) {
+  if (stepReady(model, step)) return null;
+  const f = STEP_FIELDS[step].find((k) => model.errors[k] || model.missing.includes(k));
+  if (model.errors[f]) return 'Fix the line marked above to go on.';
+  if (f === 'anthropicKey') return 'Paste your Anthropic key to go on.';
+  if (f === 'openaiKey') return 'Paste your OpenAI key to go on.';
+  if (f === 'name') return 'Type your name to go on.';
+  return 'Type your time zone to go on.';
 }
