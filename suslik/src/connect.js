@@ -57,6 +57,10 @@ const HTTPS = /^https:\/\/[^\s]+$/;
 // Telegram's login link (the QR code's text): opened on the device Telegram runs on, it asks to log the server in
 const TG_LOGIN = /^tg:\/\/login\?token=[A-Za-z0-9_=-]{8,512}$/;
 const HISTORY_STATES = new Set(['importing', 'done', 'failed']);
+// Telegram signed the server out (the backup saw AUTH_KEY_UNREGISTERED or the like; scripts/connector.py state()):
+// the daily backup takes nothing until he signs in again, so the connection says so instead of "Connected".
+const TELEGRAM_SIGNED_OUT = 'Telegram signed Suslik out of your account, so the daily backup has stopped. Sign in again';
+const telegramSignedOut = (st) => !!st.telegram?.signedOut && typeof st.telegram.signedOut === 'object';
 const FINAL = new Set(['done', 'failed', 'cancelled']);
 const historyOf = (state, message, at = 0) => ({ state, message: String(message || ''), at: Number(at) || 0 });
 
@@ -276,6 +280,8 @@ export function connections (st) {
     let accounts = [];
     let connected = false;
     let detail = '';
+    let signedOut = '';
+    let signedOutAt = 0;
     if (id === 'google') {
       accounts = (st.google?.accounts || []).map((a) => ({ label: String(a.label), email: String(a.email || '') }));
       connected = accounts.length > 0 && module.on;
@@ -288,6 +294,10 @@ export function connections (st) {
       connected = !!st.telegram?.signedIn && module.on;
       if (st.telegram?.user) accounts = [{ label: 'account', email: String(st.telegram.user) }];
       detail = connected ? `Connected${st.telegram?.user ? `: ${st.telegram.user}` : ''}` : '';
+      if (module.on && telegramSignedOut(st)) {
+        signedOut = TELEGRAM_SIGNED_OUT;
+        signedOutAt = num(st.telegram.signedOut.at);
+      }
     } else if (id === 'bot') {
       connected = !!st.bot?.token && !!st.bot?.owner;
       if (st.bot?.username) accounts = [{ label: 'bot', email: `@${st.bot.username}` }];
@@ -309,6 +319,11 @@ export function connections (st) {
     } else if (needs.length) {
       state = 'needs_keys';
       detail = NEEDS_TEXT[id];
+    } else if (signedOut && !(login && (!FINAL.has(login.state) || (login.state === 'failed' && num(login.at) >= signedOutAt)))) {
+      // Telegram dropped the server's session: failed, so the apps offer the sign-in again (docs/API.md); a sign-in
+      // under way, or one that failed since, says its own state
+      state = 'failed';
+      detail = signedOut;
     } else if (login?.state === 'failed' || (switched && !switched.ok && num(switched.at) >= (login?.at || 0))) {
       state = 'failed';
       detail = login?.state === 'failed' && num(login.at) >= num(switched?.at) ? login.message : String(switched?.message || login?.message || '');
@@ -325,7 +340,8 @@ export function connections (st) {
       // the history import: off until he opts in (by signing in), then connecting, importing, done
       const imp = st.imports?.[id];
       const running = login && LOGIN_STATES.has(login.state) && !FINAL.has(login.state);
-      if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at);
+      if (signedOut) history = historyOf('failed', 'Stopped: Telegram signed Suslik out', signedOutAt);
+      else if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at);
       else if (connected) history = historyOf('done', 'Imported; new messages daily');
       else if (busy?.id === id || running) history = historyOf('connecting', 'Connecting');
       else history = historyOf('off', 'Not imported');
@@ -710,6 +726,40 @@ export class Connect {
       } catch (e) {
         this.log(`connect: notification failed: ${e.message}`);
       }
+    }
+  }
+
+  /**
+   * Telegram signed the server out (the backup saw it; scripts/connector.py state() `telegram.signedOut`): one high
+   * Inbox item that opens Settings ▸ Connections, where Telegram shows as failed with its sign-in, once per time it
+   * happened, so it is never days of backups that took nothing (2026-12-01). Called every ten minutes (main.js).
+   */
+  async checkSignins () {
+    if (!this.notify || !this.client?.enabled) return;
+    let st;
+    try {
+      st = await this.client.call('GET', '/v1/state');
+    } catch {
+      return;
+    }
+    if (!telegramSignedOut(st) || !(st.modules || []).map(String).includes('telegram')) return;
+    const at = num(st.telegram.signedOut.at);
+    const k = 'telegram:signedout';
+    if (!at || (this.told.has(k) && this.told.get(k) >= at)) return;
+    this.told.set(k, at);
+    if (Date.now() / 1000 - at > 7 * 24 * 3600) return;     // seen first long after: the Connections page says it
+    const why = /^[A-Za-z_]{1,40}$/.test(String(st.telegram.signedOut.reason || '')) ? ` (${st.telegram.signedOut.reason})` : '';
+    try {
+      await this.notify(1, {
+        title: 'Telegram signed Suslik out: sign in again',
+        body: `Telegram ended the session Suslik uses to back up your chats${why}, so the daily Telegram backup has stopped. `
+          + 'Tap to open Settings ▸ Connections and sign in to **Telegram account** again. Nothing is lost: the next backup '
+          + 'takes what came since.',
+        kind: 'health', priority: 'high', target: 'suslik://settings/connections', dedupeKey: `connect:${k}:${at}`,
+      });
+      this.log('connect: told the owner Telegram signed the server out');
+    } catch (e) {
+      this.log(`connect: notification failed: ${e.message}`);
     }
   }
 

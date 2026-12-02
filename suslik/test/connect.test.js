@@ -682,3 +682,46 @@ test('Module doctor: an owner module row carries its resources, history and the 
   assert.deepEqual(care.history, [{ at: 4, container: 'demo-mcp', event: 'restarted', why: 'no answer', by: 'liveness' }]);
   assert.deepEqual(care.pending, [{ id: 'abcdef0123456789abcd', sentence: 'restart the module demo', tier: 'low', expires: 9 }]);
 });
+
+test('Telegram signed the server out: the row is failed with its sign-in, and the owner gets one Inbox item that opens Connections', async () => {
+  const st = baseState();
+  st.modules = ['suslik', 'telegram'];
+  const at = Math.floor(Date.now() / 1000) - 60;
+  // what the connector answers once the backup saw AUTH_KEY_UNREGISTERED: the session file is still there
+  st.telegram = { signedIn: false, user: '@ann', signedOut: { reason: 'AUTH_KEY_UNREGISTERED', at } };
+  let by = Object.fromEntries(connections(st).map((c) => [c.id, c]));
+  assert.equal(by.telegram.state, 'failed', 'never "connected" while Telegram refuses the session');
+  assert.match(by.telegram.detail, /Telegram signed Suslik out.*Sign in again/);
+  assert.equal(by.telegram.history.state, 'failed');
+  // a sign-in under way says its own state; one that failed after it says why
+  st.logins.telegram = { id: 'telegram', state: 'qr', message: 'scan', at: at + 5 };
+  assert.notEqual(Object.fromEntries(connections(st).map((c) => [c.id, c])).telegram.state, 'failed');
+  st.logins.telegram = { id: 'telegram', state: 'failed', message: 'Telegram did not sign in; start again', at: at + 9 };
+  assert.equal(Object.fromEntries(connections(st).map((c) => [c.id, c])).telegram.detail, 'Telegram did not sign in; start again');
+  st.logins = {};
+  // the module off: nothing is claimed
+  st.modules = ['suslik'];
+  assert.equal(Object.fromEntries(connections(st).map((c) => [c.id, c])).telegram.state, 'off');
+  st.modules = ['suslik', 'telegram'];
+
+  const { fake } = await setup({ st });
+  const tokenFile = (() => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'so-')); fs.writeFileSync(path.join(d, 't'), TOKEN); return path.join(d, 't'); })();
+  const client = new ConnectClient({ url: 'http://suslik-connect:8001', tokenFile, fetchImpl: fake.fetchImpl });
+  const told = [];
+  const connect = new Connect({ client, notify: async (u, b) => { told.push(b); } });
+  await connect.checkSignins();
+  await connect.checkSignins();
+  assert.equal(told.length, 1, 'once per time it happened');
+  assert.equal(told[0].priority, 'high');
+  assert.equal(told[0].target, 'suslik://settings/connections');
+  assert.match(told[0].title, /sign in again/);
+  assert.ok(told[0].body.includes('(AUTH_KEY_UNREGISTERED)'));
+  st.telegram.signedOut = { reason: 'SESSION_REVOKED', at: at + 3600 };     // signed out again later: told again
+  await connect.checkSignins();
+  assert.equal(told.length, 2);
+  st.telegram = { signedIn: true, user: '@ann' };                           // signed in again: nothing
+  await connect.checkSignins();
+  assert.equal(told.length, 2);
+  by = Object.fromEntries(connections(st).map((c) => [c.id, c]));
+  assert.equal(by.telegram.state, 'connected');
+});

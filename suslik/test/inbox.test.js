@@ -82,6 +82,10 @@ test('app: open with a target, or a chat seeded with the notification that gives
   const withTarget = inbox.create(1, { title: 'Voice to name', target: 'suslik://person/p_1' }).item;
   const o1 = await app.inject({ method: 'POST', url: `/api/v1/inbox/${withTarget.id}/open`, headers: h });
   assert.deepEqual(o1.json(), { target: 'suslik://person/p_1' });
+  // a settings page (Telegram signed the server out: Settings ▸ Connections, connect.js checkSignins)
+  const toSettings = inbox.create(1, { title: 'Sign in again', target: 'suslik://settings/connections' }).item;
+  assert.deepEqual((await app.inject({ method: 'POST', url: `/api/v1/inbox/${toSettings.id}/open`, headers: h })).json(), { target: 'suslik://settings/connections' });
+  assert.throws(() => inbox.create(1, { title: 'x', target: 'suslik://settings/../../etc' }), /target/);
 
   const plain = inbox.create(1, { title: 'Your flight is tomorrow', body: 'Check in opens at 10:00.', actions: [{ id: 'snooze', label: 'Snooze 1h' }] }).item;
   const o2 = (await app.inject({ method: 'POST', url: `/api/v1/inbox/${plain.id}/open`, headers: h })).json();
@@ -103,5 +107,5 @@ test('app: open with a target, or a chat seeded with the notification that gives
   assert.equal((await app.inject({ method: 'POST', url: `/api/v1/inbox/${plain.id}/action`, headers: h, payload: { actionId: 'nope' } })).statusCode, 400);
 
   const listed = (await app.inject({ method: 'GET', url: '/api/v1/inbox', headers: h })).json();
-  assert.equal(listed.items.length, 2);
+  assert.equal(listed.items.length, 3);
 });

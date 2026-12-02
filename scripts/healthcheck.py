@@ -586,6 +586,17 @@ def check_telegram_account(now: float, label: str) -> list[Problem]:
         out.append(Problem(f"telegram{tag}:incomplete", f"Telegram daily run did not finish ({newest})"))
     if "FATAL" in text:
         out.append(Problem(f"telegram{tag}:fatal", f"Telegram daily run logged FATAL ({newest})"))
+    # Telegram signed the server out (bin/_common.sh writes it; a new sign-in removes it): said by name, as long as
+    # it lasts, so it is never days of runs that look fine (2026-12-01).
+    try:
+        with open(f"{home}/config/signed-out.json", encoding="utf-8") as f:
+            why = str(json.load(f).get("reason") or "")
+    except (OSError, ValueError, AttributeError):
+        why = None
+    if why is not None:
+        out.append(Problem(f"telegram{tag}:signed_out",
+                           f"Telegram signed the backup out of your account{who} ({why or 'no reason given'}): "
+                           "sign in again in the app, Settings > Connections > Telegram account"))
     return out
 
 

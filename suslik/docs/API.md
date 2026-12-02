@@ -852,7 +852,9 @@ Connection = {
 
 States: `needs_keys` (connect is refused until `needs` are set), `off` (can be connected or switched on),
 `switching` (the module is being switched on or off: poll), `ready` (module on, not signed in yet), `connected`,
-`failed` (`detail` says why; connecting again is allowed).
+`failed` (`detail` says why; connecting again is allowed). Telegram is `failed` too when Telegram signed the server
+out of the account (the daily backup saw `AUTH_KEY_UNREGISTERED` or the like): `detail` says so and its history is
+`failed`, until a new sign-in; the owner also gets one high Inbox item that opens `suslik://settings/connections`.
 
 | Endpoint | Body | Answer |
 |---|---|---|
@@ -1479,7 +1481,7 @@ event (`{ item: { id } }`) tells the open apps.
   body?,                          // markdown, ≤ 20 000 chars (413 above)
   kind?,                          // [a-z][a-z0-9_.-]{0,31}, default "info"
   priority?: "normal"|"high",
-  target?,                        // suslik://chat/<id>[?message=<id>] | suslik://meeting/… | person/… | note/… | inbox[/…] | suslik://chats | https://…
+  target?,                        // suslik://chat/<id>[?message=<id>] | suslik://meeting/… | person/… | note/… | inbox[/…] | suslik://chats | suslik://settings[/<page>] | https://…
   actions?: [{ id, label }],      // ≤ 3, a tap sends "[action: <label>]" in the notification's chat
   dedupeKey?, expiresAt?,         // the same live dedupeKey within 24 h returns that notification (created: false, no push)
   card?,                          // an interactive card, the same shape and limits as suslik_card (see Interactive cards)

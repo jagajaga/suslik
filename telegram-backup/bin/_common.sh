@@ -109,3 +109,56 @@ tb_load_app "$ROOT/config/telegram-app.env"
 TDL="$BIN/tdl"
 # shellcheck disable=SC2034
 S3_ENV_FILE="${MEDIA_S3_ENV:-$ROOT/config/s3.env}"
+
+# ── the account's Telegram session (config/session) ────────────────────────────────────────────────────
+# One session per account: ROOT is this account's own home, so config/session is its alone. Telegram drops an
+# authorization that is used from two places at once (AUTH_KEY_DUPLICATED), so every process that opens the
+# session holds TB_SESSION_LOCK while it does: daily.sh around its Telegram steps (its helpers inherit the lock),
+# `daily.sh --check --online`, and the connector when a new sign-in replaces the file (scripts/connector.py).
+# shellcheck disable=SC2034  # read by daily.sh and the tests
+TB_SESSION_LOCK="$ROOT/config/.session.lock"
+# Written when Telegram says this server is no longer signed in to the account ({"reason", "at"}); the app
+# shows Telegram as signed out with Sign in (connector.py state()), the health check alerts, and a run skips
+# Telegram until a sign-in removes it. Never holds anything from the session or Telegram's output but the code.
+TB_SIGNED_OUT="$ROOT/config/signed-out.json"
+# Telegram's answers that only a new sign-in cures (core.telegram.org/api/errors), and tdl's own words for a
+# session Telegram no longer accepts ("not authorized. please login first").
+TB_SIGNED_OUT_RE='AUTH_KEY_UNREGISTERED|AUTH_KEY_DUPLICATED|AUTH_KEY_INVALID|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED(_BAN)?|not authorized\. please login first'
+
+# tb_session_lock SECONDS  -- take the account's session lock on fd 9, waiting up to SECONDS; 1 when another
+# process holds it. Without flock (a host without util-linux) it does nothing: the run's own lock still holds.
+tb_session_lock() {
+  mkdir -p "$ROOT/config" || return 1
+  exec 9>>"$TB_SESSION_LOCK" || return 1
+  command -v flock >/dev/null 2>&1 || return 0
+  flock -w "${1:-0}" 9
+}
+
+# tb_session_state  -- ask Telegram whether the session is signed in (one `tdl chat ls`). Sets TB_SESSION to
+# `in`, `out` (TB_SESSION_WHY: Telegram's code, or `not_authorized`), `never` (no session file: never signed in;
+# Telegram is not asked) or `unknown` (no answer: network, Telegram down), and keeps config/signed-out.json in
+# step with what Telegram said. Prints nothing.
+# shellcheck disable=SC2034  # TB_SESSION and TB_SESSION_WHY are read by daily.sh
+tb_session_state() {
+  local out why
+  TB_SESSION=unknown TB_SESSION_WHY=""
+  if [ ! -e "$ROOT/config/session" ]; then TB_SESSION=never; return 0; fi
+  out=$("$TDL" chat ls -o json --storage "type=bolt,path=$ROOT/config/session" 2>&1)
+  if jq -e 'type == "array"' >/dev/null 2>&1 <<<"$out"; then
+    TB_SESSION=in
+    rm -f "$TB_SIGNED_OUT"
+  elif why=$(grep -oE "$TB_SIGNED_OUT_RE" <<<"$out" | head -1) && [ -n "$why" ]; then
+    TB_SESSION=out
+    case "$why" in not\ authorized*) TB_SESSION_WHY=not_authorized ;; *) TB_SESSION_WHY="$why" ;; esac
+    tb_mark_signed_out "$TB_SESSION_WHY"
+  fi
+}
+
+# tb_session_unlock  -- let go of the session lock (closes fd 9).
+tb_session_unlock() { exec 9>&-; }
+
+# tb_mark_signed_out REASON  -- record that Telegram signed this server out (kept from the first time it is seen).
+tb_mark_signed_out() {
+  [ -f "$TB_SIGNED_OUT" ] && return 0
+  printf '{"reason": "%s", "at": %s}\n' "$1" "$(date +%s)" > "$TB_SIGNED_OUT.tmp" && mv -f "$TB_SIGNED_OUT.tmp" "$TB_SIGNED_OUT"
+}

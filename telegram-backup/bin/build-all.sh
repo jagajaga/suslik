@@ -33,8 +33,14 @@ MEDIA_URL+=(--media-stage "$MEDIA_STAGE")
 
 echo "[1/3] chat metadata..."
 # Keep the previous list when Telegram cannot be asked (not signed in, network): the chats
-# already exported still render with their names.
-if "$TDL" chat ls -o json --storage "$ST" > "$META.tmp" 2>/dev/null && jq -e 'type == "array"' "$META.tmp" >/dev/null 2>&1; then
+# already exported still render with their names. Not asked at all when Telegram has signed this
+# server out, or when daily.sh could not get the session's lock (TB_NO_TELEGRAM; _common.sh).
+ASK_TELEGRAM=1
+if [ -n "${TB_NO_TELEGRAM:-}" ] || [ -f "$TB_SIGNED_OUT" ]; then ASK_TELEGRAM=0; fi
+if [ "$ASK_TELEGRAM" = 0 ]; then
+  echo "  Telegram not asked; using the previous chat list"
+  [ -s "$META" ] || echo '[]' > "$META"
+elif "$TDL" chat ls -o json --storage "$ST" > "$META.tmp" 2>/dev/null && jq -e 'type == "array"' "$META.tmp" >/dev/null 2>&1; then
   mv "$META.tmp" "$META"
 else
   rm -f "$META.tmp"
@@ -45,7 +51,10 @@ fi
 echo "[2/3] user directory (DM contacts + members of the groups/channels the backup takes)..."
 # Only the chats backup.sh takes (tb_select): a group over TELEGRAM_MAX_GROUP_MEMBERS is not backed
 # up, so its members are not collected either.
-if TAKEN="$(tb_select targets < "$META" | jq -r '.[] | select(.type != "private") | .id')"; then
+if [ "$ASK_TELEGRAM" = 0 ]; then
+  echo "  Telegram not asked; keeping the previous directory"
+  [ -s "$USERS" ] || echo '{}' > "$USERS"
+elif TAKEN="$(tb_select targets < "$META" | jq -r '.[] | select(.type != "private") | .id')"; then
   jq 'map(select(.type=="private")) | map({(.id|tostring): .visible_name}) | add' "$META" > "$WORK/udm.json"
   echo '{}' > "$WORK/ugrp.json"
   while read -r gid; do

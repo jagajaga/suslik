@@ -51,17 +51,28 @@ DROPBOX="${TELEGRAM_MEDIA_MIRROR_REMOTE:-}"
 RCLONE="${RCLONE_BIN:-rclone}"
 # S3 publishing config (MEDIA_S3_ENV, default config/s3.env: S3_REMOTE, S3_PREFIX, S3_PUBLIC_BASE).
 [ -f "$S3_ENV_FILE" ] && { set -a; . "$S3_ENV_FILE"; set +a; }
+# What the owner does when Telegram has signed the server out (the app's button, or the installer's command).
+SIGN_IN_AGAIN="sign in again: the app, Settings > Connections > Telegram account, or ./install module login telegram${TB_ACCOUNT:+ $TB_ACCOUNT}"
 if [ "$CHECK" = 1 ]; then
   echo "account:      ${TB_ACCOUNT:-main}"
   echo "data home:    $ROOT"
   # The session file exists from the first attempt on, signed in or not; only Telegram knows.
   echo "session file: $([ -e config/session ] && echo present || echo "absent (never signed in)")"
   if [ "$ONLINE" = 1 ]; then
-    if "$TDL" chat ls -o json --storage "type=bolt,path=$ROOT/config/session" 2>/dev/null | jq -e 'type == "array"' >/dev/null 2>&1; then
-      echo "signed in:    yes"
+    # never beside a run: Telegram drops a session used from two places at once
+    if ! tb_session_lock "${TELEGRAM_SESSION_LOCK_WAIT:-60}"; then
+      echo "signed in:    not asked (a run is using the session; ask again later)"
     else
-      echo "signed in:    no (the export step will fail; sign in first)"
+      tb_session_state
+      case "$TB_SESSION" in
+        in) echo "signed in:    yes" ;;
+        never) echo "signed in:    no (never signed in; the export step will fail; sign in first)" ;;
+        out) echo "signed in:    no, Telegram signed this server out ($TB_SESSION_WHY); $SIGN_IN_AGAIN" ;;
+        *) echo "signed in:    unknown (Telegram did not answer; the export step may fail)" ;;
+      esac
     fi
+  elif [ -f "$TB_SIGNED_OUT" ]; then
+    echo "signed in:    no, Telegram signed this server out ($(jq -r '.reason // "?"' "$TB_SIGNED_OUT" 2>/dev/null)); $SIGN_IN_AGAIN"
   fi
   echo "notes go to:  $NOTES_DEST"
   if [ "$MEDIA_MODE" = off ]; then
@@ -103,6 +114,22 @@ fi
 MEDIA_STAGE="data/media-stage"; export MEDIA_STAGE; mkdir -p "$MEDIA_STAGE"
 
 EXPORT_RC=0
+# The session's own lock around the Telegram steps (fd 9; group-sizes, backup.sh, build-all, getcontacts and
+# export-groups inherit it): a sign-in or an online check never uses the session beside this run (_common.sh).
+if ! tb_session_lock "${TELEGRAM_SESSION_LOCK_WAIT:-600}"; then
+  echo "  the Telegram session was busy (a sign-in or a check) for 10 minutes: Telegram is not asked this run"
+  export TB_NO_TELEGRAM=1
+  if [ "$EXPORT" = 1 ]; then EXPORT=0 EXPORT_RC=1; fi
+fi
+if [ "$EXPORT" = 1 ]; then
+  # Signed out (2026-12-01: AUTH_KEY_UNREGISTERED on every call, two days of runs that looked fine): said once,
+  # as FATAL (the health check alerts), recorded for the app (Sign in), and no Telegram step runs.
+  tb_session_state
+  if [ "$TB_SESSION" = out ]; then
+    echo "FATAL: Telegram signed this server out of the account ($TB_SESSION_WHY). Nothing is taken from Telegram until you $SIGN_IN_AGAIN"
+    EXPORT=0 EXPORT_RC=1
+  fi
+fi
 if [ "$EXPORT" = 1 ]; then
   echo "[0/6] group member counts (backup.sh leaves out groups over ${TELEGRAM_MAX_GROUP_MEMBERS:-25}) ..."
   python3 "$BIN/group-sizes.py" || echo "  group-sizes had errors (keeping the previous counts)"
@@ -110,7 +137,7 @@ if [ "$EXPORT" = 1 ]; then
   if [ "$MEDIA_MODE" = on ]; then bash "$BIN/backup.sh"; else bash "$BIN/backup.sh" --no-media; fi
   EXPORT_RC=$?
   [ "$EXPORT_RC" = 0 ] || echo "  backup.sh reported errors (continuing)"
-else
+elif [ "$EXPORT_RC" = 0 ]; then
   echo "[1/6] export skipped (--no-export)"
 fi
 
@@ -122,6 +149,7 @@ python3 "$BIN/owned_notes.py" hashes vault/Telegram --exclude-dir media > data/.
 
 echo "[2/6] render notes + organize media (staged outside the vault) ..."
 bash "$BIN/build-all.sh" --move || echo "  build-all reported errors (continuing)"
+tb_session_unlock
 
 echo "[3/6] sync notes -> bridge vault (only notes this job wrote and nobody edited are replaced) ..."
 # Never deletes, never puts a folder where a file is, never replaces a note the user edited or made. Each
@@ -178,8 +206,13 @@ except Exception: pass
 # Add NEW Telegram contacts to Google Contacts (ADD-ONLY: create new + append a changed
 # number to the existing same-name contact; never deletes/renames). No-op unless
 # config/google.env exists. Best-effort. Runs BEFORE the Dropbox mirror so the bot's
-# /status contacts line updates promptly. Session bolt isn't contended (backup done in [1/6]).
-if [ -f config/google.env ]; then
+# /status contacts line updates promptly.
+# Telegram again (contacts, groups): under the session lock; not at all once Telegram has signed the server out.
+TG_AGAIN=0
+if [ ! -f "$TB_SIGNED_OUT" ] && [ -z "${TB_NO_TELEGRAM:-}" ]; then
+  if tb_session_lock "${TELEGRAM_SESSION_LOCK_WAIT:-600}"; then TG_AGAIN=1; else echo "  the Telegram session was busy for 10 minutes: no contacts or groups this run"; fi
+fi
+if [ -f config/google.env ] && [ "$TG_AGAIN" = 1 ]; then
   echo "[contacts] Telegram contacts -> Google Contacts (add-only) ..."
   CJSON="config/.contacts.$$.json"
   if "$BIN/getcontacts" -storage config/session > "$CJSON" 2>>"$LOG" && [ -s "$CJSON" ]; then
@@ -190,12 +223,13 @@ if [ -f config/google.env ]; then
   rm -f "$CJSON"
 fi
 
-# Telegram groups and their members for meeting-sync's speaker matching (the session is free here, as above).
+# Telegram groups and their members for meeting-sync's speaker matching (under the session lock, as above).
 # The default account's only: the file is one list, and an extra account's run would replace it.
-if [ -z "$TB_ACCOUNT" ]; then
+if [ -z "$TB_ACCOUNT" ] && [ "$TG_AGAIN" = 1 ]; then
   echo "[groups] Telegram groups -> data/telegram-groups.json ..."
   python3 "$BIN/export-groups.py" || echo "  export-groups had errors (backup unaffected)"
 fi
+tb_session_unlock
 
 echo "[6/6] mirror media S3 -> Dropbox (secondary backup, runs LAST, best-effort) ..."
 # S3 is primary; Dropbox is a backup. Doing it last means a slow/throttled Dropbox mirror

@@ -33,6 +33,7 @@ when the module is in `MODULES`.
 | `mcp:<name>` | the graph tool servers do not answer a real graph-backed MCP call (`scripts/mcp-probe.py`) | warn |
 | `memgraph:memory` | Memgraph's resident memory is above 85% of its own `--memory-limit` (past it, queries fail): raise `MEMGRAPH_MEMORY_LIMIT_MB` / `MEMGRAPH_MEM_LIMIT` | warn |
 | `fresh:telegram`, `telegram:incomplete`, `telegram:fatal` | the newest Telegram backup log is older than 26 h, finished without `DAILY RUN DONE`, or logged `FATAL` | warn |
+| `telegram:signed_out` | Telegram signed the backup out of the account (`config/signed-out.json`, written by the run that saw it; a new sign-in removes it) | warn |
 | `fresh:whatsapp` | the newest WhatsApp message is older than 72 h. Usually the phone's Google Drive backup stopped | warn |
 | `fresh:calendar` | the calendar export is older than 3 h | warn |
 | `fresh:gmail` | no finished Gmail import in 26 h | warn |

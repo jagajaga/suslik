@@ -26,6 +26,7 @@ Python 3.9+ standard library only. Design: docs/PACKAGING.md §12, guide: docs/I
 """
 from __future__ import annotations
 
+import fcntl
 import getpass
 import json
 import os
@@ -1680,8 +1681,22 @@ def module_login(name: str, settings: dict[str, str]) -> int:
             + (", in the app signed in to that account" if label != "main" else "") + ". The session is stored in\n"
             f"{home}/config/session — whoever has that file can read your account; it is never uploaded.")
         fetch_images(settings, "telegram-backup")
-        return stack("run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr", "--storage",
-                     f"type=bolt,path={home}/config/session", check=False).returncode
+        # never beside a backup run that is using this session (telegram-backup/bin/_common.sh, the session lock)
+        with open(os.path.join(home, "config", ".session.lock"), "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                say("The Telegram backup is using this account's session right now; sign in again when it has "
+                    "finished (a few minutes).")
+                return 1
+            rc = stack("run", "--rm", "telegram-backup", "bin/tdl", "login", "-T", "qr", "--storage",
+                       f"type=bolt,path={home}/config/session", check=False).returncode
+            if rc == 0:      # signed in again: Telegram's "signed out" (the backup wrote it) is over
+                try:
+                    os.unlink(os.path.join(home, "config", "signed-out.json"))
+                except FileNotFoundError:
+                    pass
+            return rc
     if name in ("gmail", "calendar"):
         return run([sys.executable, os.path.join(ROOT, "scripts", "google-link.py"), *sys.argv[4:]],
                    check=False).returncode

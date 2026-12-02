@@ -89,6 +89,10 @@ def main() -> None:
                  "replace", "resolve", "probe_mcp", "fetch_images"):
         assert hasattr(c.Host, name), name
         setattr(Host, name, noted(name))
+    # newer connectors only (the session lock of telegram-backup); an older tree's connector has none
+    for name in ("locked",):
+        if hasattr(c.Host, name):
+            setattr(Host, name, noted(name))
 
     logs = []
     conn = c.Connector(Host(root), state_dir=os.path.join(plan["state"], "connect"), log=logs.append,

@@ -55,6 +55,8 @@ on the machine goes through Host, so tests/test_connector.py runs it without Doc
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import importlib.util
@@ -452,6 +454,9 @@ def qr_text(rows: list[str]) -> str:
 LOGIN_LINK = re.compile(r"^tg://login\?token=[A-Za-z0-9_=-]{8,512}$")
 
 
+# How long a finished Telegram sign-in waits for the backup to let go of the session before it gives up.
+SESSION_LOCK_WAIT_S = 600
+
 # -- Telegram's answers -------------------------------------------------------------------------
 
 # Telegram's error names (core.telegram.org/api/errors), as the sign-in can meet them, in the owner's words.
@@ -625,6 +630,27 @@ class Host:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.replace(src, dst)
 
+    @contextlib.contextmanager
+    def locked(self, path: str, wait: float):
+        """Hold the flock on path (telegram-backup's session lock, bin/_common.sh) up to `wait` seconds for it;
+        yields False when another process kept it that long."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            end = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        yield False
+                        return
+                    time.sleep(1)
+            try:
+                yield True
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def resolve(self, host: str) -> list[str]:
         return more_mod.resolve(host)
 
@@ -785,6 +811,24 @@ class Connector:
         home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
         return os.path.join(home, "config", store, "default") if home else ""
 
+    def _telegram_config(self, name: str) -> str:
+        """A file of the default account's config/ beside its session: `signed-out.json` (the backup writes it when
+        Telegram has signed the server out), `.session.lock` (bin/_common.sh)."""
+        home = self.host.settings().get("TELEGRAM_BACKUP_DIR", "")
+        return os.path.join(home, "config", name) if home else ""
+
+    def _telegram_signed_out(self) -> dict | None:
+        """{reason, at} when Telegram signed the server out of the account (bin/_common.sh), else None. The reason
+        is Telegram's error code only, as the backup wrote it."""
+        path = self._telegram_config("signed-out.json")
+        v = self.host.read_json(path) if path else None
+        if not isinstance(v, dict):
+            return None
+        reason = str(v.get("reason") or "")
+        at = v.get("at")
+        return {"reason": reason if re.fullmatch(r"[A-Za-z_]{1,40}", reason) else "",
+                "at": at if isinstance(at, int) and not isinstance(at, bool) and at > 0 else 0}
+
     def _whatsapp_token(self) -> str:
         s = self.host.settings()
         email, data = s.get("WHATSAPP_BACKUP_EMAIL", ""), s.get("WHATSAPP_DATA_DIR", "")
@@ -818,6 +862,7 @@ class Connector:
             busy = {k: v for k, v in self.busy.items() if k not in ("modules", "before")} if self.busy else None
             switched = {k: dict(v) for k, v in self.switched.items()}
         session = self._telegram_session()
+        signed_out = self._telegram_signed_out()
         token = self._whatsapp_token()
         more = self.more.state()
         ext = self.extensions(more["connectors"])
@@ -829,7 +874,9 @@ class Connector:
             "imports": {k: dict(v) for k, v in self.imports.items()},
             "google": self._google_state(),
             "whatsapp": {"email": settings.get("WHATSAPP_BACKUP_EMAIL", ""), "signedIn": bool(token) and self.host.exists(token)},
-            "telegram": {"signedIn": bool(session) and self.host.exists(session), "user": settings.get("TELEGRAM_BACKUP_USER", "")},
+            # signed in: a session file, and Telegram has not said it signed the server out (signedOut, from the backup)
+            "telegram": {"signedIn": bool(session) and self.host.exists(session) and not signed_out,
+                         "user": settings.get("TELEGRAM_BACKUP_USER", ""), "signedOut": signed_out},
             "bot": {"token": bool(have.get("TELEGRAM_BOT_TOKEN")), "owner": bool(settings.get("TELEGRAM_OWNER_ID")),
                     "username": settings.get("TELEGRAM_BOT_USERNAME", "")},
             "tailnet": {"state": self.tailnet_state()},
@@ -2017,10 +2064,17 @@ class Connector:
                 "--storage", f"type=bolt,path={home}/config/{self.SIGNIN_STORE}"]
 
     def _telegram_keep(self, proc) -> bool:
-        """The finished sign-in becomes the session, once tdl has exited (its store closed)."""
+        """The finished sign-in becomes the session, once tdl has exited (its store closed), under the session's
+        lock (bin/_common.sh), so never while the backup is using the session; and Telegram's "signed out" goes."""
         proc.wait(30)
         try:
-            self.host.replace(self._telegram_session(self.SIGNIN_STORE), self._telegram_session())
+            with self.host.locked(self._telegram_config(".session.lock"), SESSION_LOCK_WAIT_S) as got:
+                if not got:
+                    self._set_login("telegram", state="failed",
+                                    message="The backup is using the Telegram session right now; sign in again in a few minutes")
+                    return False
+                self.host.replace(self._telegram_session(self.SIGNIN_STORE), self._telegram_session())
+                self.host.remove(self._telegram_config("signed-out.json"))
             return True
         except OSError as e:
             self.log(f"sign-in telegram: could not keep the session ({e.__class__.__name__})")

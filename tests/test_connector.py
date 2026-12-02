@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/connector.py: keys, module switches and sign-ins for the apps, without Docker."""
+import contextlib
 import importlib.util
 import io
 import json
@@ -67,6 +68,8 @@ class FakeHost(C.Host):
         self.procs = []
         self.t = 1_800_000_000.0
         self.hold = None           # an Event the settings step waits for (to see a switch running)
+        self.jsons = {}            # path -> what read_json answers (else nothing there)
+        self.locks, self.lock_free = [], True    # the session locks taken; whether one is free to take
 
     def now(self):
         return self.t
@@ -136,6 +139,14 @@ class FakeHost(C.Host):
         self.replaced.append((src, dst))
         self.files.discard(src)
         self.files.add(dst)
+
+    def read_json(self, path):
+        return self.jsons[path] if path in self.jsons else super().read_json(path)
+
+    @contextlib.contextmanager
+    def locked(self, path, wait):
+        self.locks.append(path)
+        yield self.lock_free
 
     def fetch_images(self, services):
         self.fetched.append(list(services))
@@ -774,6 +785,36 @@ def test_telegram_shows_each_new_code_asks_the_password_and_signs_in(host, conn)
     assert argv[-5:] == ["login", "-T", "qr", "--storage", "type=bolt,path=/data/tg/config/session-signin"]
     assert host.replaced == [("/data/tg/config/session-signin/default", "/data/tg/config/session/default")]
     assert not any("hunter2" in line for line in conn.logs)
+
+
+def test_telegram_signed_out_by_telegram_is_not_connected_and_a_new_sign_in_ends_it(host, conn):
+    """The backup writes config/signed-out.json when Telegram refuses the session (2026-12-01: AUTH_KEY_UNREGISTERED
+    for days while the app said Connected): the state says so, and a finished sign-in removes it, under the session's
+    lock, so never while the backup is using the session."""
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    host.files.add("/data/tg/config/session/default")
+    marker = "/data/tg/config/signed-out.json"
+    assert conn.state()["telegram"] == {"signedIn": True, "user": "", "signedOut": None}
+    host.jsons[marker] = {"reason": "AUTH_KEY_UNREGISTERED", "at": 1_800_000_000}
+    host.files.add(marker)
+    assert conn.state()["telegram"]["signedIn"] is False
+    assert conn.state()["telegram"]["signedOut"] == {"reason": "AUTH_KEY_UNREGISTERED", "at": 1_800_000_000}
+    host.jsons[marker] = {"reason": "<script>", "at": "soon"}       # only a code and a time ever pass
+    assert conn.state()["telegram"]["signedOut"] == {"reason": "", "at": 0}
+    host.procs.append(FakeProc(["Login successfully! ID: 42, Username: ann\r\n"]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "done")
+    assert host.locks == ["/data/tg/config/.session.lock"]
+    assert marker not in host.files and host.replaced[-1][1] == "/data/tg/config/session/default"
+
+
+def test_a_sign_in_waits_for_the_backup_to_let_go_of_the_session(host, conn):
+    host._settings["MODULES"] = "suslik,auth,media,telegram"
+    host.lock_free = False
+    host.procs.append(FakeProc(["Login successfully! ID: 42, Username: ann\r\n"]))
+    conn.start_login("telegram", {})
+    wait_for(lambda: conn.login("telegram")["state"] == "failed")
+    assert "using the Telegram session" in conn.login("telegram")["message"] and host.replaced == []
 
 
 def test_a_sign_in_that_did_not_finish_never_shows_telegram_connected(host, conn):

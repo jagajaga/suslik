@@ -42,6 +42,26 @@ renders and publishes what is already in the data home without contacting Telegr
 A run fails when the export fails (not signed in, session revoked, network), after rendering
 what it has; the health monitor reports it.
 
+### Signed out by Telegram
+
+Telegram can end the server's session at any time: you (or another of your devices) removed it in
+Telegram > Settings > Devices, ended all other sessions, or Telegram ended it itself. Every call then
+answers `AUTH_KEY_UNREGISTERED` (or `SESSION_REVOKED`, `AUTH_KEY_DUPLICATED`, ...), and no file on the
+server brings it back: only a new sign-in does. The run that sees it first
+
+- writes `config/signed-out.json` (Telegram's code and the time, nothing else) and logs one `FATAL`
+  line instead of an error per chat; the following runs ask Telegram once and take nothing else;
+- the app shows Telegram account as failed ("Telegram signed Suslik out ...") with its sign-in, and
+  puts one high Inbox item that opens Settings > Connections; the health check alerts
+  (`telegram:signed_out`);
+- a new sign-in (the app, or `./install module login telegram [label]`) removes the file, and the
+  next run takes what came since.
+
+Each account has its own session (`config/session` in its data home), and every process that opens
+it holds that home's `config/.session.lock` (the run around its Telegram steps, `daily.sh --check
+--online`, the app's sign-in when it replaces the file), because Telegram ends a session it sees used
+from two places at once (`AUTH_KEY_DUPLICATED`).
+
 ## Several accounts
 
 One account is the default and nothing about it changes: its data home is `TELEGRAM_BACKUP_DIR`
