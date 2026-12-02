@@ -337,6 +337,7 @@ def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], fr
         every, on = base, frozenset()
     every.update(_owner_jobs(frozenset(every), problems))
     every.update(liveness_job(frozenset(every)))
+    every.update(import_live_job(frozenset(every)))
     every.update(doctor_job(frozenset(every)))
     _report(problems)
     return every, on, problems
@@ -352,6 +353,20 @@ def liveness_job(taken: frozenset[str] = frozenset()) -> dict[str, Job]:
         return {}
     return {LIVENESS: _job(LIVENESS, {"module": "core", "every": "2m", "run": ["python3 scripts/liveness.py"],
                                       "timeout": "15m"})}
+
+
+IMPORT_LIVE = "memory-import-live"
+
+
+def import_live_job(taken: frozenset[str] = frozenset()) -> dict[str, Job]:
+    """The memory import as it happens, for the apps' Memory page (GET /api/v1/memory-import `live`): what the feeders
+    send right now, the last episode, episodes per hour, and the status again with it (stalled, next run). Reads only
+    counts and dates from the passes' output (scripts/memory_import.py live). Generated, as config/jobs.toml only
+    shrinks; every minute, a core job."""
+    if IMPORT_LIVE in taken:
+        return {}
+    return {IMPORT_LIVE: _job(IMPORT_LIVE, {"module": "core", "every": "1m",
+                                            "run": ["python3 scripts/memory_import.py live"], "timeout": "5m"})}
 
 
 DOCTOR = "module-doctor"

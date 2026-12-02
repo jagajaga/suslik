@@ -275,6 +275,23 @@ def test_scheduler_problems():
     assert keys == ["stale:late", "stale:people-notes", "unit:bad"]
 
 
+def test_an_interrupted_job_waiting_for_its_retry_is_not_news_and_one_that_gave_up_is():
+    now = T0
+    jobs = {"retrying": _J(86400), "gave-up": _J(86400)}
+    states = {"retrying": {"result": "interrupted", "status": 125, "last_start": now - 600, "retry_at": now + 300},
+              "gave-up": {"result": "interrupted", "status": 125, "last_start": now - 600, "retry_at": None}}
+    assert [p.key for p in hc.scheduler_problems(jobs, states, now, now - 30)] == ["unit:gave-up"]
+
+
+def test_a_stalled_memory_import_is_alerted_and_a_paused_one_is_not():
+    st = {"state": "stalled", "stalled_since": T0 - 6 * 86400, "episodes": {"left": 2297}}
+    [p] = hc.memory_import_problems(st, T0)
+    assert p.key == "memory-import:stalled" and p.alert and "2297 episodes left" in p.msg
+    for state in ("importing", "paused", "done", "waiting", "off"):
+        assert hc.memory_import_problems({**st, "state": state}, T0) == []
+    assert hc.memory_import_problems({}, T0) == []
+
+
 def test_scheduler_heartbeat():
     assert [p.key for p in hc.scheduler_problems({}, {}, T0, T0 - 60)] == []
     for beat in (None, T0 - 11 * 60):

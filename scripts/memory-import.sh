@@ -88,7 +88,9 @@ if [ "${modules#*,gmail,}" != "$modules" ] && stale gmail && ! busy .gmail-incre
     >/dev/null && log "gmail: $total episode(s) to send, ${sent:-?} in the graph"
 fi
 
-if [ "${modules#*,whatsapp,}" != "$modules" ] && stale whatsapp && ! busy .whatsapp-graph.lock; then
+# On the scheduler's stack there is no whatsapp-feeder (whatsapp-graph runs on the host and counts at its end).
+if [ "${modules#*,whatsapp,}" != "$modules" ] && stale whatsapp && ! busy .whatsapp-graph.lock \
+   && docker-compose config --services 2>/dev/null | grep -qx whatsapp-feeder; then
   # shellcheck disable=SC2046
   timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run $(since whatsapp) \
     >"$out" 2>&1 </dev/null

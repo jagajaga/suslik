@@ -22,7 +22,7 @@
      "schedule": {"cron": ["0 12 * * *"]}, "timeout": "6h", "mounts": ["archive", "notes", "session"],
      "legacy": {"crontab": "chat-backup/bin/daily.sh"}},
     {"id": "feed", "role": "memory", "job": "chat-incremental", "run": ["./chat-feeder.sh"],
-     "schedule": {"cron": ["0 13 * * *"]}, "after": "backup", "catch_up": true,
+     "schedule": {"cron": ["0 13 * * *", "0 1,5,17,21 * * *"]}, "after": "backup", "catch_up": true,
      "legacy": {"systemd": "chat-incremental"}}
   ],
   "memory": {"source": "chatapp", "prefixes": ["chat_", "chatroom_"], "assistant": true, "feeder": "feed",

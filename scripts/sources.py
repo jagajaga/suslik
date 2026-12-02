@@ -445,8 +445,12 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
     if not isinstance(st, dict) or not (st.get("last_end") or st.get("last_start")):
         return None
     ok = st.get("result") in (None, "success")
+    if st.get("result") == "interrupted":       # a server update cut it off (stack/scheduler/scheduler.py)
+        message = "was cut off by a server update" + ("; it starts again by itself" if st.get("retry_at") else "")
+    else:
+        message = "" if ok else f"ended with {st.get('result')} (status {st.get('status')})"
     return {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": bool(st.get("running")),
-            "message": "" if ok else f"ended with {st.get('result')} (status {st.get('status')})"}
+            "message": message}
 
 
 def run_now(name: str, s: dict[str, str]) -> tuple[bool, str]:

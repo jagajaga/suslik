@@ -209,7 +209,9 @@ def scheduler_problems(jobs: dict, states: dict, now: float, heartbeat: float | 
                            "docker logs <project>-scheduler-1", severity="critical"))
     for name, job in jobs.items():
         st = states.get(name) or {}
-        if st.get("result", "success") != "success" and not st.get("running"):
+        retrying = st.get("result") == "interrupted" and (st.get("retry_at") or 0) > now - 15 * 60
+        if st.get("result", "success") != "success" and not st.get("running") and not retrying:
+            # an interrupted run (a server update cut it off) starts again by itself: news only if that fails too
             out.append(Problem(f"unit:{name}", f"job {name} last run {st.get('result')} "
                                f"(status={st.get('status')}) — scheduler/logs/{name}.log"))
         last = st.get("last_start")
@@ -756,6 +758,24 @@ def check_subscription_cap(now: float, ctx: dict) -> list[Problem]:
                                      subscription_cap.read_state(f"{LIVE}/data/graph-subcap/state.json"), env, now)
 
 
+def memory_import_problems(st: dict, now: float) -> list[Problem]:
+    """The memory import stalled (scripts/memory_import.py: work left, nothing pausing it, and no source sent an
+    episode for a day): every feeder run "succeeded" by sending nothing, so nothing else here notices. 2026-11-26 to
+    12-02 nothing went into memory and no alert said so."""
+    if st.get("state") != "stalled":
+        return []
+    since = st.get("stalled_since")
+    when = dt.datetime.fromtimestamp(since, TZ).strftime("%Y-%m-%d %H:%M") if since else "?"
+    left = (st.get("episodes") or {}).get("left")
+    return [Problem("memory-import:stalled",
+                    f"the memory import has sent nothing since {when}" + (f" with {left} episodes left" if left else "")
+                    + " and nothing pausing it: incremental.log, whatsapp-graph.log, DATA_DIR/gmail/incremental.log")]
+
+
+def check_memory_import(now: float, ctx: dict) -> list[Problem]:
+    return memory_import_problems(load_json(f"{LIVE}/data/memory-import/status.json"), now)
+
+
 def check_backup(now: float, ctx: dict) -> list[Problem]:
     return backup_problems(load_json(BACKUP_STATUS), now)
 
@@ -828,7 +848,7 @@ def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
 
 CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
           check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates,
-          check_subscription_cap, check_bootstrap]
+          check_subscription_cap, check_bootstrap, check_memory_import]
 
 
 def collect(state: dict, now: float) -> list[Problem]:

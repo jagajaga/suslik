@@ -32,7 +32,7 @@ const NS = /^[A-Za-z0-9_-]{1,120}$/;
 export const LEGACY_SPEC = {
   telegram: {
     memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'telegram',
-    notes: ['The schedule is fixed: memory is fed at 13:00, right after the 12:00 backup, so they run in order.',
+    notes: ['The schedule is fixed: memory is fed at 13:00, right after the 12:00 backup, so they run in order, and again at 17:00, 21:00, 1:00 and 5:00 to pick up what a cap held back.',
       'Backups are kept for good: they are what memory is fed from again.'],
   },
   whatsapp: {

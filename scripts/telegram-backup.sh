@@ -18,11 +18,25 @@ failed=()
 while read -r account; do
   [ -n "$account" ] || continue
   if [ "${SCHEDULER:-}" = container ]; then
-    docker-compose run --rm -T -e TELEGRAM_ACCOUNT="$account" telegram-backup bash bin/daily.sh "$@" </dev/null
+    name="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}-telegram-backup-daily-$account-$$"
+    docker-compose run --rm -T --name "$name" -e TELEGRAM_ACCOUNT="$account" telegram-backup bash bin/daily.sh "$@" </dev/null
+    r=$?
+    # 125 with the container still there: Docker (the stack's docker-proxy) went away under the client, a server
+    # update restarting it ("error waiting for container: unexpected EOF"), while the backup itself goes on. Wait for
+    # it instead of failing: 2026-12-02 the run was reported failed at 12:21 and finished fine at 15:03.
+    if [ "$r" = 125 ]; then
+      for _ in $(seq 1 60); do docker inspect "$name" >/dev/null 2>&1 && break; sleep 10; done
+      if docker inspect "$name" >/dev/null 2>&1; then
+        echo "telegram-backup: lost Docker under the run (a server update?); waiting for it to finish"
+        r=$(docker wait "$name" 2>/dev/null | tail -1)
+        case "$r" in ''|*[!0-9]*) r=125 ;; esac
+        docker rm -f "$name" >/dev/null 2>&1 || true
+      fi
+    fi
   else
     TELEGRAM_ACCOUNT="$account" telegram-backup/bin/daily.sh "$@" </dev/null
+    r=$?
   fi
-  r=$?
   if [ "$r" != 0 ]; then failed+=("$account (exit $r)"); fi
 done <<<"$accounts"
 if [ "${#failed[@]}" -gt 0 ]; then

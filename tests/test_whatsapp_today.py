@@ -46,7 +46,7 @@ def test_the_jobs_keep_their_names_times_and_runners():
     assert (imp.timeout, imp.jitter) == (jobs.parse_span("4h"), jobs.parse_span("5m"))
     assert (imp.catch_up, imp.on_failure, imp.runner, imp.systemd) == (True, "notify", "scheduler", "whatsapp-import")
     assert (graph.module, graph.run, graph.cwd, graph.cron) == \
-        ("whatsapp", [["./whatsapp-graph-incremental.sh"]], ".", ["45 13 * * *"])
+        ("whatsapp", [["./whatsapp-graph-incremental.sh"]], ".", ["45 13 * * *", "15 1,5,17,21 * * *"])
     assert (graph.timeout, graph.jitter, graph.on_failure) == (None, 0, "health")
     assert (graph.catch_up, graph.runner, graph.systemd) == (True, "host", "whatsapp-graph")
 

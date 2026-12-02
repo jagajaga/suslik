@@ -285,6 +285,58 @@ def test_run_job_records_success_and_failure(tmp_path, monkeypatch):
     assert "START t" in log and "result=failed status=127" in log
 
 
+def test_a_run_docker_dropped_under_it_is_interrupted_and_starts_again_soon(tmp_path, monkeypatch):
+    """2026-12-02: an update restarted docker-proxy at 12:21 under telegram-backup (exit 125, "error waiting for
+    container: unexpected EOF"). That is an interruption to retry in minutes, not a failure to wait a day for."""
+    s = _scheduler(tmp_path, monkeypatch)
+    sent = []
+    monkeypatch.setattr(s, "notify", sent.append)
+    cut = _job(run=["bash -c 'echo \"level=error msg=\\\"error waiting for container: unexpected EOF\\\"\"; exit 125'"],
+               on_failure="notify")
+    t0 = time.time()
+    assert s.run_job(cut) == "interrupted"
+    st = s.read_state("t")
+    assert st["result"] == "interrupted" and st["retries"] == 1 and t0 + s.RETRY_AFTER_S <= st["retry_at"] <= time.time() + s.RETRY_AFTER_S
+    assert sent == []                                         # it is retried, nobody is told yet
+    assert s.run_job(cut, retry=True) == "interrupted" and s.read_state("t")["retries"] == 2
+    assert s.run_job(cut, retry=True) == "interrupted"          # the third in a row: no more retries, and he is told
+    assert s.read_state("t")["retry_at"] is None and len(sent) == 1
+    assert s.run_job(_job(run=["true"])) == "success"
+    assert s.read_state("t")["retries"] == 0 and s.read_state("t")["retry_at"] is None
+    # an ordinary failure is a failure
+    assert s.run_job(_job(run=["bash -c 'echo nope; exit 1'"])) == "failed" and s.read_state("t")["retry_at"] is None
+
+
+def test_a_run_a_restart_cut_off_is_interrupted_with_its_end_time_not_left_failed(tmp_path, monkeypatch):
+    """2026-12-02: bot-backup, cut off at 04:52 after its backup was done, read "failed 12-01" (the previous end)."""
+    s = _scheduler(tmp_path, monkeypatch)
+    s.write_state("t", running=True, last_start=time.time() - 600, last_end=time.time() - 86400, result="success")
+    job = _job()
+    monkeypatch.setattr(s, "current_jobs", lambda: {"t": job})
+    started = []
+    monkeypatch.setattr(s, "start", lambda j, retry=False: started.append((j.name, retry)))
+    import threading
+    stop = threading.Event()
+
+    class Stop(Exception):
+        pass
+
+    def tick(timeout=None):
+        raise Stop
+    monkeypatch.setattr(s.threading, "Event", lambda: type("E", (), {"is_set": lambda self: False, "set": stop.set,
+                                                                     "wait": lambda self, t=None: tick()})())
+    monkeypatch.setattr(s.signal, "signal", lambda *a: None)
+    with pytest.raises(Stop):
+        s.loop()
+    st = s.read_state("t")
+    assert st["result"] == "interrupted" and not st["running"] and time.time() - st["last_end"] < 60
+    assert st["retry_at"] and st["retry_at"] - time.time() <= s.RESTART_RETRY_S
+    s.write_state("t", retry_at=time.time() - 1)                # its retry is due: the next tick starts it
+    with pytest.raises(Stop):
+        s.loop()
+    assert ("t", True) in started and s.read_state("t")["retry_at"] is None
+
+
 def test_run_job_times_out_and_kills_the_whole_group(tmp_path, monkeypatch):
     s = _scheduler(tmp_path, monkeypatch)
     marker = tmp_path / "survived"

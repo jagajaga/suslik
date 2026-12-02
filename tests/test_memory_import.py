@@ -91,8 +91,8 @@ def test_a_spent_cap_pauses_until_the_first_import_run_of_the_next_day(tmp_path)
     mi.settle(tmp_path, wins, 5.0, 5.0)
     s = mi.status({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, NOON)
     assert s["state"] == "paused" and s["paused_reason"] == "cap" and s["spent"]["usd"] == 5.0
-    # tomorrow at 13:00, when telegram-incremental runs (config/jobs.toml), not at midnight
-    assert s["paused_until"] == int(dt.datetime(2026, 11, 26, 13, 0).timestamp())
+    # tomorrow at 01:00, telegram-incremental's first run of the new day (config/jobs.toml), not at midnight
+    assert s["paused_until"] == int(dt.datetime(2026, 11, 26, 1, 0).timestamp())
 
 
 def test_the_monthly_limit_pauses_until_next_month(tmp_path):
@@ -120,7 +120,8 @@ def test_a_subscription_at_its_share_is_paused_until_the_run_after_the_weekly_re
     window = dt.datetime(2026, 11, 27, 19, 0).timestamp()
     s = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0.2, "episodes": 900, "total": 0.5})
     assert s["state"] == "paused" and s["paused_reason"] == "subscription"
-    assert s["paused_until"] == int(dt.datetime(2026, 11, 28, 13, 0).timestamp())
+    # the reset is at 19:00; the feeders' next run after it is the 21:00 catch-up, not the next day's 13:00
+    assert s["paused_until"] == int(dt.datetime(2026, 11, 27, 21, 0).timestamp())
 
 
 def test_waiting_done_and_off(tmp_path):
@@ -289,3 +290,70 @@ def test_the_connectors_command_lists_only_those_with_memory_on(tmp_path, monkey
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "memory_import.py"), "connectors"],
                        capture_output=True, text=True, env=dict(os.environ, CONNECTORS_REGISTRY=str(tmp_path / "registry.json")))
     assert r.stdout.split("\n")[:-1] == ["oura cx-oura", "garmin garmin"], r.stderr
+
+
+# ----------------------------------------------------------------------------- stalled, and the live view
+
+def test_nothing_sent_for_a_day_with_work_left_and_no_pause_is_stalled_not_time_left(tmp_path):
+    """2026-11-26 to 12-02 nothing went in while the apps said "about 2 days left"."""
+    _progress(tmp_path, telegram=(400, 1600))                  # the last send: NOON - 1 h
+    s = mi.status({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, NOON + 23 * 3600)
+    assert s["state"] == "importing" and s["stalled_since"] is None
+    s = mi.status({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, NOON + 25 * 3600)
+    assert s["state"] == "stalled" and s["stalled_since"] == int(NOON - 3600)
+    assert s["estimate"]["seconds"] is None and s["last_episode_at"] == int(NOON - 3600)
+    # a pass sending right now is not a stall, whatever the ledger says
+    live = {"sending": [{"source": "telegram", "passes": 1, "episodes": 3, "day": "2026-11-20"}],
+            "last_episode_at": None}
+    assert mi.status({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, NOON + 25 * 3600, live_now=live)["state"] == "importing"
+
+
+def test_a_pause_is_a_pause_not_a_stall(tmp_path):
+    _progress(tmp_path, telegram=(900, 4100))
+    window = NOON + 5 * 86400
+    s = mi.status(SUB, tmp_path, NOON + 3 * 86400, subcap={"window": window, "share": 0.2, "episodes": 900, "total": 0.5})
+    assert s["state"] == "paused" and s["stalled_since"] is None
+
+
+def _lane(d, run, lines, mtime):
+    f = d / "live" / run / "lane1.out"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes("".join(lines).encode())
+    os.utime(f, (mtime, mtime))
+    return f
+
+
+def test_live_says_what_is_being_sent_with_counts_and_days_only(tmp_path):
+    ep = lambda day: f"  · Telegram · Someone Private · {day} (cont. 1/2)\n"   # noqa: E731
+    f = _lane(tmp_path, "telegram.abc", ["→ scan Someone_Private\n", ep("2026-11-20")], NOON - 30)
+    first = mi.live({}, tmp_path, NOON)                       # the first call takes the baseline
+    assert first["per_hour"] == {"last_hour": 0, "last_day": 0.0}
+    assert first["sending"] == [{"source": "telegram", "passes": 1, "episodes": 1, "day": "2026-11-20"}]
+    f.write_bytes(f.read_bytes() + (ep("2026-11-21") + ep("2026-11-22")).encode())
+    os.utime(f, (NOON + 50, NOON + 50))
+    v = mi.live({}, tmp_path, NOON + 60)
+    assert v["sending"] == [{"source": "telegram", "passes": 1, "episodes": 3, "day": "2026-11-22"}]
+    assert v["per_hour"]["last_hour"] == 2 and v["last_episode_at"] == int(NOON + 50)
+    assert "Someone" not in json.dumps(v) and "Someone" not in json.dumps(mi._load_json(tmp_path / "live.json"))
+    # an hour later the pass ended: nothing is being sent, the day's rate stays
+    later = mi.live({}, tmp_path, NOON + 2 * 3600)
+    assert later["sending"] == [] and later["per_hour"] == {"last_hour": 0, "last_day": round(2 / 24, 1)}
+
+
+def test_the_status_carries_the_live_view_and_the_next_run(tmp_path):
+    _progress(tmp_path, telegram=(400, 1600))
+    _lane(tmp_path, "telegram.abc", ["  · Telegram · X · 2026-11-20\n"], NOON - 30)
+    mi.live({}, tmp_path, NOON)
+    s = mi.status({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, NOON, live_now=mi.live_view(tmp_path, NOON))
+    assert s["live"]["sending"][0]["source"] == "telegram"
+    assert s["next_run"] == int(dt.datetime(2026, 11, 25, 13, 0).timestamp())
+    assert mi.live_view(tmp_path, NOON + 600) is None           # the live job is not running: no live view
+
+
+def test_a_run_left_behind_is_cleared_and_a_running_one_is_not(tmp_path):
+    old = _lane(tmp_path, "telegram.old", ["  · Telegram · X · 2026-11-01\n"], NOON - 3 * 86400)
+    os.utime(old.parent, (NOON - 3 * 86400, NOON - 3 * 86400))
+    long_run = _lane(tmp_path, "whatsapp.long", ["  · WhatsApp · X · 2026-11-01\n"], NOON - 60)
+    os.utime(long_run.parent, (NOON - 3 * 86400, NOON - 3 * 86400))    # started days ago, still writing
+    mi.live({}, tmp_path, NOON)
+    assert not old.parent.exists() and long_run.exists()

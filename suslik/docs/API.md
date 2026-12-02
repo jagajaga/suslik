@@ -497,13 +497,17 @@ the gateway serves it field by field (`src/memory-import.js`), turning a pause w
 into `importing`. No file: `{ state: "waiting", sources: [], … }` (nothing to show).
 
 ```json
-{"state": "waiting" | "importing" | "paused" | "done" | "off", "ai": "api-key" | "subscription" | null,
+{"state": "waiting" | "importing" | "paused" | "stalled" | "done" | "off", "ai": "api-key" | "subscription" | null,
  "cap": {"usd": 5, "period": "day" | "month"} | {"share": 0.2} | null,
  "sources": [{"id": "telegram" | "whatsapp" | "gmail", "total": 12000, "done": 3400}],
  "episodes": {"total": 12000, "done": 3400, "left": 8600},
  "estimate": {"seconds": 5184000 | null, "usd": 172.4 | null},
  "spent": {"usd": 1.24, "period": "day" | "month"} | {"share": 0.07} | null,
  "paused_until": 1795629600 | null, "paused_reason": "cap" | "monthly-limit" | "subscription" | null,
+ "stalled_since": 1795100000 | null, "last_episode_at": 1795619970 | null, "next_run": 1795629600 | null,
+ "live": {"sending": [{"source": "telegram", "passes": 3, "episodes": 41, "day": "2026-11-26"}],
+          "last_episode_at": 1795619970 | null, "per_hour": {"last_hour": 52, "last_day": 12.5},
+          "updated": 1795619990 | null} | null,
  "updated": 1795620000 | null}
 ```
 An episode is one chat's day (or one mail correspondent's thread). A source is listed once the host has counted it
@@ -512,6 +516,14 @@ An episode is one chat's day (or one mail correspondent's thread). A source is l
 and `total` = `done` + what is left to send. `total` 0: nothing of it to read in. `estimate.seconds` is null until known (a
 subscription measures its own rate first); `estimate.usd` is only for API keys. `paused_until` is the first import run
 after the cap's window resets. `off`: the memory graph is off.
+
+`stalled`: work is left, nothing pauses the import, and no source sent an episode for a day (`stalled_since`: the
+last one). The apps say "Stalled since <date>" there, never a time left (`estimate.seconds` is null), and Data health
+flags it; the health monitor alerts on it too. `last_episode_at`: the last episode any source sent. `next_run`: the
+next scheduled import run. `live` (rewritten every minute by `memory_import.py live`; null when that job is not
+running): what the feeders send right now, per source the passes running, the episodes this pass started and the day
+it is on (counts and dates only, never a chat or a name), when the last episode went in, and episodes per hour over the
+last hour and averaged over the last day. The apps poll this every few seconds while the Memory page is open.
 
 
 ### The cap (Memory ▸ Your cap)

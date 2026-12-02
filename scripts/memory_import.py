@@ -23,6 +23,8 @@ scripts/feeder_budget.py, over every window that applies at once):
                                                                        what a dry run counted: still to send, and
                                                                        already in the graph (the bar's "done")
     memory_import.py status [--write]                                  the JSON GET /api/v1/memory-import serves
+    memory_import.py live                                              its `live` part again (every minute): what
+                                                                       the feeders send right now, and how fast
     memory_import.py connectors                                        "<id> <source>" of every connector whose memory
                                                                        is on (connectors-incremental.sh's loop)
     memory_import.py feeder ID                                         "<source> <lock>" of the extension's feeder run
@@ -46,6 +48,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -80,6 +83,17 @@ LEGACY_SOURCES = {"telegram": ("telegram", "telegram-incremental"), "whatsapp": 
 # The connectors' memory feed: one job for all of them (connectors-incremental.sh, one scripts/extension-feed.sh per
 # connector), under the suslik module, holding one lock (relative to the checkout).
 CONNECTOR_MODULE, CONNECTOR_JOB, CONNECTOR_LOCK = "suslik", "connectors-feed", ".connectors-incremental.lock"
+# Stalled: work is left, nothing pauses the import, and no source sent an episode for this long. Said as such
+# ("stalled since <date>"), never as time left: 2026-11-26 to 12-02 nothing went in while the apps said "about 2
+# days left".
+STALL_S = 86400
+# What the feeders send right now, read from their running passes' output: the Telegram and WhatsApp lanes write it
+# under LIVE_DIR (feeder-incremental.sh, whatsapp-graph-incremental.sh), the Gmail shards to DATA_DIR/gmail. Only
+# counts and dates leave these files: an episode line ("  · <chat> · <day>") names a person.
+LIVE_DIR = DIR / "live"
+LIVE_ACTIVE_S = 15 * 60          # output written this recently: the pass is running
+LIVE_KEEP_S = 2 * 86400          # files older than this are not read at all
+EPISODE_LINE = re.compile(rb"^\s+\xc2\xb7 (?:.*(\d{4}-\d{2}-\d{2}))?")
 REGISTRY_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 REGISTRY_NAMESPACE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 
@@ -401,8 +415,93 @@ def subscription_rate(st: dict) -> float | None:
     return eps / share
 
 
-def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, assistant_usd: float = 0.0) -> dict:
-    """What GET /api/v1/memory-import answers (suslik/docs/API.md)."""
+def live_files(s: dict[str, str], d: Path) -> list[tuple[str, Path]]:
+    """(source, output file) of the feeders' passes: the lanes' under d/live/<source>.<run>/, the Gmail shards' logs."""
+    out = [(f.parent.name.split(".", 1)[0], f) for f in (d / "live").glob("*.*/*.out")]
+    if s.get("DATA_DIR"):
+        out += [("gmail", f) for f in (Path(s["DATA_DIR"]) / "gmail").glob("feed-shard-*.log")]
+    return out
+
+
+def _episodes_in(path: Path) -> tuple[int, str | None]:
+    """How many episodes a pass's output says it started, and the day of the last one. Nothing else is kept."""
+    n, day = 0, None
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                m = EPISODE_LINE.match(line)
+                if m:
+                    n += 1
+                    day = m.group(1).decode() if m.group(1) else day
+    except OSError:
+        pass
+    return n, day
+
+
+def live(s: dict[str, str], d: Path, now: float) -> dict:
+    """What the feeders send right now (per source: passes running, episodes this pass, the day it is on), when the
+    last episode went in, and episodes per hour over the last hour and day. Each call tallies what the passes'
+    output grew by since the last (live.json); the first call only takes the baseline."""
+    with _locked(d):
+        prev = _load_json(d / "live.json")
+        seen = prev.get("files") if isinstance(prev.get("files"), dict) else {}
+        sends = [e for e in prev.get("sends") or []
+                 if isinstance(e, list) and len(e) == 3 and 0 <= now - _float(e[0], -1e18) <= 86400]
+        first = "at" not in prev
+        files, sending, last_at = {}, {}, None
+        for src, f in live_files(s, d):
+            try:
+                mtime = f.stat().st_mtime
+            except OSError:
+                continue
+            if now - mtime > LIVE_KEEP_S:
+                continue
+            old = seen.get(str(f)) if isinstance(seen.get(str(f)), dict) else None
+            if old and _float(old.get("mtime"), 0.0) == mtime:
+                n, day = int(old.get("n") or 0), old.get("day")
+            else:
+                n, day = _episodes_in(f)
+            files[str(f)] = {"mtime": mtime, "n": n, "day": day}
+            was = int(old.get("n") or 0) if old else 0
+            grew = n - was if n >= was else n            # a shard's log started over for the next run
+            if grew > 0 and not first:
+                sends.append([now, src, grew])
+            if n:
+                last_at = max(last_at or 0.0, mtime)
+            if now - mtime <= LIVE_ACTIVE_S:
+                e = sending.setdefault(src, {"source": src, "passes": 0, "episodes": 0, "day": None, "_t": 0.0})
+                e["passes"] += 1
+                e["episodes"] += n
+                if day and mtime >= e["_t"]:
+                    e["day"], e["_t"] = day, mtime
+        for run in (d / "live").glob("*.*"):       # a run killed before it cleaned up (its passes are long over)
+            try:
+                newest = max([run.stat().st_mtime] + [f.stat().st_mtime for f in run.iterdir()])
+                if run.is_dir() and now - newest > LIVE_KEEP_S:
+                    shutil.rmtree(run, ignore_errors=True)
+            except OSError:
+                pass
+        hour = sum(int(n) for t, _, n in sends if now - _float(t, 0.0) <= 3600)
+        day_total = sum(int(n) for _, _, n in sends)
+        view = {
+            "sending": [{k: v for k, v in e.items() if k != "_t"} for _, e in sorted(sending.items())],
+            "last_episode_at": int(last_at) if last_at else None,
+            "per_hour": {"last_hour": hour, "last_day": round(day_total / 24, 1)},
+            "updated": int(now),
+        }
+        _save_json(d / "live.json", {"at": now, "files": files, "sends": sends, "view": view})
+        return view
+
+
+def live_view(d: Path, now: float) -> dict | None:
+    """The live part as the last `live` call left it; None when it is older than a few minutes (not running)."""
+    v = _load_json(d / "live.json").get("view")
+    return v if isinstance(v, dict) and now - _float(v.get("updated"), 0.0) <= 300 else None
+
+
+def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, assistant_usd: float = 0.0,
+           live_now: dict | None = None) -> dict:
+    """What GET /api/v1/memory-import answers (suslik/docs/API.md). live_now: live()'s view (None: not known)."""
     on = sources_on(s)
     graph_off = s.get("GRAPH_STATE", "on").startswith("off")
     progress = _load_json(d / "progress.json")
@@ -462,6 +561,12 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
         state = "paused"
     else:
         state = "importing"
+    # The last episode any source that is on sent: its feeder's settled passes, or a pass's output right now.
+    sent = [_float((progress.get(src) or {}).get("sent"), 0.0) for src in on if isinstance(progress.get(src), dict)]
+    last = max(sent + [_float((live_now or {}).get("last_episode_at"), 0.0)], default=0.0) or None
+    stalled_since = None
+    if state == "importing" and last and now - last > STALL_S and not (live_now or {}).get("sending"):
+        state, stalled_since, seconds = "stalled", int(last), None
     return {
         "state": state,
         "ai": ("subscription" if sub else "api-key") if (s.get("AI_PROVIDER") or s.get("GRAPH_LLM_PROVIDER")) else None,
@@ -472,13 +577,17 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
         "spent": spent,
         "paused_until": int(paused_until) if paused_until else None,
         "paused_reason": paused_reason,
+        "stalled_since": stalled_since,
+        "last_episode_at": int(last) if last else None,
+        "next_run": int(next_run(s, now)) if on and state not in ("off", "done") else None,
+        "live": live_now,
         "updated": int(now),
     }
 
 
 def write_status(s: dict[str, str], d: Path, now: float) -> dict:
     sub = subscription_cap_state() if subscription(s) else None
-    out = status(s, d, now, sub, assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0)
+    out = status(s, d, now, sub, assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0, live_view(d, now))
     _save_json(d / "status.json", out)
     return out
 
@@ -506,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("connectors", help="print '<id> <source>' of each connector whose memory is on")
     f = sub.add_parser("feeder", help="print '<source> <lock>' of an extension's feeder run (exit 1: none)")
     f.add_argument("id")
+    sub.add_parser("live", help="tally what the feeders send right now and write the status with it (every minute)")
     s_ = sub.add_parser("status", help="print the status (and --write it for the gateway)")
     s_.add_argument("--write", action="store_true")
     a = ap.parse_args(argv)
@@ -540,13 +650,16 @@ def main(argv: list[str] | None = None) -> int:
         if e is None:
             return 1
         print(e["source"], CONNECTOR_LOCK)
+    elif a.cmd == "live":
+        live(s, d, now)
+        write_status(s, d, now)
     elif a.cmd == "connectors":
         for e in connector_registry(s):
             if e["memory_on"]:
                 print(e["id"], e["source"])
     else:
         out = write_status(s, d, now) if a.write else status(
-            s, d, now, subscription_cap_state() if subscription(s) else None)
+            s, d, now, subscription_cap_state() if subscription(s) else None, live_now=live_view(d, now))
         print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 

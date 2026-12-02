@@ -7,8 +7,11 @@ voice; unnamed voices stay "Speaker N"), the summary, decisions, action items an
 the transcript. People link to the same contacts as in chats through graph-tools' roster-grounded
 cross-namespace queries, exactly like notes-feeder.
 
-Meetings are taken only once they are --min-age-hours old (default 24), so the owner has time to
-name voices (Telegram questions / app / Obsidian) before facts are extracted. Incremental by
+Meetings are taken only once they are --min-age-hours old (default 24) counted from the meeting's start, so
+the owner has time to name voices (Telegram questions / app / Obsidian) before facts are extracted, and once
+the note has not changed for SETTLE_S (it is not being written right now). The age is the meeting's, not the
+note file's: meeting-sync re-renders notes (on every restart, when a voice is named), and counting from the
+file kept 85 meetings "too recent" for eight days (2026-11-25 to 12-02) while updates restarted it daily. Incremental by
 meeting_id; --dry-run builds + reports and sends nothing.
 
   docker-compose --profile feeder run --rm meetings-feeder --dry-run --max-episodes 3
@@ -28,6 +31,7 @@ MEETINGS_DIR = os.path.join(VAULT_DIR, os.environ.get("MEETINGS_FOLDER", "Real M
 STATE_FILE = os.environ.get("MEETINGS_STATE_FILE", "/state/meetings-feeder-state.json")
 MAX_CHARS = int(os.environ.get("MEETINGS_MAX_CHARS", "9000"))
 NAMESPACE = "meetings"
+SETTLE_S = 600          # a note changed this recently is being written: the next run takes it
 # The meeting note's own section names (suslik/meetings/server/app/render.py writes them).
 SPEAKERS_SECTION = "Speakers"
 TRANSCRIPT_SECTION = "Transcript"
@@ -122,9 +126,14 @@ def discover() -> list[str]:
     return sorted(out)
 
 
+def young_note(now: float, start: float, mtime: float, min_age_hours: float) -> bool:
+    """Is a meeting too recent to feed: it started less than min_age_hours ago, or its note is being written now?"""
+    return now - start < min_age_hours * 3600 or now - mtime < SETTLE_S
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="meetings-feeder", description="Ingest recorded meetings into Graphiti.")
-    p.add_argument("--min-age-hours", type=float, default=24.0, help="Skip notes changed more recently.")
+    p.add_argument("--min-age-hours", type=float, default=24.0, help="Skip meetings that started more recently.")
     p.add_argument("--max-episodes", type=int, default=None, help="Cap episodes this run (cost guard).")
     p.add_argument("--dry-run", action="store_true", help="Build + report, send nothing.")
     args = p.parse_args(argv)
@@ -146,7 +155,7 @@ def main(argv=None):
             if mid in done:
                 skipped += 1
                 continue
-            if now - os.path.getmtime(path) < args.min_age_hours * 3600:
+            if young_note(now, when.timestamp(), os.path.getmtime(path), args.min_age_hours):
                 young += 1
                 continue
             if args.max_episodes is not None and sent >= args.max_episodes:

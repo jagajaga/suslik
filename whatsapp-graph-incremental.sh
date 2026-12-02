@@ -62,7 +62,9 @@ exec 8>&-
 
 WINDOW=$(date +%F)                     # the daily cap belongs to the run that starts today
 WANT=$(python3 -c "print(round($PASS_EPISODES * $PER_EP, 2))")
-RUN_DIR=$(mktemp -d /tmp/feeder-wa.XXXXXX)
+# The passes' output, where scripts/memory_import.py live counts what is being sent (the apps' live import view)
+mkdir -p data/memory-import/live
+RUN_DIR=$(mktemp -d "$PWD/data/memory-import/live/whatsapp.XXXXXX")
 CAPPED=0; feeder_dollar_capped "$LLM_PROVIDER" && CAPPED=1
 budget() { nice -n 10 python3 scripts/feeder_budget.py "$1" --ledger "$LEDGER" --window "$WINDOW" "${@:2}"; }
 
@@ -120,6 +122,17 @@ for i in $(seq 1 "$LANES"); do
   sleep 20                               # stagger the lanes' scans
 done
 wait
+# What is still to send, for the memory import's status: memory-import.sh cannot count it (the scheduler's stack has
+# no whatsapp-feeder: it runs here, on the host). A dry run sends nothing; its output is not a pass's (.txt, not .out).
+source_since whatsapp
+timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run \
+  ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} >"$RUN_DIR/count.txt" 2>&1 </dev/null
+n=$(sed -nE 's/^done: ([0-9]+) episode\(s\) \(dry-run\).*/\1/p' "$RUN_DIR/count.txt" | tail -1)
+g=$(sed -nE 's/^already: ([0-9]+) episode\(s\) in the graph.*/\1/p' "$RUN_DIR/count.txt" | tail -1)
+if [ -n "$n" ]; then
+  python3 scripts/memory_import.py backlog --source whatsapp --episodes "$n" ${g:+--in-graph "$g"} >/dev/null 2>>"$LOG" \
+    && log "whatsapp: $n episode(s) to send, ${g:-?} in the graph"
+fi
 rm -rf "$RUN_DIR"
 docker ps -q --filter name=whatsapp-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 if [ "$CAPPED" = 1 ]; then

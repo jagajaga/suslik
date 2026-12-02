@@ -11,7 +11,7 @@
 # never overwrite each other's progress. Every pass takes one of the host-wide feeder slots and waits for
 # free memory first (scripts/feeder-guard.sh). TG_LANES=1 is the old one-feeder run.
 # Log: incremental.log (each pass's output as a block, plus "lane N pass P rc=..." lines);
-# the pass now running: /tmp/feeder-tg.*/laneN.out.
+# the pass now running: data/memory-import/live/telegram.*/laneN.out.
 # Accounts: the default Telegram account first, then each of TELEGRAM_ACCOUNTS (scripts/telegram_accounts.py;
 # docs/modules/telegram.md, "Several accounts"), each with its own lanes over its own notes (Telegram/_<label>/ in
 # the vault), its own watermark (/state/feeder-state-<label>.json) and episodes named after it (FEEDER_ACCOUNT).
@@ -52,7 +52,9 @@ exec 9>./.incremental.lock
 flock -n 9 || { log "previous incremental still running; skipping"; exit 0; }
 
 log "incremental start ($LANES lane(s))"
-RUN_DIR=$(mktemp -d /tmp/feeder-tg.XXXXXX)
+# The passes' output, where scripts/memory_import.py live counts what is being sent (the apps' live import view)
+mkdir -p data/memory-import/live
+RUN_DIR=$(mktemp -d "$PWD/data/memory-import/live/telegram.XXXXXX")
 # Leftovers of an earlier run (it held this lock, so none of its passes is still wanted).
 docker ps -q --filter name=graphiti-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 # One-shot repair (requested by writing a YYYY-MM-DD into .seed-upto): days ingested while they were still

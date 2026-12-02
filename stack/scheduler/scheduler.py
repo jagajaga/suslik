@@ -43,6 +43,17 @@ NOTIFY = os.path.join(ROOT, "scripts", "notify-telegram.sh")
 LOG_MAX_BYTES = 5_000_000
 INTERVAL_SLACK_S = 30
 MAX_CATCH_UP_MIN = 10          # after a stall, replay at most this many missed minutes
+# A run a server update cut off (the scheduler restarted under it, or Docker went away under its containers) is
+# "interrupted", not "failed", and starts again soon instead of at its next scheduled time (a day away for most):
+# after RESTART_RETRY_S when the scheduler itself restarted, RETRY_AFTER_S when Docker dropped it; at most
+# MAX_RETRIES times in a row. 2026-12-02: telegram-backup cut off at 12:21 by an update would have waited a day.
+RESTART_RETRY_S = 120
+RETRY_AFTER_S = 600
+MAX_RETRIES = 2
+# What the docker CLI prints when the daemon (or the stack's docker-proxy) goes away under a running container:
+# the update restarting them, not the job failing.
+UPDATE_SIGNS = (b"error waiting for container: unexpected EOF", b"Cannot connect to the Docker daemon",
+                b"error during connect:")
 
 
 def state_path(name: str) -> str:
@@ -95,8 +106,22 @@ def _rotate(path: str) -> None:
         pass
 
 
-def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None) -> str:
-    """Run one job to completion. Returns success | failed | timeout | busy."""
+def cut_by_update(output: bytes) -> bool:
+    """Does a failed run's output say Docker went away under it (a stack update), rather than the job failing?"""
+    return any(sign in output for sign in UPDATE_SIGNS)
+
+
+def retry_fields(name: str, retry: bool, now: float, after: float) -> dict:
+    """The state of an interrupted run: when it starts again (None: it already tried MAX_RETRIES times in a row)."""
+    tries = int(read_state(name).get("retries") or 0) if retry else 0
+    if tries >= MAX_RETRIES:
+        return {"retry_at": None, "retries": tries}
+    return {"retry_at": now + after, "retries": tries + 1}
+
+
+def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None, retry: bool = False) -> str:
+    """Run one job to completion. Returns success | failed | interrupted | timeout | busy. retry: this run is
+    the retry of an interrupted one (its count of tries in a row goes on)."""
     os.makedirs(LOG_DIR, exist_ok=True)
     lock = open(os.path.join(STATE_DIR, f"{job.name}.lock"), "w")
     try:
@@ -117,6 +142,7 @@ def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None) -
         with open(log_path, "ab") as out:
             out.write(f"[{stamp()}] START {job.name}\n".encode())
             out.flush()
+            begin = out.tell()
             for argv in job.run:
                 left = None if deadline is None else max(1.0, deadline - time.time())
                 try:
@@ -136,17 +162,33 @@ def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None) -
                 if status != 0 and not job.keep_going:
                     result = "failed"
                     break
+            if result == "failed" and cut_by_update(_read_from(log_path, begin)):
+                result = "interrupted"
             out.write(f"[{stamp()}] END {job.name} result={result} status={status}\n".encode())
+        again = (retry_fields(job.name, retry, time.time(), RETRY_AFTER_S) if result == "interrupted"
+                 else {"retry_at": None, "retries": 0})
         write_state(job.name, last_end=time.time(), running=False, result=result, status=status,
-                    duration=round(time.time() - started, 1))
+                    duration=round(time.time() - started, 1), **again)
         log(f"{job.name}: {result} in {time.time() - started:.0f}s")
-        if result != "success" and job.on_failure == "notify":
+        if result != "success" and job.on_failure == "notify" and not again["retry_at"]:
             notify(f"🛑 {settings.get('BOT_NAME', 'bot')}: job {job.name} {result} "
                    f"(status {status}). Log: {log_path}")
         return result
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+
+
+def _read_from(path: str, offset: int, limit: int = 200_000) -> bytes:
+    """This run's own output (the end of it, at most `limit` bytes)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell()
+            f.seek(max(offset, end - limit))
+            return f.read()
+    except OSError:
+        return b""
 
 
 def kill_group(proc: subprocess.Popen) -> None:
@@ -182,7 +224,7 @@ _pending: set[str] = set()                 # jobs started here that have not fin
 _pending_guard = threading.Lock()
 
 
-def start(job: manifest.Job) -> None:
+def start(job: manifest.Job, retry: bool = False) -> None:
     """Run a job in the background after its random delay. The job's lock is taken only when
     it really runs, so `--once JOB` is not refused while a scheduled start is still waiting."""
     with _pending_guard:
@@ -196,7 +238,7 @@ def start(job: manifest.Job) -> None:
         try:
             if delay:
                 time.sleep(delay)
-            run_job(job)
+            run_job(job, retry=retry)
         finally:
             with _pending_guard:
                 _pending.discard(job.name)
@@ -217,9 +259,12 @@ def loop() -> None:
     todo = current_jobs()
     os.makedirs(LOG_DIR, exist_ok=True)
     log(f"scheduler up: {len(todo)} job(s), time zone {tz.key}: {', '.join(todo) or '-'}")
-    for name in todo:                      # a run cut off by a restart is not "running" any more
-        if read_state(name).get("running"):
-            write_state(name, running=False, result="failed", status=-2)
+    for name, job in todo.items():          # a run cut off by a restart (an update) is not "running" any more:
+        st = read_state(name)               # it was interrupted, and starts again soon (an interval job at its
+        if st.get("running"):               # next tick anyway)
+            again = {} if job.every else retry_fields(name, True, time.time(), RESTART_RETRY_S)
+            write_state(name, running=False, result="interrupted", status=-2, last_end=time.time(), **again)
+            log(f"{name}: cut off by a restart" + (f"; starts again in {RESTART_RETRY_S}s" if again.get("retry_at") else ""))
     now_local = dt.datetime.now(tz)
     for job in todo.values():
         if missed_while_down(job, now_local, read_state(job.name).get("last_start")):
@@ -247,6 +292,12 @@ def loop() -> None:
         current = dt.datetime.now(tz).replace(second=0, microsecond=0)
         behind = int((current - last_minute).total_seconds() // 60)
         first = max(1, behind - MAX_CATCH_UP_MIN + 1)
+        for job in todo.values():          # an interrupted run whose retry is due
+            retry_at = read_state(job.name).get("retry_at")
+            if retry_at and time.time() >= retry_at:
+                write_state(job.name, retry_at=None)
+                log(f"{job.name}: starting again after an interruption")
+                start(job, retry=True)
         for k in range(first, behind + 1):
             minute = last_minute + dt.timedelta(minutes=k)
             for job in todo.values():

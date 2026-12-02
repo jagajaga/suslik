@@ -19,7 +19,11 @@ const IMPORTING = {
   state: 'importing', ai: 'api-key', cap: { usd: 5, period: 'day' },
   sources: [{ id: 'telegram', total: 2000, done: 400 }, { id: 'gmail', total: 1000, done: 0 }],
   episodes: { total: 3000, done: 400, left: 2600 }, estimate: { seconds: 2246400, usd: 130 },
-  spent: { usd: 1.2, period: 'day' }, paused_until: null, paused_reason: null, updated: NOW - 60,
+  spent: { usd: 1.2, period: 'day' }, paused_until: null, paused_reason: null, stalled_since: null,
+  last_episode_at: NOW - 30, next_run: NOW + 3600,
+  live: { sending: [{ source: 'telegram', passes: 3, episodes: 41, day: '2026-11-26' }], last_episode_at: NOW - 30,
+    per_hour: { last_hour: 52, last_day: 12.5 }, updated: NOW - 20 },
+  updated: NOW - 60,
 };
 
 test('the status file is served as written', () => {
@@ -33,6 +37,18 @@ test('a pause shows until its time, then reads as importing', () => {
   assert.equal(over.state, 'importing');
   assert.equal(over.paused_until, null);
   assert.equal(over.paused_reason, null);
+});
+
+test('a stalled import says since when, and no time left', () => {
+  const stalled = { ...IMPORTING, state: 'stalled', stalled_since: NOW - 6 * 86400, estimate: { seconds: null, usd: 130 }, live: null };
+  assert.deepEqual(memoryImportView(stalled, NOW), stalled);
+  assert.equal(memoryImportView({ ...IMPORTING, stalled_since: NOW - 86400 }, NOW).stalled_since, null);
+});
+
+test('the live view carries only sources, counts and days', () => {
+  const v = memoryImportView({ ...IMPORTING, live: { sending: [{ source: 'telegram', passes: 1, episodes: 2, day: 'Somebody', chat: 'x' }, { source: '../x' }], per_hour: {} } }, NOW);
+  assert.deepEqual(v.live, { sending: [{ source: 'telegram', passes: 1, episodes: 2, day: null }], last_episode_at: null,
+    per_hour: { last_hour: 0, last_day: 0 }, updated: null });
 });
 
 test('no file, a broken one or unknown fields give nothing to show', () => {

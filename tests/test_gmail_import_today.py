@@ -24,7 +24,7 @@ def test_it_is_the_gmail_modules_only_job_and_starts_without_a_random_delay():
     found = jobs.load()
     assert [name for name, job in found.items() if job.module == "gmail"] == [JOB]
     job = found[JOB]
-    assert (job.run, job.cron, job.jitter, job.catch_up) == ([["./gmail-incremental.sh"]], ["30 13 * * *"], 0, True)
+    assert (job.run, job.cron, job.jitter, job.catch_up) == ([["./gmail-incremental.sh"]], ["30 13 * * *", "30 1,5,17,21 * * *"], 0, True)
     assert (job.runner, job.systemd, job.timeout, job.on_failure) == ("scheduler", JOB, None, "health")
 
 

@@ -7,16 +7,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const STATES = new Set(['waiting', 'importing', 'paused', 'done', 'off']);
+const STATES = new Set(['waiting', 'importing', 'paused', 'stalled', 'done', 'off']);
 
 /** What the apps get before anything was counted, or on a server that does not import: nothing to show. */
 export const NOTHING = Object.freeze({
   state: 'waiting', ai: null, cap: null, sources: [], episodes: { total: 0, done: 0, left: 0 },
-  estimate: { seconds: null, usd: null }, spent: null, paused_until: null, paused_reason: null, updated: null,
+  estimate: { seconds: null, usd: null }, spent: null, paused_until: null, paused_reason: null, stalled_since: null,
+  last_episode_at: null, next_run: null, live: null, updated: null,
 });
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** What the feeders send right now (memory_import.py live): counts and days only, per source. */
+function liveView (raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sending = Array.isArray(raw.sending)
+    ? raw.sending.filter((e) => e && typeof e.source === 'string' && /^[a-z]{1,20}$/.test(e.source))
+      .map((e) => ({ source: e.source, passes: count(e.passes), episodes: count(e.episodes), day: DAY.test(e.day) ? e.day : null }))
+    : [];
+  const ph = raw.per_hour || {};
+  return {
+    sending,
+    last_episode_at: num(raw.last_episode_at),
+    per_hour: { last_hour: count(ph.last_hour), last_day: num(ph.last_day) ?? 0 },
+    updated: num(raw.updated),
+  };
+}
 
 /** The status file's JSON, checked field by field (anything odd is dropped), as of `nowS` (unix seconds). */
 export function memoryImportView (raw, nowS) {
@@ -44,6 +62,11 @@ export function memoryImportView (raw, nowS) {
     spent,
     paused_until: num(raw.paused_until),
     paused_reason: ['cap', 'monthly-limit', 'subscription'].includes(raw.paused_reason) ? raw.paused_reason : null,
+    // stalled: work is left, nothing pauses it, and nothing went in for a day; the apps say "stalled since", not a time
+    stalled_since: raw.state === 'stalled' ? num(raw.stalled_since) : null,
+    last_episode_at: num(raw.last_episode_at),
+    next_run: num(raw.next_run),
+    live: liveView(raw.live),
     updated: num(raw.updated),
   };
   // A pause whose time has come is over: the feeders go on at that run, before the host writes the file again.

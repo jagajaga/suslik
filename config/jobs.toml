@@ -168,9 +168,12 @@ cron = ["0 12 * * *"]
 run = ["scripts/telegram-backup.sh"]
 timeout = "6h"
 
+# The extra runs (17:00, 21:00, 01:00, 05:00): a pass the subscription cap or a 429 stopped resumes within hours of the
+# cap lifting, not at the next day's run. A run with nothing to send, or still held, ends in a minute. 2026-11-26 to
+# 12-02: a hold that lifted at 19:00 would have left the feeders idle until 13:00 the next day.
 [jobs.telegram-incremental]
 module = "telegram"
-cron = ["0 13 * * *"]
+cron = ["0 13 * * *", "0 1,5,17,21 * * *"]
 run = ["./feeder-incremental.sh"]
 catch_up = true
 systemd = "telegram-incremental"
@@ -191,7 +194,7 @@ systemd = "whatsapp-import"
 # decrypted backup (group sizes) and the people registry, which no container but the importer may mount.
 [jobs.whatsapp-graph]
 module = "whatsapp"
-cron = ["45 13 * * *"]
+cron = ["45 13 * * *", "15 1,5,17,21 * * *"]
 run = ["./whatsapp-graph-incremental.sh"]
 catch_up = true
 runner = "host"
@@ -200,7 +203,7 @@ systemd = "whatsapp-graph"
 # ── gmail ────────────────────────────────────────────────────────────────────────────
 [jobs.gmail-incremental]
 module = "gmail"
-cron = ["30 13 * * *"]
+cron = ["30 13 * * *", "30 1,5,17,21 * * *"]
 run = ["./gmail-incremental.sh"]
 catch_up = true
 systemd = "gmail-incremental"

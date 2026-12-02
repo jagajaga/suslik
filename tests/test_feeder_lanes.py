@@ -495,7 +495,10 @@ def _wa_run(tmp_path, provider):
     r = subprocess.run(["bash", "-c", _STUBS + f"bash {root}/whatsapp-graph-incremental.sh"], env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    return (root / "whatsapp-graph.log").read_text(), calls.read_text().splitlines() if calls.exists() else []
+    made = calls.read_text().splitlines() if calls.exists() else []
+    # the passes; the run's last call is the dry run that counts what is left for the memory import's status
+    assert made and made[-1].endswith("whatsapp-feeder --all --dry-run")
+    return (root / "whatsapp-graph.log").read_text(), made[:-1]
 
 
 def test_the_dollar_guard_never_stops_the_whatsapp_lanes_on_the_subscription(tmp_path):
