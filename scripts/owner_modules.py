@@ -222,6 +222,11 @@ def _rules(d: dict, folder: str, name: str, taken: frozenset[str], walker, out: 
         out.append("liveness.probe mcp needs an mcp server.")
     if "timeout" in live and not 1 <= _duration_s(live["timeout"]) <= 120:
         out.append("liveness.timeout must be between 1s and 2m.")
+    if ("tool" in live or "args" in live or "every" in live) and \
+            not (mcp and live.get("probe", "mcp") == "mcp" and "tool" in live):
+        out.append("liveness.tool, args and every need the mcp probe, an mcp server and a tool.")
+    if "every" in live and not 120 <= _duration_s(live["every"]) <= 86400:
+        out.append("liveness.every must be between 2m and 1d.")
     jobs: list[str] = []
     for i, j in enumerate(d.get("jobs") or []):
         here = f"jobs[{i}]"

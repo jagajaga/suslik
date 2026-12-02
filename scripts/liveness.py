@@ -10,6 +10,12 @@ extensions (label suslik.extension). A module's MCP container gets a real MCP ca
 each within the module's liveness timeout; a server that hangs fails it, an open port alone does not pass it. Every
 other watched container is judged by Docker's own health status (its healthcheck).
 
+An MCP layer can keep answering while what is behind it (a headless browser) is stuck: tools/list passes and every
+real call hangs. A module can name a cheap read-only `tool` in its liveness; it is called after tools/list, at most
+every `every` (10 minutes by default; the checks between do not count either way), and a call that does not answer
+within the timeout fails. It is never called unless named. A module can also set `maxPids` and `maxMemoryMb`: a
+container above them (docker stats) fails the check, the way a leaking or stuck backend grows.
+
 A service that fails FAILURES checks in a row is restarted (`docker restart`, through the stack's Docker proxy; never
 the socket). After a restart it is left alone for a grace that doubles with each restart of the last hour (2, 4, 8
 minutes). The fourth time within an hour it is not restarted again: it is marked broken, the owner is told once,
@@ -24,6 +30,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +46,7 @@ import instance_settings as settings  # noqa: E402
 
 FAILURES = 3                  # failed checks in a row before a restart
 TIMEOUT_S = 30                # one MCP request of the probe
+TOOL_EVERY_S = 600            # a module's liveness tool: at most this often
 GRACE_S = 120                 # after a restart: 2 min, doubled per restart of the last hour
 MAX_PER_HOUR = 3
 HOUR = 3600
@@ -59,6 +67,11 @@ class Target(NamedTuple):
     bearer: str = ""          # mcp: the file whose content is its key
     timeout: int = TIMEOUT_S
     failures: int = FAILURES
+    tool: str = ""            # mcp: a cheap read-only tool to call after tools/list ('' never)
+    args: dict | None = None  # its arguments
+    every: int = TOOL_EVERY_S  # how often the tool is called
+    max_pids: int = 0         # more processes or threads than this fail the check (0: no limit)
+    max_mem_mb: int = 0       # more memory (MiB) than this fails the check (0: no limit)
 
 
 # ----------------------------------------------------------------------------- where
@@ -133,8 +146,22 @@ def _answer(resp, want_id: int, deadline: float) -> dict | None:
     return msg if isinstance(msg, dict) else None
 
 
-def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S) -> str:
-    """'' when the MCP server at `url` lists its tools within `timeout` a request; else why not (no secret in it)."""
+def _tool_failed(msg: dict | None, tool: str) -> str:
+    """Why a tools/call reply shows a stuck backend, or ''. An answer is life (as a 4xx is): a JSON-RPC error (no such
+    tool, wrong arguments) is the definition's fault, and a tool error the service's own, so neither restarts it;
+    except a tool error that says it timed out, which is the hang the call is made to find."""
+    if not msg:
+        return f"{tool} had no answer"
+    result = msg.get("result")
+    if not isinstance(result, dict) or not result.get("isError"):
+        return ""
+    text = " ".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)).lower()
+    return f"{tool} timed out inside the server" if "timed out" in text or "timeout" in text else ""
+
+
+def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S, tool: str = "", args: dict | None = None) -> str:
+    """'' when the MCP server at `url` lists its tools (and, when `tool` is named, answers a call of it) within
+    `timeout` a request; else why not (no secret in it)."""
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     # MCP servers guard against DNS rebinding and answer 421 to a Host they do not know: the module's name on the
     # modules network is one of those (the LinkedIn module did, 2026-12-02). localhost is what they all accept.
@@ -161,6 +188,10 @@ def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S) -> str:
             msg = _answer(r, 2, time.monotonic() + timeout)
         if not msg or not isinstance((msg.get("result") or {}).get("tools"), list):
             return "tools/list had no list of tools"
+        if tool:
+            call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
+            with _post(url, call, headers, timeout) as r:
+                return _tool_failed(_answer(r, 3, time.monotonic() + timeout), tool)
         return ""
     except urllib.error.HTTPError as e:
         # It answered, and in time: a hung server answers nothing. A 4xx is the probe's own fault (a Host, a key, a
@@ -223,13 +254,16 @@ def owner_targets(mods: list) -> list[Target]:
             continue
         timeout = om._duration_s(live["timeout"]) if "timeout" in live else TIMEOUT_S
         failures = int(live.get("failures", FAILURES))
+        limits = {"max_pids": int(live.get("maxPids") or 0), "max_mem_mb": int(live.get("maxMemoryMb") or 0)}
         for c in m.d["containers"]:
             if probe == "mcp" and mcp and c["name"] == mcp["container"]:
                 key = om._inside(m.folder, mcp["bearer"]) if mcp.get("bearer") else ""
+                every = om._duration_s(live["every"]) if "every" in live else TOOL_EVERY_S
                 out.append(Target(c["name"], m.d["title"], "mcp", f"http://{om.ALIAS.format(c['name'])}:{mcp['port']}{mcp['path']}",
-                                  key or "", timeout, failures))
+                                  key or "", timeout, failures, str(live.get("tool") or ""), live.get("args") or {},
+                                  every, **limits))
             else:
-                out.append(Target(c["name"], m.d["title"], "health", timeout=timeout, failures=failures))
+                out.append(Target(c["name"], m.d["title"], "health", timeout=timeout, failures=failures, **limits))
     return out
 
 
@@ -259,15 +293,69 @@ def _key(path: str) -> str:
         return ""
 
 
-def check(t: Target, row: dict | None, probe: Callable[..., str] = probe_mcp) -> str | None:
-    """None: not judged now (not running, still starting); '' it answers; else why it failed."""
+_UNITS = {"b": 1 / 2**20, "kb": 1e3 / 2**20, "kib": 1 / 2**10, "mb": 1e6 / 2**20, "mib": 1.0, "gb": 1e9 / 2**20,
+          "gib": 2**10, "tb": 1e12 / 2**20, "tib": 2**20}
+
+
+def _mib(text: str) -> float | None:
+    """'1.541GiB' -> MiB."""
+    m = re.match(r"\s*([0-9.]+)\s*([A-Za-z]+)", text)
+    if not m or m.group(2).lower() not in _UNITS:
+        return None
+    with contextlib.suppress(ValueError):
+        return float(m.group(1)) * _UNITS[m.group(2).lower()]
+    return None
+
+
+def usage(names: list[str], call: Call = _call) -> dict[str, tuple[int, float]]:
+    """{container: (processes and threads, memory MiB)} from one `docker stats --no-stream`; {} when it cannot be
+    read (then no limit is judged: a missing number is never a failure)."""
+    if not names:
+        return {}
+    rc, out = call(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.PIDs}}\t{{.MemUsage}}", *names],
+                   timeout=60)
+    if rc != 0:
+        return {}
+    seen = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3 or not parts[1].strip().isdigit():
+            continue
+        mem = _mib(parts[2].split("/")[0])
+        if mem is not None:
+            seen[parts[0].strip()] = (int(parts[1]), mem)
+    return seen
+
+
+def _over(t: Target, used: tuple[int, float] | None) -> str:
+    if not used:
+        return ""
+    pids, mem = used
+    if t.max_pids and pids > t.max_pids:
+        return f"it runs {pids} processes and threads, more than its limit of {t.max_pids}"
+    if t.max_mem_mb and mem > t.max_mem_mb:
+        return f"it uses {mem:.0f} MiB of memory, more than its limit of {t.max_mem_mb}"
+    return ""
+
+
+def check(t: Target, row: dict | None, probe: Callable[..., str] = probe_mcp, used: tuple[int, float] | None = None,
+          tool_due: bool = True) -> str | None:
+    """None: not judged now (not running, still starting; or only the tools listed while its tool is not due);
+    '' it answers; else why it failed."""
     if not row or row["state"] != "running" or "(health: starting)" in row["status"]:
         return None
     if "(unhealthy)" in row["status"]:
         return "Docker reports it unhealthy"
+    over = _over(t, used)
+    if over:
+        return over
     if t.kind == "mcp":
-        why = probe(t.url, _key(t.bearer), t.timeout)
-        return f"its MCP server failed a tools/list: {why}" if why else ""
+        tool = t.tool if tool_due else ""
+        why = probe(t.url, _key(t.bearer), t.timeout, tool, t.args) if tool else probe(t.url, _key(t.bearer), t.timeout)
+        if why:
+            return f"its MCP check failed: {why}"
+        if t.tool and not tool_due:
+            return None             # the layer answers; whether the backend does is only known when the tool is due
     return ""
 
 
@@ -321,7 +409,15 @@ def run(*, call: Call = _call, probe: Callable[..., str] = probe_mcp, notify: Ca
         print("liveness: Docker cannot be asked; nothing checked", file=sys.stderr)
         return 1
     watched = targets(seen, mods)
-    outcomes = {t.service: check(t, seen.get(t.service), probe) for t in watched}   # outside the lock: slow
+    limited = [seen[t.service]["name"] for t in watched if (t.max_pids or t.max_mem_mb) and t.service in seen]
+    used = usage(limited, call) if limited else {}
+    before, start = read(path or state_path())["services"], now()
+    due = {t.service for t in watched
+           if t.tool and start - float((before.get(t.service) or {}).get("tool_at") or 0) >= t.every
+           and start >= float((before.get(t.service) or {}).get("grace_until") or 0)}   # not on a starting backend
+    outcomes = {t.service: check(t, seen.get(t.service), probe, used.get((seen.get(t.service) or {}).get("name", "")),
+                                 t.service in due)
+                for t in watched}                                                    # outside the lock: slow
     with _locked(path or state_path()) as state:
         recs = state["services"]
         for gone in set(recs) - {t.service for t in watched}:
@@ -329,6 +425,8 @@ def run(*, call: Call = _call, probe: Callable[..., str] = probe_mcp, notify: Ca
         for t in watched:
             at = now()
             rec, action = step(recs.get(t.service, {}), outcomes[t.service], at, t.failures)
+            if t.service in due and outcomes[t.service] is not None:
+                rec["tool_at"] = start
             if action == "restart":
                 ok, err = restart_container(seen[t.service]["name"], call)
                 _log(state, at, t.service, "restarted" if ok else "restart failed", rec["why"] if ok else err, "liveness")

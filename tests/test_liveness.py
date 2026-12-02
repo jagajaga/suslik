@@ -23,7 +23,9 @@ KEY = "k" * 32
 
 class FakeMcp:
     """A streamable-HTTP MCP server: `ok` answers (tools/list as an event stream), `hang` takes every request and
-    never answers (the incident), `deny` answers 401 to a wrong key."""
+    never answers (the incident), `deny` answers 401 to a wrong key. `toolhang`: the MCP layer answers and lists its
+    tools, but a tool call never returns (a stuck headless browser behind it, 2026-12-02); `tooltimeout` and
+    `toolerror`: a tool call returns an error result, one that says it timed out and one that does not."""
 
     def __init__(self, mode="ok"):
         self.mode, self.calls, self.release = mode, [], threading.Event()
@@ -74,7 +76,16 @@ class FakeMcp:
                     self.end_headers()
                     self.wfile.write(out)
                     return
-                msg = {"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "t"}]}}
+                if body["method"] == "tools/call":
+                    if fake.mode == "toolhang":
+                        fake.release.wait(30)
+                        return
+                    said = {"tooltimeout": "Tool get_status timed out after 180s", "toolerror": "not signed in"}
+                    result = {"content": [{"type": "text", "text": said.get(fake.mode, "fine")}],
+                              "isError": fake.mode in said}
+                    msg = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+                else:
+                    msg = {"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "t"}]}}
                 out = f"event: message\ndata: {json.dumps(msg)}\n\n".encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -143,6 +154,33 @@ def test_a_server_failing_with_5xx_counts_as_failing(mcp):
     assert liveness.probe_mcp(mcp("fail").url, KEY, 5) == "HTTP 500"
 
 
+def test_a_backend_that_hangs_behind_a_live_mcp_layer_fails_the_tool_call(mcp):
+    s = mcp("toolhang")
+    assert liveness.probe_mcp(s.url, KEY, 1) == ""                      # tools/list alone: it looks alive
+    assert "tools/call" not in [c[0] for c in s.calls]                   # and no tool is called unless named
+    assert liveness.probe_mcp(s.url, KEY, 1, "get_status") == "no answer within the timeout"
+
+
+def test_a_tool_that_answers_passes_and_its_arguments_are_sent(mcp):
+    s = mcp("ok")
+    assert liveness.probe_mcp(s.url, KEY, 5, "get_status", {"verbose": False}) == ""
+    assert [c[0] for c in s.calls] == ["initialize", "notifications/initialized", "tools/list", "tools/call", "DELETE"]
+
+
+def test_a_tool_error_is_an_answer_unless_it_says_it_timed_out(mcp):
+    assert liveness.probe_mcp(mcp("toolerror").url, KEY, 5, "get_status") == ""
+    assert liveness.probe_mcp(mcp("tooltimeout").url, KEY, 5, "get_status") == "get_status timed out inside the server"
+
+
+def test_a_4xx_is_still_alive_when_a_tool_is_named(mcp):
+    assert liveness.probe_mcp(mcp("ok").url, "wrong", 5, "get_status") == ""
+
+
+def test_memory_is_read_in_any_unit_docker_prints():
+    assert liveness._mib("1.8GiB") == 1.8 * 1024 and liveness._mib("125MiB") == 125 and liveness._mib("512KiB") == 0.5
+    assert liveness._mib("--") is None
+
+
 # ── deciding ───────────────────────────────────────────────────────────────────────────────────
 def test_three_failures_in_a_row_restart_then_a_doubling_grace_then_broken():
     rec, t, actions = {}, 1000.0, []
@@ -177,8 +215,8 @@ def test_a_stopped_or_starting_container_is_never_judged():
 class Docker:
     """docker ps / restart, recorded. One owner-module container and one extension service."""
 
-    def __init__(self, ext_status="Up 2 hours (healthy)"):
-        self.argv, self.ext_status = [], ext_status
+    def __init__(self, ext_status="Up 2 hours (healthy)", stats="5\t125MiB / 3GiB"):
+        self.argv, self.ext_status, self.stats = [], ext_status, stats
 
     def __call__(self, argv, timeout=None):
         self.argv.append(argv)
@@ -189,6 +227,8 @@ class Docker:
             return 0, "".join("\t".join(r) + "\n" for r in rows)
         if argv[:2] == ["docker", "restart"]:
             return 0, argv[-1]
+        if argv[:2] == ["docker", "stats"]:
+            return 0, "".join(f"{name}\t{self.stats}\n" for name in argv[5:])
         return 1, "unexpected"
 
     def restarts(self):
@@ -280,3 +320,76 @@ def test_the_job_is_in_the_manifest_every_two_minutes():
     import jobs as manifest
     job = manifest.known()["liveness"]
     assert job.module == "core" and job.every == 120 and job.run == [["python3", "scripts/liveness.py"]]
+
+
+# ── a hung backend behind a live MCP layer, and a leak (2026-12-02: tools/list passed for hours) ──────────────────
+def test_a_module_whose_tool_call_hangs_is_restarted_although_it_lists_its_tools(tmp_path, mcp):
+    s = mcp("toolhang")
+    m = _module(tmp_path, s.url, timeout="1s", tool="get_status", every="2m")
+    docker, told, clock = Docker(), [], [1000.0]
+    _passes(tmp_path, m, docker, 3, told.append, clock)
+    assert docker.restarts() == ["p-demo-mcp-1"]
+    assert "no answer within the timeout" in json.loads((tmp_path / "liveness.json").read_text())["history"][-1]["why"]
+
+
+def test_without_a_named_tool_the_same_module_is_never_called_nor_restarted(tmp_path, mcp):
+    s = mcp("toolhang")
+    docker, told = Docker(), []
+    _passes(tmp_path, _module(tmp_path, s.url, timeout="1s"), docker, 4, told.append, [1000.0])
+    assert docker.restarts() == [] and "tools/call" not in [c[0] for c in s.calls]
+    assert not any(a[:2] == ["docker", "stats"] for a in docker.argv)      # no limits: Docker is not asked either
+
+
+def test_the_tool_is_called_only_when_due_and_the_checks_between_keep_its_failures(tmp_path, mcp):
+    s = mcp("toolhang")
+    m = _module(tmp_path, s.url, timeout="1s", tool="get_status", every="10m", failures=2)
+    docker, clock = Docker(), [1000.0]
+    _passes(tmp_path, m, docker, 5, lambda _: None, clock)              # 0, 2, 4, 6, 8 min: one call, one failure
+    assert [c[0] for c in s.calls].count("tools/call") == 1 and docker.restarts() == []
+    _passes(tmp_path, m, docker, 1, lambda _: None, clock)              # 10 min: the second failure in a row
+    assert docker.restarts() == ["p-demo-mcp-1"]
+
+
+def test_a_container_far_above_its_process_limit_is_restarted(tmp_path, mcp):
+    m = _module(tmp_path, mcp("ok").url, maxPids=200, maxMemoryMb=1500)
+    docker = Docker(stats="292\t1.8GiB / 3GiB")
+    _passes(tmp_path, m, docker, 3, lambda _: None, [1000.0])
+    assert docker.restarts() == ["p-demo-mcp-1"]
+    why = json.loads((tmp_path / "liveness.json").read_text())["history"][-1]["why"]
+    assert "292 processes and threads, more than its limit of 200" in why
+
+
+def test_memory_above_the_limit_restarts_and_use_below_both_limits_does_not(tmp_path, mcp):
+    url = mcp("ok").url
+    docker = Docker(stats="40\t1.8GiB / 3GiB")
+    _passes(tmp_path, _module(tmp_path, url, maxPids=200, maxMemoryMb=1500), docker, 3, lambda _: None, [1000.0])
+    assert docker.restarts() == ["p-demo-mcp-1"]
+    calm = tmp_path / "calm"
+    docker = Docker(stats="150\t900MiB / 3GiB")
+    _passes(calm, _module(calm, url, maxPids=200, maxMemoryMb=1500), docker, 3, lambda _: None, [1000.0])
+    assert docker.restarts() == []
+
+
+# ── the assistant restarts a hung module itself (2026-12-02: it said it could not) ─────────────────────────────────
+def _skill():
+    text = open(os.path.join(ROOT, "openclaw", "skills", "self-admin", "SKILL.md"), encoding="utf-8").read()
+    head, body = text.split("\n---\n", 1)
+    description = next(line for line in head.splitlines() if line.startswith("description:"))
+    return description, " ".join(body.split())
+
+
+def test_the_skill_is_found_when_a_modules_tools_hang_and_names_the_restart():
+    # Only the description is in the assistant's context until it opens the skill; the chat that said "I can't
+    # restart it" never opened it, because nothing there spoke of a module whose tools hang.
+    description, _ = _skill()
+    for words in ("MCP.<module>", "hang", "time out", "restart <module>-mcp", "approves"):
+        assert words in description, words
+
+
+def test_the_skill_says_to_restart_at_once_and_never_that_it_cannot():
+    _, body = _skill()
+    hung = body[body.index("**A module that stopped answering**"):body.index("## 2.")]
+    assert "you can restart it, and you do" in hung and "do not wait for it" in hung
+    assert "`restart <module>-mcp`" in hung and "card" in hung
+    assert "Never tell the owner you cannot restart it" in hung
+    assert "| `restart <service>` |" in body                     # the verb it is told to use exists in the list

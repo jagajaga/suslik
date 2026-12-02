@@ -88,9 +88,14 @@
       "description": "How the stack tells that the module stopped answering, and restarts that container (scripts/liveness.py, every 2 minutes). Without it: mcp when the module has an MCP server, else healthcheck.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "probe": {"description": "mcp: the MCP container must list its tools (initialize, then tools/list) within the timeout; every container: Docker's health status (its healthcheck); healthcheck: that alone; none: never restarted by the stack.", "type": "string", "enum": ["mcp", "healthcheck", "none"]},
+        "probe": {"description": "mcp: the MCP container must list its tools (initialize, then tools/list, then the tool when one is named) within the timeout; every container: Docker's health status (its healthcheck); healthcheck: that alone; none: never restarted by the stack.", "type": "string", "enum": ["mcp", "healthcheck", "none"]},
         "timeout": {"description": "How long one request of the MCP check may take (default 30s, at most 2m).", "$ref": "#/$defs/duration"},
-        "failures": {"description": "Failed checks in a row before the container is restarted (default 3).", "type": "integer", "minimum": 1, "maximum": 10}
+        "failures": {"description": "Failed checks in a row before the container is restarted (default 3).", "type": "integer", "minimum": 1, "maximum": 10},
+        "tool": {"description": "With mcp: after tools/list, also call this tool, a cheap read-only one that uses what is behind the server (a browser, a database), so a backend that hangs while the MCP layer still answers fails the check. Never called unless named here.", "type": "string", "x-form": "a tool name from the server's tools/list, such as get_status", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+        "args": {"description": "The arguments of that tool call (default none).", "type": "object", "maxProperties": 20, "propertyNames": {"type": "string", "x-form": "an argument name of letters, digits or underscores", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}},
+        "every": {"description": "How often the tool is called (default 10m, at least 2m, at most 1d); the checks between only list the tools.", "$ref": "#/$defs/duration"},
+        "maxPids": {"description": "More processes and threads than this in one of the module's containers (docker stats PIDs) is a failed check: a leak, or a backend stuck spawning. Set it well above what the module uses at work.", "type": "integer", "minimum": 10, "maximum": 100000},
+        "maxMemoryMb": {"description": "More memory than this many MiB in one of the module's containers is a failed check. Set it well above what the module uses at work, below its memory limit.", "type": "integer", "minimum": 16, "maximum": 1048576}
       }
     },
     "condition": {

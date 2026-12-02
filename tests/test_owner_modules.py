@@ -238,12 +238,24 @@ def test_a_module_without_mcp_server_does_not_bring_the_scheduler(tmp_path):
     ({"probe": "sometimes"}, "liveness.probe"),
     ({"timeout": "10m"}, "liveness.timeout must be between 1s and 2m"),
     ({"failures": 0}, "liveness.failures"),
-    ({"every": "1m"}, "liveness"),
+    ({"often": "1m"}, "liveness"),
+    ({"tool": "get_status", "every": "1m"}, "liveness.every must be between 2m and 1d"),
+    ({"tool": "get_status", "probe": "healthcheck"}, "liveness.tool, args and every need the mcp probe"),
+    ({"args": {"a": 1}}, "liveness.tool, args and every need the mcp probe"),
+    ({"tool": "bad name"}, "liveness.tool"),
+    ({"maxPids": 1}, "liveness.maxPids"),
 ])
 def test_a_wrong_liveness_is_refused(tmp_path, liveness, says):
     folder = _install(tmp_path)
     _edit(folder, lambda d: d.update(liveness=liveness))
     assert any(says in r for r in _reasons(folder))
+
+
+def test_a_tool_probe_and_resource_limits_are_accepted(tmp_path):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: d.update(liveness={"tool": "get_status", "args": {"verbose": False}, "every": "15m",
+                                               "timeout": "90s", "maxPids": 800, "maxMemoryMb": 2900}))
+    assert om.load(str(folder), TAKEN).d["liveness"]["tool"] == "get_status"
 
 
 def test_an_mcp_liveness_needs_an_mcp_server(tmp_path):

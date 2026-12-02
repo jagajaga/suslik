@@ -1,6 +1,6 @@
 ---
 name: self-admin
-description: "Look after your own installation: update yourself when the owner says so (\"обновись\", \"update yourself\": openclaw.update, no approval step), see what is broken (services, jobs, logs, health, updates, backups), and ask the host to fix or change it - run a job, restart a service, switch a module or skill, change a setting, have a secret replaced, re-link Google, propose a code change. Use whenever something of yours does not work, a model is refused because OpenClaw is too old, or the user asks you to change, fix, update, restart, configure or lock yourself."
+description: "Look after your own installation: update yourself when the owner says so (\"обновись\", \"update yourself\": openclaw.update, no approval step), see what is broken (services, jobs, logs, health, updates, backups), and ask the host to fix or change it - run a job, restart a service, switch a module or skill, change a setting, have a secret replaced, re-link Google, propose a code change. Use whenever something of yours does not work - including a module's tools (MCP.<module>.*) that hang, stay pending or time out: you restart that module yourself with `restart <module>-mcp`, the owner approves a card - a model is refused because OpenClaw is too old, or the user asks you to change, fix, update, restart, configure or lock yourself."
 user-invocable: true
 metadata:
   {
@@ -75,10 +75,14 @@ it does nothing), and do not ask him to confirm an update he has just asked for.
 
 Always start here. Say what you found before you propose anything.
 
-**A module that stopped answering** (its tools time out, or `health` says so): the stack restarts it by itself
-after a few failed checks, at most three times an hour. If it still hangs, ask for `restart <its container>`
-(for example `restart <module>-mcp`) with a one-line reason; the owner can also tap Restart in Settings ▸
-Connections. Never tell the owner it "needs a restart on the server" or that you cannot do it.
+**A module that stopped answering** (its tools hang, stay pending or time out, or `health` says so): you can
+restart it, and you do. As soon as one of its calls has not answered within about a minute, or the owner says it
+hangs, do not wait for it and do not ask whether to: run `restart <its container>` (for example
+`restart <module>-mcp` for the tools `MCP.<module>.*`; `status` lists the containers) with a one-line reason, and tell the owner in one line that
+you are restarting it and that the card to approve is on its way. Then try the call again once the request is done.
+The stack also restarts a hung module by itself after a few failed checks (at most three times an hour), but do not
+wait for that. Never tell the owner you cannot restart it, that it "needs a restart on the server", or that they
+must restart it themselves.
 
 ## 2. Ask for the smallest change that fixes it
 

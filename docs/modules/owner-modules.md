@@ -116,7 +116,20 @@ their healthcheck.
 ```
 
 `probe`: `mcp` (the default with `mcp`), `healthcheck` (the default without), or `none`. `timeout` is one request's
-(1s to 2m), `failures` the checks in a row before a restart (1 to 10). Every container also runs with an init
+(1s to 2m), `failures` the checks in a row before a restart (1 to 10).
+
+An MCP server can keep listing its tools while what is behind it (a headless browser, a database connection) is
+stuck, and then every real call hangs. To catch that, name a cheap read-only tool; it is called after `tools/list`,
+at most every `every` (default 10m, 2m to 1d; the checks between only list the tools and count neither way), and a
+call that does not answer within `timeout` fails the check. Keep `timeout` below the server's own tool timeout. A
+tool error is an answer (the module is alive) unless it says it timed out. No tool is ever called unless you name
+one. `maxPids` and `maxMemoryMb` fail the check of a container that runs more processes and threads, or uses more
+memory, than that (`docker stats`); set them well above what the module uses while it works:
+
+```json
+"liveness": {"tool": "get_status", "args": {}, "every": "15m", "timeout": "2m", "failures": 2,
+             "maxPids": 800, "maxMemoryMb": 2900}
+``` Every container also runs with an init
 process (`init: true`, which reaps what a browser leaves behind) and the memory and process limits (`memory`,
 `pids`; 1g and 512 by default), so a leak ends in a restart instead of growing for days. While a module with an MCP
 server is on, the scheduler joins the `modules` network to make the check; it listens on nothing there.
