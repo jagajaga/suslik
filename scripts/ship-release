@@ -8,29 +8,50 @@
 #   scripts/ship-release [OPTIONS] --rollback     the images before the last update back as
 #                                                 :latest, the checkout back where it was, up
 #
-#   --build-host HOST    where the images are built (default build-server)
-#   --target HOST        the server (default suslik.example.net)
-#   --target-dir DIR     the server's checkout (default /home/suslik/suslik)
-#   --build-dir DIR      the work directory on the build machine, relative to its home (default suslik-ship)
+#   --build-host HOST    where the images are built (SHIP_BUILD_HOST)
+#   --target HOST        the server (SHIP_TARGET)
+#   --target-dir DIR     the server's checkout (SHIP_TARGET_DIR)
+#   --build-dir DIR      the work directory on the build machine, relative to its home
+#                        (SHIP_BUILD_DIR, default suslik-ship)
 #   --health-timeout S   how long to wait for every service to be healthy (default 600)
 #   --dry-run            print the steps and the hosts they run on; contact nothing
+#
+# The hosts and the server's directory have no defaults. Give them as options, as SHIP_* variables
+# in the environment, or in config/ship.local (git-ignored; SHIP_CONFIG names another file), one
+# KEY=VALUE per line, e.g. SHIP_TARGET=me@server.example. Options win over the environment, the
+# environment over the file.
 #
 # Remote steps are scripts/updates/ship-target.sh and ship-build.sh, sent as `bash -s` with their
 # arguments set in front, so the login shell of either machine (zsh) never parses them.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
-BUILD_HOST=build-server
-TARGET=suslik.example.net
-TARGET_DIR=/home/suslik/suslik
-BUILD_DIR=suslik-ship
+SHIP_CONFIG="${SHIP_CONFIG:-$ROOT/config/ship.local}"
 HEALTH_TIMEOUT=600
 DRY_RUN=
 ROLLBACK=
 REF=
 
-usage() { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-die() { echo "ship-release: $*" >&2; exit "${2:-1}"; }
+usage() { sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "ship-release: $1" >&2; exit "${2:-1}"; }
+
+# The local settings: the file first, then the environment over it. The file is read, never run.
+declare -A CONF=()
+if [ -f "$SHIP_CONFIG" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ $line =~ ^(SHIP_BUILD_HOST|SHIP_TARGET|SHIP_TARGET_DIR|SHIP_BUILD_DIR)=(.*)$ ]] \
+      || die "$SHIP_CONFIG: not a SHIP_BUILD_HOST, SHIP_TARGET, SHIP_TARGET_DIR or SHIP_BUILD_DIR setting: $line" 2
+    key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
+    [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]] && value="${BASH_REMATCH[1]}"
+    CONF[$key]="$value"
+  done < "$SHIP_CONFIG"
+fi
+BUILD_HOST="${SHIP_BUILD_HOST:-${CONF[SHIP_BUILD_HOST]:-}}"
+TARGET="${SHIP_TARGET:-${CONF[SHIP_TARGET]:-}}"
+TARGET_DIR="${SHIP_TARGET_DIR:-${CONF[SHIP_TARGET_DIR]:-}}"
+BUILD_DIR="${SHIP_BUILD_DIR:-${CONF[SHIP_BUILD_DIR]:-suslik-ship}}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -52,8 +73,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# unset WHAT OPTION KEY: stop, saying where the missing setting goes.
+unset_setting() { die "no $1 set: give $2, set $3 in the environment, or put $3=... in $SHIP_CONFIG" 2; }
+[ -n "$TARGET" ] || unset_setting server --target SHIP_TARGET
+[ -n "$TARGET_DIR" ] || unset_setting "server checkout" --target-dir SHIP_TARGET_DIR
+[ -n "$ROLLBACK" ] || [ -n "$BUILD_HOST" ] || unset_setting "build machine" --build-host SHIP_BUILD_HOST
+
 host_ok='^[A-Za-z0-9][A-Za-z0-9._@-]*$'
-[[ $BUILD_HOST =~ $host_ok ]] || die "bad build host '$BUILD_HOST'" 2
+[ -n "$ROLLBACK" ] || [[ $BUILD_HOST =~ $host_ok ]] || die "bad build host '$BUILD_HOST'" 2
 [[ $TARGET =~ $host_ok ]] || die "bad target '$TARGET'" 2
 [[ $TARGET_DIR =~ ^/[A-Za-z0-9._/-]+$ ]] || die "the target directory must be an absolute plain path (got '$TARGET_DIR')" 2
 [[ $BUILD_DIR =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && $BUILD_DIR != *..* ]] \

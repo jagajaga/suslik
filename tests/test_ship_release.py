@@ -22,8 +22,15 @@ SHIP = os.path.join(ROOT, "scripts", "ship-release")
 TARGET = os.path.join(ROOT, "scripts", "updates", "ship-target.sh")
 
 
-def ship(*args):
-    return subprocess.run([SHIP, *args], capture_output=True, text=True, cwd=ROOT, timeout=60)
+# Invented hosts. The real ones live only in each dev box's git-ignored config/ship.local, which the
+# tests never read (SHIP_CONFIG points away from it).
+SETTINGS = {"SHIP_BUILD_HOST": "builder.example", "SHIP_TARGET": "suslik.example", "SHIP_TARGET_DIR": "/srv/suslik"}
+NO_SETTINGS = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_")} | {"SHIP_CONFIG": os.devnull}
+
+
+def ship(*args, env=None):
+    return subprocess.run([SHIP, *args], capture_output=True, text=True, cwd=ROOT, timeout=60,
+                          env=NO_SETTINGS | SETTINGS if env is None else env)
 
 
 def commands(out: str) -> list[str]:
@@ -33,16 +40,16 @@ def commands(out: str) -> list[str]:
 
 # ----------------------------------------------------------------------------- the dry run
 
-def test_dry_run_prints_every_step_on_the_default_hosts_and_contacts_nothing():
+def test_dry_run_prints_every_step_on_the_configured_hosts_and_contacts_nothing():
     r = ship("--dry-run", "v1.2.3")
     assert r.returncode == 0, r.stderr
     steps = re.findall(r"^== \d+\. \[([^\]]+)\] (.*) ==$", r.stdout, re.M)
-    assert [host for host, _ in steps] == ["suslik.example.net", "suslik.example.net", "build-server", "build-server", "suslik.example.net",
-                                           "build-server -> suslik.example.net", "suslik.example.net", "suslik.example.net", "suslik.example.net"]
+    t, b = "suslik.example", "builder.example"
+    assert [host for host, _ in steps] == [t, t, b, b, t, f"{b} -> {t}", t, t, t]
     out = r.stdout
-    order = ["settings /home/suslik/suslik", "preflight /home/suslik/suslik", "git archive", "ship-build.sh build",
-             "rotate mybot/NAME:latest", "docker save", "tag v1.2.3", "update /home/suslik/suslik",
-             "scripts/stack up -d --no-build", "health /home/suslik/suslik 600"]
+    order = ["settings /srv/suslik", "preflight /srv/suslik", "git archive", "ship-build.sh build",
+             "rotate mybot/NAME:latest", "docker save", "tag v1.2.3", "update /srv/suslik",
+             "scripts/stack up -d --no-build", "health /srv/suslik 600"]
     assert [out.index(s) for s in order] == sorted(out.index(s) for s in order)
     assert "dry run: nothing was contacted or changed" in out
 
@@ -54,21 +61,55 @@ def test_dry_run_never_builds_on_the_server_never_runs_down_and_sends_scripts_as
         assert not [c for c in cmds if re.search(r"\bdown\b", c)]
         assert all("--no-build" in c for c in cmds if "stack up" in c)
         for c in cmds:
-            if c.startswith("ssh suslik.example.net"):
+            if c.startswith("ssh suslik.example"):
                 assert "bash -s" in c and "build" not in c.split("<")[0], c
-            if c.startswith("ssh build-server") and "docker save" not in c:
+            if c.startswith("ssh builder.example") and "docker save" not in c:
                 assert "bash -s" in c, c
-        assert not [c for c in cmds if re.match(r"ssh suslik\.example\.net .*ship-build\.sh", c)]
+        assert not [c for c in cmds if re.match(r"ssh suslik\.example .*ship-build\.sh", c)]
 
 
 def test_dry_run_takes_the_hosts_and_directories_given():
     r = ship("--dry-run", "--build-host", "builder.lan", "--target", "me@box", "--target-dir", "/srv/s",
              "--build-dir", "work/ship", "--health-timeout", "30", "v2.0.0")
     assert r.returncode == 0, r.stderr
-    assert "build-server" not in r.stdout and "suslik.example.net" not in r.stdout and "/home/suslik" not in r.stdout
+    assert "builder.example" not in r.stdout and "suslik.example" not in r.stdout and "/srv/suslik" not in r.stdout
     assert "ssh builder.lan bash -s < scripts/updates/ship-build.sh build $HOME/work/ship/trees/v2.0.0-" in r.stdout
     assert "ship-target.sh update /srv/s" in r.stdout and "health /srv/s 30" in r.stdout
     assert "| ssh me@box 'gzip -dc | docker load'" in r.stdout
+
+
+def test_no_host_or_directory_is_built_in(tmp_path):
+    for args, says in ((["v1.0.0"], "SHIP_TARGET"), (["--target", "s.example", "v1.0.0"], "SHIP_TARGET_DIR"),
+                       (["--target", "s.example", "--target-dir", "/srv/s", "v1.0.0"], "SHIP_BUILD_HOST")):
+        r = ship("--dry-run", *args, env=NO_SETTINGS)
+        assert r.returncode == 2 and says in r.stderr and "==" not in r.stdout, (r.stdout, r.stderr)
+    # a rollback needs no build machine
+    assert ship("--dry-run", "--rollback", "--target", "s.example", "--target-dir", "/srv/s",
+                env=NO_SETTINGS).returncode == 0
+
+
+def test_the_local_config_is_read_and_the_environment_and_options_win(tmp_path):
+    conf = tmp_path / "ship.local"
+    conf.write_text("# mine\nSHIP_BUILD_HOST=b.example\nSHIP_TARGET='t.example'\n\nSHIP_TARGET_DIR=\"/srv/conf\"\n")
+    env = NO_SETTINGS | {"SHIP_CONFIG": str(conf)}
+    out = ship("--dry-run", "v1.0.0", env=env).stdout
+    assert "built on b.example, shipped to t.example:/srv/conf" in out
+    out = ship("--dry-run", "v1.0.0", env=env | {"SHIP_TARGET": "e.example"}).stdout
+    assert "shipped to e.example:/srv/conf" in out
+    out = ship("--dry-run", "--target", "o.example", "v1.0.0", env=env | {"SHIP_TARGET": "e.example"}).stdout
+    assert "shipped to o.example:/srv/conf" in out
+
+
+def test_the_local_config_is_read_never_run(tmp_path):
+    conf = tmp_path / "ship.local"
+    conf.write_text(f"touch {tmp_path}/ran\n")
+    r = ship("--dry-run", "v1.0.0", env=NO_SETTINGS | {"SHIP_CONFIG": str(conf)})
+    assert r.returncode == 2 and "not a SHIP_BUILD_HOST" in r.stderr and not (tmp_path / "ran").exists()
+
+
+def test_the_local_config_is_git_ignored():
+    r = subprocess.run(["git", "check-ignore", "-q", "config/ship.local"], cwd=ROOT)
+    assert r.returncode == 0
 
 
 def test_only_a_release_gets_a_version_tag():
@@ -82,13 +123,13 @@ def test_only_a_release_gets_a_version_tag():
 def test_a_ref_is_resolved_to_its_commit_here():
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=ROOT).stdout.strip()
     r = ship("--dry-run", "HEAD")
-    assert f"preflight /home/suslik/suslik {head}" in r.stdout
+    assert f"preflight /srv/suslik {head}" in r.stdout
 
 
 def test_rollback_dry_run():
     r = ship("--dry-run", "--rollback")
     assert r.returncode == 0, r.stderr
-    assert "ship-target.sh rollback /home/suslik/suslik" in r.stdout
+    assert "ship-target.sh rollback /srv/suslik" in r.stdout
     assert "docker tag mybot/NAME:prev mybot/NAME:latest" in r.stdout
     assert "ship-build" not in r.stdout and "docker save" not in r.stdout
 
@@ -121,7 +162,7 @@ def test_bad_arguments_are_refused_before_anything_runs(args, says):
 
 
 def test_an_unknown_ref_is_refused_outside_a_dry_run(tmp_path):
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env = NO_SETTINGS | SETTINGS | {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
     (tmp_path / "ssh").write_text("#!/bin/sh\necho contacted >&2; exit 99\n")
     (tmp_path / "ssh").chmod(0o755)
     r = subprocess.run([SHIP, "no-such-branch-anywhere"], capture_output=True, text=True, cwd=ROOT, env=env)

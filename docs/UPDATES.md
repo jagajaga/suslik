@@ -21,7 +21,18 @@ scripts/ship-release --dry-run v1.2.0        # print the steps and the hosts; co
 scripts/ship-release --rollback              # back to the images and checkout before the last update
 ```
 
-The defaults are `--build-host build-server`, `--target suslik.example.net` and `--target-dir /home/suslik/suslik`.
+The build machine, the server and the server's checkout have no defaults. Each dev box keeps them
+in `config/ship.local` (git-ignored; `SHIP_CONFIG` names another file), one `KEY=VALUE` per line:
+
+```sh
+SHIP_BUILD_HOST=builder.example
+SHIP_TARGET=deploy@suslik.example
+SHIP_TARGET_DIR=/srv/suslik
+```
+
+The same names in the environment override the file, and `--build-host`, `--target` and
+`--target-dir` override both. A run with any of them unset stops before contacting anything and
+says which one is missing.
 `--build-dir` names the work directory under the build machine's home (`suslik-ship`) and
 `--health-timeout` how long to wait for health (600 s). Every remote step is a script
 (`scripts/updates/ship-target.sh` on the server, `scripts/updates/ship-build.sh` on the build

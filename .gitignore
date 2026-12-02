@@ -105,6 +105,7 @@ data/calendar-settings.json
 # (examples are committed as *.example.*; see docs/PACKAGING.md)
 config/instance.env
 config/models.local.json
+config/ship.local
 config/rules/*.json
 !config/rules/*.example.json
 
