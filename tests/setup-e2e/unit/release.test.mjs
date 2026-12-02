@@ -39,7 +39,7 @@ test('prepareRef builds the assets, then publishes a pre-release named for the r
   assert.ok(tools >= 0 && tools < assets, flat.join('\n'));
   assert.equal(calls[assets].opts.env.TELEGRAM_TOOLS, '/out-telegram-tools');
   for (const n of TOOL_ASSETS) assert.ok(flat[create].includes(` /out/${n}`), n);
-  assert.equal(TOOL_ASSETS.length, 6);
+  assert.equal(TOOL_ASSETS.length, 8);
 });
 
 test('prepareRef on CI targets GITHUB_SHA and asks git nothing', async () => {

@@ -114,6 +114,7 @@ updates:
       - /telegram-backup/tools/getmedia
       - /telegram-backup/tools/getcontacts
       - /telegram-backup/tools/getchatmembers
+      - /telegram-backup/tools/tdl
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(telegram-backup)" }
     groups:

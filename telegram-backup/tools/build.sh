@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build the pipeline's native tools into ../bin (gitignored) or into the directory given as $1:
 #   getmedia, getcontacts, getchatmembers Go programs in this directory (gotd/td and bbolt; no tdl code), built with the pinned toolchain
-#   tdl                     upstream iyear/tdl release, pinned version + sha256 of the archive
+#   tdl                     the export tool, iyear/tdl at the version tdl/go.mod pins (go.sum checks it), built
+#                           here with a main that presents the owner's own Telegram application (tdl/main.go)
 #
 #   tools/build.sh [OUT_DIR]
 #   PREBUILT=DIR tools/build.sh [OUT_DIR]
@@ -13,14 +14,11 @@
 #
 # Uses the local `go` when there is one (GOTOOLCHAIN makes it fetch the pinned version if it
 # differs), otherwise the official golang image through docker. linux/amd64 and linux/arm64:
-# the two platforms whose tdl archive is pinned below. TARGETARCH (set by `docker buildx`)
+# the two platforms a release ships prebuilt. TARGETARCH (set by `docker buildx`)
 # builds for the other one; the Go programs cross-compile, nothing is run.
 set -euo pipefail
 
 GO_VERSION=1.27.4
-TDL_VERSION=0.20.3
-TDL_SHA256_AMD64=f69fe06c17f74c30a3b894b5be05c57a1b082f56b346c994025a2301b269a718
-TDL_SHA256_ARM64=8398784d5b9390d26450e3e3528e2ffd0e9fe75d374f63273d0247e7ab0378b7
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${1:-$HERE/../bin}"
@@ -28,13 +26,11 @@ mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 
 [ "$(uname -s)" = Linux ] || { echo "build.sh: only linux is pinned (got $(uname -s))" >&2; exit 1; }
 case "${TARGETARCH:-$(uname -m)}" in
-  amd64|x86_64)  ARCH=amd64; TDL_ASSET=tdl_Linux_64bit.tar.gz; TDL_SHA256="$TDL_SHA256_AMD64" ;;
-  arm64|aarch64) ARCH=arm64; TDL_ASSET=tdl_Linux_arm64.tar.gz; TDL_SHA256="$TDL_SHA256_ARM64" ;;
+  amd64|x86_64)  ARCH=amd64 ;;
+  arm64|aarch64) ARCH=arm64 ;;
   *) echo "build.sh: only linux/amd64 and linux/arm64 are pinned (got ${TARGETARCH:-$(uname -m)})" >&2; exit 1 ;;
 esac
-TDL_URL="https://github.com/iyear/tdl/releases/download/v${TDL_VERSION}/${TDL_ASSET}"
-
-TOOLS=(getmedia getcontacts getchatmembers)
+TOOLS=(getmedia getcontacts getchatmembers tdl)
 if [ -n "${PREBUILT:-}" ]; then
   for tool in "${TOOLS[@]}"; do
     name="$tool-linux-$ARCH"
@@ -66,13 +62,5 @@ for tool in "${TOOLS[@]}"; do
   fi
 done
 
-echo "== tdl v$TDL_VERSION (linux/$ARCH)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-curl -fsSL "$TDL_URL" -o "$TMP/tdl.tar.gz"
-echo "$TDL_SHA256  $TMP/tdl.tar.gz" | sha256sum -c - >/dev/null || {
-  echo "build.sh: tdl archive sha256 mismatch ($TDL_URL)" >&2; exit 1; }
-tar -xzf "$TMP/tdl.tar.gz" -C "$TMP" tdl
-install -m 0755 "$TMP/tdl" "$OUT/tdl"
-
 echo "built into $OUT:"
-(cd "$OUT" && sha256sum getmedia getcontacts getchatmembers tdl)
+(cd "$OUT" && sha256sum "${TOOLS[@]}")

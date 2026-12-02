@@ -476,7 +476,7 @@ def test_a_finished_setup_keeps_its_state(env):
 
 # ---- the Telegram backup's prebuilt Go tools (contract §6): fetched for this machine, checked, never fatal
 
-TOOLS = ("getmedia", "getcontacts", "getchatmembers")
+TOOLS = ("getmedia", "getcontacts", "getchatmembers", "tdl")
 
 
 def _release_with_tools(env, machine="x86_64", tamper=None, token=False):

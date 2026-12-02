@@ -110,12 +110,16 @@ read and update the session file `tdl` keeps (`session.go` documents its format)
 no `tdl` code; `tdl` itself runs only as a separate program. They present the Telegram
 application named by `TG_API_ID` and `TG_API_HASH` (docs/modules/telegram.md).
 
-It builds `tools/getmedia`, `tools/getcontacts` and `tools/getchatmembers` with the pinned Go
-(local `go`, else the golang image) and downloads `tdl` v0.20.3, checking the archive's sha256.
-The pins are at the top of `build.sh`. Building twice gives the same bytes (`make go` checks it,
+`tools/tdl` is `tdl` itself (AGPL-3.0, the version its `go.mod` pins, checked by `go.sum`) with a
+`main.go` that changes one thing: every command presents the same application, `TG_API_ID` and
+`TG_API_HASH`, and refuses to start without them. Upstream signs in as Telegram Desktop's api_id
+2040, and Telegram ends such sessions when they run from a server.
+
+It builds `tools/getmedia`, `tools/getcontacts`, `tools/getchatmembers` and `tools/tdl` with the
+pinned Go (local `go`, else the golang image). The Go pin is at the top of `build.sh`. Building twice gives the same bytes (`make go` checks it,
 with `tools/release-build.sh`).
 
-A release ships the three Go programs prebuilt for linux/amd64 and linux/arm64 (`<tool>-linux-<arch>`,
+A release ships the four Go programs prebuilt for linux/amd64 and linux/arm64 (`<tool>-linux-<arch>`,
 `tools/release-build.sh`, listed in `SHA256SUMS`): compiling them holds about 3 GB of memory, more than
 a 4 GB server has to spare. `setup.sh` fetches the ones for its server into `prebuilt/` and checks them;
 `scripts/stack` then builds the image with `TOOLS_STAGE=tools-prebuilt`, which installs them

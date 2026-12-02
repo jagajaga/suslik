@@ -53,7 +53,8 @@ if [ -z "${TELEGRAM_TOOLS_STAGE:-}" ]; then
   case "$(uname -m)" in x86_64|amd64) tg_arch=amd64 ;; aarch64|arm64) tg_arch=arm64 ;; *) tg_arch= ;; esac
   tg_dir="$ROOT/telegram-backup/prebuilt"
   if [ -n "$tg_arch" ] && [ -s "$tg_dir/SHA256SUMS" ] && [ -f "$tg_dir/getmedia-linux-$tg_arch" ] \
-     && [ -f "$tg_dir/getcontacts-linux-$tg_arch" ] && [ -f "$tg_dir/getchatmembers-linux-$tg_arch" ]; then
+     && [ -f "$tg_dir/getcontacts-linux-$tg_arch" ] && [ -f "$tg_dir/getchatmembers-linux-$tg_arch" ] \
+     && [ -f "$tg_dir/tdl-linux-$tg_arch" ]; then
     TELEGRAM_TOOLS_STAGE=tools-prebuilt
   fi
 fi

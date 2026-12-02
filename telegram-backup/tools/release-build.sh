@@ -4,7 +4,7 @@
 #
 #   telegram-backup/tools/release-build.sh OUT_DIR
 #
-# Builds getmedia, getcontacts and getchatmembers for linux/amd64 and linux/arm64 in the golang image the
+# Builds getmedia, getcontacts, getchatmembers and tdl for linux/amd64 and linux/arm64 in the golang image the
 # Dockerfile pins (CGO_ENABLED=0, -trimpath), twice and offline after `go mod download`, and fails unless
 # both builds give the same bytes. OUT_DIR gets <tool>-linux-<arch>, from the first build. With them a
 # server builds the telegram-backup image without compiling (PREBUILT in tools/build.sh): compiling holds
@@ -22,7 +22,7 @@ GO_IMAGE="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*@sha256:[0-
 docker run --rm -u "$(id -u):$(id -g)" -v "$HERE:/src:ro" -v "$OUT:/out" \
   -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOMODCACHE=/tmp/gomod -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 \
   "$GO_IMAGE" sh -ec '
-    tools="getmedia getcontacts getchatmembers"
+    tools="getmedia getcontacts getchatmembers tdl"
     for tool in $tools; do (cd /src/$tool && go mod download); done
     export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
     for run in 1 2; do

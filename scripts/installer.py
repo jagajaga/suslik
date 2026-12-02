@@ -1641,6 +1641,18 @@ def telegram_login_label(args: list[str], settings: dict[str, str]) -> str:
     return label
 
 
+# The Telegram application the backup signs in and runs as (docs/modules/telegram.md): the owner's own, never one
+# built into the export tool (Telegram ends a session of Telegram Desktop's api_id 2040 that runs from a server).
+TELEGRAM_APP_KEYS = ("TG_API_ID", "TG_API_HASH")
+TELEGRAM_APP_STEPS = ("Telegram signs the backup in with your own Telegram application. Create it once: open "
+                      "https://my.telegram.org, sign in with your phone number, choose API development tools and "
+                      "fill in App title and Short name (any words, for example Suslik backup and suslikbackup), "
+                      "Platform Desktop, then Create application.")
+# what the apps say (Settings ▸ Connections ▸ Telegram account asks for the two keys by these labels)
+TELEGRAM_APP_HELP = (TELEGRAM_APP_STEPS + " Copy App api_id (a number) into Telegram api_id and App api_hash "
+                     "(32 characters) into Telegram api_hash, then sign in again.")
+
+
 def module_login(name: str, settings: dict[str, str]) -> int:
     project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
     if name == "whatsapp":
@@ -1666,6 +1678,9 @@ def module_login(name: str, settings: dict[str, str]) -> int:
         stack("build", "backup", quiet=True, timeout=3600)
         return stack("run", "--rm", "backup", "rclone", "config", check=False).returncode
     if name == "telegram":
+        if not set(TELEGRAM_APP_KEYS) <= secret_names():
+            raise Stop(TELEGRAM_APP_STEPS + " Then ./install secret TG_API_ID (App api_id) and ./install secret "
+                       "TG_API_HASH (App api_hash), and ./install module login telegram again.")
         base = settings.get("TELEGRAM_BACKUP_DIR", "")
         home, label = base, telegram_login_label(sys.argv[4:], settings)
         if label != "main":       # an extra account (docs/modules/telegram.md, "Several accounts")

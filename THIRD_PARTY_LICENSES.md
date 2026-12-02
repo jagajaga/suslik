@@ -24,7 +24,8 @@ copyright notices are part of each component (the package's metadata, the module
 - **GPL, AGPL** (`tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them
   — an image that contains them, for instance — must offer their source. This project
   only downloads them from their publishers; the sources are at the URLs below. `tdl` is
-  run as a separate program and is not linked with this project's code. `wa-crypt-tools`
+  built from its published Go module with a small `main` of this project (AGPL-3.0,
+  `telegram-backup/tools/tdl`), and run as a separate program. `wa-crypt-tools`
   is a dependency of `wabdd`, which the WhatsApp importer imports: in the importer's
   container they run as one program, which the GPL allows under this project's AGPL.
 - **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not
@@ -57,7 +58,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `rclone/rclone` | 1.75.2, 1.76.0 | MIT | binary copied into images | https://github.com/rclone/rclone |
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
 | `tailscale/tailscale` | v1.104.7 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
-| `tdl` | 0.20.3 | AGPL-3.0-only | separate program run by the telegram backup; not linked into this project's code | https://github.com/iyear/tdl |
+| `tdl` | 0.20.3 | AGPL-3.0-only | separate program run by the telegram backup, built from its Go module with telegram-backup/tools/tdl/main.go (AGPL-3.0, its own Telegram application); not linked into the rest of this project's code | https://github.com/iyear/tdl |
 | `voyage` | 587d8d6dcaec | Apache-2.0 | model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image | https://huggingface.co/MongoDB/voyage-4-nano |
 | `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | base of the graph service and feeder image (graphiti/memgraph) | https://github.com/getzep/graphiti |
 

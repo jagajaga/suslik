@@ -888,7 +888,7 @@ def _stack_tools(tmp_path, machine, names, sums=True):
     return r.stdout.strip()
 
 
-TOOLS_AMD64 = ["getmedia-linux-amd64", "getcontacts-linux-amd64", "getchatmembers-linux-amd64"]
+TOOLS_AMD64 = ["getmedia-linux-amd64", "getcontacts-linux-amd64", "getchatmembers-linux-amd64", "tdl-linux-amd64"]
 
 
 @pytest.mark.parametrize("machine,names,sums,stage", [

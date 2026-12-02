@@ -226,7 +226,17 @@ def prefetch_refs(root: str = ROOT) -> list[str]:
 # GOGC=25 and GOMAXPROCS=1 included). A release ships them prebuilt and setup.sh fetches them (contract §6), so
 # the image installs them; the toolchain is pulled only when they are missing.
 COMPILE_ONLY = ("golang:",)
-TELEGRAM_TOOLS = ("getmedia", "getcontacts", "getchatmembers")
+
+
+def _go_programs(tools: str) -> tuple[str, ...]:
+    """The Go programs telegram-backup/tools builds (tools/build.sh): each directory there with a go.mod."""
+    try:
+        return tuple(sorted(n for n in os.listdir(tools) if os.path.isfile(os.path.join(tools, n, "go.mod"))))
+    except OSError:
+        return ()
+
+
+TELEGRAM_TOOLS = _go_programs(os.path.join(ROOT, "telegram-backup", "tools"))
 
 
 def telegram_tools_arch(root: str = ROOT, machine: str | None = None) -> str:
@@ -238,7 +248,7 @@ def telegram_tools_arch(root: str = ROOT, machine: str | None = None) -> str:
         listed = os.path.getsize(os.path.join(d, "SHA256SUMS")) > 0
     except OSError:
         listed = False
-    ok = arch and listed and all(os.path.isfile(os.path.join(d, f"{t}-linux-{arch}")) for t in TELEGRAM_TOOLS)
+    ok = arch and listed and TELEGRAM_TOOLS and all(os.path.isfile(os.path.join(d, f"{t}-linux-{arch}")) for t in TELEGRAM_TOOLS)
     return arch if ok else ""
 
 

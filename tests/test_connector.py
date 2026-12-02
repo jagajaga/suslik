@@ -166,6 +166,10 @@ def host():
     return FakeHost()
 
 
+# the owner's own Telegram application, without which the Telegram sign-in does not start
+TG_APP = {"TG_API_ID": "31337", "TG_API_HASH": "".join(f"{n:x}" for n in range(16)) * 2}
+
+
 @pytest.fixture
 def conn(host, tmp_path):
     logs = []
@@ -749,6 +753,7 @@ def test_qr_codes_are_read_back_from_the_terminal_exactly():
 
 
 def test_telegram_shows_each_new_code_asks_the_password_and_signs_in(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     a, b = fake_qr(25, 3), fake_qr(25, 4)
     seen = []
@@ -788,6 +793,7 @@ def test_telegram_shows_each_new_code_asks_the_password_and_signs_in(host, conn)
 
 
 def test_telegram_signed_out_by_telegram_is_not_connected_and_a_new_sign_in_ends_it(host, conn):
+    host._secrets.update(TG_APP)
     """The backup writes config/signed-out.json when Telegram refuses the session (2026-12-01: AUTH_KEY_UNREGISTERED
     for days while the app said Connected): the state says so, and a finished sign-in removes it, under the session's
     lock, so never while the backup is using the session."""
@@ -809,6 +815,7 @@ def test_telegram_signed_out_by_telegram_is_not_connected_and_a_new_sign_in_ends
 
 
 def test_a_sign_in_waits_for_the_backup_to_let_go_of_the_session(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     host.lock_free = False
     host.procs.append(FakeProc(["Login successfully! ID: 42, Username: ann\r\n"]))
@@ -818,6 +825,7 @@ def test_a_sign_in_waits_for_the_backup_to_let_go_of_the_session(host, conn):
 
 
 def test_a_sign_in_that_did_not_finish_never_shows_telegram_connected(host, conn):
+    host._secrets.update(TG_APP)
     """tdl writes its session file as soon as a sign-in starts (checked with tdl 0.20.3): it signs in to a store of
     its own, and only a finished sign-in becomes the session the state reads (setup-e2e run 45782542075: during the
     sign-in Telegram showed as connected and its history as imported)."""
@@ -845,6 +853,7 @@ def test_a_sign_in_that_did_not_finish_never_shows_telegram_connected(host, conn
 
 
 def test_a_finished_sign_in_the_server_cannot_keep_fails(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
 
     def refuse(src, dst):
@@ -858,6 +867,7 @@ def test_a_finished_sign_in_the_server_cannot_keep_fails(host, conn):
 
 
 def test_telegram_switches_its_module_on_first(host, conn):
+    host._secrets.update(TG_APP)
     host.procs.append(FakeProc([]))
     login = conn.start_login("telegram", {})
     assert login["state"] == "starting" and "Switching on" in login["message"]
@@ -932,6 +942,7 @@ def test_tailscale_shows_its_sign_in_page_then_reports_the_tailnet(host, conn):
 
 
 def test_cancel_stops_a_sign_in(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     host.procs.append(FakeProc([lambda p: None] * 1))
     conn.start_login("telegram", {})
@@ -990,6 +1001,7 @@ def test_a_qr_code_with_one_module_wrong_is_not_read():
 
 
 def test_telegram_gives_the_app_the_login_link_and_asks_for_the_cloud_password(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     case = QR_CASES[0]
     m = [[b == "1" for b in r] for r in case["rows"]]
@@ -1022,6 +1034,7 @@ def test_telegram_gives_the_app_the_login_link_and_asks_for_the_cloud_password(h
     ("Error: context canceled", "Telegram did not sign in"),
 ])
 def test_telegrams_own_error_is_said_plainly(host, conn, output, said):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     host.procs.append(FakeProc([output]))
     conn.start_login("telegram", {})
@@ -1080,6 +1093,7 @@ def test_the_catalog_requires_the_providers_key_only(host, conn, provider, requi
 # -- history imports: only when he says yes, then at once ---------------------------------------
 
 def test_a_sign_in_starts_the_first_import_at_once(host, conn):
+    host._secrets.update(TG_APP)
     host._settings["MODULES"] = "suslik,auth,media,telegram"
     host.procs.append(FakeProc(["\r\nLogin successfully! ID: 7, Username: ann\r\n"]))
     conn.start_login("telegram", {})

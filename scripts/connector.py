@@ -1383,6 +1383,10 @@ class Connector:
                 raise Refused(400, "bad_request", "A bot token looks like 123456789:AAE…, from @BotFather")
             return self._bot_start(token)
         if conn == "telegram":
+            # the session is created under the owner's own Telegram application, never one built into tdl
+            need = [k for k in installer.TELEGRAM_APP_KEYS if not have.get(k)]
+            if need:
+                raise Refused(400, "needs_keys", installer.TELEGRAM_APP_HELP, needs=need)
             return self._with_module(conn, lambda: self._thread(conn, self._telegram_run))
         if conn == "tailnet":
             return self._with_module(conn, lambda: self._thread(conn, self._tailnet_run))

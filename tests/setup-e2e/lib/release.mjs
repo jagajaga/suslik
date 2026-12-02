@@ -29,7 +29,7 @@ async function setupUrlFor({exec, repo, tag, prerelease, env}) {
 
 // The Telegram backup's prebuilt Go tools, as release-draft.yml ships them (contract §6): without them a 4 GB
 // server compiles them, which holds about 3 GB of memory, and the Telegram sign-in has no image.
-export const TOOL_ASSETS = ['amd64', 'arm64'].flatMap((a) => ['getmedia', 'getcontacts', 'getchatmembers'].map((t) => `${t}-linux-${a}`));
+export const TOOL_ASSETS = ['amd64', 'arm64'].flatMap((a) => ['getmedia', 'getcontacts', 'getchatmembers', 'tdl'].map((t) => `${t}-linux-${a}`));
 
 export async function prepareRef({version, runId, repo, repoRoot, outDir, exec = defaultExec, prerelease, sha256File = defaultSha256, env = process.env}) {
   const full = `${version}-e2e.${runId}`;

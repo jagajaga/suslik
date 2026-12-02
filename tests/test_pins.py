@@ -89,8 +89,9 @@ def test_the_build_matrix_covers_every_dockerfile_of_the_public_tree():
 
 def test_downloads_carry_a_checksum_for_both_architectures():
     by_name = {d["name"]: d for d in pins.downloads()}
-    assert set(by_name) >= {"rclone", "tdl", "bridge"}
-    for name in ("rclone", "tdl"):
+    assert set(by_name) >= {"rclone", "bridge"}
+    assert "tdl" not in by_name          # built from its Go module, which go.sum pins (telegram-backup/tools/tdl)
+    for name in ("rclone",):
         assert set(by_name[name]["sums"]) == {"amd64", "arm64"}, name
         assert all(re.fullmatch(r"[0-9a-f]{64}", v) for v in by_name[name]["sums"].values())
     assert re.fullmatch(r"[0-9a-f]{40}", by_name["bridge"]["sums"]["commit"])

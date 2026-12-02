@@ -60,7 +60,7 @@ fi
 mkdir -p "$tmp/out"
 # The Telegram backup's prebuilt Go tools: exactly these files, none empty.
 TG_TOOLS=()
-for arch in amd64 arm64; do for tool in getmedia getcontacts getchatmembers; do TG_TOOLS+=("$tool-linux-$arch"); done; done
+for arch in amd64 arm64; do for tool in getmedia getcontacts getchatmembers tdl; do TG_TOOLS+=("$tool-linux-$arch"); done; done
 [ ! -e "$tree/telegram-backup/prebuilt" ] || die "the export has its own telegram-backup/prebuilt; only TELEGRAM_TOOLS may fill it"
 if [ -n "${TELEGRAM_TOOLS:-}" ]; then
   [ -d "$TELEGRAM_TOOLS" ] || die "TELEGRAM_TOOLS is not a directory"

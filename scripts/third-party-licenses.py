@@ -114,8 +114,9 @@ PROGRAMS = {
     "docker": ("Apache-2.0", "https://github.com/docker/cli", "CLI and Compose plugin copied into the scheduler image"),
     "denoland/deno": ("MIT", "https://github.com/denoland/deno", "base of the LiveSync bridge image"),
     "rclone": ("MIT", "https://github.com/rclone/rclone", "binary in the telegram-backup image"),
-    "tdl": ("AGPL-3.0-only", "https://github.com/iyear/tdl", "separate program run by the telegram backup; "
-            "not linked into this project's code"),
+    "tdl": ("AGPL-3.0-only", "https://github.com/iyear/tdl", "separate program run by the telegram backup, built "
+            "from its Go module with telegram-backup/tools/tdl/main.go (AGPL-3.0, its own Telegram application); "
+            "not linked into the rest of this project's code"),
     "voyage": ("Apache-2.0", "https://huggingface.co/MongoDB/voyage-4-nano",
                "model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image"),
     "bridge": ("none declared", "https://github.com/vrtmrz/livesync-bridge",
@@ -203,6 +204,10 @@ def programs(root: str) -> dict[str, dict]:
     for d in pins.downloads(root):
         e = out.setdefault(d["name"], {"versions": set(), "kind": "download"})
         e["versions"].add(d["version"][:12] if "commit" in d["sums"] else d["version"])
+    # tdl, built from its Go module at the version telegram-backup/tools/tdl/go.mod requires
+    m = re.search(r"^\s*github\.com/iyear/tdl (v\S+)", _read(root, "telegram-backup/tools/tdl/go.mod"), re.M)
+    if m:
+        out.setdefault("tdl", {"versions": set(), "kind": "download"})["versions"].add(m.group(1).lstrip("v"))
     # Code vendored into the tree: setup/vendor/<name>/VERSION is "<version> <commit>" then file sums.
     vendor = os.path.join(root, "setup", "vendor")
     for name in sorted(os.listdir(vendor)) if os.path.isdir(vendor) else []:
@@ -270,7 +275,8 @@ def render(root: str = ROOT) -> str:
         "- **GPL, AGPL** (`tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them",
         "  — an image that contains them, for instance — must offer their source. This project",
         "  only downloads them from their publishers; the sources are at the URLs below. `tdl` is",
-        "  run as a separate program and is not linked with this project's code. `wa-crypt-tools`",
+        "  built from its published Go module with a small `main` of this project (AGPL-3.0,",
+        "  `telegram-backup/tools/tdl`), and run as a separate program. `wa-crypt-tools`",
         "  is a dependency of `wabdd`, which the WhatsApp importer imports: in the importer's",
         "  container they run as one program, which the GPL allows under this project's AGPL.",
         "- **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not",

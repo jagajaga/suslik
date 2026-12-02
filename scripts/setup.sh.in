@@ -333,14 +333,14 @@ fetch_tools() {
     *) echo "No prebuilt Telegram tools for $(uname -m): its image compiles them"; return 0 ;;
   esac
   if [ -n "$DRY" ]; then
-    echo "would fetch getmedia-linux-$arch getcontacts-linux-$arch getchatmembers-linux-$arch into $dir and check them against $dir/SHA256SUMS"
+    echo "would fetch getmedia-linux-$arch getcontacts-linux-$arch getchatmembers-linux-$arch tdl-linux-$arch into $dir and check them against $dir/SHA256SUMS"
     return 0
   fi
   if [ ! -s "$dir/SHA256SUMS" ]; then
     echo "This release has no prebuilt Telegram tools: its image compiles them"
     return 0
   fi
-  for tool in getmedia getcontacts getchatmembers; do
+  for tool in getmedia getcontacts getchatmembers tdl; do
     name="$tool-linux-$arch"
     line=$(grep -E "^[0-9a-f]{64}  $name\$" "$dir/SHA256SUMS" || true)
     if [ -n "$line" ] && [ -f "$dir/$name" ] && [ "$(sha256sum "$dir/$name" | cut -d' ' -f1)" = "${line%% *}" ]; then

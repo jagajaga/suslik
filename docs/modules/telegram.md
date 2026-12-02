@@ -129,25 +129,30 @@ Telegram > Settings > Devices; its notes and data home stay until you delete the
 
 ## Your Telegram application (`TG_API_ID`, `TG_API_HASH`)
 
-Two small helpers of the backup talk to Telegram themselves: `getcontacts` (your saved
-contacts, for the optional Google Contacts sync) and `getmedia` (media of a dialog whose
-other side deleted their account, which the export tool cannot re-fetch). Telegram's API
-terms ask every application to identify itself with its own `api_id`, so nothing is built in:
-they present **your** application.
+Everything of the backup that talks to Telegram presents **your** application: the sign-in,
+the export tool `tdl`, and the helpers `getcontacts` (your saved contacts, for the optional
+Google Contacts sync), `getmedia` (media of a dialog whose other side deleted their account)
+and `getchatmembers` (the members of a small group). Telegram's API terms ask every
+application to identify itself with its own `api_id`, so nothing is built in. Upstream `tdl`
+signs in as Telegram Desktop (api_id 2040); Telegram ends such a session when it runs from a
+server (`AUTH_KEY_UNREGISTERED` a day or two later). So the backup builds `tdl` with a `main`
+that presents your application and refuses to start without it (`telegram-backup/tools/tdl`).
 
 1. Sign in at <https://my.telegram.org> with the phone number of your account, open
    **API development tools**, and create an application (any title and short name; platform
    "Desktop"). Telegram shows an `api_id` (a number) and an `api_hash` (32 hex characters).
 2. `./install module add telegram` asks for both; later: `./install secret TG_API_ID` and
-   `./install secret TG_API_HASH`. They are stored in `secrets.env` and reach the backup's
+   `./install secret TG_API_HASH`, or in the app: Settings ▸ Connections ▸ Telegram account
+   asks for them before it signs in. They are stored in `secrets.env` and reach the backup's
    container only (`state/secrets/telegram.env`). `./install doctor telegram` checks they are set.
 
 Treat the `api_hash` like a password. The pair identifies the application, not your account:
 it cannot sign anyone in by itself.
 
-The export tool, `tdl`, is a separate program with its own built-in application; the sign-in
-(`./install module login telegram`) creates the session under that one, and the helpers then
-use the same session. On an installation of the older layout (no `./install`), put the two
+The sign-in (the app, or `./install module login telegram`) refuses to start until both are
+set, and creates the session under your application; the export and the helpers then use
+the same session with the same application. A session signed in before this (under api_id
+2040) has to be signed in once more. On an installation of the older layout (no `./install`), put the two
 lines `TG_API_ID=...` and `TG_API_HASH=...` into `config/telegram-app.env` in the data home
 (mode 600) instead; the environment wins over that file.
 
@@ -167,10 +172,7 @@ signature; the store holds ciphertext under encrypted names; the vault holds onl
 local copy is gone. The unmodified job fails for lack of a session and `./install doctor
 telegram` says so.
 
-**Not checked — needs a real account:** whether Telegram accepts the helpers presenting your
-own `TG_API_ID` on a session that `tdl` signed in under its application (on the first
-installation they present the application the session was created with; if yours is refused,
-`getcontacts` and `getmedia` fail and the rest of the backup is unaffected), the QR sign-in, the export and media download from
+**Not checked — needs a real account:** the QR sign-in under your application, the export and media download from
 Telegram, groups and channels, large chats split by year, the contact sync, feeding the graph
 (`telegram-incremental` needs real model keys).
 

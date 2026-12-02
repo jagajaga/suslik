@@ -90,7 +90,8 @@ fails when one is missing.
 | Python packages in images | exact versions with hashes, installed with `--require-hashes` | `<image>/requirements.in` → `requirements.txt` | Dependabot (`pip`), or `make lock` |
 | Test and lint tools | the same | `requirements-dev.in` → `requirements-dev.txt` | Dependabot (`pip`) |
 | Go modules of the Telegram tools | `go.sum`, built with `-mod=readonly` | `telegram-backup/tools/*/` | Dependabot (`gomod`) |
-| rclone, tdl | version + sha256 of the archive, one per architecture, checked at build | `telegram-backup/Dockerfile`, `telegram-backup/tools/build.sh` | by hand, from upstream's checksum file |
+| rclone | version + sha256 of the archive, one per architecture, checked at build | `telegram-backup/Dockerfile` | by hand, from upstream's checksum file |
+| tdl | its Go module's version in `go.mod`, checked by `go.sum`, built here | `telegram-backup/tools/tdl/` | Dependabot (`gomod`) |
 | The LiveSync bridge | upstream commit + a patch whose result is checksummed | `stack/sync/bridge/` | by hand (`stack/sync/bridge/README.md`) |
 | GitHub Actions | commit SHA with the version in a comment | `.github/workflows/` | Dependabot (`github-actions`) |
 | Lint tool images | digest | `scripts/dev` | by hand |

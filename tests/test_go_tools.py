@@ -77,7 +77,7 @@ def _prebuilt_build(tmp_path, sums_for=None, missing=()):
     for d in (pre, out, stub):
         d.mkdir()
     lines = []
-    for tool in NAMES:
+    for tool in (*NAMES, "tdl"):
         name = f"{tool}-linux-amd64"
         data = f"#!/bin/sh\necho {tool}\n".encode()
         if tool not in missing:
@@ -85,7 +85,7 @@ def _prebuilt_build(tmp_path, sums_for=None, missing=()):
         digest = hashlib.sha256((sums_for or {}).get(tool, data)).hexdigest()
         lines.append(f"{digest}  {name}\n")
     (pre / "SHA256SUMS").write_text("".join(lines))
-    # a compiler that must not run, and no network: tdl's download is the step after the Go programs
+    # a compiler that must not run, and no network: nothing is downloaded
     (stub / "go").write_text(f"#!/bin/sh\ntouch {tmp_path}/compiled\nexit 1\n")
     (stub / "curl").write_text("#!/bin/sh\necho 'curl: offline in this test' >&2\nexit 7\n")
     for f in ("go", "curl"):
@@ -97,9 +97,9 @@ def _prebuilt_build(tmp_path, sums_for=None, missing=()):
 
 def test_prebuilt_programs_that_match_their_sums_are_installed_and_nothing_is_compiled(tmp_path):
     r, out = _prebuilt_build(tmp_path)
-    assert "curl: offline in this test" in r.stderr                # it got as far as tdl
-    assert sorted(os.listdir(out)) == sorted(NAMES)
-    assert all(os.access(out / n, os.X_OK) for n in NAMES)
+    assert r.returncode == 0, r.stderr
+    assert sorted(os.listdir(out)) == sorted((*NAMES, "tdl"))
+    assert all(os.access(out / n, os.X_OK) for n in (*NAMES, "tdl"))
     assert not (tmp_path / "compiled").exists()
 
 
