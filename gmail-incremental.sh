@@ -46,6 +46,8 @@ echo "[$(date '+%F %T')] gmail-incremental START (window=$WINDOW, shards=$N)" >>
 #    (GOOGLE_REFRESH_TOKEN_*) is loaded by gmail_backup.py itself — no env_file here.
 #    The owner can pause it in the apps (Memory ▸ Gmail ▸ Backup; scripts/sources.py).
 source_on backup gmail || { echo "[$(date '+%F %T')] sync skipped: $SOURCE_OFF_WHY" >> "$LOG"; ACCOUNTS=(); }
+# A loop round (FEEDER_LOOP_ROUND: the backlog's next round right after the last) feeds only: the sync ran minutes ago.
+[ -z "${FEEDER_LOOP_ROUND:-}" ] || ACCOUNTS=()
 for acct in "${ACCOUNTS[@]}"; do
   echo "[$(date '+%F %T')] sync $acct ($WINDOW)" >> "$LOG"
   timeout 3600 python3 gmail-importer/gmail_backup.py --account "$acct" --query "$WINDOW" >> "$LOG" 2>&1 \
@@ -81,5 +83,13 @@ done
 # Reap any container a killed `timeout` may have orphaned.
 docker ps -q --filter name=gmail-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 
-echo "[$(date '+%F %T')] gmail-incremental END: $(grep -hE '^done:' "$G"/feed-shard-*.log 2>/dev/null | tail -1)" >> "$LOG"
+sent=0
+for i in $(seq 0 $((N-1))); do
+  [ "${grants[i]}" = 0 ] || sent=$(( sent + $(feeder_sent "$G/feed-shard-${i}.log" | sed 's/^$/0/') ))
+done
+echo "[$(date '+%F %T')] gmail-incremental END: $sent episode(s) sent by the shards" >> "$LOG"
+# Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh).
+log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
+if feeder_again gmail "$sent"; then log "more to send: the next round starts now"; feeder_loop_exec "$@"; fi
+[ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
 exit 0

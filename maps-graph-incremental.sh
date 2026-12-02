@@ -100,7 +100,7 @@ if feeder_dollar_capped "$LLM_PROVIDER"; then
 fi                                   # the subscription: the sink checks its cap before each episode
 
 docker ps -q --filter name=maps-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
-timeout 5400 docker-compose --profile feeder run --rm --no-deps \
+timeout 5400 scripts/stack --profile feeder run --rm --no-deps \
   -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="$LLM_MODEL" -e FEEDER_LLM_BASE_URL="$LLM_BASE_URL" \
   maps-feeder --ingest ${cost_args[@]+"${cost_args[@]}"} >/tmp/maps-graph-pass.out 2>&1 </dev/null
 rc=$?

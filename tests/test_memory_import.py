@@ -357,3 +357,94 @@ def test_a_run_left_behind_is_cleared_and_a_running_one_is_not(tmp_path):
     os.utime(long_run.parent, (NOON - 3 * 86400, NOON - 3 * 86400))    # started days ago, still writing
     mi.live({}, tmp_path, NOON)
     assert not old.parent.exists() and long_run.exists()
+
+
+# ----------------------------------------------------------------------------- nonstop while there is backlog
+
+def test_backlog_and_room_under_the_cap_go_on_at_once(tmp_path):
+    """The owner, 2026-12-02: "why next run at 16? can't we run nonstop?"."""
+    _progress(tmp_path, telegram=(400, 1600))
+    d = mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=60,
+                     subcap={"window": NOON + 3 * 86400, "share": 0.05, "total": 0.3})
+    assert d["action"] == "continue" and d["until"] is None
+    d = mi.next_pass({**KEY, "MEMORY_IMPORT_CAP": "5/day"}, tmp_path, "telegram", NOON, sent=None)
+    assert d["action"] == "continue"                          # unknown count, the cap leaves room
+
+
+def test_a_used_share_or_a_429_waits_until_the_cap_allows_not_a_fixed_time(tmp_path):
+    _progress(tmp_path, telegram=(400, 1600))
+    window = dt.datetime(2026, 11, 27, 19, 0).timestamp()
+    d = mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=0, subcap={"window": window, "share": 0.2, "total": 0.5})
+    assert d == {"action": "wait", "until": int(window), "why": "the feeders used 0.20 of the week (cap 0.20)"}
+    d = mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=12,
+                     subcap={"window": window, "share": 0.05, "total": 0.3, "backoff_until": NOON + 1800})
+    assert d["action"] == "wait" and d["until"] == int(NOON + 1800) and "429" in d["why"]
+    s_ = {**KEY, "MEMORY_IMPORT_CAP": "5/day"}
+    mi.settle(tmp_path, mi.windows(s_, NOON), 5.0, 5.0)
+    d = mi.next_pass(s_, tmp_path, "telegram", NOON, sent=100)
+    assert d["action"] == "wait" and d["until"] == int(dt.datetime(2026, 11, 26).timestamp())
+
+
+def test_caught_up_nothing_sent_off_or_held_ends_the_loop(tmp_path):
+    room = {"window": NOON + 3 * 86400, "share": 0.05, "total": 0.3}
+    _progress(tmp_path, telegram=(2000, 0))
+    assert mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=5, subcap=room) == {
+        "action": "idle", "until": None, "why": "caught up"}
+    _progress(tmp_path, telegram=(400, 1600))
+    assert mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=0, subcap=room)["action"] == "idle"
+    assert mi.next_pass(SUB, tmp_path, "gmail", NOON, sent=5, subcap=room)["action"] == "idle"     # module off
+    held = mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=5, subcap=room, held="paused in the app")
+    assert held == {"action": "idle", "until": None, "why": "paused in the app"}
+
+
+def test_the_status_says_continuous_while_a_loop_goes_on_and_when_a_waiting_one_starts(tmp_path):
+    _progress(tmp_path, telegram=(400, 1600))
+    s_ = {**KEY, "MEMORY_IMPORT_CAP": "5/day"}
+    mi.record_loop(tmp_path, "telegram", {"action": "continue", "until": None}, NOON - 60)
+    s = mi.status(s_, tmp_path, NOON)
+    assert s["continuous"] is True and s["next_run"] is None and s["state"] == "importing"
+    # a loop that died hours ago is not "continuous": the fixed time comes back
+    s = mi.status(s_, tmp_path, NOON + 4 * 3600)
+    assert s["continuous"] is False and s["next_run"] == int(dt.datetime(2026, 11, 25, 17, 0).timestamp())
+    # waiting for the cap: the next start is the moment it allows, not the next fixed time after it
+    window = dt.datetime(2026, 11, 27, 19, 0).timestamp()
+    mi.record_loop(tmp_path, "telegram", {"action": "wait", "until": int(window)}, NOON)
+    s = mi.status(SUB, tmp_path, NOON, subcap={"window": window, "share": 0.2, "episodes": 900, "total": 0.5})
+    assert s["state"] == "paused" and s["continuous"] is False
+    assert s["paused_until"] == int(window) and s["next_run"] == int(window)
+    mi.record_loop(tmp_path, "telegram", {"action": "idle", "until": None}, NOON)
+    assert mi._load_json(tmp_path / "loop.json") == {}
+
+
+def _again(tmp_path, answers, sent="7"):
+    """feeder_again against a memory_import.py that answers `answers` in turn."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "answers").write_text("\n".join(answers) + "\n")
+    (root / "scripts" / "memory_import.py").write_text(
+        "import sys\nlines = open('answers').read().splitlines()\nprint(lines[0])\n"
+        "open('answers', 'w').write('\\n'.join(lines[1:]) + '\\n')\nopen('asked', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
+    import shutil
+    shutil.copy(os.path.join(ROOT, "scripts", "feeder-guard.sh"), root / "scripts")
+    r = subprocess.run(["bash", "-c", ". scripts/feeder-guard.sh\nfeeder_again telegram " + sent +
+                        ' && echo GO || echo "END $FEEDER_AGAIN_WHY"'], cwd=root, capture_output=True, text=True,
+                       env=dict(os.environ, FEEDER_AGAIN_PAUSE_S="0", FEEDER_WAIT_POLL_S="0.1"), timeout=30)
+    return r.stdout.strip(), (root / "asked").read_text().splitlines()
+
+
+def test_the_loop_goes_on_waits_for_the_cap_or_ends(tmp_path):
+    assert _again(tmp_path / "a", ["continue"])[0] == "GO"
+    out, asked = _again(tmp_path / "b", ["wait 1 the subscription answered 429", "continue"])
+    assert out == "GO" and asked == ["next --source telegram --sent 7", "next --source telegram --sent "]
+    assert _again(tmp_path / "c", ["idle caught up"])[0] == "END caught up"
+    out = _again(tmp_path / "d", ["garbage"])[0]
+    assert out.startswith("END")
+
+
+def test_feeder_sent_adds_up_what_the_passes_said(tmp_path):
+    a, b, c = tmp_path / "a.out", tmp_path / "b.out", tmp_path / "c.out"
+    a.write_text("x\ndone: 12 episode(s) ingested (3 skipped)\n")
+    b.write_text("aborted: stopped after 5 ingested (circuit breaker)\n")
+    c.write_text("no end line\n")
+    r = _guard(f"feeder_sent {a} {b} {c}; echo; feeder_sent {c}; echo '|'", dict(os.environ))
+    assert r.stdout.splitlines() == ["17", "|"]

@@ -16,6 +16,9 @@
 # docs/modules/telegram.md, "Several accounts"), each with its own lanes over its own notes (Telegram/_<label>/ in
 # the vault), its own watermark (/state/feeder-state-<label>.json) and episodes named after it (FEEDER_ACCOUNT).
 # One account's failing passes do not stop the next account.
+# Nonstop: after a round, the next starts at once while Telegram has history left and the cap allows; while the cap
+# or a 429 holds, this run waits (holding its lock) and goes on the moment it allows (feeder-guard.sh feeder_again).
+# The fixed times only look for new data once it is caught up.
 # Cost: on an API key every pass first takes its budget from the owner's memory-import cap (MEMORY_IMPORT_CAP,
 # AI_MONTHLY_LIMIT_USD: scripts/memory_import.py via feeder-guard.sh's import_reserve); a lane stops once it is
 # reached, and the next run goes on. On the Claude subscription the subscription cap stops the lanes instead.
@@ -127,6 +130,10 @@ done <<<"${accounts:-main}"
 all=1
 for f in "$RUN_DIR"/*lane*.out; do grep -qE '^done: 0 episode' "$f" 2>/dev/null || all=0; done
 [ "$all" = 1 ] && log "caught up"
+sent=$(feeder_sent "$RUN_DIR"/*lane*.out)
 rm -rf "$RUN_DIR"
 log "incremental end"
+# Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh).
+if feeder_again telegram "$sent"; then log "more to send: the next round starts now"; feeder_loop_exec "$@"; fi
+[ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
 exit 0

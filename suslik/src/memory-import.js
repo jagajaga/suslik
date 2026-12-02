@@ -13,7 +13,7 @@ const STATES = new Set(['waiting', 'importing', 'paused', 'stalled', 'done', 'of
 export const NOTHING = Object.freeze({
   state: 'waiting', ai: null, cap: null, sources: [], episodes: { total: 0, done: 0, left: 0 },
   estimate: { seconds: null, usd: null }, spent: null, paused_until: null, paused_reason: null, stalled_since: null,
-  last_episode_at: null, next_run: null, live: null, updated: null,
+  last_episode_at: null, next_run: null, continuous: false, live: null, updated: null,
 });
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -65,7 +65,9 @@ export function memoryImportView (raw, nowS) {
     // stalled: work is left, nothing pauses it, and nothing went in for a day; the apps say "stalled since", not a time
     stalled_since: raw.state === 'stalled' ? num(raw.stalled_since) : null,
     last_episode_at: num(raw.last_episode_at),
-    next_run: num(raw.next_run),
+    // continuous: a feeder goes on round after round while it has a backlog (next_run is null then)
+    next_run: raw.continuous === true ? null : num(raw.next_run),
+    continuous: raw.continuous === true && raw.state !== 'done' && raw.state !== 'off',
     live: liveView(raw.live),
     updated: num(raw.updated),
   };

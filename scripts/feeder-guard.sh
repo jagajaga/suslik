@@ -39,6 +39,17 @@
 #                                     apps (Memory ▸ the source; scripts/sources.py), or a source of a higher
 #                                     priority still has history to import; 1 with the reason in $SOURCE_OFF_WHY.
 #                                     KIND: memory | backup. A broken settings file does not stop anything.
+#   feeder_sent FILE...               the episodes the passes' outputs say they sent, added up ("" when none says)
+#   feeder_again SOURCE SENT          after a round that sent SENT episodes: 0 when the next round should start now
+#                                     (scripts/memory_import.py next: work left and the cap allows), after a pause of
+#                                     FEEDER_AGAIN_PAUSE_S (30). While the subscription cap, a 429 or the owner's
+#                                     dollar cap holds, it waits, re-asking every FEEDER_WAIT_POLL_S (300), so the
+#                                     loop goes on the moment the cap allows (or the owner raises it). 1 when the
+#                                     loop ends (caught up, the round sent nothing, switched off), the reason in
+#                                     $FEEDER_AGAIN_WHY. The caller holds its own lock throughout, so no second run
+#                                     starts meanwhile; its fixed times then only find it running.
+#   feeder_loop_exec ARGS...          start the calling script again in place (same process, so the scheduler or
+#                                     systemd still sees one run), with FEEDER_LOOP_ROUND=1
 #   source_since SOURCE               the start date the owner set for a source ("Remember from"), in $SOURCE_SINCE
 #                                     as --since arguments for the feeder ($SOURCE_SINCE_ARGS; empty: everything).
 #
@@ -46,6 +57,8 @@
 
 FEEDER_SLOT_FD=""
 FEEDER_SLOT=""
+# The script that sourced this one (they cd to their own directory first), for feeder_loop_exec.
+FEEDER_SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
 
 feeder_slot_acquire() {
   local max="${FEEDER_MAX_CONCURRENT:-6}" wait_s="${1:-86400}" i fd deadline
@@ -154,4 +167,47 @@ source_since() {
   d=$(python3 scripts/sources.py since "$1" 2>/dev/null) || d=""
   SOURCE_SINCE_ARGS=()
   case "$d" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) SOURCE_SINCE_ARGS=(--since "$d") ;; esac
+}
+
+feeder_sent() {
+  local f n total="" 
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    n=$(sed -nE 's/^done: ([0-9]+) episode\(s\) ingested.*/\1/p; s/^aborted: stopped after ([0-9]+) ingested.*/\1/p' "$f" \
+      2>/dev/null | tail -1)
+    [ -n "$n" ] && total=$(( ${total:-0} + n ))
+  done
+  printf '%s' "$total"
+}
+
+FEEDER_AGAIN_WHY=""
+
+feeder_again() {
+  local src=$1 sent=${2:-} d until wait_s
+  while :; do
+    d=$(python3 scripts/memory_import.py next --source "$src" --sent "$sent" 2>>"${LOG:-/dev/null}") \
+      || { FEEDER_AGAIN_WHY="the import's status could not be read"; return 1; }
+    case "$d" in
+      continue)
+        FEEDER_AGAIN_WHY=""
+        sleep "${FEEDER_AGAIN_PAUSE_S:-30}"
+        return 0 ;;
+      "wait "*)
+        d=${d#wait }; until=${d%% *}; FEEDER_AGAIN_WHY=${d#* }
+        case "$until" in ''|*[!0-9]*) until=$(( $(date +%s) + 1800 )) ;; esac
+        wait_s=$(( until - $(date +%s) ))
+        [ "$wait_s" -ge 1 ] || wait_s=1
+        [ "$wait_s" -le "${FEEDER_WAIT_POLL_S:-300}" ] || wait_s=${FEEDER_WAIT_POLL_S:-300}
+        sleep "$wait_s"
+        sent="" ;;                       # after a wait the last round's count says nothing: ask again
+      *)
+        FEEDER_AGAIN_WHY=${d#idle }
+        return 1 ;;
+    esac
+  done
+}
+
+feeder_loop_exec() {
+  export FEEDER_LOOP_ROUND=1
+  exec "$FEEDER_SELF" "$@"
 }

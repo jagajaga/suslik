@@ -20,7 +20,7 @@ const IMPORTING = {
   sources: [{ id: 'telegram', total: 2000, done: 400 }, { id: 'gmail', total: 1000, done: 0 }],
   episodes: { total: 3000, done: 400, left: 2600 }, estimate: { seconds: 2246400, usd: 130 },
   spent: { usd: 1.2, period: 'day' }, paused_until: null, paused_reason: null, stalled_since: null,
-  last_episode_at: NOW - 30, next_run: NOW + 3600,
+  last_episode_at: NOW - 30, next_run: NOW + 3600, continuous: false,
   live: { sending: [{ source: 'telegram', passes: 3, episodes: 41, day: '2026-11-26' }], last_episode_at: NOW - 30,
     per_hour: { last_hour: 52, last_day: 12.5 }, updated: NOW - 20 },
   updated: NOW - 60,
@@ -28,6 +28,14 @@ const IMPORTING = {
 
 test('the status file is served as written', () => {
   assert.deepEqual(memoryImportView(IMPORTING, NOW), IMPORTING);
+});
+
+test('a feeder going on round after round is continuous, with no next run', () => {
+  const going = memoryImportView({ ...IMPORTING, continuous: true, next_run: NOW + 3600 }, NOW);
+  assert.equal(going.continuous, true);
+  assert.equal(going.next_run, null);
+  assert.equal(memoryImportView({ ...IMPORTING, continuous: 'yes' }, NOW).continuous, false);
+  assert.equal(memoryImportView({ ...IMPORTING, state: 'done', continuous: true }, NOW).continuous, false);
 });
 
 test('a pause shows until its time, then reads as importing', () => {

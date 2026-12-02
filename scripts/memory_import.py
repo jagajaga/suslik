@@ -23,6 +23,9 @@ scripts/feeder_budget.py, over every window that applies at once):
                                                                        what a dry run counted: still to send, and
                                                                        already in the graph (the bar's "done")
     memory_import.py status [--write]                                  the JSON GET /api/v1/memory-import serves
+    memory_import.py next --source telegram --sent 17                  after a feeder's round: whether its next round
+                                                                       starts now ("continue"), when the cap allows
+                                                                       ("wait <unix> <why>") or not at all ("idle <why>")
     memory_import.py live                                              its `live` part again (every minute): what
                                                                        the feeders send right now, and how fast
     memory_import.py connectors                                        "<id> <source>" of every connector whose memory
@@ -407,6 +410,81 @@ def next_run(s: dict[str, str], after: float) -> float:
     return after
 
 
+# Nonstop while there is backlog (the owner, 2026-12-02: "why next run at 16? can't we run nonstop?"). After each
+# round a feeder asks next_pass(): the next round starts right away while its source has work left and the cap allows;
+# it waits (holding its own lock, so no second run starts) until the cap or a 429 lets it go on; it ends when the
+# source is caught up, or the round sent nothing (its fixed times look for new data then). loop.json says which
+# sources are going on, for the status's "continuous".
+LOOP_FRESH_S = 3 * 3600          # a "continue" this old without a pass sending is a loop that died
+
+
+def next_pass(s: dict[str, str], d: Path, source: str, now: float, sent: int | None = None,
+              subcap: dict | None = None, assistant_usd: float = 0.0, held: str | None = None) -> dict:
+    """{"action": "continue" | "wait" | "idle", "until": unix | None, "why": str} for a feeder that just ended a
+    round of `source` having sent `sent` episodes (None: unknown). held: why the owner's settings hold the source
+    (scripts/sources.py allowed), None when they let it go on."""
+    def out(action, why, until=None):
+        return {"action": action, "until": int(until) if until else None, "why": why}
+
+    if source not in sources_on(s):
+        return out("idle", f"{source} is not on")
+    if held:
+        return out("idle", held)
+    if s.get("GRAPH_STATE", "on").startswith("off"):
+        return out("idle", "the graph is off")
+    e = _load_json(d / "progress.json").get(source)
+    left = e.get("left") if isinstance(e, dict) else None
+    if isinstance(left, int) and left <= 0:
+        return out("idle", "caught up")
+    if subscription(s):
+        st = subcap or {}
+        sys.path.insert(0, str(ROOT / "graphiti-feeder"))
+        import subscription_cap
+        cfg = subscription_cap.Config({"SUBSCRIPTION_FEEDER_SHARE_7D": str(cap_of(s)["share"]),
+                                       "SUBSCRIPTION_HARD_STOP": s.get("SUBSCRIPTION_HARD_STOP", ""),
+                                       "SUBSCRIPTION_CAP_STATE": str(Path(os.environ.get("SUBSCRIPTION_CAP_STATE")
+                                                                          or SUBCAP_STATE))})
+        p = subscription_cap.pause_of(st, cfg, now) if st else None
+        if p:
+            return out("wait", p[0], p[1] or now + cfg.backoff_429)
+    else:
+        for w, c, why in windows(s, now, assistant_usd):
+            if c - spent_in(d, w) < MIN_GRANT_USD:
+                return out("wait", "your monthly AI limit is reached" if why == "monthly-limit"
+                           else "your import cap is reached", window_end(w))
+    if sent == 0:                        # checked after the cap: a round the cap stopped at once waits for it
+        return out("idle", "the last round sent nothing; the next scheduled run looks for more")
+    return out("continue", "work left and the cap allows")
+
+
+def record_loop(d: Path, source: str, decision: dict, now: float) -> None:
+    """Keep what a feeder's loop decided (loop.json), so the status can say "continuous" truthfully."""
+    with _locked(d):
+        loops = _load_json(d / "loop.json")
+        if decision["action"] == "idle":
+            loops.pop(source, None)
+        else:
+            loops[source] = {"action": decision["action"], "until": decision["until"], "at": int(now)}
+        _save_json(d / "loop.json", loops)
+
+
+def loops_now(d: Path, on: list[str], now: float, live_now: dict | None) -> tuple[bool, float | None]:
+    """(continuous, wake): whether a source's loop goes on right now, and else the earliest time a waiting loop
+    starts again (None: no loop waits). Old entries of a loop that died count for nothing."""
+    sending = {e.get("source") for e in (live_now or {}).get("sending") or [] if isinstance(e, dict)}
+    loops, going, wake = _load_json(d / "loop.json"), False, None
+    for src in on:
+        e = loops.get(src)
+        if not isinstance(e, dict):
+            continue
+        at, until = _float(e.get("at"), 0.0), _float(e.get("until"), 0.0)
+        if e.get("action") == "continue" and (now - at <= LOOP_FRESH_S or src in sending):
+            going = True
+        elif e.get("action") == "wait" and now < until + 600:
+            wake = until if wake is None else min(wake, until)
+    return going, wake
+
+
 def subscription_rate(st: dict) -> float | None:
     """Episodes a whole week of the subscription holds, measured from this window's import; None before enough."""
     share, eps = _float(st.get("share"), 0.0), int(st.get("episodes") or 0)
@@ -551,6 +629,9 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
                 per_day = min(per_day, MONTHLY_SHARE * limit / per_ep / 30.44)
             per_day = min(per_day, throughput)
             seconds = int(left / per_day * 86400) if per_day > 0 else None
+    going, wake = loops_now(d, on, now, live_now)
+    if paused_until and wake:            # a waiting loop starts again the moment the cap allows, not at a fixed time
+        paused_until = wake
     if graph_off:
         state = "off"
     elif not counted:
@@ -579,7 +660,11 @@ def status(s: dict[str, str], d: Path, now: float, subcap: dict | None = None, a
         "paused_reason": paused_reason,
         "stalled_since": stalled_since,
         "last_episode_at": int(last) if last else None,
-        "next_run": int(next_run(s, now)) if on and state not in ("off", "done") else None,
+        # null while a feeder goes on round after round ("continuous"), else its next start: a waiting loop's wake-up
+        # or the first fixed time
+        "next_run": (None if going or not on or state in ("off", "done")
+                     else int(wake if wake and wake > now else next_run(s, now))),
+        "continuous": bool(going) and state not in ("off", "done"),
         "live": live_now,
         "updated": int(now),
     }
@@ -615,6 +700,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("connectors", help="print '<id> <source>' of each connector whose memory is on")
     f = sub.add_parser("feeder", help="print '<source> <lock>' of an extension's feeder run (exit 1: none)")
     f.add_argument("id")
+    n = sub.add_parser("next", help="after a feeder's round: continue, wait <unix> <why>, or idle <why>")
+    n.add_argument("--source", required=True)
+    n.add_argument("--sent", default="", help="episodes the round sent; empty = unknown")
     sub.add_parser("live", help="tally what the feeders send right now and write the status with it (every minute)")
     s_ = sub.add_parser("status", help="print the status (and --write it for the gateway)")
     s_.add_argument("--write", action="store_true")
@@ -650,6 +738,21 @@ def main(argv: list[str] | None = None) -> int:
         if e is None:
             return 1
         print(e["source"], CONNECTOR_LOCK)
+    elif a.cmd == "next":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import sources
+            ok, why = sources.allowed("memory", a.source)
+            held = None if ok else why
+        except Exception:  # noqa: BLE001 - broken settings never stop a feeder (feeder-guard.sh source_on)
+            held = None
+        sent = int(a.sent) if a.sent.strip().isdigit() else None
+        dec = next_pass(s, d, a.source, now, sent, subscription_cap_state() if subscription(s) else None,
+                        assistant_month_usd(s, now) if s.get("AI_MONTHLY_LIMIT_USD") else 0.0, held)
+        record_loop(d, a.source, dec, now)
+        write_status(s, d, now)
+        print(dec["action"] if dec["action"] == "continue" else
+              f"wait {dec['until']} {dec['why']}" if dec["action"] == "wait" else f"idle {dec['why']}")
     elif a.cmd == "live":
         live(s, d, now)
         write_status(s, d, now)

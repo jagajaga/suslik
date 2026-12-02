@@ -17,6 +17,10 @@
 # week and the 0.95 hard stop (feeder_cap_paused, graphiti-feeder/subscription_cap.py) are the only limits.
 # On an API key each pass also takes its episodes from the owner's memory-import cap first (import_reserve,
 # scripts/memory_import.py).
+# Nonstop: after a round, the next starts at once while WhatsApp has history left and the cap allows (outside
+# STOP_AT-RESUME_AT); while the cap or a 429 holds, this run waits and goes on the moment it allows
+# (feeder-guard.sh feeder_again). Compose: scripts/stack, whose stack/compose.yml has the whatsapp-feeder (a bare
+# docker-compose read a docker-compose.yml left on the host from before it: 2026-11-26 to 12-02 every pass failed).
 # Log: whatsapp-graph.log (same shape as incremental.log; scripts/healthcheck.py reads it).
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
@@ -30,6 +34,7 @@ META=data/whatsapp-graph/meta.json
 PASS_EPISODES="${WA_GRAPH_PASS_EPISODES:-60}"        # ~30-60 min per pass at the observed 1-2 episodes/min
 DAILY_MAX_COST="${WA_GRAPH_DAILY_MAX_COST:-10}"      # USD per day; at ~$0.02/episode = 500 episodes
 STOP_AT="${WA_GRAPH_STOP_AT:-11:00}"
+RESUME_AT="${WA_GRAPH_RESUME_AT:-13:45}"           # the daily run after the import (config/jobs.toml)
 LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
 LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
 LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}"
@@ -87,8 +92,11 @@ lane() {
     else
       cost_args=()                       # the subscription: no dollar cap (its share cap is checked above)
     fi
-    for other in .gmail-incremental.lock .meetings-incremental.lock; do   # not alongside those feeders
-      [ -e "$other" ] && flock -w 3600 "$other" true
+    # Rather not alongside those feeders, but not for long: Gmail now goes on round after round while it has a
+    # backlog, so waiting an hour per pass would hold WhatsApp back for days. The resource check below keeps the
+    # host safe either way.
+    for other in .gmail-incremental.lock .meetings-incremental.lock; do
+      [ -e "$other" ] && flock -w "${WA_ALONGSIDE_WAIT_S:-300}" "$other" true
     done
     if ! feeder_wait_resources 3600 || ! feeder_slot_acquire 21600; then
       log "lane $i: host busy or no feeder slot (${FEEDER_RESOURCES_WHY:-slots}); resumes on the next run"
@@ -97,7 +105,7 @@ lane() {
       break
     fi
     docker rm -f "$cname" >/dev/null 2>&1 || true
-    timeout 5400 docker-compose --profile feeder run --rm --no-deps --name "$cname" \
+    timeout 5400 scripts/stack --profile feeder run --rm --no-deps --name "$cname" \
       -e FEEDER_LLM_PROVIDER="$LLM_PROVIDER" -e FEEDER_LLM_MODEL="$LLM_MODEL" -e FEEDER_LLM_BASE_URL="$LLM_BASE_URL" \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT="$deadline" \
       whatsapp-feeder --all --max-episodes "$eps" ${cost_args[@]+"${cost_args[@]}"} ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} "$@" >"$out" 2>&1 </dev/null
@@ -125,7 +133,7 @@ wait
 # What is still to send, for the memory import's status: memory-import.sh cannot count it (the scheduler's stack has
 # no whatsapp-feeder: it runs here, on the host). A dry run sends nothing; its output is not a pass's (.txt, not .out).
 source_since whatsapp
-timeout 1800 docker-compose --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run \
+timeout 1800 scripts/stack --profile feeder run --rm --no-deps whatsapp-feeder --all --dry-run \
   ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} >"$RUN_DIR/count.txt" 2>&1 </dev/null
 n=$(sed -nE 's/^done: ([0-9]+) episode\(s\) \(dry-run\).*/\1/p' "$RUN_DIR/count.txt" | tail -1)
 g=$(sed -nE 's/^already: ([0-9]+) episode\(s\) in the graph.*/\1/p' "$RUN_DIR/count.txt" | tail -1)
@@ -133,6 +141,7 @@ if [ -n "$n" ]; then
   python3 scripts/memory_import.py backlog --source whatsapp --episodes "$n" ${g:+--in-graph "$g"} >/dev/null 2>>"$LOG" \
     && log "whatsapp: $n episode(s) to send, ${g:-?} in the graph"
 fi
+sent=$(feeder_sent "$RUN_DIR"/lane*.out)
 rm -rf "$RUN_DIR"
 docker ps -q --filter name=whatsapp-feeder-run | xargs -r docker stop -t 5 >/dev/null 2>&1 || true
 if [ "$CAPPED" = 1 ]; then
@@ -144,4 +153,14 @@ print(d.get('spent', 0) if d.get('window') == '$WINDOW' else 0)")
 else
   log "whatsapp-graph END (claude subscription: no dollar cap)"
 fi
+# Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh), except
+# from STOP_AT until RESUME_AT, while the daily import rewrites the notes; the 13:45 run goes on from there.
+hm=$(date +%H%M) quiet_from=$(printf '%s' "$STOP_AT" | tr -d :) quiet_to=$(printf '%s' "$RESUME_AT" | tr -d :)
+if [ "$hm" -ge "$quiet_from" ] && [ "$hm" -lt "$quiet_to" ]; then
+  log "no next round now: the daily import's time ($STOP_AT-$RESUME_AT); the $RESUME_AT run goes on"
+elif feeder_again whatsapp "$sent"; then
+  log "more to send: the next round starts now"
+  feeder_loop_exec "$@"
+fi
+[ -z "$FEEDER_AGAIN_WHY" ] || log "no next round: $FEEDER_AGAIN_WHY"
 exit 0

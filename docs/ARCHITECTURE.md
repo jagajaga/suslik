@@ -102,6 +102,8 @@ for containers the scheduler starts).
 | `meetings-feeder` | `feeder` | graph, egress |
 | `connectors-feeder` | `feeder` | graph, egress |
 | `gmail-feeder` | `feeder` | graph, egress |
+| `whatsapp-feeder` | `feeder` | graph, egress |
+| `maps-feeder` | `feeder` | graph, egress |
 <!-- /generated:services -->
 
 ### The graph in detail

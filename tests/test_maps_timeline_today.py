@@ -100,7 +100,7 @@ def test_the_script_keeps_its_defaults_and_files():
     for line in ("LOG=maps-graph.log", "STATUS=data/maps-graph/status.json", "SPENT=data/maps-graph/spent.json",
                  "exec 7>./.maps-graph.lock", "flock -n 7 || exit 0", "if ! source_on memory location; then",
                  "for other in .gmail-incremental.lock .meetings-incremental.lock; do",
-                 "timeout 5400 docker-compose --profile feeder run --rm --no-deps \\",
+                 "timeout 5400 scripts/stack --profile feeder run --rm --no-deps \\",
                  "  maps-feeder --ingest ${cost_args[@]+\"${cost_args[@]}\"} >/tmp/maps-graph-pass.out 2>&1 </dev/null",
                  ". config/instance_settings.sh || exit 1", ". scripts/feeder-guard.sh || exit 1"):
         assert line in _code(), line
@@ -110,7 +110,7 @@ def test_the_scripts_checks_come_in_this_order():
     text = "\n".join(_code())
     steps = ["flock -n 7", "scan || exit 1", '[ "${pending:-0}" -gt 0 ] || exit 0', "source_on memory location",
              "feeder_wait_resources 600 && feeder_slot_acquire 600", ".gmail-incremental.lock",
-             "feeder_dollar_capped", "docker-compose", "maps_upload.py ingested"]
+             "feeder_dollar_capped", "scripts/stack --profile feeder run", "maps_upload.py ingested"]
     at = [text.index(s) for s in steps]
     assert at == sorted(at)
 

@@ -482,6 +482,9 @@ def _wa_run(tmp_path, provider):
     for f in ("feeder-guard.sh", "feeder_budget.py"):
         shutil.copy(os.path.join(ROOT, "scripts", f), root / "scripts")
     (root / "config" / "instance_settings.sh").write_text("")
+    stack = root / "scripts" / "stack"              # the stack's compose entry point (it has the whatsapp-feeder)
+    stack.write_text("#!/bin/sh\necho \"$*\" >> \"$CALLS\"\necho 'done: 3 episode(s) ingested (0 skipped), estimated $0.06'\n")
+    stack.chmod(0o755)
     (root / "graphiti-feeder" / "whatsapp_feeder.py").write_text(
         "import sys\nopen(sys.argv[sys.argv.index('--write-meta') + 1], 'w').write('{}')\n")
     (root / "graphiti-feeder" / "subscription_cap.py").write_text(

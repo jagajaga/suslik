@@ -505,6 +505,7 @@ into `importing`. No file: `{ state: "waiting", sources: [], … }` (nothing to 
  "spent": {"usd": 1.24, "period": "day" | "month"} | {"share": 0.07} | null,
  "paused_until": 1795629600 | null, "paused_reason": "cap" | "monthly-limit" | "subscription" | null,
  "stalled_since": 1795100000 | null, "last_episode_at": 1795619970 | null, "next_run": 1795629600 | null,
+ "continuous": true | false,
  "live": {"sending": [{"source": "telegram", "passes": 3, "episodes": 41, "day": "2026-11-26"}],
           "last_episode_at": 1795619970 | null, "per_hour": {"last_hour": 52, "last_day": 12.5},
           "updated": 1795619990 | null} | null,
@@ -520,7 +521,9 @@ after the cap's window resets. `off`: the memory graph is off.
 `stalled`: work is left, nothing pauses the import, and no source sent an episode for a day (`stalled_since`: the
 last one). The apps say "Stalled since <date>" there, never a time left (`estimate.seconds` is null), and Data health
 flags it; the health monitor alerts on it too. `last_episode_at`: the last episode any source sent. `next_run`: the
-next scheduled import run. `live` (rewritten every minute by `memory_import.py live`; null when that job is not
+next import run: a waiting feeder's start the moment the cap allows, else the next fixed time; null while
+`continuous`. `continuous`: a feeder with history left goes on round after round (each starts right after the last),
+so there is no next run to wait for; the apps say "continuous". `live` (rewritten every minute by `memory_import.py live`; null when that job is not
 running): what the feeders send right now, per source the passes running, the episodes this pass started and the day
 it is on (counts and dates only, never a chat or a name), when the last episode went in, and episodes per hour over the
 last hour and averaged over the last day. The apps poll this every few seconds while the Memory page is open.

@@ -1306,6 +1306,62 @@ services:
       PYTHONUNBUFFERED: "1"
     entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/gmail_feeder.py"]
 
+  # The host jobs' feeders (runner = "host" in config/jobs.toml): whatsapp-graph-incremental.sh and
+  # maps-graph-incremental.sh start them with scripts/stack, not with a bare docker-compose, which on a host with a
+  # docker-compose.yml left from before this file reads that one instead (2026-11-26 to 12-02: its pinned image was
+  # gone, so every WhatsApp pass failed with "pull access denied").
+  # WhatsApp notes -> the graph; the group sizes and phone -> person map come from the host (meta.json), because
+  # the importer's decrypted backup is mounted nowhere else.
+  whatsapp-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ${VAULT_HOST_DIR}/WhatsApp:/whatsapp:ro
+      - ./data/whatsapp-graph:/wa-meta:ro
+      - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      WHATSAPP_DIR: /whatsapp
+      WA_META: /wa-meta/meta.json
+      WA_STATE_FILE: /state/whatsapp-feeder-state.json
+      WA_GRAPH_MAX_GROUP_MEMBERS: ${WA_GRAPH_MAX_GROUP_MEMBERS:-25}
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_MSGS: "50"
+      FEEDER_MAX_COROUTINES: "3"
+      FEEDER_FASTPATH: "1"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["nice", "-n", "10", "uv", "run", "--no-sync", "python", "/feeder/whatsapp_feeder.py"]
+    mem_limit: 1g
+    cpu_shares: 256
+
+  # Google Maps Timeline -> the graph, from the exports the owner sent (DATA_DIR/maps-takeout, read-only).
+  maps-feeder:
+    <<: *feeder
+    volumes:
+      - *config
+      - ./graphiti-feeder:/feeder:ro
+      - ./scripts:/scripts:ro
+      - ${DATA_DIR}/maps-takeout:${DATA_DIR}/maps-takeout:ro
+      - graphiti_feeder_state:/state
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      MAPS_STATE_FILE: /state/maps-feeder-state.json
+      SEMAPHORE_LIMIT: "4"
+      FEEDER_MAX_COROUTINES: "3"
+      PYTHONUNBUFFERED: "1"
+    entrypoint: ["nice", "-n", "10", "uv", "run", "--no-sync", "python", "/feeder/maps_feeder.py"]
+    mem_limit: 1g
+    cpu_shares: 256
+
 # Every network has a fixed subnet under STACK_NET (default 10.213.7.x): the auth proxy's
 # address must be known in advance, and a host with many compose projects can run out of
 # Docker's automatic address pools. Change STACK_NET if that range is taken.
