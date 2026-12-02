@@ -114,6 +114,8 @@ const connectClient = new ConnectClient({ url: config.connect.url, tokenFile: co
 // where Google sends "Link account"'s answer ('' when this server has no public https name Google takes)
 const googleCallbackUrl = googleCallback(config.publicOrigin, config.basePath);
 const connect = new Connect({ client: connectClient, log, notify: (userId, body) => notify(userId, body), callback: googleCallbackUrl });
+// A module the liveness job gave up on: one Inbox item with Restart (connect.js checkLiveness)
+if (connectClient.enabled) setInterval(() => connect.checkLiveness().catch((e) => log(`connect: liveness check failed: ${e.message}`)), 2 * 60_000).unref();
 const connectors = new Connectors({ client: connectClient, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
 const localPanel = !config.secretsPanel.url && connectClient.enabled;
 const secrets = new Secrets({

@@ -100,6 +100,7 @@ function fakeConnector (st = baseState()) {
         state: 'connected', detail: 'Connected: 3 tools', tools: 3, at: Math.floor(Date.now() / 1000) });
     }
     if (/^\/v1\/custom\/[a-z-]+$/.test(p) && opts.method === 'DELETE') return json(200, { ok: true });
+    if (p === '/v1/liveness') return st.liveness ? json(200, st.liveness) : json(404, { error: 'not found', code: 'not_found' });
     const rs = p.match(/^\/v1\/connectors\/([a-z-]+)\/restart$/);
     if (rs && opts.method === 'POST') return rs[1] === 'demo' ? json(200, { ok: true, restarted: ['demo-mcp'] }) : json(404, { error: 'Nothing of that name runs on this server', code: 'unknown' });
     return json(404, { error: 'not found', code: 'not_found' });
@@ -639,4 +640,30 @@ test('Restart: the owner restarts one of his modules through the connector; the 
   assert.deepEqual(fake.calls.at(-1), { method: 'POST', path: '/v1/connectors/demo/restart', body: {} });
   assert.equal((await call('POST', '/api/v1/connect/other/restart')).statusCode, 404);
   assert.equal((await call('POST', '/api/v1/connect/BAD%20ID/restart')).statusCode, 404);
+});
+
+test('a module the liveness job gave up on is one Inbox item with Restart, once per time it broke', async () => {
+  const st = baseState();
+  const { fake, notes } = await setup({ st });
+  const client = new ConnectClient({ url: 'http://suslik-connect:8001', tokenFile: (() => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lv-')); fs.writeFileSync(path.join(d, 't'), TOKEN); return path.join(d, 't'); })(), fetchImpl: fake.fetchImpl });
+  const told = [];
+  const connect = new Connect({ client, notify: async (u, b) => { told.push(b); } });
+  await connect.checkLiveness();                                   // an older connector: 404, nothing
+  assert.equal(told.length, 0);
+  const at = Math.floor(Date.now() / 1000) - 60;
+  st.liveness = { broken: [{ service: 'demo-mcp', title: 'Demo', at, why: 'no answer within the timeout' }, { service: 'Bad Name', title: 'x', at }] };
+  await connect.checkLiveness();
+  await connect.checkLiveness();
+  assert.equal(told.length, 1, 'once, and never for a malformed service');
+  assert.equal(told[0].title, 'Demo stopped answering');
+  assert.deepEqual(told[0].actions, [{ id: 'restart', label: 'Restart' }]);
+  assert.ok(told[0].body.includes('`demo-mcp`') && told[0].body.includes('no answer within the timeout'));
+  assert.equal(told[0].dedupeKey, `liveness:demo-mcp:${at}`);
+  st.liveness.broken[0].at = at + 600;                             // broke again later: told again
+  await connect.checkLiveness();
+  assert.equal(told.length, 2);
+  st.liveness = { broken: [{ service: 'old-mcp', title: 'Old', at: at - 3 * 24 * 3600 }] };
+  await connect.checkLiveness();
+  assert.equal(told.length, 2, 'long broken before this server saw it: not news');
+  assert.equal(notes.length, 0);
 });

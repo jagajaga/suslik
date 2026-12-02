@@ -32,6 +32,7 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it
     PUT    /v1/connectors/<id> {on, digest?} | {memory}   off (unsigned) / on (with the installed digest) / memory switch
     DELETE /v1/connectors/<id> ?data=keep|forget   delete one of his own connectors
+    GET    /v1/liveness                 the services the liveness job gave up on (scripts/liveness.py), for the Inbox
     POST   /v1/connectors/<id>/restart  restart one of his own modules (or an extension's service) that stopped answering
     POST   /v1/connectors/<id>/oauth {device, redirect}   the sign-in address to open; POST /v1/connectors/oauth/finish
                                            {state, code, device?} when the service sends the owner back
@@ -1167,6 +1168,21 @@ class Connector:
                 seen[(parts[0], parts[1])] = (parts[2], parts[3])
         return seen
 
+    def _liveness_path(self, live) -> str:
+        return os.path.join(os.environ.get("MYBOT_STATE_DIR") or os.path.join(
+            self.host.settings().get("DATA_DIR", "/nonexistent"), "home", ".local", "state", "suslik"), live.STATE_FILE)
+
+    def liveness(self) -> dict:
+        """GET /v1/liveness: the services the liveness job gave up on (scripts/liveness.py), for the server's Inbox
+        item: {broken: [{service, title, at, why}]}. Nothing else of its record."""
+        live = _load("suslik_liveness", "scripts/liveness.py")
+        out = []
+        for svc, rec in sorted((live.read(self._liveness_path(live)).get("services") or {}).items()):
+            if isinstance(rec, dict) and rec.get("broken") is True and isinstance(rec.get("broken_at"), (int, float)):
+                out.append({"service": str(svc)[:64], "title": str(rec.get("title") or svc)[:80], "at": int(rec["broken_at"]),
+                            "why": str(rec.get("why") or "")[:300]})
+        return {"broken": out}
+
     def restart_module(self, ident: str) -> dict:
         """Settings ▸ Connections' Restart: restart the containers of one of his own modules, or of an extension's
         service, that is on (scripts/liveness.py; it forgets their failures). Nothing else of the stack."""
@@ -1180,9 +1196,7 @@ class Connector:
         if not services:
             raise Refused(404, "unknown", "Nothing of that name runs on this server")
         done, why = live.restart(services, "app", call=self.host.run, proj=self._project(),
-                                 path=os.path.join(os.environ.get("MYBOT_STATE_DIR") or os.path.join(
-                                     self.host.settings().get("DATA_DIR", "/nonexistent"), "home", ".local", "state",
-                                     "suslik"), live.STATE_FILE))
+                                 path=self._liveness_path(live))
         if not done:
             raise Refused(502, "restart_failed", f"It was not restarted: {why}")
         self.log(f"connect: restarted {', '.join(done)}")
@@ -2321,6 +2335,8 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.check_redirects(str(b.get("callback") or "")))
                     if parts[2] == "check":
                         return self._send(200, conn.google_check())
+                if parts == ["v1", "liveness"] and method == "GET":
+                    return self._send(200, conn.liveness())
                 if parts[:2] == ["v1", "modules"] and len(parts) == 3 and method == "PUT":
                     b = self._body()
                     if not isinstance(b.get("on"), bool):

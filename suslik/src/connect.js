@@ -340,6 +340,8 @@ export const MORE_ID = /^[a-z][a-z0-9-]{0,23}$/;
 const MORE_KINDS = new Set(['form', 'keys']);
 export const PROPOSAL_ID = /^p[a-f0-9]{16}$/;
 const MORE_STATES = new Set(['off', 'connected', 'waiting', 'failed', 'unavailable']);
+// The Inbox item's one button: its tap goes to the assistant as "[action: Restart]" in the item's chat.
+const RESTART_ACTION = Object.freeze({ id: 'restart', label: 'Restart' });
 const CUSTOM_TIMEOUT_MS = 120_000;   // the connector checks a new server from both sides and restarts its proxy
 export const text = (v, max = 500) => String(v ?? '').slice(0, max);
 
@@ -654,6 +656,44 @@ export class Connect {
       out[k] = b[k];
     }
     return shapeLogin(await this.client.call('POST', `/v1/logins/${id}/input`, out));
+  }
+
+  /**
+   * A module the server's liveness job gave up on (scripts/liveness.py: it stopped answering and three restarts in
+   * an hour did not help) becomes one Inbox item, with Restart: the tap goes to the assistant in that item's chat,
+   * which asks for `restart <service>` (self-administration, with the owner's approval). Once per time it broke;
+   * an older connector (404) or none: nothing. Called every two minutes (main.js).
+   */
+  async checkLiveness () {
+    if (!this.notify || !this.client?.enabled) return;
+    let r;
+    try {
+      r = await this.client.call('GET', '/v1/liveness');
+    } catch {
+      return;
+    }
+    for (const b of Array.isArray(r?.broken) ? r.broken : []) {
+      const service = text(b?.service, 64);
+      const at = num(b?.at);
+      if (!/^[a-z][a-z0-9-]{0,63}$/.test(service) || !at) continue;
+      const k = `liveness:${service}`;
+      if (this.told.has(k) && this.told.get(k) >= at) continue;
+      this.told.set(k, at);
+      if (Date.now() / 1000 - at > 24 * 3600) continue;      // seen first long after: not news any more
+      const title = text(b?.title, 80) || service;
+      const why = text(b?.why, 300);
+      try {
+        await this.notify(1, {
+          title: `${title} stopped answering`,
+          body: `${title} stopped answering${why ? ` (${why})` : ''}, and restarting it by itself three times in an hour did not help. `
+            + `Tap **Restart** and the assistant asks to restart it (its container is \`${service}\`), or open Settings ▸ Connections ▸ ${title}.`,
+          kind: 'health', priority: 'high', actions: [RESTART_ACTION], dedupeKey: `liveness:${service}:${at}`,
+        });
+        this.log(`connect: told the owner ${service} stopped answering`);
+      } catch (e) {
+        this.log(`connect: notification failed: ${e.message}`);
+      }
+    }
   }
 
   async tell (id, kind, at, title, text = '') {

@@ -1599,3 +1599,12 @@ def test_restart_restarts_the_containers_of_one_module_only_and_forgets_its_fail
         assert call("/v1/connectors/Bad!/restart")[0] == 404
     finally:
         srv.shutdown()
+
+
+def test_liveness_lists_only_the_services_the_job_gave_up_on(conn, tmp_path, monkeypatch):
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path))
+    assert conn.liveness() == {"broken": []}                       # no record yet
+    (tmp_path / "liveness.json").write_text(json.dumps({"services": {
+        "demo-mcp": {"broken": True, "broken_at": 1_800_000_000.5, "why": "no answer", "title": "Demo", "fails": 4},
+        "ok-mcp": {"broken": False, "fails": 1, "title": "Fine"}}, "history": []}))
+    assert conn.liveness() == {"broken": [{"service": "demo-mcp", "title": "Demo", "at": 1_800_000_000, "why": "no answer"}]}

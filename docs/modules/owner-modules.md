@@ -105,8 +105,9 @@ The scheduler's `liveness` job (`scripts/liveness.py`, every 2 minutes) checks e
 an MCP server must answer an MCP `initialize` and list its tools (`tools/list`) within 30 seconds a request; an open
 port that never answers fails. Every other container is judged by Docker's health status (`healthcheck`). Three
 failed checks in a row restart that one container; after a restart it is left alone for 2, 4, then 8 minutes. The
-fourth time in an hour it is not restarted again: you get one message, and the row says it stopped answering, with
-Restart. Each restart is in the job's log and in `liveness.json` in the state directory (`history`). A container
+fourth time in an hour it is not restarted again: you get one message (Telegram, and an Inbox item whose Restart
+asks the assistant to restart it), and the row says it stopped answering, with Restart. Each restart is in the job's
+log and in `liveness.json` in the state directory (`history`). A container
 that is stopped (a job with `stop`, or you) is never touched. The extensions' services are watched the same way by
 their healthcheck.
 
