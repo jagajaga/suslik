@@ -139,8 +139,12 @@ html {
    wherever the canvas ends there is no edge: a full-page capture paints the fixed canvas once, laid
    out for the viewport, over a document taller than that. Scaled up so the faded rim stays outside
    the viewport: coaurora covers it with 6% to spare, the rim takes 6% of each side, the scale gives
-   (1.12 x 1.06 x 0.88 = 1.045) the cover back. */
+   (1.12 x 1.06 x 0.88 = 1.045) the cover back. A transparent 4 px padding and outline keep the drawing off
+   the tilted layer's own edge: Chromium drew that edge as a dark 1 px line wherever it fell, which is
+   past the viewport and so only in a full-page capture (at 360 px wide, where the tilted canvas reaches
+   furthest below the fold). */
 body > canvas {
+  padding: 4px; outline: 4px solid transparent;
   --rim: transparent, rgb(0 0 0 / 0.15) 1.5%, rgb(0 0 0 / 0.45) 3%, rgb(0 0 0 / 0.8) 4.5%, #000 6%,
     #000 94%, rgb(0 0 0 / 0.8) 95.5%, rgb(0 0 0 / 0.45) 97%, rgb(0 0 0 / 0.15) 98.5%, transparent;
   scale: 1.12;
@@ -213,19 +217,24 @@ a.button.quiet:hover { color: var(--ink); }
    pills. Without backdrop-filter a pane is near-opaque instead, so text stays readable. */
 html.liquid body::before, html.liquid body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; }
 html.liquid body::before {
-  inset: -15%;
   background:
     var(--aurora-still),
     radial-gradient(38% 34% at 22% 28%, var(--blob-a), transparent 70%),
     radial-gradient(34% 30% at 78% 22%, var(--blob-c), transparent 70%),
     radial-gradient(40% 36% at 64% 78%, var(--blob-b), transparent 70%),
     radial-gradient(30% 28% at 18% 84%, var(--blob-c), transparent 70%);
-  /* Its top and bottom fade out, eased, within the 15% it reaches past the viewport (the outer 8% of the
-     layer: clear of the drift), so a full-page capture, which paints this fixed layer once, has no edge
-     where it ends over the root's still aurora. On screen nothing changes. */
+  will-change: transform;
+}
+/* The drift and the grain over it both reach 15% past the viewport, and their top and bottom fade out, eased,
+   within that 15% (the outer 8% of the layer: clear of the drift), so a full-page capture, which paints these
+   fixed layers once, has no edge where they end over the root's still aurora and its grain. The grain's layer
+   ended at the viewport's bottom before: a step of 2.5 levels in one row, and a line along the live canvas's
+   rim below it (360 px wide, where the tilted canvas reaches furthest past the viewport). On screen nothing
+   changes. */
+html.liquid body::before, html.liquid body::after {
+  inset: -15%;
   -webkit-mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.25) 2%, rgb(0 0 0 / 0.65) 4.5%, rgb(0 0 0 / 0.92) 6.5%, #000 8%, #000 92%, rgb(0 0 0 / 0.92) 93.5%, rgb(0 0 0 / 0.65) 95.5%, rgb(0 0 0 / 0.25) 98%, transparent);
   mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.25) 2%, rgb(0 0 0 / 0.65) 4.5%, rgb(0 0 0 / 0.92) 6.5%, #000 8%, #000 92%, rgb(0 0 0 / 0.92) 93.5%, rgb(0 0 0 / 0.65) 95.5%, rgb(0 0 0 / 0.25) 98%, transparent);
-  will-change: transform;
 }
 html.liquid body::after { background: var(--grain); }
 /* Under the drifting layer the root keeps the still aurora and its grain, as in the plain look: below the

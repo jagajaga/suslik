@@ -144,7 +144,9 @@ const lumaOf = (rgba, width, height) => {
 };
 
 /** The hardest edge in a picture of the background: across and down, the luminance step over two pixels
- *  divided by the mean step over the 16 pixels around it. Each step is taken on a 7 px mean across its
+ *  divided by the mean step over the 8 pixels on its steeper side. (Over the 16 pixels across it, as this
+ *  was, the change cancels at a curtain's dip or crest: a smooth valley of the light canvas, 2 to 3 levels
+ *  a pixel on both sides, read as an edge, 4.0 to 4.3 at 360 px. A step is as sharp to either.) Each step is taken on a 7 px mean across its
  *  direction (down a column for a step across), which takes the dither and the grain out and leaves a
  *  step along it as sharp as it is. A soft gradient, however steep (a narrow curtain at 360 px), changes
  *  about as fast close up as around it: at most 2.1 (measured on the page at 360 to 1920 px, on screen
@@ -169,7 +171,8 @@ export function edgeSharpness(rgba, width, height) {
       for (const [s, dx, dy] of [[down, 1, 0], [along, 0, 1]]) {
         const near = Math.abs(s[(y + dy) * width + x + dx] - s[(y - dy) * width + x - dx]) / 2;
         if (near < NEAR) continue;
-        const around = Math.abs(s[(y + K * dy) * width + x + K * dx] - s[(y - K * dy) * width + x - K * dx]) / (2 * K);
+        const here = s[y * width + x];
+        const around = Math.max(Math.abs(s[(y + K * dy) * width + x + K * dx] - here), Math.abs(here - s[(y - K * dy) * width + x - K * dx])) / K;
         const r = near / Math.max(around, FLOOR);
         if (r > sharpness) { sharpness = r; at = [x, y]; }
       }

@@ -523,9 +523,13 @@ test('background has no banding', async ({ browser, browserName }) => {
 // full-page capture paints the fixed live canvas once, laid out for the viewport, over the whole
 // document: before look.css faded the canvas's rim into the still aurora under it, the canvas ended
 // there in a hard slanted line over the bare floor (owner's review of the e2e pictures, 2026-11).
-// Everything but the background is hidden while it is measured. Limits: edgeSharpness's own (a soft
-// gradient measures at most 2.1, the canvas's edge 6.4 to 26: the limit sits 1.6x from either), and
-// not one bare 16 px block (the bare floor beyond the canvas: about a thousand of them, before).
+// Everything but the background is hidden while it is measured. Limits: edgeSharpness's own (on the
+// light page a soft gradient measures at most 2.8: every setup screen, full-page, at 360, 390, 1280 and
+// 1920, 2026-12-02; a layer that ends: the live canvas's rim drawn as a line past the fold at 360 and 390
+// 5.3 to 6.8, before look.css padded it, and its edge 6.4 to 26, before its rim faded; the grain layer's
+// end at the viewport's bottom, a 2.5-level step in one row, only 3.8 to 4.05, so it failed some runs, before
+// look.css faded it too), and not one bare 16 px block (the bare floor beyond the canvas: about a thousand
+// of them, before).
 const EDGE_LIMIT = 4;
 async function backgroundShots(page) {
   await page.mouse.move(0, 0);
@@ -661,3 +665,4 @@ test('long server url on the done screen wraps at 360', async ({ page }) => {
   expect(qr).toBeLessThanOrEqual(360);
   expect(await page.evaluate(textProblems)).toEqual([]);
 });
+
