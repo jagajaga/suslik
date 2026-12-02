@@ -6,6 +6,7 @@ Runs as its own container (stack/compose.yml, profile `google`) on the internal 
 gateway shares with its tool servers. It can do exactly what the skill's command line can:
 
     GET  /accounts    labels of the linked accounts
+    GET  /can-send    whether /send is switched on here ({"canSend": …, "how": …})
     POST /event       create a calendar event   (fields of `gactions.py event`)
     POST /draft       create a mail draft       (fields of `gactions.py draft`); not sent
     POST /draft/delete  delete one draft ({account, draft_id}); the id must be a draft's, never a message's
@@ -195,6 +196,8 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             return 404, {"error": "no such operation here; there are only " + ", ".join(contacts.OPERATIONS)}
         if method == "GET" and path == "/accounts":
             return 200, sorted(gactions.linked_accounts())
+        if method == "GET" and path == "/can-send":
+            return 200, gactions.can_send()
         if method == "POST" and path in ("/event", "/draft", "/send"):
             verb = path[1:]
             try:
@@ -227,7 +230,7 @@ def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -
             return 200, gmail_call(payload)
     except gactions.ActionError as e:
         return 400, {"error": e.message}
-    return 404, {"error": "no such operation; there are only /accounts, /event, /draft, /draft/delete, /send, "
+    return 404, {"error": "no such operation; there are only /accounts, /can-send, /event, /draft, /draft/delete, /send, "
                           "/drive/find, /drive/export, /drive/write/<op> and /gmail/call"}
 
 

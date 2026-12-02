@@ -49,8 +49,10 @@ python3 {baseDir}/gmail.py api --account <label> --method GET --path "/gmail/v1/
 
 - `--q` is normal Gmail search syntax. Filter people by address (`from:a@b.c OR to:a@b.c`), not by name text.
 - Run `archive`/`mark-read` with `--dry-run` first and tell the user how many messages it would touch.
-- `api` is for anything else in the Gmail/Calendar/People APIs (labels, filters, history…). Sending mail
-  and permanent deletion are refused by design: write drafts with the `google-actions` skill; "delete" = archive.
+- `api` is for anything else in the Gmail/Calendar/People APIs (labels, filters, history…). It does not
+  send mail or delete for good ("delete" = archive). Drafts **and sending** are the `google-actions` skill:
+  `gactions.py send --account <label> --draft-id <id>` sends a draft when `gactions.py can-send` says
+  `canSend: true`. That this tool cannot send never means you cannot: check `can-send` before saying so.
 - A line starting with `⚠️` is a failure - say so plainly. `must be linked again` means the user has to
   link that Google account again in the Suslik app (below); anything else is temporary - do not ask them to re-link.
 

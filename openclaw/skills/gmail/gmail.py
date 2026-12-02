@@ -29,8 +29,8 @@ Where the credentials are: in this process's environment (the older layout), or 
 made from stack/compose.yml, where the assistant's container holds none - in the google-actions
 service, which this script then calls (GOOGLE_SIDECAR_URL). Same verbs, same refusals, either way.
 
-It cannot send mail or delete permanently (those API paths are refused): drafts are made with the
-google-actions skill, and "delete" means archive. Output is JSON; failures are one line starting ⚠️.
+It cannot send mail or delete permanently (those API paths are refused): drafts are made, and sent
+when sending is switched on, with the google-actions skill; "delete" means archive. Output is JSON; failures are one line starting ⚠️.
 """
 import argparse
 import base64
@@ -171,7 +171,8 @@ def call(account: str, method: str, path: str, data=None, params=None, env=os.en
     if not allowed_url(url):
         raise Fail("only Gmail, Calendar and People API paths are allowed")
     if _refused(method.upper(), url):
-        raise Fail("sending mail and permanent deletion are not available here (archive instead; drafts via google-actions)")
+        raise Fail("sending mail and permanent deletion are not available in this tool (archive instead). Drafts and "
+                   "sending a draft are google-actions: `gactions.py can-send` says whether sending is on")
     side = "" if token else sidecar_url(env)
     if side:                                         # no credentials here: the service makes the call
         return via_sidecar(side, "/gmail/call", {"account": account, "method": method.upper(), "path": url,

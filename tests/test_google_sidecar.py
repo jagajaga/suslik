@@ -166,6 +166,39 @@ def test_sending_is_refused_until_the_owner_switches_it_on(google, monkeypatch):
     assert google == []
 
 
+@pytest.mark.parametrize("value,on", [(None, False), ("off", False), ("on", True), ("true", True)])
+def test_a_draft_and_can_send_say_truthfully_whether_sending_works(google, monkeypatch, value, on):
+    """The owner said "yes, send" and was told to press Send himself while sending was on (2026-12): the draft's own
+    note said "send it yourself" whatever the switch said. The draft and `can-send` must tell the assistant the truth."""
+    if value is None:
+        monkeypatch.delenv("GOOGLE_ACTIONS_SEND", raising=False)
+    else:
+        monkeypatch.setenv("GOOGLE_ACTIONS_SEND", value)
+    status, out = post("/draft", DRAFT)
+    assert status == 200 and out["canSend"] is on
+    assert side.handle("GET", "/can-send", b"") == (200, ga.can_send()) and ga.can_send()["canSend"] is on
+    if on:
+        assert "gactions.py send --account personal --draft-id x1" in out["note"]
+        assert "yourself" not in out["note"] and "press Send" not in out["note"].replace("do not ask them to press Send", "")
+    else:
+        assert "GOOGLE_ACTIONS_SEND=on" in out["note"] and "gactions.py send" not in out["note"]
+
+
+def test_the_skills_never_teach_drafts_only():
+    """Every place the assistant reads about Gmail must point at the real send path, so a missing verb in one tool
+    is never read as "I cannot send"."""
+    root = os.path.dirname(SKILL)
+    ga_skill = open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8").read()
+    head = ga_skill.split("description:", 1)[1][:40]
+    assert "Send" in head, "the skill index cuts descriptions short: sending must come first"
+    assert "gactions.py can-send" in ga_skill and "Never tell the user you cannot send" in ga_skill
+    gmail_skill = open(os.path.join(root, "gmail", "SKILL.md"), encoding="utf-8").read()
+    gmail_py = open(os.path.join(root, "gmail", "gmail.py"), encoding="utf-8").read()
+    for text in (gmail_skill, gmail_py):
+        assert "can-send" in text
+        assert "refused by design: write drafts" not in text and "drafts via google-actions)" not in text
+
+
 def test_sending_an_existing_draft_when_switched_on(google, monkeypatch):
     monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "on")
     monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: google.append((url, payload)) or

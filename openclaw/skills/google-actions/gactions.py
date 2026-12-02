@@ -5,6 +5,7 @@
 LIMITED SURFACE — the verbs that exist are additive, and sending only ever dispatches a
 draft that already exists (never a one-shot compose and send):
   * accounts                      — list linked account labels (from env)
+  * can-send                      — whether `send` works here: {"canSend": true|false, "how": …}
   * event   --account … --title … --start … --end …   — CREATE a calendar event (with a Meet link
                                                         unless --no-meet)
   * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (does not send);
@@ -96,6 +97,13 @@ def fail(msg: str) -> None:
 def send_allowed() -> bool:
     """Sending a draft is off unless the owner switched it on (GOOGLE_ACTIONS_SEND=on)."""
     return os.environ.get("GOOGLE_ACTIONS_SEND", "off").strip().lower() in ON
+
+
+def can_send() -> dict:
+    """The one place that says whether the assistant can send mail. It is one switch for every linked account."""
+    if send_allowed():
+        return {"canSend": True, "how": "gactions.py send --account <label> --draft-id <id of a draft>"}
+    return {"canSend": False, "how": SEND_OFF}
 
 
 def linked_accounts() -> dict[str, str]:
@@ -197,8 +205,17 @@ def create_draft(args: argparse.Namespace) -> dict:
     if getattr(args, "thread_id", ""):
         message["threadId"] = args.thread_id
     d = api_post(f"{GMAIL_API}/users/me/drafts", {"message": message}, tok)
-    return {"created": "draft", "id": d.get("id"),
-            "note": "draft saved in Gmail — NOT sent; review and send it yourself"}
+    return {"created": "draft", "id": d.get("id"), "canSend": send_allowed(), "note": draft_note(args.account, d.get("id"))}
+
+
+def draft_note(account: str, draft_id) -> str:
+    """What the assistant reads right after making a draft, so it never has to guess whether it can send it: with
+    sending on, the exact command; with it off, that the user sends it. A note that said "send it yourself" whatever
+    the switch said made the assistant tell the owner it could not send while sending was on."""
+    if send_allowed():
+        return (f"draft saved in Gmail, not sent yet. Sending is ON: when the user says to send it, run "
+                f"`gactions.py send --account {account} --draft-id {draft_id}`; do not ask them to press Send")
+    return "draft saved in Gmail, not sent. " + SEND_OFF
 
 
 def draft_delete(args: argparse.Namespace) -> dict:
@@ -791,6 +808,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("accounts")
+    sub.add_parser("can-send", help="whether sending a draft is switched on here")
     pe = sub.add_parser("event")
     pe.add_argument("--account", required=True)
     pe.add_argument("--calendar", default="primary")
@@ -846,9 +864,12 @@ def main() -> None:
             fields["meet"] = "on" if args.meet else "off"
         path = {"drive-find": "/drive/find", "drive-export": "/drive/export", "draft-delete": "/draft/delete",
                 **{c: "/drive/write/" + c for c in DRIVE_WRITES}}.get(args.cmd, f"/{args.cmd}")
-        out = sidecar_call("/accounts") if args.cmd == "accounts" else sidecar_call(path, fields)
+        gets = {"accounts": "/accounts", "can-send": "/can-send"}
+        out = sidecar_call(gets[args.cmd]) if args.cmd in gets else sidecar_call(path, fields)
     elif args.cmd == "accounts":
         out = sorted(linked_accounts())
+    elif args.cmd == "can-send":
+        out = can_send()
     elif args.cmd == "event":
         out = create_event(args)
     elif args.cmd == "draft":

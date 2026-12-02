@@ -1,6 +1,6 @@
 ---
 name: google-actions
-description: "Create Google Calendar events and Gmail drafts; send a reviewed draft only if sending is switched on and the user asks; full access to Google Drive: find, read, create, edit, move, share and delete Docs, Sheets, Slides and files: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
+description: "Send Gmail (a reviewed draft, when sending is on: run `can-send`), write Gmail drafts, create Google Calendar events; full access to Google Drive: find, read, create, edit, move, share and delete Docs, Sheets, Slides and files: 'add to my calendar', 'поставь встречу', 'draft a reply to…', 'напиши черновик письма', 'read the shared spreadsheet', 'что в таблице'."
 user-invocable: true
 metadata:
   {
@@ -21,6 +21,7 @@ at a file in their Google Drive ("read the spreadsheet Anna shared", "что в 
 
 ```bash
 python3 {baseDir}/gactions.py accounts
+python3 {baseDir}/gactions.py can-send      # {"canSend": true|false}: the ONE answer to "can I send mail?"
 python3 {baseDir}/gactions.py event --account personal --title "Coffee with Misha" \
     --start 2026-06-12T15:00:00 --end 2026-06-12T16:00:00 \
     [--calendar primary] [--location "…"] [--attendees a@b.c,d@e.f] [--description "…"] \
@@ -106,8 +107,14 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
 
 ## Rules
 
-1. **Drafts by default.** After `draft`, tell the user it is waiting in their Gmail drafts
-   folder for review, and show them the exact text.
+1. **Drafts first.** After `draft`, tell the user it is waiting in their Gmail drafts
+   folder for review, and show them the exact text. The output's `canSend` says whether you
+   can send it yourself; when it is true, offer to send it and, on their "yes" / "send it" /
+   «да» / «отправляй», run `send` yourself. Never ask them to press Send in Gmail then.
+   **Never tell the user you cannot send mail (or cannot do anything else here) without
+   checking first:** run `can-send` (or `gactions.py --help`) in the same turn. Other tools'
+   notes (the `gmail` skill, a catalog or skill search that finds no send tool) do not decide
+   it; only `can-send` does. One switch covers every linked account.
 2. **Never send unless sending is switched on and the user explicitly asked to send this
    message** ("send it"), after seeing its text in this conversation. Never chain `draft` and
    `send` in one turn without that go-ahead, and never send text you have not shown. An
