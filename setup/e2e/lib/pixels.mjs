@@ -5,8 +5,10 @@ import { crc32, deflateSync, inflateSync } from 'node:zlib';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-// The page's floor colour (--backdrop, coaurora's floor): #030503.
-export const FLOOR = [3, 5, 3];
+// The page's floor colour: the light look's (look.css :root.light --backdrop, and coaurora's dark floor
+// turned light by html.liquid.light body > canvas), measured on the page: the commonest colour of the bare
+// background, 246..249 in each channel.
+export const FLOOR = [247, 249, 247];
 
 /** PNG bytes -> { width, height, rgba } (rgba: Uint8Array, 4 bytes per pixel). */
 export function decodePng(png) {
@@ -81,12 +83,12 @@ export function encodePng({ width, height, rgba }) {
   return Buffer.concat([SIGNATURE, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** Each channel's distance from the floor colour, times `factor`, clamped: banding a few levels
- *  deep in a dark gradient becomes visible steps. */
+/** Each channel's distance from the floor colour, either way, times `factor`, clamped: banding a few
+ *  levels off a pale (or a dark) floor becomes visible steps. */
 export function stretch(rgba, factor = 8, floor = FLOOR) {
   const out = new Uint8Array(rgba.length);
   for (let i = 0; i < rgba.length; i += 4) {
-    for (let c = 0; c < 3; c++) out[i + c] = Math.max(0, Math.min(255, (rgba[i + c] - floor[c]) * factor));
+    for (let c = 0; c < 3; c++) out[i + c] = Math.min(255, Math.abs(rgba[i + c] - floor[c]) * factor);
     out[i + 3] = 255;
   }
   return out;
@@ -99,7 +101,7 @@ function flatRuns(rgba, width, height, region, along) {
   if (x < 0 || y < 0 || w < 2 || h < 2 || x + w > width || y + h > height) throw new Error(`region ${JSON.stringify(region)} is outside ${width}x${height}`);
   const luma = (col, row) => {
     const i = (row * width + col) * 4;
-    const s = (c) => Math.max(0, Math.min(255, (rgba[i + c] - FLOOR[c]) * 8));
+    const s = (c) => Math.min(255, Math.abs(rgba[i + c] - FLOOR[c]) * 8);
     return Math.round(0.2126 * s(0) + 0.7152 * s(1) + 0.0722 * s(2));
   };
   const [lines, length] = along === 'columns' ? [w, h] : [h, w];

@@ -8,20 +8,9 @@ body { margin: 0; background: transparent; min-height: 100vh; }
   position: relative; /* painted above the mascot, which stands behind the card's glass */
 }
 
-/* The mascot. Narrow: head and shoulders above the card, centred (look.css). Wide: the whole figure
-   stands left of the card, its feet on the hero card's bottom line, its elbow just behind the glass. */
-.stage { position: relative; }
+/* The mascot: head and shoulders above the first card, centred on it, at every width (look.css), as on
+   the landing page. Never beside the card, where the card's glass cut its shoulder (owner, 2026-12). */
 .mascot + .page { padding-top: 0.25rem; }
-@media (min-width: 64rem) {
-  .mascot {
-    --fade-from: 76%;
-    position: absolute; margin: 0; aspect-ratio: auto; object-fit: fill;
-    /* The card is 38rem wide and centred; the figure fills the gap on its left, up to 18rem. */
-    width: min(18rem, 50% - 19rem - 0.5rem + var(--mascot-tuck)); right: calc(50% + 19rem - var(--mascot-tuck));
-    top: calc(var(--page-top) + var(--hero-height)); transform: translateY(-100%);
-  }
-  .mascot + .page { padding-top: var(--page-top); }
-}
 .page > .button-link { margin-inline-start: calc(var(--card-pad) + 1px); }
 /* The footer lines up with the card's content edge, left-aligned: body copy reads best ragged-right. */
 .stamp {
@@ -212,9 +201,9 @@ code { font-family: var(--font-mono); }
 .option.go:hover::after { border-color: var(--accent); }
 .option-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
 .option-head strong { color: var(--ink); font-weight: 600; }
-.option-tag { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: var(--radius-chip); color: var(--accent); background: var(--accent-quiet); }
+.option-tag { font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.45rem; border-radius: var(--radius-chip); color: var(--accent-hover); background: var(--accent-quiet); }
 .option-hint { font-size: 0.92rem; line-height: 1.45; }
-.option-meta { font-size: 0.82rem; color: var(--ink-faint); }
+.option-meta { font-size: 0.82rem; color: var(--ink-soft); }
 @media (prefers-reduced-motion: reduce) { .option { transition: none; } }
 
 /* The memory import and More features sit under the answers that matter, closed. */

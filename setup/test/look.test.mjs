@@ -67,3 +67,15 @@ test('the guard catches each way of drifting', () => {
     assert.deepEqual(ownLook(ok), [], ok);
   }
 });
+
+// The setup page draws the landing page's aurora: the same coaurora options, so the two light pages
+// are one look (look.css turns the dark aurora light for both).
+test('the setup page and the landing page draw the same aurora', () => {
+  const opts = (src) => {
+    const m = /aurora\(document\.body, \{([\s\S]*?)\}\);/.exec(src);
+    assert.ok(m, 'an aurora(document.body, {...}) call');
+    return m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).map((l) => l.replace(/,$/, '')).sort();
+  };
+  assert.deepEqual(opts(readFileSync(join(repo, 'setup/src/main.js'), 'utf8')), opts(readFileSync(join(repo, 'site/aurora.js'), 'utf8')));
+  assert.match(readFileSync(join(repo, 'setup/index.html'), 'utf8'), /<html lang="en" class="light liquid">/);
+});

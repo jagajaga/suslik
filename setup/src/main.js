@@ -30,9 +30,20 @@ const info = JSON.parse(document.getElementById('build-info').textContent);
 const root = document.documentElement;
 root.dataset.build = info.release === null ? 'dev' : 'release';
 root.dataset.lockdownMissed = lockdownMissed.join(' ');
-// look.css scales the canvas up by 1.12 (its faded rim stays outside the viewport): the pixel cap
-// (coaurora's default 4.2e6) grows by the same area, so a big screen keeps a dither pixel per pixel.
-aurora(document.body, { reducedMotion: 'auto', resolutionCap: 4.2e6 * 1.12 * 1.12 });
+// The landing page's aurora (site/aurora.js, the same options: setup/test/look.test.mjs holds them
+// equal), drawn dark and turned light by look.css (html.liquid.light body > canvas). look.css scales the
+// canvas up by 1.12 (its faded rim stays outside the viewport): the pixel cap (coaurora's default 4.2e6)
+// grows by the same area, so a big screen keeps a dither pixel per pixel.
+aurora(document.body, {
+  hue: [105, 185],
+  thickness: 0.75,
+  brightness: 0.95,
+  speed: 0.6,
+  tilt: -16,
+  floor: '#050605',
+  reducedMotion: 'auto',
+  resolutionCap: 4.2e6 * 1.12 * 1.12,
+});
 // The promise about the keys sits above the build stamp on every screen.
 const footer = document.querySelector('footer.stamp');
 footer.prepend(renderClaim(info.commit));

@@ -51,10 +51,6 @@
   --card-pad: clamp(1.15rem, 0.6rem + 2.5vw, 1.75rem);
   --page-top: clamp(1rem, 7vh, 5rem);
   --mascot-top: clamp(0.5rem, 3vh, 2rem);
-  /* How far the standing figure reaches behind the card's left edge (less than the card's padding),
-     and the hero card's height at that width, which the figure's feet line up with. */
-  --mascot-tuck: 1.25rem;
-  --hero-height: 20.8rem;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   /* The aurora, still: soft green-to-teal curtains tilted 22 degrees (as coaurora draws them), a shade
@@ -79,7 +75,7 @@
 }
 /* The light look, for a page that wears it (`<html class="light">`, the landing page in site/): the
    same tokens in daylight, as the apps draw their light theme (pale mint glass, deep green ink). The
-   setup page and the pairing page do not opt in and stay dark. The grain stays: it dithers the light
+   setup page wears it too; the pairing page does not opt in and stays dark. The grain stays: it dithers the light
    aurora as it does the dark one. */
 :root.light {
   color-scheme: light;
@@ -124,6 +120,12 @@
         transparent 84.0%, rgb(170 230 140 / 0.026) 85.5%, rgb(170 230 140 / 0.084) 87.0%, rgb(170 230 140 / 0.172) 88.5%, rgb(170 230 140 / 0.220) 90.0%, rgb(170 230 140 / 0.172) 91.5%, rgb(170 230 140 / 0.084) 93.0%, rgb(170 230 140 / 0.026) 94.5%, transparent 96.0%),
       radial-gradient(ellipse 70% 50% at 85% 0%, rgb(255 236 200 / 0.35), transparent 70%),
       radial-gradient(ellipse 80% 60% at 10% 100%, rgb(140 220 190 / 0.30), transparent 72%);
+  /* Warnings and errors in daylight (the setup page's failures, caveats and its Delete button): deep amber
+     ink on a pale amber fill, 7:1, where the dark look's pale yellow ink would vanish. */
+  --warn-fill: #fbefc9;
+  --warn-ink: #6a4700;
+  --warn-edge: rgb(150 105 0 / 0.35);
+  --warn-soft-fill: rgb(230 170 30 / 0.10);
 }
 
 /* The background is the root's: it covers the whole document, however long, and is dithered. */
@@ -147,8 +149,7 @@ body > canvas {
   -webkit-mask-composite: source-in; mask-composite: intersect;
 }
 
-/* The mascot, head and shoulders, centred above the card (the setup page stands the whole figure
-   beside the card on a wide screen). The picture's cut-off bottom fades out into the background:
+/* The mascot, head and shoulders, centred above the card, at every width. The picture's cut-off bottom fades out into the background:
    eased, so neither end of the fade shows as a line, and fully clear before the picture's last rows. */
 .mascot {
   --fade-from: 50%;
@@ -219,11 +220,17 @@ html.liquid body::before {
     radial-gradient(34% 30% at 78% 22%, var(--blob-c), transparent 70%),
     radial-gradient(40% 36% at 64% 78%, var(--blob-b), transparent 70%),
     radial-gradient(30% 28% at 18% 84%, var(--blob-c), transparent 70%);
+  /* Its top and bottom fade out, eased, within the 15% it reaches past the viewport (the outer 8% of the
+     layer: clear of the drift), so a full-page capture, which paints this fixed layer once, has no edge
+     where it ends over the root's still aurora. On screen nothing changes. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.25) 2%, rgb(0 0 0 / 0.65) 4.5%, rgb(0 0 0 / 0.92) 6.5%, #000 8%, #000 92%, rgb(0 0 0 / 0.92) 93.5%, rgb(0 0 0 / 0.65) 95.5%, rgb(0 0 0 / 0.25) 98%, transparent);
+  mask-image: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.25) 2%, rgb(0 0 0 / 0.65) 4.5%, rgb(0 0 0 / 0.92) 6.5%, #000 8%, #000 92%, rgb(0 0 0 / 0.92) 93.5%, rgb(0 0 0 / 0.65) 95.5%, rgb(0 0 0 / 0.25) 98%, transparent);
   will-change: transform;
 }
 html.liquid body::after { background: var(--grain); }
-/* The root's own aurora is the drifting layer above; the root keeps only the floor colour. */
-html.liquid { background: var(--backdrop); }
+/* Under the drifting layer the root keeps the still aurora and its grain, as in the plain look: below the
+   first screen of a full-page capture, where the fixed layer is not painted, there is no bare floor. */
+html.liquid { background: var(--grain), var(--aurora-still), var(--backdrop); }
 @media (prefers-reduced-motion: no-preference) {
   html.liquid body::before { animation: liquid-drift 60s ease-in-out infinite alternate; }
 }
@@ -281,7 +288,7 @@ html.liquid .window img { box-shadow: 0 24px 50px -24px var(--glass-drop); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   html.liquid .card, html.liquid .glass, html.liquid .button.quiet { background: var(--glass-solid); }
 }
-/* coaurora on a light page (html.liquid.light: the landing page's site/aurora.js). coaurora adds its curtains
+/* coaurora on a light page (html.liquid.light: the landing page's site/aurora.js and the setup page). coaurora adds its curtains
    onto a dark floor and has no light mode; inverted, then its hue turned back, the floor becomes near-white and
    each curtain a pale tint of its own hue, its dithering intact. Above the still aurora, under the grain. */
 html.liquid.light body > canvas { filter: invert(1) hue-rotate(180deg) saturate(1.6) !important; }

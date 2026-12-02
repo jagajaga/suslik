@@ -361,16 +361,56 @@ function handmadeCards() {
   for (const el of document.body.querySelectorAll('*')) {
     const s = getComputedStyle(el);
     const glass = s.backdropFilter && s.backdropFilter !== 'none';
-    if ((glass || s.backgroundColor === cardFill) && !el.classList.contains('card')) {
+    // THE card, and THE button (look.css makes a quiet button a glass pill on a liquid page): any
+    // other box of glass or of the card's fill is a card built by hand.
+    if ((glass || s.backgroundColor === cardFill) && !el.classList.contains('card') && !el.classList.contains('button')) {
       out.push(`${el.tagName.toLowerCase()}.${el.className || '(no class)'}`);
     }
   }
   return out;
 }
 
+// Text a person can read against what is behind it: WCAG AA, 4.5:1 (3:1 for large text: 24 px, or
+// 18.66 px bold), for every element with text of its own. What is behind it: the background colours of
+// the element and its ancestors (a glass card's fill, a field's, a button's), laid over the page's floor
+// (--backdrop) from the outside in. A control that is switched off is exempt, as WCAG has it.
+function contrastProblems() {
+  const parse = (c) => {
+    const m = /rgba?\(([\d.]+),? ([\d.]+),? ([\d.]+)(?:,? \/? ?([\d.]+))?\)/.exec(c);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 0];
+  };
+  const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+  const lum = (c) => {
+    const ch = c.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const probe = document.createElement('div');
+  probe.style.background = 'var(--backdrop)';
+  document.body.append(probe);
+  const floor = parse(getComputedStyle(probe).backgroundColor);
+  probe.remove();
+  const out = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() !== '')) continue;
+    if (el.closest('[hidden], [aria-hidden="true"], :disabled, script, style') || el.getClientRects().length === 0) continue;
+    const s = getComputedStyle(el);
+    if (s.visibility === 'hidden') continue;
+    const layers = [];
+    for (let a = el; a && a !== document.documentElement; a = a.parentElement) layers.push(parse(getComputedStyle(a).backgroundColor));
+    let bg = floor;
+    for (const layer of layers.reverse()) bg = over(layer, bg);
+    const fg = over(parse(s.color), bg);
+    const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    const ratio = (hi + 0.05) / (lo + 0.05);
+    const size = parseFloat(s.fontSize), bold = Number(s.fontWeight) >= 700;
+    const need = size >= 24 || (size >= 18.66 && bold) ? 3 : 4.5;
+    if (ratio < need) out.push(`${el.tagName.toLowerCase()}.${el.className || ''} "${el.textContent.trim().slice(0, 30)}" ${ratio.toFixed(2)}:1 < ${need}`);
+  }
+  return out;
+}
+
 // The mascot as the user sees it: drawn (decoded, inside the viewport) and clear of everything
-// they read or press. Wide (>= 1024 px) it stands left of the card and tucks behind the card's
-// edge by less than the card's padding; narrow it sits above the card. Boxes measured in the page.
+// they read or press: above the card and centred on it, at every width. Boxes measured in the page.
 function mascotProblems() {
   const problems = [];
   const img = document.querySelector('img.mascot');
@@ -383,11 +423,10 @@ function mascotProblems() {
   if (getComputedStyle(img).pointerEvents !== 'none') problems.push('the mascot takes pointer events');
   const card = document.querySelector('main.page > .card');
   const c = card.getBoundingClientRect();
-  const pad = parseFloat(getComputedStyle(card).paddingLeft);
-  if (vw >= 1024) {
-    if (m.right > c.left + pad - 4) problems.push(`the mascot reaches into the card's content (${Math.round(m.right)} > ${Math.round(c.left + pad - 4)})`);
-    if (m.bottom < c.top + 40 || m.top > c.top) problems.push(`the mascot does not stand beside the card (${Math.round(m.top)}..${Math.round(m.bottom)}, card from ${Math.round(c.top)})`);
-  } else if (m.bottom > c.top + 1) problems.push(`the mascot runs into the card (${Math.round(m.bottom)} > ${Math.round(c.top)})`);
+  // At every width above the card, centred on it: nothing of it behind the card's glass, where the
+  // card's edge cut its shoulder on a wide screen (owner, 2026-12).
+  if (m.bottom > c.top + 1) problems.push(`the mascot runs into the card (${Math.round(m.bottom)} > ${Math.round(c.top)})`);
+  if (Math.abs((m.left + m.right) / 2 - (c.left + c.right) / 2) > 2) problems.push(`the mascot is not centred on the card (${Math.round((m.left + m.right) / 2)} vs ${Math.round((c.left + c.right) / 2)})`);
   const name = (el) => el.tagName.toLowerCase() + (el.dataset.testid ? `[${el.dataset.testid}]` : '') + ` "${(el.textContent || el.value || '').trim().slice(0, 30)}"`;
   const things = document.querySelectorAll('main button, main input, main select, main textarea, main a, main summary, main label, main h1, main h2, main h3, main p, main li, main pre, main svg, footer p, footer a');
   for (const el of things) {
@@ -411,6 +450,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       expect.soft(await page.evaluate(textProblems), 'no clipped text').toEqual([]);
       expect.soft(await page.evaluate(handmadeCards), 'every card-like box is a .card').toEqual([]);
       expect.soft(await page.evaluate(mascotProblems), 'the mascot is shown and clear of the card').toEqual([]);
+      expect.soft(await page.evaluate(contrastProblems), 'text meets WCAG AA contrast').toEqual([]);
     });
   }
 }
@@ -436,14 +476,14 @@ async function frozenBackground(browser, width, extraHeight = 0) {
 // cards above hold. The test checks nothing is drawn there.
 const STRIP_HEIGHT = 160;
 // Limits on the runs down columns of that frame (deterministic: same scene each run; only the
-// dither's phase moves a few pixels by one or two levels). Measured, mean run, dither on / off:
-//   360: 1.82 / 2.99   768: 2.11 / 4.34   1280: 2.45 / 6.47   1920: 2.80 / 8.81
-// With look.css's 1.12 scale on the canvas (and the pixel cap grown to match), dither on:
-//   360: 2.10   768: 2.37   1280: 2.84   1920: 3.06
-// median run: 1 everywhere with dither, 2 / 2 / 3 / 4 without. Each mean limit is the geometric
-// midpoint (margin x1.28 at 360, x1.43 at 768, x1.62 at 1280, x1.77 at 1920 on either side).
+// dither's phase moves a few pixels by one or two levels), on the light page: the aurora turned light
+// (look.css html.liquid.light) under the liquid look's grain, stretched 8x from the pale floor.
+// Measured, mean run, as shipped / with coaurora's dither and the grain both off (2026-12-02):
+//   360: 1.22 / 2.64   768: 1.35 / 3.43   1280: 1.35 / 4.08   1920: 1.31 / 4.73
+// median run: 1 everywhere as shipped, 2 everywhere without. Each mean limit is the geometric
+// midpoint (margin x1.47 at 360, x1.59 at 768, x1.74 at 1280, x1.90 at 1920 on either side).
 const MEDIAN_LIMIT = 2;
-const MEAN_LIMIT = { 360: 2.33, 768: 3.03, 1280: 3.98, 1920: 4.97 };
+const MEAN_LIMIT = { 360: 1.79, 768: 2.15, 1280: 2.35, 1920: 2.49 };
 const TALL = { 360: 320, 768: 120, 1280: 0, 1920: 0 };
 
 test('background has no banding', async ({ browser, browserName }) => {
@@ -552,6 +592,11 @@ for (const [state, least] of [['step-key', 8], ['cloud', 5]]) {
 
 // The card's frosted glass blurs the dithered background smooth again and lays a translucent fill
 // over it: without its own grain it shows rings at 8x. Measured beside the title, inside the card.
+// On the light glass the median run is 1 with or without dither, so the mean is what tells them apart.
+// Measured, mean run, as shipped / with the dither and the grain off (2026-12-02):
+//   360: 1.44 / 2.27   768: 1.57 / 2.62   1280: 1.59 / 2.86   1920: 1.62 / 2.85
+// Each limit is the geometric midpoint (x1.26 to x1.33 on either side).
+const CARD_MEAN_LIMIT = { 360: 1.81, 768: 2.03, 1280: 2.13, 1920: 2.15 };
 test('card glass has no banding', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
   for (const width of WIDTHS) {
@@ -567,7 +612,7 @@ test('card glass has no banding', async ({ browser, browserName }) => {
     });
     expect(region.width, 'room beside the title').toBeGreaterThan(40);
     const img = decodePng(await page.screenshot({ animations: 'allow' }));
-    expect.soft(medianFlatRun(img.rgba, img.width, img.height, region), `median flat run in the card at ${width}`).toBeLessThan(6);
+    expect.soft(meanFlatRun(img.rgba, img.width, img.height, region), `mean flat run in the card at ${width}`).toBeLessThan(CARD_MEAN_LIMIT[width]);
     await context.close();
   }
 });
