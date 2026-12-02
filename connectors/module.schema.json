@@ -13,7 +13,8 @@
     "blurb": {"type": "string", "minLength": 1, "maxLength": 240},
     "containers": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/container"}},
     "mcp": {"$ref": "#/$defs/mcp"},
-    "jobs": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/job"}}
+    "jobs": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/job"}},
+    "liveness": {"$ref": "#/$defs/liveness"}
   },
   "$defs": {
     "service": {"type": "string", "x-form": "the module's id, or its id, a hyphen and a lowercase name (linkedin-mcp)", "pattern": "^[a-z][a-z0-9-]{1,40}$"},
@@ -81,6 +82,15 @@
         "path": {"type": "string", "x-form": "a path starting with /, such as /mcp", "pattern": "^/[A-Za-z0-9._/-]{0,100}$"},
         "bearer": {"description": "A file of the module's folder (mode 600) whose content the proxy sends as Authorization: Bearer.", "$ref": "#/$defs/relPath"},
         "timeout": {"description": "How long the assistant waits for one call (default 60s).", "$ref": "#/$defs/duration"}
+      }
+    },
+    "liveness": {
+      "description": "How the stack tells that the module stopped answering, and restarts that container (scripts/liveness.py, every 2 minutes). Without it: mcp when the module has an MCP server, else healthcheck.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "probe": {"description": "mcp: the MCP container must list its tools (initialize, then tools/list) within the timeout; every container: Docker's health status (its healthcheck); healthcheck: that alone; none: never restarted by the stack.", "type": "string", "enum": ["mcp", "healthcheck", "none"]},
+        "timeout": {"description": "How long one request of the MCP check may take (default 30s, at most 2m).", "$ref": "#/$defs/duration"},
+        "failures": {"description": "Failed checks in a row before the container is restarted (default 3).", "type": "integer", "minimum": 1, "maximum": 10}
       }
     },
     "condition": {

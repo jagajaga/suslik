@@ -110,9 +110,39 @@ def secret_keys() -> list[str]:
     return sorted(k for k in keys if not k.startswith("GOOGLE_REFRESH_TOKEN_"))
 
 
-def context() -> dict:
-    """The lists a request's names are checked against."""
+def module_services(host: Host | None = None) -> list[str]:
+    """The services of the owner's own modules and of the extensions that run here (their compose labels): the
+    assistant may ask to restart one that stopped answering (scripts/liveness.py restarts them by itself too)."""
+    fmt = '{{.Label "com.docker.compose.service"}}\t{{.Label "suslik.owner-module"}}\t{{.Label "suslik.extension"}}\t' \
+          '{{.Label "com.docker.compose.oneoff"}}'
+    rc, out = (host or Host()).run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project()}",
+                                    "--format", fmt], timeout=20)
+    found = set()
+    for line in out.splitlines() if rc == 0 else []:
+        parts = line.split("\t")
+        if len(parts) == 4 and parts[3] != "True" and (parts[1] or parts[2]) and re.fullmatch(verbs.NAME, parts[0]):
+            found.add(parts[0])
+    return sorted(found - set(verbs.SERVICES_RESTARTABLE))
+
+
+def _note_restart(service: str) -> None:
+    """Tell the liveness job (scripts/liveness.py) that this service was restarted on request: it forgets its failures."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("suslik_liveness", os.path.join(store.ROOT, "scripts", "liveness.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.note(service, "assistant")
+    except Exception:  # noqa: BLE001 - the restart itself is done; its record is a courtesy
+        pass
+
+
+def context(host: Host | None = None, verb: str = "") -> dict:
+    """The lists a request's names are checked against. For a restart, `host` asks Docker for the services of the
+    owner's modules and the extensions (no other verb asks Docker anything here)."""
     services = [s for s in verbs.SERVICES_RESTARTABLE if s != "google-actions" or layout() == "hardened"]
+    if verb == "restart":
+        services += module_services(host)
     try:
         labels = list(store.settings.get_map("GMAIL_ACCOUNTS"))
     except ValueError:
@@ -543,6 +573,8 @@ def v_restart(ops, args):
     if not _wait_running(ops.host, name):
         raise Refused(f"{args['service']} was restarted but did not become healthy in 5 minutes; "
                       f"read `logs {args['service']}` and tell the owner")
+    if args["service"] not in verbs.SERVICES_RESTARTABLE:
+        _note_restart(args["service"])
     return f"{args['service']} was restarted and is healthy", {"service": args["service"]}, {"kind": "none"}
 
 

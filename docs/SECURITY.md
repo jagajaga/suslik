@@ -213,8 +213,10 @@ project's: it is not reviewed, and no release ships or builds it. What the stack
 - they bind only files and directories inside `DATA_DIR/modules/<id>/`, checked after symlinks are resolved, and the
   folder itself must not be a link to somewhere else; a job's containers are started through the docker proxy, which
   checks the same binds again;
-- they sit on `modules`, an internal network shared with connectors-proxy and the other owner modules only, and on
-  `egress` when the definition says so. The assistant does not reach them directly;
+- they sit on `modules`, an internal network shared with connectors-proxy, the scheduler (whose liveness job asks
+  each MCP server for its tools, with the module's key, and restarts a container that stops answering; it listens
+  on nothing) and the other owner modules only, and on `egress` when the definition says so. The assistant does not
+  reach them directly: it can only ask self-administration to restart one, with the owner's approval;
 - the key of a module's MCP server stays in the module's folder and in connectors-proxy, which adds it to each request;
   the assistant's settings name only `http://connectors-proxy:8000/m/<id>/mcp`. The assistant never mounts
   `DATA_DIR`, so it can read neither a module's key nor its session;

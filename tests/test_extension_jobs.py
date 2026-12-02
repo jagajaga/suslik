@@ -358,7 +358,8 @@ def test_a_failure_while_generating_leaves_the_manifest_and_is_reported(tmp_path
     monkeypatch.setattr(jobs, "registry_state", lambda: (fixture_catalogue, frozenset({"chatapp"})))
     monkeypatch.setattr(jobs, "paused_sources", lambda: frozenset())
     monkeypatch.setattr(g, "jobs", lambda *a, **k: 1 / 0)
-    assert set(s.current_jobs()) == set(jobs.active(jobs.load(migrated), set(s.settings.get_list("MODULES"))))
+    # the manifest's jobs, and the liveness job, which needs no description (scripts/liveness.py)
+    assert set(s.current_jobs()) == set(jobs.active(jobs.load(migrated), set(s.settings.get_list("MODULES")))) | {"liveness"}
     found = [p for p in hc.check_scheduler(0) if p.key == "registry:jobs"]
     assert len(found) == 1 and "ZeroDivisionError" in found[0].msg
 

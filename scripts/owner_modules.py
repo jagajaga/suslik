@@ -21,6 +21,8 @@ What a module gets is decided here, not by its definition (docs/SECURITY.md "The
     said at all, and the definition is refused when it tries (the schema's x-refused fields);
   * they sit on the stack's `modules` network (internal: no route out), joined by connectors-proxy alone, where each
     answers to <name>.modules; `egress` adds the stack's outbound network;
+  * its containers run with an init process, and are watched by the scheduler's liveness job (scripts/liveness.py):
+    the MCP container must list its tools in time, or it is restarted (the scheduler joins `modules` for that);
   * an MCP server is reached by the assistant only through connectors-proxy, which adds the module's key from a file
     of its folder; the assistant's entry carries no credential;
   * the images are built on the owner's machine from his folder and named localhost/suslik-owner/<service>:local,
@@ -68,6 +70,7 @@ NETWORK, EGRESS = "modules", "egress"
 ALIAS = "{}." + NETWORK
 PROXY = "connectors-proxy"
 PROXY_URL = f"http://{PROXY}:8000"
+SCHEDULER = "scheduler"
 PROXY_ROUTES = "/run/modules"                # the route files, one per module with an MCP server
 PROXY_KEYS = "/run/module-keys"              # the key file of each, one per module
 MEMORY, PIDS, STOP_GRACE = "1g", 512, "30s"
@@ -214,6 +217,11 @@ def _rules(d: dict, folder: str, name: str, taken: frozenset[str], walker, out: 
                 out.append("mcp.bearer must be a file of the module's folder.")
             elif os.stat(key).st_mode & 0o077:
                 out.append(f"mcp.bearer: {mcp['bearer']} must be readable by its owner only (chmod 600).")
+    live = d.get("liveness") or {}
+    if live.get("probe") == "mcp" and not mcp:
+        out.append("liveness.probe mcp needs an mcp server.")
+    if "timeout" in live and not 1 <= _duration_s(live["timeout"]) <= 120:
+        out.append("liveness.timeout must be between 1s and 2m.")
     jobs: list[str] = []
     for i, j in enumerate(d.get("jobs") or []):
         here = f"jobs[{i}]"
@@ -369,7 +377,9 @@ def _literal(text: str) -> str:
 
 def service(m: Module, c: dict) -> dict:
     """One container of a module as a compose service, with the stack's hardening whatever the definition says."""
-    svc: dict = {"profiles": [PROFILE + m.id], "labels": {LABEL: m.id}, "restart": "unless-stopped",
+    # init: a process the server leaves behind (a browser's children) is reaped instead of piling up until the
+    # process limit; the limits make a leak end in a restart (scripts/liveness.py) rather than grow for days.
+    svc: dict = {"profiles": [PROFILE + m.id], "labels": {LABEL: m.id}, "restart": "unless-stopped", "init": True,
                  "security_opt": ["no-new-privileges:true"], "cap_drop": ["ALL"],
                  "mem_limit": c.get("memory", MEMORY), "pids_limit": c.get("pids", PIDS),
                  "stop_grace_period": STOP_GRACE,
@@ -424,6 +434,8 @@ def fragment(mods: list[Module], routes_dir: str) -> dict:
             "labels": {"suslik.owner-routes": digest},
             "networks": {NETWORK: {}},
             "volumes": [{"type": "bind", "source": routes_dir, "target": PROXY_ROUTES, "read_only": True}] + keys}
+        # the scheduler's liveness job asks each MCP server for its tools (scripts/liveness.py); it listens on nothing
+        services[SCHEDULER] = {"networks": {NETWORK: {}}}
     return {"services": services}
 
 

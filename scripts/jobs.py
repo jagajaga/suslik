@@ -336,8 +336,21 @@ def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], fr
         problems.append(f"the generated jobs cannot be made ({type(e).__name__}: {e}); no generated jobs")
         every, on = base, frozenset()
     every.update(_owner_jobs(frozenset(every), problems))
+    every.update(liveness_job(frozenset(every)))
     _report(problems)
     return every, on, problems
+
+
+LIVENESS = "liveness"
+
+
+def liveness_job(taken: frozenset[str] = frozenset()) -> dict[str, Job]:
+    """The job that restarts a module's or an extension's service that stopped answering (scripts/liveness.py):
+    generated, as the services it watches are, not a manifest entry. Every 2 minutes, a core job."""
+    if LIVENESS in taken:
+        return {}
+    return {LIVENESS: _job(LIVENESS, {"module": "core", "every": "2m", "run": ["python3 scripts/liveness.py"],
+                                      "timeout": "15m"})}
 
 
 def _owner_jobs(taken: frozenset[str], problems: list[str]) -> dict[str, Job]:

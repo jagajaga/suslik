@@ -386,6 +386,7 @@ function shapeFramework (c) {
   if (c.memory && typeof c.memory === 'object') out.memory = { on: c.memory.on === true, episodes: num(c.memory.episodes), ready: num(c.memory.ready) };
   if (c.lastRun !== undefined) out.lastRun = shapeRun(c.lastRun);
   if (typeof c.needsSignin === 'boolean') out.needsSignin = c.needsSignin;
+  if (c.restartable === true) out.restartable = true;
   if (c.summary) out.summary = shapeSummary(c.summary);
   if (/^[a-f0-9]{64}$/.test(String(c.digest))) out.digest = String(c.digest);
   return out;
@@ -487,6 +488,17 @@ export class Connect {
     const q = account ? `?account=${encodeURIComponent(String(account).slice(0, 40))}` : '';
     this.log(`connect: ${id} disconnecting`);
     return shapeConnector(await this.client.call('DELETE', `/v1/more/${id}${q}`, undefined, { timeoutMs: CUSTOM_TIMEOUT_MS }));
+  }
+
+  /**
+   * Restart one of the owner's own modules (or an extension's service) that stopped answering: the connector restarts
+   * its containers and forgets their failures (scripts/liveness.py). Nothing is lost; it is back within a minute.
+   */
+  async restart (id) {
+    if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such module');
+    const r = await this.client.call('POST', `/v1/connectors/${id}/restart`, {}, { timeoutMs: CUSTOM_TIMEOUT_MS });
+    this.log(`connect: ${id} restarted`);
+    return { ok: true, restarted: (Array.isArray(r?.restarted) ? r.restarted : []).map((x) => text(x, 64)).slice(0, 8) };
   }
 
   /** The owner's own MCP server: checked by the connector, then given to the assistant without its key. */
@@ -910,6 +922,7 @@ export function registerConnect (api, connect) {
   // More connectors (docs/API.md "More connectors")
   api.post('/api/v1/connect/more/:id', { bodyLimit: 16 * 1024 }, run((req) => connect.connectMore(req.params.id, req.body)));
   api.delete('/api/v1/connect/more/:id', run((req) => connect.disconnectMore(req.params.id, req.query?.account)));
+  api.post('/api/v1/connect/:id/restart', run((req) => connect.restart(req.params.id)));
   api.post('/api/v1/connect/custom', { bodyLimit: 16 * 1024 }, run((req) => connect.addCustom(req.body)));
   api.delete('/api/v1/connect/custom/:id', run((req) => connect.removeCustom(req.params.id)));
 }

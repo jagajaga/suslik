@@ -430,11 +430,11 @@ def test_one_broken_request_does_not_stop_the_others(env, monkeypatch):
     real = execute.context
     calls = {"n": 0}
 
-    def flaky():
+    def flaky(*args):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("boom")
-        return real()
+        return real(*args)
     monkeypatch.setattr(execute, "context", flaky)
     a, b = new_id(), new_id()
     for rid in (a, b):
@@ -1065,3 +1065,24 @@ def test_the_serving_loop_leaves_the_heartbeat_its_health_check_reads(env, monke
     with pytest.raises(Stop):
         opsmod.main(["serve"])
     assert time.time() - os.path.getmtime(beat) < 60
+
+
+def test_restart_takes_a_container_of_his_own_modules_and_the_liveness_job_forgets_its_failures(env):
+    rows = ["demo-mcp\tdemo\t\tFalse", "demo-mcp\tdemo\t\tTrue", "notes-svc\t\tnotes\tFalse", "scheduler\t\t\tFalse"]
+
+    def docker(argv):
+        if argv[:2] == ["docker", "ps"] and any("suslik.owner-module" in a for a in argv):
+            return 0, "\n".join(rows) + "\n"
+        if argv[:2] == ["docker", "ps"]:
+            return 0, f"{execute.container('demo-mcp')}\trunning\tUp 2 days\timg\n"
+        if argv[:2] == ["docker", "inspect"]:
+            return 0, "running\n"
+        return None
+    env.host.script = docker
+    assert execute.module_services(env.host) == ["demo-mcp", "notes-svc"]   # not the stack's own, not a one-off
+    assert send(env, "restart", {"service": "scheduler"})[1]["state"] == "rejected"
+    rid, _ = send(env, "restart", {"service": "demo-mcp"})                  # the owner's approval, as for any restart
+    assert decide(env, rid)["state"] == "done"
+    assert env.host.ran("docker", "restart") == [["docker", "restart", "-t", "20", execute.container("demo-mcp")]]
+    state = json.loads((env.tmp / "state" / "liveness.json").read_text())
+    assert state["history"][-1]["service"] == "demo-mcp" and state["history"][-1]["by"] == "assistant"

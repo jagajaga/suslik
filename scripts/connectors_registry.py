@@ -784,8 +784,16 @@ class Registry:
             out.append({"id": m["id"], "title": m["title"][:80], "blurb": m["blurb"][:200], "reads": OWNER_READS,
                         "kind": "form", "state": state, "detail": detail[:300], "accounts": [], "multiple": False,
                         "fields": [], "steps": [], "link": None, "needsKeys": [], "source": "owner", "auth": [],
-                        "on": m["wanted"], "memory": None, "lastRun": last, "needsSignin": False})
+                        "on": m["wanted"], "memory": None, "lastRun": last, "needsSignin": False,
+                        # Settings ▸ Connections' Restart (POST /api/v1/connect/<id>/restart): a module that is on
+                        "restartable": bool(m["accepted"] and m["containers"])})
         return out
+
+    def _liveness(self) -> dict:
+        """scripts/liveness.py's record of each watched service ({service: {broken, why, last_restart}})."""
+        state = engine_out.read_json(Path(self.root).parent / "liveness.json", {})
+        services = state.get("services") if isinstance(state, dict) else None
+        return services if isinstance(services, dict) else {}
 
     def _job_state(self, mid: str, jid: str) -> dict | None:
         """The scheduler's state of the job owner-<id>-<job> (owner_modules.jobs), None before its first run."""
@@ -820,6 +828,12 @@ class Registry:
                 return "failed", f"Not running: its container {name} is {state}", last
             if "(unhealthy)" in status:
                 return "failed", f"Its container {name} is unhealthy", last
+        live = self._liveness()
+        for name in m["containers"]:
+            rec = live.get(name)
+            if isinstance(rec, dict) and rec.get("broken") is True:
+                return "failed", ("It stopped answering, and restarting it by itself did not help. Tap Restart, or "
+                                  "ask the assistant to restart it"), last
         failed = [(jid, st.get("result")) for jid, st in runs.items() if st and st.get("last_end") and st.get("result") != "success"]
         if failed:
             return "failed", f"Its {failed[0][0]} job did not succeed ({failed[0][1] or 'no result'})", last

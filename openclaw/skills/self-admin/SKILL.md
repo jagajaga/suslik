@@ -75,6 +75,11 @@ it does nothing), and do not ask him to confirm an update he has just asked for.
 
 Always start here. Say what you found before you propose anything.
 
+**A module that stopped answering** (its tools time out, or `health` says so): the stack restarts it by itself
+after a few failed checks, at most three times an hour. If it still hangs, ask for `restart <its container>`
+(for example `restart <module>-mcp`) with a one-line reason; the owner can also tap Restart in Settings ▸
+Connections. Never tell the owner it "needs a restart on the server" or that you cannot do it.
+
 ## 2. Ask for the smallest change that fixes it
 
 These need the owner's approval. Give `--reason` in one honest sentence: the owner reads it,
@@ -83,7 +88,7 @@ marked as your words.
 | Verb | Does |
 |---|---|
 | `job.run <job>` | starts one job now |
-| `restart <service>` | restarts one service of this stack |
+| `restart <service>` | restarts one service of this stack, including a container of the owner's own modules or of an extension (`status` lists them) |
 | `module.set <module> on\|off`, `skill.set <skill> on\|off` | switches a module or a skill |
 | `setting.set <KEY> <value>` | changes one non-secret setting from the list in `config.show` |
 | `undo <request-id>` | puts back what an earlier request changed |

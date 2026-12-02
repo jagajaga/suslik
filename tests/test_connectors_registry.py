@@ -901,3 +901,14 @@ def test_a_reader_that_fails_leaves_the_rest_of_the_list(parts):
         raise OSError("gone")
     reg = R.Registry(str(parts.root), CATALOG, env=parts.env, sources=parts.sources, owner=broken)
     assert [c["id"] for c in reg.view()["connectors"]] == [c["id"] for c in parts.reg.view()["connectors"]]
+
+
+def test_a_module_the_liveness_job_gave_up_on_has_failed_with_restart_and_one_that_is_on_is_restartable(parts):
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    assert owner_row(reg)["restartable"] is True and owner_row(reg)["state"] == "connected"
+    (parts.root.parent / "liveness.json").write_text(json.dumps(
+        {"services": {"linkedin-mcp": {"broken": True, "why": "no answer"}}, "history": []}))
+    row = owner_row(reg)
+    assert row["state"] == "failed" and "Tap Restart" in row["detail"] and row["restartable"] is True
+    reg, _ = owner_reg(parts, [module(wanted=False, accepted=False)], RUNNING)
+    assert owner_row(reg)["restartable"] is False

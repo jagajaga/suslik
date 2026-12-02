@@ -988,6 +988,7 @@ Connector (additions) = {
   memory: { on, episodes, ready },                // whether its memory import is on, how many episodes, how many wait
   lastRun: { at, ok, message } | null,
   needsSignin: bool,                              // its sign-in ran out: sign in again
+  restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
   summary: Summary,                               // built by the server from the definition, never the author's words
   digest: sha256 hex }                            // of the installed definition + script (the catalog's too, so a switched-off Oura can be turned on again): connector.on's argument
 Summary = { fetches: [text], domains: [host], every: text, stores: [text], needs: [{ kind, label }], script: { lines } | null }
@@ -1002,6 +1003,7 @@ More.proposals = [{ id, title, state: "new" | "update", at }]     // waiting for
 | `POST /api/v1/connect/more/:id/oauth` | | `{ url }`: open it in the browser; the provider sends the browser to `https://<public host>/api/v1/connect/oauth/callback`. 400 `no_callback` when this server has no public https name |
 | `PUT /api/v1/connect/more/:id` | `{ on: false }` or `{ memory: bool }` | `Connector`. `{ on: true }` is refused (400 `signed_required`): send the signed `connector.on` ("Changing: signed requests") |
 | `POST /api/v1/connect/more/:id/token` | `{ token }` | `Connector`. For a connector whose `auth` has a token: checked against `auth[].field.pattern` (400 `bad_value` with the field's hint), then sealed by the connector service; never answered back or logged |
+| `POST /api/v1/connect/:id/restart` | | `{ ok: true, restarted: [service] }`: restarts the containers of the owner's own module (or an extension's service) `:id`, for a row with `restartable`; it is back within a minute. The server's liveness job does the same by itself when a module stops answering (docs/modules/owner-modules.md "Liveness"), at most 3 times an hour; then the row is `failed` and says to tap Restart. 404 `unknown` when nothing of that name runs, 502 `restart_failed` |
 | `GET /api/v1/connect/oauth/callback?state&code` | | **public** (no session). A small HTML page saying "You can close this page and go back to Suslik." (200), or the same page with 400 when the state is unknown, used or expired. `Cache-Control: no-store`, a CSP, rate limited per address (30 a minute; 429 with `Retry-After`) |
 
 Approve, turn on and delete are the signed ops `connector.approve`, `connector.on` and `connector.delete`; there is no

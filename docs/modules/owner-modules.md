@@ -93,7 +93,32 @@ the catalog's, and under Your connectors while it runs or needs you), with the t
 | Not running / unhealthy | a container of it is stopped, missing or unhealthy |
 | Its *job* job did not succeed | a job's last run failed or timed out (the Last run line has the latest job) |
 | Its *job* job is running | a job with `stop` runs, so its container is down for a moment |
+| stopped answering … Tap Restart | the liveness job restarted it three times in the last hour and it still fails (below) |
 | signed you out … sign in by hand | its `state/relogin.json` has a `last_fail` less than 12 hours old (the LinkedIn example's failed sign-in) |
+
+A module that is on has `restartable: true`: the apps' Restart (`POST /api/v1/connect/<id>/restart`) restarts its
+containers, and the assistant can ask for the same (`restart <container>`, self-administration, with your approval).
+
+## Liveness: a module that hangs is restarted
+
+The scheduler's `liveness` job (`scripts/liveness.py`, every 2 minutes) checks every module that is on. A module with
+an MCP server must answer an MCP `initialize` and list its tools (`tools/list`) within 30 seconds a request; an open
+port that never answers fails. Every other container is judged by Docker's health status (`healthcheck`). Three
+failed checks in a row restart that one container; after a restart it is left alone for 2, 4, then 8 minutes. The
+fourth time in an hour it is not restarted again: you get one message, and the row says it stopped answering, with
+Restart. Each restart is in the job's log and in `liveness.json` in the state directory (`history`). A container
+that is stopped (a job with `stop`, or you) is never touched. The extensions' services are watched the same way by
+their healthcheck.
+
+```json
+"liveness": {"probe": "mcp", "timeout": "30s", "failures": 3}
+```
+
+`probe`: `mcp` (the default with `mcp`), `healthcheck` (the default without), or `none`. `timeout` is one request's
+(1s to 2m), `failures` the checks in a row before a restart (1 to 10). Every container also runs with an init
+process (`init: true`, which reaps what a browser leaves behind) and the memory and process limits (`memory`,
+`pids`; 1g and 512 by default), so a leak ends in a restart instead of growing for days. While a module with an MCP
+server is on, the scheduler joins the `modules` network to make the check; it listens on nothing there.
 
 The row has no switch: a module is switched here, in `OWNER_MODULES`, and started by `scripts/stack up`. The apps'
 routes that switch connectors and extensions do not know its id. A module whose id a catalog connector, a platform

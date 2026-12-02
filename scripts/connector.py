@@ -32,6 +32,7 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it
     PUT    /v1/connectors/<id> {on, digest?} | {memory}   off (unsigned) / on (with the installed digest) / memory switch
     DELETE /v1/connectors/<id> ?data=keep|forget   delete one of his own connectors
+    POST   /v1/connectors/<id>/restart  restart one of his own modules (or an extension's service) that stopped answering
     POST   /v1/connectors/<id>/oauth {device, redirect}   the sign-in address to open; POST /v1/connectors/oauth/finish
                                            {state, code, device?} when the service sends the owner back
     POST   /v1/connectors/<id>/token {token}   a pasted token, sealed in the connector vault
@@ -1166,6 +1167,27 @@ class Connector:
                 seen[(parts[0], parts[1])] = (parts[2], parts[3])
         return seen
 
+    def restart_module(self, ident: str) -> dict:
+        """Settings ▸ Connections' Restart: restart the containers of one of his own modules, or of an extension's
+        service, that is on (scripts/liveness.py; it forgets their failures). Nothing else of the stack."""
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", ident or ""):
+            raise Refused(404, "unknown", "No such module")
+        live = _load("suslik_liveness", "scripts/liveness.py")
+        seen = live.containers(self.host.run, proj=self._project())
+        if seen is None:
+            raise Refused(503, "unavailable", "The server's containers can't be read right now")
+        services = live.services_of(seen, ident)
+        if not services:
+            raise Refused(404, "unknown", "Nothing of that name runs on this server")
+        done, why = live.restart(services, "app", call=self.host.run, proj=self._project(),
+                                 path=os.path.join(os.environ.get("MYBOT_STATE_DIR") or os.path.join(
+                                     self.host.settings().get("DATA_DIR", "/nonexistent"), "home", ".local", "state",
+                                     "suslik"), live.STATE_FILE))
+        if not done:
+            raise Refused(502, "restart_failed", f"It was not restarted: {why}")
+        self.log(f"connect: restarted {', '.join(done)}")
+        return {"ok": True, "restarted": done}
+
     def _switch(self, conn: str, on: bool, then, only: str | None = None) -> None:
         ok, message = False, ""
         try:
@@ -2181,6 +2203,8 @@ def make_handler(conn: Connector, token: callable):
 
         def _connectors(self, method: str, rest: list[str]) -> dict:
             """/v1/connectors/...: the registry's routes; bodies are checked here, the registry checks the rest."""
+            if len(rest) == 2 and method == "POST" and rest[1] == "restart":
+                return conn.restart_module(rest[0])
             reg = conn.more.registry
             if method == "GET" and not rest:
                 return conn.with_drive(conn.more.state())

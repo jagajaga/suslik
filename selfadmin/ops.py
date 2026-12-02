@@ -202,7 +202,7 @@ class Ops:
             return self._reply(rid, verb_name, "locked", "Self-administration is locked. Only the owner can unlock it "
                                "(panel, or `scripts/selfadmin unlock` on the host).", "refused_locked")
         try:
-            verb, args, reason = verbs.validate(req, execute.context())
+            verb, args, reason = verbs.validate(req, execute.context(self.host, verb_name))
         except verbs.Invalid as e:
             return self._reply(rid, verb_name, "rejected", str(e), "rejected")
         # Nothing that looks like a credential is stored, shown to the owner or logged: the
@@ -387,7 +387,7 @@ class Ops:
                 return "rejected"
         try:        # the world may have changed while the request waited
             req = {"id": rid, "verb": verb, "args": rec["args"], "reason": rec.get("reason", "")}
-            _, args, _ = verbs.validate(req, execute.context())
+            _, args, _ = verbs.validate(req, execute.context(self.host, verb))
             self.precheck(verb, args, rid, again=True)
         except (verbs.Invalid, Refused) as e:
             self.finish(rec, "failed", False, f"approved, but no longer possible: {e}")

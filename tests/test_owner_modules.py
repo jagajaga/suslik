@@ -215,6 +215,43 @@ def test_every_module_service_has_the_stacks_hardening_and_only_its_own_folder(t
                                                                      "/run/linkedin-token": True}
 
 
+def test_a_module_runs_with_an_init_and_its_limits_so_a_leak_ends_in_a_restart(tmp_path):
+    _, doc = _fragment(tmp_path)
+    svc = doc["services"]["linkedin-mcp"]
+    assert svc["init"] is True and svc["pids_limit"] and svc["mem_limit"]
+
+
+def test_the_scheduler_joins_the_modules_network_alone_to_check_the_mcp_servers(tmp_path):
+    _, doc = _fragment(tmp_path)
+    assert doc["services"]["scheduler"] == {"networks": {"modules": {}}}
+    assert "scheduler" in TAKEN                                   # the stack's own service, not a new one
+
+
+def test_a_module_without_mcp_server_does_not_bring_the_scheduler(tmp_path):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: d.pop("mcp"))
+    m = om.load(str(folder), TAKEN)
+    assert set(om.fragment([m], str(tmp_path / "routes"))["services"]) == {"linkedin-mcp"}
+
+
+@pytest.mark.parametrize("liveness, says", [
+    ({"probe": "sometimes"}, "liveness.probe"),
+    ({"timeout": "10m"}, "liveness.timeout must be between 1s and 2m"),
+    ({"failures": 0}, "liveness.failures"),
+    ({"every": "1m"}, "liveness"),
+])
+def test_a_wrong_liveness_is_refused(tmp_path, liveness, says):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: d.update(liveness=liveness))
+    assert any(says in r for r in _reasons(folder))
+
+
+def test_an_mcp_liveness_needs_an_mcp_server(tmp_path):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: (d.pop("mcp"), d.update(liveness={"probe": "mcp"})))
+    assert "liveness.probe mcp needs an mcp server." in _reasons(folder)
+
+
 def test_a_module_without_egress_is_on_the_internal_network_only(tmp_path):
     folder = _install(tmp_path)
     _edit(folder, lambda d: d["containers"][0].pop("egress"))
@@ -401,7 +438,9 @@ def test_a_logs_condition_reads_the_containers_logs_since_the_last_run(tmp_path)
 def test_no_owner_module_is_in_the_projects_images_or_its_release_lock(tmp_path):
     m, doc = _fragment(tmp_path)
     matrix = pins.build_matrix(ROOT)
-    assert not [i for i in matrix if i["context"].startswith(pins.NOT_OURS) or i["name"] in doc["services"]]
+    mine = {n for n, svc in doc["services"].items() if om.LABEL in (svc.get("labels") or {})}
+    assert mine and not [i for i in matrix if i["context"].startswith(pins.NOT_OURS) or i["name"] in mine]
+    assert set(doc["services"]) - mine == {om.PROXY, om.SCHEDULER}     # the stack's own, only joined to `modules`
     assert not pins.OWN.match(om.IMAGE.format("x"))            # never read as one of the stack's own images
     for name, svc in pins.compose_services(ROOT).items():       # the stack file names no owner module
         assert "suslik-owner" not in (svc.get("image") or "") and not name.startswith(om.PROFILE), name

@@ -100,6 +100,8 @@ function fakeConnector (st = baseState()) {
         state: 'connected', detail: 'Connected: 3 tools', tools: 3, at: Math.floor(Date.now() / 1000) });
     }
     if (/^\/v1\/custom\/[a-z-]+$/.test(p) && opts.method === 'DELETE') return json(200, { ok: true });
+    const rs = p.match(/^\/v1\/connectors\/([a-z-]+)\/restart$/);
+    if (rs && opts.method === 'POST') return rs[1] === 'demo' ? json(200, { ok: true, restarted: ['demo-mcp'] }) : json(404, { error: 'Nothing of that name runs on this server', code: 'unknown' });
     return json(404, { error: 'not found', code: 'not_found' });
   };
   return { fetchImpl, calls, st };
@@ -622,4 +624,19 @@ test('the setup, its checks and the client: owner only; the client is a signed c
     { id: c.id, clientId: id, clientSecret: 'GOCSPX-right', type: 'web', path: 'personal', callback: CALLBACK, by: 'app:Pixel 9' });
   assert.ok(!r.body.includes('GOCSPX') && !logs.join('\n').includes('GOCSPX') && !JSON.stringify(notes).includes('GOCSPX'));
   assert.ok(notes.some((n) => n.title === '🔐 Your Google OAuth client was set'));
+});
+
+test('Restart: the owner restarts one of his modules through the connector; the row says it can be', async () => {
+  const st = baseState();
+  st.more = { connectors: [{ id: 'demo', title: 'Demo', blurb: 'b', reads: 'r', kind: 'form', state: 'failed', detail: 'It stopped answering',
+    accounts: [], multiple: false, steps: [], link: null, fields: [], needsKeys: [], restartable: true }], custom: [], customAvailable: false, customWhy: '' };
+  const { call, tester, fake } = await setup({ st });
+  assert.equal((await call('GET', '/api/v1/connect')).json().more.connectors[0].restartable, true);
+  assert.equal((await call('POST', '/api/v1/connect/demo/restart', undefined, tester)).statusCode, 403);
+  const r = await call('POST', '/api/v1/connect/demo/restart');
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(r.json(), { ok: true, restarted: ['demo-mcp'] });
+  assert.deepEqual(fake.calls.at(-1), { method: 'POST', path: '/v1/connectors/demo/restart', body: {} });
+  assert.equal((await call('POST', '/api/v1/connect/other/restart')).statusCode, 404);
+  assert.equal((await call('POST', '/api/v1/connect/BAD%20ID/restart')).statusCode, 404);
 });

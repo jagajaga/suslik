@@ -1566,3 +1566,36 @@ def test_a_drive_gate_change_recreates_google_actions_and_the_gateway_that_hold_
     conn.drive_route("DELETE", "ext", ["accounts", "home"], {}, {})
     ups = [a for a in host.ran if "up" in a and "--force-recreate" in a]
     assert len(ups) == 1 and ups[0][-1] == "google-actions" and "openclaw-gateway" not in ups[0]
+
+
+# -- Restart (Settings ▸ Connections), scripts/liveness.py ---------------------------------------
+
+def test_restart_restarts_the_containers_of_one_module_only_and_forgets_its_failures(host, conn, tmp_path, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    import urllib.request
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path))
+    rows = [["bot-demo-mcp-1", "running", "Up 2 days", "demo-mcp", "", "demo", "False"],
+            ["bot-demo-mcp-run-1", "running", "Up 1 minute", "demo-mcp", "", "demo", "True"],
+            ["bot-scheduler-1", "running", "Up 2 days", "scheduler", "", "", "False"]]
+    host.answers["ps"] = (0, "".join("\t".join(r) + "\n" for r in rows))
+    (tmp_path / "liveness.json").write_text(json.dumps({"services": {"demo-mcp": {"broken": True, "fails": 3}}}))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def call(path):
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}", method="POST", data=b"{}",
+                                     headers={"authorization": "Bearer t0ken", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        assert call("/v1/connectors/demo/restart") == (200, {"ok": True, "restarted": ["demo-mcp"]})
+        assert [a for a in host.ran if a[:2] == ["docker", "restart"]] == [["docker", "restart", "-t", "20", "bot-demo-mcp-1"]]
+        assert any("label=com.docker.compose.project=bot" in a for a in host.ran[0])
+        assert json.loads((tmp_path / "liveness.json").read_text())["services"]["demo-mcp"]["broken"] is False
+        assert call("/v1/connectors/scheduler/restart")[0] == 404      # the stack's own services are not his modules
+        assert call("/v1/connectors/Bad!/restart")[0] == 404
+    finally:
+        srv.shutdown()
