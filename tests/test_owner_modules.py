@@ -206,7 +206,7 @@ def test_every_module_service_has_the_stacks_hardening_and_only_its_own_folder(t
     assert svc["mem_limit"] == "3g" and svc["pids_limit"] == 1024 and svc["restart"] == "unless-stopped"
     assert svc["networks"] == {"modules": {"aliases": ["linkedin-mcp.modules"]}, "egress": {}}
     assert "ports" not in svc and "privileged" not in svc
-    assert svc["profiles"] == ["owner-linkedin"] and svc["labels"] == {"suslik.owner-module": "linkedin"}
+    assert svc["profiles"] == ["owner-linkedin"] and svc["labels"] == {"suslik.owner-module": "linkedin", "suslik.module-version": "1"}
     assert svc["image"] == "localhost/suslik-owner/linkedin-mcp:local" and svc["pull_policy"] == "never"
     assert svc["build"]["context"] == os.path.join(m.folder, "image")
     for v in svc["volumes"]:
@@ -320,7 +320,7 @@ def test_written_files_are_the_compose_file_and_the_routes_of_whats_on(tmp_path)
     (out / "routes").mkdir(parents=True)
     (out / "routes" / "gone.caddy").write_text("import owner_module gone gone:1 /mcp\n")
     path = om.write([m], str(out))
-    assert json.loads(pathlib.Path(path).read_text())["services"]["linkedin-mcp"]["labels"] == {om.LABEL: "linkedin"}
+    assert json.loads(pathlib.Path(path).read_text())["services"]["linkedin-mcp"]["labels"] == {om.LABEL: "linkedin", om.VERSION_LABEL: "1"}
     assert sorted(os.listdir(out / "routes")) == ["linkedin.caddy"]
 
 

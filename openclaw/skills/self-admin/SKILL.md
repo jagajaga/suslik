@@ -83,6 +83,8 @@ you are restarting it and that the card to approve is on its way. Then try the c
 The stack also restarts a hung module by itself after a few failed checks (at most three times an hour), but do not
 wait for that. Never tell the owner you cannot restart it, that it "needs a restart on the server", or that they
 must restart it themselves.
+For anything more about one of the owner's own modules (why it hangs, its resources, its settings, an update,
+a patch, a rollback) use the module-doctor skill: `module.diagnose <module>` first.
 
 ## 2. Ask for the smallest change that fixes it
 

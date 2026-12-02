@@ -143,6 +143,8 @@ def context(host: Host | None = None, verb: str = "") -> dict:
     services = [s for s in verbs.SERVICES_RESTARTABLE if s != "google-actions" or layout() == "hardened"]
     if verb == "restart":
         services += module_services(host)
+    from . import modcare
+    owner_modules = modcare.modules(host) if verb in modcare.VERBS_OF_MODULES and verb != "module.update" else []
     try:
         labels = list(store.settings.get_map("GMAIL_ACCOUNTS"))
     except ValueError:
@@ -150,7 +152,7 @@ def context(host: Host | None = None, verb: str = "") -> dict:
     return {"jobs": sorted(runnable_jobs()), "services": services, "modules": list(verbs.MODULES_SWITCHABLE),
             "skills": skills(), "settings": sorted(verbs.SETTINGS), "policy_keys": sorted(verbs.POLICY),
             "update_components": list(verbs.UPDATE_COMPONENTS), "google_labels": labels,
-            "secret_keys": secret_keys()}
+            "secret_keys": secret_keys(), "owner_modules": owner_modules}
 
 
 def panel_url() -> str:
@@ -765,6 +767,9 @@ def do_undo(ops, rid: str):
     elif kind == "code":
         from . import codeprop
         codeprop.revert(ops, undo)
+    elif kind == "module-care":
+        from . import modcare
+        modcare.undo(ops, undo)
     else:
         raise Refused("unknown undo record")
     undo["undone"] = int(ops.now())
@@ -773,8 +778,8 @@ def do_undo(ops, rid: str):
 
 
 def table() -> dict:
-    from . import codeprop, logins, payments, selfupdate
-    return {**logins.TABLE, **payments.TABLE, **selfupdate.TABLE,
+    from . import codeprop, logins, modcare, payments, selfupdate
+    return {**logins.TABLE, **payments.TABLE, **selfupdate.TABLE, **modcare.TABLE,
         "status": v_status, "health": v_health, "logs": v_logs, "config.show": v_config, "updates": v_updates,
         "backup.status": v_backup, "explain": v_explain, "grants": v_grants, "pending": v_pending, "audit": v_audit,
         "lock": v_lock, "grant.revoke": v_grant_revoke, "cancel": v_cancel,

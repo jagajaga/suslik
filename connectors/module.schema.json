@@ -60,6 +60,8 @@
         "pids": {"type": "integer", "minimum": 16, "maximum": 4096},
         "readOnly": {"description": "true: the container's own files are read-only (its mounts and /tmp are not).", "type": "boolean"},
         "healthcheck": {"$ref": "#/$defs/command"},
+        "doctor": {"description": "A read-only self-check the assistant may run in this container when the owner asks what is wrong (docker exec, 30 s; its output is redacted and shown to him). It must change nothing.", "$ref": "#/$defs/command"},
+        "test": {"description": "The container's tests, run in a candidate image before a rebuilt or patched version may replace it (no network, read-only, no capability, 10 min).", "$ref": "#/$defs/command"},
         "privileged": {"x-refused": "privileged mode is never given to a module"},
         "network_mode": {"x-refused": "a module sits on the stack's networks only, never the host's or another container's"},
         "networks": {"x-refused": "a module's networks come from the stack: modules, and egress when it says egress"},

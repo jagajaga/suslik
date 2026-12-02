@@ -818,7 +818,7 @@ def test_an_owner_module_is_a_row_every_app_draws_after_the_catalog_with_no_swit
     # the shape the apps already draw: a connector of kind form with no way in, no field, no memory, no key
     assert row["kind"] == "form" and row["auth"] == [] and row["fields"] == [] and row["memory"] is None
     assert row["needsKeys"] == [] and row["needsSignin"] is False and row["source"] == "owner"
-    assert "installed this module on your server yourself" in row["reads"] and "OWNER_MODULES" not in row["reads"]   # plain words in the apps, no setting names
+    assert "You installed this module yourself" in row["reads"] and "ask the assistant" in row["reads"] and "OWNER_MODULES" not in row["reads"]   # plain words in the apps, no setting names
     # read-only: no route switches it
     with pytest.raises(R.Refused) as e:
         reg.set_on("linkedin", False)
@@ -912,3 +912,26 @@ def test_a_module_the_liveness_job_gave_up_on_has_failed_with_restart_and_one_th
     assert row["state"] == "failed" and "Tap Restart" in row["detail"] and row["restartable"] is True
     reg, _ = owner_reg(parts, [module(wanted=False, accepted=False)], RUNNING)
     assert owner_row(reg)["restartable"] is False
+
+
+def test_a_modules_row_carries_its_resources_history_and_waiting_fixes_and_nothing_of_another_module(parts):
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    assert owner_row(reg)["care"] == {"usage": [], "history": [], "pending": []}
+    doc = parts.root.parent / "module-doctor"
+    doc.mkdir()
+    (doc / "usage.json").write_text(json.dumps({
+        "linkedin-mcp": {"container": "linkedin-mcp", "pids": 498, "pidsLimit": 512, "pidsAtStart": 12, "memMb": 900,
+                         "memLimitMb": 1024, "memMbAtStart": 80, "cpuPct": 3.5, "startedAt": "t", "at": 5},
+        "other-mcp": {"container": "other-mcp", "pids": 1}}))
+    (parts.root.parent / "liveness.json").write_text(json.dumps({"services": {}, "history": [
+        {"at": 1, "service": "linkedin-mcp", "event": "restarted", "why": "no answer", "by": "liveness"},
+        {"at": 2, "service": "other-mcp", "event": "restarted", "why": "", "by": "liveness"},
+        {"at": 3, "service": "linkedin-mcp", "event": "settings changed (pids)", "why": "leak", "by": "assistant, approved by the owner"}]}))
+    (doc / "pending.json").write_text(json.dumps({"modules": {"linkedin": [
+        {"id": "a" * 20, "sentence": "restart the module linkedin", "tier": "low", "expires": 9}], "other": [{"id": "b" * 20}]}}))
+    care = owner_row(reg)["care"]
+    assert [u["container"] for u in care["usage"]] == ["linkedin-mcp"] and care["usage"][0]["pidsAtStart"] == 12
+    assert [h["event"] for h in care["history"]] == ["settings changed (pids)",                     # newest first
+                                                      "Restarted automatically: it stopped answering"]
+    assert care["history"][1]["by"] == ""                                       # the job's name is not his word
+    assert care["pending"] == [{"id": "a" * 20, "sentence": "restart the module linkedin", "tier": "low", "expires": 9}]

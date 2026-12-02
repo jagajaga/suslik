@@ -191,6 +191,27 @@ VERBS: dict[str, Verb] = {
                                  "enabled": Arg(r"^(on|off)$", required=False)},
                          say="change the payment settings exactly as the owner just said in chat"),
 }
+# -- the module doctor (selfadmin/modcare.py): the owner's own modules, by their id
+_MOD = Arg(choices="owner_modules")
+VERBS.update({
+    "module.diagnose": Verb("read", {"name": _MOD, "lines": Arg(kind="int", lo=1, hi=300, required=False)},
+                            say="look at what is wrong with the module {name}"),
+    "module.history": Verb("read", {"name": _MOD}, say="show what was done to the module {name}"),
+    "module.restart": Verb("low", {"name": _MOD}, say="restart the module {name}", kind_arg="name"),
+    "module.recreate": Verb("low", {"name": _MOD}, say="recreate the containers of the module {name}", kind_arg="name"),
+    "module.switch": Verb("low", {"name": _MOD, "state": Arg(r"^(on|off)$")}, say="switch the module {name} {state}",
+                          grantable=False),
+    "module.rollback": Verb("low", {"name": _MOD}, say="undo the last change to the module {name}", grantable=False),
+    "module.settings": Verb("high", {"name": _MOD, "container": Arg(NAME),
+                                     "field": Arg(r"^(env\.[A-Z][A-Z0-9_]{0,63}|memory|pids|image)$"),
+                                     "value": Arg(max_len=300)},
+                            say="set {field} of {container} in the module {name} to \"{value}\""),
+    "module.build": Verb("propose", {"name": _MOD, "patch": Arg(kind="text", required=False, max_len=400_000)},
+                         say="build a new version of the module {name} in a sandbox"),
+    "module.update": Verb("high", {"candidate": Arg(r"^[a-f0-9]{12}$")},
+                          say="switch a module to its new version {candidate} (the old one is kept; rolled back by "
+                              "itself if it does not answer)"),
+})
 VERBS.update({
     # -- the gateway updates itself on the owner's word in chat (selfadmin/selfupdate.py)
     "openclaw.update": Verb("owner", {"version": Arg(r"^(latest|\d{4}\.\d{1,2}\.\d{1,3})$", required=False)},

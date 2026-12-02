@@ -157,7 +157,7 @@ def everything_written(tmp_path):
 
 CTX = {"jobs": ["health-summary"], "services": ["graph-tools"], "modules": ["proactive"], "skills": ["gmail"],
        "settings": sorted(verbs.SETTINGS), "policy_keys": sorted(verbs.POLICY), "update_components": ["openclaw"],
-       "google_labels": ["personal"], "secret_keys": ["OPENAI_API_KEY"]}
+       "google_labels": ["personal"], "secret_keys": ["OPENAI_API_KEY"], "owner_modules": ["demo"]}
 EXAMPLES = {
     "status": {}, "health": {}, "config.show": {}, "updates": {}, "backup.status": {}, "grants": {}, "pending": {},
     "audit": {}, "lock": {},
@@ -178,6 +178,11 @@ EXAMPLES = {
     "pay.summary": {"origin": "https://shop.example.com", "merchant": "Axolt", "items": "1 month subscription",
                     "delivery": "Paris, standard", "amount": "79.00", "currency": "EUR"},
     "openclaw.update": {"version": "2026.11.4"}, "openclaw.update.status": {},
+    "module.diagnose": {"name": "demo", "lines": 40}, "module.history": {"name": "demo"},
+    "module.restart": {"name": "demo"}, "module.recreate": {"name": "demo"}, "module.switch": {"name": "demo", "state": "off"},
+    "module.rollback": {"name": "demo"},
+    "module.settings": {"name": "demo", "container": "demo-mcp", "field": "env.LOG_LEVEL", "value": "debug"},
+    "module.build": {"name": "demo", "patch": "diff --git a/src/x b/src/x\n"}, "module.update": {"candidate": "abcdef012345"},
 }
 
 
@@ -265,13 +270,15 @@ def test_a_change_needs_a_reason_and_error_messages_never_echo_values():
 
 def test_tiers_are_what_the_design_says():
     tier = {v: s.tier for v, s in verbs.VERBS.items()}
-    assert {v for v, t in tier.items() if t == "high"} == {"update.apply", "code.apply", "policy.set", "purchase.confirm"}
+    assert {v for v, t in tier.items() if t == "high"} == {"update.apply", "code.apply", "policy.set", "purchase.confirm",
+                                                           "module.settings", "module.update"}
     assert {v for v, t in tier.items() if t == "low"} == {"job.run", "restart", "module.set", "skill.set", "setting.set",
-                                                          "undo", "login"}
+                                                          "undo", "login", "module.restart", "module.recreate",
+                                                          "module.switch", "module.rollback"}
     assert {v for v, t in tier.items() if t == "pay"} == {"pay.summary", "pay.fill", "pay.settings"}
     assert {v for v, t in tier.items() if t == "owner"} == {"openclaw.update"}     # gated by the owner's own words
     for verb in ("update.apply", "code.apply", "policy.set", "undo", "purchase.confirm", "pay.summary", "pay.fill", "pay.settings",
-                 "openclaw.update"):
+                 "openclaw.update", "module.settings", "module.update", "module.switch", "module.rollback"):
         assert verbs.kind_of(verb, EXAMPLES[verb]) is None          # never "always allow"
     assert verbs.kind_of("restart", {"service": "graph-tools"}) == "restart:graph-tools"
     risky = verbs.Verb("high", {"x": verbs.Arg()}, kind_arg="x")

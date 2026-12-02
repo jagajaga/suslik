@@ -989,8 +989,12 @@ Connector (additions) = {
   lastRun: { at, ok, message } | null,
   needsSignin: bool,                              // its sign-in ran out: sign in again
   restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
+  care: Care,                                     // one of the owner's own modules: its page's health, resources, history, fixes waiting (absent: none)
   summary: Summary,                               // built by the server from the definition, never the author's words
   digest: sha256 hex }                            // of the installed definition + script (the catalog's too, so a switched-off Oura can be turned on again): connector.on's argument
+Care = { usage: [{ container, startedAt, pids, pidsLimit, pidsAtStart, memMb, memLimitMb, memMbAtStart, cpuPct, at }],
+         history: [{ at, container, event, why, by }],          // newest first, at most 20 (the liveness job, the module doctor)
+         pending: [{ id, sentence, tier, expires }] }           // the module doctor's requests waiting for the owner: approve them as every self-admin request (secure view, `module` names the module)
 Summary = { fetches: [text], domains: [host], every: text, stores: [text], needs: [{ kind, label }], script: { lines } | null }
 More.proposals = [{ id, title, state: "new" | "update", at }]     // waiting for the owner; "update": a new version of an installed one
 ```

@@ -4,6 +4,7 @@
 
     liveness.py                  check every watched service once; restart the ones that stopped answering
     liveness.py restart SERVICE  restart one watched service now (what the apps' Restart does), and forget its failures
+    liveness.py probe SERVICE    check one watched service once: exit 0 it answers, 1 it does not, 3 not judged now
 
 Watched: the containers of the owner's modules that are on (scripts/owner_modules.py) and the services of the
 extensions (label suslik.extension). A module's MCP container gets a real MCP call: initialize, then tools/list,
@@ -455,6 +456,24 @@ def note(svc: str, by: str, ok: bool = True, err: str = "", *, path: str | None 
                                       "why": "", "grace_until": at + GRACE_S, "last_restart": at}
 
 
+def event(svc: str, what: str, why: str, by: str, *, path: str | None = None,
+          now: Callable[[], float] = time.time) -> None:
+    """Log something done to a service by someone else (the module doctor: scripts/module_doctor.py) in the same
+    history the apps' module page reads."""
+    with _locked(path or state_path()) as state:
+        _log(state, now(), svc, what, why, by)
+
+
+def probe_one(svc: str, *, call: Call = _call, probe: Callable[..., str] = probe_mcp, mods: list | None = None) -> str | None:
+    """One check of one watched service now (the module doctor's after a change): None not judged (not running,
+    still starting, not watched), '' it answers, else why not."""
+    seen = containers(call)
+    if seen is None:
+        return None
+    t = next((t for t in targets(seen, mods) if t.service == svc), None)
+    return None if t is None else check(t, seen.get(svc), probe)
+
+
 def restart(services: list[str], by: str, *, call: Call = _call, path: str | None = None, proj: str | None = None,
             now: Callable[[], float] = time.time) -> tuple[list[str], str]:
     """Restart these services now (the apps' Restart, the assistant's approved request): (restarted, why not).
@@ -486,6 +505,10 @@ def main(argv: list[str]) -> int:
             print(f"liveness: {why}", file=sys.stderr)
             return 1
         return 0
+    if len(argv) == 2 and argv[0] == "probe":
+        why = probe_one(argv[1])
+        print("answers" if why == "" else "not judged now" if why is None else why)
+        return 0 if why == "" else 3 if why is None else 1
     print(__doc__, file=sys.stderr)
     return 2
 

@@ -337,6 +337,7 @@ def _with_extensions(path: str | os.PathLike | None) -> tuple[dict[str, Job], fr
         every, on = base, frozenset()
     every.update(_owner_jobs(frozenset(every), problems))
     every.update(liveness_job(frozenset(every)))
+    every.update(doctor_job(frozenset(every)))
     _report(problems)
     return every, on, problems
 
@@ -351,6 +352,19 @@ def liveness_job(taken: frozenset[str] = frozenset()) -> dict[str, Job]:
         return {}
     return {LIVENESS: _job(LIVENESS, {"module": "core", "every": "2m", "run": ["python3 scripts/liveness.py"],
                                       "timeout": "15m"})}
+
+
+DOCTOR = "module-doctor"
+
+
+def doctor_job(taken: frozenset[str] = frozenset()) -> dict[str, Job]:
+    """The module doctor's hands (scripts/module_doctor.py): records the owner's modules' resource use and does the
+    fixes self-administration queued after his approval. On the host: it builds and retags images and writes the
+    modules' folders, which the stack's Docker proxy and its containers cannot. Every minute, quiet when idle."""
+    if DOCTOR in taken:
+        return {}
+    return {DOCTOR: _job(DOCTOR, {"module": "core", "every": "1m", "run": ["python3 scripts/module_doctor.py work"],
+                                  "timeout": "45m", "runner": "host"})}
 
 
 def _owner_jobs(taken: frozenset[str], problems: list[str]) -> dict[str, Job]:

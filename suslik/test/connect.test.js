@@ -667,3 +667,18 @@ test('a module the liveness job gave up on is one Inbox item with Restart, once 
   assert.equal(told.length, 2, 'long broken before this server saw it: not news');
   assert.equal(notes.length, 0);
 });
+
+test('Module doctor: an owner module row carries its resources, history and the fixes waiting for him, shaped', async () => {
+  const st = baseState();
+  st.more = { connectors: [{ id: 'demo', title: 'Demo', blurb: 'b', reads: 'r', kind: 'form', state: 'failed', detail: 'x',
+    accounts: [], multiple: false, steps: [], link: null, fields: [], needsKeys: [], restartable: true,
+    care: { usage: [{ container: 'demo-mcp', pids: 498, pidsLimit: 512, pidsAtStart: 12, memMb: 900, memLimitMb: 1024, memMbAtStart: 80, cpuPct: 3.5, at: 5, startedAt: 's', secret: 'x' }],
+      history: [{ at: 4, container: 'demo-mcp', event: 'restarted', why: 'no answer', by: 'liveness' }, 'junk'],
+      pending: [{ id: 'abcdef0123456789abcd', sentence: 'restart the module demo', tier: 'low', expires: 9 }, { id: '../x', sentence: 's' }] } }],
+  custom: [], customAvailable: false, customWhy: '' };
+  const { call } = await setup({ st });
+  const care = (await call('GET', '/api/v1/connect')).json().more.connectors[0].care;
+  assert.deepEqual(care.usage, [{ container: 'demo-mcp', startedAt: 's', pids: 498, pidsLimit: 512, pidsAtStart: 12, memMb: 900, memLimitMb: 1024, memMbAtStart: 80, cpuPct: 3.5, at: 5 }]);
+  assert.deepEqual(care.history, [{ at: 4, container: 'demo-mcp', event: 'restarted', why: 'no answer', by: 'liveness' }]);
+  assert.deepEqual(care.pending, [{ id: 'abcdef0123456789abcd', sentence: 'restart the module demo', tier: 'low', expires: 9 }]);
+});

@@ -375,6 +375,22 @@ export function shapeSummary (s) {
   };
 }
 
+const list = (v, n) => (Array.isArray(v) ? v : []).filter((x) => x && typeof x === 'object').slice(0, n);
+
+/** The module page of one of the owner's own modules (the module doctor): resources, history, fixes waiting for him. */
+export function shapeCare (c) {
+  return {
+    usage: list(c.usage, 4).map((u) => ({
+      container: text(u.container, 60), startedAt: text(u.startedAt, 40), pids: num(u.pids), pidsLimit: num(u.pidsLimit),
+      pidsAtStart: num(u.pidsAtStart), memMb: num(u.memMb), memLimitMb: num(u.memLimitMb),
+      memMbAtStart: num(u.memMbAtStart), cpuPct: num(u.cpuPct), at: num(u.at),
+    })),
+    history: list(c.history, 20).map((h) => ({ at: num(h.at), container: text(h.container, 60), event: text(h.event, 80), why: text(h.why, 300), by: text(h.by, 80) })),
+    pending: list(c.pending, 10).filter((p) => /^[a-f0-9]{16,24}$/.test(String(p.id)))
+      .map((p) => ({ id: String(p.id), sentence: text(p.sentence, 300), tier: text(p.tier, 10), expires: num(p.expires) })),
+  };
+}
+
 function shapeRun (r) {
   return r && typeof r === 'object' ? { at: num(r.at), ok: r.ok === true, message: text(r.message, 300) } : null;
 }
@@ -389,6 +405,7 @@ function shapeFramework (c) {
   if (c.lastRun !== undefined) out.lastRun = shapeRun(c.lastRun);
   if (typeof c.needsSignin === 'boolean') out.needsSignin = c.needsSignin;
   if (c.restartable === true) out.restartable = true;
+  if (c.care && typeof c.care === 'object') out.care = shapeCare(c.care);
   if (c.summary) out.summary = shapeSummary(c.summary);
   if (/^[a-f0-9]{64}$/.test(String(c.digest))) out.digest = String(c.digest);
   return out;

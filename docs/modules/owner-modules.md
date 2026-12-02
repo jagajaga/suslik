@@ -138,6 +138,31 @@ The row has no switch: a module is switched here, in `OWNER_MODULES`, and starte
 routes that switch connectors and extensions do not know its id. A module whose id a catalog connector, a platform
 part or a destination has is not listed.
 
+## Module doctor: the assistant finds out and fixes it, with your approval
+
+The assistant's module-doctor skill looks after your modules through self-administration (docs/SELF_ADMIN.md). It
+never gets the Docker socket or your modules' folder.
+
+- **Diagnose** (`module.diagnose <id>`, no approval): each container's state, health, uptime and restarts, its
+  liveness checks, its processes, memory and CPU now, at the start of the run and against its limits, the last log
+  lines and its settings (both redacted), whether an older image is kept, and the output of its own `doctor` command
+  when a container declares one. It answers with plain sentences ("demo-mcp runs 498 processes, close to its limit
+  of 512: a process leak").
+- **Fix**, one approval card each: `module.restart`, `module.recreate`, `module.switch on|off`, `module.rollback`
+  (low); `module.settings <id> <container> <field> <value>` for `env.NAME`, `memory`, `pids` or a pinned `image`,
+  with the diff on the card, and `module.update <candidate>` (high).
+- **Fix the code**: `module.build <id> [patch]` copies the folder (without `state`, its mounts and its key), applies
+  the patch to files of a build context only, builds `localhost/suslik-owner/<container>:cand-<id>` (with no network
+  when patched), runs the container's `test` command with no network, read-only and no capability, and soaks it for
+  60 s (it fails when its processes keep multiplying). Nothing live changes until you approve `module.update`.
+- **Reversible**: before a change the host keeps the image as `:prev`, module.json and every patched file. After a
+  recreate, a settings change or an update the module must run and answer the liveness probe within 3 minutes; a
+  settings change or an update that does not is rolled back by itself.
+- The host job `module-doctor` (scripts/module_doctor.py, on the host, every minute) does the changes self-admin
+  queued and records each container's resource use. Each step is in the module's history in the apps.
+
+A container may declare `"doctor": [...]` (a read-only self-check, 30 s) and `"test": [...]` (its tests).
+
 ## Not Suslik's
 
 - An owner module's code is yours: it is not reviewed, tested or updated by the project. Its upstream's security

@@ -24,7 +24,7 @@ import sys
 import time
 import urllib.request
 
-from . import appops, approval, codeprop, execute, logins, payments, store, verbs
+from . import appops, approval, codeprop, execute, logins, modcare, payments, store, verbs
 from .execute import Host, Refused
 from .redact import Redactor
 
@@ -261,6 +261,8 @@ class Ops:
             codeprop.precheck_apply(args["proposal"], self.now())
         elif verb == "update.apply":
             execute.precheck_update(args)
+        elif verb in modcare.VERBS_OF_MODULES:
+            modcare.precheck(verb, args, self.host)
         elif verb == "undo":
             undo = store.load_json(store.spath("undo", f"{args['id']}.json"), None)
             if not undo or undo.get("undone") or undo.get("kind") == "none":
@@ -287,6 +289,10 @@ class Ops:
         if verb == "code.apply":
             s = codeprop.summary_for_owner(args["proposal"]) or {}
             extra = f" · {s.get('title', '')} · {s.get('diffstat', '')} in {len(s.get('files', {}))} file(s) · tests {s.get('tests', '?')}"
+        if verb in modcare.VERBS_OF_MODULES:
+            line, _ = modcare.card(verb, args, rec["id"], self)
+            if line:
+                lines.append(f"Change: {line[:400]}")
         lines.append(f"Risk: {rec['tier']}{extra}. Expires {time.strftime('%H:%M', time.localtime(rec['expires']))}. "
                      f"Id {rec['id'][:8]}.")
         url = f"{execute.panel_url()}/selfadmin?r={rec['id']}"
@@ -468,6 +474,13 @@ class Ops:
             if rec["verb"] == "code.apply":
                 item["summary"] = codeprop.summary_for_owner(rec["args"]["proposal"])
                 item["diff"] = rec["args"]["proposal"]
+            if rec["verb"] in modcare.VERBS_OF_MODULES:
+                line, diff = modcare.card(rec["verb"], rec["args"], rec["id"], self)
+                item["module"] = modcare.module_of(rec["verb"], rec["args"])
+                if line:
+                    item["summary"] = {"title": line}
+                if diff:
+                    item["diff"] = diff
             pending.append(item)
         try:            # a screenshot stays on the panel only while its request waits
             for name in os.listdir(os.path.join(store.panel_dir(), "shots")):
@@ -483,6 +496,7 @@ class Ops:
             payments.publish(self)
         except Exception as e:          # the payments page must not stop the approval page
             self.audit("-", "host", "error", "", f"payments view: {type(e).__name__}")
+        modcare.publish(pending)
         try:
             appops.publish(self, pending, enabled(), execute.locked())
         except Exception as e:          # nor the phone's view

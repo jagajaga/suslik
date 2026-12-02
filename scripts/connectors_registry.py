@@ -89,8 +89,8 @@ CATALOG_DIR = str(CONNECTORS_DIR / "catalog")
 PLATFORM_DIR = str(CONNECTORS_DIR / "platform")
 DESTINATIONS_DIR = str(CONNECTORS_DIR / "destinations")
 # What the apps say under one of the owner's own modules (owner_entries): why it has no switch there.
-OWNER_READS = ("You installed this module on your server yourself: Suslik neither ships nor updates it. "
-               "You turn it on or off on the server.")
+OWNER_READS = ("You installed this module yourself; Suslik doesn't ship it. You can restart it here, or ask the "
+               "assistant to check it, update it or turn it off.")
 RELOGIN_WAIT_S = 12 * 3600       # how long a module's failed sign-in waits for him (the LinkedIn example's BACKOFF_S)
 
 
@@ -786,8 +786,46 @@ class Registry:
                         "fields": [], "steps": [], "link": None, "needsKeys": [], "source": "owner", "auth": [],
                         "on": m["wanted"], "memory": None, "lastRun": last, "needsSignin": False,
                         # Settings ▸ Connections' Restart (POST /api/v1/connect/<id>/restart): a module that is on
-                        "restartable": bool(m["accepted"] and m["containers"])})
+                        "restartable": bool(m["accepted"] and m["containers"]),
+                        "care": self.care(m)})
         return out
+
+    @staticmethod
+    def said(h: dict) -> dict:
+        """One history entry in the owner's words: what the liveness job did by itself is said plainly, not by the
+        job's name; `by` is empty then."""
+        event, why, by = str(h.get("event", "")), str(h.get("why", "")), str(h.get("by", ""))
+        if by == "liveness":
+            event = {"restarted": "Restarted automatically: it stopped answering",
+                     "restart failed": "An automatic restart failed",
+                     "broken": "Stopped answering; restarting it by itself did not help",
+                     "answers again": "Answers again"}.get(event, event)
+            by = ""
+        elif by == "assistant":                      # selfadmin's approved `restart` (execute._note_restart)
+            by = "the assistant, approved by you"
+        return {"at": h.get("at"), "container": h.get("service"), "event": event[:80], "why": why[:300], "by": by[:80]}
+
+    def care(self, m: dict) -> dict:
+        """The module page's health, resources, history and the fixes waiting for him (the module doctor:
+        scripts/module_doctor.py's usage.json, liveness.json's history, self-admin's pending.json). Facts only: no
+        log line, no setting, no value of his module."""
+        base = Path(self.root).parent
+        names = set(m["containers"])
+        usage = engine_out.read_json(base / "module-doctor" / "usage.json", {})
+        rows = [u for svc, u in sorted(usage.items()) if svc in names and isinstance(u, dict)] if isinstance(usage, dict) else []
+        keys = ("pids", "pidsLimit", "pidsAtStart", "memMb", "memLimitMb", "memMbAtStart", "cpuPct", "at")
+        out_usage = [{"container": str(u.get("container", ""))[:60], "startedAt": str(u.get("startedAt", ""))[:40],
+                      **{k: u[k] for k in keys if isinstance(u.get(k), (int, float)) and not isinstance(u.get(k), bool)}}
+                     for u in rows]
+        state = engine_out.read_json(base / "liveness.json", {})
+        hist = state.get("history") if isinstance(state, dict) else None
+        history = [self.said(h) for h in (hist if isinstance(hist, list) else []) if isinstance(h, dict) and h.get("service") in names]
+        pend = engine_out.read_json(base / "module-doctor" / "pending.json", {})
+        waiting = ((pend.get("modules") or {}).get(m["id"]) if isinstance(pend, dict) else None) or []
+        pending = [{"id": str(p.get("id", ""))[:32], "sentence": str(p.get("sentence", ""))[:300],
+                    "tier": str(p.get("tier", ""))[:10], "expires": p.get("expires") or 0}
+                   for p in waiting if isinstance(p, dict)]
+        return {"usage": out_usage, "history": history[::-1][:20], "pending": pending}
 
     def _liveness(self) -> dict:
         """scripts/liveness.py's record of each watched service ({service: {broken, why, last_restart}})."""
@@ -833,7 +871,7 @@ class Registry:
             rec = live.get(name)
             if isinstance(rec, dict) and rec.get("broken") is True:
                 return "failed", ("It stopped answering, and restarting it by itself did not help. Tap Restart, or "
-                                  "ask the assistant to restart it"), last
+                                  "ask the assistant to restart it."), last
         failed = [(jid, st.get("result")) for jid, st in runs.items() if st and st.get("last_end") and st.get("result") != "success"]
         if failed:
             return "failed", f"Its {failed[0][0]} job did not succeed ({failed[0][1] or 'no result'})", last

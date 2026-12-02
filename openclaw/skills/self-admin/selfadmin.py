@@ -31,14 +31,18 @@ VERBS = {
     "logins.sites": [], "login": ["origin"], "site.logout": ["origin"], "purchase.confirm": [],
     "pay.status": [], "pay.summary": [], "pay.fill": ["ref"], "pay.check": ["ref"], "pay.settings": [],
     "openclaw.update": [], "openclaw.update.status": [],
+    "module.diagnose": ["name"], "module.history": ["name"], "module.restart": ["name"], "module.recreate": ["name"],
+    "module.switch": ["name", "state"], "module.rollback": ["name"],
+    "module.settings": ["name", "container", "field", "value"], "module.build": ["name"], "module.update": ["candidate"],
 }
 OPTIONS = {"logs": ["since", "lines"], "code.propose": ["title", "summary", "patch-file", "file"],
            "purchase.confirm": ["origin", "selector", "button-text", "what", "when", "amount", "currency"],
            "pay.summary": ["origin", "merchant", "items", "delivery", "amount", "currency", "button-text"],
            "pay.settings": ["per-payment", "monthly", "enabled"],
-           "openclaw.update": ["version"]}
+           "openclaw.update": ["version"], "module.diagnose": ["lines"], "module.build": ["patch-file"]}
 NEEDS_REASON = {"job.run", "restart", "module.set", "skill.set", "setting.set", "undo", "update.apply",
-                "code.apply", "policy.set", "login", "purchase.confirm"}
+                "code.apply", "policy.set", "login", "purchase.confirm", "module.restart", "module.recreate",
+                "module.switch", "module.rollback", "module.settings", "module.update"}
 
 
 def fail(message):
@@ -97,7 +101,9 @@ def parse(argv):
         else:
             args[name.replace("-", "_")] = values[0]
     if verb == "code.propose":
-        wait = max(wait, 900.0)                  # the host runs the tests before it answers
+        wait = max(wait, 900.0)
+    if verb == "module.diagnose":
+        wait = max(wait, 120.0)                  # the host reads every container, its log and its own check                  # the host runs the tests before it answers
     if verb in ("login", "purchase.confirm", "pay.summary", "pay.check"):
         wait = max(wait, 120.0)
     if verb in ("openclaw.update", "openclaw.update.status"):

@@ -448,7 +448,8 @@ def view(ops, pending: list[dict]) -> dict:
                     if e.get(k) not in (None, "")} for e in payments.log_entries()[-40:]][::-1]}
     waiting = []
     for item in pending:
-        w = {k: item.get(k) for k in ("id", "verb", "sentence", "reason", "tier", "expires", "digest", "error", "purchase")
+        w = {k: item.get(k) for k in ("id", "verb", "sentence", "reason", "tier", "expires", "digest", "error", "purchase",
+                                      "module")
              if item.get(k) not in (None, "")}
         if item.get("diff"):
             w["summary"] = item.get("summary")

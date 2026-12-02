@@ -127,6 +127,14 @@ Every state-changing execution: pre-check → snapshot for undo → apply → he
 automatic rollback on failure → audit line → result file. A request id is processed once;
 sending the same file again returns the same answer.
 
+### The owner's own modules
+
+`module.diagnose` and `module.history` (read), `module.restart`, `module.recreate`, `module.switch`,
+`module.rollback` (low), `module.settings` and `module.update` (high), `module.build` (propose: a sandboxed build of
+a candidate). They accept only a module the owner installed, never a service of the stack. The changes are done by
+the host job `module-doctor`, at most one waiting task per module and two builds an hour; see
+docs/modules/owner-modules.md "Module doctor".
+
 ## Updating itself on your word
 
 You say "update yourself" (or "обновись", "поставь последнюю версию") in your chat with the

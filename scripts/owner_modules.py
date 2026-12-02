@@ -62,6 +62,7 @@ PROFILE = "owner-"                           # a module's compose profile: owner
 MODULE = "owner:"                            # a module's jobs' `module` in scripts/jobs.py
 JOB = "owner-"                               # a module's job's name: owner-<id>-<job>
 LABEL = "suslik.owner-module"
+VERSION_LABEL, DOCTOR_LABEL, TEST_LABEL = "suslik.module-version", "suslik.doctor", "suslik.test"
 IMAGE = "localhost/suslik-owner/{}:local"    # localhost: a pull of it can never reach a public registry
 NETWORK, EGRESS = "modules", "egress"
 # The name a module's container answers to on `modules` alone. Its plain name is ambiguous for a container that is on
@@ -410,6 +411,12 @@ def service(m: Module, c: dict) -> dict:
         svc["environment"] = {k: _literal(v) for k, v in c["environment"].items()}
     if c.get("mounts"):
         svc["volumes"] = _volumes(m.folder, c["mounts"])
+    # what self-admin's module doctor (selfadmin/modcare.py) reads without the module's folder: its version and its
+    # own self-check and tests, run only by the doctor (docker exec, or a sandboxed candidate)
+    svc["labels"][VERSION_LABEL] = str(m.d["version"])
+    for key, label in (("doctor", DOCTOR_LABEL), ("test", TEST_LABEL)):
+        if c.get(key):
+            svc["labels"][label] = _literal(json.dumps(c[key]))
     if c.get("healthcheck"):
         svc["healthcheck"] = {"test": ["CMD", *map(_literal, c["healthcheck"])], "interval": "60s", "timeout": "10s", "retries": 3,
                               "start_period": "60s"}
