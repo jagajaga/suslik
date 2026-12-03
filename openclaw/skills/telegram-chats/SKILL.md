@@ -42,6 +42,11 @@ python3 $T waiting                                 # chats waiting for his reply
    `skip:<draft>` → `tgreply.py skip --draft <draft>`.
    `send` checks with suslik-gateway that he really tapped Send on the card showing that exact text, and
    refuses otherwise. It sends once, to that chat only, as him (Telegram shows it as his message).
+   **Sending a file** (transcript, PDF, document he asked to send): `tgreply.py draft --chat <chat_id> --file <path>
+   [--text "<caption>"]` (a file in your workspace or received media, ~/.openclaw/workspace or ~/.openclaw/media; never hidden,
+   .env, key or token files; ≤ 50 MB; caption ≤ 1024 chars and the whole card ≤ 600). The card
+   shows the caption and a 📎 line with the file name and size; `send` goes out as sendDocument and refuses if the
+   file changed after the card was shown. Never split a long text into many messages: send it as a file.
 5. `python3 {baseDir}/tgreply.py mark-read --chat <chat_id>` marks a chat read, only when his own latest message explicitly names that chat and asks to mark it read. Never on your own, never several chats at once, never after a summary or draft.
    `tgreply.py connection` shows the bot's rights and what to enable in Telegram (Settings → Business →
    Chatbots) when a reply or mark-read is refused. Telegram lets a business bot reply only in chats with an

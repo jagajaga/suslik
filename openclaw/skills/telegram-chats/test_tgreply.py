@@ -47,12 +47,26 @@ class Fake(http.server.BaseHTTPRequestHandler):
         if not self.path.startswith("/botTESTTOKEN/"):
             return self.reply(401, {"ok": False, "description": "Unauthorized"})
         method = self.path.rsplit("/", 1)[1]
-        params = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        raw = self.rfile.read(int(self.headers["content-length"]))
+        if self.headers.get("content-type", "").startswith("multipart/form-data"):
+            import email.parser, email.policy
+            m = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(b"content-type: " + self.headers["content-type"].encode() + b"\r\n\r\n" + raw)
+            params = {}
+            for part in m.iter_parts():
+                name = part.get_param("name", header="content-disposition")
+                if part.get_filename():
+                    params[name] = {"filename": part.get_filename(), "bytes": part.get_payload(decode=True)}
+                else:
+                    params[name] = part.get_payload(decode=True).decode()
+        else:
+            params = json.loads(raw)
         calls.append((method, params))
         if method == "sendMessage":
             if tg_fail["sendMessage"]:
                 return self.reply(400, {"ok": False, "description": tg_fail["sendMessage"]})
             return self.reply(200, {"ok": True, "result": {"message_id": 777}})
+        if method == "sendDocument":
+            return self.reply(200, {"ok": True, "result": {"message_id": 888}})
         if method == "readBusinessMessage":
             return self.reply(200, {"ok": True, "result": True})
         if method == "getBusinessConnection":
@@ -65,7 +79,7 @@ srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 env = dict(os.environ, SUSLIK_TELEGRAM_BUSINESS_DB=DB, SUSLIK_TELEGRAM_VAULT_DIR=os.path.join(tmp, "novault"), TELEGRAM_BOT_TOKEN="TESTTOKEN",
-           TELEGRAM_API_BASE=base, SUSLIK_CARDS_URL=base, SUSLIK_NOTIFY_TOKEN_FILE=TOKEN_FILE)
+           TELEGRAM_API_BASE=base, SUSLIK_CARDS_URL=base, SUSLIK_NOTIFY_TOKEN_FILE=TOKEN_FILE, SUSLIK_TG_FILE_ROOT=os.path.join(tmp, "workspace"))
 
 chat = lambda uid, name: {"id": uid, "type": "private", "first_name": name}
 user = lambda uid, name: {"id": uid, "is_bot": False, "first_name": name}
@@ -210,6 +224,57 @@ def t_connection_rights():
 def t_no_token_leak():
     for c in calls:
         assert "TESTTOKEN" not in json.dumps(c)
+
+
+def t_file_refused_outside_the_root():
+    ws = os.path.join(tmp, "workspace"); os.makedirs(os.path.join(ws, ".git"), exist_ok=True)
+    refuse = lambda path, why: assert_refused(run("tgreply.py", "draft", "--chat", str(LENA), "--file", path, ok=False), why)
+    state_file = os.path.join(tmp, "state-notes.txt"); open(state_file, "w").write("not for sending\n")
+    refuse(TOKEN_FILE, "a credential outside the workspace")
+    refuse(state_file, "a state-dir file outside the workspace")
+    refuse(os.path.join(ws, "..", "state-notes.txt"), "a .. path out of the workspace")
+    os.symlink(state_file, os.path.join(ws, "innocent.txt")); refuse(os.path.join(ws, "innocent.txt"), "a symlink out of the workspace")
+    os.symlink(tmp, os.path.join(ws, "up")); refuse(os.path.join(ws, "up", "state-notes.txt"), "a symlinked dir out of the workspace")
+    for name in (".keys.env", "flight.env", "id.pem", os.path.join(".git", "config"), "x\nfake line.txt"):
+        open(os.path.join(ws, name), "w").write("k=v\n"); refuse(os.path.join(ws, name), name)
+    open(os.path.join(ws, "empty.txt"), "w").close(); refuse(os.path.join(ws, "empty.txt"), "an empty file")
+    with open(os.path.join(ws, "huge.bin"), "wb") as f:
+        f.truncate(50 * 1024 * 1024 + 1)
+    refuse(os.path.join(ws, "huge.bin"), "over 50 MB")
+    refuse(ws, "a directory")
+    refuse(os.path.join(ws, "nope.txt"), "a missing file")
+    assert not [c for c in calls if c[0] == "sendDocument"]
+
+
+def assert_refused(p, why):
+    assert p.returncode != 0 and not p.stdout.strip(), f"{why}: {p.stdout}"
+
+
+def t_send_file():
+    os.makedirs(os.path.join(tmp, "workspace"), exist_ok=True)
+    f = os.path.join(tmp, "workspace", "notes.txt"); open(f, "w").write("transcript line\n" * 100)
+    d = json.loads(run("tgreply.py", "draft", "--chat", str(LENA), "--text", "the transcript", "--file", f).stdout)
+    did, shown = d["draft"], d["card"]["text"]
+    assert shown == "the transcript\n\n📎 notes.txt (2 KB)", shown
+    card("c_f_bare", did, "the transcript", f"send:{did}")
+    assert run("tgreply.py", "send", "--draft", did, "--card", "c_f_bare", ok=False).returncode == 3, "card without the file line"
+    open(f, "a").write("tampered")
+    card("c_f", did, shown, f"send:{did}")
+    assert run("tgreply.py", "send", "--draft", did, "--card", "c_f", ok=False).returncode == 3, "file changed after the card"
+    d = json.loads(run("tgreply.py", "draft", "--chat", str(LENA), "--text", "the transcript", "--file", f).stdout)
+    did, shown = d["draft"], d["card"]["text"]
+    card("c_f2", did, shown, f"send:{did}")
+    p = run("tgreply.py", "send", "--draft", did, "--card", "c_f2")
+    assert "sent to Lena as the owner (message 888)" in p.stdout, p.stdout
+    m, params = [c for c in calls if c[0] == "sendDocument"][-1]
+    assert params["chat_id"] == str(LENA) and params["business_connection_id"] == "CONN1" and params["caption"] == "the transcript", params
+    assert params["document"]["filename"] == "notes.txt" and params["document"]["bytes"] == open(f, "rb").read()
+    assert run("tgreply.py", "send", "--draft", did, "--card", "c_f2", ok=False).returncode != 0, "sent twice"
+    d = json.loads(run("tgreply.py", "draft", "--chat", str(LENA), "--file", f).stdout)
+    assert d["card"]["text"].startswith("📎 notes.txt"), d["card"]["text"]
+    card("c_f3", d["draft"], d["card"]["text"], f"send:{d['draft']}")
+    run("tgreply.py", "send", "--draft", d["draft"], "--card", "c_f3")
+    assert "caption" not in [c for c in calls if c[0] == "sendDocument"][-1][1]
 
 
 for name, fn in list(globals().items()):

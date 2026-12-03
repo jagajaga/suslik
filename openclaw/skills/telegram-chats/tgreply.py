@@ -3,8 +3,10 @@
 """Reply in the owner's Telegram chats through his Telegram Business connection, only on his tap.
 
   tgreply.py connection                       the connection's rights and what to enable (no content)
-  tgreply.py draft --chat ID (--text T | --text-file F)
+  tgreply.py draft --chat ID (--text T | --text-file F) [--file PATH]
                                               save a draft; prints the suslik_card to show (Send / Edit / Skip)
+                                              --file attaches a document (text = its caption); the card names it
+                                              (only from the workspace or received media)
   tgreply.py send --draft D --card C          send draft D, only if the owner answered card C with "Send"
   tgreply.py skip --draft D                   drop a draft
   tgreply.py mark-read --chat ID              mark the chat read for the owner (only when he asks)
@@ -16,10 +18,12 @@ the answer). One draft is sent at most once. Replies go out as the owner (sendMe
 business_connection_id) to the draft's chat and nowhere else.
 """
 import argparse
+import hashlib
 import json
 import os
 import secrets
 import sqlite3
+import stat
 import sys
 import time
 import urllib.error
@@ -33,6 +37,14 @@ GATEWAY_TOKEN_FILE = os.environ.get("SUSLIK_NOTIFY_TOKEN_FILE") or os.path.join(
 TG_API = os.environ.get("TELEGRAM_API_BASE") or "https://api.telegram.org"
 TG_TEXT_MAX = 4096    # a Telegram message; the owner's edited draft may be longer than the card's text
 CARD_TEXT_MAX = 600   # suslik_card text limit: the whole draft must be visible on the card
+TG_CAPTION_MAX = 1024  # a document caption
+FILE_MAX = 50 * 1024 * 1024  # Bot API upload limit
+# Attachments come only from the agent's own working files and the media it received, never from the rest of the
+# state dir (credentials, openclaw.json, the message stores). SUSLIK_TG_FILE_ROOT: os.pathsep-separated override.
+FILE_ROOTS = [os.path.realpath(r) for r in (os.environ.get("SUSLIK_TG_FILE_ROOT") or
+                                             os.pathsep.join([os.path.join(STATE, "workspace"), os.path.join(STATE, "media")])
+                                             ).split(os.pathsep) if r]
+SECRET_SUFFIXES = (".env", ".key", ".pem", ".p12", ".pfx", ".token", ".sqlite", ".db", ".kdbx")
 REPLY_WINDOW_S = 24 * 3600  # Telegram: can_reply covers chats with an incoming message in the last 24 hours
 
 
@@ -54,20 +66,83 @@ def bot_token():
     return tok
 
 
-def tg(method, **params):
-    req = urllib.request.Request(f"{TG_API}/bot{bot_token()}/{method}", data=json.dumps(params).encode(),
-                                 headers={"content-type": "application/json"})
+def _call(req, timeout):
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            body = json.load(r)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
     except urllib.error.HTTPError as e:
         try:
-            body = json.load(e)
+            return json.load(e)
         except Exception:  # noqa: BLE001
-            body = {"ok": False, "description": f"HTTP {e.code}"}
+            return {"ok": False, "description": f"HTTP {e.code}"}
     except urllib.error.URLError as e:
-        body = {"ok": False, "description": f"network: {e.reason}"}
-    return body
+        return {"ok": False, "description": f"network: {e.reason}"}
+
+
+def tg(method, **params):
+    return _call(urllib.request.Request(f"{TG_API}/bot{bot_token()}/{method}", data=json.dumps(params).encode(),
+                                        headers={"content-type": "application/json"}), 20)
+
+
+def tg_upload(method, field, data, filename, **params):
+    """multipart/form-data call (sendDocument) with the file's bytes, already read and checked."""
+    boundary = "----tgreply" + secrets.token_hex(12)
+    parts = []
+    for k, v in params.items():
+        if v is None:
+            continue
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode())
+    safe = filename.replace('"', "'").replace("\r", " ").replace("\n", " ")
+    parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{safe}"\r\n'
+                  f"Content-Type: application/octet-stream\r\n\r\n").encode())
+    parts.append(data)
+    parts.append(f"\r\n--{boundary}--\r\n".encode())
+    return _call(urllib.request.Request(f"{TG_API}/bot{bot_token()}/{method}", data=b"".join(parts),
+                                        headers={"content-type": f"multipart/form-data; boundary={boundary}"}), 120)
+
+
+def allowed_file(path):
+    """The real path of `path` if it may be attached, else dies. Symlinks are resolved first, so one that leads
+    out of the roots is refused; hidden files/dirs and secret-looking files inside the roots are refused too."""
+    real = os.path.realpath(path)
+    root = next((r for r in FILE_ROOTS if (real + os.sep).startswith(r + os.sep)), None)
+    if root is None or not os.path.isfile(real):
+        die(f"--file must be an existing file under {' or '.join(FILE_ROOTS)}")
+    rel = os.path.relpath(real, root).split(os.sep)
+    if any(c.startswith(".") for c in rel) or real.lower().endswith(SECRET_SUFFIXES):
+        die(f"refused: {os.path.basename(real)} is a hidden or secret-looking file; it is never sent")
+    name = os.path.basename(real)
+    if len(name) > 120 or any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        die("refused: the file name is too long or has control characters; copy it to a plain name first")
+    return real
+
+
+def read_file(path):
+    """The file's bytes, read once (no symlink at the last component, regular file, within the size limit)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as e:
+        die(f"cannot open the file: {e.strerror}")
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            die("not a regular file")
+        data = f.read(FILE_MAX + 1)
+    if not 0 < len(data) <= FILE_MAX:
+        die(f"file is {human_size(len(data))}; Telegram bots can send 1 B to 50 MB")
+    return data
+
+
+def human_size(n):
+    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+
+
+def card_text(d):
+    """What the card shows: the text, plus the attachment line when the draft has a file."""
+    text = d["text"] or ""
+    if d["file_name"]:
+        line = f"📎 {d['file_name']} ({human_size(d['file_size'])})"
+        return f"{text}\n\n{line}" if text else line
+    return text
 
 
 def store():
@@ -85,6 +160,10 @@ def drafts():
     con.execute("""CREATE TABLE IF NOT EXISTS drafts (
         id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, chat_name TEXT, connection_id TEXT NOT NULL, text TEXT NOT NULL,
         state TEXT NOT NULL, card_id TEXT, sent_message_id INTEGER, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+    have = {r[1] for r in con.execute("PRAGMA table_info(drafts)")}
+    for col, typ in (("file_path", "TEXT"), ("file_name", "TEXT"), ("file_sha256", "TEXT"), ("file_size", "INTEGER")):
+        if col not in have:
+            con.execute(f"ALTER TABLE drafts ADD COLUMN {col} {typ}")
     try:
         os.chmod(DRAFTS, 0o600)
     except OSError:
@@ -136,17 +215,26 @@ def cmd_connection(_a):
 def cmd_draft(a):
     text = open(a.text_file, encoding="utf-8").read() if a.text_file else a.text
     text = (text or "").strip()
-    if not text:
+    fpath = fname = fsha = fsize = None
+    if a.file:
+        fpath = allowed_file(a.file)
+        data = read_file(fpath)
+        fsize, fname, fsha = len(data), os.path.basename(fpath), hashlib.sha256(data).hexdigest()
+        if len(text) > TG_CAPTION_MAX:
+            die(f"caption is {len(text)} chars; Telegram allows {TG_CAPTION_MAX}")
+    if not text and not fpath:
         die("empty draft")
-    if len(text) > CARD_TEXT_MAX:
-        die(f"draft is {len(text)} chars; the card shows at most {CARD_TEXT_MAX}, and the owner must see all of it. Shorten it or split it.")
+    shown = card_text({"text": text, "file_name": fname, "file_size": fsize})
+    if len(shown) > CARD_TEXT_MAX:
+        die(f"draft is {len(shown)} chars; the card shows at most {CARD_TEXT_MAX}, and the owner must see all of it. Shorten it or split it.")
     chat_id = int(a.chat)
     conn_id, name, last_in = chat_info(chat_id)
     did = "d_" + secrets.token_hex(5)
     now = int(time.time())
-    drafts().execute("INSERT INTO drafts (id, chat_id, chat_name, connection_id, text, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
-                     (did, chat_id, name, conn_id, text, now, now))
-    card = {"kind": "buttons", "title": f"Reply to {name}?"[:120], "text": text,
+    drafts().execute("INSERT INTO drafts (id, chat_id, chat_name, connection_id, text, state, created_at, updated_at, file_path, file_name, file_sha256, file_size)"
+                     " VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+                     (did, chat_id, name, conn_id, text, now, now, fpath, fname, fsha, fsize))
+    card = {"kind": "buttons", "title": (f"Send file to {name}?" if fpath else f"Reply to {name}?")[:120], "text": shown,
             "options": [{"id": f"send:{did}", "label": "Send", "style": "primary"}, {"id": f"edit:{did}", "label": "Edit"},
                         {"id": f"skip:{did}", "label": "Skip"}]}
     out = {"draft": did, "chat": name, "chat_id": chat_id, "card": card,
@@ -185,7 +273,7 @@ def cmd_send(a):
     want = f"send:{a.draft}"
     if c.get("state") != "answered" or ans.get("action") != "option" or ans.get("option") != want:
         die(f"refused: card {a.card} is not answered with Send for this draft (state={c.get('state')}, answer={ans.get('option') or ans.get('action')})", 3)
-    if (card.get("text") or "").strip() != d["text"] or not any(o.get("id") == want for o in card.get("options") or []):
+    if (card.get("text") or "").strip() != card_text(d).strip() or not any(o.get("id") == want for o in card.get("options") or []):
         die(f"refused: card {a.card} did not show this draft's exact text", 3)
     if d["card_id"] and d["card_id"] != a.card:
         die(f"refused: draft {a.draft} belongs to card {d['card_id']}", 3)
@@ -194,14 +282,29 @@ def cmd_send(a):
     text = d["text"]
     if ans.get("text") is not None:
         edited = str(ans.get("text")).strip()
-        if ans.get("via") != "app" or not edited or len(edited) > TG_TEXT_MAX:
+        if d["file_path"] and edited.endswith(card_text({"text": "", "file_name": d["file_name"], "file_size": d["file_size"]})):
+            edited = edited[: -len(card_text({"text": "", "file_name": d["file_name"], "file_size": d["file_size"]}))].strip()
+        limit = TG_CAPTION_MAX if d["file_path"] else TG_TEXT_MAX
+        if ans.get("via") != "app" or (not edited and not d["file_path"]) or len(edited) > limit:
             die(f"refused: card {a.card} carries an edited text that did not come from the app or is empty or too long", 3)
         text = edited
+    data = None
+    if d["file_path"]:
+        # The bytes sent are the bytes hashed here: read once, so the file cannot change between check and upload.
+        if not os.path.isfile(d["file_path"]) or allowed_file(d["file_path"]) != d["file_path"]:
+            die(f"refused: the file {d['file_name']} moved or is gone since the card was shown; make a new draft", 3)
+        data = read_file(d["file_path"])
+        if hashlib.sha256(data).hexdigest() != d["file_sha256"]:
+            die(f"refused: the file {d['file_name']} changed since the card was shown; make a new draft", 3)
     now = int(time.time())
     won = db.execute("UPDATE drafts SET state = 'sending', card_id = ?, updated_at = ? WHERE id = ? AND state IN ('draft', 'failed')", (a.card, now, a.draft)).rowcount
     if not won:
         die(f"draft {a.draft} is already being sent")
-    r = tg("sendMessage", chat_id=d["chat_id"], text=text, business_connection_id=d["connection_id"])
+    if d["file_path"]:
+        r = tg_upload("sendDocument", "document", data, d["file_name"], chat_id=d["chat_id"],
+                      business_connection_id=d["connection_id"], caption=text or None)
+    else:
+        r = tg("sendMessage", chat_id=d["chat_id"], text=text, business_connection_id=d["connection_id"])
     if r.get("ok"):
         db.execute("UPDATE drafts SET state = 'sent', sent_message_id = ?, error = NULL, updated_at = ? WHERE id = ?", (r["result"]["message_id"], int(time.time()), a.draft))
         print(f"sent to {d['chat_name']} as the owner (message {r['result']['message_id']})")
@@ -230,8 +333,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("connection")
-    s = sub.add_parser("draft"); s.add_argument("--chat", required=True); g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--text"); g.add_argument("--text-file")
+    s = sub.add_parser("draft"); s.add_argument("--chat", required=True); g = s.add_mutually_exclusive_group(required=False)
+    g.add_argument("--text"); g.add_argument("--text-file"); s.add_argument("--file")
     s = sub.add_parser("send"); s.add_argument("--draft", required=True); s.add_argument("--card", required=True)
     s = sub.add_parser("skip"); s.add_argument("--draft", required=True)
     s = sub.add_parser("mark-read"); s.add_argument("--chat", required=True)
