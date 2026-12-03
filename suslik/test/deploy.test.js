@@ -70,6 +70,7 @@ case "$*" in
   *src=*/missing*) exit 1 ;;
   ps\\ *) printf '%s' '${holders}'; [ -n '${holders}' ] && echo ;;
   *meetings.token*) cat > '${stdin}' ;;
+  run\\ --rm\\ -i\\ *) cat > /dev/null ;;
 esac
 exit 0
 `, { mode: 0o755 });
