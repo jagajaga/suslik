@@ -15,7 +15,9 @@ State lives in data/fireflies.json:
              later polls list only newer meetings.
 
 A meeting is skipped when it is shorter than FIREFLIES_MIN_MINUTES, or when an existing recording (phone or
-another Fireflies import) overlaps it by at least half of the shorter of the two. It waits (and is looked at
+another Fireflies import) overlaps it by at least half of the shorter of the two. A Live session (the Mac app,
+words only) never makes it skip: the import becomes the meeting and the Live notes are merged into it
+(merge.py). Meetings skipped for a Live session before that rule are imported again by the next poll. It waits (and is looked at
 again next poll) while it has no audio yet, until FIREFLIES_GRACE_MIN after it ended (the phone copy of an
 in-person meeting usually arrives by then and wins), and while a phone upload near that time is still
 undated. A phone recording that arrives after its meeting was imported from Fireflies is processed as usual:
@@ -50,12 +52,12 @@ import httpx
 
 from .config import Settings
 from .jobs import ACTIVE, JobStore, _epoch
+from .merge import OVERLAP, is_live, job_span, overlap
 
 log = logging.getLogger("suslik.meetings.fireflies")
 
 API_URL = "https://api.fireflies.ai/graphql"
 PAGE = 50                     # the API's maximum per transcripts query
-OVERLAP = 0.5                 # share of the shorter meeting that makes two recordings the same meeting
 SETTLE_MARGIN_S = 2 * 86400   # meetings this recent are listed again (Fireflies may publish them late)
 NEAR_S = 86400                # an undated phone upload this close to a meeting may be that meeting
 MAX_FAILURES = 5              # downloads that keep failing are given up (recorded as skipped)
@@ -174,25 +176,6 @@ def meeting_start(t: dict) -> datetime | None:
         return None
 
 
-def overlap(a: tuple[float, float], b: tuple[float, float]) -> float:
-    """Shared time as a share of the shorter range."""
-    shared = min(a[1], b[1]) - max(a[0], b[0])
-    shorter = min(a[1] - a[0], b[1] - b[0])
-    return max(shared, 0.0) / shorter if shorter > 0 else 0.0
-
-
-def job_span(meta: dict) -> tuple[float, float] | None:
-    """(start, end) epoch seconds of an existing recording, when known."""
-    ff = meta.get("fireflies") or {}
-    duration = float(meta.get("duration_s") or ff.get("duration_s") or 0)
-    start = _epoch(meta.get("meeting_utc"))
-    if start is None and ff:
-        start = _epoch(meta.get("recorded_at"))  # an import's recorded_at is the meeting's start
-    if start is None or duration <= 0:
-        return None
-    return start, start + duration
-
-
 class Importer:
     def __init__(self, store: JobStore, settings: Settings, client: Client, now=time.time):
         self.store, self.settings, self.client, self.now = store, settings, client, now
@@ -239,9 +222,9 @@ class Importer:
             if not meta:
                 continue
             span = job_span(meta)
-            if span is not None:
+            if span is not None and not is_live(meta):
                 spans.append((span, meta["id"]))
-            elif meta.get("status") in ACTIVE and not meta.get("fireflies"):
+            elif meta.get("status") in ACTIVE and not meta.get("fireflies") and not is_live(meta):
                 undated.append(_epoch(meta.get("recorded_at")) or float(meta.get("received_at") or 0))
         return spans, undated
 
@@ -297,9 +280,25 @@ class Importer:
         with self.locked():
             return self._poll()
 
+    def heal(self, state: dict) -> list[str]:
+        """Meetings once skipped because a Live session covered them: forget the skip so they are imported
+        (and merged with the Live notes). The settled window is reset so they are listed again."""
+        healed = []
+        for fid, info in list(state["skipped"].items()):
+            job = self.store.read(info.get("job") or "") if info.get("reason") == "overlap" else None
+            if job and is_live(job):
+                del state["skipped"][fid]
+                healed.append(fid)
+                log.info("fireflies: %s was skipped for Live session %s; importing it to merge the two", fid,
+                         job["id"])
+        if healed:
+            state.pop("settled", None)
+        return healed
+
     def _poll(self) -> dict:
         state = self.load()
         since = self.since(state)
+        self.heal(state)
         settled = state.get("settled") or {}
         start_from = since
         if settled.get("since") == since.isoformat() and settled.get("before"):
@@ -377,6 +376,7 @@ class Importer:
             state = self.load()
             if fid in state["imported"] and (meta := self.store.read(state["imported"][fid])):
                 return {"job": meta["id"], "created": False}
+            self.heal(state)
             t = self.client.transcript(fid)
             if not t:
                 raise FirefliesError(f"no Fireflies transcript {fid}")

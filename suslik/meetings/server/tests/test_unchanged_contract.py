@@ -61,6 +61,7 @@ HEAD /v1/uploads/{sha}
 PATCH /v1/uploads/{sha}
 DELETE /v1/uploads/{sha}
 GET /v1/recordings
+GET /v1/fireflies/skipped
 GET /v1/recordings/sha/{sha}
 GET /v1/recordings/{job_id}
 GET /v1/voices/tasks

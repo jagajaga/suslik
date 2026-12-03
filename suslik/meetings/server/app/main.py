@@ -27,8 +27,13 @@ POST /v1/transcripts           a meeting from a live transcript (the Suslik Mac 
 GET  /v1/calendar/current?at=  {event: {title, start, end, location, attendees [{name, email}]} | null, upcoming: [...]}:
                                the event in progress at `at` (ISO-8601 with offset; default now) or starting within
                                10 min, and those starting within 2 h (calendar-upcoming.jsonl, the bot's hourly export)
+                               A Live session merged into a recording of the same call (merge.py) is left out; the
+                               recording has "merged_live" [ids] and "notice" "Merged with your Live notes"
+GET  /v1/fireflies/skipped     Fireflies meetings not imported, newest first: {id, title, reason short|overlap|
+                               download failed, job (the recording that covers it), minutes, at}
 GET  /v1/recordings/{id}       job status
-GET  /v1/recordings/{id}/detail  summary, speakers and full transcript of a processed meeting
+GET  /v1/recordings/{id}/detail  summary, speakers and full transcript of a processed meeting; "live_notes"
+                               [{id, status, title, summary}]: the Live sessions merged into it
 GET  /v1/recordings/{id}/audio   the meeting audio (supports HTTP Range, for in-app playback); 404 for a live
                                transcript (the detail's "audio" is null then)
 GET  /v1/voices                every voice the bank knows (named, owner, anonymous)
@@ -119,7 +124,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
-from . import (asking, discuss, fireflies, groups, live, match, resumable, speakers, speedtest, suggest, vault,
+from . import (asking, discuss, fireflies, groups, live, match, merge, resumable, speakers, speedtest, suggest, vault,
                voice_tasks, voices)
 from .people import KINDS, NOT_PERSON_KINDS, VERDICTS, Unavailable
 
@@ -171,6 +176,11 @@ def public_job(meta: dict) -> dict:
     out["source"] = meta.get("source") or "phone"
     if meta.get("emoji"):
         out["emoji"] = meta["emoji"]  # what the meeting was about (looks.py); the apps show 🎙 without it
+    if meta.get("merged_live"):  # the same call's Live session(s) are part of this meeting (merge.py)
+        out["merged_live"] = list(meta["merged_live"])
+        out["notice"] = merge.MERGED_NOTICE
+    if meta.get("merged_into"):
+        out["merged_into"] = meta["merged_into"]
     return out
 
 
@@ -548,11 +558,37 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
 
     @app.get("/v1/recordings", dependencies=[Depends(auth)])
     def recent(limit: int = 50, person: str | None = None):
-        rows = [recording_row(m) for m in store.recent(max(1, min(limit, 5000)))]
+        rows = [recording_row(m) for m in store.recent(max(1, min(limit, 5000))) if not merge.hidden(store, m)]
         if person:
             pid = deps.bank.resolve_id(person) if deps.bank else person
             rows = [r for r in rows if any(p["person"] == pid for p in r.get("participants", []))]
         return {"recordings": rows}
+
+    @app.get("/v1/fireflies/skipped", dependencies=[Depends(auth)])
+    def fireflies_skipped(limit: int = 50):
+        """Fireflies meetings the importer did not import, and why (never silent)."""
+        p = settings.data_dir / "fireflies.json"
+        skipped = (json.loads(p.read_text()) if p.exists() else {}).get("skipped") or {}
+        rows = [{"id": fid, "title": i.get("title"), "reason": i.get("reason"), "job": i.get("job"),
+                 "minutes": i.get("minutes"), "at": i.get("at")} for fid, i in skipped.items()]
+        rows.sort(key=lambda r: -(r["at"] or 0))
+        return {"skipped": rows[:max(1, min(limit, 1000))]}
+
+    def live_notes(meta: dict) -> list[dict]:
+        """The Live sessions merged into this meeting: their id (its own detail still opens), title and the
+        summary the owner's Mac made (his notes)."""
+        out = []
+        for lid in meta.get("merged_live") or []:
+            lm = store.read(lid)
+            if not lm:
+                continue
+            p = store.dir(lid) / "summary.json"
+            vp = store.dir(lid) / "vault.json"
+            out.append({"id": lid, "status": lm.get("status"),
+                        "title": (json.loads(vp.read_text()).get("title") if vp.exists() else None)
+                        or (lm.get("live") or {}).get("title"),
+                        "summary": json.loads(p.read_text()) if p.exists() else None})
+        return out
 
     @app.get("/v1/recordings/sha/{sha}", dependencies=[Depends(auth)])
     def by_sha(sha: str):
@@ -779,6 +815,7 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             "line_suggestions": suggestion_view(v, names), "matching": matching,
             "audio": f"/v1/recordings/{job_id}/audio" if vault.audio_of(placed) else None,
             "note": Path(placed["note"]).name,
+            "live_notes": live_notes(meta),
         }
 
     def match_inputs(meta: dict, summary: dict, people: list[dict]):

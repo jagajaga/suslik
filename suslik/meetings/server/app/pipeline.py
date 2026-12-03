@@ -25,6 +25,7 @@ from typing import Callable
 from . import asking, context, llm, looks, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
 from .config import Settings
 from .jobs import JobStore
+from .merge import link_new as link_live
 from .telegram import Telegram, shrink_audio
 from .transcript import build_turns, duration_label, render_plain, speaker_ids
 
@@ -258,6 +259,10 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
                  embedded_end=embedded.isoformat() if embedded else None,
                  place=place_dict(place) or event_place(event), calendar=event, calendar_checked=time.time(),
                  calendar_version=CALENDAR_MATCH_VERSION)
+    try:  # a Live session and a recording of the same call: one meeting (merge.py)
+        link_live(store, job_id)
+    except Exception:  # noqa: BLE001 - linking is a bonus; the meeting itself must go on
+        log.exception("linking %s with a Live session failed", job_id)
     meta = store.read(job_id)
 
     # 1b. Voices: merge Scribe speakers that are one voice, then link every speaker to a known person
