@@ -295,7 +295,7 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             key, value = prefix + label.upper(), None
         else:
             key = str(a.get("key") or "")
-            value = a.get("value") if op == "secret.set" else None
+            value = secret_formats.normalise(key, a.get("value")) if op == "secret.set" else None
             if op == "secret.set" and key.startswith("GOOGLE_REFRESH_TOKEN_"):
                 raise ValueError("a Google account's token is made by signing in with Google (Connect / Re-login)")
             if not KEY_RE.match(key) or (key not in _schema_keys() and not SLACK_KEY_RE.match(key)):

@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import secrets as pysecrets
+import re
 import stat
 import sys
 import threading
@@ -426,3 +427,87 @@ def test_refresh_adds_hints_and_makes_the_api_token_once(tmp_path, monkeypatch):
     assert (data / "internal-api.token").read_text().strip() == token
     refresh.ensure_api_token(str(data), str(tmp_path / "no-gateway"))            # no gateway here: nothing else
     assert secret_formats.kind("SLACK_CLIENT_ID_X") == "slack_client_id" and not secret_formats.restarts_assistant("TEST_DUMMY_A")
+
+
+# ----------------------------------------------------------------------------- each WhatsApp phone's own key
+
+WA_NUMBERS = "4915100000001 4915100000042 4915100000077"
+WA_KEY = "1234 " * 16
+
+
+def test_refresh_lists_each_further_whatsapp_phone_after_the_first_with_its_label(tmp_path, monkeypatch):
+    """On a server with the web panel the apps list what refresh writes, never the connector's catalog: each phone after
+    the first in WHATSAPP_NUMBERS has its own key there, named by its last four digits only (2026-12-03: missing)."""
+    refresh = _load("scripts/refresh-secrets-status.py", "refresh_wa")
+    (tmp_path / "secrets.template.env").write_text("# the agent key\nANTHROPIC_API_KEY=\n\n# MODULE whatsapp — the key\n"
+                                                   "WHATSAPP_DECRYPTION_KEY=\n\n# bot\nTELEGRAM_BOT_TOKEN=\n")
+    (tmp_path / "secrets.env").write_text("WHATSAPP_DECRYPTION_KEY_4915100000077=" + "7" * 64 + "\n")
+    for name, value in (("TEMPLATE", "secrets.template.env"), ("SECRETS", "secrets.env"), ("DATA", "panel")):
+        monkeypatch.setattr(refresh, name, str(tmp_path / value))
+    monkeypatch.setattr(refresh, "required_keys", lambda: {})
+    monkeypatch.setattr(refresh, "whatsapp_numbers", lambda: WA_NUMBERS)
+    monkeypatch.setattr(refresh, "ensure_api_token", lambda *a: None)
+    refresh.main()
+    schema = json.loads((tmp_path / "panel" / "schema.json").read_text())
+    status = json.loads((tmp_path / "panel" / "status.json").read_text())
+    assert list(schema) == ["ANTHROPIC_API_KEY", "WHATSAPP_DECRYPTION_KEY", "WHATSAPP_DECRYPTION_KEY_4915100000042",
+                            "WHATSAPP_DECRYPTION_KEY_4915100000077", "TELEGRAM_BOT_TOKEN"]
+    assert schema["WHATSAPP_DECRYPTION_KEY"]["label"] == "WhatsApp backup key"
+    for last4 in ("0042", "0077"):
+        meta = schema[f"WHATSAPP_DECRYPTION_KEY_491510000{last4}"]
+        assert meta["label"] == f"WhatsApp backup key (+{last4})" and meta["kind"] == "secret"
+        assert meta["format"]["pattern"] and re.match(meta["format"]["pattern"], WA_KEY)
+        assert "4915100" not in meta["label"] + meta["description"]          # never the whole number
+    assert status["WHATSAPP_DECRYPTION_KEY_4915100000077"] == {"set": True, "preview": "7777"}
+    assert status["WHATSAPP_DECRYPTION_KEY_4915100000042"]["set"] is False
+    monkeypatch.setattr(refresh, "whatsapp_numbers", lambda: "")               # one phone: no further key
+    refresh.main()
+    assert "WHATSAPP_DECRYPTION_KEY_4915100000042" not in json.loads((tmp_path / "panel" / "schema.json").read_text())
+
+
+def test_the_panel_hands_the_label_to_the_gateway(api):
+    _, base, data = api
+    schema = json.loads((data / "schema.json").read_text())
+    schema["WHATSAPP_DECRYPTION_KEY_4915100000042"] = {"label": "WhatsApp backup key (+0042)", "description": "d"}
+    (data / "schema.json").write_text(json.dumps(schema))
+    keys = {s["key"]: s for s in call(base, "/internal/v1/secrets")[1]["secrets"]}
+    assert keys["WHATSAPP_DECRYPTION_KEY_4915100000042"]["label"] == "WhatsApp backup key (+0042)"
+    assert keys["ANTHROPIC_API_KEY"]["label"] == ""
+
+
+def test_a_further_phones_key_is_set_from_the_app_in_whatsapps_groups_of_four(app, applier, tmp_path):
+    key = "WHATSAPP_DECRYPTION_KEY_4915100000042"
+    (tmp_path / "panel" / "schema.json").write_text(json.dumps({key: {"label": "WhatsApp backup key (+0042)"}}))
+    rid, res = panel_send(app, "secret.set", {"key": key, "value": "1234 5678"})
+    assert not res["ok"] and "64 digits" in res["message"] and "(+0042)" in res["message"], res
+    rid, res = panel_send(app, "secret.set", {"key": key, "value": WA_KEY})
+    assert res["ok"], res
+    applier.main()
+    assert apply_state(rid)["state"] == "applied"
+    assert f"{key}={'1234' * 16}" in (tmp_path / "secrets.env").read_text()
+
+
+def test_whatsapp_keys_are_64_digits():
+    assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 64) == ""
+    assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", WA_KEY) == ""
+    assert "64 digits" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 63)
+    assert "64 digits" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", "a" * 64)
+    assert secret_formats.normalise("WHATSAPP_DECRYPTION_KEY_4915100000042", WA_KEY) == "1234" * 16
+    assert secret_formats.normalise("OPENAI_API_KEY", "a b") == "a b"
+    assert secret_formats.whatsapp_number_keys("4915100000001 4915100000001 12 4915100000042") == {
+        "WHATSAPP_DECRYPTION_KEY_4915100000042": "WhatsApp backup key (+0042)"}
+
+
+def test_every_install_refreshes_the_panels_list_only_where_the_panel_is_set_up(tmp_path):
+    init = _load("scripts/stack-init.py", "stack_init_wa")
+    runs = []
+
+    class Done:
+        returncode = 0
+    run = lambda argv, **kw: runs.append((argv, kw["env"]["PANEL_DATA"])) or Done()   # noqa: E731
+    assert init.refresh_panel(str(tmp_path), run=run) is False and runs == []          # no panel here
+    (tmp_path / "internal-api.token").write_text("t" * 43)
+    assert init.refresh_panel(str(tmp_path), run=run) is True
+    assert runs[0][0][-1].endswith("scripts/refresh-secrets-status.py") and runs[0][1] == str(tmp_path)
+    Done.returncode = 1
+    assert init.refresh_panel(str(tmp_path), run=run) is False

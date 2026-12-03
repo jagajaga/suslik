@@ -107,6 +107,42 @@ def ensure_api_token(data: str, gateway_keys: str) -> None:
     os.replace(copy + ".tmp", copy)
 
 
+def whatsapp_numbers() -> str:
+    """WHATSAPP_NUMBERS of this installation ("" when the settings cannot be read)."""
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "config"))
+        import instance_settings
+        return instance_settings.get("WHATSAPP_NUMBERS")
+    except Exception as e:  # noqa: BLE001 — the panel still works without the further phones
+        print(f"warn: cannot read WHATSAPP_NUMBERS ({e.__class__.__name__})", file=sys.stderr)
+        return ""
+
+
+def with_whatsapp_phones(schema: dict, numbers: str) -> dict:
+    """`schema` with each further phone's backup key (WHATSAPP_DECRYPTION_KEY_<number>) right after the first phone's,
+    labelled by the phone's last four digits, so the apps and the panel list one key per phone in WHATSAPP_NUMBERS.
+    The apps used to get these from the connector's catalog only, which a server with this panel never asks."""
+    from selfadmin import secret_formats as sf
+    phones = sf.whatsapp_number_keys(numbers)
+    out: dict = {}
+    for k, meta in schema.items():
+        if k in phones:
+            continue
+        out[k] = meta
+        if k == sf.WA_KEY:
+            for extra in phones:
+                out[extra] = schema.get(extra) or {"required": False}
+    for extra in phones:                              # no first phone's key in the template: at the end
+        out.setdefault(extra, schema.get(extra) or {"required": False})
+    for k, meta in out.items():
+        if sf.is_whatsapp_key(k):
+            meta["label"] = sf.whatsapp_label(k)
+            if sf.WA_NUMBER_KEY.match(k):
+                meta["description"] = (f"The 64 digits that unlock the WhatsApp backup of the phone ending in "
+                                       f"{k[-4:]}")
+    return out
+
+
 def required_keys() -> dict[str, str]:
     """{KEY: why} this installation needs: its AI provider's key and what its switched-on modules need
     (scripts/installer.py required_secrets). {} when the settings cannot be read (nothing is marked)."""
@@ -162,6 +198,7 @@ def main() -> None:
     # What the panel and the apps show next to each field (selfadmin/secret_formats.py).
     sys.path.insert(0, ROOT)
     from selfadmin import secret_formats
+    schema = with_whatsapp_phones(schema, whatsapp_numbers())
     for k, meta in schema.items():
         meta.update(kind=secret_formats.kind(k), restarts=secret_formats.restarts_assistant(k),
                     format=secret_formats.hint(k))

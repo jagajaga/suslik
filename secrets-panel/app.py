@@ -1140,7 +1140,8 @@ def api_secrets() -> dict:
         st, meta = status.get(k) or {}, schema.get(k) or {}
         fmt = meta.get("format") if isinstance(meta.get("format"), dict) else {}
         secrets.append({
-            "key": k, "description": str(meta.get("description") or ""), "required": bool(meta.get("required")),
+            "key": k, "label": str(meta.get("label") or ""),
+            "description": str(meta.get("description") or ""), "required": bool(meta.get("required")),
             "set": bool(st.get("set")), "last4": str(st.get("preview") or "") or None,
             "kind": str(meta.get("kind") or _kind(k)), "restartsAssistant": bool(meta.get("restarts", True)),
             "format": {"hint": str(fmt.get("hint") or ""), "pattern": str(fmt.get("pattern") or "")},

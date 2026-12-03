@@ -28,9 +28,45 @@ def _slack_token_kind(value: str) -> str:
     return _SLACK_KIND.get(m.group(1), _SLACK_OTHER) if m else ""
 
 
+# WhatsApp: the first phone's backup key, and each further phone's in WHATSAPP_NUMBERS by its number
+# (whatsapp-importer/import.sh reads WHATSAPP_DECRYPTION_KEY_<number>). 64 digits, which WhatsApp shows in
+# groups of four: the spaces are dropped where the key is saved (normalise).
+WA_KEY = "WHATSAPP_DECRYPTION_KEY"
+WA_NUMBER_KEY = re.compile(r"^WHATSAPP_DECRYPTION_KEY_([0-9]{7,15})$")
+WA_LABEL = "WhatsApp backup key"
+
+
+def is_whatsapp_key(key: str) -> bool:
+    return key == WA_KEY or bool(WA_NUMBER_KEY.match(key))
+
+
+def whatsapp_number_keys(numbers: str) -> dict[str, str]:
+    """{WHATSAPP_DECRYPTION_KEY_<number>: label} for each phone after the first in WHATSAPP_NUMBERS (space-separated),
+    in its order. The label names the phone by its last four digits only (scripts/connector.py wa_number_keys)."""
+    nums = str(numbers or "").split()
+    first = nums[0] if nums else ""
+    return {f"{WA_KEY}_{n}": whatsapp_label(f"{WA_KEY}_{n}") for n in nums[1:]
+            if n != first and re.fullmatch(r"[0-9]{7,15}", n)}
+
+
+def whatsapp_label(key: str) -> str:
+    m = WA_NUMBER_KEY.match(key)
+    return f"{WA_LABEL} (+{m.group(1)[-4:]})" if m else WA_LABEL
+
+
+def normalise(key: str, value):
+    """The value as it is saved: a WhatsApp key without the spaces of WhatsApp's groups of four."""
+    if isinstance(value, str) and is_whatsapp_key(key) and re.fullmatch(r"[0-9 ]+", value.strip()):
+        return value.replace(" ", "")
+    return value
+
+
 def problem(key: str, value: str) -> str:
     """'' when the value may go in; otherwise why not, without the value."""
     v = value.strip()
+    if is_whatsapp_key(key):
+        return "" if re.fullmatch(r"[0-9]{64}", v.replace(" ", "")) else \
+            f"the {whatsapp_label(key)} is 64 digits (WhatsApp ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup)"
     if key.startswith("SLACK_USER_TOKEN_"):
         where = "a User OAuth Token starts with xoxp- (Slack app → OAuth & Permissions)"
         if re.match(r"^xoxp-[A-Za-z0-9-]{20,250}$", v):
@@ -72,6 +108,7 @@ _HINTS = (
      "the OAuth client's Client ID: ends with .apps.googleusercontent.com"),
     ("GOOGLE_OAUTH_CLIENT_SECRET", False, "",
      "the OAuth client's Client secret (not the Client ID, not an access or refresh token)"),
+    (WA_KEY, True, r"^ *(?:[0-9] *){64}$", "64 digits"),
 )
 
 

@@ -734,6 +734,25 @@ def media_settings(get) -> str:
             f'MEDIA_HMAC_SECRET_FILE="{data}/media/config/hmac.secret"\n')
 
 
+
+def refresh_panel(data: str, run=subprocess.run) -> bool:
+    """Writes the secrets panel's key list again (scripts/refresh-secrets-status.py) on every run, so a key this
+    version adds (a further WhatsApp phone's) reaches the panel and the apps' Settings ▸ Secrets without waiting for
+    the next change of a secret. Only on a server whose panel is set up (its API token is there) and as the user
+    who owns it: the files must stay the panel's. False when it did not run or failed."""
+    token = os.path.join(data, "internal-api.token")
+    try:
+        if os.stat(token).st_uid != os.getuid():
+            return False
+    except OSError:
+        return False
+    r = run([sys.executable, os.path.join(ROOT, "scripts", "refresh-secrets-status.py")], cwd=ROOT, check=False,
+            env={**os.environ, "PANEL_DATA": data}, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        print("secrets panel: could not refresh its key list (scripts/refresh-secrets-status.py)", file=sys.stderr)
+        return False
+    return True
+
 def main(argv: list[str]) -> int:
     get, modules = settings.get, set(settings.get_list("MODULES"))
     if get("STACK_LAYOUT", "legacy") != "hardened":
@@ -828,6 +847,7 @@ def main(argv: list[str]) -> int:
     if lost:
         print(f"WARNING: {lost}", file=sys.stderr)
     os.chmod(os.path.join(ROOT, "secrets-panel", "data"), 0o700)
+    refresh_panel(os.path.join(ROOT, "secrets-panel", "data"))
     with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
         made = make_openclaw_bind_dirs(f.read(), compose_lookup(get), ROOT,
                                        settings.openclaw_home(ROOT),
