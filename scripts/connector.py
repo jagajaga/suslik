@@ -717,6 +717,7 @@ class Connector:
         self.logins: dict[str, dict] = {}         # conn -> Login
         self.inputs: dict[str, dict] = {}         # conn -> what the running sign-in waits for (never returned)
         self.cancel: dict[str, threading.Event] = {}
+        self.wa_number = ""                       # the WhatsApp phone whose Google account the running sign-in is for
         self.google_pending: dict[str, dict] = {}  # state -> {label, verifier, redirect, at}
         self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
         self.state_dir = state_dir
@@ -829,10 +830,69 @@ class Connector:
         return {"reason": reason if re.fullmatch(r"[A-Za-z_]{1,40}", reason) else "",
                 "at": at if isinstance(at, int) and not isinstance(at, bool) and at > 0 else 0}
 
-    def _whatsapp_token(self) -> str:
+    def _whatsapp_token(self, email: str | None = None) -> str:
         s = self.host.settings()
-        email, data = s.get("WHATSAPP_BACKUP_EMAIL", ""), s.get("WHATSAPP_DATA_DIR", "")
+        email = s.get("WHATSAPP_BACKUP_EMAIL", "") if email is None else email
+        data = s.get("WHATSAPP_DATA_DIR", "")
         return os.path.join(data, "tokens", f"{email}_master.txt") if email and data else ""
+
+    def whatsapp_phones(self, settings: dict | None = None) -> list[dict]:
+        """Each phone in WHATSAPP_NUMBERS as the apps show it: the Google account it backs up to (its own
+        WHATSAPP_BACKUP_EMAIL_<number>, else the first phone's), whether that account is signed in, whether it is a
+        WhatsApp Business number (WHATSAPP_APP_<number>=business) and the name of its backup key. The first phone
+        uses the shared key and account. whatsapp-importer/import.sh reads the same settings."""
+        s = self.host.settings() if settings is None else settings
+        have = self.host.secrets()
+        numbers = [n for n in str(s.get("WHATSAPP_NUMBERS", "")).split() if re.fullmatch(r"[0-9]{7,15}", n)]
+        out = []
+        for i, n in enumerate(dict.fromkeys(numbers)):
+            own = str(s.get(f"WHATSAPP_BACKUP_EMAIL_{n}", "")).strip() if i else ""
+            email = own or str(s.get("WHATSAPP_BACKUP_EMAIL", ""))
+            token = self._whatsapp_token(email)
+            key = WA_KEY if i == 0 else f"{WA_KEY}_{n}"
+            out.append({"number": n, "last4": n[-4:], "first": i == 0, "email": email, "ownEmail": bool(own),
+                        "signedIn": bool(token) and self.host.exists(token),
+                        "business": str(s.get(f"WHATSAPP_APP_{n}", "")).strip().lower() == "business",
+                        "key": key, "keySet": bool(have.get(key) or (i and have.get(WA_KEY))), "ownKey": bool(have.get(key))})
+        return out
+
+    def set_whatsapp_phone(self, body: dict) -> dict:
+        """A phone's own Google account (`email`, "" for the first phone's) and whether it is a WhatsApp Business
+        number (`business`), from the apps: what `WHATSAPP_BACKUP_EMAIL_<number>` and `WHATSAPP_APP_<number>` in
+        config/instance.env said. Takes effect at the next import. Answers the phones."""
+        body = body if isinstance(body, dict) else {}
+        number = self._wa_phone(body.get("number"))
+        values = {}
+        if "email" in body:
+            email = str(body.get("email") or "").strip()
+            if email and not EMAIL_RE.match(email):
+                raise Refused(400, "bad_request", "That is not an email address")
+            if number == self._wa_first():
+                if not email:
+                    raise Refused(400, "bad_request", "The first phone needs its Google account")
+                values["WHATSAPP_BACKUP_EMAIL"] = email
+            else:
+                values[f"WHATSAPP_BACKUP_EMAIL_{number}"] = "" if email == self.host.settings().get("WHATSAPP_BACKUP_EMAIL", "") else email
+        if "business" in body:
+            if not isinstance(body["business"], bool):
+                raise Refused(400, "bad_request", "business is true or false")
+            values[f"WHATSAPP_APP_{number}"] = "business" if body["business"] else ""
+        if not values:
+            raise Refused(400, "bad_request", "Nothing to change")
+        self.host.set_settings(values)
+        self.log(f"whatsapp: the phone ending in {number[-4:]} changed ({len(values)} setting(s))")
+        return {"phones": self.whatsapp_phones()}
+
+    def _wa_first(self) -> str:
+        nums = str(self.host.settings().get("WHATSAPP_NUMBERS", "")).split()
+        return nums[0] if nums else ""
+
+    def _wa_phone(self, number) -> str:
+        """`number` when it is one of WHATSAPP_NUMBERS, else refused."""
+        n = str(number or "").strip().lstrip("+")
+        if not re.fullmatch(r"[0-9]{7,15}", n) or n not in str(self.host.settings().get("WHATSAPP_NUMBERS", "")).split():
+            raise Refused(404, "no_phone", "That phone is not one of your WhatsApp numbers")
+        return n
 
     def tailnet_state(self) -> str:
         """The sidecar's BackendState ("Running", "NeedsLogin", ...), or "" when it does not answer; cached 15 s."""
@@ -873,7 +933,8 @@ class Connector:
             "busy": busy, "switched": switched, "logins": logins,
             "imports": {k: dict(v) for k, v in self.imports.items()},
             "google": self._google_state(),
-            "whatsapp": {"email": settings.get("WHATSAPP_BACKUP_EMAIL", ""), "signedIn": bool(token) and self.host.exists(token)},
+            "whatsapp": {"email": settings.get("WHATSAPP_BACKUP_EMAIL", ""), "signedIn": bool(token) and self.host.exists(token),
+                         "phones": self.whatsapp_phones(settings)},
             # signed in: a session file, and Telegram has not said it signed the server out (signedOut, from the backup)
             "telegram": {"signedIn": bool(session) and self.host.exists(session) and not signed_out,
                          "user": settings.get("TELEGRAM_BACKUP_USER", ""), "signedOut": signed_out},
@@ -1368,7 +1429,23 @@ class Connector:
             if CALLBACK_RE.match(redirect):              # Google answers the server (not this device): see _google_answer_to
                 redirect, handoff = self._google_answer_to(have["GOOGLE_OAUTH_CLIENT_ID"], redirect)
             return self._google_start(label, redirect, have["GOOGLE_OAUTH_CLIENT_ID"], ask, handoff)
+        if conn == "whatsapp" and body.get("number") not in (None, ""):
+            # another phone's Google account (WHATSAPP_BACKUP_EMAIL_<number>): `./install module login whatsapp --number`
+            number = self._wa_phone(body.get("number"))
+            if number != self._wa_first() and ("email" in body or "business" in body):
+                self.set_whatsapp_phone({k: body[k] for k in ("number", "email", "business") if k in body})
+            email = self._wa_email(number)
+            if not email:
+                raise Refused(400, "bad_request", "Give the Google account this phone backs up to")
+            if not (have.get(f"{WA_KEY}_{number}") or have.get(WA_KEY)):
+                raise Refused(400, "needs_keys", "Add this phone's 64-digit backup key first",
+                              needs=[WA_KEY if number == self._wa_first() else f"{WA_KEY}_{number}"])
+            self.wa_number = number
+            return self._with_module(conn, lambda: self._set_login(
+                conn, state="open_url", url=EMBEDDED_SETUP, phone=number[-4:],
+                message=f"Sign in to {email}, the Google account the phone ending in {number[-4:]} backs up to"))
         if conn == "whatsapp":
+            self.wa_number = ""
             email, numbers = str(body.get("email") or "").strip(), " ".join(str(body.get("numbers") or "").split())
             if not EMAIL_RE.match(email) or not NUMBERS_RE.match(numbers):
                 raise Refused(400, "bad_request", "Give the Google account WhatsApp backs up to and your number, digits only with the country code")
@@ -2044,8 +2121,13 @@ class Connector:
         threading.Thread(target=run, daemon=True).start()
 
     # whatsapp
+    def _wa_email(self, number: str = "") -> str:
+        """The Google account `number` backs up to (installer.whatsapp_email): its own, else the first phone's."""
+        s = self.host.settings()
+        return str((s.get(f"WHATSAPP_BACKUP_EMAIL_{number}") if number else "") or s.get("WHATSAPP_BACKUP_EMAIL", "")).strip()
+
     def _whatsapp_token_in(self, token: str) -> None:
-        email = self.host.settings().get("WHATSAPP_BACKUP_EMAIL", "")
+        email = self._wa_email(self.wa_number)
         rc, out = self.host.run([self._stack(), "run", "--rm", "-T", "whatsapp-importer", "python",
                                  "/work/whatsapp-importer/remint_token.py", email], input=token, timeout=300)
         del token
@@ -2393,6 +2475,8 @@ def make_handler(conn: Connector, token: callable):
                         return self._send(200, conn.check_redirects(str(b.get("callback") or "")))
                     if parts[2] == "check":
                         return self._send(200, conn.google_check())
+                if parts == ["v1", "whatsapp", "phones"] and method == "POST":
+                    return self._send(200, conn.set_whatsapp_phone(self._body()))
                 if parts == ["v1", "liveness"] and method == "GET":
                     return self._send(200, conn.liveness())
                 if parts[:2] == ["v1", "modules"] and len(parts) == 3 and method == "PUT":

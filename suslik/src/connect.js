@@ -29,7 +29,7 @@ const SPEC = {
     title: 'WhatsApp', kind: 'signin', module: 'whatsapp',
     blurb: "Import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-digit key and a Google sign-in; nothing is sent to WhatsApp.",
     needs: ['WHATSAPP_DECRYPTION_KEY'], needsText: "Needs your backup's 64-digit key",
-    start: ['email', 'numbers'], input: [['token']],
+    start: ['email', 'numbers', 'number'], input: [['token']],
   },
   telegram: {
     title: 'Telegram account', kind: 'signin', module: 'telegram',
@@ -136,7 +136,21 @@ export function shapeLogin (l) {
   }
   if (l.state === 'qr' && typeof l.link === 'string' && TG_LOGIN.test(l.link)) out.link = l.link;
   if (l.state === 'password') out.hint = String(l.hint || '');
+  if (typeof l.phone === 'string' && /^[0-9]{4}$/.test(l.phone)) out.phone = l.phone;
   return out;
+}
+
+/**
+ * Each WhatsApp phone (docs/API.md "WhatsApp phones"): its number, the Google account it backs up to and whether that
+ * account is signed in, whether it is a WhatsApp Business number, and its backup key's name. Documented fields only.
+ */
+export function shapePhones (list) {
+  return (Array.isArray(list) ? list : []).filter((p) => p && /^[0-9]{7,15}$/.test(String(p.number))).map((p) => ({
+    number: String(p.number), last4: String(p.number).slice(-4), first: p.first === true,
+    email: String(p.email || ''), ownEmail: p.ownEmail === true, signedIn: p.signedIn === true, business: p.business === true,
+    key: /^WHATSAPP_DECRYPTION_KEY(_[0-9]{7,15})?$/.test(String(p.key)) ? String(p.key) : '',
+    keySet: p.keySet === true, ownKey: p.ownKey === true,
+  }));
 }
 
 // The guided Google setup (Settings ▸ Connections ▸ Google, docs/API.md "Google setup"): the Google Cloud pages each
@@ -346,7 +360,10 @@ export function connections (st) {
       else if (busy?.id === id || running) history = historyOf('connecting', 'Connecting');
       else history = historyOf('off', 'Not imported');
     }
-    return { id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, history, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login };
+    return {
+      id, title: TITLE[id], blurb: SPEC[id].blurb, kind: SPEC[id].kind, history, needsKeys: needs.map((key) => ({ key, label: label(key) })), state, detail, needs, module, accounts, login,
+      ...(id === 'whatsapp' ? { phones: shapePhones(st.whatsapp?.phones) } : {}),
+    };
   });
 }
 
@@ -529,6 +546,24 @@ export class Connect {
    * Restart one of the owner's own modules (or an extension's service) that stopped answering: the connector restarts
    * its containers and forgets their failures (scripts/liveness.py). Nothing is lost; it is back within a minute.
    */
+  /** A WhatsApp phone's own Google account (`email`, "" = the first phone's) and Business switch (`business`). */
+  async whatsappPhone (body) {
+    const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    if (typeof b.number !== 'string' || !/^\+?[0-9]{7,15}$/.test(b.number)) throw new ConnectError(400, 'bad_request', 'number is the phone\'s digits');
+    const out = { number: b.number.replace(/^\+/, '') };
+    if (b.email !== undefined) {
+      if (typeof b.email !== 'string' || b.email.length > 254) throw new ConnectError(400, 'bad_request', 'email is text');
+      out.email = b.email;
+    }
+    if (b.business !== undefined) {
+      if (typeof b.business !== 'boolean') throw new ConnectError(400, 'bad_request', 'business is true or false');
+      out.business = b.business;
+    }
+    const r = await this.client.call('POST', '/v1/whatsapp/phones', out);
+    this.log('connect: a whatsapp phone\'s settings changed');
+    return { phones: shapePhones(r?.phones) };
+  }
+
   async restart (id) {
     if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such module');
     const r = await this.client.call('POST', `/v1/connectors/${id}/restart`, {}, { timeoutMs: CUSTOM_TIMEOUT_MS });
@@ -1024,6 +1059,7 @@ export function registerConnect (api, connect) {
   api.post('/api/v1/connect/google/redirects', run(() => connect.googleRedirects()));
   api.post('/api/v1/connect/google/check', run(() => connect.googleCheck()));
   api.post('/api/v1/connect/google/code', { bodyLimit: 16 * 1024 }, run((req) => connect.give('google', req.body, 'code')));
+  api.post('/api/v1/connect/whatsapp/phone', { bodyLimit: 16 * 1024 }, run((req) => connect.whatsappPhone(req.body)));
   api.post('/api/v1/connect/whatsapp/token', { bodyLimit: 16 * 1024 }, run((req) => connect.give('whatsapp', req.body, 'token')));
   api.post('/api/v1/connect/telegram/password', { bodyLimit: 16 * 1024 }, run((req) => connect.give('telegram', req.body, 'password')));
   // More connectors (docs/API.md "More connectors")

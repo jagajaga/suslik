@@ -869,6 +869,7 @@ out of the account (the daily backup saw `AUTH_KEY_UNREGISTERED` or the like): `
 | `POST /api/v1/connect/google/code` | `{ state, code }` | `Login`: the redirect's `code` and `state` |
 | `POST /api/v1/connect/whatsapp/token` | `{ token }` | `Login`: the `oauth_token` cookie Google set |
 | `POST /api/v1/connect/telegram/password` | `{ password }` | `Login`: the account's two-step password |
+| `POST /api/v1/connect/whatsapp/phone` | `{ number, email?, business? }` | `{ phones: [Phone] }`: a phone's own Google account (`""` = the first phone's) and whether it is a WhatsApp Business number; used from the next import |
 
 ```
 Login = { id, state, message, at,                  // message: one sentence, show as is
@@ -899,6 +900,19 @@ minutes the first time). Poll `GET …/login` every 1–2 s while the page is op
   the view, wipe the store and `POST /api/v1/connect/whatsapp/token { token }` → `waiting` → `done` / `failed`. The
   token is turned into the importer's own token on the server and is never kept as it is. Needs
   `WHATSAPP_DECRYPTION_KEY`.
+  **Another phone** `{ number, email? }`: one of the phones in the connection's `phones` (not the first) signs in to
+  the Google account it backs up to: `email` (saved as that phone's own account first; omitted = the one it has).
+  The same web view and `POST …/whatsapp/token` follow; the token is that account's. `Login.phone` is the phone's
+  last four digits. Needs that phone's key (`WHATSAPP_DECRYPTION_KEY_<number>`) or the shared one.
+
+```
+// the whatsapp Connection also has: phones: [Phone], in WHATSAPP_NUMBERS's order
+Phone = { number, last4, first,                    // first: the main phone (shared key and account)
+          email, ownEmail,                         // the Google account it backs up to; ownEmail: its own, not the first's
+          signedIn,                                // that account has the importer's token
+          business,                                // a WhatsApp Business number
+          key, keySet, ownKey }                    // its backup key's name in Settings ▸ Secrets; set (its own or shared)
+```
 - **telegram** `{}` → `starting` → `qr`: `link` is Telegram's login link (`tg://login?token=…`) and `qr` the same as a
   QR code. On the device Telegram runs on, open `link` (Android: "Open in Telegram"; Telegram asks "Log in to a new
   device?"); from another device, scan `qr` in Telegram ▸ Settings ▸ Devices ▸ Link Desktop Device. A new link and

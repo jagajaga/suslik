@@ -1663,3 +1663,58 @@ def test_liveness_lists_only_the_services_the_job_gave_up_on(conn, tmp_path, mon
         "demo-mcp": {"broken": True, "broken_at": 1_800_000_000.5, "why": "no answer", "title": "Demo", "fails": 4},
         "ok-mcp": {"broken": False, "fails": 1, "title": "Fine"}}, "history": []}))
     assert conn.liveness() == {"broken": [{"service": "demo-mcp", "title": "Demo", "at": 1_800_000_000, "why": "no answer"}]}
+
+
+# -- each further WhatsApp phone's Google account and Business switch, from the apps -----------
+
+def test_the_apps_see_each_whatsapp_phone_with_its_account_and_app(host, conn):
+    host._settings.update(WHATSAPP_NUMBERS=PHONES, WHATSAPP_BACKUP_EMAIL="ann@gmail.com", WHATSAPP_DATA_DIR="/wa",
+                          WHATSAPP_BACKUP_EMAIL_15550100144="work@example.org", WHATSAPP_APP_15550100144="business",
+                          MODULES="suslik,auth,media,whatsapp")
+    host._secrets = {"WHATSAPP_DECRYPTION_KEY": "1" * 64, "WHATSAPP_DECRYPTION_KEY_15550100144": "4" * 64}
+    host.files.add("/wa/tokens/ann@gmail.com_master.txt")
+    phones = conn.state()["whatsapp"]["phones"]
+    assert [(p["last4"], p["first"], p["email"], p["ownEmail"], p["signedIn"], p["business"], p["key"], p["ownKey"])
+            for p in phones] == [
+        ("0199", True, "ann@gmail.com", False, True, False, "WHATSAPP_DECRYPTION_KEY", True),
+        ("0143", False, "ann@gmail.com", False, True, False, "WHATSAPP_DECRYPTION_KEY_15550100143", False),
+        ("0144", False, "work@example.org", True, False, True, "WHATSAPP_DECRYPTION_KEY_15550100144", True)]
+    assert "4" * 64 not in json.dumps(phones)
+
+
+def test_a_phone_gets_its_own_google_account_and_business_switch_from_the_apps(host, conn):
+    host._settings.update(WHATSAPP_NUMBERS=PHONES, WHATSAPP_BACKUP_EMAIL="ann@gmail.com")
+    out = conn.set_whatsapp_phone({"number": "+15550100143", "email": "other@example.org", "business": True})
+    assert host._settings["WHATSAPP_BACKUP_EMAIL_15550100143"] == "other@example.org"
+    assert host._settings["WHATSAPP_APP_15550100143"] == "business"
+    assert out["phones"][1]["email"] == "other@example.org" and out["phones"][1]["business"]
+    conn.set_whatsapp_phone({"number": "15550100143", "email": "ann@gmail.com", "business": False})   # back to the first's
+    assert host._settings["WHATSAPP_BACKUP_EMAIL_15550100143"] == "" and host._settings["WHATSAPP_APP_15550100143"] == ""
+    for bad, code in (({"number": "15550100100", "business": True}, "no_phone"), ({"number": "15550100143", "email": "x"}, "bad_request"),
+                      ({"number": "15550100143", "business": "yes"}, "bad_request"), ({"number": "15550100199", "email": ""}, "bad_request")):
+        with pytest.raises(C.Refused) as e:
+            conn.set_whatsapp_phone(bad)
+        assert e.value.code == code, bad
+    assert not any("15550100143" in line for line in conn.logs)                     # last four digits only
+
+
+def test_another_phones_google_sign_in_from_the_apps_mints_that_accounts_token(host, conn):
+    host._settings.update(WHATSAPP_NUMBERS=PHONES, WHATSAPP_BACKUP_EMAIL="ann@gmail.com", MODULES="suslik,auth,media,whatsapp")
+    host._secrets = {}
+    with pytest.raises(C.Refused) as e:
+        conn.start_login("whatsapp", {"number": "15550100143", "email": "other@example.org"})
+    assert e.value.code == "needs_keys" and e.value.extra["needs"] == ["WHATSAPP_DECRYPTION_KEY_15550100143"]
+    host._secrets = {"WHATSAPP_DECRYPTION_KEY_15550100143": "3" * 64}
+    login = conn.start_login("whatsapp", {"number": "15550100143", "email": "other@example.org"})
+    assert login["state"] == "open_url" and login["url"] == C.EMBEDDED_SETUP and login["phone"] == "0143"
+    assert "other@example.org" in login["message"] and "15550100143" not in login["message"]
+    assert host._settings["WHATSAPP_BACKUP_EMAIL_15550100143"] == "other@example.org"
+    assert host._settings["WHATSAPP_NUMBERS"] == PHONES                             # the phone list is untouched
+    host.answers["stack"] = (0, "verified: master token successfully refreshes")
+    conn.give("whatsapp", {"token": "oauth2_4/0AbcDefGhiJklMnoPqrStu"})
+    wait_for(lambda: conn.login("whatsapp")["state"] == "done")
+    run = next(a for a in host.ran if "whatsapp-importer" in a)
+    assert run[-1] == "other@example.org"                                            # that phone's account, not the first's
+    with pytest.raises(C.Refused) as e:
+        conn.start_login("whatsapp", {"number": "15550100100"})
+    assert e.value.code == "no_phone"

@@ -100,6 +100,10 @@ function fakeConnector (st = baseState()) {
         state: 'connected', detail: 'Connected: 3 tools', tools: 3, at: Math.floor(Date.now() / 1000) });
     }
     if (/^\/v1\/custom\/[a-z-]+$/.test(p) && opts.method === 'DELETE') return json(200, { ok: true });
+    if (p === '/v1/whatsapp/phones' && opts.method === 'POST') {
+      if (body.number === '15550100100') return json(404, { error: 'That phone is not one of your WhatsApp numbers', code: 'no_phone' });
+      return json(200, { phones: (st.whatsapp.phones || []).map((x) => (x.number === body.number ? { ...x, business: body.business ?? x.business } : x)) });
+    }
     if (p === '/v1/liveness') return st.liveness ? json(200, st.liveness) : json(404, { error: 'not found', code: 'not_found' });
     const rs = p.match(/^\/v1\/connectors\/([a-z-]+)\/restart$/);
     if (rs && opts.method === 'POST') return rs[1] === 'demo' ? json(200, { ok: true, restarted: ['demo-mcp'] }) : json(404, { error: 'Nothing of that name runs on this server', code: 'unknown' });
@@ -724,4 +728,26 @@ test('Telegram signed the server out: the row is failed with its sign-in, and th
   assert.equal(told.length, 2);
   by = Object.fromEntries(connections(st).map((c) => [c.id, c]));
   assert.equal(by.telegram.state, 'connected');
+});
+
+test('each WhatsApp phone: its account, sign-in, Business switch and key, documented fields only', async () => {
+  const st = baseState();
+  st.whatsapp.phones = [
+    { number: '15550100199', last4: '0199', first: true, email: 'ann@gmail.com', ownEmail: false, signedIn: true, business: false, key: 'WHATSAPP_DECRYPTION_KEY', keySet: true, ownKey: true, token: 'leak' },
+    { number: '15550100143', last4: '0143', first: false, email: 'other@example.org', ownEmail: true, signedIn: false, business: false, key: 'WHATSAPP_DECRYPTION_KEY_15550100143', keySet: false, ownKey: false },
+    { number: 'nope' }];
+  const { call, fake } = await setup({ st });
+  const wa = (await call('GET', '/api/v1/connect')).json().connections.find((c) => c.id === 'whatsapp');
+  assert.deepEqual(wa.phones.map((p) => [p.last4, p.email, p.signedIn, p.key]),
+    [['0199', 'ann@gmail.com', true, 'WHATSAPP_DECRYPTION_KEY'], ['0143', 'other@example.org', false, 'WHATSAPP_DECRYPTION_KEY_15550100143']]);
+  assert.ok(!JSON.stringify(wa).includes('leak'));
+  let r = await call('POST', '/api/v1/connect/whatsapp/phone', { number: '+15550100143', business: true, extra: 'x' });
+  assert.equal(r.statusCode, 200, r.body);
+  assert.deepEqual(fake.calls.at(-1).body, { number: '15550100143', business: true });
+  assert.equal(r.json().phones[1].business, true);
+  assert.equal((await call('POST', '/api/v1/connect/whatsapp/phone', { number: '15550100143', business: 'yes' })).statusCode, 400);
+  assert.equal((await call('POST', '/api/v1/connect/whatsapp/phone', { number: 'abc' })).statusCode, 400);
+  assert.equal((await call('POST', '/api/v1/connect/whatsapp/phone', { number: '15550100100', business: true })).json().code, 'no_phone');
+  await call('POST', '/api/v1/connect/whatsapp/login', { number: '15550100143', email: 'other@example.org' });
+  assert.deepEqual(fake.calls.at(-1).body, { email: 'other@example.org', number: '15550100143' });
 });
