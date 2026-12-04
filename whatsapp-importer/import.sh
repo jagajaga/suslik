@@ -152,6 +152,11 @@ WADB="$(find "$DEC" -name 'wa.db' | head -1 || true)"
 MROOT="$(media_root "$OUT")"
 
 echo "── [$N] parse -> result.$N.json (media root: ${MROOT:-none})"
+# The full backup and its increments are parsed into a new file that replaces result.$N.json only when
+# both succeeded: a failed step leaves the previous result (with the increments it had) for the render,
+# never one cut back to the last full backup.
+NEW="$WA/result.$N.json.new"
+rm -f "$NEW"
 # Bring the decrypted DB into $OUT (scratch copy, removed below).
 cd "$OUT"
 cp -f "$DB" ./msgstore.db
@@ -159,12 +164,20 @@ cp -f "$DB" ./msgstore.db
 # -m points the parser at the folder containing the READABLE Media/ so present media resolves to real
 # file paths (…/Media/WhatsApp Images/IMG-….jpg); absent (old) media is correctly marked missing.
 wtsexporter -a -d msgstore.db $([ -f ./wa.db ] && echo "-w ./wa.db") -m "${MROOT:-$OUT}" \
-  --json "$WA/result.$N.json" --no-html --no-banner
+  --json "$NEW" --no-html --no-banner
 rm -f ./msgstore.db ./wa.db
 
 echo "── [$N] apply incremental backups (msgstore-increment-*.db)"
-python /work/whatsapp-importer/wa_increments.py "$WA/result.$N.json" "$DEC/Databases" \
-  --media-root "${MROOT:+$MROOT/Media}" --status "$WA/.increments.$N.json"
+# Every downloaded increment must be decrypted and readable: otherwise this number fails (its health says why)
+# instead of reporting the full backup's last message as the newest.
+if ! python /work/whatsapp-importer/wa_increments.py "$NEW" "$DEC/Databases" --encrypted-dir "$OUT/Databases" \
+     --media-root "${MROOT:+$MROOT/Media}" --status "$WA/.increments.$N.json"; then
+  echo "[$N] the daily increment backups could not be read: messages after the last full backup are NOT imported"
+  rm -f "$NEW" "$WA/.increments.$N.json"
+  because increments_unread
+  exit 1
+fi
+mv -f "$NEW" "$WA/result.$N.json"
 
 MEDIA_DIR="${MROOT:+$MROOT/Media}"      # host uploads THIS tree (never the .mcrypt1 folder)
 printf '%s\n' "$MEDIA_DIR" > "$WA/.media-dir.$N"

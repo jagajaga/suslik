@@ -15,9 +15,9 @@ GROUNDED, per-chat namespaces (anti-fusion, like Telegram's tg_/tgchat_):
                     or whose size the backup does not know, is left out and listed in every run's log
                     (owner, 2026-11-19: no groups with more than 25 people).
 
-The registry and the group sizes live outside the container (people.db; the importer's decrypted msgstore.db,
-which no container but the importer may mount), so the host writes them first: ``--write-meta`` (stdlib only)
--> WA_META (data/whatsapp-graph/meta.json). The ingest run reads only that file and the notes.
+The registry and the group sizes live outside the container (people.db; the importer's decrypted msgstore.db and
+the daily msgstore-increment-<k>.db next to it, which no container but the importer may mount), so the host
+writes them first: ``--write-meta`` (stdlib only) -> WA_META (data/whatsapp-graph/meta.json). The ingest run reads only that file and the notes.
 
 Watermark: day-key with the newest message time per day (feeder.py "upto"), so a day ingested while it was
 still going gets the rest as a "(cont.)" episode. Order: newest month first, so a backfill fills recent
@@ -88,9 +88,114 @@ def group_sizes(msgstore_path) -> dict:
                 "WHERE j.server = 'g.us'"):
             known = [n for n in (n1, n2, n3) if isinstance(n, int) and n > 0]
             out[str(raw).split("@", 1)[0]] = {"members": max(known) if known else None, "subject": subject or ""}
+        incs = increment_paths(msgstore_path)
+        if incs:
+            _apply_increments(db, out, incs, tables)
         return out
     finally:
         db.close()
+
+
+# A daily backup after the last full one is a msgstore-increment-<k>.db next to msgstore.db: a zip of row-level
+# changes (whatsapp-importer/wa_increments.py). A group created or joined since the full backup is only in them,
+# and without them its size is unknown and it is left out of the graph. Each is a delta on the previous backup,
+# applied oldest first; one created before the full backup's newest message predates it and is skipped.
+_INC_RE = re.compile(r"^msgstore-increment-(\d+)\.db$")
+
+
+def increment_paths(msgstore_path) -> list:
+    d = os.path.dirname(os.path.abspath(msgstore_path))
+    try:
+        return [os.path.join(d, f) for f in sorted(os.listdir(d)) if _INC_RE.match(f)]
+    except OSError:
+        return []
+
+
+class IncrementUnreadable(Exception):
+    """A daily increment next to msgstore.db cannot be read: what it holds would be silently missing."""
+
+
+def _inc_rows(z, names, prefix, table):
+    rows = []
+    for n in sorted(names):
+        if n.startswith(prefix):
+            rows += json.loads(z.read(n)).get(table) or []
+    return rows
+
+
+def _read_increment_groups(path) -> dict:
+    """The group-relevant tables of one increment: creation time, jid rows, chat rows, participant changes."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            header = json.loads(z.read("header.json"))
+            created = int((header.get("header") or {}).get("creation_date") or 0)
+            if created <= 0:
+                raise ValueError("no creation_date in header.json")
+            deleted = []
+            for n in sorted(names):
+                if n.startswith("group_participant_user_deleted_"):
+                    deleted += json.loads(z.read(n)).get("deleted_ids") or []
+            return {"created_ms": created,
+                    "jid": _inc_rows(z, names, "jid_modified_", "jid"),
+                    "chat": _inc_rows(z, names, "chat_modified_", "chat"),
+                    "gpu": _inc_rows(z, names, "group_participant_user_modified_", "group_participant_user"),
+                    "gpu_deleted": deleted}
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise IncrementUnreadable(f"{os.path.basename(path)}: {exc.__class__.__name__}: {exc}") from exc
+
+
+def _apply_increments(db, out, paths, tables) -> None:
+    """Bring group sizes and subjects from msgstore.db up to its newest increment (in place on `out`)."""
+    jid = dict(db.execute("SELECT _id, raw_string FROM jid"))
+    members = {}                                       # group_participant_user._id -> group jid row
+    if "group_participant_user" in tables:
+        members = dict(db.execute("SELECT _id, group_jid_row_id FROM group_participant_user"))
+    newest = 0
+    for table in ("message", "messages"):
+        if table in tables:
+            newest = db.execute(f"SELECT max(timestamp) FROM {table}").fetchone()[0] or 0
+            break
+    incs = sorted((_read_increment_groups(p) for p in paths), key=lambda i: i["created_ms"])
+    chats = {}                                         # group jid row -> (gmc, subject) from its newest chat row
+    changed = set()                                    # group jid rows whose participants an increment changed
+    for inc in incs:
+        if inc["created_ms"] <= newest:                # a leftover from before the full backup
+            continue
+        jid.update({r["_id"]: r.get("raw_string") for r in inc["jid"] if "_id" in r})
+        for rid in inc["gpu_deleted"]:
+            changed.add(members.pop(rid, None))
+        for r in inc["gpu"]:
+            if "_id" in r:
+                changed.add(members.get(r["_id"]))
+                members[r["_id"]] = r.get("group_jid_row_id")
+                changed.add(r.get("group_jid_row_id"))
+        for r in inc["chat"]:
+            row = r.get("jid_row_id")
+            if row is not None:
+                prev = chats.get(row, (None, None))
+                chats[row] = (r.get("group_member_count", prev[0]), r.get("subject") or prev[1])
+    counts = {}
+    for g in members.values():
+        counts[g] = counts.get(g, 0) + 1
+    for row in (changed | set(chats)) - {None}:
+        raw = str(jid.get(row) or "")
+        if not raw.endswith("@g.us"):
+            continue
+        gid = raw.split("@", 1)[0]
+        cur = out.get(gid)
+        if cur is None:
+            if row not in chats:
+                continue                               # participants of a group that is no chat of the owner's
+            cur = out[gid] = {"members": None, "subject": ""}
+        gmc, subject = chats.get(row, (None, None))
+        # Never smaller than the full backup knew: a group is never let in on a list that may be stale (one that
+        # shrank below the limit since stays out until the next full backup).
+        known = [x for x in (cur["members"], counts.get(row, 0), gmc) if isinstance(x, int) and x > 0]
+        cur["members"] = max(known) if known else None
+        if subject:
+            cur["subject"] = subject
 
 
 def norm_phone(v) -> str:
@@ -302,7 +407,12 @@ def main(argv=None, env=None, sink=None):
         if not stores:
             print("error: no readable --msgstore (group sizes unknown: every group would be left out)", file=sys.stderr)
             return 2
-        meta = build_meta(stores, args.people_db, roster)
+        try:
+            meta = build_meta(stores, args.people_db, roster)
+        except IncrementUnreadable as exc:
+            print(f"error: a daily WhatsApp increment is unreadable ({exc}); group sizes would stop at the last full "
+                  "backup", file=sys.stderr)
+            return 2
         write_meta(args.write_meta, meta)
         known = sum(1 for g in meta["groups"].values() if g["members"] is not None)
         print(f"meta: {len(meta['groups'])} group(s) ({known} with a known size), {len(meta['phones'])} phone(s) "

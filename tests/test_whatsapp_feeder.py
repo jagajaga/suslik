@@ -225,3 +225,97 @@ def test_another_number_keeps_its_own_watermark_names_its_episodes_and_a_shared_
     again = FakeSink()
     W.main(["--all"], env=env, sink=again)
     assert again.calls == []
+
+
+# ---------------- group sizes from the daily increments (msgstore-increment-<k>.db next to msgstore.db)
+FULL_NEWEST_MS = 1_790_000_000_000          # the full backup's newest message
+
+
+def _full_db(path):
+    c = sqlite3.connect(path)
+    c.executescript(f"""
+        CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+        CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER, subject TEXT, group_member_count INTEGER);
+        CREATE TABLE group_participant_user (_id INTEGER PRIMARY KEY, group_jid_row_id INTEGER, user_jid_row_id INTEGER);
+        CREATE TABLE message (_id INTEGER PRIMARY KEY, timestamp INTEGER);
+        INSERT INTO jid VALUES (1, '111-222', 'g.us', '111-222@g.us'), (2, '7999', 's.whatsapp.net', '7999@s.whatsapp.net'),
+                               (3, '333-444', 'g.us', '333-444@g.us');
+        INSERT INTO chat VALUES (1, 1, 'Dacha', -1), (2, 3, 'Flood', 40);
+        INSERT INTO group_participant_user VALUES (10, 1, 2), (11, 1, 4), (12, 1, 5), (13, 3, 2);
+        INSERT INTO message VALUES (1, {FULL_NEWEST_MS});
+    """)
+    c.commit()
+    c.close()
+
+
+def _inc(path, created_ms, jid=(), chat=(), gpu=(), gpu_deleted=()):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("header.json", json.dumps({"header": {"creation_date": created_ms}}))
+        z.writestr("messages.bin", b"")
+        z.writestr("jid_modified_1.json", json.dumps({"jid": list(jid)}))
+        z.writestr("chat_modified_1.json", json.dumps({"chat": list(chat)}))
+        z.writestr("group_participant_user_modified_1.json", json.dumps({"group_participant_user": list(gpu)}))
+        if gpu_deleted:
+            z.writestr("group_participant_user_deleted_1.json", json.dumps({"deleted_ids": list(gpu_deleted)}))
+
+
+def _new_group_inc(path, created_ms):
+    """A group created after the full backup: its jid, its chat row (size -1: unknown) and its 3 participants."""
+    _inc(path, created_ms, jid=[{"_id": 50, "raw_string": "120363000000000009@g.us"}],
+         chat=[{"_id": 9, "jid_row_id": 50, "subject": "Trip", "group_member_count": -1}],
+         gpu=[{"_id": 60 + i, "group_jid_row_id": 50, "user_jid_row_id": 2 + i} for i in range(3)])
+
+
+def test_a_group_created_after_the_full_backup_gets_its_size_and_subject_from_the_increments(tmp_path):
+    db = tmp_path / "msgstore.db"
+    _full_db(db)
+    _new_group_inc(tmp_path / "msgstore-increment-1.db", FULL_NEWEST_MS + 3_600_000)
+    sizes = W.group_sizes(db)
+    assert sizes["120363000000000009"] == {"members": 3, "subject": "Trip"}
+    assert sizes["111-222"] == {"members": 3, "subject": "Dacha"}          # untouched groups stay as they were
+    assert sizes["333-444"] == {"members": 40, "subject": "Flood"}
+
+
+def test_increments_apply_oldest_first_and_a_list_never_shrinks_below_the_full_backup(tmp_path):
+    db = tmp_path / "msgstore.db"
+    _full_db(db)
+    # newer (file 1) renames the group and adds two members; older (file 2) added one: applied by creation time
+    _inc(tmp_path / "msgstore-increment-1.db", FULL_NEWEST_MS + 7_200_000,
+         chat=[{"_id": 1, "jid_row_id": 1, "subject": "Dacha 2026"}],
+         gpu=[{"_id": 31, "group_jid_row_id": 1, "user_jid_row_id": 8}, {"_id": 32, "group_jid_row_id": 1, "user_jid_row_id": 9}])
+    _inc(tmp_path / "msgstore-increment-2.db", FULL_NEWEST_MS + 3_600_000,
+         chat=[{"_id": 1, "jid_row_id": 1, "subject": "Dacha old"}],
+         gpu=[{"_id": 30, "group_jid_row_id": 1, "user_jid_row_id": 7}], gpu_deleted=[13])
+    sizes = W.group_sizes(db)
+    assert sizes["111-222"] == {"members": 6, "subject": "Dacha 2026"}
+    assert sizes["333-444"]["members"] == 40      # its one listed member left; the chat's own count (40) stays
+
+
+def test_an_increment_older_than_the_full_backup_is_a_leftover_and_ignored(tmp_path):
+    db = tmp_path / "msgstore.db"
+    _full_db(db)
+    _new_group_inc(tmp_path / "msgstore-increment-1.db", FULL_NEWEST_MS - 3_600_000)
+    assert "120363000000000009" not in W.group_sizes(db)
+
+
+def test_an_unreadable_increment_fails_the_meta_step_loudly(tmp_path, capsys):
+    db = tmp_path / "msgstore.db"
+    _full_db(db)
+    (tmp_path / "msgstore-increment-1.db").write_bytes(b"PK not really a zip")
+    out = tmp_path / "meta.json"
+    assert W.main(["--write-meta", str(out), "--msgstore", str(db)]) == 2
+    assert "msgstore-increment-1.db" in capsys.readouterr().err and not out.exists()
+
+
+def test_the_new_group_reaches_the_graph_once_its_size_is_known(tmp_path):
+    db = tmp_path / "msgstore.db"
+    _full_db(db)
+    _new_group_inc(tmp_path / "msgstore-increment-1.db", FULL_NEWEST_MS + 3_600_000)
+    meta = tmp_path / "meta.json"
+    assert W.main(["--write-meta", str(meta), "--msgstore", str(db)]) == 0
+    wa, env = _setup(tmp_path, meta=json.loads(meta.read_text()))
+    _note(wa, "Trip", "Trip", "120363000000000009", "group", [("2026-12-01 09:00", "Someone", "the train leaves at ten")])
+    sink = FakeSink()
+    assert W.main(["--all", "--chats", "Trip"], env=env, sink=sink) == 0
+    assert [c["group_id"] for c in sink.calls] == ["wachat_120363000000000009"]

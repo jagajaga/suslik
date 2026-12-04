@@ -78,7 +78,7 @@ def messages_bin(*chunks):
     return out
 
 
-def make_inc(path, created_s, chunks=(), deleted=(), jid_rows=None, jid_map=None):
+def make_inc(path, created_s, chunks=(), deleted=(), jid_rows=None, jid_map=None, chats=()):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("header.json", json.dumps({"header": {"creation_date": created_s * 1000}}))
         z.writestr("messages.bin", messages_bin(*chunks))
@@ -90,6 +90,8 @@ def make_inc(path, created_s, chunks=(), deleted=(), jid_rows=None, jid_map=None
         if jid_map:
             z.writestr("jid_map_modified_1.json", json.dumps(
                 {"jid_map": [{"lid_row_id": k, "jid_row_id": v} for k, v in jid_map.items()]}))
+        if chats:
+            z.writestr("chat_modified_1.json", json.dumps({"chat": list(chats)}))
     return wi.read_increment(str(path))
 
 
@@ -273,3 +275,53 @@ def test_stub_and_unknown_rows_are_not_added(tmp_path):
              (wmi(PHONE, "U1", BASE_TS + 2, f_bytes(2, b"\x08\x01")), 81))]])  # unknown type
     s = wi.merge_increments(res, [inc])
     assert len(all_keys(res)) == 3 and s["skipped"] == 2
+
+
+# ---------------- groups and downloads since the full backup
+NEW_GROUP = "120363000000000002@g.us"
+
+
+def test_a_group_created_since_the_full_backup_is_named_by_its_subject(tmp_path):
+    res = base_result()
+    inc = make_inc(tmp_path / "msgstore-increment-1.db", BASE_TS + 100,
+                   chunks=[[conv(NEW_GROUP, (wmi(NEW_GROUP, "N1", BASE_TS + 5, text("first"),
+                                                  participant="15550002222@s.whatsapp.net"), 90))]],
+                   jid_rows={21: NEW_GROUP, 22: GROUP},
+                   chats=[{"_id": 5, "jid_row_id": 21, "subject": "Trip"},
+                          {"_id": 6, "jid_row_id": 22, "subject": "Team (renamed)"},
+                          {"_id": 7, "jid_row_id": 21, "subject": None}])
+    wi.merge_increments(res, [inc])
+    assert res[NEW_GROUP]["name"] == "Trip" and res[NEW_GROUP]["messages"]["90"]["data"] == "first"
+    assert res[GROUP]["name"] == "Team (renamed)"                       # a rename since the full backup, too
+    assert res[PHONE]["name"] is None
+
+
+def test_cli_fails_when_a_downloaded_increment_was_not_decrypted(tmp_path, capsys):
+    enc, db = tmp_path / "Databases", tmp_path / "Decrypted"
+    enc.mkdir()
+    db.mkdir()
+    for k in (1, 2):
+        (enc / f"msgstore-increment-{k}.db.crypt15").write_bytes(b"ciphertext")
+    make_inc(db / "msgstore-increment-1.db", BASE_TS + 100,
+             chunks=[[conv(PHONE, (wmi(PHONE, "C1", BASE_TS + 7, text("cli")), 70))]])
+    rp = tmp_path / "result.json"
+    rp.write_text(json.dumps(base_result()))
+    assert wi.main([str(rp), str(db), "--encrypted-dir", str(enc)]) == 2
+    assert "msgstore-increment-2.db.crypt15" in capsys.readouterr().err
+    assert json.loads(rp.read_text()) == base_result()                   # nothing half-applied
+    make_inc(db / "msgstore-increment-2.db", BASE_TS + 200)
+    assert wi.main([str(rp), str(db), "--encrypted-dir", str(enc)]) == 0
+
+
+def test_import_replaces_the_result_only_after_the_increments_applied():
+    """import.sh: the exporter's output and the increments go to a new file that replaces result.<N>.json only
+    when both succeeded. Otherwise the render would cut the notes back to the last full backup, and the number
+    reports why (health: "increments_unread")."""
+    with open(os.path.join(_ROOT, "whatsapp-importer", "import.sh"), encoding="utf-8") as f:
+        sh = f.read()
+    export = sh.index('--json "$NEW"')
+    apply = sh.index('wa_increments.py "$NEW" "$DEC/Databases" --encrypted-dir "$OUT/Databases"')
+    fail = sh.index("because increments_unread", apply)
+    replace = sh.index('mv -f "$NEW" "$WA/result.$N.json"')
+    assert export < apply < fail < replace
+    assert sh.count('"$WA/result.$N.json"') == 1                          # nothing else writes the result

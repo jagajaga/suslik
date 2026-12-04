@@ -632,6 +632,8 @@ WA_PROBLEM = {
     "signin": "not imported: its Google account needs a sign-in (./install module login whatsapp --number {n})",
     "failed": "the last import failed (download or parse; daily-<date>.log)",
     "stale": "its backup on Drive is much newer than the newest imported message (daily-<date>.log)",
+    "increments_unread": "behind: its daily increment backups could not be read, so notes and memory stop at its last "
+                  "full backup (daily-<date>.log)",
 }
 
 
@@ -646,7 +648,7 @@ def whatsapp_number_problems(numbers: list[str], statuses: dict, now: float) -> 
             continue
         state, why = st.get("state", ""), st.get("why", "")
         if state != "ok":
-            msg = WA_PROBLEM.get(why if why in ("crypt14", "wrong_key") else state, WA_PROBLEM["failed"])
+            msg = WA_PROBLEM.get(why if why in ("crypt14", "wrong_key", "increments_unread") else state, WA_PROBLEM["failed"])
             out.append(Problem(f"whatsapp:{n}:{state or 'failed'}", f"WhatsApp +{n}: " + msg.format(n=n)))
         elif now - float(st.get("at") or 0) > FRESHNESS_H["whatsapp"] * H:
             out.append(Problem(f"whatsapp:{n}:old", f"WhatsApp +{n}: not imported in {FRESHNESS_H['whatsapp']}h"))

@@ -202,7 +202,7 @@ def read_increment(path: str) -> dict:
                         m["chat"] = cid or m["key"]["jid"]
                         m["order_id"] = _first(hf, 2)
                         msgs.append(m)
-        deleted, jid_rows, jid_map = [], {}, {}
+        deleted, jid_rows, jid_map, subjects = [], {}, {}, {}
         for n in sorted(names):
             if n.startswith("deletedMessages_"):
                 deleted += json.loads(z.read(n)).get("deleted_ids", [])
@@ -212,8 +212,13 @@ def read_increment(path: str) -> dict:
             elif n.startswith("jid_map_modified_"):
                 for r in json.loads(z.read(n)).get("jid_map", []):
                     jid_map[r["lid_row_id"]] = r["jid_row_id"]
+            elif n.startswith("chat_modified_"):
+                for r in json.loads(z.read(n)).get("chat", []):
+                    if r.get("subject") and r.get("jid_row_id") is not None:
+                        subjects[r["jid_row_id"]] = r["subject"]
     return {"path": path, "created_ms": int(header.get("header", {}).get("creation_date", 0)),
-            "messages": msgs, "deleted_ids": deleted, "jid_rows": jid_rows, "jid_map": jid_map}
+            "messages": msgs, "deleted_ids": deleted, "jid_rows": jid_rows, "jid_map": jid_map,
+            "subjects": subjects}
 
 
 def lid_map_from_db(db_path: str) -> tuple[dict, dict]:
@@ -354,6 +359,12 @@ class Merger:
                 self.stats["deleted"] += 1
         for m in inc["messages"]:
             self.upsert(m)
+        # A group's name is its subject (as the exporter names it from a full backup): a group created or
+        # renamed since the full backup is named from the increment's chat rows, not left as its bare id.
+        for row, subject in (inc.get("subjects") or {}).items():
+            jid = self.norm(self.jid_rows.get(row) or "")
+            if jid.endswith("@g.us") and jid in self.result:
+                self.result[jid]["name"] = subject
 
     def upsert(self, m: dict) -> None:
         c = m["content"]
@@ -441,13 +452,35 @@ def merge_increments(result: dict, incs: list[dict], base_db: str = "", media_ro
             "newest_increment_ms": max((i["created_ms"] for i in incs), default=0), **mg.stats}
 
 
+def undecrypted(db_dir: str, encrypted_dir: str) -> list[str]:
+    """Downloaded increments (msgstore-increment-N.db.crypt14/15) with no decrypted msgstore-increment-N.db:
+    wabdd reports a file it cannot decrypt and still exits 0, so a missing one would silently be skipped."""
+    if not encrypted_dir or not os.path.isdir(encrypted_dir):
+        return []
+    have = {os.path.basename(p) for p in increment_paths(db_dir)}
+    out = []
+    for f in sorted(os.listdir(encrypted_dir)):
+        base, dot, ext = f.rpartition(".")
+        if f.startswith("msgstore-increment-") and dot and ext.startswith("crypt") and base.endswith(".db"):
+            if base not in have:
+                out.append(f)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("result")
     ap.add_argument("db_dir", help="decrypted Databases/ dir (msgstore.db + msgstore-increment-N.db)")
     ap.add_argument("--media-root", default="")
     ap.add_argument("--status", default="", help="write a JSON summary here")
+    ap.add_argument("--encrypted-dir", default="",
+                    help="the downloaded Databases/ dir: every increment there must have been decrypted")
     a = ap.parse_args(argv)
+    missing = undecrypted(a.db_dir, a.encrypted_dir)
+    if missing:
+        print(f"  ! not decrypted: {', '.join(missing)} (messages after the last full backup would be missing)",
+              file=sys.stderr)
+        return 2
     with open(a.result, encoding="utf-8") as f:
         result = json.load(f)
     incs = []

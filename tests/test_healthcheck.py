@@ -458,6 +458,14 @@ def test_whatsapp_numbers_report_each_their_own_problem():
     assert all(hc.KEY_MODULE[next(k for k in hc.KEY_MODULE if key.startswith(k))] == "whatsapp" for key in got)
 
 
+def test_unreadable_whatsapp_increments_say_behind_not_failed_or_caught_up():
+    now = 1_800_000_000
+    st = {"15550100199": {"state": "failed", "why": "increments_unread", "at": now - 3600}}
+    (p,) = hc.whatsapp_number_problems(["15550100199"], st, now)
+    assert p.key == "whatsapp:15550100199:failed"
+    assert "behind" in p.msg and "increment" in p.msg and "last full backup" in p.msg
+
+
 def test_whatsapp_statuses_read_only_number_files(tmp_path):
     (tmp_path / ".status.15550100199.json").write_text('{"state": "ok", "why": "", "at": 1}')
     (tmp_path / ".status.junk.json").write_text('{"state": "ok"}')
