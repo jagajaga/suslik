@@ -664,3 +664,16 @@ def test_fastpath_common_words_measured_over_chat_days_and_cached(tmp_path):
         {"built": 1000.0, "share": cached["share"], "words": ["zzz"]}), encoding="utf-8")
     assert feeder.fastpath_common_words(tmp_path, state, now=2000.0) == {"zzz"}
     assert feeder.fastpath_common_words(tmp_path, state, now=1000.0 + 8 * 86400) == common
+
+
+def test_the_roster_is_read_from_its_mount_else_beside_the_code(tmp_path):
+    mounted, beside = tmp_path / "roster" / "roster.json", tmp_path / "feeder" / "roster.json"
+    places = (str(mounted), str(beside))
+    assert feeder.default_roster(places) == str(mounted)          # neither: the mount, as before a first write
+    beside.parent.mkdir()
+    beside.write_text("{}")
+    assert feeder.default_roster(places) == str(beside)           # the older layout's, beside the code
+    mounted.parent.mkdir()
+    mounted.write_text("{}")
+    assert feeder.default_roster(places) == str(mounted)
+    assert feeder.ROSTER_PLACES[0] == "/roster/roster.json"

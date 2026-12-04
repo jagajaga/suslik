@@ -20,7 +20,7 @@ const ANSWER = {
 
 function route (connect, appDir) {
   let handler;
-  registerUpdates({ get: (p, h) => { assert.equal(p, '/api/v1/updates'); handler = h; } }, { connect, appDir });
+  registerUpdates({ get: (p, h) => { assert.equal(p, '/api/v1/updates'); handler = h; }, post: () => {} }, { connect, appDir });
   return async (userId = 1) => {
     const reply = { status: 200, headers: {}, body: undefined,
       header (k, v) { this.headers[k] = v; return this; }, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
@@ -31,7 +31,7 @@ function route (connect, appDir) {
 
 test('the connector answer is cut to the contract: no other field, no path, no false "update now"', () => {
   const s = shapeServer(ANSWER);
-  assert.deepEqual(Object.keys(s), ['running', 'commit', 'latest', 'newer', 'checkedAt', 'problem', 'changes', 'current', 'whatsNew', 'updateNow']);
+  assert.deepEqual(Object.keys(s), ['running', 'commit', 'latest', 'newer', 'checkedAt', 'problem', 'changes', 'current', 'whatsNew', 'updateNow', 'local']);
   assert.deepEqual(s.changes, [REL]);
   assert.equal(s.current.date, null);
   assert.equal(s.checkedAt, 1800000000);
@@ -39,7 +39,7 @@ test('the connector answer is cut to the contract: no other field, no path, no f
   assert.ok(!JSON.stringify(s).includes('/srv/'));
   assert.deepEqual(shapeServer({ running: 'untagged', latest: '?', newer: true, problem: 'whatever' }),
     { running: 'untagged', commit: null, latest: null, newer: false, checkedAt: null, problem: null, changes: [], current: null,
-      whatsNew: { since: null, days: [] }, updateNow: { available: false, detail: '' } });
+      whatsNew: { since: null, days: [] }, updateNow: { available: false, detail: '' }, local: null });
 });
 
 test('a development build says what it brought, by day, in the words its pull requests wrote', () => {
@@ -103,4 +103,53 @@ test('GET /api/v1/updates: owner only, no-store, server null without a connector
   assert.equal((await route({ enabled: false }, null)()).body.server, null);
   const broken = route({ enabled: true, client: { call: async () => { throw new TypeError('bug'); } } }, null);
   await assert.rejects(broken(), TypeError);
+});
+
+test('local changes reach the apps in the documented shape only', () => {
+  const s = shapeServer({ ...ANSWER, local: { drift: true, where: '/srv', waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts', sha: 'abc' },
+    changes: [{ id: '01-a', title: 'A', reason: 'why', state: 'retired', detail: 'contained in v1.3.0', date: '2026-12-01', file: '/srv/x' },
+      { id: '02-c', title: 'C', reason: '', state: 'blocked', detail: 'conflicts', date: 'later' },
+      { id: '../x', title: 'bad', state: 'applied' }, { id: '03-d', state: 'not a state' }] } });
+  assert.deepEqual(s.local, {
+    changes: [{ id: '01-a', title: 'A', reason: 'why', state: 'retired', detail: 'contained in v1.3.0', date: '2026-12-01' },
+      { id: '02-c', title: 'C', reason: '', state: 'blocked', detail: 'conflicts', date: null }],
+    waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts' }, drift: true });
+  assert.ok(!JSON.stringify(s).includes('/srv'));
+});
+
+function postRoute (connect, bridge = null) {
+  let handler;
+  registerUpdates({ get: () => {}, post: (p, h) => { assert.equal(p, '/api/v1/updates/local/:id'); handler = h; } }, { connect, appDir: null, bridge });
+  return async (id, action, userId = 1) => {
+    const reply = { status: 200, body: undefined, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
+    const out = await handler({ device: { user_id: userId }, params: { id }, body: { action } }, reply);
+    return { status: reply.status, body: out === reply ? reply.body : out };
+  };
+}
+
+test('POST /api/v1/updates/local/:id: drop, or rework in a chat of its own; owner only; the connector decides what fits', async () => {
+  const calls = [];
+  const change = { id: '02-c', title: 'C thirty', reason: 'needed', state: 'blocked' };
+  const connect = { enabled: true, client: { call: async (m, p, b) => {
+    calls.push(`${m} ${p} ${b.action}`);
+    if (p.endsWith('/09-x')) throw new ConnectError(409, 'not_blocked', 'only a change that holds an update back');
+    return { ok: true, change, waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts' } };
+  } } };
+  const sent = [];
+  const bridge = { createChat: async (title) => { sent.push(['chat', title]); return { id: 7 }; },
+    sendText: async (chatId, m) => { sent.push(['text', chatId, m.text]); } };
+  const post = postRoute(connect, bridge);
+  assert.deepEqual(await post('02-c', 'drop'), { status: 200, body: { ok: true } });
+  assert.equal(sent.length, 0);
+  const r = await post('02-c', 'rework');
+  assert.equal(r.status, 202);
+  assert.deepEqual(sent[0], ['chat', 'Rework: C thirty']);
+  assert.match(sent[1][2], /The update to v1\.4\.0 waits because my local change "C thirty" \(02-c\)/);
+  assert.match(sent[1][2], /code\.propose/);
+  assert.deepEqual(calls, ['POST /v1/updates/local/02-c drop', 'POST /v1/updates/local/02-c rework']);
+  assert.equal((await post('09-x', 'drop')).status, 409);
+  assert.equal((await post('02-c', 'drop', 2)).status, 403);
+  assert.equal((await post('../etc', 'drop')).status, 404);
+  assert.equal((await post('02-c', 'merge')).status, 400);
+  assert.equal(calls.length, 3, 'nothing refused here reaches the connector');
 });

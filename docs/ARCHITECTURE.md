@@ -196,8 +196,8 @@ administer: [INSTALL.md](INSTALL.md).
 
 | App | Repository | Built and shipped |
 |---|---|---|
-| Android | `jagajaga/suslik-android` (Telegram X's interface over a pure-Java engine that speaks the gateway's API) | CI builds and tests the APK, then publishes it to the server for in-app updates and to a GitHub release |
-| Mac | `jagajaga/suslik-mac` (native SwiftUI) | CI tests and bundles the app; updates go out through Sparkle via the server's appcast |
+| Android | `jagajaga/suslik-android` (Telegram X's interface over a pure-Java engine that speaks the gateway's API) | CI builds and tests the APK and publishes it as a GitHub release; every server takes the newest release from there for in-app updates (`suslik/src/app-releases.js`) |
+| Mac | `jagajaga/suslik-mac` (native SwiftUI) | CI tests, bundles, signs and publishes the app as a GitHub release; every server builds its own Sparkle appcast from those releases |
 
 Both apps sign in to a Suslik gateway, have the same features or say why not (`suslik/features.yml`,
 [suslik/docs/FEATURES.md](../suslik/docs/FEATURES.md)), and run a demo mode with an invented cast.

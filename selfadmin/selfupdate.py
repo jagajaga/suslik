@@ -25,6 +25,7 @@ The container cannot rebuild its own image, so the work is done here, by a detac
   switch     stop the gateway, copy its databases and settings, start the new image.
   verify     version, health, Telegram, the Suslik bridge, the scheduled jobs, one real turn.
   roll back  if the switch or a check fails: the copies and the old image come back.
+  pin        the version that runs is the setting OPENCLAW_IMAGE; nothing is committed to the checkout.
   report     a result file, an audit line, and a note that wakes the assistant in the chat that
              asked, so it tells the owner "updated X -> Y" or "failed, rolled back: why".
 
@@ -646,13 +647,6 @@ class Run:
         self.downtime = int(self.ops.now() - self.stopped_at)
         return back
 
-    def commit(self) -> None:
-        self.host.run(["git", "-C", store.ROOT, "-c", "core.hooksPath=/dev/null", "commit", "-q",
-                       "-m", f"chore(openclaw): {self.frm} -> {self.to}",
-                       "-m", "Self-update asked by the owner in chat (selfadmin openclaw.update): built with all patches and "
-                             "their tests, rehearsed on a copy of the state, switched while idle, verified.",
-                       "--", DOCKERFILE], timeout=60)
-
     def tidy(self) -> None:
         try:
             mine = sorted(n for n in os.listdir(backup_root()) if n.startswith("openclaw-selfupdate-"))
@@ -693,7 +687,8 @@ class Run:
                                     f"an internal error during the update ({type(e).__name__})")
             self.restore_dockerfile()
             return self.outcome("failed", f"an internal error before anything was switched ({type(e).__name__})")
-        self.commit()
+        # No commit: the version that runs is a setting (OPENCLAW_IMAGE, written at the switch) and the checkout stays a
+        # public commit (docs/UPDATES.md "Your own changes").
         self.tidy()
         return self.outcome("updated", "")
 

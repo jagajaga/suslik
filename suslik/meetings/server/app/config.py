@@ -45,7 +45,7 @@ class Settings:
     voice_model_dir: Path = Path("/models")
     timeline_dir: Path | None = None  # Google Timeline export (Maps/Timeline/data), read-only
     bot_data_dir: Path | None = None  # the bot's data/: calendar-events.jsonl, contacts.json (read-only)
-    roster_path: Path | None = None   # the bot's graphiti-feeder/roster.json (read-only)
+    roster_path: Path | None = None   # the bot's people roster, roster.json (read-only)
     owner_emails: tuple[str, ...] = ()
     owner_voice_dir: Path = Path("/owner-voice")
     people_code_dir: Path | None = None  # the bot's people-registry skill code (read-only)

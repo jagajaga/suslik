@@ -839,12 +839,20 @@ def repo(env, monkeypatch):
     (root / "docs" / "NOTES.md").write_text("one\ntwo\n")
     (root / "selfadmin" / "ops.py").write_text("# the service\n")
     shutil.copy(os.path.join(ROOT, "config", "jobs.toml"), root / "config" / "jobs.toml")
+    shutil.copy(os.path.join(ROOT, "scripts", "patches.py"), root / "scripts" / "patches.py")   # the declared changes
+    (root / ".gitignore").write_text("__pycache__/\n")
     git = ["git", "-C", str(root), "-c", "user.name=Alex Example", "-c", "user.email=alex@example.com"]
     subprocess.run(["git", "init", "-q", "-b", "master", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "config", "user.name", "Alex Example"], check=True)
     subprocess.run(["git", "-C", str(root), "config", "user.email", "alex@example.com"], check=True)
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "chore: add project skeleton"], check=True)
+    # The public repository it was cloned from: the checkout is a public commit plus its declared changes.
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(env.tmp / "origin.git")], check=True)
+    subprocess.run(git + ["remote", "add", "origin", str(env.tmp / "origin.git")], check=True)
+    subprocess.run(git + ["push", "-q", "origin", "master"], check=True)
+    subprocess.run(git + ["fetch", "-q", "origin"], check=True)
+    monkeypatch.setenv("SUSLIK_PATCHES_DIR", str(env.tmp / "state" / "patches"))
     monkeypatch.setattr(store, "ROOT", str(root))
     monkeypatch.setattr(codeprop, "run_tests", lambda ops, tree, paths: {"ok": True, "ran": ["tests/x.py"], "output": "1 passed"})
     env.host.real_git = True
@@ -899,7 +907,13 @@ def test_propose_refuses_protected_paths_links_and_leaves_no_trace(repo, args, n
     assert send(repo, "code.apply", {"proposal": pid})[1]["state"] == "failed"
 
 
-def test_apply_needs_approval_merges_and_can_be_undone(repo):
+def declared(repo):
+    sys.path.insert(0, str(repo.root / "scripts"))
+    import patches as p   # noqa: PLC0415
+    return p
+
+
+def test_apply_needs_approval_declares_a_local_change_never_a_commit_and_can_be_undone(repo):
     pid, _ = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})
     rid, res = send(repo, "code.apply", {"proposal": pid})
     assert res["state"] == "pending" and (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\n"
@@ -908,14 +922,18 @@ def test_apply_needs_approval_merges_and_can_be_undone(repo):
     assert decide(repo, rid, "always")["state"] == "pending"                  # high risk: never always
     res = decide(repo, rid)
     assert res["state"] == "done" and (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\nthree\n"
-    assert git_out(repo.root, "log", "-1", "--format=%s") == "docs(notes): add the third line\n"
+    assert git_out(repo.root, "log", "--format=%s") == "chore: add project skeleton\n", "no commit: HEAD stays public"
+    p = declared(repo)
+    [change] = p.entries()
+    assert change["id"] == "01-docs-notes-add-the-third-line" and change["proposal"] == pid and change["state"] == "applied"
+    assert p.check(str(repo.root))["ok"]
     assert not os.path.exists(os.path.join(codeprop.prop_dir(pid), "wt"))
     u, _ = send(repo, "undo", {"id": rid})
     assert decide(repo, u)["state"] == "done" and (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\n"
-    assert git_out(repo.root, "log", "-1", "--format=%s").startswith("Revert ")
+    assert p.entries() == [] and git_out(repo.root, "status", "--porcelain") == ""
 
 
-def test_apply_reverts_when_the_health_check_fails_and_refuses_untested_proposals(repo, monkeypatch):
+def test_apply_takes_the_change_off_when_the_health_check_fails_and_refuses_untested_proposals(repo, monkeypatch):
     pid, _ = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})
     rid, _ = send(repo, "code.apply", {"proposal": pid})
     seen = {"n": 0}
@@ -927,14 +945,45 @@ def test_apply_reverts_when_the_health_check_fails_and_refuses_untested_proposal
         return None
     repo.host.script = script
     res = decide(repo, rid)
-    assert res["state"] == "failed" and "reverted" in res["message"]
+    assert res["state"] == "failed" and "taken off again" in res["message"]
     assert (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\n"
-    assert git_out(repo.root, "log", "-1", "--format=%s").startswith("Revert ")
+    assert declared(repo).entries() == [] and git_out(repo.root, "status", "--porcelain") == ""
     repo.host.script = None
     monkeypatch.setattr(codeprop, "run_tests", lambda ops, tree, paths: {"ok": False, "ran": [], "output": "1 failed"})
     pid2, res2 = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})
     assert res2["data"]["tests"]["ok"] is False
     assert send(repo, "code.apply", {"proposal": pid2})[1]["state"] == "failed"
+
+
+def test_a_proposal_is_made_on_the_running_code_and_refused_once_that_moved(repo):
+    pid, _ = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})
+    rid, _ = send(repo, "code.apply", {"proposal": pid})
+    assert decide(repo, rid)["state"] == "done"
+    # The next proposal is made on the code as it runs: the declared change is in its copy, its diff is its own.
+    four = PATCH.replace(" one\n two\n+three\n", " one\n two\n three\n+four\n").replace("-1,2 +1,3", "-1,3 +1,4")
+    pid2, res2 = send(repo, "code.propose", {"title": "docs(notes): add a fourth line", "patch": four})
+    assert res2["state"] == "done" and res2["data"]["files"] == {"docs/NOTES.md": "+1 -0"}
+    # The running code moves (an update): the proposal no longer describes it and is refused, nothing changes.
+    other = repo.tmp / "other"
+    subprocess.run(["git", "clone", "-q", str(repo.tmp / "origin.git"), str(other)], check=True)
+    (other / "docs" / "OTHER.md").write_text("unrelated\n")
+    g = ["git", "-C", str(other), "-c", "user.name=A", "-c", "user.email=a@example.com"]
+    subprocess.run(g + ["add", "-A"], check=True); subprocess.run(g + ["commit", "-qm", "docs: add another file"], check=True)
+    subprocess.run(g + ["push", "-q", "origin", "master"], check=True)
+    p = declared(repo)
+    p.lift(str(repo.root))
+    subprocess.run(["git", "-C", str(repo.root), "pull", "-q", "--ff-only", "origin", "master"], check=True)
+    p.lay(str(repo.root))
+    rid2, _ = send(repo, "code.apply", {"proposal": pid2})
+    res = decide(repo, rid2)
+    assert res["state"] == "failed" and "propose again" in res["message"]
+    assert (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\nthree\n" and p.check(str(repo.root))["ok"]
+
+
+def test_a_proposal_on_code_with_drift_is_refused(repo):
+    (repo.root / "docs" / "NOTES.md").write_text("edited in place\n")
+    res = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})[1]
+    assert res["state"] == "failed" and "not the public code plus its declared changes" in res["message"]
 
 
 def test_the_sandbox_has_no_network_no_secrets_and_a_read_only_tree(env, monkeypatch, tmp_path):
@@ -1021,26 +1070,6 @@ def test_a_link_for_one_secret_shows_only_that_field(panel):
     page = opener.open(f"{base}/?key=OPENAI_API_KEY").read().decode()
     assert 'name="val__OPENAI_API_KEY"' in page and "TELEGRAM_BOT_TOKEN" not in page
     assert 'name="val__TELEGRAM_BOT_TOKEN"' in opener.open(f"{base}/").read().decode()
-
-
-def test_apply_follows_a_moved_checkout_or_asks_for_a_new_proposal(repo):
-    pid, _ = send(repo, "code.propose", {"title": "docs(notes): add the third line", "patch": PATCH})
-    (repo.root / "docs" / "OTHER.md").write_text("unrelated\n")
-    subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(repo.root), "commit", "-q", "-m", "docs: add another file"], check=True)
-    rid, _ = send(repo, "code.apply", {"proposal": pid})
-    assert decide(repo, rid)["state"] == "done"
-    assert git_out(repo.root, "log", "--format=%s", "-3").splitlines()[:2] == ["docs(notes): add the third line", "docs: add another file"]
-    assert (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\nthree\n" and git_out(repo.root, "status", "--porcelain") == ""
-    # a conflicting move: the proposal is refused, the checkout is untouched
-    pid2, _ = send(repo, "code.propose", {"title": "docs(notes): add a fourth line", "patch": PATCH.replace(
-        " one\n two\n+three\n", " one\n two\n three\n+four\n").replace("-1,2 +1,3", "-1,3 +1,4")})
-    (repo.root / "docs" / "NOTES.md").write_text("one\ntwo\nthree\nfive\n")
-    subprocess.run(["git", "-C", str(repo.root), "commit", "-q", "-am", "docs: add five"], check=True)
-    rid2, _ = send(repo, "code.apply", {"proposal": pid2})
-    res = decide(repo, rid2)
-    assert res["state"] == "failed" and "propose again" in res["message"]
-    assert (repo.root / "docs" / "NOTES.md").read_text() == "one\ntwo\nthree\nfive\n"
 
 
 def test_the_result_of_applying_a_patch_is_checked_too(repo, monkeypatch):

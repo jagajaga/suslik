@@ -381,7 +381,7 @@ def _build_parser():
     p.add_argument("--write-meta", metavar="OUT", help="HOST step: write group sizes + phone->person to OUT.")
     p.add_argument("--msgstore", action="append", default=[], help="decrypted msgstore.db (with --write-meta).")
     p.add_argument("--people-db", help="people registry DB (with --write-meta).")
-    p.add_argument("--roster", help="graphiti-feeder/roster.json (with --write-meta).")
+    p.add_argument("--roster", help="the people roster, roster.json (with --write-meta).")
     return p
 
 

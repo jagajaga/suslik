@@ -47,7 +47,6 @@ import feeder as F  # reuse: parse_messages, build_episodes, GraphitiCoreSink, e
 
 DEFAULT_GMAIL_VAULT = "/vault/Gmail"   # in-container path; compose sets GMAIL_VAULT
 DEFAULT_STATE_FILE = "/state/gmail-feeder-state.json"
-DEFAULT_ROSTER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "roster.json")
 
 # ─── sanitization + namespace ─────────────────────────────────────────────────
 
@@ -839,7 +838,7 @@ def main(argv=None, env=None, sink=None):
     # Optional extra self aliases (comma-separated in env)
     self_aliases_raw = env.get("FEEDER_SELF_ALIASES") or ""
     self_aliases = [a.strip() for a in self_aliases_raw.split(",") if a.strip()]
-    roster_path = env.get("FEEDER_ROSTER") or DEFAULT_ROSTER_FILE
+    roster_path = env.get("FEEDER_ROSTER") or F.default_roster()
     skip_tiers = parse_skip_tiers(env.get("GMAIL_SKIP_TIERS"))
     try:
         shard = _parse_shard(args.shard)

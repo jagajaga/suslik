@@ -4,7 +4,7 @@
 # The server never builds: the images are built on the build machine and streamed to it.
 # How it works and what each step guarantees: docs/UPDATES.md.
 #
-#   scripts/ship-release [OPTIONS] vX.Y.Z | REF   build, ship, rebase the server's own commits, up
+#   scripts/ship-release [OPTIONS] vX.Y.Z | REF   build, ship, move the server's declared changes over, up
 #   scripts/ship-release [OPTIONS] --rollback     the images before the last update back as
 #                                                 :latest, the checkout back where it was, up
 #
@@ -153,10 +153,10 @@ else
   printf '   %s\n' "${SETTINGS[@]}"
 fi
 
-step "$TARGET" "check the checkout is clean, fetch the tags, rehearse the rebase of its local commits onto $REF"
+step "$TARGET" "check the checkout is public code plus its declared changes, fetch the tags, fit the changes onto $REF"
 if [ -n "$DRY_RUN" ]; then
   plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh preflight $TARGET_DIR $SHA" \
-       "   git fetch --tags origin; git rebase --onto $SHA in a throwaway worktree (a conflict stops here, nothing changed)"
+       "   scripts/patches.py check; git fetch --tags origin; scripts/patches.py plan $SHA --test (a change that blocks stops here, nothing changed)"
 else
   remote "$TARGET" "$TARGET_SCRIPT" preflight "$TARGET_DIR" "$SHA"
 fi
@@ -213,10 +213,10 @@ if [ -n "$VERSION" ]; then
   fi
 fi
 
-step "$TARGET" "rebase the local commits onto $REF and start the stack (never down)"
+step "$TARGET" "move the checkout to $REF with its declared changes and start the stack (never down)"
 if [ -n "$DRY_RUN" ]; then
   plan "ssh $TARGET bash -s < scripts/updates/ship-target.sh update $TARGET_DIR $SHA" \
-       "   git rebase --onto $SHA <base of the local commits>   (a conflict is undone and stops here)" \
+       "   scripts/patches.py lift; git merge --ff-only $SHA; scripts/patches.py lay   (a conflict stops here)" \
        "   scripts/changelog.py --whats-new HEAD --out .git/suslik-whats-new.json   (Settings > Updates)" \
        "   scripts/stack up -d --no-build"
 else

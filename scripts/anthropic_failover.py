@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Two-way failover of the bot between the owner's Claude subscription and the Anthropic API key. Every minute
-(anthropic-failover.timer).
+"""Two-way failover of the bot between a Claude subscription and an Anthropic API key, for installs with both. Off
+unless ANTHROPIC_FAILOVER=on in config/instance.env; then a host job runs `run` every minute (runner = "host" in
+config/jobs.toml: a systemd user timer or a cron line on the host, which ./install does not set up).
 
     anthropic_failover.py run                       one step of the state machine (what the timer runs)
     anthropic_failover.py status                    the state, the bot's actual Anthropic order, the last log lines
@@ -10,7 +11,7 @@
 
 The bot (OpenClaw) has two Anthropic auth profiles: the subscription token (anthropic:manual) and the API key
 (anthropic:default). Its auth order names one of them. When the subscription hits its usage limit (HTTP 429), the
-bot stops answering; owner, 2026-11-25: "Automate that for me if that arises. Only for me."
+bot stops answering until someone changes the order by hand; this does it.
 
 On the subscription (every minute):
   * a limit signal: a 429 / rate-limit / usage-limit error from Anthropic in the bot's log since the last run, or
@@ -21,16 +22,16 @@ On the subscription (every minute):
   * confirmed: switch to the key — order = the key profile only, the sessions OpenClaw pinned to the subscription on
     its own are unpinned (pins the owner set by hand stay), the bot restarts — and tell the owner.
 On the key:
-  * at least MIN_ON_KEY (10 min) there, then a probe every 5 minutes, and also at :59, :00, :01 and :02 (owner:
-    "my account is back in :59");
+  * at least MIN_ON_KEY (10 min) there, then a probe every 5 minutes, and also at :59, :00, :01 and :02 (a
+    subscription's usage window resets on the hour);
   * one 200 switches back the same way (order = the subscription only, automatic pins to the key cleared) and tells
     the owner.
 Never during a live call (`suslik-admin live status` exits 3): the switch waits and the next minute probes again.
 Owner activity is no reason to wait. A switch never starts a bot that is not running.
 
-The key's own health, while the bot is on it (2026-11-27: at 02:19 UTC Anthropic answered "credit balance too low"
-for a few minutes until the account's auto-reload landed; OpenClaw then disabled the key profile for 10 minutes and
-refused the owner's messages without asking Anthropic, so the bot looked dead well after the credit was back):
+The key's own health, while the bot is on it (when Anthropic answers "credit balance too low" for a few minutes until
+an account's auto-reload lands, OpenClaw disables the key profile for 10 minutes and refuses the owner's messages
+without asking Anthropic, so the bot looks dead well after the credit is back):
   * a billing signal: OpenClaw's bookkeeping holding the key in a billing disable or cooldown, or a line of its log
     with provider=anthropic and reason=billing since the last run;
   * then a 1-token probe with the key and the bot's model. A 200: OpenClaw's billing block on the key is cleared and,
@@ -39,12 +40,12 @@ refused the owner's messages without asking Anthropic, so the bot looked dead we
     RELOAD_EVERY. A refusal (HTTP 400/401/402/403, Anthropic's own message): one Telegram alert to the owner with
     that message and the key's organization id; the probe repeats every minute while the signal lasts, and when the
     key answers again the owner is told once that it works. 429, 5xx and network errors only log. Nothing switches
-    to any other model or provider: the owner approved no paid fallback beyond this key.
+    to any other model or provider: no paid fallback beyond this key.
 
 Automations move too. OpenClaw binds every agent-turn automation (isolated, current or session-targeted) to the
 inference account it was created or last edited with, and neither the auth order nor session pins move that binding
-(2026-11-26: after a switch to the key, jobs bound to the subscription kept hitting its 429 and timed out; a
-session-targeted job whose pin was cleared stopped with "inference account was replaced"). So after each switch
+(after a switch to the key, jobs bound to the subscription keep hitting its 429 and time out; a session-targeted job
+whose pin was cleared stops with "inference account was replaced"). So after each switch
 (and every minute until it is done, at most JOB_TRIES times) every such job bound to the other Anthropic profile is
 rebound with `openclaw automations edit <id> --model <provider/model>@<profile>`, the only way OpenClaw captures a
 new account (a profile without a model is not a selection). Its model is kept: an explicit payload.model keeps its
@@ -56,10 +57,15 @@ their model. Each job is read back afterwards; the owner's notification says how
 could not. `anthropic_failover.py jobs --to key|subscription --dry-run` lists what a move would change.
 
 Every switch first backs up what it changes (openclaw.json, the order row, the usage stats row, the session rows
-it unpins) under ~/.local/state/suslik/anthropic-failover-backups/; a failed switch restores them, starts the bot
-and retries with a growing delay. State: ~/.local/state/suslik/anthropic-failover.json, log next to it.
+it unpins) under <state>/anthropic-failover-backups/; a failed switch restores them, starts the bot and retries with a
+growing delay. State: <state>/anthropic-failover.json, log next to it (<state>: MYBOT_STATE_DIR, else
+~/.local/state/suslik).
 
-Test hook: while ~/.local/state/suslik/anthropic-failover.test-limit exists (and is under 30 minutes old) the
+Settings (config/instance.env): ANTHROPIC_FAILOVER (on: the timer's `run` acts; anything else: it does nothing; the
+by-hand commands work either way), ANTHROPIC_FAILOVER_SUBSCRIPTION_PROFILE and ANTHROPIC_FAILOVER_KEY_PROFILE (the
+bot's two auth profiles; empty = anthropic:manual and anthropic:default), ANTHROPIC_FAILOVER_KEY_LABEL.
+
+Test hook: while <state>/anthropic-failover.test-limit exists (and is under 30 minutes old) the
 subscription probe answers with the code written in it (e.g. 429) without calling Anthropic, and it counts as a
 limit signal; notifications are then marked [test]. ANTHROPIC_FAILOVER_TEST_PROBE=<code> does the same for one run.
 Stdlib only.
@@ -97,6 +103,12 @@ SUSLIK_CONTAINER = settings.get("SUSLIK_GATEWAY_CONTAINER", "suslik-gateway")
 STATE_DIR = os.environ.get("MYBOT_STATE_DIR") or f"{HOME}/.local/state/suslik"
 NOTIFY_TELEGRAM = os.path.join(LIVE, "scripts", "notify-telegram.sh")
 OWNER_TZ = settings.get("OWNER_TZ", "UTC")
+STACK = os.path.join(LIVE, "scripts", "stack")    # picks the install's compose files (a bare docker-compose may not)
+
+
+def enabled() -> bool:
+    """ANTHROPIC_FAILOVER=on: the install has both a subscription and a key and wants the timer to switch them."""
+    return settings.get("ANTHROPIC_FAILOVER", "").strip().lower() == "on"
 
 SUBSCRIPTION = settings.get("ANTHROPIC_FAILOVER_SUBSCRIPTION_PROFILE") or "anthropic:manual"
 KEY = settings.get("ANTHROPIC_FAILOVER_KEY_PROFILE") or "anthropic:default"
@@ -713,7 +725,7 @@ class Host:
 
     def order_set(self, profile: str) -> tuple[bool, str]:
         """`openclaw models auth order set` in a one-off container (it needs the gateway stopped)."""
-        r = sh(["docker-compose", "run", "--rm", "--no-deps", "-T", "--name", f"oc-failover-{os.getpid()}", OPENCLAW_SERVICE,
+        r = sh([STACK, "run", "--rm", "--no-deps", "-T", "--name", f"oc-failover-{os.getpid()}", OPENCLAW_SERVICE,
                 "sh", "-c", f"openclaw models auth order set --provider anthropic {profile}"], timeout=300, cwd=LIVE)
         out = "\n".join(line for line in (r.stdout + r.stderr).splitlines()
                         if not re.search(r"Deprecation|trace-deprecation|could not be verified|\x1b\[", line))
@@ -1064,6 +1076,8 @@ def main(argv: list[str]) -> int:
             st.save(fo.state_file)
             print(f"{moved} moved" + (f"; failed: {', '.join(failed)}" if failed else ""))
             return 1 if failed else 0
+        if not enabled():
+            return 0                                 # off (the default): the timer's run does nothing
         fo.run()
     return 0
 

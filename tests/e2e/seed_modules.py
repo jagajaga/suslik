@@ -45,7 +45,9 @@ def dump(path: str, obj) -> None:
 def people(root: str, vault: str, today: dt.date) -> None:
     """A roster entry and a contact with the same full name and no shared identifier: the
     registry must keep them apart and ask "same person?". A second contact stands alone."""
-    dump(os.path.join(root, "graphiti-feeder", "roster.json"), {
+    sys.path.insert(0, os.path.join(root, "config"))
+    import instance_settings                                  # where this installation keeps its roster
+    dump(instance_settings.roster_file(root), {
         JORDAN_TG: {"canonical": "Jordan Rivera", "aliases": ["Jordan"], "is_group": False},
         "-1000000000001": {"canonical": "Climbing group", "aliases": [], "is_group": True},
     })

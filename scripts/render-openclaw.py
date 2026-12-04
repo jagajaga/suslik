@@ -239,7 +239,7 @@ OWNED_PATHS = (
     "agents.entries.main.identity.name", "models.providers", "plugins.allow",
     "gateway.trustedProxies", "gateway.controlUi.basePath", "gateway.controlUi.allowedOrigins",
     "tools.exec.mode", "browser.enabled", "browser.extraArgs",
-    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork",
+    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork", "skills.load.extraDirs",
 )
 _MISSING = object()
 

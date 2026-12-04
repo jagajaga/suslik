@@ -201,27 +201,33 @@ and is listed with a Revoke button on the same page (`scripts/selfadmin grants |
 
 1. refuses it if any path is outside `openclaw/skills/`, `proactive/`, `graph-tools/`,
    `scripts/`, `docs/`, `tests/`, the config examples - or inside the protected paths, which win:
-   `selfadmin/`, `scripts/selfadmin`, `scripts/updates/`, the `self-admin` skill,
+   `selfadmin/`, `scripts/selfadmin`, `scripts/updates/`, `scripts/patches.py`, the `self-admin` skill,
    `secrets-panel/`, `stack/`, `deploy/`, the installer, the secrets and stack scripts, the
    backup, the guard tests (`test_selfadmin*`, `test_stack`,
    `test_dockerproxy`, `test_secrets_panel`, `test_jobs_manifest`, …), `docs/SELF_ADMIN.md`,
    `docs/SECURITY.md`, any dot-file, any secrets or settings file. The message says a human
    has to make that change. Links, submodules and binary files are refused; so is a change
    containing a value from the secrets store;
-2. applies it in a shallow clone of the live checkout under the state directory (the tip
-   only: no history, no untracked files, so no secrets) and commits it there, with you as
-   author and a `Proposed-by: bot` trailer. The live repository is not written to;
+2. applies it in a shallow clone of the code as it runs (the public commit plus this
+   installation's declared changes, `scripts/patches.py`; no history, no untracked files, so no
+   secrets) and commits it there, with you as author and a `Proposed-by: bot` trailer. The live
+   repository is not written to. With `replaces: <id>` it is a rework of the declared change an
+   update waits for, made on that release instead;
 3. runs the tests for the touched areas plus the guard, stack and manifest tests **in a
    container with no network, the clone read-only, no secrets, no capabilities** - because at
    this point the patch, tests included, is unreviewed text from the assistant;
 4. returns files, diffstat, test result and risk notes, and publishes the diff for the panel.
 
 Nothing live has changed. `code.apply <proposal>` then asks you, showing that summary and a
-link to the full diff. On approval the host fast-forwards the live checkout to exactly the
-tested commit (rebasing and re-testing first if the checkout moved), redeploys only what the
-files belong to (`graph-tools/` → rebuild that service; skills, scripts and docs are read from
-the checkout), checks that no container of the stack got worse, and otherwise makes a revert
-commit and redeploys. A proposal whose tests failed cannot be applied; proposals expire after
+link to the full diff. On approval the change becomes the next **declared local change**
+(`<state>/patches/NN-slug.patch` with its title and reason; docs/UPDATES.md "Your own changes"),
+never a commit: the checkout stays a public commit. The host applies it to the files (refusing
+if the running code moved since the proposal: propose again), redeploys only what the files
+belong to (`graph-tools/` → rebuild that service; skills, scripts and docs are read from the
+checkout), checks that no container of the stack got worse, and otherwise takes the change off
+again. A rework is kept as the waiting change's next version and used by the update. Prefer a
+skill in the installation's own skills folder, a module or a setting whenever that does the job:
+those are data, not code. A proposal whose tests failed cannot be applied; proposals expire after
 a day.
 
 **Read the diff.** An approved change to `scripts/` or `proactive/` runs as your user on the
@@ -231,7 +237,7 @@ host. The tests passing says nothing about intent.
 
 | | |
 |---|---|
-| Undo one change | `scripts/selfadmin undo <request-id>` (ids: `scripts/selfadmin audit`). Settings, module and skill switches, policy: the previous value. Code: a revert commit and redeploy. Upgrade: the rollback step. A job run or a restart has nothing to undo |
+| Undo one change | `scripts/selfadmin undo <request-id>` (ids: `scripts/selfadmin audit`). Settings, module and skill switches, policy: the previous value. Code: the declared change comes off the files and out of the list, and redeploy. Upgrade: the rollback step. A job run or a restart has nothing to undo |
 | Lock | tell the assistant "lock yourself", press **Lock now** on the page, or `scripts/selfadmin lock`. Everything is refused, pending approvals included. Unlock: the page (with a code) or `scripts/selfadmin unlock` |
 | Kill switch | `scripts/selfadmin off` sets `SELFADMIN=off` in `config/instance.env`. Every request is answered "switched off"; decisions are ignored. To stop the service as well: `./install module remove selfadmin` |
 | Audit | `<state>/selfadmin/audit.log`: time, request id, who (assistant / `owner:totp:panel:<user>` / `grant:<id>` / `owner:host-shell`), event, verb, arguments (key names and non-secret values, redacted). `scripts/selfadmin audit [N]` |

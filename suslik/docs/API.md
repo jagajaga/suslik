@@ -71,9 +71,9 @@ works as well.
 |---|---|
 | `GET /healthz` | `{ ok, openclaw: "ready" \| "<problem>", enrolled }` |
 | `GET /` | download page |
-| `GET /app/version.json` | `{ versionCode, versionName, sha256, size, publishedAt, url }` (404 before the first release) |
+| `GET /app/version.json` | `{ versionCode, versionName, sha256, size, publishedAt, url, release }` (404 before the first release). Taken by the server from the app's newest GitHub release (`src/app-releases.js`); nothing is ever uploaded to a server |
 | `GET /app/suslik.apk` | the signed APK |
-| `POST /api/v1/app/publish?versionCode=&versionName=` | CI only: raw APK body, `Bearer <publish token>` |
+| `GET /app/mac/appcast.xml`, `GET /app/mac/<zip>` | the Mac app's Sparkle feed and zips, from its GitHub releases (EdDSA signature checked against the pinned key) |
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
 | `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged. Offers Android's `intent://` link, `suslik://pair` for the iPhone and Mac apps, and each app's download (the iPhone's TestFlight link, or an ask-for-an-invite line while it has no public link) |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
@@ -807,8 +807,8 @@ without `device`, carried as files) still work for the apps already out; new scr
 
 ## Connections (Settings ▸ Connections)
 
-> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
-> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+> **Alias** (D54), kept while released apps still call it: the apps use this only when `GET /api/v1/connect` has no
+> `extensions` (an older server). New work uses "Extensions" below.
 >
 > **Google is the exception:** its connection here (its accounts, sign-in and module switch) and "Google setup" below
 > stay available and in use even when `GET /api/v1/connect` has `extensions`, until apps can show every state of its
@@ -945,8 +945,8 @@ more (kind `setup`, "Your Telegram history is imported").
 
 ### More connectors (Settings ▸ Connections ▸ More Connectors, and setup's "Add a connector")
 
-> **Alias** until one app release after the owner's server runs the standard layout (D54): the apps use this only when
-> `GET /api/v1/connect` has no `extensions` (an older server). New work uses "Extensions" below.
+> **Alias** (D54), kept while released apps still call it: the apps use this only when `GET /api/v1/connect` has no
+> `extensions` (an older server). New work uses "Extensions" below.
 
 What the server offers beyond the six connections, and the owner's own MCP servers. Same rules as above (owner only,
 501 `not_enabled` without the connector, `Cache-Control: no-store`). `GET /api/v1/connect` carries `more` when the
@@ -1001,8 +1001,8 @@ logs or returns them. A connector connected or a custom server added puts a `sec
 
 ### Connectors (propose, approve, run, change)
 
-> The `more` additions and the `/api/v1/connect/more/:id…` routes are **aliases** until one app release after the owner's
-> server runs the standard layout (D54); the proposals, the signed ops and the assistant's endpoints stay as they are.
+> The `more` additions and the `/api/v1/connect/more/:id…` routes are **aliases** (D54), kept while released apps still
+> call them; the proposals, the signed ops and the assistant's endpoints stay as they are.
 
 Connectors are described by a definition (`connectors/schema.json`) that the connector service runs in a sandbox
 (docs/modules/connectors.md). The assistant or the owner proposes one; **only the owner's signed change turns it on**.
@@ -1252,7 +1252,7 @@ offers. Read only: nothing here updates anything.
 ```
 GET /api/v1/updates → { server: Server | null, apps: { android: AppBuild | null, mac: AppBuild | null } }
 Server = { running: "v1.2.0" | "untagged",      // the release the checkout is at, read live (right just after an update)
-  commit: "6e67cf4" | null,                     // its commit (the server's own commits on top count)
+  commit: "6e67cf4" | null,                     // its commit: always a public one (local changes are never commits)
   latest: "v1.3.0" | null,                      // the newest published release; null before the first check or release
   newer: bool,                                  // latest is newer than running
   checkedAt: epoch | null,                      // the last daily check (update-check job)
@@ -1263,16 +1263,29 @@ Server = { running: "v1.2.0" | "untagged",      // the release the checkout is a
   whatsNew: { since: "v1.2.0" | null,           // the release under the running build (null: none, the last 14 days)
     days: [{ date: "YYYY-MM-DD", items: [text] }] },   // "What's new in this build": the `Changelog:` lines of the
                                                 // commits since `since`, newest day and line first; [] for a release
-  updateNow: { available: false, detail: text } }     // not built yet: show detail
+  updateNow: { available: false, detail: text },     // not built yet: show detail
+  local: Local | null }                         // this server's own code changes; null: an older server, say nothing
+Local = { changes: [{ id: "01-gmail-retry", title: text, reason: text,  // in their order (docs/UPDATES.md "Your own changes")
+    state: "applied" | "retired" | "blocked" | "dropped",   // applied: runs; retired: the release has it now; blocked:
+                                                // holds the update back; dropped: left out at the next update
+    detail: text | null, date: "YYYY-MM-DD" | null }],     // retired: when; else when it was made
+  waiting: { release: "v1.4.0", patch: id, detail: text } | null,   // an update a change holds back
+  drift: bool }                                 // code changed outside the list (health is red): say so in one line
+
+POST /api/v1/updates/local/<id> { action: "drop" | "rework" }   (owner only)
+  drop   → 200 { ok }   update without this change: it stays until the next update, then it is left out
+  rework → 202 { ok }   a new chat "Rework: <title>" asks the assistant to rework it for the waiting release; its
+                        proposal is approved like any other (self-admin), then used at the update
+  404 not_found, 409 not_blocked (only the change that holds an update back), 400 bad_action, 403 owner_only
 Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }
 AppBuild = { version, build?: int, publishedAt: iso | null,   // from /app/version.json and /app/mac/builds.json
   releases: [{ version, build: int | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
                                                 // what each published build brought (the installed and the offered one)
 ```
 
-CI sends a build's notes with its upload: `notes=<URL-encoded JSON array of text>` on `POST /api/v1/app/publish` and
-`/api/v1/app/publish-mac` (the `Changelog:` lines of the app's commits since its previous tag; up to 40 lines of 300
-characters). Notes that are missing or malformed are an empty list and never fail the upload.
+A build's notes come with its GitHub release: `notes` (a JSON array of text) in the release's `update.json` (Android)
+or `sparkle.json` (Mac), the `Changelog:` lines of the app's commits since its previous tag; up to 40 lines of 300
+characters. Notes that are missing or malformed are an empty list and never stop a build being served.
 
 `server` is null when this server has no connector or an older one: say "This server doesn't report updates yet" and
 still show the app's own version. A 404 for the route itself means an older server; say the same. The lines are the

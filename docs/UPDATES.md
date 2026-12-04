@@ -10,7 +10,8 @@ through the health monitor (`scripts/healthcheck.py`), and whatever is merely be
 ## Suslik: a release onto the server
 
 The server runs the hardened layout (`STACK_LAYOUT=hardened`, `stack/compose.yml`) from a checkout
-that is a release plus the server's own commits on top (its skill and script edits). The server
+that is a public commit (a release or main) plus its own declared changes, uncommitted (below, "Your own
+changes"); nothing else. The server
 never builds an image: its disk and memory belong to the running assistant. The images are built
 on the build machine and streamed to it. One command does all of it, from the dev box:
 
@@ -45,11 +46,13 @@ The steps, in order. Anything that fails stops the run there.
    `AUTH_MODE`, `OPENCLAW_IMAGE` and the rest of the list in `ship-target.sh`, and the service
    extensions that are on. Refuses any layout but `hardened`. No secret and no path of the server
    leaves it.
-2. **Preflight** (server). The checkout must be on a branch with no uncommitted changes. Runs
-   `git fetch --tags origin`, then rehearses the rebase of the server's own commits (those on no
-   branch of origin and in no tag) onto the release in a throwaway worktree. A conflict stops the
-   run here with the conflicting files listed, and nothing on the server has changed. Resolve it
-   by rebasing those commits by hand, then run the command again.
+2. **Preflight** (server). The checkout must be on a branch and be exactly a public commit plus its
+   declared changes (`scripts/patches.py check`): a local commit, or an edit outside the list, stops
+   the run here. Runs `git fetch --tags origin` (the release must be on a branch of origin), then fits
+   each declared change onto the release in a throwaway tree and runs its tests there
+   (`scripts/patches.py plan --test`). A change that conflicts, or whose tests fail there, stops the
+   run with nothing changed and the update **waits**: the apps' Settings ▸ Updates name the change,
+   and the owner chooses to update without it or to have the assistant rework it.
 3. **Scratch tree** (build machine). `git archive` of the release, unpacked under
    `~/suslik-ship/trees/`. It is removed again when the run ends, whatever the outcome.
 4. **Build** (build machine). `scripts/stack build` of the stack's own images for the server's
@@ -65,11 +68,15 @@ The steps, in order. Anything that fails stops the run there.
 6. **Stream** (build machine to server). `docker save | gzip | ssh server 'gzip -dc | docker load'`.
    The new images are now `:latest`, but nothing has been restarted yet.
 7. **Version tag** (server, releases only). Each image is also tagged `mybot/NAME:vX.Y.Z`.
-8. **Rebase and start** (server). The commit before the update is recorded in the checkout's git
-   directory (`ship-release-prev-head`). The server's own commits are rebased onto the release,
-   then `scripts/stack up -d --no-build` recreates the services whose image or settings changed.
-   The stack is never taken `down`, and the data volumes are untouched. If the rebase conflicts
-   anyway, it is undone, nothing is restarted, and the run says to use `--rollback`.
+8. **Move and start** (server). The commit before the update and the list of changes are kept in the
+   checkout's git directory (`ship-release-prev-head`, `ship-release-prev-patches.tar`). The declared
+   changes come off the files, the checkout moves to the release, and they go on again
+   (`scripts/patches.py lift`, `lay`): a change the release now contains is retired and recorded, one
+   whose lines moved is merged three ways and stored as it now applies. Then
+   `scripts/stack up -d --no-build` recreates the services whose image or settings changed (and a
+   declared change to graph-tools is built into its image here). The stack is never taken `down`, and
+   the data volumes are untouched. If a change conflicts anyway, nothing is restarted, and the run
+   says to use `--rollback`.
 9. **Health** (server). Waits until every running service is `running` and none is `starting` or
    `unhealthy`, then prints each one with its image. On a timeout it lists the services that are
    not well and names the rollback command.
@@ -77,13 +84,39 @@ The steps, in order. Anything that fails stops the run there.
 ### Rollback
 
 `scripts/ship-release --rollback` (with the same `--target` and `--target-dir`) tags every
-`mybot/NAME:prev` back as `mybot/NAME:latest`. It moves the checkout back to the commit recorded
-before the last update (`git reset --keep`, which refuses to overwrite local changes), runs
+`mybot/NAME:prev` back as `mybot/NAME:latest`. It takes the declared changes off, moves the checkout
+back to the commit recorded before the last update (`git reset --keep`), puts the list of changes from
+before the update back and lays it again, runs
 `scripts/stack up -d --no-build` and waits for health as above. Use it when step 8 or 9 fails, or
 when the new release misbehaves. It only goes back one update: `:prev` holds the images from
 before the last one. A release's images stay as `mybot/NAME:vX.Y.Z` on the server, and they can
 be tagged `:latest` by hand to return to an older one. A release that migrated stored data may
 need the backup restored as well (`scripts/backup.py`).
+
+## Your own changes
+
+Every installation runs the public code. What it adds of its own lives in its data folder and loads on top:
+
+- **Extensions first.** Skills (`OWNER_SKILLS_DIR`, default `<assistant home>/owner-skills`, loaded besides the
+  checkout's and read-only for the assistant), modules (`docs/modules/owner-modules.md`), prompts, rules, settings
+  and schedules are data, never edits to the checkout. Self-admin puts a change there when it can.
+- **Local code changes, as a declared list.** A real code change (self-admin's `code.apply`, approved by the owner)
+  is never a commit. It is a numbered patch in the data folder, `<state>/patches/NN-slug.patch` with
+  `NN-slug.json` (title, the reason, when, which proposal), applied in order to the files of the public commit and
+  left uncommitted (`scripts/patches.py`). The checkout's HEAD stays a public commit.
+- **On every update** each change is fitted onto the new release (above): it applies and its tests pass (kept), the
+  release already contains it (retired automatically, and recorded), or it conflicts or its tests fail (the update
+  waits: "update waiting: change X conflicts"). The owner then chooses in the apps: **Update without it** (it stays
+  until the update, then is left out and recorded) or **Ask Suslik to rework it** (a new chat asks the assistant for a
+  reworked change for the new release; it is a self-admin proposal like any other, approved with the owner's code,
+  and kept beside the old one until the update uses it).
+- **Visible.** Settings ▸ Updates shows "N local changes" and each one's state: applied, in the release now
+  (retired), blocks the update, or left out at the next update. The health monitor is yellow while a change holds
+  an update back, and red for drift: an edit to a tracked file or a commit outside the list (`scripts/patches.py
+  check`, `patches:drift`). `ship-release` and self-admin refuse to work on a checkout with drift.
+- There is no "send upstream" button: to share a change, fork the repository and open a pull request.
+
+The OpenClaw upgrade does not commit either: the version it runs is a setting (`OPENCLAW_IMAGE`).
 
 ## What the owner sees: the change log and Settings ▸ Updates
 
@@ -95,7 +128,7 @@ scope, a CVE or "security" in the title, or a `Changelog-Security: <line>` line.
 refactors, docs, the landing site and plain dependency bumps are left out. The title loses its type,
 scope and PR number and becomes a sentence. A `Changelog: <line>` line in the PR description (the
 pull request template asks for it) replaces the title's words, and `Changelog: none` leaves it out.
-The repository keeps no CHANGELOG.md: the release is where the notes live.
+The repository keeps no change log file: the release is where the notes live.
 
 A server that runs a development build (main, not a release tag) shows **What's new in this build** instead: the
 `Changelog:` paragraphs (a line continues until a blank line; `none` is left out) of every commit since the release
@@ -117,8 +150,8 @@ app's own version against the newest build this server offers.
 The server never builds, and a public server has no build machine of its own, so an update started
 from the app has to pull. The plan: a signed step-up request from the app (`update.apply`, like
 `connector.on`) that suslik-connect runs. It downloads the release's `images.lock`, pulls each image
-by digest through the Docker proxy, tags the running images `:prev`, rehearses and then rebases the
-server's own commits onto the tag (as `ship-release` does), runs `scripts/stack up -d --no-build`,
+by digest through the Docker proxy, tags the running images `:prev`, fits and then moves the
+declared changes onto the tag (as `ship-release` does), runs `scripts/stack up -d --no-build`,
 waits for health and puts `:prev` back if health fails, reporting its steps for the app to poll.
 It needs the images.lock pull path proven on a fresh install first. Until then
 `updateNow.available` is false, and `scripts/ship-release` (built on the build machine, streamed)

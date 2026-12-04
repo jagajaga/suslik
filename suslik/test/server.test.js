@@ -12,6 +12,7 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer, buildInternalServer, apkKeyHashOrigin } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { storeAndroid } from '../src/app-releases.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
@@ -145,21 +146,18 @@ test('live events reach a connected app over the WebSocket', async () => {
   await app.close();
 });
 
-test('CI publishes an APK with its token; anyone can then fetch the manifest and the APK', async () => {
-  const { app, appDir } = await setup({ SUSLIK_PUBLISH_TOKEN: 'publish-token-xyz' });
+test('the APK taken from the app\'s release is public: anyone can fetch the manifest and the APK', async () => {
+  const { app, appDir } = await setup();
   assert.equal((await app.inject({ url: '/app/version.json' })).statusCode, 404);
   const apkBytes = Buffer.concat([Buffer.from('PK'), crypto.randomBytes(4000)]);
-  const publish = (token, payload = apkBytes, q = 'versionCode=7&versionName=0.1.7') => app.inject({
-    method: 'POST', url: `/api/v1/app/publish?${q}`, payload,
-    headers: { 'content-type': 'application/vnd.android.package-archive', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-  });
-  assert.equal((await publish(null)).statusCode, 401);
-  assert.equal((await publish('publish-token-xyw')).statusCode, 401);
-  assert.equal((await publish('publish-token-xyz', Buffer.alloc(5000))).statusCode, 400, 'not a zip');
-  assert.equal((await publish('publish-token-xyz', apkBytes, 'versionName=x')).statusCode, 400);
-  const ok = await publish('publish-token-xyz', apkBytes,
-    `versionCode=7&versionName=0.1.7&notes=${encodeURIComponent(JSON.stringify(['You can pin a chat']))}`);
-  assert.equal(ok.statusCode, 201, ok.body);
+  const pushed = await app.inject({ method: 'POST', url: '/api/v1/app/publish?versionCode=7&versionName=0.1.7', payload: apkBytes,
+    headers: { 'content-type': 'application/vnd.android.package-archive', authorization: 'Bearer x' } });
+  assert.equal(pushed.statusCode, 404, 'nothing can be pushed to a server: it reads the releases itself');
+  const tmp = path.join(appDir, '.t.apk');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(tmp, apkBytes);
+  storeAndroid(appDir, { versionCode: 7, versionName: '0.1.7', size: apkBytes.length,
+    sha256: crypto.createHash('sha256').update(apkBytes).digest('hex'), notes: ['You can pin a chat'] }, tmp);
   const v = (await app.inject({ url: '/app/version.json' })).json();
   assert.equal(v.versionCode, 7);
   assert.equal(v.sha256, crypto.createHash('sha256').update(apkBytes).digest('hex'));
@@ -182,13 +180,6 @@ test('CI publishes an APK with its token; anyone can then fetch the manifest and
   const past = await app.inject({ url: '/app/suslik.apk', headers: { range: `bytes=${apkBytes.length}-` } });
   assert.equal(past.statusCode, 416);
   assert.match((await app.inject({ url: '/' })).body, /\/secure\/suslik-app\/app\/suslik\.apk/);
-  await app.close();
-});
-
-test('publishing is off without a configured token', async () => {
-  const { app } = await setup();
-  const r = await app.inject({ method: 'POST', url: '/api/v1/app/publish?versionCode=1&versionName=1', payload: Buffer.from('PK'), headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' } });
-  assert.equal(r.statusCode, 401);
   await app.close();
 });
 

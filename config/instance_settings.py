@@ -26,6 +26,7 @@ CLI (used by bash and for debugging):
     python3 config/instance_settings.py get KEY [DEFAULT]
     python3 config/instance_settings.py path
     python3 config/instance_settings.py check
+    python3 config/instance_settings.py roster ROOT   the people roster's path (roster_file)
 """
 
 from __future__ import annotations
@@ -100,6 +101,17 @@ def openclaw_home(root: str | os.PathLike) -> str:
     return get("OPENCLAW_CONFIG_DIR") or get("OPENCLAW_DIR") or os.path.join(str(root), "openclaw")
 
 
+def roster_file(root: str | os.PathLike) -> str:
+    """The people roster (roster.json: the people panel curates it, the feeders, graph-tools and the meetings server
+    read it): under the state directory, DATA_DIR/home/.local/state/suslik/roster/, on an installation made by
+    ./install; ``<root>/graphiti-feeder/roster.json`` on the older layout. stack-init moves a roster left in the
+    checkout there once."""
+    data = get("DATA_DIR")
+    if get("STACK_LAYOUT", "legacy") != "legacy" and data:
+        return os.path.join(data, "home", ".local", "state", "suslik", "roster", "roster.json")
+    return os.path.join(str(root), "graphiti-feeder", "roster.json")
+
+
 def get_list(key: str, default: list[str] | tuple[str, ...] = ()) -> list[str]:
     """A comma-separated value as a list (items stripped, empties dropped)."""
     v = os.environ.get(key)
@@ -141,6 +153,9 @@ def _main(argv: list[str]) -> int:
         return 0
     if argv == ["path"]:
         print(env_path())
+        return 0
+    if len(argv) == 2 and argv[0] == "roster":
+        print(roster_file(argv[1]))
         return 0
     if argv == ["check"]:
         load()

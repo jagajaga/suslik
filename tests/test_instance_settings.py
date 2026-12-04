@@ -138,6 +138,20 @@ def test_cli_get(env_file):
     assert r.stdout == "two words\n"
 
 
+def test_the_roster_is_in_the_state_directory_except_on_the_older_layout(monkeypatch):
+    monkeypatch.setenv("DATA_DIR", "/srv/d")
+    monkeypatch.setenv("STACK_LAYOUT", "hardened")
+    assert S.roster_file("/co") == "/srv/d/home/.local/state/suslik/roster/roster.json"
+    r = subprocess.run([sys.executable, str(ROOT / "config" / "instance_settings.py"), "roster", "/co"],
+                       capture_output=True, text=True, env={**os.environ})
+    assert r.stdout == "/srv/d/home/.local/state/suslik/roster/roster.json\n"
+    monkeypatch.setenv("STACK_LAYOUT", "legacy")
+    assert S.roster_file("/co") == "/co/graphiti-feeder/roster.json"
+    monkeypatch.setenv("STACK_LAYOUT", "hardened")
+    monkeypatch.setenv("DATA_DIR", "")
+    assert S.roster_file("/co") == "/co/graphiti-feeder/roster.json"
+
+
 def test_example_file_parses_and_documents_every_key():
     example = ROOT / "config" / "instance.example.env"
     values = S.parse(example.read_text(encoding="utf-8"), str(example))

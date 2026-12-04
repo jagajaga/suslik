@@ -533,8 +533,11 @@ def test_the_assistants_home_may_live_outside_the_checkout(home):
     assert gw["/home/node/.openclaw"] == (at, "rw")
     assert gw["/home/node/.openclaw/workspace"] == (f"{at}/workspace", "rw")
     assert gw["/home/node/.config/openclaw"] == (f"{at}/.auth-secrets", "rw")
-    for code in CODE_IN_HOME:
-        assert gw[f"/home/node/.openclaw/{code}"] == (f"/opt/suslik/openclaw/{code}", "rw")
+    for code in CODE_IN_HOME:      # read-only: the assistant never edits the code it runs
+        assert gw[f"/home/node/.openclaw/{code}"] == (f"/opt/suslik/openclaw/{code}", "ro")
+    # The installation's own skills: in its data (the home unless OWNER_SKILLS_DIR says otherwise), read-only too.
+    assert gw["/home/node/.openclaw/owner-skills"] == (f"{at}/owner-skills", "ro")
+    assert _sources("openclaw-gateway", {**values, "OWNER_SKILLS_DIR": "/srv/mine"})["/home/node/.openclaw/owner-skills"] == ("/srv/mine", "ro")
     assert _sources("openclaw-gateway", {**values, "OPENCLAW_WORKSPACE_DIR": "/w", "OPENCLAW_AUTH_PROFILE_SECRET_DIR": "/a"}
                     )["/home/node/.openclaw/workspace"] == ("/w", "rw")
     assert _sources("graph-tools", values)["/people-db"] == (f"{at}/people-registry", "rw")
@@ -1385,9 +1388,21 @@ def test_root_services_without_capabilities_keep_their_data_out_of_the_hand_over
     tree; the installer hands DATA_DIR to uid 1000, so such a service's writable data dir must be
     one it leaves to root (installer.ROOT_OWNED_DATA)."""
     ins = _load("installer_for_stack", "scripts/installer.py")
+
+    def image_user(svc) -> str:
+        """The USER its own image's Dockerfile ends on ("" for none, or an image built elsewhere)."""
+        context = (svc.get("build") or {}).get("context") if isinstance(svc.get("build"), dict) else svc.get("build")
+        path = os.path.join(ROOT, str(context or ""), "Dockerfile")
+        if not context or not os.path.isfile(path):
+            return ""
+        users = re.findall(r"(?m)^USER\s+(\S+)", open(path, encoding="utf-8").read())
+        return users[-1] if users else ""
+
     for name, svc in SERVICES.items():
         if "ALL" not in (svc.get("cap_drop") or []) or svc.get("user"):
             continue
+        if image_user(svc) not in ("", "0", "root", "0:0"):
+            continue                                    # not root: its image runs as a user (graph-ui: 1000)
         for vol in svc.get("volumes") or []:
             if isinstance(vol, str) and vol.startswith("${DATA_DIR") and not vol.endswith(":ro"):
                 sub = vol.split(":", 1)[0].split("}", 1)[1].strip("/").split("/")[0]
@@ -1495,6 +1510,34 @@ def test_the_state_directories_above_a_bind_belong_to_the_installation_not_root(
     assert body.rfind('if "suslik" in modules', 0, call) < body.rfind("    for d in (get(\"VAULT_HOST_DIR\")", 0, call)
 
 
+def test_the_roster_lives_in_the_state_directory_and_an_old_one_moves_there_once(tmp_path, monkeypatch):
+    """The people panel writes roster.json; it used to write it into the checkout (graphiti-feeder/). stack-init
+    makes <state>/roster (the installation's, not root's), moves a roster left in the checkout there once, and
+    never overwrites one already there. compose mounts that directory, not the checkout, wherever roster.json is
+    read or written."""
+    state, root = tmp_path / "state", tmp_path / "checkout"
+    (root / "graphiti-feeder").mkdir(parents=True)
+    old = root / "graphiti-feeder" / "roster.json"
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.basename(p), (u, g)))
+    assert init.make_roster_dir(str(state), 1000, 1000, str(root)) == ""
+    assert (state / "roster").is_dir() and owners["roster"] == (1000, 1000)
+    old.write_text('{"1": {"canonical": "Ann Example"}}')
+    assert init.make_roster_dir(str(state), 1000, 1000, str(root)).startswith("moved ")
+    assert not old.exists() and json.loads((state / "roster" / "roster.json").read_text())["1"]
+    assert owners["roster.json.tmp"] == (1000, 1000)
+    old.write_text("{}")
+    assert "left as it was" in init.make_roster_dir(str(state), 1000, 1000, str(root))
+    assert old.exists() and json.loads((state / "roster" / "roster.json").read_text())["1"]
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "make_roster_dir(" in src[src.index("def main("):]
+    text = open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8").read()
+    assert "graphiti-feeder:/roster" not in text
+    assert text.count("${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro") == 4
+    assert text.count("${DATA_DIR}/home/.local/state/suslik/roster:/roster:rw") == 1
+
+
 def _stack_profiles(tmp_path, **env):
     import subprocess
     settings = tmp_path / "instance.env"
@@ -1520,3 +1563,13 @@ def test_meeting_notes_name_the_owner_as_the_install_does_unless_the_meetings_ov
         assert _interpolate(env[name], {name: "Alex Example"}) == "Alex Example", key
         assert _interpolate(env[name], {name: "Alex Example", key: "Alex"}) == "Alex", key
         assert _example_value(key) == "" and f"`{key}`" in SUSLIK_DOC, key
+
+
+def test_the_assistant_can_write_no_part_of_the_checkout():
+    """Every bind mount of the assistant's gateway that comes from the checkout is read-only, its data folders
+    aside: the assistant once edited a tracked skill in place, and its writable places are its home, workspace and
+    vault (all data). The checkout is PROJECT_ROOT; a data folder may never sit inside it here."""
+    values = {"PROJECT_ROOT": "/opt/suslik", "DATA_DIR": "/data", "VAULT_HOST_DIR": "/vault", "OPENCLAW_CONFIG_DIR": "/home-data"}
+    writable = [(dest, src) for dest, (src, mode) in _sources("openclaw-gateway", values).items()
+                if mode != "ro" and (src == "/opt/suslik" or src.startswith("/opt/suslik/"))]
+    assert writable == []

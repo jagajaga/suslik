@@ -114,6 +114,7 @@ services:
       OPENCLAW_CONFIG_DIR: /home/node/.openclaw
       OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
       OPENCLAW_DISABLE_BONJOUR: "1"
+      PYTHONDONTWRITEBYTECODE: "1"   # the skills are read-only: no __pycache__ beside them
       VAULT_DIR: /vault
       TZ: ${OWNER_TZ:-UTC}
       # The google-actions and gmail skills call this service instead of holding Google credentials.
@@ -126,10 +127,14 @@ services:
       - ${OPENCLAW_WORKSPACE_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}/workspace}:/home/node/.openclaw/workspace
       - ${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}/.auth-secrets}:/home/node/.config/openclaw
       # The home (OPENCLAW_CONFIG_DIR) is the assistant's own data and may live outside the checkout; its skills,
-      # hooks and bin are code and always the checkout's, mounted over the home's.
-      - ./openclaw/skills:/home/node/.openclaw/skills
-      - ./openclaw/hooks:/home/node/.openclaw/hooks
-      - ./openclaw/bin:/home/node/.openclaw/bin
+      # hooks and bin are code and always the checkout's, mounted over the home's, read-only: the assistant never
+      # edits the code it runs (a change to it is a self-admin proposal: docs/SELF_ADMIN.md).
+      - ./openclaw/skills:/home/node/.openclaw/skills:ro
+      - ./openclaw/hooks:/home/node/.openclaw/hooks:ro
+      - ./openclaw/bin:/home/node/.openclaw/bin:ro
+      # This installation's own skills, in its data and never in the checkout (OWNER_SKILLS_DIR; docs/PACKAGING.md),
+      # loaded besides the checkout's (skills.load.extraDirs in openclaw.json). Read-only for the assistant too.
+      - ${OWNER_SKILLS_DIR:-${OPENCLAW_CONFIG_DIR:-./openclaw}/owner-skills}:/home/node/.openclaw/owner-skills:ro
       - openclaw_ts_sock:/var/run/tailscale
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault
       # The Telegram export is the feeders' source of truth: read-only for the assistant.
@@ -278,14 +283,15 @@ services:
       <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GRAPH_TOOLS_ROSTER: /roster/roster.json
-      GRAPHITI_FEEDER_DIR: /roster
+      GRAPHITI_FEEDER_DIR: /graphiti-feeder
       VAULT_DIR: /vault
       PEOPLE_DB: /people-db/people.db
       PEOPLE_REGISTRY_CODE: /people-registry
       CONNECTORS_REGISTRY_FILE: /connectors/registry.json
     volumes:
       - *config
-      - ./graphiti-feeder:/roster:ro
+      - ./graphiti-feeder:/graphiti-feeder:ro
+      - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
@@ -575,7 +581,7 @@ services:
     volumes:
       - *config
       - ./graph-ui/data:/data
-      - ./graphiti-feeder:/roster:rw
+      - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:rw
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
     cap_drop:
       - ALL
@@ -704,7 +710,7 @@ services:
       - ${MEETINGS_DATA_HOST_DIR:-${MEETING_SYNC_DATA:-./state/meetings}/data}:/data
       - ${MEETINGS_MODELS_HOST_DIR:-${MEETING_SYNC_DATA:-./state/meetings}/models}:/models
       - ${VAULT_HOST_DIR}/Real Meetings:/vault/Real Meetings
-      - ./graphiti-feeder:/roster:ro
+      - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people
       - ./openclaw/skills/people-registry:/opt/people-registry:ro
       - ./data:/bot-data
@@ -773,6 +779,10 @@ services:
       # /oc-workspace mount below; empty: off. Agent paths: where the bot sees its workspace and the vault.
       SUSLIK_WORKSPACE_DIR: ${SUSLIK_WORKSPACE_DIR:-}
       SUSLIK_AGENT_WORKSPACE_DIR: ${SUSLIK_AGENT_WORKSPACE_DIR:-/home/node/.openclaw/workspace}
+      # The apps' updates, read from their GitHub releases (suslik/src/app-releases.js); off: the apps get none.
+      SUSLIK_APP_RELEASES: ${SUSLIK_APP_RELEASES:-on}
+      SUSLIK_ANDROID_RELEASES_REPO: ${SUSLIK_ANDROID_RELEASES_REPO-jagajaga/suslik-android}
+      SUSLIK_MAC_RELEASES_REPO: ${SUSLIK_MAC_RELEASES_REPO-jagajaga/suslik-mac}
       SUSLIK_AGENT_VAULT_DIR: ${SUSLIK_AGENT_VAULT_DIR:-/vault}
       # Settings ▸ Secrets through a web panel's JSON API (src/secrets.js); empty URL: the connector instead.
       SECRETS_PANEL_URL: ${SUSLIK_SECRETS_PANEL_URL:-}
@@ -1206,6 +1216,7 @@ services:
     volumes:
       - *config
       - ./graphiti-feeder:/feeder:ro
+      - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ${VAULT_HOST_DIR}/Telegram:/telegram:ro
       - graphiti_feeder_state:/state
       - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
@@ -1291,6 +1302,7 @@ services:
     volumes:
       - *config
       - ./graphiti-feeder:/feeder:ro
+      - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ${VAULT_HOST_DIR}:/vault:ro
       - graphiti_feeder_state:/state
       - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro

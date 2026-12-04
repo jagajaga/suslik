@@ -283,10 +283,20 @@ import dataclasses as _dc
 SELF_NAME = os.environ.get("FEEDER_SELF_NAME") or settings.get("OWNER_NAME")
 
 
+# Where the people roster is mounted: /roster (the state directory's roster/, stack/compose.yml), else beside this
+# code, where the older layout keeps it (config/instance_settings.py roster_file).
+ROSTER_PLACES = ("/roster/roster.json", os.path.join(os.path.dirname(os.path.abspath(__file__)), "roster.json"))
+
+
+def default_roster(places=ROSTER_PLACES) -> str:
+    """FEEDER_ROSTER's default: the first of ROSTER_PLACES that exists, else the first."""
+    return next((p for p in places if os.path.isfile(p)), places[0])
+
+
 def load_roster(env):
     if not (env.get("FEEDER_GROUNDED") or "").strip():
         return None
-    path = env.get("FEEDER_ROSTER") or "/feeder/roster.json"
+    path = env.get("FEEDER_ROSTER") or default_roster()
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)

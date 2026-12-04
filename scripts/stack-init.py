@@ -33,6 +33,7 @@ import contextlib
 import os
 import re
 import secrets as pysecrets
+import shutil
 import subprocess
 import sys
 import time
@@ -668,6 +669,31 @@ def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None)
     return out
 
 
+def make_roster_dir(state: str, uid: int, gid: int, root: str) -> str:
+    """`<state>/roster`, where the people panel (graph-ui) writes roster.json and the feeders, graph-tools and the
+    meetings server read it (stack/compose.yml mounts it at /roster), handed to uid:gid as root so Docker does not
+    make it as root. A roster.json an older version left in the checkout (graphiti-feeder/) is moved there once;
+    when both exist the one here wins and the checkout's is left for the owner. Returns what it did ("" for
+    nothing)."""
+    d = os.path.join(state, "roster")
+    os.makedirs(d, mode=0o755, exist_ok=True)
+    if os.getuid() == 0:
+        os.chown(d, uid, gid)
+    old, new = os.path.join(root, "graphiti-feeder", "roster.json"), os.path.join(d, "roster.json")
+    if not os.path.isfile(old):
+        return ""
+    if os.path.exists(new):
+        return f"{old} is left as it was: {new} is the roster now (remove the old one when it is not needed)"
+    tmp = new + ".tmp"
+    shutil.copy2(old, tmp)
+    if os.getuid() == 0:
+        os.chown(tmp, uid, gid)
+    os.replace(tmp, new)
+    fsync_dir(d)
+    os.unlink(old)
+    return f"moved {old} to {new}"
+
+
 def helper_run(image: str, *argv: str) -> list[str]:
     """`docker run` of a short-lived helper of this installation. The project label and
     no-new-privileges let it through the stack's Docker proxy (stack/dockerproxy/proxy.py), so the
@@ -839,6 +865,10 @@ def main(argv: list[str]) -> int:
     # before Docker makes the missing ones as root (make_connector_dirs)
     make_connector_dirs(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
+    moved = make_roster_dir(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
+                            int(get("PUID") or 1000), int(get("PGID") or 1000), ROOT)
+    if moved:
+        print(f"roster: {moved}")
     # who this server is, whether it is new, and which vault key opens its saved logins (scripts/server_proof.py):
     # a key that is gone or replaced is said on every run, never made again in silence
     _, lost = server_proof.ensure_identity(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),

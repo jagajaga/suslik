@@ -26,8 +26,7 @@ at that address with `UPLOAD_TOKEN`. Speaker recognition needs the speaker model
 `suslik/deploy/meetings-models.sha256` (licences in `NOTICE`); download them there and check them with `sha256sum`.
 Without them voices are not recognised and the rest works.
 
-The author's host runs the same server as part of the Suslik server's own compose project, next to the
-older layout: `suslik/deploy/deploy.sh` ([suslik/meetings/README.md](../../suslik/meetings/README.md)).
+A host on the older layout can run the same server as part of the Suslik server's own compose project: `suslik/deploy/deploy.sh` ([suslik/meetings/README.md](../../suslik/meetings/README.md)).
 
 Without the server: any Markdown note placed in `vault/Real Meetings/` in the format of
 docs/VAULT_FORMAT.md is picked up by the meetings feeder. If you have your own transcription

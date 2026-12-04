@@ -277,11 +277,12 @@ scheduled in it does not run (and runs twice in a repeated hour).
 
 ## 9. The legacy layout
 
-The code still carries branches for `STACK_LAYOUT=legacy`: the hand-installed predecessor of
-this layout (compose files started by hand, systemd user timers, a shared auth proxy), which
-the author's own server ran before the installer existed. Its compose files and units are not
-in this tree, `./install`, `scripts/stack` and `stack-init.py` refuse to touch such a host,
-and a new installation is always `hardened`. Where a document says "the older layout", this
+There is one way in: `./install`, which runs `stack/compose.yml` with the scheduler, and every
+installation it makes is `hardened`. The code still carries branches for `STACK_LAYOUT=legacy`,
+a hand-installed predecessor of this layout (compose files started by hand, systemd user
+timers, a shared auth proxy) from before the installer existed. Its compose files and units
+are not in this tree, and `./install`, `scripts/stack` and `stack-init.py` refuse to touch
+such a host. Where a document says "the older layout", this
 is what it means; nothing in it is a recommended configuration, and several of its settings
 (`EXEC_MODE=full`, `GATEWAY_GOOGLE_ACTIONS=on`, a trusted subnet instead of one address) are
 exactly the ones [SECURITY.md](SECURITY.md) warns about.

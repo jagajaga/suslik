@@ -146,7 +146,9 @@ VERBS: dict[str, Verb] = {
     "code.propose": Verb("propose", {"title": Arg(COMMIT_SUBJECT.pattern, max_len=90),
                                      "summary": Arg(kind="text", required=False, max_len=2000),
                                      "patch": Arg(kind="text", required=False, max_len=400_000),
-                                     "files": Arg(kind="files", required=False)},
+                                     "files": Arg(kind="files", required=False),
+                                     # a rework of the declared local change an update waits for (scripts/patches.py)
+                                     "replaces": Arg(r"^\d{2,3}-[a-z0-9][a-z0-9-]{0,48}$", required=False)},
                          say="prepare a code change \"{title}\" in a sandbox"),
     # -- low
     "job.run": Verb("low", {"name": Arg(choices="jobs")}, say="run the job {name} now", kind_arg="name"),
@@ -164,7 +166,7 @@ VERBS: dict[str, Verb] = {
                                   "version": Arg(r"^[0-9][0-9A-Za-z._-]{0,30}$")},
                          say="upgrade {component} to version {version} (backup first, roll back on failure)"),
     "code.apply": Verb("high", {"proposal": Arg(ID_RE.pattern)},
-                       say="merge the proposed code change {proposal} into the live checkout"),
+                       say="add the proposed code change {proposal} to this installation's local changes"),
     "policy.set": Verb("high", {"key": Arg(choices="policy_keys"), "value": Arg(max_len=20)},
                        say="change the self-administration policy {key} to \"{value}\""),
     # -- logins and payments (docs/modules/logins.md); switched on by LOGINS=on

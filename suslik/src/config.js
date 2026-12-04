@@ -129,8 +129,18 @@ export function loadConfig (env = process.env) {
     basePath: (env.SUSLIK_BASE_PATH ?? '/secure/suslik-app').replace(/\/$/, ''),
     /** Admin API for suslik-admin, bound to loopback inside the container only. */
     internalPort: Number(env.SUSLIK_INTERNAL_PORT || 8001),
-    /** Bearer token CI uses to publish a new APK (POST /api/v1/app/publish). Empty = disabled. */
-    publishToken: fileSecret(env.SUSLIK_PUBLISH_TOKEN, env.SUSLIK_PUBLISH_TOKEN_FILE),
+    /** The apps' updates, read from their GitHub releases (app-releases.js). */
+    appReleases: {
+      enabled: (env.SUSLIK_APP_RELEASES || 'on') !== 'off',
+      androidRepo: env.SUSLIK_ANDROID_RELEASES_REPO ?? 'jagajaga/suslik-android',
+      macRepo: env.SUSLIK_MAC_RELEASES_REPO ?? 'jagajaga/suslik-mac',
+      /** Sparkle's public EdDSA key the Mac zips must verify with (the official builds' SUPublicEDKey). */
+      macPublicKey: env.SUSLIK_MAC_ED_PUBLIC_KEY || '5yTufoyBX2WrT7MyktBhaCcNllGtlIGfEHhwHkOs8+0=',
+      /** Only for releases that are not public: a read-only token. Never generated. */
+      token: keyFile(env.SUSLIK_RELEASES_TOKEN, env.SUSLIK_RELEASES_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'releases-token')),
+      everyMs: Math.max(60, Number(env.SUSLIK_APP_RELEASES_EVERY_S) || 600) * 1000,
+      api: env.SUSLIK_GITHUB_API || 'https://api.github.com',
+    },
     /** 32-byte key (hex or base64) that encrypts the TOTP secret at rest. */
     secretKey: fileSecret(env.SUSLIK_SECRET_KEY, env.SUSLIK_SECRET_KEY_FILE),
     /** The owner's first name as the bot and the apps use it. */

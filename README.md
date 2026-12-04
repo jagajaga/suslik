@@ -53,7 +53,7 @@ Design notes: [docs/PACKAGING.md](docs/PACKAGING.md).
 ## Modules
 
 **works** = installs and passes the from-scratch install test (which uses stand-ins for
-Telegram and the model). **experimental** = the code runs on the author's server; what has
+Telegram and the model). **experimental** = works end to end, not yet tested widely; what has
 been proven on a new install is in the last column and on the module's page.
 **not available** = cannot be installed from this tree.
 
@@ -73,7 +73,7 @@ been proven on a new install is in the last column and on the module's page.
 | [`tailnet`](docs/modules/tailnet.md) | the assistant's browser through your Tailscale exit node | a tailnet | experimental | nothing |
 | [`backup`](docs/modules/backup.md) | nightly encrypted backup with restore test | any rclone remote (or a directory to try it) | **proven** with a directory target; a remote of your own is rclone's part and untested |
 | [`selfadmin`](docs/modules/selfadmin.md) | the assistant inspects its installation and, with your approval each time, changes it | an authenticator app | experimental, off by default | wiring only |
-| [`logins`](docs/modules/logins.md) | sign-ins with your password manager's saved logins (filled by the host, never shown to the assistant) and Pay / Book only after your code each time; the `concierge` skill does tasks end to end. Proton Pass or Bitwarden / Vaultwarden; others can be added ([docs/LOGIN_PROVIDERS.md](docs/LOGIN_PROVIDERS.md)) | Proton Pass Plus or a bundle with a `Bot` vault, or a Bitwarden / Vaultwarden organization collection `Bot` and a separate account; module `selfadmin` | experimental, off by default | wiring only; proven on the author's server with fake password managers and a test site |
+| [`logins`](docs/modules/logins.md) | sign-ins with your password manager's saved logins (filled by the host, never shown to the assistant) and Pay / Book only after your code each time; the `concierge` skill does tasks end to end. Proton Pass or Bitwarden / Vaultwarden; others can be added ([docs/LOGIN_PROVIDERS.md](docs/LOGIN_PROVIDERS.md)) | Proton Pass Plus or a bundle with a `Bot` vault, or a Bitwarden / Vaultwarden organization collection `Bot` and a separate account; module `selfadmin` | experimental, off by default | wiring only; proven end to end with fake password managers and a test site |
 | [`meetings`](docs/modules/meetings.md) | recordings into meeting notes | Suslik's meetings server (built from `suslik/meetings/server`), ElevenLabs and Anthropic keys, a recorder app | **experimental** | the server's own tests run in the `suslik` workflow; never run by the install test |
 | [Maps Timeline](docs/modules/timeline.md) | places, trips, days and tracks from your Google location history (three scripts, run by hand) | a Takeout or a device export | **experimental**: runs on a synthetic export in both formats; real exports vary |
 
@@ -142,6 +142,7 @@ receives nothing: there is no telemetry and no call home.
 | core: voice notes | **OpenAI**, or **ElevenLabs** if its key is set | the audio | when you send one | send text |
 | core: web tools | **the search provider and the sites the browser opens** | queries and page requests, which can contain details of what you asked | when the assistant searches or browses | `BROWSER_ENABLED=off`, search off |
 | core: update check | **GitHub, Docker Hub, osv.dev** | which software versions you run | daily | remove the `update-check` job |
+| core: app updates | **GitHub** | your server's address, asking for the apps' newest releases (the apps themselves download only from your server) | at start and every 10 minutes | `SUSLIK_APP_RELEASES=off` (your apps then get no updates) |
 | `telegram`, `whatsapp`, `gmail`, `meetings` importers | **the extraction endpoint** — DeepSeek in the example settings (`GRAPH_LLM_*`) | the full text of imported chats, mail and meeting notes | each import run | point `GRAPH_LLM_*` at an endpoint you trust or run; or import into the vault only and skip the graph feeders |
 | `whatsapp` | **Google Drive** | nothing new: the importer downloads the backup your phone already stores there | each run | — |
 | `gmail`, `calendar` | **Google** | nothing new on import; the events and drafts the assistant creates | when you ask | `GOOGLE_MAIL_TOOL=off` removes mail access and keeps events and drafts |

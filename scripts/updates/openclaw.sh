@@ -56,6 +56,7 @@ case "$STEP" in
     chmod 600 "$BACKUPS"/openclaw-pre-"${VERSION}"-*.tgz
     cp -p .env ".env.bak-$TAG"
     cp -p openclaw/openclaw.json "openclaw/openclaw.json.bak-$TAG"
+    cp -p "$DOCKERFILE" "$DOCKERFILE.bak-$TAG"
     echo "backup done"
     ;;
   apply)
@@ -74,19 +75,14 @@ case "$STEP" in
       || { echo "the running gateway does not report $VERSION" >&2; exit 1; }
     wait_healthy || { echo "health check failed" >&2; exit 1; }
     scripts/check-openclaw-telegram.sh --dry-run >/dev/null 2>&1 || { echo "the Telegram channel is not healthy" >&2; exit 1; }
-    git -c core.hooksPath=/dev/null commit -q -m "chore(openclaw): $(git show "HEAD:$DOCKERFILE" | sed -n -E 's|^FROM ghcr.io/openclaw/openclaw:(.*)$|\1|p') -> ${VERSION}" -- "$DOCKERFILE" || true
+    # No commit: the version is the setting OPENCLAW_IMAGE in .env (the checkout stays a public commit).
     echo "verified; run 'openclaw doctor' by hand to see whether it suggests a migration"
     ;;
   rollback)
     [ -f ".env.bak-$TAG" ] || { echo "no backup of .env for this upgrade" >&2; exit 1; }
     cp -p ".env.bak-$TAG" .env
     [ -f "openclaw/openclaw.json.bak-$TAG" ] && cp -p "openclaw/openclaw.json.bak-$TAG" openclaw/openclaw.json
-    if git diff --quiet -- "$DOCKERFILE"; then     # already committed by verify: revert that commit
-      sha="$(git log -1 --format=%H --fixed-strings --grep="-> ${VERSION}" -- "$DOCKERFILE")"
-      [ -z "$sha" ] || git -c core.hooksPath=/dev/null revert --no-edit "$sha" >/dev/null
-    else
-      git checkout -- "$DOCKERFILE"
-    fi
+    [ -f "$DOCKERFILE.bak-$TAG" ] && cp -p "$DOCKERFILE.bak-$TAG" "$DOCKERFILE"
     docker-compose up -d --no-deps "$SERVICE" >/dev/null
     wait_healthy || { echo "the gateway did not become healthy after the rollback" >&2; exit 1; }
     echo "rolled back; if the old version refuses migrated state, restore $BACKUPS/openclaw-pre-${VERSION}-*.tgz (docs/UPDATES.md)"

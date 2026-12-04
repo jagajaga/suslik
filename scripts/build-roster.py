@@ -7,7 +7,8 @@ IS the chat: vault frontmatter chat_id == backup-store dir prefix == the partner
 So we emit one canonical Person per user_id, with its own namespace (group_id). Two different "Илья"s
 get different ids and disjoint namespaces -> the extractor/resolver can never fuse them.
 
-Read-only over the backup store. Output: graphiti-feeder/roster.json keyed by chat_id(str):
+Read-only over the backup store. Output: the people roster (config/instance_settings.py roster_file) keyed by
+chat_id(str):
   { "100000776": {"canonical": "Илья Бобриков", "aliases": [...], "group_id": "tg:100000776"} , ... }
 """
 import json
@@ -18,7 +19,7 @@ import sys
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 STORE = os.environ.get("TG_STORE") or os.path.join(settings.get("TELEGRAM_BACKUP_DIR"), "data/messages")
-OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "graphiti-feeder", "roster.json")
+OUT = settings.roster_file(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # Marks of a label that is not a person's name: a character no name is written with (a digit, or

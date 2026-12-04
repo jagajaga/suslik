@@ -296,7 +296,7 @@
       }
     },
     "legacy": {"x-catalog": true,
-      "description": "Catalog only, until the owner's server is on the standard layout (§4.14): the old MODULES name, and the unit or cron line that runs it there.",
+      "description": "Catalog only, for a checkout on the older layout (STACK_LAYOUT=legacy, §4.14): the old MODULES name, and the unit or cron line that runs it there.",
       "$ref": "#/$defs/legacy"
     },
     "provision": {"x-catalog": true, "x-destination": true,

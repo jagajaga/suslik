@@ -4,7 +4,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import {
@@ -31,7 +30,7 @@ import { SkillError } from './skills.js';
 import { registerTts } from './tts.js';
 import { SecureError, registerSecure } from './secure.js';
 import { registerMacUpdates } from './mac-updates.js';
-import { registerUpdates, recordAppNotes, parseNotes } from './updates.js';
+import { registerUpdates } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
@@ -426,7 +425,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     return { token, owner: { name: config.ownerName }, bot: { name: config.botName } };
   });
 
-  // --- self-update: public, the APK holds no secrets (published by CI, see .github/workflows) ---
+  // --- self-update: public, the APK holds no secrets (taken from the app's GitHub releases: app-releases.js) ---
 
   const appFile = (name) => path.join(config.appDir, name);
 
@@ -490,53 +489,11 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
 <p>Server address for the app: <code>${escapeHtml(config.publicOrigin + config.basePath)}</code></p></body>`;
   });
 
-  // CI uploads a signed APK here: raw body, Authorization: Bearer <SUSLIK_PUBLISH_TOKEN>.
-  // Raw bodies (APK publish, upload chunks) are streamed by their handlers, never buffered.
-  app.addContentTypeParser(['application/vnd.android.package-archive', 'application/zip', 'application/octet-stream', 'application/offset+octet-stream'],
+  // Raw bodies (upload chunks) are streamed by their handlers, never buffered.
+  app.addContentTypeParser(['application/zip', 'application/octet-stream', 'application/offset+octet-stream'],
     { bodyLimit: Number.MAX_SAFE_INTEGER }, (req, payload, done) => done(null, payload));
-  const publishAllowed = (req) => {
-    const expected = config.publishToken;
-    const given = bearer(req);
-    return Boolean(expected) && given.length === expected.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
-  };
-  // The Mac app's Sparkle feed and zips (public) and their CI upload, same token.
-  registerMacUpdates(app, { config, publishAllowed, log: requestLog });
-  app.post('/api/v1/app/publish', async (req, reply) => {
-    if (!publishAllowed(req)) throw new AuthError(401, 'Not allowed');
-    const versionCode = Number(req.query.versionCode);
-    const versionName = String(req.query.versionName || '');
-    if (!Number.isInteger(versionCode) || versionCode <= 0 || !/^[\w.+-]{1,40}$/.test(versionName)) {
-      throw new AuthError(400, 'versionCode and versionName are required');
-    }
-    if (typeof req.body?.pipe !== 'function') throw new AuthError(400, 'Send the APK as application/vnd.android.package-archive');
-    fs.mkdirSync(config.appDir, { recursive: true });
-    const tmp = appFile(`.upload-${process.pid}-${Date.now()}.apk`);
-    const hash = crypto.createHash('sha256');
-    let size = 0;
-    req.body.on('data', (c) => { hash.update(c); size += c.length; });
-    try {
-      await pipeline(req.body, fs.createWriteStream(tmp, { mode: 0o644 }));
-      const head = Buffer.alloc(2);
-      const fd = fs.openSync(tmp, 'r');
-      fs.readSync(fd, head, 0, 2, 0);
-      fs.closeSync(fd);
-      if (size < 1024 || head.toString() !== 'PK') throw new AuthError(400, 'Not an APK');
-    } catch (e) {
-      fs.rmSync(tmp, { force: true });
-      throw e;
-    }
-    const sha256 = hash.digest('hex');
-    // APK first, then the manifest that points at it: a client never sees a version without its file.
-    fs.renameSync(tmp, appFile('suslik.apk'));
-    const manifest = { versionCode, versionName, sha256, size, publishedAt: new Date().toISOString(), url: 'app/suslik.apk' };
-    fs.writeFileSync(appFile('.version.json.tmp'), JSON.stringify(manifest));
-    fs.renameSync(appFile('.version.json.tmp'), appFile('version.json'));
-    try {
-      recordAppNotes(config.appDir, 'android', { version: versionName, build: versionCode, notes: parseNotes(req.query.notes) });
-    } catch (e) { requestLog?.(`app notes not kept: ${e.message}`); }
-    reply.code(201);
-    return manifest;
-  });
+  // The Mac app's Sparkle feed and zips (public), taken from its GitHub releases (app-releases.js).
+  registerMacUpdates(app, { config, log: requestLog });
 
   // --- signed in ---
 
@@ -800,7 +757,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Settings ▸ Connections (connect.js): sign-ins and module switches through the stack's connector.
     registerConnect(api, connect);
     // Settings ▸ Updates (updates.js): the running and newest release and the change log, read through the connector.
-    registerUpdates(api, { connect, appDir: config.appDir });
+    registerUpdates(api, { connect, appDir: config.appDir, bridge });
     // The connector framework's routes (connectors.js): proposals, sign-in, off, memory, a pasted token.
     registerConnectors(api, connectors);
     // Every service as one extension (extensions.js): /api/v1/connect/ext/…; the routes above stay as aliases.

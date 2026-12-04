@@ -65,7 +65,7 @@ docker ps -q --filter name=graphiti-feeder-run | xargs -r docker stop -t 5 >/dev
 # below send the rest of each day as "(cont.)" episodes. Before the lanes start: it rewrites the feeder state.
 if [ -s .seed-upto ]; then
   timeout 1800 docker-compose --profile "$INC_PROFILE" run --rm --no-deps \
-    -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
+    -e FEEDER_GROUNDED=1 \
     "$INC_SERVICE" --seed-upto "$(head -c 10 .seed-upto)" >"$RUN_DIR/seed.out" 2>&1 && rm -f .seed-upto
   cat "$RUN_DIR/seed.out" >> "$LOG"
 fi
@@ -98,7 +98,7 @@ lane() {
     timeout "$PASS_S" docker-compose --profile "$INC_PROFILE" run --rm --no-deps --name "$cname" \
       -e FEEDER_LLM_PROVIDER="$INC_LLM_PROVIDER" -e FEEDER_LLM_MODEL="$INC_LLM_MODEL" \
       -e FEEDER_LLM_BASE_URL="$INC_LLM_BASE_URL" \
-      -e FEEDER_GROUNDED=1 -e FEEDER_ROSTER=/feeder/roster.json \
+      -e FEEDER_GROUNDED=1 \
       -e FEEDER_LANE="$i/$LANES" -e FEEDER_STOP_AT=$(( $(date +%s) + PASS_S - 600 )) ${acct[@]+"${acct[@]}"} \
       "$INC_SERVICE" --all ${max[@]+"${max[@]}"} ${SOURCE_SINCE_ARGS[@]+"${SOURCE_SINCE_ARGS[@]}"} >"$out" 2>&1 </dev/null
     rc=$?

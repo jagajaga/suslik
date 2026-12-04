@@ -265,7 +265,7 @@ test('the hourly sweep runs by itself and stops with the server', async () => {
 const SECRET = Buffer.from('12345678901234567890');
 /** Writes without a signed-in user: no account to keep a key for. */
 const PUBLIC_WRITES = new Set(['POST /api/v1/auth/login', 'POST /api/v1/pair', 'POST /api/v1/auth/passkey/options', 'POST /api/v1/auth/passkey/verify',
-  'POST /api/v1/app/publish', 'POST /api/v1/app/publish-mac', 'POST /api/v1/meetings/speedtest/up']);
+  'POST /api/v1/meetings/speedtest/up']);
 
 async function gateway () {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-idem-'));

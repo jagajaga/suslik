@@ -15,6 +15,8 @@ suslik/docs/API.md "Connections".
 
     GET    /v1/state                    keys (set, last 4), modules, the running switch, sign-ins, accounts
     GET    /v1/updates                  Settings > Updates: running and newest release, change logs (scripts/updates_view.py)
+    POST   /v1/updates/local/<id> {action: drop|rework}   the owner's answer to a declared change that holds an update
+                                           back (scripts/patches.py): update without it, or mark it for rework
     PUT    /v1/keys          {id, changes: {KEY: value | null}, by}     secrets.env, then the services that read them
     GET    /v1/keys/<id>                how that change's apply went
     PUT    /v1/modules/<conn> {on}      switch the module(s) behind a connection (and what they need)
@@ -97,7 +99,26 @@ try:
     import updates_view  # noqa: E402  (Settings > Updates: read only; a tree mixed with older files has none)
 except ImportError:
     updates_view = None
+try:
+    import patches as patches_mod  # noqa: E402  (the installation's declared code changes: docs/UPDATES.md)
+except ImportError:
+    patches_mod = None
 sys.path.insert(0, ROOT)
+
+
+def local_change(pid: str, action: str) -> tuple[int, dict]:
+    """POST /v1/updates/local/<id>: drop (update without it) or rework (the assistant is asked; the server opens the
+    chat), only for the change that holds an update back."""
+    if action not in ("drop", "rework"):
+        return 400, {"error": "action must be drop or rework", "code": "bad_action"}
+    view = patches_mod.view(ROOT)
+    change = next((c for c in view["changes"] if c["id"] == pid), None)
+    if change is None:
+        return 404, {"error": "no such local change", "code": "not_found"}
+    if change["state"] != "blocked":
+        return 409, {"error": "only a change that holds an update back can be left out or reworked", "code": "not_blocked"}
+    (patches_mod.drop if action == "drop" else patches_mod.rework)(pid)
+    return 200, {"ok": True, "change": change, "waiting": view["waiting"]}
 from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
 # -- what can be set and connected ------------------------------------------------------------
@@ -2461,6 +2482,8 @@ def make_handler(conn: Connector, token: callable):
                     return self._send(200, conn.state())
                 if method == "GET" and path == "/v1/updates" and updates_view:
                     return self._send(200, updates_view.view(ROOT, updates_view.load_status(updates_view.status_file())))
+                if parts[:3] == ["v1", "updates", "local"] and len(parts) == 4 and method == "POST" and patches_mod:
+                    return self._send(*local_change(parts[3], str(self._body().get("action") or "")))
                 if parts[:2] == ["v1", "keys"]:
                     if method == "PUT" and len(parts) == 2:
                         b = self._body()

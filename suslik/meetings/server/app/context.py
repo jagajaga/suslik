@@ -370,7 +370,7 @@ class Upcoming(Calendar):
 
 
 class Roster:
-    """People the owner's bot already knows (the bot's graphiti-feeder/roster.json: Telegram names)."""
+    """People the owner's bot already knows (the bot's people roster, roster.json: Telegram names)."""
 
     def __init__(self, path: Path | None):
         self.path = path

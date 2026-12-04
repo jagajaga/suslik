@@ -17,6 +17,7 @@ import { Files } from '../src/files.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { storeAndroid } from '../src/app-releases.js';
 
 const LIST = { chats: Array.from({ length: 80 }, (_, i) => ({ id: i, title: `Invented chat ${i}`, unread: i % 3 })) };
 
@@ -167,7 +168,7 @@ const SECRET = Buffer.from('12345678901234567890');
 async function gateway () {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-cond-'));
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp, SUSLIK_APP_DIR: path.join(tmp, 'app'),
-    SUSLIK_PUBLISH_TOKEN: 'publish-token-xyz', SUSLIK_AGENT_UPLOADS_DIR: '/agent/inbound/suslik', SUSLIK_MEDIA_DIR: path.join(tmp, 'media') });
+    SUSLIK_AGENT_UPLOADS_DIR: '/agent/inbound/suslik', SUSLIK_MEDIA_DIR: path.join(tmp, 'media') });
   const db = openDb(':memory:');
   const store = new Store(db);
   const auth = new Auth({ db, config });
@@ -179,11 +180,11 @@ async function gateway () {
   oc.connect();
   const gw = buildServer({ config, auth, bridge, store, files, heartbeatMs: 0 });
   const r = await gw.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
-  return { gw, db, h: { authorization: `Bearer ${r.json().token}` } };
+  return { gw, db, tmp, h: { authorization: `Bearer ${r.json().token}` } };
 }
 
 test('the gateway has the hook: its reads revalidate, file and update downloads still range', async () => {
-  const { gw, db, h } = await gateway();
+  const { gw, db, tmp, h } = await gateway();
   try {
     for (const url of ['/api/v1/me', '/api/v1/chats', '/api/v1/settings']) {
       const r = await get(gw, url, h);
@@ -220,9 +221,10 @@ test('the gateway has the hook: its reads revalidate, file and update downloads 
 
     // The APK: its own strong ETag (the SHA-256) and If-Range resume as before.
     const apk = Buffer.concat([Buffer.from('PK'), crypto.randomBytes(3000)]);
-    const pub = await gw.inject({ method: 'POST', url: '/api/v1/app/publish?versionCode=3&versionName=0.3', payload: apk, headers: { 'content-type': 'application/vnd.android.package-archive', authorization: 'Bearer publish-token-xyz' } });
-    assert.equal(pub.statusCode, 201, pub.body);
     const sha = crypto.createHash('sha256').update(apk).digest('hex');
+    fs.mkdirSync(path.join(tmp, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'app', '.t.apk'), apk);
+    storeAndroid(path.join(tmp, 'app'), { versionCode: 3, versionName: '0.3', size: apk.length, sha256: sha, notes: [] }, path.join(tmp, 'app', '.t.apk'));
     const resume = await get(gw, '/app/suslik.apk', { range: 'bytes=1000-', 'if-range': `"${sha}"`, 'if-none-match': `"${sha}"` });
     assert.equal(resume.statusCode, 206);
     assert.equal(resume.headers.etag, `"${sha}"`);

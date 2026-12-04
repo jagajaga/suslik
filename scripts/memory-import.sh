@@ -67,7 +67,7 @@ trap 'rm -f "$out"' EXIT
 if [ "${modules#*,telegram,}" != "$modules" ] && stale telegram && ! busy .incremental.lock; then
   # shellcheck disable=SC2046  # $(since …) is two words or none
   timeout 3600 docker-compose --profile feeder run --rm --no-deps -e FEEDER_GROUNDED=1 \
-    -e FEEDER_ROSTER=/feeder/roster.json graphiti-feeder --all --dry-run $(since telegram) >"$out" 2>&1 </dev/null
+    graphiti-feeder --all --dry-run $(since telegram) >"$out" 2>&1 </dev/null
   count telegram "$out"
 fi
 

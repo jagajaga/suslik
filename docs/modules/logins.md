@@ -7,7 +7,7 @@ The assistant can do real-world tasks end to end ("find me a tennis court in SF 
 only after **you approve with a code, every time**. It never sees a password, user name or
 one-time code; it never presses a final Pay / Book / Reserve button itself.
 
-Status: **experimental, off by default.** Proven end to end on the author's server with a fake
+Status: **experimental, off by default.** Proven end to end with a fake
 vault and a local test site (below); not yet with a real Proton or Bitwarden account.
 
 Code: `selfadmin/logins.py` (the verbs), `selfadmin/domains.py` (which site an address belongs

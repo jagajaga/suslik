@@ -36,6 +36,7 @@ import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import maps_upload  # noqa: E402  (where Timeline uploads land + which are in the graph)
 import telegram_accounts  # noqa: E402  (the owner's Telegram accounts)
+import patches  # noqa: E402  (the installation's declared code changes: docs/UPDATES.md "Your own changes")
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -834,6 +835,31 @@ def check_meeting_sync(now: float, ctx: dict) -> list[Problem]:
 def check_updates(now: float, ctx: dict) -> list[Problem]:
     return update_problems(load_json(UPDATE_STATUS), now)
 
+def patch_problems(guard: dict | None, view: dict | None) -> list[Problem]:
+    """The checkout is the public code plus its declared changes (scripts/patches.py): anything else is drift, red. A
+    declared change that holds an update back is yellow until the owner chooses (Settings ▸ Updates)."""
+    out = []
+    if guard is not None and not guard.get("ok"):
+        out.append(Problem("patches:drift", "the code is not the public release plus its declared changes: "
+                           + "; ".join(guard.get("problems") or [])[:400]
+                           + " (scripts/patches.py check; make it a declared change or take it away)", severity="critical"))
+    waiting = (view or {}).get("waiting")
+    if waiting:
+        out.append(Problem("patches:waiting", f"the update to {waiting.get('release') or 'the new release'} waits: "
+                           f"the local change {waiting.get('patch')} does not fit it ({waiting.get('detail') or 'conflict'}). "
+                           "Settings ▸ Updates: update without it, or have it reworked"))
+    return out
+
+
+def check_patches(now: float, ctx: dict) -> list[Problem]:
+    if not os.path.isdir(os.path.join(LIVE, ".git")):
+        return []                       # a release tarball: no git, nothing to compare
+    try:
+        return patch_problems(patches.check(LIVE), patches.view(LIVE))
+    except (patches.PatchError, OSError, subprocess.SubprocessError) as e:
+        return [Problem("patches:unreadable", f"the checkout's declared changes could not be checked: {str(e)[:200]}")]
+
+
 def selfadmin_problems(enabled: bool, oldest_request_age_s: float | None, locked: bool) -> list[Problem]:
     """Self-administration (docs/SELF_ADMIN.md): a request nobody consumed means the host
     service is not running. A lock is the owner's doing and only shows in the summary."""
@@ -861,7 +887,7 @@ def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
 
 CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
           check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates,
-          check_subscription_cap, check_bootstrap, check_memory_import]
+          check_subscription_cap, check_bootstrap, check_memory_import, check_patches]
 
 
 def collect(state: dict, now: float) -> list[Problem]:

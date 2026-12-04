@@ -911,3 +911,24 @@ def test_the_key_is_not_watched_on_the_subscription(rig):
     fo, bot, host = rig(usage=disabled(T0 + 600))
     host.probe_key = lambda now: pytest.fail("the key was probed on the subscription")
     fo.run(T0)
+
+
+# ----------------------------------------------------------------------------- opt-in
+
+@pytest.mark.parametrize("value, acts", [("", False), ("off", False), ("1", False), ("on", True), ("ON", True)])
+def test_the_timers_run_acts_only_with_anthropic_failover_on(tmp_path, monkeypatch, value, acts):
+    """Off by default: an install without both a subscription and a key never has its bot touched."""
+    ran = []
+
+    class Probe(af.Failover):
+        def __init__(self):
+            self.state_dir = str(tmp_path)
+            self.lock_file = str(tmp_path / "anthropic-failover.lock")
+
+        def run(self):
+            ran.append(True)
+
+    monkeypatch.setattr(af, "Failover", Probe)
+    monkeypatch.setattr(af.settings, "get", lambda k, d=None: value if k == "ANTHROPIC_FAILOVER" else d)
+    assert af.main(["run"]) == 0
+    assert ran == ([True] if acts else [])

@@ -5,10 +5,13 @@
 # it. Never builds an image and never runs `down`.
 #
 #   ship-target.sh settings DIR             the settings that decide which images the stack builds
-#   ship-target.sh preflight DIR SHA        clean tree, fetch tags, rehearse the rebase in a throwaway worktree
+#   ship-target.sh preflight DIR SHA        the guard (public commit + the declared changes, nothing else), fetch
+#                                           tags, re-apply the declared changes onto SHA and test them, in a
+#                                           throwaway tree (scripts/patches.py plan): one that blocks stops here
 #   ship-target.sh rotate IMAGE=ID...       tag each IMAGE (name:latest) that differs from ID as name:prev
 #   ship-target.sh tag VERSION IMAGE...     tag each IMAGE (name:latest) as name:VERSION as well
-#   ship-target.sh update DIR SHA           rebase the local commits onto SHA, write what's new, then `scripts/stack up -d --no-build`
+#   ship-target.sh update DIR SHA           take the declared changes off, move the checkout to SHA, lay them again,
+#                                           write what's new, then `scripts/stack up -d --no-build`
 #   ship-target.sh health DIR SECONDS       wait until every running service is up and healthy; print them
 #   ship-target.sh rollback DIR             :prev back to :latest, the checkout back to before the update, up
 set -euo pipefail
@@ -28,15 +31,13 @@ checkout() {
   [ -x scripts/stack ] || die "$1 is not a Suslik checkout (no scripts/stack)"
 }
 
-# The commits of this checkout that are on no branch of origin and in no tag: the server's own.
-local_commits() { git rev-list --reverse HEAD --not --remotes=origin --tags; }
+# Where the declared changes were before an update, for --rollback (a tar of scripts/patches.py's folder).
+PREV_PATCHES=ship-release-prev-patches.tar
 
-# The commit those local commits sit on (HEAD itself when there are none).
-local_base() {
-  local first
-  first="$(local_commits | head -n 1)"
-  if [ -n "$first" ]; then git rev-parse "$first^"; else git rev-parse HEAD; fi
-}
+# The installation's own code changes (scripts/patches.py, docs/UPDATES.md "Your own changes"), always run from the
+# checkout's own copy.
+patches() { python3 scripts/patches.py "$@"; }
+patches_dir() { python3 -c 'import sys; sys.path.insert(0, "scripts"); import patches; print(patches.patches_dir())'; }
 
 cmd_settings() {
   checkout "$1"
@@ -57,35 +58,20 @@ cmd_settings() {
 }
 
 cmd_preflight() {
-  checkout "$1"; local sha="${2:?commit}"
+  checkout "$1"; local sha="${2:?commit}" release rc=0
   git symbolic-ref -q HEAD >/dev/null || die "the checkout is not on a branch"
-  [ -z "$(git status --porcelain --untracked-files=no)" ] \
-    || die "the checkout has uncommitted changes; commit or put them away first:
-$(git status --short --untracked-files=no)"
+  # Only the public code plus the declared changes: a local commit or an edit outside the list stops the update
+  # (make it a declared change, or take it away, first).
+  patches check >&2 || die "the checkout is not the public code plus its declared changes; nothing was changed" 4
   git fetch -q --tags origin
   git cat-file -e "$sha^{commit}" 2>/dev/null || die "$sha is not on origin (push it first)"
-  local base head tmp
-  base="$(local_base)"; head="$(git rev-parse HEAD)"
+  [ -n "$(git for-each-ref --count=1 --contains "$sha" refs/remotes/origin/)" ] \
+    || die "$sha is on no branch of origin: only public commits are deployed"
   echo "branch: $(git symbolic-ref --short HEAD) at $(git log -1 --format='%h %s' HEAD)"
-  if [ -n "$(local_commits)" ]; then
-    echo "local commits to keep on top:"; local_commits | while read -r c; do git log -1 --format='  %h %s' "$c"; done
-  else
-    echo "local commits to keep on top: none"
-  fi
-  # The rebase, rehearsed where it cannot touch the live checkout.
-  tmp="$(mktemp -d)"
-  git worktree add -q --detach "$tmp/tree" "$head"
-  if ! git -C "$tmp/tree" -c user.name=ship-release -c user.email=ship-release@localhost \
-         rebase -q --onto "$sha" "$base" >"$tmp/log" 2>&1; then
-    local files
-    files="$(git -C "$tmp/tree" diff --name-only --diff-filter=U)"
-    git -C "$tmp/tree" rebase --abort >/dev/null 2>&1 || true
-    git worktree remove --force "$tmp/tree"; rm -rf "$tmp"
-    die "the local commits do not rebase cleanly onto $sha; nothing was changed. Conflicts in:
-${files:-$(cat "$tmp/log" 2>/dev/null)}" 4
-  fi
-  git worktree remove --force "$tmp/tree"; rm -rf "$tmp"
-  echo "rebase onto $(git log -1 --format='%h %s' "$sha"): clean"
+  release="$(git describe --tags --always "$sha" 2>/dev/null || echo "${sha:0:12}")"
+  patches plan "$sha" --test --release "$release" || rc=$?
+  [ "$rc" -eq 0 ] || die "the update to $release waits: a declared change does not fit it (Settings > Updates shows
+which; update without it or have it reworked there). Nothing was changed." 4
 }
 
 cmd_rotate() {
@@ -116,13 +102,20 @@ cmd_tag() {
 }
 
 cmd_update() {
-  checkout "$1"; local sha="${2:?commit}" base head
-  base="$(local_base)"; head="$(git rev-parse HEAD)"
-  git rev-parse "$head" > "$(git rev-parse --git-dir)/$PREV_HEAD"
-  if ! git rebase -q --onto "$sha" "$base"; then
-    git rebase --abort >/dev/null 2>&1 || true
-    die "the rebase onto $sha conflicted and was undone; the new images are loaded but nothing was restarted.
+  checkout "$1"; local sha="${2:?commit}" head release dir gd
+  head="$(git rev-parse HEAD)"; gd="$(git rev-parse --git-dir)"; dir="$(patches_dir)"
+  git rev-parse "$head" > "$gd/$PREV_HEAD"
+  if [ -d "$dir" ]; then tar -C "$dir" -cf "$gd/$PREV_PATCHES" .; else rm -f "$gd/$PREV_PATCHES"; fi
+  patches lift || die "the declared changes did not come off cleanly; the new images are loaded but nothing was restarted.
 Run scripts/ship-release --rollback to put the old images back as :latest" 4
+  if ! git merge -q --ff-only "$sha" 2>/dev/null && ! git reset -q --keep "$sha"; then
+    patches lay >/dev/null 2>&1 || true
+    die "the checkout could not move to $sha; nothing was restarted. Run scripts/ship-release --rollback" 4
+  fi
+  release="$(git describe --tags --always HEAD 2>/dev/null || echo "${sha:0:12}")"
+  if ! patches lay --release "$release"; then
+    die "a declared change conflicted with $release while it was laid again; nothing was restarted.
+Run scripts/ship-release --rollback to put the old images and code back" 4
   fi
   echo "checkout: $(git symbolic-ref --short HEAD) now $(git log -1 --format='%h %s' HEAD) (was ${head:0:12})"
   # Settings > Updates "What's new in this build": the Changelog lines of what was just deployed, from local git
@@ -130,6 +123,11 @@ Run scripts/ship-release --rollback to put the old images back as :latest" 4
   python3 scripts/changelog.py --whats-new HEAD --out "$(git rev-parse --absolute-git-dir)/suslik-whats-new.json" \
     || echo "ship-target: what's new not written (the Updates screen reads it from git instead)" >&2
   scripts/stack up -d --no-build
+  # A declared change to graph-tools (an image the release built without it) is built here, as self-admin does
+  # when it applies one (selfadmin/codeprop.py _deploy).
+  if patches paths | grep -q '^graph-tools/'; then
+    scripts/stack up -d --build --no-deps graph-tools
+  fi
 }
 
 cmd_health() {
@@ -163,7 +161,11 @@ cmd_rollback() {
   [ "$n" -gt 0 ] || die "no mybot/*:prev images here; nothing to roll back to"
   prev="$(cat "$(git rev-parse --git-dir)/$PREV_HEAD" 2>/dev/null || true)"
   if [ -n "$prev" ] && [ "$prev" != "$(git rev-parse HEAD)" ]; then
+    local gd dir; gd="$(git rev-parse --git-dir)"; dir="$(patches_dir)"
+    patches lift || die "the declared changes did not come off cleanly; the images are back, the code is not"
     git reset -q --keep "$prev" || die "could not put the checkout back at ${prev:0:12} (local changes?)"
+    if [ -f "$gd/$PREV_PATCHES" ]; then rm -rf "$dir"; mkdir -p "$dir"; tar -C "$dir" -xf "$gd/$PREV_PATCHES"; fi
+    patches lay || die "the declared changes from before the update did not apply again; see scripts/patches.py list"
     echo "checkout: back at $(git log -1 --format='%h %s' HEAD)"
   fi
   scripts/stack up -d --no-build

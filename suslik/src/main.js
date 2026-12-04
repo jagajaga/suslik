@@ -42,6 +42,7 @@ import { RawTranscript } from './transcript-raw.js';
 import { Find } from './find.js';
 import { Mentions } from './mentions.js';
 import { MacTools } from './mac-tools.js';
+import { createAppReleases } from './app-releases.js';
 
 const config = loadConfig();
 // Paths below the bot's own places are named in its steps unless hidden (activity.js hiddenPath).
@@ -118,6 +119,8 @@ const connect = new Connect({ client: connectClient, log, notify: (userId, body)
 if (connectClient.enabled) setInterval(() => connect.checkLiveness().catch((e) => log(`connect: liveness check failed: ${e.message}`)), 2 * 60_000).unref();
 // Telegram signed the server out: one Inbox item that opens Settings ▸ Connections (connect.js checkSignins)
 if (connectClient.enabled) setInterval(() => connect.checkSignins().catch((e) => log(`connect: sign-in check failed: ${e.message}`)), 10 * 60_000).unref();
+// The apps' updates: read from their GitHub releases at start and every 10 minutes, served from /app/ (app-releases.js).
+createAppReleases({ config, log }).start();
 const connectors = new Connectors({ client: connectClient, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
 const localPanel = !config.secretsPanel.url && connectClient.enabled;
 const secrets = new Secrets({

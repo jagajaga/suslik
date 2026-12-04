@@ -12,5 +12,5 @@
              "check": [{"store": "checkout", "path": "secrets.env", "is": "nonempty"},
                        {"store": "checkout", "path": ".env", "is": "nonempty"},
                        {"store": "checkout", "path": "config/instance.env", "is": "nonempty"},
-                       {"store": "checkout", "path": "graphiti-feeder/roster.json", "is": "json"}]}
+                       {"store": "state", "path": "roster/roster.json", "is": "json"}]}
 }

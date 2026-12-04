@@ -265,7 +265,7 @@ def main(argv=None, env=None) -> int:
         print("error: pass --report or --write", file=sys.stderr)
         return 2
 
-    roster_path = env.get("FEEDER_ROSTER") or "/feeder/roster.json"
+    roster_path = env.get("FEEDER_ROSTER") or fd.default_roster()
     try:
         import json
         with open(roster_path, encoding="utf-8") as f:

@@ -72,7 +72,7 @@ Caddy change was needed.
 | `src/inbox.js` | The bot's notifications (`POST /internal/notify` on the bot listener → `inbox` table, push, `inbox` event; per account, rate limited, dedupe keys). A notification without a target opens a chat seeded with it (`bridge.inboxChat`, on the first tap or at once with `chat.open`, then with its own OpenClaw session via `bridge.openInboxChat`); its optional card (stored as checked, `inbox.card`) goes onto that first message (`Cards.attachToMessage`), and the first message the bot gets from the chat carries the notification and the card (`chats.seed_context`, `cardContext`). |
 | `src/cards.js` | Interactive cards: the bot's `suslik_card` tool (OpenClaw plugin `openclaw-plugin/suslik-cards`, installed with `deploy/install-openclaw-plugin.sh`) posts a card to the bot listener during a run; it is attached to the run's last reply (`Message.card`), answered once in the app or by the Telegram copy's buttons (callbacks `sk:<card>:<op>` reach the plugin's interactive handler, which forwards them), and the answer goes to the bot as an owner message with a short visible text and a structured prompt (`messages.prompt`). Both copies freeze. A send approval must show the exact text that goes out; a card whose question no longer stands is closed (done, or replaced by a newer card with the same title, or by the bot's `suslik_card_close`), frozen like an answered one. |
 | `src/meetings-proxy.js` | `/api/v1/meetings/*` → the meetings service with its upload token (never sent to the app), owner only. Streams bodies both ways (audio with Range, tus uploads); tus `Location` is rewritten to an absolute URL through the proxy, which the shared uploader uses as is. Async voice changes (naming a voice or a meeting speaker, not, merge) are noted by `src/voice-tasks.js`: the meeting, speaker and picked person go on the meetings service's task answers as `asked` (docs/API.md, Naming a voice). |
-| `src/server.js` | HTTP + WebSocket API (`docs/API.md`): chats, messages, uploads/files, search, devices and passkeys management, self-update (`/app/version.json`, `/app/suslik.apk`, CI publish endpoint), loopback-only admin API for `suslik-admin`. |
+| `src/server.js` | HTTP + WebSocket API (`docs/API.md`): chats, messages, uploads/files, search, devices and passkeys management, self-update (`/app/version.json`, `/app/suslik.apk`, the Mac appcast; filled from the apps' GitHub releases by `src/app-releases.js`), loopback-only admin API for `suslik-admin`. |
 
 ### How attachments reach the agent
 
@@ -152,7 +152,8 @@ The Telegram X code base is kept; `org.drinkless.tdlib.Client` is reimplemented 
   document are uploaded resumably and shown with Telegram X's own media viewer; incoming
   files download on demand with progress.
 - Self-update: `SusUpdater` checks `/app/version.json` every 6 h, downloads, verifies the
-  SHA-256 and opens the system installer. CI publishes each tested build.
+  SHA-256 and opens the system installer. CI publishes each tested build as a GitHub release; the server takes it
+  from there (`src/app-releases.js`).
 - Native code: TDLib, OpenSSL, WebRTC/tgcalls are gone; FFmpeg/libvpx (cached prebuilt on
   CI), opus/ogg, webp, rlottie, libyuv stay for media. Built only by CI, on the project's self-hosted
   Linux build server.

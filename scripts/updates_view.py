@@ -19,6 +19,10 @@ try:
     import changelog                # scripts/changelog.py: the `Changelog:` lines of the commits
 except ImportError:                 # a tree mixed with older files
     changelog = None
+try:
+    import patches                  # scripts/patches.py: this installation's declared code changes
+except ImportError:
+    patches = None
 
 STALE_S = 3 * 86400            # the job runs daily; three days without a check means it does not run
 SECTIONS = ("new", "fixed", "security")
@@ -147,7 +151,18 @@ def view(root: str, status: dict, now: float | None = None) -> dict:
         "current": current,
         "whatsNew": whats_new(root),
         "updateNow": {"available": False, "detail": UPDATE_NOW},
+        "local": local(root),
     }
+
+
+def local(root: str) -> dict | None:
+    """The declared code changes and their states (scripts/patches.py view); None when they cannot be read."""
+    if patches is None:
+        return None
+    try:
+        return patches.view(root)
+    except (patches.PatchError, OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def status_file() -> str:

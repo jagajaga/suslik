@@ -274,7 +274,7 @@ A start parameter is at most 64 characters of `[A-Za-z0-9_-]`:
 - **Place**: Google Timeline visit at mid-meeting, else the event's location.
 - **Suggestions** also come from invitees ("invited to 2 of these meetings"), combine with what
   was said ("Лена" + invitee "Lena Novak"), and name the one Telegram contact a guess points
-  to (`graphiti-feeder/roster.json`), never guessing between several.
+  to (the people roster, `roster.json`), never guessing between several.
 
 ### Fireflies.ai meetings (`server/app/fireflies.py`)
 

@@ -21,7 +21,7 @@ The registry is seeded from whatever is there; a source that does not exist is s
 
 | Source | File | Comes from |
 |---|---|---|
-| Telegram roster | `graphiti-feeder/roster.json` | module `telegram` |
+| Telegram roster | `roster/roster.json` in the state directory (the people panel curates it) | module `telegram` |
 | Google Contacts | `data/contacts.json` | module `calendar` |
 | Calendar guests | `data/calendar-events.jsonl` | module `calendar` |
 | WhatsApp phone names | `whatsapp-importer/data/google-contacts.json` | module `whatsapp` |

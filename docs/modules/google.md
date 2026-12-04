@@ -141,4 +141,4 @@ reaches it with both skills and has no Google variable in its environment. Prove
 tests: the operations, the refusal of everything else (send, permanent delete, other hosts,
 look-alike hosts), the invitation, send and mail switches, the scope sets. **Not proven**:
 a real consent round trip, and the export jobs running in the scheduler with the read-only
-scopes (the author's own installation uses the wider set).
+scopes (only the wider set has run them so far).

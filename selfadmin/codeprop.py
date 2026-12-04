@@ -9,9 +9,16 @@
                 point the code is unreviewed text from the assistant. Nothing live changes,
                 the live repository is not even written to. The result is a summary and a
                 diff the owner can read in the panel.
-  code.apply    Needs the owner's approval of exactly that proposal. The host fast-forwards
-                the live checkout to the proposal's commit, redeploys what the files belong
-                to, checks health, and reverts by itself when the check fails.
+  code.apply    Needs the owner's approval of exactly that proposal. The change is never a
+                commit: it becomes the next declared local change (scripts/patches.py, a patch
+                in the data folder) and is applied to the files over the public commit; the
+                host redeploys what the files belong to, checks health, and takes the change
+                off again by itself when the check fails. docs/UPDATES.md "Your own changes".
+
+The copy a proposal is made in is the code as it runs: the public commit plus the declared
+changes. A rework (`replaces` a declared change that holds an update back) is made on the
+release that waits instead, with the other declared changes on it, and is kept as that
+change's next version for the update; nothing live changes when it is applied.
 
 Paths: an allow-list (skills, proactive, graph-tools, scripts, docs, tests, config examples)
 with a list of protected paths on top that always wins - secrets, this service, the approval page, the
@@ -22,6 +29,7 @@ from __future__ import annotations
 
 import fnmatch
 import glob
+import importlib.util
 import os
 import re
 import shutil
@@ -36,6 +44,8 @@ DENY: list[tuple[str, str]] = [
     ("selfadmin/", "the self-administration service"),
     ("scripts/selfadmin*", "the self-administration service"),
     ("scripts/updates/", "the upgrade procedures"),
+    ("scripts/patches.py", "the list of local changes"),
+    ("tests/test_patches.py", "the tests of the list of local changes"),
     ("openclaw/skills/self-admin/", "my own self-administration instructions"),
     ("openclaw/skills/logins/", "my login and payment instructions"),
     ("scripts/logins*", "the login and payment switch"),
@@ -120,6 +130,46 @@ def select_tests(paths: list[str], tree: str) -> list[str]:
         if t not in out and os.path.isfile(os.path.join(tree, t)):
             out.append(t)
     return out
+
+
+def patches():
+    """scripts/patches.py of the live checkout (the installation's declared local changes)."""
+    spec = importlib.util.spec_from_file_location("suslik_patches", os.path.join(store.ROOT, "scripts", "patches.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fingerprint(mod) -> str:
+    """What the code as it runs is made of: the public commit and the declared changes, in order."""
+    import hashlib
+    h = hashlib.sha256(mod.git(store.ROOT, "rev-parse", "HEAD").strip().encode())
+    for m in mod.on_files(mod.entries()):
+        with open(m["file"], "rb") as f:
+            h.update(m["id"].encode() + b"\0" + f.read())
+    return h.hexdigest()
+
+
+def _lay_in_copy(ops, mod, wt: str, skip: str = "", three_way: bool = False) -> list[str]:
+    """The declared changes on the files of a proposal's copy, committed there as its base (so the proposal's own
+    diff is its change alone). On a release (three_way) a change that does not fit is left out."""
+    laid = []
+    for m in mod.on_files(mod.entries()):
+        if m["id"] == skip:
+            continue
+        rc, out = _git(ops, wt, "apply", "--index", "--whitespace=nowarn", *(["--3way"] if three_way else []), m["file"])
+        if rc != 0:
+            if three_way:
+                _git(ops, wt, "reset", "-q", "--hard")
+                continue
+            raise Refused(f"the declared change {m['id']} does not apply to the copy; a human has to look")
+        laid.append(m["id"])
+    if laid:
+        rc, _ = ops.host.run(["git", "-C", wt, "-c", "core.hooksPath=/dev/null", *_identity(ops), "commit", "-q", "-m",
+                              "the installation's declared changes: " + ", ".join(laid)], timeout=60)
+        if rc != 0:
+            raise Refused("could not prepare the copy with the declared changes")
+    return laid
 
 
 def _git(ops, cwd: str, *words: str, timeout: int = 120) -> tuple[int, str]:
@@ -287,12 +337,30 @@ def v_propose(ops, args):
     prop = {"id": pid, "title": args["title"], "branch": branch, "target": target, "state": "failed",
             "created": int(ops.now())}
     store.save_json(os.path.join(base_dir, "proposal.json"), prop)
+    mod = patches()
+    guard = mod.check(store.ROOT)
+    if not guard["ok"]:
+        raise Refused("the live code is not the public code plus its declared changes; a human has to look: "
+                      + "; ".join(guard["problems"])[:600])
+    replaces = args.get("replaces", "")
+    waiting = (mod.status().get("waiting") or {}) if replaces else {}
+    if replaces and waiting.get("patch") != replaces:
+        raise Refused(f"{replaces} is not the declared change an update waits for; only that one can be reworked")
     rc, out = ops.host.run(["git", "clone", "-q", "--depth", "1", "--single-branch", "--branch", target,
                             "file://" + store.ROOT, wt], timeout=300)
     if rc != 0 or _git(ops, wt, "checkout", "-q", "-b", branch)[0] != 0:
         shutil.rmtree(wt, ignore_errors=True)
         raise Refused("could not make a copy of the live code for the proposal")
+    if replaces:          # on the release that waits, not on the running code
+        sha = str(waiting.get("sha") or "")
+        if (not re.fullmatch(r"[0-9a-f]{40}", sha) or _git(ops, wt, "fetch", "-q", "--depth", "1", "file://" + store.ROOT, sha)[0] != 0
+                or _git(ops, wt, "reset", "-q", "--hard", "FETCH_HEAD")[0] != 0):
+            shutil.rmtree(wt, ignore_errors=True)
+            raise Refused("could not make a copy of the release the update waits for")
+    prop.update(fingerprint=fingerprint(mod), replaces=replaces or None, onto=waiting.get("sha") if replaces else None,
+                reason=str(ops.current.get("reason") or "")[:600])
     try:
+        _lay_in_copy(ops, mod, wt, skip=replaces, three_way=bool(replaces))
         if "files" in args:
             for path, content in args["files"].items():
                 verdict = path_verdict(path)
@@ -366,7 +434,8 @@ def v_propose(ops, args):
     except Exception:
         cleanup(ops, pid)
         raise
-    msg = ("Proposal ready. To put it live, send code.apply with this proposal id; the owner will "
+    msg = (("Proposal ready (a rework of " + replaces + " for the release the update waits for). " if replaces else "Proposal ready. ")
+           + "To put it in place, send code.apply with this proposal id; the owner will "
            "see this summary and the full diff and decide." if tests["ok"] else
            "The proposal was built but its tests FAILED, so it cannot be applied. Fix it and propose again.")
     return msg, {"proposal": pid, "title": args["title"], "files": stats, "diffstat": f"+{added} -{removed}",
@@ -411,51 +480,65 @@ def _deploy(ops, files: list[str]) -> bool:
 def v_apply(ops, args):
     pid = args["proposal"]
     prop = precheck_apply(pid, ops.now())
-    wt, target, branch = os.path.join(prop_dir(pid), "wt"), prop["target"], prop["branch"]
-    rc, head = _git(ops, store.ROOT, "symbolic-ref", "--short", "HEAD")
-    if rc != 0 or head.strip() != target:
-        raise Refused(f"the live checkout is not on {target}; a human has to look")
-    rc, dirty = _git(ops, store.ROOT, "status", "--porcelain", "--", *prop["files"])
-    if rc != 0 or dirty.strip():
-        raise Refused("the live checkout has uncommitted edits to the same files; a human has to look")
-    base = _git(ops, store.ROOT, "rev-parse", target)[1].strip()
-    if base != prop["base"]:
-        rc, _ = _git(ops, wt, "fetch", "-q", "--depth", "1", "origin", target)
-        rc2, _ = ops.host.run(["git", "-C", wt, "-c", "core.hooksPath=/dev/null", *_identity(ops), "rebase", "-q",
-                               "--onto", "FETCH_HEAD", prop["base"]], timeout=120) if rc == 0 else (1, "")
-        if rc2 != 0 or _git(ops, wt, "rev-parse", "HEAD~1")[1].strip() != base:
-            _git(ops, wt, "rebase", "--abort")
-            raise Refused("the live code moved and the proposal no longer applies cleanly; propose again")
-        tests = run_tests(ops, wt, prop["files"])
-        if not tests["ok"]:
-            raise Refused("the live code moved and the proposal's tests no longer pass on it; propose again")
-        prop.update(base=base, commit=_git(ops, wt, "rev-parse", "HEAD")[1].strip())
+    wt = os.path.join(prop_dir(pid), "wt")
+    mod = patches()
+    if fingerprint(mod) != prop.get("fingerprint"):
+        raise Refused("the live code changed since this proposal was made (an update or another change); propose again")
     rc, tip = _git(ops, wt, "rev-parse", "HEAD")
     if rc != 0 or tip.strip() != prop["commit"]:
-        raise Refused("the proposal's branch is not at the commit that was tested; propose again")
+        raise Refused("the proposal's copy is not at the commit that was tested; propose again")
+    rc, diff = _git(ops, wt, "diff", "--binary", f"{prop['base']}..{prop['commit']}")
+    if rc != 0 or not diff.strip():
+        raise Refused("could not read the proposal's change back")
+    pfile = os.path.join(prop_dir(pid), "change.patch")
+    with open(pfile, "w", encoding="utf-8") as f:
+        f.write(diff)
+    if prop.get("replaces"):
+        # A rework: kept as the waiting change's next version; the update uses it. Nothing live changes.
+        target = next((m for m in mod.entries() if m["id"] == prop["replaces"]), None)
+        if not target:
+            raise Refused(f"the declared change {prop['replaces']} is gone; propose again")
+        shutil.copyfile(pfile, target["file"][:-len(".patch")] + ".next.patch")
+        st = mod.status()
+        if (st.get("waiting") or {}).get("patch") == prop["replaces"]:
+            st["waiting"]["reworked"] = pid
+            mod.save_status(st)
+        prop["state"] = "applied"
+        store.save_json(os.path.join(prop_dir(pid), "proposal.json"), prop)
+        cleanup(ops, pid)
+        return (f"kept as the reworked version of {prop['replaces']} for the update to "
+                f"{(st.get('waiting') or {}).get('release') or 'the waiting release'}; run the update again"), \
+            {"replaces": prop["replaces"], "files": prop["files"]}, None
     before = stack_problems(ops.host)
-    rc, _ = _git(ops, store.ROOT, "fetch", "-q", wt, branch)
-    if rc != 0 or _git(ops, store.ROOT, "rev-parse", "FETCH_HEAD")[1].strip() != prop["commit"]:
-        raise Refused("could not bring the tested commit into the live repository; nothing was changed")
-    rc, out = _git(ops, store.ROOT, "merge", "--ff-only", "-q", prop["commit"])
-    if rc != 0:
-        raise Refused("git could not fast-forward the live checkout; nothing was changed")
-    undo = {"kind": "code", "commit": prop["commit"], "files": prop["files"], "title": prop["title"]}
+    try:
+        meta = mod.add(store.ROOT, pfile, prop["title"], prop.get("reason") or prop["title"], proposal=pid)
+    except mod.PatchError as e:
+        raise Refused(f"the change was not applied: {e}") from e
+    undo = {"kind": "code", "patch": meta["id"], "files": prop["files"], "title": prop["title"]}
     healthy = _deploy(ops, prop["files"]) and stack_problems(ops.host) <= before
     if not healthy:
         revert(ops, undo)
         prop["state"] = "reverted"
         store.save_json(os.path.join(prop_dir(pid), "proposal.json"), prop)
         cleanup(ops, pid)
-        raise Refused("the change was merged, the health check failed, and it was reverted again")
-    prop["state"] = "applied"
+        raise Refused("the change was applied, the health check failed, and it was taken off again")
+    prop.update(state="applied", patch=meta["id"])
     store.save_json(os.path.join(prop_dir(pid), "proposal.json"), prop)
     cleanup(ops, pid)
-    return f"applied as {prop['commit'][:12]}: {prop['title']}", {"commit": prop["commit"][:12], "files": prop["files"]}, undo
+    return f"applied as the local change {meta['id']}: {prop['title']}", {"patch": meta["id"], "files": prop["files"]}, undo
 
 
 def revert(ops, undo: dict) -> None:
-    """A revert commit (history is kept), then the same redeploy."""
+    """Takes the declared change off the files and out of the list (scripts/patches.py remove), then the same
+    redeploy. An undo recorded before local changes were declared (a commit) is reverted as a commit."""
+    if undo.get("patch"):
+        mod = patches()
+        try:
+            mod.remove(store.ROOT, undo["patch"])
+        except mod.PatchError as e:
+            raise Refused(f"could not take the change {undo['patch']} off: {e}; a human has to look") from e
+        _deploy(ops, undo.get("files", []))
+        return
     rc, _ = ops.host.run(["git", "-C", store.ROOT, "-c", "core.hooksPath=/dev/null", *_identity(ops), "revert",
                           "--no-edit", undo["commit"]], timeout=120)
     if rc != 0:

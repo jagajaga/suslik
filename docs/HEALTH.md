@@ -53,6 +53,8 @@ when the module is in `MODULES`.
 | `check:<name>` | a check crashed (a bug in the monitor should be visible too) | warn |
 | `update:security:<component>` | a published advisory affects a running internet-facing version, or OS security updates are off or stuck for more than 3 days (from `scripts/update-check.py`). Low-severity advisories are summary-only | warn / summary only |
 | `update:stale` | the update check has not refreshed its status in 3 days | warn |
+| `patches:drift` | the checkout is not a public commit plus its declared changes: a tracked file edited, a local commit, or an untracked file no change declares (`scripts/patches.py check`; docs/UPDATES.md "Your own changes") | critical |
+| `patches:waiting` | a declared change does not fit the next release (it conflicts, or its tests fail there): the update waits until the owner chooses in Settings ▸ Updates | warn |
 | `selfadmin:stuck`, `selfadmin:locked` | a self-administration request has waited more than 5 min unread (the service is not running); it is locked (summary only). Only when `SELFADMIN=on` ([SELF_ADMIN.md](SELF_ADMIN.md)) | warn / summary only |
 
 ## Silencing

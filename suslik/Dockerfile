@@ -18,7 +18,7 @@ RUN ln -s /app/src/cli.js /usr/local/bin/suslik-admin && chmod +x /app/src/cli.j
 USER node
 ENV SUSLIK_DATA_DIR=/data \
     SUSLIK_SECRET_KEY_FILE=/keys/secret.key \
-    SUSLIK_PUBLISH_TOKEN_FILE=/keys/publish-token \
+    SUSLIK_RELEASES_TOKEN_FILE=/keys/releases-token \
     SUSLIK_ANTHROPIC_KEY_FILE=/keys/anthropic.key \
     SUSLIK_OPENAI_KEY_FILE=/keys/openai.key \
     SUSLIK_ELEVENLABS_KEY_FILE=/keys/elevenlabs.key \

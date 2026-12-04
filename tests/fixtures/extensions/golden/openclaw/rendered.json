@@ -69,6 +69,11 @@
         }
       },
       "skills": {
+        "load": {
+          "extraDirs": [
+            "/home/node/.openclaw/owner-skills"
+          ]
+        },
         "entries": {
           "rag-query": {
             "enabled": false
@@ -361,6 +366,11 @@
         }
       },
       "skills": {
+        "load": {
+          "extraDirs": [
+            "/home/node/.openclaw/owner-skills"
+          ]
+        },
         "entries": {
           "rag-query": {
             "enabled": false
@@ -668,6 +678,11 @@
         }
       },
       "skills": {
+        "load": {
+          "extraDirs": [
+            "/home/node/.openclaw/owner-skills"
+          ]
+        },
         "entries": {
           "rag-query": {
             "enabled": false

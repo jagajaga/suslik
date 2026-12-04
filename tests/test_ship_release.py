@@ -4,7 +4,8 @@
 The invariants:
   * the server never builds an image and its stack is never taken `down`: it is started with
     `up -d --no-build`, from images built on the build machine;
-  * the server's own commits stay on top of the release, and a rebase that would conflict stops
+  * the server runs a public commit plus its declared changes (scripts/patches.py) and nothing else: anything
+    else stops the update, the declared changes move to the release with it, and one that would conflict stops
     the update before anything on the server has changed;
   * the images that ran before are kept as :prev (a second run does not overwrite them), and
     --rollback puts them and the checkout back;
@@ -201,7 +202,7 @@ def git(cwd, *args):
 
 @pytest.fixture
 def server(tmp_path):
-    """origin with main at A then release v1.1.0 at B; the server's checkout at A plus one local commit."""
+    """origin with main at A then release v1.1.0 at B; the server's checkout at A plus one declared change."""
     origin, seed, co = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "suslik"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     git(tmp_path, "clone", "-q", str(origin), str(seed))
@@ -209,14 +210,19 @@ def server(tmp_path):
     (seed / "scripts" / "stack").write_text(FAKE_STACK)
     (seed / "scripts" / "stack").chmod(0o755)
     shutil.copy(os.path.join(ROOT, "scripts", "changelog.py"), seed / "scripts" / "changelog.py")
+    shutil.copy(os.path.join(ROOT, "scripts", "patches.py"), seed / "scripts" / "patches.py")
     (seed / "config").mkdir()
     (seed / "config" / "instance_settings.sh").write_text("instance_settings_file() { :; }\n")
     (seed / "skill.md").write_text("upstream\n")
     git(seed, "add", "-A"); git(seed, "commit", "-qm", "A"); git(seed, "push", "-q", "origin", "main")
     git(tmp_path, "clone", "-q", str(origin), str(co))
     git(co, "switch", "-q", "-c", "server-std")
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    (patches / "01-owner-edit.patch").write_text(
+        "diff --git a/local.md b/local.md\nnew file mode 100644\n--- /dev/null\n+++ b/local.md\n@@ -0,0 +1 @@\n+the owner's edit\n")
+    (patches / "01-owner-edit.json").write_text(json.dumps({"title": "the owner's edit", "reason": "his own", "state": "applied"}))
     (co / "local.md").write_text("the owner's edit\n")
-    git(co, "add", "-A"); git(co, "commit", "-qm", "owner's local edit")
     (seed / "release.txt").write_text("1.1.0\n")
     git(seed, "add", "-A"); git(seed, "commit", "-qm", "B", "-m", "Changelog: You can pin a chat\nto the top."); git(seed, "tag", "v1.1.0")
     git(seed, "push", "-q", "origin", "main", "v1.1.0")
@@ -224,8 +230,8 @@ def server(tmp_path):
     (bin_ / "docker").write_text(FAKE_DOCKER); (bin_ / "docker").chmod(0o755)
     state = tmp_path / "docker"; state.mkdir()
     env = {**GIT_ENV, "PATH": f"{bin_}:{os.environ['PATH']}", "DOCKER_STATE": str(state),
-           "LOG": str(tmp_path / "log")}
-    return {"co": co, "seed": seed, "env": env, "state": state, "log": tmp_path / "log",
+           "LOG": str(tmp_path / "log"), "SUSLIK_PATCHES_DIR": str(patches)}
+    return {"co": co, "seed": seed, "env": env, "state": state, "log": tmp_path / "log", "patches": patches,
             "release": git(seed, "rev-parse", "v1.1.0")}
 
 
@@ -246,33 +252,44 @@ def log(s):
     return s["log"].read_text() if s["log"].exists() else ""
 
 
-def test_preflight_rehearses_the_rebase_without_touching_the_checkout(server):
+def test_preflight_fits_the_declared_changes_without_touching_the_checkout(server):
     head = git(server["co"], "rev-parse", "HEAD")
     r = target(server, "preflight", str(server["co"]), server["release"])
     assert r.returncode == 0, r.stderr
-    assert "owner's local edit" in r.stdout and "clean" in r.stdout
+    assert "01-owner-edit" in r.stdout and "applies" in r.stdout
     assert git(server["co"], "rev-parse", "HEAD") == head
-    assert git(server["co"], "worktree", "list").count("\n") == 0        # the throwaway one is gone
+    assert (server["co"] / "local.md").read_text() == "the owner's edit\n"
+    assert git(server["co"], "worktree", "list").count("\n") == 0        # no throwaway one left
 
 
-def test_a_conflicting_rebase_stops_with_nothing_changed(server):
+def test_a_declared_change_that_conflicts_holds_the_update_with_nothing_changed(server):
     co, seed = server["co"], server["seed"]
-    (co / "skill.md").write_text("owner\n"); git(co, "commit", "-qam", "owner edits the skill")
+    (server["patches"] / "02-skill.patch").write_text(
+        "diff --git a/skill.md b/skill.md\n--- a/skill.md\n+++ b/skill.md\n@@ -1 +1 @@\n-upstream\n+owner\n")
+    (server["patches"] / "02-skill.json").write_text(json.dumps({"title": "owner edits the skill", "reason": "r"}))
+    (co / "skill.md").write_text("owner\n")
     (seed / "skill.md").write_text("release\n"); git(seed, "commit", "-qam", "C"); git(seed, "tag", "v1.2.0")
     git(seed, "push", "-q", "origin", "main", "v1.2.0")
     head = git(co, "rev-parse", "HEAD")
     r = target(server, "preflight", str(co), git(seed, "rev-parse", "v1.2.0"))
-    assert r.returncode == 4 and "skill.md" in r.stderr and "nothing was changed" in r.stderr
-    assert git(co, "rev-parse", "HEAD") == head and git(co, "status", "--porcelain") == ""
+    assert r.returncode == 4 and "waits" in r.stderr and "Nothing was changed" in r.stderr, r.stderr
+    assert "02-skill" in r.stdout and "blocked" in r.stdout
+    waiting = json.loads((server["patches"] / "status.json").read_text())["waiting"]
+    assert waiting["patch"] == "02-skill" and waiting["release"] == "v1.2.0"      # the apps show it
+    assert git(co, "rev-parse", "HEAD") == head and (co / "skill.md").read_text() == "owner\n"
     assert "stack" not in log(server)
 
 
-def test_preflight_refuses_a_dirty_checkout_and_a_commit_origin_lacks(server):
+def test_preflight_refuses_an_undeclared_edit_a_local_commit_and_a_commit_origin_lacks(server):
     co = server["co"]
     (co / "skill.md").write_text("half done\n")
     r = target(server, "preflight", str(co), server["release"])
-    assert r.returncode == 1 and "uncommitted changes" in r.stderr
+    assert r.returncode == 4 and "not the public code plus its declared changes" in r.stderr and "skill.md" in r.stderr
     git(co, "checkout", "-q", "skill.md")
+    (co / "other.md").write_text("x\n"); git(co, "add", "other.md"); git(co, "commit", "-qm", "a local commit")
+    r = target(server, "preflight", str(co), server["release"])
+    assert r.returncode == 4 and "on no branch of the public repository" in r.stderr
+    git(co, "reset", "-q", "--hard", "HEAD~1"); (co / "local.md").write_text("the owner's edit\n")
     r = target(server, "preflight", str(co), "0" * 40)
     assert r.returncode == 1 and "not on origin" in r.stderr
 
@@ -288,13 +305,13 @@ def test_settings_refuse_the_older_layout(server):
                                      "OPENCLAW_IMAGE=mybot/openclaw-browser:2026.11.4"]
 
 
-def test_update_keeps_the_local_commit_on_top_and_starts_without_building(server):
+def test_update_moves_to_the_release_with_the_declared_changes_and_starts_without_building(server):
     co = server["co"]
     git(co, "fetch", "-q", "--tags", "origin")
     r = target(server, "update", str(co), server["release"])
     assert r.returncode == 0, r.stderr
-    assert git(co, "log", "--format=%s", "-3").splitlines() == ["owner's local edit", "B", "A"]
-    assert git(co, "rev-parse", "HEAD^") == server["release"]
+    assert git(co, "rev-parse", "HEAD") == server["release"], "exactly the public commit: no local commit"
+    assert (co / "local.md").read_text() == "the owner's edit\n", "the declared change is on the files again"
     assert git(co, "symbolic-ref", "--short", "HEAD") == "server-std"
     assert log(server).splitlines() == ["stack up -d --no-build"]
     baked = json.loads((co / ".git" / "suslik-whats-new.json").read_text())   # Settings > Updates, no network needed
@@ -332,6 +349,7 @@ def test_rollback_puts_the_images_and_the_checkout_back(server):
     assert r.returncode == 0, r.stderr
     assert image(server, "mybot/scheduler:latest") == "sha256:old"
     assert git(co, "rev-parse", "HEAD") == before
+    assert (co / "local.md").read_text() == "the owner's edit\n"
     assert log(server).splitlines()[-1] == "stack up -d --no-build"
     assert not [line for line in log(server).splitlines() if re.search(r"\bdown\b", line)]
 

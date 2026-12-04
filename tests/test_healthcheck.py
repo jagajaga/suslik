@@ -484,3 +484,13 @@ def test_an_empty_graph_is_a_new_installation_not_a_late_one():
     assert hc.graph_freshness_problem(T0 - 49 * 3600, count(0), T0).key == "fresh:graph"
     assert hc.graph_freshness_problem(T0 - 3600, count(0), T0) is None
     assert asked == [0, None, 3]                                            # counted only when no newest
+
+
+def test_patch_problems_red_for_drift_yellow_while_a_change_holds_an_update():
+    assert hc.patch_problems({"ok": True, "problems": []}, {"waiting": None}) == []
+    drift = hc.patch_problems({"ok": False, "problems": ["1 file(s) differ ...: README"]}, {"waiting": None})
+    assert [(p.key, p.severity) for p in drift] == [("patches:drift", "critical")] and "README" in drift[0].msg
+    held = hc.patch_problems({"ok": True}, {"waiting": {"release": "v1.4.0", "patch": "02-x", "detail": "conflicts"}})
+    assert [(p.key, p.severity) for p in held] == [("patches:waiting", "warn")]
+    assert "v1.4.0" in held[0].msg and "02-x" in held[0].msg
+    assert hc.check_patches in hc.CHECKS

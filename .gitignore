@@ -5,6 +5,7 @@ openclaw/.auth-secrets/
 
 # Runtime state (bind-mounted into the gateway)
 openclaw/workspace/
+openclaw/owner-skills/
 openclaw/logs/
 openclaw/identity/
 openclaw/devices/
@@ -56,6 +57,7 @@ openclaw/cron/jobs-state.json
 openclaw/cron/*.bak
 data/aliases.json
 data/aliases-tier2.json
+# the people roster on the older layout (./install keeps it in the state directory)
 graphiti-feeder/roster.json
 *.log
 docs/audit/AUDIT_FINDINGS.md

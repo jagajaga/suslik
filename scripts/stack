@@ -42,6 +42,9 @@ export IMAGE_PREFIX IMAGE_TAG
 # each container built here (embedder, graph-tools, scheduler, ...). Without it, an unchanged build is
 # all cache and keeps its ID: running the installer again, or `module add`, leaves them running.
 # Published images get their provenance in .github/workflows/images.yml, not here.
+# This installation's own skills (stack/compose.yml mounts them read-only into the assistant): made here, so Docker
+# never makes the folder itself, as root.
+mkdir -p "${OWNER_SKILLS_DIR:-${OPENCLAW_CONFIG_DIR:-$ROOT/openclaw}/owner-skills}" 2>/dev/null || true
 export BUILDX_NO_DEFAULT_ATTESTATIONS="${BUILDX_NO_DEFAULT_ATTESTATIONS:-1}"
 
 # The Telegram backup's Go tools: a release ships them prebuilt (contract §6), and setup.sh puts the ones

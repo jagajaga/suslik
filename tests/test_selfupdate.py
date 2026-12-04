@@ -410,18 +410,17 @@ def test_without_the_gateways_counters_a_quiet_transcript_is_the_sign(upd):
 
 # ----------------------------------------------------------------------------- the run, and when it rolls back
 
-def test_a_good_update_builds_rehearses_switches_verifies_and_commits(upd):
+def test_a_good_update_builds_rehearses_switches_verifies_and_pins_it_in_the_settings_never_a_commit(upd):
     out = selfupdate.Run(upd, job_for(upd)).go()
     assert out["outcome"] == "updated", out
-    assert steps(upd) == ["pull", "build", "rehearse", "stop", "up", "commit"]
+    assert steps(upd) == ["pull", "build", "rehearse", "stop", "up"]
     assert f"OPENCLAW_IMAGE={selfupdate.IMAGE}:{NEW}\n" in read(upd, ".env") and "NEO4J_PASSWORD=keep-this-line" in read(upd, ".env")
     assert f"FROM ghcr.io/openclaw/openclaw:{NEW}\n" in read(upd, "openclaw-browser/Dockerfile")
     build = upd.host.ran("env")[0]
     assert f"CHROMIUM_FROM_IMAGE={OLD_IMAGE}" in build and f"OPENCLAW_IMAGE={selfupdate.IMAGE}:{NEW}" in build
     rehearsal = upd.host.ran("docker", "run")[0]
     assert rehearsal[rehearsal.index("--network") + 1] == "none"          # it can reach nobody
-    commit = upd.host.ran("git")[0]
-    assert f"chore(openclaw): {OLD} -> {NEW}" in commit and commit[-2:] == ["--", selfupdate.DOCKERFILE]
+    assert upd.host.ran("git") == [], "the checkout stays a public commit"
     backup = os.path.join(os.environ["MYBOT_BACKUP_DIR"], os.listdir(os.environ["MYBOT_BACKUP_DIR"])[0])
     assert open(os.path.join(backup, "openclaw", selfupdate.DATABASES[0])).read() == "the owner's data"
     assert OLD_IMAGE in open(os.path.join(backup, "env")).read()

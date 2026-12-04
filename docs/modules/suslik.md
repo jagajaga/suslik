@@ -75,6 +75,14 @@ sign-in is stored only in the assistant, never in the setup answers or a log. A 
 lasts a year; Claude's weekly limits apply to it, so heavy use can pause the assistant until the limit
 resets.
 
+**Failover to an API key (optional, off by default).** For installs with both a Claude subscription and
+an Anthropic API key, `scripts/anthropic_failover.py` moves the assistant to the key when the subscription
+hits its usage limit (two 429 probes in a row), and back when the subscription answers again; never during
+a live call, and the owner is told each time. It is a host job (`anthropic-failover` in `config/jobs.toml`,
+`runner = "host"`) that `./install` does not set up: switch it on with `ANTHROPIC_FAILOVER=on` in
+`config/instance.env` and run `python3 scripts/anthropic_failover.py run` every minute from a systemd user
+timer or cron on the host. `python3 scripts/anthropic_failover.py status` shows where it stands.
+
 A ChatGPT Plus or Pro sign-in is not available in this version of the assistant: it can save a ChatGPT
 login only through an interactive terminal. Choose an OpenAI API key instead.
 
@@ -86,7 +94,7 @@ messages in the background instead, by asking the server for what is new.
 ## Behind a front door of the host's own
 
 An install made by `./install` reaches the server through `public-edge` and needs none of this. A host that
-already has a reverse proxy and a login portal (the author's: an auth gateway's Caddy and Authelia, as
+already has a reverse proxy and a login portal (for example an auth gateway's Caddy and Authelia, as
 `suslik/deploy/docker-compose.yml` runs it) sets these in `config/instance.env`. Each one left empty is what
 every other install runs with.
 

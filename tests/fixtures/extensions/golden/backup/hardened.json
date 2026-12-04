@@ -43,7 +43,7 @@
    "nonempty"
   ],
   [
-   "/opt/suslik/graphiti-feeder/roster.json",
+   "/srv/bot/data/home/.local/state/suslik/roster/roster.json",
    "json"
   ],
   [

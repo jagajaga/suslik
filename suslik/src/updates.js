@@ -48,7 +48,26 @@ export function shapeServer (s) {
     current: shapeRelease(s.current),
     whatsNew: shapeWhatsNew(s.whatsNew),
     updateNow: { available: false, detail: text(s.updateNow?.detail) },
+    local: shapeLocal(s.local),
   };
+}
+
+const LOCAL_ID = /^\d{2,3}-[a-z0-9][a-z0-9-]{0,48}$/;
+const LOCAL_STATE = /^[a-z]{1,12}$/;   // scripts/patches.py view names it (docs/API.md "Updates")
+
+/** This server's own code changes (scripts/patches.py view): what each is and whether it is applied, in the release
+ *  now (retired), holds an update back (blocked) or is left out at the next update (dropped). null: not reported. */
+export function shapeLocal (l) {
+  if (!l || typeof l !== 'object') return null;
+  const changes = (Array.isArray(l.changes) ? l.changes : []).filter((c) => c && LOCAL_ID.test(String(c.id)) && LOCAL_STATE.test(String(c.state)))
+    .slice(0, 50).map((c) => ({
+      id: String(c.id), title: text(c.title, 200) || String(c.id), reason: text(c.reason, 600), state: c.state,
+      detail: c.detail ? text(c.detail) : null, date: DATE.test(String(c.date)) ? String(c.date) : null,
+    }));
+  const w = l.waiting;
+  const waiting = w && typeof w === 'object' && LOCAL_ID.test(String(w.patch))
+    ? { release: text(w.release, 40), patch: String(w.patch), detail: text(w.detail) } : null;
+  return { changes, waiting, drift: l.drift === true };
 }
 
 function readJson (file) {
@@ -105,7 +124,7 @@ export function appBuilds (appDir) {
 }
 
 /** GET /api/v1/updates for the owner's signed-in devices. */
-export function registerUpdates (api, { connect, appDir }) {
+export function registerUpdates (api, { connect, appDir, bridge = null }) {
   api.get('/api/v1/updates', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner sees updates', code: 'owner_only' });
@@ -119,5 +138,35 @@ export function registerUpdates (api, { connect, appDir }) {
       }
     }
     return { server, apps: appBuilds(appDir) };
+  });
+
+  // The owner's answer to a local change that holds an update back (docs/UPDATES.md "Your own changes"): update without
+  // it, or ask the assistant to rework it for the new release, in a chat of its own he can follow.
+  api.post('/api/v1/updates/local/:id', async (req, reply) => {
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner decides about local changes', code: 'owner_only' });
+    const id = String(req.params.id || '');
+    const action = String(req.body?.action || '');
+    if (!LOCAL_ID.test(id)) return reply.code(404).send({ error: 'No such local change', code: 'not_found' });
+    if (!['drop', 'rework'].includes(action)) return reply.code(400).send({ error: 'action is drop or rework', code: 'bad_action' });
+    if (!connect?.enabled) return reply.code(503).send({ error: 'This server does not report local changes', code: 'connector_unreachable' });
+    let r;
+    try {
+      r = await connect.client.call('POST', `/v1/updates/local/${id}`, { action });
+    } catch (e) {
+      if (!(e instanceof ConnectError)) throw e;
+      return reply.code(e.status).send({ error: e.message, code: e.code });
+    }
+    if (action === 'drop') return { ok: true };
+    const change = shapeLocal({ changes: [r?.change], waiting: r?.waiting });
+    const c = change?.changes[0];
+    const w = change?.waiting;
+    if (bridge && c) {
+      const chat = await bridge.createChat(`Rework: ${c.title}`.slice(0, 120), req.device.user_id);
+      await bridge.sendText(chat.id, { clientId: `local-rework-${id}-${Date.now()}`, text:
+        `The update to ${w?.release || 'the new release'} waits because my local change "${c.title}" (${id}) no longer fits it`
+        + `${w?.detail ? ` (${w.detail})` : ''}. Its reason: ${c.reason || 'not given'}. Please rework it for ${w?.release || 'the new release'}:`
+        + ' propose a code change (code.propose) on that release that does the same, replacing this one, and tell me what changed.' }, req.device.user_id);
+    }
+    return reply.code(202).send({ ok: true });
   });
 }

@@ -51,7 +51,7 @@ def seed(reg: Registry) -> dict:
     owner = reg.add_identifier(owner, "voice", "owner", "meeting-sync", verified=True)
 
     # Telegram roster (people only)
-    roster = _load(ROOT / "graphiti-feeder" / "roster.json", {})
+    roster = _load(Path(settings.roster_file(ROOT)), {})
     conv = _load(ROOT / "data" / "conv-names.json", {})
     tier1 = _load(ROOT / "data" / "aliases.json", {})
     tier2 = (_load(ROOT / "data" / "aliases-tier2.json", {}) or {}).get("results", {})
