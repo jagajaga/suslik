@@ -5,3 +5,7 @@ GNU AGPL or any other licence in this repository. Its owner allows it to be used
 own pages and apps as distributed from this repository. No other permission is granted: to
 use the picture anywhere else, or in a changed or forked product under its own name, ask
 the owner first, or replace it.
+
+The person shown in the photograph is the owner himself, Arseniy Seroka, the author who
+publishes this repository. He is its subject as well as its rights holder, and he publishes
+it here himself.

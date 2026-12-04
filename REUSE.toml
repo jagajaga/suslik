@@ -11,7 +11,8 @@ SPDX-FileCopyrightText = "2026 Arseniy Seroka (@jagajaga)"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
 # The picture of Suslik (the setup page, the pairing page, the landing page and the main chat's
-# picture): not AGPL. The owner holds the rights and allows its use here; see the licence file.
+# picture): not AGPL. The person shown is the owner himself, Arseniy Seroka, the author who
+# publishes this repository. He holds the rights and allows its use here; see the licence file.
 [[annotations]]
 path = ["suslik/assets/mascot.webp", "suslik/assets/suslik-main.jpg"]
 precedence = "override"

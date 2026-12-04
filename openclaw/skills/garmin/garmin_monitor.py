@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Garmin health data: the local store, Garmin Connect fetchers, trend analysis and the AI context.
 
-Taken from the owner's Garmin bot (2026-04) for the `garmin` skill: the
-host sync (garmin-sync/sync.py) fetches with it, the skill reads and analyses with it. Its Telegram
-sender, its own Claude calls and its scheduler are left out: the assistant writes the analysis and
-delivers the report. No credentials live in this file.
+Adapted from a standalone Garmin bot for the `garmin` skill: the host sync (garmin-sync/sync.py)
+fetches with it, the skill reads and analyses with it. The bot's Telegram sender, its own Claude
+calls and its scheduler are left out: the assistant writes the analysis and delivers the report. No credentials live in this file.
 """
 import json
 import logging

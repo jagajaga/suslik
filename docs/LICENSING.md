@@ -119,7 +119,7 @@ The audit before the decision said no Python dependency was GPL: that missed
 | Item | Origin | State |
 |---|---|---|
 | `openclaw/skills/people-registry/people_names.py` (families of given names, RU and EN), the transliteration tables, stop-word lists, the country-name table in `scripts/maps_timeline.py` | written by hand for this project; no dataset was imported | this project's; *owner* to confirm no list was copied from a licensed source |
-| The picture of Suslik: `suslik/assets/mascot.webp`, `suslik/assets/suslik-main.jpg` (the setup, pairing and landing pages, the main chat's picture) | the owner's photograph | not AGPL: all rights reserved by the owner, used here with his permission (confirmed 2026-12-01). REUSE.toml marks it `LicenseRef-Suslik-photo`; a fork that renames the product asks first or replaces it |
+| The picture of Suslik: `suslik/assets/mascot.webp`, `suslik/assets/suslik-main.jpg` (the setup, pairing and landing pages, the main chat's picture) | the owner's photograph of himself: the person shown is the owner, Arseniy Seroka, the published author | not AGPL: all rights reserved by the owner, used here with his permission (confirmed 2026-12-01). REUSE.toml marks it `LicenseRef-Suslik-photo`; a fork that renames the product asks first or replaces it |
 | Fonts, icons, JavaScript libraries, map tiles | none: the panels are single HTML pages with inline CSS and script, and load nothing from a CDN | — |
 
 ### Services reached over the network (terms of service, not licences)
