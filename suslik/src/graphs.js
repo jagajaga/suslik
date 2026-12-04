@@ -6,7 +6,7 @@
 // graph-tools (the bot) builds every view from Memgraph and the people registry on plain HTTP routes
 // (GET /graphs/<view>, graph-tools/graphs_api.py) on the bot's compose network, which this container joins. This
 // module checks the owner's request, clamps its parameters, caches the answers and hides the backend. Contract:
-// docs/API.md "Graphs" and the design notes.
+// docs/API.md "Graphs".
 //
 // The views take seconds to build (measured live 2026-11-26: network 4–5 s, pulse 5 s, health 3.5–7.5 s, issues up to
 // 9 s), so an answer past its life is still served (`stale: true`) for up to a day while a fresh one loads behind it,

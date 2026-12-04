@@ -19,7 +19,7 @@ Served on plain HTTP routes of the graph-tools server (server.py) for the gatewa
 calls them. Read-only. Every graph is capped at MAX_NODES nodes; the slow views are cached here, and
 the gateway caches every answer again.
 
-Contract: docs in the design notes (the gateway's docs/API.md links it). Node ids are
+Contract: the gateway's suslik/docs/API.md, "Graphs" (endpoints, parameters, answers). Node ids are
 registry person ids (p_…) for people, "ns:<namespace>" for chats and groups, "m:<episode uuid>" for
 meetings and "t:<name>" for topics.
 """
@@ -1994,7 +1994,7 @@ LEGACY_SOURCES = [
 ]
 LEGACY_SOURCES_TAIL = 2
 
-# Every source the bot has, in the graph or not (the design notes §5 Health, `catalog`), not yet described
+# Every source the bot has, in the graph or not (the Data health view's source list, `catalog`), not yet described
 # (shrink-only, as LEGACY_SOURCES; the described ones go before the last LEGACY_CATALOG_TAIL entries, catalog_table).
 # module: the MODULES entry it comes with (None: listed when it has graph data or its vault folder exists; "extra":
 # listed when HEALTH_EXTRA_SOURCES names it). graph: the source_table ids holding its data (empty: never in the

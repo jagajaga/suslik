@@ -5,7 +5,7 @@ Pinned here is what the owner must see, not the maths: never himself or the assi
 contact, at most MAX_NODES dots whatever the app asks, every edge between dots that are there, a
 person link the app can open, a source that stopped importing reported as stale (and not turned into
 "everyone in it faded"), and junk people named for what they are. The queries ran on the production
-graph (latencies in the design notes)."""
+graph (the measured latencies are in suslik/src/graphs.js)."""
 from __future__ import annotations
 
 import json

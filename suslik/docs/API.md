@@ -444,8 +444,7 @@ an older one is waited for; the section's own views (network, meetings, pulse, h
 `<data>/graphs-cache.json`, so they survive a restart of the gateway; a change to the people registry through
 `/api/v1/meetings/v1/people/…` drops them all and builds the kept ones again at once). Every answer
 carries `cachedAt` (ISO) and `stale`. Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
-name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable. Full spec with live examples and
-the app screens: `the design notes`.
+name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable.
 
 | Endpoint | Parameters | Answer |
 |---|---|---|
@@ -611,8 +610,7 @@ is off.
 Everything the web panel `https://suslik.example.com/secure/secrets` shows and changes: API keys, Google accounts, Slack
 workspaces, the payment card and limits, and the assistant's self-administration requests. Owner only (another
 account: 403 `owner_only`; signed out: 401; panel not configured on this server: 501 `not_enabled`). Every answer has
-`Cache-Control: no-store`. Full design, the panel inventory and notes for the app screens:
-`the design notes`.
+`Cache-Control: no-store`.
 
 How it works: this server (`src/secrets.js`) talks to the panel's internal JSON API (`secrets-panel/app.py`, port
 8001 on the auth-gateway network, bearer token made by the host). It never reads `secrets.env`, the panel's staged
@@ -1406,8 +1404,8 @@ transcript.
 
 ## Live meeting assistant (WebSocket `/api/v1/live`)
 
-The owner's Mac during a call, or his Android phone on the table at an in-person meeting (spec:
-`the design notes`; code: `src/live.js`). The device transcribes on device and sends **text only**;
+The owner's Mac during a call, or his Android phone on the table at an in-person meeting (code:
+`src/live.js`). The device transcribes on device and sends **text only**;
 the gateway keeps the call's transcript, answers his questions through the bot and,
 when the call ends, makes a Meetings entry through the meetings service. **Audio is never accepted**: a binary frame, or a JSON
 frame carrying something shaped like sound (a list of numbers anywhere, or base64 text under a field no frame defines), is answered with

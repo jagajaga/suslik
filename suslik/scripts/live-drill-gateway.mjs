@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// A stand-in gateway for the live restart drill (the design notes § Surviving restarts): the real live module
+// A stand-in gateway for the live restart drill (a call must survive a gateway restart): the real live module
 // (src/live.js: frames, storage, acks, resume, end) on a SQLite file, behind a plain WebSocket route with the owner's
 // device assumed, no bot and a meetings service that writes each saved call to a file. Kill it and start it again on
 // the same --db mid-call to see what a deploy does to a call.

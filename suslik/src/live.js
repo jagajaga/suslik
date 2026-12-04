@@ -5,7 +5,7 @@
 // through the bot (OpenClaw on the owner's Claude subscription: one session per call, warmed at start so the first
 // answer is quick) and, when the call ends, makes a Meetings entry from the transcript through the meetings service
 // (POST /v1/transcripts). Audio is never accepted: binary frames close the socket, and frames are checked field by
-// field (the design notes, docs/API.md "Live meeting assistant").
+// field (docs/API.md "Live meeting assistant").
 //
 // Two kinds of session: a call (the Mac: "me" = his mic, "them" = the call app's sound) and a room (the Android phone
 // on the table at an in-person meeting: one microphone, everyone in "room", nobody told apart). Any of the owner's

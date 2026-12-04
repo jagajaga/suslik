@@ -548,7 +548,7 @@ features:
     mac: done
     ios: partial
     ios_notes: "Circles and Pulse only (suslik-mac#57)"
-    notes: "gateway GET /api/v1/graphs/network|person|path|meetings|pulse (docs/API.md Graphs); spec: the design notes"
+    notes: "gateway GET /api/v1/graphs/network|person|path|meetings|pulse (docs/API.md Graphs)"
     android_notes: "side menu Graphs: Circles, Person, Intro, Pulse, Meetings, Data health as chips; native canvas, pinch-zoom/pan, details sheets"
     mac_notes: "Graphs in the sidebar (⌘⇧R): How You Know, Pulse, Circles, Person, Meetings; native canvas, zoom/pan, details panel"
   - id: graphs.circles.zoom
@@ -557,7 +557,7 @@ features:
     mac: done
     ios: missing
     ios_deferred: "suslik-mac feat/ios-people: People and Graphs on the iPhone (in progress)"
-    notes: "gateway GET /api/v1/graphs/network?limit=250 (node rank, meta.lead/importance/last); spec the design notes §5 Circles: worlds, ranks, ties and names"
+    notes: "gateway GET /api/v1/graphs/network?limit=250 (node rank, meta.lead/importance/last); circles are worlds of people, ranked, with their ties and names"
     android_notes: "sus GraphReveal; pinch, double tap steps, long press pans, fling; tap a circle's chip or region to zoom to its people"
     mac_notes: "SuslikKit GraphReveal; pinch, ⌘-scroll, zoom buttons, double-click steps; click a circle's region, title or legend row to zoom to its people"
   - id: graphs.circles.lines
@@ -872,7 +872,7 @@ features:
     ios: done
     ios_notes: "the phone on the table listens to the room, with the short-call warning (suslik-mac#59)"
     notes: "gateway live.start mode room, speaker room; on-device recognition, the sound fed to the recognizer from memory so restarts lose nothing"
-    mac_deferred: "the Mac hears calls; in-person mode on the Mac is v2 in the design notes"
+    mac_deferred: "the Mac hears calls; in-person mode on the Mac is planned for a later version"
   - id: live.companion
     title: "Follow a live call from another device: the same transcript and answers, and ask from it"
     android: done
@@ -894,7 +894,7 @@ features:
     android: n/a
     mac: done
     ios: n/a
-    notes: "Settings ▸ Tools; started with the app, restarted on a crash with backoff; Node found through the login shell; the design notes"
+    notes: "Settings ▸ Tools; started with the app, restarted on a crash with backoff; Node found through the login shell"
     android_by_design: "local MCP servers are programs on a desktop computer"
   - id: local_mcp.firefox
     title: "Add Firefox: the bot browses in your own Firefox profile (Mozilla's firefox-mcp, connects to the running Firefox)"
