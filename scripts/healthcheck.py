@@ -91,7 +91,7 @@ DISK_WARN, DISK_CRIT = min(float(settings.get("HEALTH_DISK_WARN_PCT") or 92), 94
 MEM_AVAILABLE_MIN_KB = 1_500_000
 FRESHNESS_H = {"telegram": 26, "whatsapp": 72, "calendar": 3, "gmail": 26, "graph": 48,
                "meetings": 26, "backup": 26, "restore": 26,
-               # daily at 13:45, may wait for the Telegram feeder's lock and runs at most until 11:00
+               # daily at 17:15 after the import, may wait for the import's lock and runs at most until 16:00
                "whatsapp_graph": 50}
 MEETING_SYNC_HEALTHZ = settings.get("MEETING_SYNC_HEALTHZ", "http://127.0.0.1:8792/healthz")
 # Installs made from stack/compose.yml (docs/PACKAGING.md): the jobs run in the scheduler

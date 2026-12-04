@@ -3,7 +3,7 @@
 Imports the end-to-end encrypted backup WhatsApp keeps in Google Drive: downloads it,
 decrypts it with your 64-digit key, merges the daily increments, puts media into the
 encrypted store (module `media`, switched on with this one) and renders each chat as notes
-under `vault/WhatsApp/`. Daily at 13:00 (`whatsapp-import`).
+under `vault/WhatsApp/`. Daily at 16:30 (`whatsapp-import`), after a phone's usual backup upload.
 
 **State: experimental.** Everything after the download is proven by the install test on a
 synthetic backup. The download from Google Drive needs a real backup and a Google sign-in,

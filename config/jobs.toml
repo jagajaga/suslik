@@ -179,9 +179,12 @@ catch_up = true
 systemd = "telegram-incremental"
 
 # ── whatsapp ─────────────────────────────────────────────────────────────────────────
+# 16:30: a phone backs up to Google Drive overnight by default, but uploads that wait for Wi-Fi and charging, or a
+# backup time set for the day, land by early afternoon (the owner's: early afternoon). Earlier, each import read
+# the day before's backup and the notes ran a day late.
 [jobs.whatsapp-import]
 module = "whatsapp"
-cron = ["0 13 * * *"]
+cron = ["30 16 * * *"]
 run = ["scripts/whatsapp-daily.sh"]
 timeout = "4h"
 jitter = "5m"
@@ -189,12 +192,14 @@ catch_up = true
 on_failure = "notify"
 systemd = "whatsapp-import"
 
-# WhatsApp notes -> the knowledge graph (whatsapp_feeder.py). After the import; WA_LANES feeders side by side,
-# alongside the Telegram one, each pass in a host-wide feeder slot; ends by 11:00. Host: it reads the importer's
+# WhatsApp notes -> the knowledge graph (whatsapp_feeder.py). 17:15 is the run after the 16:30 import (it waits for a
+# longer import to finish first); 21:15, 01:15 and 05:15 go on with what a cap held back. WA_LANES feeders side by
+# side, alongside the Telegram one, each pass in a host-wide feeder slot; no pass from WA_GRAPH_STOP_AT (16:00) until
+# WA_GRAPH_RESUME_AT (17:15), while the import rewrites the notes. Host: it reads the importer's
 # decrypted backup (group sizes) and the people registry, which no container but the importer may mount.
 [jobs.whatsapp-graph]
 module = "whatsapp"
-cron = ["45 13 * * *", "15 1,5,17,21 * * *"]
+cron = ["15 1,5,17,21 * * *"]
 run = ["./whatsapp-graph-incremental.sh"]
 catch_up = true
 runner = "host"

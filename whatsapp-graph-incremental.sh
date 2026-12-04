@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Daily: WhatsApp (the vault notes whatsapp-import renders at ~13:05) -> Graphiti, via the whatsapp-feeder
+# Daily: WhatsApp (the vault notes whatsapp-import renders at ~16:35) -> Graphiti, via the whatsapp-feeder
 # service (graphiti-feeder/whatsapp_feeder.py). Same extraction model as the Telegram incremental.
 #
 # Lanes: WA_LANES (default 3) feeders run side by side, alongside the Telegram and maps feeders: each source
@@ -8,8 +8,8 @@
 # a lock on its namespace, its watermark re-read under it and merged back key by key (feeder.py "lanes").
 # Every pass takes one of the host-wide feeder slots and waits for free memory first (scripts/feeder-guard.sh),
 # and none starts while the Gmail or meetings feeder runs. One run at a time (./.whatsapp-graph.lock).
-# The run stops at WA_GRAPH_STOP_AT (default 11:00; a pass stops between days by then) and the timer starts the
-# next at 13:45: a backfill runs in daily windows, newest month first.
+# The run stops at WA_GRAPH_STOP_AT (default 16:00, before the 16:30 import; a pass stops between days by then) and
+# the timer starts the next at 17:15, after it: a backfill runs in daily windows, newest month first.
 # Cost: WA_GRAPH_DAILY_MAX_COST (USD) per daily run for ALL lanes together. A lane reserves a pass's budget
 # before the pass and settles it with what the pass reported (scripts/feeder_budget.py,
 # data/whatsapp-graph/spent.json), so spent + reserved never passes the cap. Only for a paid API: with
@@ -33,8 +33,8 @@ WA_DATA="${WHATSAPP_DATA_DIR:-whatsapp-importer/data}"
 META=data/whatsapp-graph/meta.json
 PASS_EPISODES="${WA_GRAPH_PASS_EPISODES:-60}"        # ~30-60 min per pass at the observed 1-2 episodes/min
 DAILY_MAX_COST="${WA_GRAPH_DAILY_MAX_COST:-10}"      # USD per day; at ~$0.02/episode = 500 episodes
-STOP_AT="${WA_GRAPH_STOP_AT:-11:00}"
-RESUME_AT="${WA_GRAPH_RESUME_AT:-13:45}"           # the daily run after the import (config/jobs.toml)
+STOP_AT="${WA_GRAPH_STOP_AT:-16:00}"
+RESUME_AT="${WA_GRAPH_RESUME_AT:-17:15}"           # the daily run after the import (config/jobs.toml)
 LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}"
 LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}"
 LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}"
@@ -154,7 +154,7 @@ else
   log "whatsapp-graph END (claude subscription: no dollar cap)"
 fi
 # Nonstop while there is backlog: the next round starts now, or as soon as the cap allows (feeder-guard.sh), except
-# from STOP_AT until RESUME_AT, while the daily import rewrites the notes; the 13:45 run goes on from there.
+# from STOP_AT until RESUME_AT, while the daily import rewrites the notes; the 17:15 run goes on from there.
 hm=$(date +%H%M) quiet_from=$(printf '%s' "$STOP_AT" | tr -d :) quiet_to=$(printf '%s' "$RESUME_AT" | tr -d :)
 if [ "$hm" -ge "$quiet_from" ] && [ "$hm" -lt "$quiet_to" ]; then
   log "no next round now: the daily import's time ($STOP_AT-$RESUME_AT); the $RESUME_AT run goes on"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Daily WhatsApp import — INCREMENTAL (keeps the local media cache so each run only downloads the
-# changed DB + new media, and copies only new media to S3). Scheduled 13:00 = 1h after the Telegram
-# backup (cron 12:00). Single-instance; logs to whatsapp-importer/data/daily-<date>.log.
+# changed DB + new media, and copies only new media to S3). Scheduled 16:30 (config/jobs.toml), after a phone's
+# daily backup upload. Single-instance; logs to whatsapp-importer/data/daily-<date>.log.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1

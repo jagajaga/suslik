@@ -42,11 +42,11 @@ def test_the_jobs_keep_their_names_times_and_runners():
     made = jobs.load()
     imp, graph = made["whatsapp-import"], made["whatsapp-graph"]
     assert (imp.module, imp.run, imp.cwd, imp.cron) == \
-        ("whatsapp", [["scripts/whatsapp-daily.sh"]], ".", ["0 13 * * *"])
+        ("whatsapp", [["scripts/whatsapp-daily.sh"]], ".", ["30 16 * * *"])
     assert (imp.timeout, imp.jitter) == (jobs.parse_span("4h"), jobs.parse_span("5m"))
     assert (imp.catch_up, imp.on_failure, imp.runner, imp.systemd) == (True, "notify", "scheduler", "whatsapp-import")
     assert (graph.module, graph.run, graph.cwd, graph.cron) == \
-        ("whatsapp", [["./whatsapp-graph-incremental.sh"]], ".", ["45 13 * * *", "15 1,5,17,21 * * *"])
+        ("whatsapp", [["./whatsapp-graph-incremental.sh"]], ".", ["15 1,5,17,21 * * *"])
     assert (graph.timeout, graph.jitter, graph.on_failure) == (None, 0, "health")
     assert (graph.catch_up, graph.runner, graph.systemd) == (True, "host", "whatsapp-graph")
 
@@ -193,3 +193,25 @@ def test_modelled_requests_with_a_live_seal(name):
 @pytest.mark.parametrize("name", ["whatsapp-importer", "media-upload"])
 def test_bind_path_outside_the_given_roots(name):
     assert _refusal(name, OUTSIDE).startswith("bind mount outside the installation's directories")
+
+
+def test_memory_follows_the_import_and_never_reads_notes_it_rewrites():
+    """The graph's daily run comes after the import (16:30 + its jitter), and no pass runs from WA_GRAPH_STOP_AT
+    until WA_GRAPH_RESUME_AT, a window around the import. Owner, 2026-12-04: the phone uploads its backup
+    early afternoon, so an import at 13:00 always read the day before's."""
+    made = jobs.load()
+    imp, graph = made["whatsapp-import"], made["whatsapp-graph"]
+    (line,) = imp.cron
+    minute, hour = (int(x) for x in line.split()[:2])
+    start = hour * 60 + minute
+    end = start + imp.jitter // 60
+    assert start >= 15 * 60                                      # after an early-afternoon upload
+    fires = sorted(h * 60 + m for c in graph.cron for h in jobs.parse_cron(c).hours for m in jobs.parse_cron(c).minutes)
+    first_after = min((f for f in fires if f > end), default=None)
+    assert first_after is not None and first_after - end >= 30   # the notes are written by then
+    assert not [f for f in fires if start - 60 <= f <= end]      # no run starts around the import
+    sh = (ROOT / "whatsapp-graph-incremental.sh").read_text(encoding="utf-8")
+    stop = re.search(r'STOP_AT="\$\{WA_GRAPH_STOP_AT:-(\d+):(\d+)\}"', sh)
+    resume = re.search(r'RESUME_AT="\$\{WA_GRAPH_RESUME_AT:-(\d+):(\d+)\}"', sh)
+    stop, resume = (int(m[1]) * 60 + int(m[2]) for m in (stop, resume))
+    assert stop < start and resume == first_after
