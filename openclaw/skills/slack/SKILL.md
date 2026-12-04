@@ -32,7 +32,7 @@ approved the exact text and the exact destination.**
   1. Write the exact text. Find the destination (`slack_search_channels` / `slack_search_users`;
      for a reply, the thread's channel and `thread_ts`).
   2. Show it with `suslik_card` (`buttons`): title "Send to #channel?" / "Send to <person>?" /
-     "Reply in thread «…» in #channel?", the text word for word in the card, buttons **Send** and
+     "Reply in thread «…» in #channel?", the text word for word in the card, buttons **Send** (id `send`) and
      **Edit**. When it is scheduled, the time and his time zone are in the title.
   3. `[Suslik card answer] Send` → send exactly that text there, then report the link.
      **Edit** or any change he asks for → a new card with the new text; never send an older one.

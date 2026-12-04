@@ -31,4 +31,11 @@ user-invocable: false
 - The answer arrives as his next message: `[Suslik card answer] <what he tapped>` plus a JSON line
   (`option`, `selected` ids with `count`/`total`, form `values`, or `action: "cancel"`). Act on exactly that
   and continue the task. A card is answered once.
+- **A card that approves sending** (an email, a message, a post) **gives its Send option id `send`** (a
+  confirm: `sends: true`) **and carries the exact final text in `text`**, whole, as it will go out (≤ 3500
+  chars), never only a title; the card is refused without it. After he asks for changes, the new card shows the new text.
+- **Close what no longer stands.** When the action a card asks about is done another way (he says "send it" in
+  words and you send), or you show a newer card for it, the old one must not stay live: a new card with the same
+  title replaces the older ones by itself, `gactions.py send --card` closes its card, and otherwise call
+  `suslik_card_close` (`done` or `replaced`). A tap on a closed card does nothing.
 - If the tool says it can't show the card (not a Suslik chat, invalid card), ask in plain text instead.

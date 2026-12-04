@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// suslik-cards: the bot's `suslik_card`, `suslik_widget` and `suslik_new_chat` tools, the Telegram button handler for Suslik's cards, and
+// suslik-cards: the bot's `suslik_card`, `suslik_card_close`, `suslik_widget` and `suslik_new_chat` tools, the Telegram button handler for Suslik's cards, and
 // the owner-only gate for the owner's Mac's local tools (before_tool_call).
 // All only forward to suslik-gateway's bot listener (internal Docker network); the gateway does the rest
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
@@ -27,7 +27,7 @@ async function post (path, body) {
 const OPTION = {
   type: 'object',
   properties: {
-    id: { type: 'string', description: 'Stable id returned in the answer (default o1, o2…).' },
+    id: { type: 'string', description: 'Stable id returned in the answer (default o1, o2…). The option that sends something for him (an email, a message): "send".' },
     label: { type: 'string', description: 'Button text, ≤ 64 chars.' },
     description: { type: 'string', description: 'choice only: a second line, ≤ 200 chars.' },
     style: { type: 'string', enum: ['default', 'primary', 'danger'] },
@@ -42,7 +42,8 @@ const PARAMETERS = {
   properties: {
     kind: { type: 'string', enum: ['buttons', 'choice', 'checklist', 'form', 'confirm'], description: 'buttons: 1-8 quick replies (yes/no, a few choices). choice: 2-12 options with descriptions, one picked. checklist: 1-90 items to tick (e.g. emails), answered with the ticked ids. form: 1-8 fields. confirm: an important or destructive action.' },
     title: { type: 'string', description: 'The question, ≤ 120 chars.' },
-    text: { type: 'string', description: 'Optional detail under the title, ≤ 600 chars (confirm: say exactly what will happen).' },
+    text: { type: 'string', description: 'Optional detail under the title, ≤ 600 chars (confirm: say exactly what will happen). Required on a card that approves sending something for him (an email, a message, a post): the exact final text that will go out, whole, ≤ 3500 chars.' },
+    sends: { type: 'boolean', description: 'true when the card approves sending something on his behalf (an email, a message, a post). Give the option that sends id "send" (a confirm: its submit sends). Such a card needs `text`, the exact final text.' },
     options: { type: 'array', items: OPTION, description: 'buttons / choice.' },
     items: {
       type: 'array',
@@ -87,6 +88,19 @@ const PARAMETERS = {
 };
 
 const DESCRIPTION = 'Show the owner an interactive card under your reply in his Suslik app chat (and its Telegram topic): buttons, a single choice, a checklist, a short form or a confirmation. Call it once, then write your short reply text as usual; the card appears under that reply. His answer comes back later as a new message starting with "[Suslik card answer]" followed by JSON (option / selected ids / form values) — act on it then. Only for Suslik chats; elsewhere it fails and you ask in plain text.';
+
+const CLOSE_PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    card: { type: 'string', description: 'The card id (c_…) the suslik_card call returned.' },
+    as: { type: 'string', enum: ['done', 'replaced'], description: 'done: its action happened another way. replaced: a newer card asks it now.' },
+    note: { type: 'string', description: 'Optional short line the card shows instead of "Done" / "Replaced by a newer card", ≤ 64 chars, in the chat\'s language (e.g. "Sent").' },
+  },
+  required: ['card', 'as'],
+};
+
+const CLOSE_DESCRIPTION = 'Close one of your open cards in this Suslik chat when its question no longer stands, so a stale tap cannot act on it: as "done" when its action happened another way (he said "send it" in words and you sent; he did it himself), as "replaced" when a newer card asks it instead. Its buttons stop working on every device and in Telegram, and the card shows it is done or replaced. A new card with the same title replaces the older open ones by itself, and a send tool that used the card closes it. Never for a card he answered.';
 
 const WIDGET_PARAMETERS = {
   type: 'object',
@@ -165,6 +179,23 @@ export default definePluginEntry({
         return { content: [{ type: 'text', text }], details: r.ok ? { ok: true, id: r.id } : { ok: false, error: r.error || String(r.status) } };
       },
     }), { name: 'suslik_card' });
+
+    api.registerTool((ctx) => ({
+      name: 'suslik_card_close',
+      description: CLOSE_DESCRIPTION,
+      parameters: CLOSE_PARAMETERS,
+      async execute (toolCallId, params) {
+        let r;
+        try {
+          r = await post(`/internal/cards/${encodeURIComponent(String(params?.card || ''))}/close`, { sessionKey: ctx?.sessionKey || '', as: params?.as, note: params?.note || '' });
+        } catch (e) {
+          r = { status: 503, error: `Suslik is unreachable (${e.message})` };
+        }
+        const text = !r.ok ? `Card not closed: ${r.error || `error ${r.status}`}`
+          : r.closed ? `Card ${r.id} is closed (${r.state}): its buttons no longer work.` : `Card ${r.id} was already ${r.state}; nothing changed.`;
+        return { content: [{ type: 'text', text }], details: r.ok ? { ok: true, id: r.id, state: r.state, closed: !!r.closed } : { ok: false, error: r.error || String(r.status) } };
+      },
+    }), { name: 'suslik_card_close' });
 
     api.registerTool((ctx) => ({
       name: 'suslik_widget',

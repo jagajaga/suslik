@@ -1174,6 +1174,14 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     const c = cards.lookup(req.params.id);
     return c || reply.code(404).send({ error: 'No such card' });
   });
+  // A card whose question no longer stands: the bot's suslik_card_close (its own chat's cards only, by sessionKey), or
+  // a send tool that sent what an open card showed (google-actions send). Answered cards stay as they are.
+  app.post('/internal/cards/:id/close', async (req) => {
+    if (!cards) throw new BridgeError(501, 'Cards are not enabled');
+    const b = req.body || {};
+    const chatId = b.sessionKey != null ? cards.chatForSession(b.sessionKey).id : null;
+    return { ok: true, ...cards.close(req.params.id, { as: String(b.as || 'done'), note: b.note, chatId }) };
+  });
   // feature: local_mcp.relay
   // The owner's Mac's local tools: the plugin's before_tool_call hook claims each call (owner sessions only), and the
   // bot reaches them as one MCP server (mac-tools.js).

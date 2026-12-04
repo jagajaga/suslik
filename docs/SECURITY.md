@@ -72,7 +72,8 @@ What an injected assistant **can** do with the defaults:
 - **Create calendar events and mail drafts** if a Google account is linked with `--actions`.
   Drafts are not sent. With `GOOGLE_ACTIONS_INVITES=on`, an event with guests makes Google
   send them an e-mail containing the event text. With `GOOGLE_ACTIONS_SEND=on`, it can send a
-  draft that already exists.
+  draft that already exists, only with the text a Suslik card showed you (the send tool reads
+  the card from the gateway) and never the same text twice.
 - **Ask to run a shell command.** With `EXEC_MODE=ask` you see the command first. Read it.
   The approval prompt is the last line of defence, and an approval given on reflex is none.
 

@@ -11,6 +11,12 @@
 //   owner message with a short text (the summary) and a structured prompt for the bot, sent through the outbox with
 //   the card's own client id, so one card makes at most one answer message whatever is retried.
 // - Both copies freeze: the bot message's card gets the answer; the Telegram card message loses its buttons.
+// - A card whose question no longer stands is closed instead (close()): `done` when its action happened another way
+//   (he said "send it" in words and a send tool used the card), `replaced` when a newer card with the same title came.
+//   A closed card carries an answer-shaped `answer` (summary, at; `closed` says which), so every app shows it frozen;
+//   a later tap is refused (409) and reaches nobody.
+// - A card that approves sending something for him (an email, a message, a post) must show the exact text that goes
+//   out (sendsCard): he approves what he sees, and send tools compare the text they send with the card's.
 import crypto from 'node:crypto';
 import { BridgeError } from './bridge.js';
 import { escapeHtml } from './telegram-format.js';
@@ -26,7 +32,7 @@ CREATE TABLE IF NOT EXISTS cards (
   run_id TEXT,
   tool_call_id TEXT,
   spec TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'open',      -- open | answered
+  state TEXT NOT NULL DEFAULT 'open',      -- open | answered | done | replaced (closed: see close())
   answer TEXT NOT NULL DEFAULT '',
   answer_client_id TEXT,
   answer_message_id INTEGER,
@@ -41,13 +47,37 @@ const KINDS = ['buttons', 'choice', 'checklist', 'form', 'confirm'];
 const FIELD_TYPES = ['text', 'number', 'date', 'time', 'datetime', 'toggle'];
 const STYLES = ['default', 'primary', 'danger'];
 const ID_RE = /^[A-Za-z0-9._:@-]{1,64}$/;
-export const LIMITS = { title: 120, text: 600, label: 64, detail: 200, meta: 24, buttons: 8, choice: 12, items: 90, fields: 8, value: 2000, edited: 4096 };
+export const LIMITS = { title: 120, text: 600, sendText: 3500, label: 64, detail: 200, meta: 24, buttons: 8, choice: 12, items: 90, fields: 8, value: 2000, edited: 4096 };
 const DEFAULT_SUBMIT = { choice: 'Choose', checklist: 'Submit', form: 'Send', confirm: 'Confirm' };
 const LANG_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/;
 
 // The words the gateway adds to a card itself (the answer line, the Telegram copy's count, default labels).
 const WORDS = { of: 'of', selected: (n, total) => `${n} of ${total} selected`, all: 'All', none: 'None', cancel: 'Cancel', edited: 'edited',
-  submit: DEFAULT_SUBMIT };
+  submit: DEFAULT_SUBMIT, done: 'Done', replaced: 'Replaced by a newer card' };
+export const CLOSED = ['done', 'replaced'];
+
+// What makes a card a send approval is structure, never its words (docs/NO_VOCABULARIES.md): an answer option whose id
+// is `send` / `send:…` (the id telegram-chats' drafts and the skills give their Send button), or `sends: true`, the
+// bot's own statement on a confirm whose submit sends something.
+const SEND_ID_RE = /^send(?:$|[:_.-])/i;
+
+/**
+ * The option (or the confirm's submit, as `{ submit: true }`) that sends something on the owner's behalf; null for a
+ * card that sends nothing. Forms and checklists are never send approvals.
+ */
+export function sendAction (card) {
+  if (card.kind === 'confirm') return card.sends ? { submit: true } : null;
+  if (card.kind !== 'buttons' && card.kind !== 'choice') return null;
+  return (card.options || []).find((o) => !o.url && SEND_ID_RE.test(o.id)) || null;
+}
+
+/** Whether the owner's answer is the card's send action (tapped Send, or confirmed a sending confirm). */
+export function approvesSend (card, answer) {
+  const send = answer && sendAction(card);
+  if (!send) return false;
+  if (send.submit) return answer.action === 'submit';
+  return answer.action === 'option' && answer.option === send.id;
+}
 
 const bad = (msg) => new CardError(400, msg);
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -82,7 +112,6 @@ export function normalizeCard (input) {
   if (!KINDS.includes(kind)) throw bad(`kind must be one of ${KINDS.join(', ')}`);
   const card = { kind, title: str(input.title, 'title', LIMITS.title, { required: true }) };
   const text = input.text == null ? undefined : String(input.text).trim();
-  if (text && text.length > LIMITS.text) throw bad(`text is longer than ${LIMITS.text} characters`);
   if (text) card.text = text;
   card.danger = !!input.danger;
 
@@ -157,6 +186,23 @@ export function normalizeCard (input) {
   if (kind === 'confirm' || (kind === 'form' && input.cancel)) {
     card.cancel = str(input.cancel, 'cancel', LIMITS.label) || WORDS.cancel;
   }
+  // `sends: true` is the bot saying the card approves sending: a confirm's submit, or a buttons/choice card's option
+  // with id `send`, which it must then have.
+  if (input.sends === true) {
+    if (kind !== 'confirm' && kind !== 'buttons' && kind !== 'choice') throw bad('sends is for buttons, choice and confirm cards');
+    card.sends = true;
+    if (kind !== 'confirm' && !sendAction(card)) throw bad('A card with sends: true needs the option that sends to have id "send"');
+  }
+  // A send approval shows what goes out, whole: he approves the text he sees, not a title. Its text may be as long as
+  // an email; anything else keeps to a short detail.
+  const sends = !!sendAction(card);
+  if (sends) card.sends = true;
+  if (sends && !card.text) {
+    throw bad('This card approves sending something on his behalf: put the exact final text that will go out in `text` '
+      + `(all of it, as it will be sent, ≤ ${LIMITS.sendText} characters), so he approves what he sees`);
+  }
+  const max = sends ? LIMITS.sendText : LIMITS.text;
+  if (card.text && card.text.length > max) throw bad(`text is longer than ${max} characters`);
   return card;
 }
 
@@ -278,6 +324,8 @@ export function answerPrompt (id, card, a) {
   return `[Suslik card answer] ${answerSummary(card, a)}\n${JSON.stringify(j)}`;
 }
 
+const sameTitle = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
 /** The card as the app sees it (Message.card). */
 export function cardView (row) {
   const spec = JSON.parse(row.spec);
@@ -294,16 +342,17 @@ const fmtValue = (f, v) => (f.type === 'toggle' ? (v ? 'on' : 'off') : v == null
 /** The card's Telegram message: HTML text and its inline keyboard (none once answered). */
 export function telegramView (id, card, { state = 'open', answer = null, draft = null } = {}) {
   const lines = [`<b>${escapeHtml(card.title)}</b>`];
-  // Answered with an edited text: the text that was chosen, not the draft.
-  const text = state === 'answered' && answer?.text ? answer.text : card.text;
+  // Answered with an edited text: the text that was chosen, not the draft. A closed card is frozen like an answered one.
+  const frozen = state !== 'open' && !!answer;
+  const text = frozen && answer.text ? answer.text : card.text;
   if (text) lines.push(escapeHtml(text));
   if (card.kind === 'choice') lines.push(card.options.map((o) => `• ${escapeHtml(o.label)}${o.description ? ` — ${escapeHtml(o.description)}` : ''}`).join('\n'));
-  const values = state === 'answered' && answer?.values ? answer.values : null;
+  const values = frozen && answer.values ? answer.values : null;
   if (card.kind === 'form') lines.push(card.fields.map((f) => `${escapeHtml(f.label)}: ${escapeHtml(fmtValue(f, values ? values[f.id] : f.value))}`).join('\n'));
-  const selected = new Set(state === 'answered' ? (answer?.selected || []) : (draft || card.items?.filter((i) => i.checked).map((i) => i.id) || []));
+  const selected = new Set(frozen ? (answer.selected || []) : (draft || card.items?.filter((i) => i.checked).map((i) => i.id) || []));
   if (card.kind === 'checklist') lines.push(`<i>${WORDS.selected(selected.size, card.items.length)}</i>`);
-  if (state === 'answered' && answer) {
-    lines.push(`<b>${escapeHtml(answer.summary)}</b>`);
+  if (frozen) {
+    lines.push(`<b>${escapeHtml(answer.closed ? `${answer.closed === 'replaced' ? '✕' : '✓'} ${answer.summary}` : answer.summary)}</b>`);
     return { html: lines.join('\n\n'), keyboard: null };
   }
   const cb = (op) => `sk:${id}:${op}`;
@@ -363,7 +412,43 @@ export class Cards {
   lookup (id) {
     const c = this.row(id);
     if (!c) return null;
-    return { id: c.id, chatId: c.chat_id, state: c.state, card: JSON.parse(c.spec), answer: c.answer ? JSON.parse(c.answer) : null, createdAt: c.created_at };
+    const card = JSON.parse(c.spec);
+    const answer = c.answer ? JSON.parse(c.answer) : null;
+    // sends: a send approval (it shows the exact text); approved: he answered it with its send action (not a close).
+    return { id: c.id, chatId: c.chat_id, state: c.state, card, answer, createdAt: c.created_at,
+      sends: !!sendAction(card), approved: c.state === 'answered' && approvesSend(card, answer) };
+  }
+
+  /**
+   * Closes an open card whose question no longer stands: `done` (its action happened another way: he said "send it"
+   * in words and the send tool used this card; he did it himself) or `replaced` (a newer card asks it now). Its
+   * buttons stop working everywhere, a later tap is refused, and the apps show it frozen with `summary` (the bot's
+   * short note, else "Done" / "Replaced by a newer card"). `chatId`, when given, must be the card's chat (the bot's
+   * tool closes only cards of its own chat). An answered or closed card stays as it is (`closed: false`).
+   */
+  close (id, { as = 'done', note = '', replacedBy = null, chatId = null } = {}) {
+    if (!CLOSED.includes(as)) throw bad(`as must be ${CLOSED.join(' or ')}`);
+    const c = this.row(id);
+    if (!c || (chatId != null && c.chat_id !== Number(chatId))) throw new CardError(404, 'No such card');
+    const summary = str(note, 'note', LIMITS.label) || WORDS[as];
+    // `action` is what the apps already know how to draw: ✓ for done, ✕ (a cancel) for replaced.
+    const a = { action: as === 'replaced' ? 'cancel' : 'closed', closed: as, summary, at: nowSec(), via: 'bot' };
+    if (replacedBy) a.replacedBy = replacedBy;
+    const won = c.state === 'open' && this.db.prepare("UPDATE cards SET state = ?, answer = ? WHERE id = ? AND state = 'open'")
+      .run(as, JSON.stringify(a), c.id).changes > 0;
+    if (!won) return { id: c.id, state: this.row(c.id).state, closed: false };
+    this.refresh(c.id);
+    this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
+    this.log(`cards: ${c.id} closed as ${as}${replacedBy ? ` by ${replacedBy}` : ''}`);
+    return { id: c.id, state: as, closed: true };
+  }
+
+  /** The chat of a bot session (OpenClaw's key), for the bot's own card calls; 404 when it is no Suslik chat. */
+  chatForSession (sessionKey) {
+    const key = String(sessionKey || '');
+    const chat = this.store.chatByKey(key) || this.db.prepare('SELECT * FROM chats WHERE lower(session_key) = lower(?) AND deleted = 0').get(key);
+    if (!chat || chat.deleted) throw new CardError(404, 'Cards only work in Suslik app chats.');
+    return chat;
   }
 
   /**
@@ -388,6 +473,10 @@ export class Cards {
     const id = `c_${crypto.randomBytes(8).toString('hex').slice(0, 12)}`;
     this.db.prepare('INSERT INTO cards (id, chat_id, user_id, run_id, tool_call_id, spec, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(id, chat.id, chat.user_id, runId, tc, JSON.stringify(card), nowSec());
+    // A newer card asking the same thing (same title) replaces the open ones before it: only the newest can be answered.
+    const older = this.db.prepare("SELECT id, spec FROM cards WHERE chat_id = ? AND state = 'open' AND id != ? ORDER BY created_at, rowid").all(chat.id, id)
+      .filter((o) => sameTitle(JSON.parse(o.spec).title, card.title));
+    for (const o of older) this.close(o.id, { as: 'replaced', replacedBy: id });
     // No run seen (or it never ends): attached on its own after a while.
     const t = setTimeout(() => { this.timers.delete(id); this.attachPending(chat.id, null, { force: true }); }, runId ? this.fallbackMs : 3000);
     t.unref?.();
@@ -454,7 +543,8 @@ export class Cards {
     const card = JSON.parse(c.spec);
     if (c.state !== 'open') {
       if (clientId && c.answer_client_id === clientId) return this.result(c.id);
-      throw Object.assign(new CardError(409, 'Already answered'), { card: cardView(c) });
+      const closed = CLOSED.includes(c.state);
+      throw Object.assign(new CardError(409, closed ? 'This card is closed' : 'Already answered'), { card: cardView(c) });
     }
     const a = validateAnswer(card, body);
     a.summary = answerSummary(card, a);
@@ -486,7 +576,7 @@ export class Cards {
     if (!c) return { ok: false, text: 'This card is gone' };
     if (c.state !== 'open') {
       this.bridge.mirror?.cardChanged?.(c.chat_id, c.id);
-      return { ok: true, text: 'Already answered' };
+      return { ok: true, text: CLOSED.includes(c.state) ? 'This card is closed' : 'Already answered' };
     }
     const card = JSON.parse(c.spec);
     const draft = () => (c.draft ? JSON.parse(c.draft) : card.items.filter((i) => i.checked).map((i) => i.id));
@@ -524,7 +614,7 @@ export class Cards {
         default: return { ok: false };
       }
     } catch (e) {
-      if (e instanceof CardError) return { ok: false, text: e.status === 409 ? 'Already answered' : e.message };
+      if (e instanceof CardError) return { ok: false, text: e.message };
       throw e;
     }
   }

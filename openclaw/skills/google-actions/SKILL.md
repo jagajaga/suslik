@@ -28,7 +28,7 @@ python3 {baseDir}/gactions.py event --account personal --title "Coffee with Mish
     [--no-meet]
 python3 {baseDir}/gactions.py draft --account personal --to someone@example.com \
     --subject "…" --body "…" [--cc x@y.z] [--thread-id …] [--in-reply-to '<…>']
-python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID
+python3 {baseDir}/gactions.py send --account personal --draft-id DRAFT_ID --card CARD_ID
 python3 {baseDir}/gactions.py drive-find [--name "budget"] [--text "words inside"] [--kind sheet|doc|slides|pdf|folder|any] [--account personal] [--limit 20]
 python3 {baseDir}/gactions.py drive-export --url "https://docs.google.com/…" | --file-id FILE_ID [--sheet "Tab name"|"*"] [--account personal]
 python3 {baseDir}/gactions.py drive-create --kind doc|sheet|slides|folder --name "…" [--folder FOLDER_ID_OR_LINK] [--text "first text of a Doc"] [--account personal]
@@ -74,6 +74,11 @@ python3 {baseDir}/gactions.py draft-delete --account personal --draft-id DRAFT_I
 - `send` dispatches a draft that already exists (the id from `draft`'s output, or one the user
   wrote); it never composes. It works only when the owner has switched sending on
   (`GOOGLE_ACTIONS_SEND=on`); otherwise it is refused, and the draft stays for the user to send.
+  `--card` is the Suslik card that showed him the text: `send` refuses a draft whose body is not
+  that card's text (or his edit of it), a card that is closed or that he answered with anything
+  but Send, and an email already sent (same text in its thread, or to the same address and
+  subject in 30 days): never send it twice, tell him it went out. It closes an open card after
+  sending. Outside Suslik chats (no cards) give the text and ask him to approve it in Suslik.
 
 - `draft-delete` deletes one draft by its id (from `draft`'s output, or the drafts list:
   `gmail.py api --account <acc> --path 'https://gmail.googleapis.com/gmail/v1/users/me/drafts'`).
@@ -109,8 +114,11 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
 
 1. **Drafts first.** After `draft`, tell the user it is waiting in their Gmail drafts
    folder for review, and show them the exact text. The output's `canSend` says whether you
-   can send it yourself; when it is true, offer to send it and, on their "yes" / "send it" /
-   «да» / «отправляй», run `send` yourself. Never ask them to press Send in Gmail then.
+   can send it yourself; when it is true, show it on a `suslik_card` (`buttons`, title: to
+   whom, `text`: the draft's body word for word, options `send` "Send" / `edit` "Edit") and,
+   on their Send tap or "yes" / "send it" / «да» / «отправляй», run `send --card <that card's
+   id>` yourself. Never ask them to press Send in Gmail then. After an edit, make a new draft
+   and a new card with the new text (same title: the old card closes by itself).
    **Never tell the user you cannot send mail (or cannot do anything else here) without
    checking first:** run `can-send` (or `gactions.py --help`) in the same turn. Other tools'
    notes (the `gmail` skill, a catalog or skill search that finds no send tool) do not decide

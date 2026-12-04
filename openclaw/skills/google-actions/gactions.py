@@ -10,8 +10,9 @@ draft that already exists (never a one-shot compose and send):
                                                         unless --no-meet)
   * draft   --account … --to … --subject … --body …   — CREATE a gmail draft (does not send);
                                                         --thread-id / --in-reply-to put it in a thread
-  * send    --account … --draft-id …                  — SEND a draft that already exists, and
-                                                        only when GOOGLE_ACTIONS_SEND=on
+  * send    --account … --draft-id … --card …         — SEND a draft that already exists, only when
+                                                        GOOGLE_ACTIONS_SEND=on, only the text Suslik card
+                                                        --card showed him, and never the same email twice
   * drive-find   [--account …] [--name …] [--text …] [--kind …] [--limit N]
                                                       — READ: find files he can open (My Drive, shared
                                                         with him, shared drives), by name or content
@@ -34,6 +35,14 @@ push it out in one step: its content was in the drafts folder first. The only de
 no message can be deleted or modified. The
 OAuth scope (gmail.compose) would allow sending, so these limits are enforced HERE, at the
 tool layer.
+
+What he approved is what goes out: `send` names the Suslik card that showed him the email (suslik_card,
+its `text` the exact body) and reads that card from suslik-gateway, not from the caller. The card must be
+open (he said "send it" in words) or answered with its Send action, and not closed or answered otherwise;
+the draft's body must be the card's text (or his edited version from the app), word for word; and an
+email with that body already in Sent (in the draft's thread, or to the same address with the same
+subject in the last 30 days) is refused, so a stale tap or a repeated "send" never mails it twice. After
+sending, an open card is closed as done, so its buttons stop working.
 
 Two ways to run, chosen by the environment:
   * GOOGLE_SIDECAR_URL set and no Google credentials here (the default on a new install):
@@ -73,6 +82,10 @@ KINDS = {"sheet": "application/vnd.google-apps.spreadsheet", "doc": "application
          "folder": "application/vnd.google-apps.folder"}
 ID_RE = re.compile(r"[A-Za-z0-9_-]{10,200}")
 ON = ("on", "1", "true", "yes")
+GATEWAY = os.environ.get("SUSLIK_CARDS_URL") or "http://suslik-gateway:8002"
+GATEWAY_TOKEN_FILE = os.environ.get("SUSLIK_NOTIFY_TOKEN_FILE") or "/home/node/.openclaw/credentials/suslik-notify.token"
+CARD_ID = re.compile(r"c_[a-z0-9]{6,24}")
+DUPLICATE_DAYS = 30
 SEND_OFF = ("sending is switched off here: the draft stays in Gmail for the owner to send. To let the "
             "assistant send drafts, the owner sets GOOGLE_ACTIONS_SEND=on in config/instance.env")
 
@@ -102,7 +115,8 @@ def send_allowed() -> bool:
 def can_send() -> dict:
     """The one place that says whether the assistant can send mail. It is one switch for every linked account."""
     if send_allowed():
-        return {"canSend": True, "how": "gactions.py send --account <label> --draft-id <id of a draft>"}
+        return {"canSend": True, "how": "gactions.py send --account <label> --draft-id <id of a draft> --card <id of the "
+                                        "Suslik card that showed its exact text>"}
     return {"canSend": False, "how": SEND_OFF}
 
 
@@ -213,8 +227,10 @@ def draft_note(account: str, draft_id) -> str:
     sending on, the exact command; with it off, that the user sends it. A note that said "send it yourself" whatever
     the switch said made the assistant tell the owner it could not send while sending was on."""
     if send_allowed():
-        return (f"draft saved in Gmail, not sent yet. Sending is ON: when the user says to send it, run "
-                f"`gactions.py send --account {account} --draft-id {draft_id}`; do not ask them to press Send")
+        return (f"draft saved in Gmail, not sent yet. Sending is ON: show him its exact body on a suslik_card "
+                f"(text: the body, word for word; options Send / Edit), then on his Send or \"send it\" run "
+                f"`gactions.py send --account {account} --draft-id {draft_id} --card <that card's id>`; do not ask "
+                f"them to press Send")
     return "draft saved in Gmail, not sent. " + SEND_OFF
 
 
@@ -251,17 +267,145 @@ def draft_delete(args: argparse.Namespace) -> dict:
     return {"deleted": "draft", "id": draft_id, "note": "the draft is deleted from Gmail (drafts are not kept in Trash)"}
 
 
+def same_text(a: str, b: str) -> bool:
+    """Word for word, whatever the line breaks and spacing (Gmail and the card may wrap or trim differently)."""
+    return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
+
+
+def _part_text(payload: dict, mime: str) -> str:
+    """The first part of type `mime` in a Gmail message payload, decoded."""
+    if (payload.get("mimeType") or "").lower().startswith(mime) and (payload.get("body") or {}).get("data"):
+        data = payload["body"]["data"]
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+    for part in payload.get("parts") or []:
+        found = _part_text(part, mime)
+        if found:
+            return found
+    return ""
+
+
+def message_body(msg: dict) -> str:
+    """A message's text: its text/plain part, else its HTML without tags."""
+    payload = msg.get("payload") or {}
+    text = _part_text(payload, "text/plain")
+    if not text:
+        text = re.sub(r"<[^>]+>", " ", _part_text(payload, "text/html"))
+    return text
+
+
+def _header(msg: dict, name: str) -> str:
+    return next((h.get("value", "") for h in (msg.get("payload") or {}).get("headers") or []
+                 if str(h.get("name", "")).lower() == name), "")
+
+
+def _addresses(value: str) -> list[str]:
+    return [a.lower() for a in re.findall(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+", value or "")]
+
+
+def gmail_get(url: str, tok: str) -> dict:
+    """GET one Gmail resource for the send checks; any refusal stops the send (nothing goes out unchecked)."""
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            fail("no such draft or message in this account (a sent draft is gone from the drafts); nothing was sent")
+        fail(f"Gmail refused reading what the send must check (HTTP {e.code}); nothing was sent")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"request failed: {e}; nothing was sent")
+    raise AssertionError  # unreachable
+
+
+def already_sent(msg: dict, tok: str) -> dict | None:
+    """A sent message with this draft's body: in the draft's thread, or to its first address with its subject in the
+    last DUPLICATE_DAYS days. None when there is none."""
+    body = message_body(msg)
+    seen = {msg.get("id")}
+    candidates = []
+    if msg.get("threadId"):
+        thread = gmail_get(f"{GMAIL_API}/users/me/threads/{urllib.parse.quote(msg['threadId'], safe='')}?format=full", tok)
+        candidates += [m for m in thread.get("messages") or [] if "SENT" in (m.get("labelIds") or [])]
+    to = _addresses(_header(msg, "to"))
+    if to:
+        subject = _header(msg, "subject").replace('"', " ").strip()
+        q = f"in:sent to:{to[0]} newer_than:{DUPLICATE_DAYS}d" + (f' subject:"{subject}"' if subject else "")
+        found = gmail_get(f"{GMAIL_API}/users/me/messages?maxResults=10&q={urllib.parse.quote(q)}", tok)
+        for ref in found.get("messages") or []:
+            if ref.get("id") not in seen and all(ref.get("id") != m.get("id") for m in candidates):
+                candidates.append(gmail_get(f"{GMAIL_API}/users/me/messages/{urllib.parse.quote(ref['id'], safe='')}?format=full", tok))
+    for m in candidates:
+        if m.get("id") not in seen and same_text(message_body(m), body):
+            return m
+    return None
+
+
 def send_draft(args: argparse.Namespace) -> dict:
-    """Send a draft that already exists in Gmail. Never composes; only dispatches."""
+    """Send a draft that already exists in Gmail, only when its body is the text he approved (`approved_text`, read
+    from the Suslik card by the caller) and no email with that body was sent already. Never composes; only
+    dispatches."""
     if not send_allowed():
         fail(SEND_OFF)
     draft_id = str(getattr(args, "draft_id", "") or "").strip()
     if not draft_id:
         fail("send needs --draft-id of an existing draft (create one with 'draft' first)")
+    approved = str(getattr(args, "approved_text", "") or "")
+    if not approved.strip():
+        fail("send needs the text he approved: run `gactions.py send ... --card <id of the card that showed this email>`")
     tok = access_token(args.account)
+    draft = gmail_get(f"{GMAIL_API}/users/me/drafts/{urllib.parse.quote(draft_id, safe='')}?format=full", tok)
+    msg = draft.get("message") or {}
+    if not same_text(message_body(msg), approved):
+        fail("refused: this draft's text is not the text the card showed him. Make the draft with exactly the text he "
+             "approved, or show him the draft's exact text on a new card, then send")
+    dup = already_sent(msg, tok)
+    if dup:
+        fail(f"refused: this email was already sent (message {dup.get('id')}, thread {dup.get('threadId')}); it is not "
+             "sent twice. Tell him it went out already; if he really wants it again, he sends it from Gmail")
     sent = api_post(f"{GMAIL_API}/users/me/drafts/send", {"id": draft_id}, tok)
     return {"sent": True, "messageId": sent.get("id"), "threadId": sent.get("threadId"),
             "note": "message sent via Gmail"}
+
+
+def gateway(method: str, path: str, payload: dict | None = None) -> dict:
+    """One call to suslik-gateway's bot listener (the cards he answers live there; the bot can make cards but not
+    answer them, so what it says about a card can be trusted)."""
+    try:
+        token = open(GATEWAY_TOKEN_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        fail("cannot read the suslik-gateway token, so the card he approved cannot be checked; nothing was sent")
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(GATEWAY + path, data=data, method=method,
+                                 headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        fail(f"suslik-gateway answered {e.code} for {method} {path}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
+        fail(f"suslik-gateway is not reachable ({e.__class__.__name__}); nothing was sent")
+    raise AssertionError  # unreachable
+
+
+def approved_card(card_id: str) -> tuple[str, dict]:
+    """(the text he approved, the card) for card `card_id`, or a refusal that says what to do."""
+    if not CARD_ID.fullmatch(card_id or ""):
+        fail("send needs --card, the id (c_…) of the Suslik card that showed him this email's exact text")
+    c = gateway("GET", f"/internal/cards/{card_id}")
+    card, answer, state = c.get("card") or {}, c.get("answer") or {}, c.get("state")
+    if not c.get("sends") or not (card.get("text") or "").strip():
+        fail(f"refused: card {card_id} does not approve sending (no Send action, or no text). Show the email's exact "
+             "text on a suslik_card with a Send option first")
+    if state in ("done", "replaced"):
+        fail(f"refused: card {card_id} is closed ({state}); it approves nothing any more. Show the current text on a new "
+             "card")
+    if state == "answered" and not c.get("approved"):
+        fail(f"refused: he answered card {card_id} with \"{answer.get('summary') or answer.get('option')}\", not with Send")
+    if state not in ("open", "answered"):
+        fail(f"refused: card {card_id} is {state}")
+    # An answer may carry his edited version (the app's editor): that is what he approved.
+    text = answer.get("text") if state == "answered" and answer.get("text") else card.get("text")
+    return text, c
 
 
 def api_get(url: str, tok: str, raw: bool = False, binary: bool = False):
@@ -836,6 +980,7 @@ def main() -> None:
     ps = sub.add_parser("send")
     ps.add_argument("--account", required=True)
     ps.add_argument("--draft-id", required=True, dest="draft_id", help="id of an existing Gmail draft")
+    ps.add_argument("--card", required=True, help="id of the Suslik card that showed him this email's exact text")
     pf = sub.add_parser("drive-find")
     pf.add_argument("--account", default="", help="one account; default: every account Drive is allowed for")
     pf.add_argument("--name", default="", help="part of the file's name; empty lists the newest files")
@@ -858,8 +1003,13 @@ def main() -> None:
     args = ap.parse_args()
     if args.cmd == "drive-export" and not (args.file_id or args.url):
         ap.error("drive-export needs --file-id or --url")
+    card = None
+    if args.cmd == "send":
+        if not send_allowed() and not use_sidecar():
+            fail(SEND_OFF)
+        args.approved_text, card = approved_card(args.card)
     if use_sidecar():
-        fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet") and v != ""}
+        fields = {k: v for k, v in vars(args).items() if k not in ("cmd", "meet", "card") and v != ""}
         if args.cmd == "event":
             fields["meet"] = "on" if args.meet else "off"
         path = {"drive-find": "/drive/find", "drive-export": "/drive/export", "draft-delete": "/draft/delete",
@@ -884,6 +1034,13 @@ def main() -> None:
         out = DRIVE_WRITES[args.cmd](args)
     else:
         out = send_draft(args)
+    if card is not None and card.get("state") == "open":
+        # He approved in words: the card he did not tap is done, so a later tap on its Send cannot act.
+        try:
+            closed = gateway("POST", f"/internal/cards/{args.card}/close", {"as": "done", "note": "Sent"})
+            out["card"] = f"card {args.card} closed as done" if closed.get("closed") else f"card {args.card} was {closed.get('state')}"
+        except ActionError as e:
+            out["card"] = f"sent, but card {args.card} is still open ({e.message}): close it with suslik_card_close"
     print(json.dumps(out, ensure_ascii=False))
 
 

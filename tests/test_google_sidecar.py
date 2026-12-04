@@ -111,9 +111,12 @@ def test_the_skill_uses_the_service_only_without_local_credentials(monkeypatch, 
     monkeypatch.setattr(sys, "argv", sys.argv + ["--no-meet"])
     ga.main()
     assert sent[-1][1]["meet"] == "off"
-    monkeypatch.setattr(sys, "argv", ["gactions.py", "send", "--account", "personal", "--draft-id", "r-1"])
+    monkeypatch.setattr(ga, "gateway", lambda method, path, payload=None: {
+        "state": "answered", "sends": True, "approved": True, "card": {"text": "Hi Pat"}, "answer": {"option": "send"}})
+    monkeypatch.setattr(sys, "argv", ["gactions.py", "send", "--account", "personal", "--draft-id", "r-1", "--card", "c_0a1b2c3d4e5f"])
     ga.main()
-    assert sent[-1] == ("/send", {"account": "personal", "draft_id": "r-1"})
+    # The service gets the text he approved, read from the card here; never the card id to trust instead.
+    assert sent[-1] == ("/send", {"account": "personal", "draft_id": "r-1", "approved_text": "Hi Pat"})
     monkeypatch.setenv("GOOGLE_REFRESH_TOKEN_PERSONAL", "t")
     assert not ga.use_sidecar()                       # credentials here (first host): direct calls
 
@@ -199,18 +202,120 @@ def test_the_skills_never_teach_drafts_only():
         assert "refused by design: write drafts" not in text and "drafts via google-actions)" not in text
 
 
-def test_sending_an_existing_draft_when_switched_on(google, monkeypatch):
+def b64(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+def gmail_msg(mid, body, *, thread="t1", labels=("DRAFT",), to="pat@example.com", subject="Hello"):
+    return {"id": mid, "threadId": thread, "labelIds": list(labels), "payload": {
+        "mimeType": "multipart/alternative",
+        "headers": [{"name": "To", "value": f"Pat <{to}>"}, {"name": "Subject", "value": subject}],
+        "parts": [{"mimeType": "text/plain", "body": {"data": b64(body)}},
+                  {"mimeType": "text/html", "body": {"data": b64(f"<p>{body}</p>")}}]}}
+
+
+@pytest.fixture
+def gmail(google, monkeypatch):
+    """Sending on, and a stand-in mailbox: the draft r-1 ("Hi Pat"), its thread, and Sent (empty at first)."""
     monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "on")
+    box = {"draft": gmail_msg("dm1", "Hi Pat"), "thread": [], "sent": [], "reads": []}
+
+    def get(url, tok):
+        box["reads"].append(url)
+        path = urllib.parse.urlparse(url).path
+        if path.endswith("/drafts/r-1"):
+            return {"id": "r-1", "message": box["draft"]}
+        if "/threads/" in path:
+            return {"id": "t1", "messages": [box["draft"], *box["thread"]]}
+        if path.endswith("/messages"):
+            return {"messages": [{"id": m["id"]} for m in box["sent"]]}
+        if "/messages/" in path:
+            return next(m for m in box["sent"] if path.endswith("/" + m["id"]))
+        ga.fail("HTTP 404")
+    monkeypatch.setattr(ga, "gmail_get", get)
     monkeypatch.setattr(ga, "api_post", lambda url, payload, tok: google.append((url, payload)) or
                         {"id": "m1", "threadId": "t1"})
-    status, out = post("/send", {"account": "personal", "draft_id": "r-1"})
+    return box
+
+
+SEND = {"account": "personal", "draft_id": "r-1", "approved_text": "Hi Pat"}
+
+
+def test_sending_an_existing_draft_when_switched_on(gmail, google):
+    status, out = post("/send", SEND)
     assert status == 200 and out == {"sent": True, "messageId": "m1", "threadId": "t1", "note": "message sent via Gmail"}
     assert google == [("https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", {"id": "r-1"})]
-    for bad in ({"account": "personal"}, {"account": "personal", "draft_id": "../x"},
-                {"account": "personal", "draft_id": "r-1", "to": "x@example.org"},
-                {"account": "personal", "draft_id": "r-1", "raw": "x"}, {"account": "work", "draft_id": "r-1"}):
+    q = urllib.parse.unquote(next(u for u in gmail["reads"] if "/messages?" in u))
+    assert "in:sent to:pat@example.com newer_than:30d" in q and 'subject:"Hello"' in q, "Sent was searched"
+    for bad in ({"account": "personal", "draft_id": "r-1"}, {"account": "personal", "draft_id": "../x", "approved_text": "Hi Pat"},
+                {**SEND, "to": "x@example.org"}, {**SEND, "raw": "x"}, {**SEND, "account": "work"}, {**SEND, "approved_text": " "}):
         status, out = post("/send", bad)
         assert status == 400 and "error" in out and len(google) == 1, bad
+
+
+def test_only_the_text_he_approved_goes_out(gmail, google):
+    """Chat 455, 2026-12-03: a Send card with no email on it. The draft must be word for word what the card showed."""
+    status, out = post("/send", {**SEND, "approved_text": "Hi Pat, see you Friday"})
+    assert status == 400 and "not the text the card showed him" in out["error"] and google == []
+    # Line breaks and spacing are not words: the card may wrap the text differently.
+    gmail["draft"] = gmail_msg("dm1", "Hi Pat,\r\n\r\nsee you  Friday\r\n")
+    assert post("/send", {**SEND, "approved_text": "Hi Pat,\nsee you Friday"})[0] == 200
+    # An HTML-only draft is read as its text.
+    gmail["draft"] = {**gmail_msg("dm1", ""), "payload": {"mimeType": "text/html", "headers": [],
+                                                          "body": {"data": b64("<div>Hi <b>Pat</b></div>")}}}
+    assert post("/send", SEND)[0] == 200
+
+
+@pytest.mark.parametrize("where", ["thread", "sent"])
+def test_the_same_email_is_never_sent_twice(gmail, google, where):
+    """A stale Send tap, or "send it" said twice, must not mail it again: the send itself refuses a body already sent
+    in the draft's thread, or to the same address with the same subject."""
+    gmail[where].append(gmail_msg("s9", "Hi  Pat\n", thread="t1" if where == "thread" else "t0", labels=("SENT",)))
+    status, out = post("/send", SEND)
+    assert status == 400 and "already sent (message s9" in out["error"] and google == []
+    # A different text in the same thread (a follow-up) still goes.
+    gmail[where][0] = gmail_msg("s9", "Hi Pat, one more thing", labels=("SENT",))
+    assert post("/send", SEND)[0] == 200 and len(google) == 1
+
+
+def test_a_send_names_the_card_and_follows_its_state(google, monkeypatch, capsys):
+    """The client reads the card from suslik-gateway (the bot cannot answer cards) and closes it after a send it
+    approved in words, so its Send button can never act later."""
+    monkeypatch.setenv("GOOGLE_ACTIONS_SEND", "on")
+    calls, state = [], {}
+    monkeypatch.setattr(ga, "gateway", lambda method, path, payload=None: calls.append((method, path, payload)) or (
+        {"ok": True, "closed": True, "state": "done"} if method == "POST" else state))
+    monkeypatch.setattr(ga, "send_draft", lambda args: calls.append(("send", args.draft_id, args.approved_text)) or {"sent": True})
+    argv = ["gactions.py", "send", "--account", "personal", "--draft-id", "r-1", "--card", "c_0a1b2c3d4e5f"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    def run(card_state, **extra):
+        calls.clear()
+        state.clear()
+        state.update({"state": card_state, "sends": True, "approved": False, "card": {"text": "Hi Pat"}, "answer": None, **extra})
+        try:
+            ga.main()
+        except ga.ActionError as e:
+            return e.message
+        return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    # Open, and he said "send it": sent, then the card is closed as done.
+    out = run("open")
+    assert ("send", "r-1", "Hi Pat") in calls and out["card"] == "card c_0a1b2c3d4e5f closed as done"
+    assert calls[-1] == ("POST", "/internal/cards/c_0a1b2c3d4e5f/close", {"as": "done", "note": "Sent"})
+    # Tapped Send (with his edit in the app): his version is what goes out; an answered card needs no closing.
+    out = run("answered", approved=True, answer={"option": "send", "text": "Hi Pat!"})
+    assert ("send", "r-1", "Hi Pat!") in calls and "card" not in out and calls[-1][0] == "send"
+    # Everything else is refused before anything is sent.
+    for st, extra, why in (("answered", {"answer": {"option": "edit", "summary": "Edit"}}, 'answered card c_0a1b2c3d4e5f with "Edit"'),
+                           ("replaced", {}, "is closed (replaced)"), ("done", {}, "is closed (done)"),
+                           ("open", {"sends": False}, "does not approve sending"),
+                           ("open", {"card": {"title": "Email to Pat"}}, "does not approve sending")):
+        msg = run(st, **extra)
+        assert isinstance(msg, str) and why in msg, (st, extra, msg)
+        assert not any(c[0] == "send" for c in calls)
+    monkeypatch.setattr(sys, "argv", argv[:-1] + ["../../x"])
+    assert "needs --card" in run("open") and len(calls) == 0
 
 
 # ----------------------------------------------------------------------------- the gmail skill

@@ -5,7 +5,7 @@ import { openDb, Store, messageJson } from '../src/db.js';
 import { Bridge } from '../src/bridge.js';
 import { loadConfig } from './test-config.js';
 import { TelegramMirror } from '../src/telegram-mirror.js';
-import { Cards, normalizeCard, validateAnswer, answerSummary, answerPrompt, telegramView, parseCallback } from '../src/cards.js';
+import { Cards, normalizeCard, validateAnswer, answerSummary, answerPrompt, telegramView, parseCallback, sendAction, approvesSend, LIMITS } from '../src/cards.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -297,5 +297,174 @@ test('a tap on the Pay card of a payment reaches the bot exactly as the payment 
     assert.equal(promptOf(env, chat, fx.pay_summary), fx.pay.replace(fx.id, id), via);
     const r = record(env, id);
     assert.deepEqual([r.spec.kind, r.spec.title, r.state, r.answer.action, r.answer.via], ['confirm', fx.card.title, 'answered', 'submit', via]);
+  }
+});
+
+// --- send approvals carry the text; stale cards close (chat 455, 2026-12-03: a Send card without the email, still live
+// after the email went out on a typed "send it", and two open cards for the same update) ---
+
+const EMAIL = 'Hi Rowan,\n\nThursday at 10:00 works for us. I will bring the signed copy.\n\nBest,\nAlex';
+
+test('a card that approves sending something must carry the exact text that goes out', () => {
+  const err = (spec, re) => assert.throws(() => normalizeCard(spec), (e) => e.status === 400 && re.test(e.message));
+  const noText = /approves sending something.*exact final text/;
+  // The card of 3 Dec: a title and Send / Edit, the email nowhere.
+  err({ kind: 'buttons', title: 'Письмо Rowan (Example Ltd)', options: [{ id: 'send', label: 'Отправить', style: 'primary' }, { id: 'edit', label: 'Поправлю' }] }, noText);
+  err({ kind: 'buttons', title: 'Reply to Rowan?', options: [{ id: 'send:d_1', label: 'Go' }, { id: 'skip:d_1', label: 'Skip' }] }, noText);
+  err({ kind: 'choice', title: 'Which reply?', options: [{ id: 'send', label: 'The short one' }, { id: 'b', label: 'Wait' }] }, noText);
+  // The bot's own statement: a confirm whose submit sends, or a card it says sends.
+  err({ kind: 'confirm', title: 'Email Rowan now?', submit: 'Send email', sends: true }, noText);
+  err({ kind: 'buttons', title: 'Post it?', sends: true, text: 'x', options: [{ id: 'go', label: 'Post' }] }, /needs the option that sends to have id "send"/);
+  err({ kind: 'form', title: 'x', sends: true, fields: [{ id: 'n', type: 'text', label: 'N' }] }, /sends is for buttons, choice and confirm/);
+  // Never its words (docs/NO_VOCABULARIES.md): a label alone makes nothing a send approval.
+  assert.equal(sendAction(normalizeCard({ kind: 'buttons', title: 'x', options: [{ id: 'go', label: 'Send' }] })), null);
+  // With the text it is a card like any other, and the text may be as long as an email.
+  const ok = normalizeCard({ kind: 'buttons', title: 'Письмо Rowan (Example Ltd)', text: EMAIL, options: [{ id: 'send', label: 'Отправить' }, { id: 'edit', label: 'Поправлю' }] });
+  assert.equal(ok.text, EMAIL);
+  assert.equal(sendAction(ok).id, 'send');
+  assert.equal(normalizeCard({ kind: 'confirm', title: 'Email Rowan now?', submit: 'Send email', sends: true, text: EMAIL }).text, EMAIL);
+  assert.equal(ok.sends, true, 'the app and tools see it');
+  const long = 'x'.repeat(LIMITS.sendText);
+  assert.equal(normalizeCard({ kind: 'buttons', title: 'Send?', text: long, options: [{ id: 'send', label: 'Send' }] }).text.length, LIMITS.sendText);
+  err({ kind: 'buttons', title: 'Send?', text: `${long}x`, options: [{ id: 'send', label: 'Send' }] }, new RegExp(`longer than ${LIMITS.sendText}`));
+  // Cards that send nothing are as before: no text needed, the short limit.
+  for (const spec of [
+    { kind: 'buttons', title: 'Send the deck?', options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] },
+    { kind: 'form', title: 'Table', fields: [{ id: 'n', type: 'number', label: 'Guests' }] }, // a form's default submit is "Send"
+    { kind: 'checklist', title: 'Who gets the invite?', submit: 'Send', items: ['a', 'b'] },
+    { kind: 'confirm', title: 'Delete 214 emails?', submit: 'Delete 214' },
+    { kind: 'buttons', title: 'Open Google', options: [{ label: 'Send feedback', url: 'https://x.example/' }, { id: 'done', label: 'Done' }] },
+  ]) assert.equal(sendAction(normalizeCard(spec)), null, spec.title);
+  err({ kind: 'buttons', title: 'x', text: 'y'.repeat(601), options: ['Yes'] }, /longer than 600/);
+  // What a send tool reads: his tap on the send action approves; any other answer does not.
+  assert.equal(approvesSend(ok, { action: 'option', option: 'send' }), true);
+  assert.equal(approvesSend(ok, { action: 'option', option: 'edit' }), false);
+  assert.equal(approvesSend(ok, { action: 'closed', closed: 'done' }), false);
+});
+
+test('a closed card is frozen everywhere: done or replaced, no answer reaches the bot, a stale tap is refused', async () => {
+  const SEND = { kind: 'buttons', title: 'Email to Rowan', text: EMAIL, options: [{ id: 'send', label: 'Send', style: 'primary' }, { id: 'edit', label: 'Edit' }] };
+  for (const as of ['done', 'replaced']) {
+    const env = setup();
+    const { chat, id } = await runWithCard(env, SEND, { text: 'Here is the email.' });
+    const before = env.store.db.prepare('SELECT COUNT(*) n FROM messages WHERE chat_id = ?').get(chat.id).n;
+    const tgId = env.store.db.prepare('SELECT tg_message_id FROM cards WHERE id = ?').get(id).tg_message_id;
+    assert.ok(tgId > 0, 'the Telegram copy is out');
+    const r = env.cards.close(id, { as });
+    assert.deepEqual(r, { id, state: as, closed: true });
+    await env.done();
+    // The app's copy: frozen with a line, ✓ for done and ✕ (an answer the apps draw as a cancel) for replaced.
+    const view = JSON.parse(env.store.db.prepare('SELECT card FROM messages WHERE chat_id = ? AND card LIKE ?').get(chat.id, `%${id}%`).card);
+    assert.equal(view.state, as);
+    assert.deepEqual([view.answer.action, view.answer.closed, view.answer.summary, view.answer.via], as === 'done' ? ['closed', 'done', 'Done', 'bot'] : ['cancel', 'replaced', 'Replaced by a newer card', 'bot']);
+    assert.ok(env.events.some((m) => m.card?.state === as), 'the apps were told');
+    // The Telegram copy loses its buttons.
+    const edit = env.tg.calls.filter((c) => c.method === 'editMessageText' && c.params.message_id === tgId).at(-1);
+    assert.ok(edit && !edit.params.reply_markup, 'no keyboard');
+    assert.match(edit.params.text, as === 'done' ? /✓ Done/ : /✕ Replaced by a newer card/);
+    // A stale tap, in the app or in Telegram, is refused and becomes no message for the bot.
+    await assert.rejects(env.cards.answer(chat.id, id, { clientId: 'late', action: 'option', option: 'send' }, 1), (e) => e.status === 409 && e.message === 'This card is closed' && e.card.state === as);
+    assert.deepEqual(await env.cards.telegram({ payload: `${id}:o0`, senderId: OWNER_TG, authorized: true }), { ok: true, text: 'This card is closed' });
+    await env.done();
+    assert.equal(env.store.db.prepare('SELECT COUNT(*) n FROM messages WHERE chat_id = ?').get(chat.id).n, before, 'nothing reached the chat or the bot');
+    // Closing again, or closing an answered card, changes nothing.
+    assert.deepEqual(env.cards.close(id, { as: 'done' }), { id, state: as, closed: false });
+  }
+  const env = setup({ mirror: false });
+  const { chat, id } = await runWithCard(env, SEND, { text: 'Here is the email.' });
+  await env.cards.answer(chat.id, id, { clientId: 'a1', action: 'option', option: 'edit' }, 1);
+  assert.deepEqual(env.cards.close(id, { as: 'done' }), { id, state: 'answered', closed: false });
+  assert.equal(env.cards.lookup(id).answer.option, 'edit', 'his answer stays');
+  assert.throws(() => env.cards.close(id, { as: 'gone' }), /as must be done or replaced/);
+  assert.throws(() => env.cards.close('c_nosuchcard00'), (e) => e.status === 404);
+  assert.throws(() => env.cards.close(id, { chatId: chat.id + 1 }), (e) => e.status === 404, 'only in its own chat');
+  // The bot's note is the line the card shows.
+  const env2 = setup({ mirror: false });
+  const two = await runWithCard(env2, SEND, { text: 'Here is the email.' });
+  env2.cards.close(two.id, { as: 'done', note: 'Отправлено' });
+  assert.equal(env2.cards.lookup(two.id).answer.summary, 'Отправлено');
+  assert.throws(() => env2.cards.close(two.id, { note: 'x'.repeat(65) }), /longer than 64/);
+});
+
+test('a newer card with the same title replaces the open ones before it; other open cards stay', async () => {
+  const env = setup({ mirror: false });
+  const UPDATE = (text) => ({ kind: 'buttons', title: 'Апдейт Rowan', text, options: [{ id: 'send', label: 'Отправить' }, { id: 'edit', label: 'Поправлю' }] });
+  const first = await runWithCard(env, UPDATE('Long version.'), { text: 'Draft.' });
+  const other = env.cards.create({ sessionKey: first.key, toolCallId: 'call-2', card: { kind: 'buttons', title: 'Book the table?', options: ['Yes', 'No'] } });
+  const second = env.cards.create({ sessionKey: first.key, toolCallId: 'call-3', card: UPDATE('Short version.') });
+  await env.done();
+  assert.equal(env.cards.lookup(first.id).state, 'replaced');
+  assert.equal(env.cards.lookup(first.id).answer.replacedBy, second.id);
+  assert.equal(env.cards.lookup(other.id).state, 'open', 'a different question stays open');
+  assert.equal(env.cards.lookup(second.id).state, 'open');
+  // The same tool call again makes nothing and replaces nothing.
+  assert.equal(env.cards.create({ sessionKey: first.key, toolCallId: 'call-3', card: UPDATE('Short version.') }).created, false);
+  assert.equal(env.cards.lookup(second.id).state, 'open');
+  await assert.rejects(env.cards.answer(first.chat.id, first.id, { clientId: 'old', action: 'option', option: 'send' }, 1), (e) => e.status === 409);
+});
+
+test('HTTP: the bot closes only its own chat\'s cards; a send tool reads whether a card sends and was approved', async () => {
+  const { buildBotServer } = await import('../src/server.js');
+  const { Inbox } = await import('../src/inbox.js');
+  const env = setup({ mirror: false });
+  const SEND = { kind: 'buttons', title: 'Email to Rowan', text: EMAIL, options: [{ id: 'send', label: 'Send' }, { id: 'edit', label: 'Edit' }] };
+  const { chat, key, id } = await runWithCard(env, SEND, { text: 'Here is the email.' });
+  const bot = buildBotServer({ inbox: new Inbox({ db: env.store.db }), token: 'bot-secret', deliver: async () => {}, cards: env.cards });
+  const bh = { authorization: 'Bearer bot-secret' };
+  const look = async (cid) => (await bot.inject({ method: 'GET', url: `/internal/cards/${cid}`, headers: bh })).json();
+  assert.deepEqual([(await look(id)).sends, (await look(id)).approved], [true, false]);
+  const close = (cid, payload, headers = bh) => bot.inject({ method: 'POST', url: `/internal/cards/${cid}/close`, headers, payload });
+  assert.equal((await close(id, { as: 'done' }, {})).statusCode, 401);
+  assert.equal((await close(id, { sessionKey: 'agent:main:other', as: 'done' })).statusCode, 404, 'another session');
+  assert.equal((await close(id, { sessionKey: key, as: 'later' })).statusCode, 400);
+  const ok = await close(id, { sessionKey: key, as: 'done', note: 'Sent' });
+  assert.equal(ok.statusCode, 200);
+  assert.deepEqual(ok.json(), { ok: true, id, state: 'done', closed: true });
+  assert.deepEqual([(await look(id)).state, (await look(id)).approved], ['done', false]);
+  // A tap on Send approves; the send tool reads approved.
+  const second = env.cards.create({ sessionKey: key, toolCallId: 'call-9', card: { ...SEND, title: 'Email to Rowan, take 2' } });
+  env.cards.attachPending(chat.id, null, { force: true });
+  await env.cards.answer(chat.id, second.id, { clientId: 's1', action: 'option', option: 'send' }, 1);
+  assert.deepEqual([(await look(second.id)).sends, (await look(second.id)).approved], [true, true]);
+  // A tool without a session (google-actions send) closes by id.
+  const third = env.cards.create({ sessionKey: key, toolCallId: 'call-10', card: { ...SEND, title: 'Email to Rowan, take 3' } });
+  assert.equal((await close(third.id, { as: 'done' })).json().closed, true);
+  await bot.close();
+});
+
+test('plugin: suslik_card_close closes a card of the calling session and says so', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { buildBotServer } = await import('../src/server.js');
+  const { Inbox } = await import('../src/inbox.js');
+  const env = setup({ mirror: false });
+  const { key, id } = await runWithCard(env, { kind: 'buttons', title: 'Book the table?', options: ['Yes', 'No'] });
+  const bot = buildBotServer({ inbox: new Inbox({ db: env.store.db }), token: 'bot-secret', deliver: async () => {}, cards: env.cards });
+  await bot.listen({ port: 0, host: '127.0.0.1' });
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-plugin-close-'));
+    const sdk = path.join(dir, 'node_modules', 'openclaw');
+    fs.mkdirSync(sdk, { recursive: true });
+    fs.writeFileSync(path.join(sdk, 'package.json'), JSON.stringify({ name: 'openclaw', type: 'module', exports: { './plugin-sdk/plugin-entry': './plugin-entry.js' } }));
+    fs.writeFileSync(path.join(sdk, 'plugin-entry.js'), 'export const definePluginEntry = (e) => e;\n');
+    fs.copyFileSync(new URL('../openclaw-plugin/suslik-cards/index.js', import.meta.url), path.join(dir, 'index.js'));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+    fs.writeFileSync(path.join(dir, 'token'), 'bot-secret');
+    process.env.SUSLIK_CARDS_URL = `http://127.0.0.1:${bot.server.address().port}`;
+    process.env.SUSLIK_NOTIFY_TOKEN_FILE = path.join(dir, 'token');
+    const entry = (await import(path.join(dir, 'index.js'))).default;
+    const tools = {};
+    entry.register({ registerTool (factory, { name }) { tools[name] = factory; }, registerInteractiveHandler () {}, on () {} });
+    const stranger = await tools.suslik_card_close({ sessionKey: 'agent:main:cron:x' }).execute('t0', { card: id, as: 'done' });
+    assert.equal(stranger.details.ok, false);
+    assert.equal(env.cards.lookup(id).state, 'open');
+    const r = await tools.suslik_card_close({ sessionKey: key }).execute('t1', { card: id, as: 'done' });
+    assert.deepEqual(r.details, { ok: true, id, state: 'done', closed: true });
+    assert.match(r.content[0].text, /is closed \(done\): its buttons no longer work/);
+    const again = await tools.suslik_card_close({ sessionKey: key }).execute('t2', { card: id, as: 'replaced' });
+    assert.match(again.content[0].text, /was already done; nothing changed/);
+  } finally {
+    await bot.close();
   }
 });

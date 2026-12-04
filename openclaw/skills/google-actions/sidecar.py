@@ -69,7 +69,7 @@ FIELDS = {
                            "tz": "", "reminders": "", "meet": "on"}},
     "draft": {"required": ("account", "to", "subject", "body"),
               "optional": {"cc": "", "thread_id": "", "in_reply_to": ""}},
-    "send": {"required": ("account", "draft_id"), "optional": {}},
+    "send": {"required": ("account", "draft_id", "approved_text"), "optional": {}},
     "drive/find": {"required": (), "optional": {"account": "", "name": "", "text": "", "kind": "any", "limit": "20"}},
     "drive/export": {"required": (), "optional": {"account": "", "file_id": "", "url": "", "sheet": ""}},
     "draft/delete": {"required": ("account", "draft_id"), "optional": {}},

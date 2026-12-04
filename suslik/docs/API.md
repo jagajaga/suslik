@@ -1558,7 +1558,7 @@ structured message, so the turn goes on. The card is then frozen with the answer
 
 ```
 Card   = { id, kind, title, text?, options?, items?, fields?, submit?, cancel?, danger, minSelect?, maxSelect?, lang?,
-           state: "open"|"answered", answer? }
+           state: "open"|"answered"|"done"|"replaced", answer? }
 kind   = buttons | choice | checklist | form | confirm
 Option = { id, label, description?, style: "default"|"primary"|"danger", url? }   // buttons, choice
 Item   = { id, label, detail?, meta?, checked }                                    // checklist: checked = the bot's suggestion
@@ -1566,7 +1566,23 @@ Field  = { id, type: "text"|"number"|"date"|"time"|"datetime"|"toggle", label, p
            step?, required, multiline }                                            // form
 Answer = { action: "option"|"submit"|"cancel", option?, selected?: [itemId], values?: {fieldId: value}, text?,
            summary, at, via: "app"|"telegram" }
+         | { action: "closed"|"cancel", closed: "done"|"replaced", replacedBy?, summary, at, via: "bot" }   // closed
 ```
+
+- **Send approvals carry their text.** A buttons or choice card with an answer option whose id is `send` / `send:…`,
+  or a card the bot marks `sends: true` (a confirm whose submit sends; a buttons or choice card so marked must have
+  its sending option's id `send`), approves sending something on the owner's behalf (`sends: true` on the card the
+  apps get). Never its labels: what a card does is told by its ids, not guessed from words. Its `text` is required and is the exact
+  final text that goes out (an email body, a message), whole: up to 3500 characters instead of 600. Without it the
+  card is refused (400, the message tells the bot what to add), so the owner always approves what he sees, never a
+  title. Send tools compare what they send with it (`GET /internal/cards/:id` below).
+- **Closed cards.** A card whose question no longer stands is closed: `done` when its action happened another way
+  (he said "send it" in words and a send tool used the card), `replaced` when a newer card asks it (a new card with
+  the same title, case-insensitive, in the same chat replaces the open ones before it by itself). A closed card has
+  an answer-shaped `answer` so every app shows it frozen, as answered cards are: `summary` "Done" (or the bot's short
+  note, e.g. "Sent") with `action: "closed"` (drawn with ✓), or "Replaced by a newer card" with `action: "cancel"`
+  (drawn with ✕). A tap on it is refused (409 "This card is closed", with the card), reaches nobody and sends the
+  bot nothing; its Telegram copy loses its buttons. An answered card is never closed.
 
 - `buttons`: 1–8 options in a row (Telegram-style inline keyboard); a tap answers with that option. Yes/no is two
   options. An option with `url` is a link button: it opens the link and is not an answer. The apps show the title and
@@ -1586,7 +1602,7 @@ Answer = { action: "option"|"submit"|"cancel", option?, selected?: [itemId], val
 - `confirm`: `text` says what will happen; `submit` is the action ("Delete 214"), `cancel` (default "Cancel"),
   `danger: true` paints the action red.
 
-Limits: title ≤ 120 chars, text ≤ 600, labels ≤ 64, descriptions/details ≤ 200, meta ≤ 24, ids ≤ 64
+Limits: title ≤ 120 chars, text ≤ 600 (a send approval's ≤ 3500), labels ≤ 64, descriptions/details ≤ 200, meta ≤ 24, ids ≤ 64
 (`[A-Za-z0-9._:@-]`).
 
 `summary` is the text of the owner's answer bubble: the option's label; "✓ <submit> <n> of <total>" for a
@@ -1628,10 +1644,18 @@ account; any other session is 404.
 
 ### Reading a card's answer (bot listener)
 
-`GET /internal/cards/:id` (bot listener, Bearer secret) → `{ id, chatId, state, card, answer, createdAt }`: the card as
-shown and the owner's answer with its `via`, 404 for an unknown id. Tools that act only on his tap read the answer
-here instead of trusting the model's word: the bot's `telegram-chats` skill sends a Telegram Business reply only
-when the card showing that exact draft was answered with its Send option.
+`GET /internal/cards/:id` (bot listener, Bearer secret) → `{ id, chatId, state, card, answer, createdAt, sends,
+approved }`: the card as shown and the owner's answer with its `via`, 404 for an unknown id. `sends`: the card is a
+send approval; `approved`: he answered it with its send action (never true for a closed card). Tools that act only on
+his tap read the answer here instead of trusting the model's word: the bot's `telegram-chats` skill sends a Telegram
+Business reply only when the card showing that exact draft was answered with its Send option; `google-actions send`
+sends a Gmail draft only when its body is the text of a send card that is open (he said "send it" in words) or
+approved, never a closed one, and closes an open one after sending.
+
+`POST /internal/cards/:id/close` (bot listener, Bearer secret) `{ as: "done"|"replaced", note?, sessionKey? }` →
+`{ ok, id, state, closed }`: closes an open card (above). `note` (≤ 64 chars) is the line it shows. With
+`sessionKey` (the bot's `suslik_card_close` tool) only a card of that session's chat (404 otherwise); a send tool
+closes by id. An answered or already closed card is left as it is (`closed: false`, its `state`).
 
 ## Widgets
 

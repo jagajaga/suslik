@@ -328,6 +328,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/tidy.js", "VERIFY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/tidy.js", "HINT_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/openclaw-plugin/suslik-cards/index.js", "NEW_CHAT_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/openclaw-plugin/suslik-cards/index.js", "CLOSE_PARAMETERS"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/cards.js", "DEFAULT_SUBMIT"): "interface text shown to the user (i18n output)",
     ("suslik/src/chat-look.js", "CATEGORY_COLORS"): "interface text shown to the user (i18n output)",
     ("suslik/src/chat-look.js", "MAIN_LOOK"): "interface text shown to the user (i18n output)",
