@@ -102,7 +102,7 @@ jobs:
     needs: plan
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 90
+    timeout-minutes: 180   # a cold amd64+arm64 build of the embedder exceeds 90 min on a fresh repository
     permissions:
       contents: read
       packages: write        # push to GHCR; used only when the plan says publish
