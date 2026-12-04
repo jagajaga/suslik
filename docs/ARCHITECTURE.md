@@ -221,7 +221,7 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
 
 - **Where.** Every job of this repository and of the Android app runs on self-hosted runners on the
   project's Linux CI build server (label `suslik-linux`: 20 runners for this repository, 4 for the
-  Android app). The Mac app's CI runs on the project's Mac builder (label `suslik-mac`). No
+  Android app). The Mac app's CI runs on the project's Mac builder (labels `suslik-light`, `suslik-pr`, `suslik-main`). No
   GitHub-hosted runners while the repositories are private, and no self-hosted job runs for a fork's
   pull request (`scripts/check_workflows.py`).
 - **One check.** A pull request waits for one required check, **CI verdict**, which passes when
