@@ -20,6 +20,7 @@ recorded, no longer applied), dropped (the owner chose to update without it; app
     patches.py plan SHA [--test]   re-apply the list onto SHA in a throwaway tree: each change applies, is already
                                    in SHA (retired) or conflicts (blocked); --test runs each applying change's tests.
                                    Exit 4 when a change blocks: the update waits (status.json says which).
+    patches.py dir                 where the list is kept
     patches.py paths               every path the changes on the files touch
     patches.py lift                take the list back off the files (before the checkout moves)
     patches.py lay [--release R]   put the list on the files again: retire what HEAD contains, leave dropped ones off,
@@ -563,6 +564,7 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("lay"); p.add_argument("--release", default="")
     p = sub.add_parser("add"); p.add_argument("file"); p.add_argument("--title", required=True); p.add_argument("--reason", required=True); p.add_argument("--proposal", default="")
     sub.add_parser("paths")
+    sub.add_parser("dir")
     for name in ("remove", "drop", "rework"):
         p = sub.add_parser(name); p.add_argument("id")
     a = ap.parse_args(argv)
@@ -590,6 +592,9 @@ def main(argv: list[str]) -> int:
                 print(f"the update waits: {r['blocked']} blocks it", file=sys.stderr)
                 return 4
             print(f"{len(r['changes'])} declared change(s) fit {a.sha[:12]}")
+            return 0
+        if a.cmd == "dir":
+            print(patches_dir())
             return 0
         if a.cmd == "paths":
             for p in sorted({p for m in entries() if m["state"] in ("applied", "dropped") for p in changed_paths(m["file"])}):

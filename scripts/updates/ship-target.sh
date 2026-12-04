@@ -36,8 +36,21 @@ PREV_PATCHES=ship-release-prev-patches.tar
 
 # The installation's own code changes (scripts/patches.py, docs/UPDATES.md "Your own changes"), always run from the
 # checkout's own copy.
-patches() { python3 scripts/patches.py "$@"; }
-patches_dir() { python3 -c 'import sys; sys.path.insert(0, "scripts"); import patches; print(patches.patches_dir())'; }
+# A checkout from before the list existed has no scripts/patches.py (and nothing declared): then the copy in
+# SHIP_SHA, the release being shipped (or, for a rollback, the code being left), is run against this checkout.
+patches() {
+  if [ -f scripts/patches.py ]; then python3 scripts/patches.py "$@"; return; fi
+  local t rc=0
+  t="$(mktemp -d)"
+  git show "${SHIP_SHA:?}:scripts/patches.py" > "$t/patches.py" || { rm -rf "$t"; die "no scripts/patches.py here or in ${SHIP_SHA:0:12}"; }
+  MYBOT_CONFIG_DIR="$PWD/config" python3 "$t/patches.py" --root "$PWD" "$@" || rc=$?
+  rm -rf "$t"; return "$rc"
+}
+# Where the list is kept: patches.py says (`dir`), or, for a copy from before it could, the default it uses.
+patches_dir() {
+  patches dir 2>/dev/null && return
+  ( . config/instance_settings.sh; printf '%s/patches\n' "${MYBOT_STATE_DIR:-${DATA_DIR:?}/home/.local/state/suslik}" )
+}
 
 cmd_settings() {
   checkout "$1"
@@ -59,12 +72,13 @@ cmd_settings() {
 
 cmd_preflight() {
   checkout "$1"; local sha="${2:?commit}" release rc=0
+  SHIP_SHA="$sha"
   git symbolic-ref -q HEAD >/dev/null || die "the checkout is not on a branch"
   # Only the public code plus the declared changes: a local commit or an edit outside the list stops the update
-  # (make it a declared change, or take it away, first).
-  patches check >&2 || die "the checkout is not the public code plus its declared changes; nothing was changed" 4
+  # (make it a declared change, or take it away, first). Fetched first: the release's own copy may be the one run.
   git fetch -q --tags origin
   git cat-file -e "$sha^{commit}" 2>/dev/null || die "$sha is not on origin (push it first)"
+  patches check >&2 || die "the checkout is not the public code plus its declared changes; nothing was changed" 4
   [ -n "$(git for-each-ref --count=1 --contains "$sha" refs/remotes/origin/)" ] \
     || die "$sha is on no branch of origin: only public commits are deployed"
   echo "branch: $(git symbolic-ref --short HEAD) at $(git log -1 --format='%h %s' HEAD)"
@@ -103,6 +117,7 @@ cmd_tag() {
 
 cmd_update() {
   checkout "$1"; local sha="${2:?commit}" head release dir gd
+  SHIP_SHA="$sha"
   head="$(git rev-parse HEAD)"; gd="$(git rev-parse --git-dir)"; dir="$(patches_dir)"
   git rev-parse "$head" > "$gd/$PREV_HEAD"
   if [ -d "$dir" ]; then tar -C "$dir" -cf "$gd/$PREV_PATCHES" .; else rm -f "$gd/$PREV_PATCHES"; fi
@@ -161,7 +176,7 @@ cmd_rollback() {
   [ "$n" -gt 0 ] || die "no mybot/*:prev images here; nothing to roll back to"
   prev="$(cat "$(git rev-parse --git-dir)/$PREV_HEAD" 2>/dev/null || true)"
   if [ -n "$prev" ] && [ "$prev" != "$(git rev-parse HEAD)" ]; then
-    local gd dir; gd="$(git rev-parse --git-dir)"; dir="$(patches_dir)"
+    local gd dir; gd="$(git rev-parse --git-dir)"; SHIP_SHA="$(git rev-parse HEAD)"; dir="$(patches_dir)"
     patches lift || die "the declared changes did not come off cleanly; the images are back, the code is not"
     git reset -q --keep "$prev" || die "could not put the checkout back at ${prev:0:12} (local changes?)"
     if [ -f "$gd/$PREV_PATCHES" ]; then rm -rf "$dir"; mkdir -p "$dir"; tar -C "$dir" -xf "$gd/$PREV_PATCHES"; fi

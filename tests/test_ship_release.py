@@ -379,3 +379,24 @@ def test_the_build_takes_the_job_only_images_too():
     text = open(os.path.join(ROOT, "scripts", "updates", "ship-build.sh"), encoding="utf-8").read()
     assert '"$tree/scripts/stack" --profile jobs config --format json' in text
     assert '"$tree/scripts/stack" --profile jobs build --builder' in text
+
+
+def test_the_first_ship_onto_a_checkout_from_before_the_list_runs_the_releases_own_copy(server):
+    """A server whose checkout predates scripts/patches.py (and so has nothing declared) is checked and moved with
+    the copy in the release being shipped."""
+    co, seed = server["co"], server["seed"]
+    # The checkout at a commit without patches.py, nothing declared; the release has it.
+    git(seed, "rm", "-q", "scripts/patches.py"); git(seed, "commit", "-qm", "old"); git(seed, "push", "-q", "origin", "main")
+    shutil.copy(os.path.join(ROOT, "scripts", "patches.py"), seed / "scripts" / "patches.py")
+    git(seed, "add", "-A"); git(seed, "commit", "-qm", "D"); git(seed, "push", "-q", "origin", "main")
+    release = git(seed, "rev-parse", "HEAD")
+    git(co, "fetch", "-q", "origin"); git(co, "reset", "-q", "--hard", "origin/main~1")
+    (co / "local.md").unlink(missing_ok=True)
+    for f in server["patches"].iterdir():
+        f.unlink()
+    assert not (co / "scripts" / "patches.py").exists()
+    r = target(server, "preflight", str(co), release)
+    assert r.returncode == 0, r.stderr
+    r = target(server, "update", str(co), release)
+    assert r.returncode == 0, r.stderr
+    assert git(co, "rev-parse", "HEAD") == release and (co / "scripts" / "patches.py").exists()
