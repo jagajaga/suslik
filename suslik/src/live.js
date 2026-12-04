@@ -376,6 +376,7 @@ export class LiveSessions {
     this.saving = new Map(); // session id → Promise (a save running now: another end waits for it)
     this.watchers = new Map(); // user id → Set of { send(frame), from } (sockets that joined: live.join)
     this.answers = new Map(); // session id → the call's questions and answers so far (memory only, for a joining device)
+    this.carriers = new Map(); // session id → send(frame) of the socket that carries the call now (its last start or resume)
     this.asksMinute = new Window(this.cfg.asksPerMinute, 60_000, now);
     this.asksHour = new Window(this.cfg.asksPerHour, 3_600_000, now);
     this.turnTimeoutMs = 90_000;
@@ -397,6 +398,21 @@ export class LiveSessions {
       if (from && w.from === from) continue;
       try { w.send(frame); } catch (e) { this.log(`live: publish: ${e.message}`); }
     }
+  }
+
+  /**
+   * The socket that carries a call now (its start or resume): a question's answer goes there when the socket that
+   * asked has gone (the app reconnected while the bot was answering: 2026-12-04, the answer went to the dead socket
+   * and the card waited for ever). Returns the function that lets go of it.
+   */
+  carry (sessionId, send) {
+    this.carriers.set(sessionId, send);
+    return () => { if (this.carriers.get(sessionId) === send) this.carriers.delete(sessionId); };
+  }
+
+  /** The call's questions as they are now, for an app that resumes (it shows what went to the socket it lost). */
+  answersOf (sessionId) {
+    return (this.answers.get(sessionId) || []).map((a) => ({ id: a.id, state: a.state, ...(a.text != null ? { text: a.text } : {}), ...(a.quotes ? { quotes: a.quotes } : {}), ...(a.error ? { error: a.error } : {}) }));
   }
 
   /** live.join: the owner's open session (or null) with what was said and asked so far. */
@@ -641,6 +657,10 @@ export class LiveSessions {
       this.remember(s.id, { id: f.id, state: fr.state, ...(fr.text != null ? { text: fr.text } : {}), ...(fr.quotes ? { quotes: fr.quotes } : {}), ...(fr.error ? { error: fr.error } : {}) });
       this.publish(userId, { ...fr, session: s.id }, from);
     };
+    const t0 = this.now();
+    const tag8 = s.id.slice(0, 8);
+    // Each question's way, without its words: 2026-12-04 left no trace of whether a question arrived or was answered.
+    this.log(`live: ${tag8} ask ${f.id} (${action || via})`);
     emit({ type: 'live.answer', id: f.id, state: 'thinking' });
     try {
       // Catch up with nothing said yet: nothing for the bot to retell.
@@ -665,8 +685,10 @@ export class LiveSessions {
       });
       const answer = text || '…';
       emit({ type: 'live.answer', id: f.id, state: 'done', text: answer, quotes: quotesFor(answer, this.segments(s.id)) });
+      this.log(`live: ${tag8} ask ${f.id} answered in ${this.now() - t0} ms`);
     } catch (e) {
       emit({ type: 'live.answer', id: f.id, state: 'error', error: e.message });
+      this.log(`live: ${tag8} ask ${f.id} failed in ${this.now() - t0} ms: ${e.message}`);
     }
   }
 
@@ -812,7 +834,9 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
     socket.on('ping', alive);
     const emit = (frame) => { if (socket.readyState === 1) socket.send(JSON.stringify(frame)); };
     let unwatch = null;
-    socket.on('close', () => { sockets.delete(socket); if (unwatch) unwatch(); });
+    let uncarry = null;
+    const carry = (sid) => { if (uncarry) uncarry(); uncarry = live.carry(sid, emit); };
+    socket.on('close', () => { sockets.delete(socket); if (unwatch) unwatch(); if (uncarry) uncarry(); });
     const segments = new Window(segmentsPerSecond, 1000);
     // Acks name each stored seq (a gap stays unacked, so the app sends it again); one frame per 250 ms.
     let acked = [];
@@ -836,13 +860,15 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
           case 'live.start': {
             const session = await live.start(userId, f, emit, socket);
             socket.liveSession = session.id;
+            carry(session.id);
             emit({ type: 'live.started', id: f.id, session });
             break;
           }
           case 'live.resume': {
             const session = live.resume(userId, f);
-            if (session.state === 'open') socket.liveSession = session.id;
-            emit({ type: 'live.started', id: f.id, session });
+            if (session.state === 'open') { socket.liveSession = session.id; carry(session.id); }
+            // With the call's questions as they are now: an answer that went to the lost socket is shown from here.
+            emit({ type: 'live.started', id: f.id, session: { ...session, answers: live.answersOf(session.id) } });
             break;
           }
           case 'live.join': {
@@ -858,7 +884,8 @@ export function registerLive (api, { live, heartbeatMs = 30_000, segmentsPerSeco
             break;
           }
           case 'live.lang': live.setLang(userId, f, socket); break;
-          case 'live.ask': await live.ask(userId, f, emit, socket); break;
+          // The answer to the asking socket; if that one has gone (the app reconnected meanwhile), to the call's socket now.
+          case 'live.ask': await live.ask(userId, f, (fr) => (socket.readyState === 1 ? emit(fr) : live.carriers.get(f.session)?.(fr)), socket); break;
           case 'live.end': {
             const session = await live.end(userId, f, emit, socket);
             emit({ type: 'live.ended', id: f.id, state: session.state, session });

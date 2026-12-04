@@ -746,6 +746,42 @@ test('a gateway restart mid-call: the app resumes the same session, sends what i
   assert.deepEqual(body.segments.map((x) => x.text), [1, 2, 3, 4, 5, 6, 7, 8].map(words));
 });
 
+// 2026-12-04: the owner's question was answered by the bot, but the app had reconnected meanwhile; the answer went to
+// the socket it had lost and the card never got it.
+test('an answer goes to the socket that carries the call now, and a resume lists the call\'s questions', async (t) => {
+  const s = await setup(t);
+  let release;
+  const held = new Promise((r) => { release = r; });
+  s.oc.onSend = async (params) => {
+    if (!/Reply with just: ready/.test(params.message)) await held;
+    const text = /Reply with just: ready/.test(params.message) ? 'ready' : 'Ann asked for the pilot price [00:05].';
+    s.oc.push('chat', { sessionKey: params.sessionKey, runId: params.idempotencyKey, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  };
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  c.send({ type: 'live.segment', session: a.id, seq: 1, speaker: 'them', t0: 5, t1: 8, text: 'What is the pilot price?' });
+  await c.next((f) => f.type === 'live.ack' && f.seq === 1);
+  c.send({ type: 'live.ask', id: 'q-lost', session: a.id, question: 'What did Ann ask?' });
+  await c.next((f) => f.type === 'live.answer' && f.id === 'q-lost' && f.state === 'thinking');
+  // The app's socket goes while the bot answers; it comes back on a new one and resumes the call.
+  c.ws.terminate();
+  await c.closed;
+  const c2 = s.connect();
+  await c2.open;
+  c2.send({ type: 'live.resume', id: 'r', session: a.id });
+  const resumed = (await c2.next((f) => f.type === 'live.started' && f.id === 'r')).session;
+  assert.deepEqual(resumed.answers, [{ id: 'q-lost', state: 'thinking' }]);
+  release();
+  const done = await c2.next((f) => f.type === 'live.answer' && f.id === 'q-lost' && f.state === 'done');
+  assert.equal(done.text, 'Ann asked for the pilot price [00:05].');
+  assert.deepEqual(done.quotes.map((q) => q.t), [5]);
+  // A later resume has the finished answer, for an app that missed it again.
+  c2.send({ type: 'live.resume', id: 'r2', session: a.id });
+  const again = (await c2.next((f) => f.type === 'live.started' && f.id === 'r2')).session;
+  assert.deepEqual(again.answers.map((x) => [x.id, x.state, x.text]), [['q-lost', 'done', 'Ann asked for the pilot price [00:05].']]);
+});
+
 test('end with a count waits for every segment: 409 with what is stored, the call stays open, then it is saved', async (t) => {
   const s = await setup(t);
   bot(s.oc, (p) => (/The call is over/.test(p.message) ? '{"title":"T"}' : 'ready'));

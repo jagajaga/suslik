@@ -1433,7 +1433,7 @@ socket; questions 6/min and 60/h. An open session nobody has spoken in for 45 mi
 | App → gateway | Fields | Answer |
 |---|---|---|
 | `live.start` | `id`, `lang?` (`auto`\|`en`\|`ru`\|BCP 47), `mode?` (`call`, default: me/them \| `room`: in person, one microphone), `app?` (≤ 60), `event?` `{title, start, end, location, attendees [{name, email}]}` | `live.started {id, session}`, then `live.context {session, event, people}` |
-| `live.resume` | `id`, `session` | `live.started {id, session}`; then send every unacknowledged segment again |
+| `live.resume` | `id`, `session` | `live.started {id, session}` with `session.answers [{id, state, text?, quotes?, error?}]` (the call's questions as the gateway has them now, in memory: none after a gateway restart); then send every unacknowledged segment again |
 | `live.segment` | `session`, `seq` (1…, per session), `speaker` `me`\|`them`\|`room` (`room`: everyone at the table, not told apart), `t0`, `t1` (s from the start), `text` (1–2000), `lang?` | `live.ack {seq, seqs}` (`seqs`: each seq stored since the last ack, `seq` the highest; every 250 ms); a resent seq is a no-op |
 | `live.lang` | `session`, `lang` | — |
 | `live.ask` | `id`, `session`, `question` (1–1000; optional with `action`), `via?` `typed`\|`voice`, `action?` `questions`\|`catchup`\|`summary`\|`actions` (a quick action, below) | `live.answer {id, state: thinking}`, `{state: delta, text}` (the whole text so far), `{state: done, text, quotes [{t, speaker, text}]}` or `{state: error, error}` |
@@ -1482,6 +1482,12 @@ the meetings service has it the gateway deletes its copy of the segments and arc
 (the meetings service or the bot unreachable): the segments and the bot's record stay; `live.end` again retries, and the
 gateway retries by itself after 1, 2, 5, 10, 30 min, then hourly (12 tries). `live.end` is safe to repeat: a saved or
 discarded call answers with its state, a save in progress is waited for.
+
+**Questions across a reconnect** (2026-12-04: an answer went to a socket the app had lost, and the panel showed
+nothing). A question's frames go to the socket that asked; if that one has closed, to the socket that carries the call
+now (its last `live.start` or `live.resume`). The `live.started` reply to a resume lists the call's questions
+(`session.answers`): the app shows a finished one from there and marks one the gateway does not know (it restarted) as
+lost, with Try Again. Each question is logged by id with how it ended and how long it took, never with its words.
 
 **Surviving restarts** (2026-11-25: a deploy during the owner's call cut it). Sessions and their segments live in the
 gateway's SQLite, so a restart loses nothing the gateway acknowledged (`live.ack` comes only after a segment is stored).
