@@ -109,6 +109,9 @@ feeder_slot_release
 cat /tmp/maps-graph-pass.out >> "$LOG"
 done_line=$(grep -E '^(done|aborted):' /tmp/maps-graph-pass.out | tail -1)
 log "pass rc=$rc: $done_line"
+# what the pass put into memory (one episode per stay), for the apps' "Feed now" line (scripts/action_outcome.py)
+sent=$(printf '%s' "$done_line" | sed -nE 's/^done: ([0-9]+) episode\(s\) ingested.*/\1/p; s/^aborted: .*; ([0-9]+) episode\(s\) ingested.*/\1/p')
+[ -n "$sent" ] && echo "RESULT $sent trip"
 cost=$(sed -nE 's/^(done|aborted): .*estimated \$([0-9.]+).*/\2/p' /tmp/maps-graph-pass.out | tail -1)
 python3 -c "import json; json.dump({'date': '$today', 'usd': round($spent + ${cost:-0}, 2)}, open('$SPENT', 'w'))"
 if [ "$rc" = 0 ] && printf '%s' "$done_line" | grep -q '^done:' && ! printf '%s' "$done_line" | grep -q 'more to send'; then

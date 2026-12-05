@@ -10,13 +10,19 @@ mkdir -p whatsapp-importer/data
 exec 9>"whatsapp-importer/data/.daily.lock"
 flock -n 9 || { echo "another WhatsApp import is already running — skipping this tick"; exit 0; }
 LOG="whatsapp-importer/data/daily-$(date +%F).log"
+exec 3>&1                     # the scheduler's own log: where the run's RESULT line goes
 exec >>"$LOG" 2>&1
+MSGS="whatsapp-importer/data/whatsapp-messages.jsonl"
+count_messages() { if [ -f "$MSGS" ]; then wc -l < "$MSGS"; else echo 0; fi; }
 echo "===== $(date '+%F %T') daily WhatsApp import (incremental, keep-local) ====="
 # paused by the owner in the apps (Memory ▸ WhatsApp ▸ Backup; scripts/sources.py): nothing new is taken
 if why=$(python3 scripts/sources.py allowed backup whatsapp 2>/dev/null); [ $? = 1 ]; then
   echo "skipped: $why"; echo "===== $(date '+%F %T') done (rc=0) ====="; exit 0
 fi
+before=$(count_messages)
 WHATSAPP_KEEP_LOCAL=1 scripts/whatsapp-import.sh
 rc=$?
+# what this run saved, for the apps' "Back up now" line (scripts/action_outcome.py): the messages it added
+[ "$rc" = 0 ] && after=$(count_messages) && echo "RESULT $(( after > before ? after - before : 0 )) message" >&3
 echo "===== $(date '+%F %T') done (rc=$rc) ====="
 exit $rc   # F-030: propagate the import's exit code so systemd OnFailure alerts actually fire

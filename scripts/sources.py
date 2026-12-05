@@ -106,7 +106,7 @@ LEGACY_SPEC: dict[str, dict] = {
     "calendar": {"backup": {"job": "calendar-export"}},
     "contacts": {"backup": {"job": "google-contacts"}},
     "location": {
-        "unit": "day",
+        "unit": "trip",
         "memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
                    "state": ("maps-feeder-state.json",)},
     },
@@ -905,9 +905,13 @@ def fed_count(source: str, s: dict[str, str]) -> tuple[int, float] | None:
 
 
 def job_log_result(job: str) -> dict | None:
-    """{count, unit} of the job's newest scheduler run, from its `RESULT <n> <unit>` line (scripts/action_outcome.py;
-    the feeders print it through feeder-guard.sh feed_result_start), else None."""
+    """{count, unit} of the job's newest run, from its `RESULT <n> <unit>` line (scripts/action_outcome.py; the
+    feeders print it through feeder-guard.sh feed_result_start, the backups and syncs themselves), else None. A
+    systemd host keeps it in the journal of the unit's last run; the scheduler in the job's log."""
     import action_outcome
+    unit = unit_of(job, manifest().get(job)) if systemd_host() else None
+    if unit:
+        return action_outcome.read_result(journal_of_last_run(unit))
     path = Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / "logs" / f"{job}.log"
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -916,6 +920,30 @@ def job_log_result(job: str) -> dict | None:
             return action_outcome.read_result(fh.read())
     except OSError:
         return None
+
+
+def said_line(verb: str, res: dict) -> str:
+    """A finished run's words for older apps: "Added 12 days.", "Saved 1 chat.", "Nothing new."; "" when the count
+    is unknown (the apps then say only "Done")."""
+    n, unit = res.get("count"), res.get("unit") or "item"
+    if n is None:
+        return ""
+    if not n:
+        return "Nothing new."
+    return f"{verb} {n:,} {unit if n == 1 or unit.endswith('s') else unit + 's'}."
+
+
+def journal_of_last_run(unit: str) -> str:
+    """The output of a systemd unit's last run (its InvocationID), '' when it cannot be read."""
+    try:
+        inv = subprocess.run(["systemctl", "--user", "show", f"{unit}.service", "-p", "InvocationID", "--value"],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{32}", inv):
+            return ""
+        return subprocess.run(["journalctl", "--user", f"_SYSTEMD_INVOCATION_ID={inv}", "-o", "cat", "--no-pager"],
+                              capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def _unknown(unit: str) -> tuple[str, dict, None]:
@@ -932,9 +960,7 @@ def feed_outcome(f: dict, s: dict[str, str], d: Path) -> tuple[str, dict, str | 
         said = job_log_result(f["job"])
         if not said:
             return _unknown(unit)
-        n = said["count"]
-        word = said["unit"] if n == 1 or said["unit"].endswith("s") else said["unit"] + "s"
-        return (f"Added {n:,} {word}." if n else "Nothing new."), said, None
+        return said_line("Added", said), said, None
     done, sent = now
     if sent >= f["asked"] and done > before[0]:
         n = done - before[0]
@@ -980,7 +1006,7 @@ def follow(s: dict[str, str], d: Path, now: float | None = None) -> bool:
                     msg, res, why = feed_outcome(f, s, d)
                 else:                 # a backup or sync: what its run said, else unknown
                     res, why = job_log_result(f["job"]) or {"count": None, "unit": "item"}, None
-                    msg = f"Saved {res['count']:,} {res['unit']}." if res["count"] else ""
+                    msg = said_line("Saved", res)
                 result(d, f, "done", msg, at=ended, since=started, result=res, **({"reason": why} if why else {}))
             else:
                 why = run.get("message") or "It did not finish."

@@ -332,6 +332,7 @@ def main() -> None:
             f.write(content)
         written += 1
     print(f"wrote {OUT_JSONL} + {written} changed day notes under {OUT_MD_DIR}/")
+    print(f"RESULT {written} day")      # the apps' "Sync now" line: the days whose events changed (action_outcome.py)
 
 
 def _paused_in_app(source: str) -> bool:

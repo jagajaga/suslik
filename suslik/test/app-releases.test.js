@@ -84,6 +84,8 @@ test('the newest Android release is downloaded, checked and served as version.js
   assert.deepEqual([v.versionCode, v.versionName, v.sha256, v.size, v.url, v.release], [6, '1.0.2', sha(body), body.length, 'app/suslik.apk', 'v1.0.2']);
   assert.deepEqual(fs.readFileSync(path.join(dir, 'suslik.apk')), body);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8')).android.map((r) => r.notes), [['note 6']]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8')).android[0].publishedAt, '2026-12-04T10:00:00.000Z',
+    'the build\'s date is its GitHub release\'s');
   assert.equal((await rel.sync()).android, 'unchanged', 'an unchanged list (304) downloads nothing');
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith('.')), [], 'no temporary file left');
 });
@@ -132,6 +134,7 @@ test('Mac releases become the appcast: newest five, signature checked against th
   assert.deepEqual(kept, ['1.0.5', '1.0.4', '1.0.3', '1.0.2', '1.0.1']);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'mac')).filter((n) => n.endsWith('.zip')).sort(), ['1', '2', '3', '4', '5'].map((i) => `Suslik-1.0.${i}_2026120410000${i}.zip`));
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8')).mac[0].notes[0], 'mac 1.0.5');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8')).mac[0].publishedAt, '2026-12-04T10:00:00.000Z');
 });
 
 test('a Mac zip signed with another key, or not the bytes sparkle.json describes, is refused; the others still come in', async () => {

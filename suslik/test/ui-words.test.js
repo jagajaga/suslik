@@ -9,6 +9,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { RULES, texts, findings, brokenLines } from './ui-text.js';
+import { Sources } from '../src/sources.js';
+import os from 'node:os';
+import path from 'node:path';
 
 const SRC = new URL('../src/', import.meta.url);
 const SKIP = new Set(RULES.skip.map((s) => s.file));
@@ -74,4 +77,40 @@ test('the scanner leaves alone logs, comments, regexes, imports and short keys',
     "const k = 'namespace';",
     "const two = 'Two parts.\\n\\nNot one sentence here.';",
   ].join('\n')), []);
+});
+
+// The answers, not only the source: what Memory ▸ a source sends. A clock time or date may reach the apps as text only
+// in the fields kept for apps released before `state` (docs/API.md "Memory sources", Deprecated); every field added
+// since carries epochs. A new field that formats a time in the host's zone fails here.
+const DEPRECATED_TEXT = new Set(['oldest', 'newest', 'memory.schedule', 'backup.schedule', 'backup.newest',
+  'backup.phones.backupDate', 'scope.value', 'scope.items', 'scope.rule', 'namespaces.detail', 'how', 'behind.text']);
+const TIME = RULES.time.filter((r) => r.id !== 'formatted-date').map((r) => new RegExp(r.pattern));
+
+function timeTexts (v, at = '') {
+  if (typeof v === 'string') return TIME.some((re) => re.test(v)) ? [`${at}: ${JSON.stringify(v)}`] : [];
+  if (Array.isArray(v)) return v.flatMap((x) => timeTexts(x, at));
+  if (v && typeof v === 'object') {
+    return Object.entries(v).flatMap(([k, x]) => (DEPRECATED_TEXT.has(at ? `${at}.${k}` : k) ? [] : timeTexts(x, at ? `${at}.${k}` : k)));
+  }
+  return [];
+}
+
+test('the sources answer sends times as epochs in every field but the deprecated ones', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-words-sources-'));
+  const now = Date.parse('2026-12-05T14:00:00Z') / 1000;
+  const last = { at: now - 3600, ok: true, running: false, message: '' };
+  fs.writeFileSync(path.join(d, 'status.json'), JSON.stringify({ updated: now, sources: {
+    telegram: { memory: { schedule: 'daily at 13:00', plan: { daily: [now - 600, now + 7200] }, last },
+      backup: { schedule: 'daily at 12:00', plan: { daily: [now - 7200] }, last, newest: '2026-12-05' } },
+    calendar: { backup: { schedule: 'every 30 minutes', plan: { every: 1800 }, last } } } }));
+  const graphs = { enabled: true, get: async (view) => (view === 'health' ? { generatedAt: '2026-12-05T13:59:00Z', catalog: [
+    { id: 'telegram', label: 'Telegram', status: 'ok', episodes: 10, oldest: '2020-01-01T00:00:00Z', newest: '2026-12-05T10:00:00Z', how: 'Fed daily.' },
+    { id: 'calendar', label: 'Calendar', status: 'outside', episodes: 0, how: 'Read directly.' }] } : { items: [] }) };
+  const all = (await new Sources({ dir: d, graphs, clock: () => now * 1000 }).list()).sources;
+  const tg = all.find((x) => x.id === 'telegram');
+  assert.deepEqual(tg.backup.plan, { daily: [now - 7200 + 86_400] }, 'the backup\'s run times: epochs, rolled to the next 24 hours');
+  assert.equal(tg.backup.schedule, 'daily at 12:00', 'the old text stays for released apps');
+  assert.deepEqual(all.find((x) => x.id === 'calendar').backup.plan, { every: 1800 });
+  const found = all.flatMap((x) => timeTexts(x).map((f) => `${x.id} ${f}`));
+  assert.deepEqual(found, [], 'a clock time or date as text in a field the apps read: send epochs');
 });

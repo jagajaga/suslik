@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Every job behind the apps' "Feed now", "Back up now" and "Sync now" (scripts/sources.py) ends its run with
+`RESULT <count> <unit>` (scripts/action_outcome.py), so the apps say "Done 18:26 · added 12" or "nothing new" instead
+of a bare "Done". Each test runs the job's own script with its outside world stubbed, and reads what it printed."""
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import action_outcome  # noqa: E402
+import sources  # noqa: E402
+
+
+def results(out: str) -> list[dict]:
+    return [action_outcome.read_result(line) for line in out.splitlines() if line.startswith("RESULT ")]
+
+
+def stub(path: pathlib.Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/usr/bin/env bash\n" + body + "\n")
+    path.chmod(0o755)
+
+
+def copy(tmp: pathlib.Path, rel: str) -> pathlib.Path:
+    dst = tmp / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / rel, dst)
+    return dst
+
+
+def allowed_stub(tmp: pathlib.Path) -> None:
+    """scripts/sources.py allowed …: nothing paused."""
+    (tmp / "scripts").mkdir(parents=True, exist_ok=True)
+    (tmp / "scripts" / "sources.py").write_text("import sys\nsys.exit(0)\n")
+
+
+# ---- Telegram backup: the chats with new messages, summed over the accounts
+
+def test_telegram_backup_sums_every_accounts_chats(tmp_path):
+    copy(tmp_path, "scripts/telegram-backup.sh")
+    allowed_stub(tmp_path)
+    (tmp_path / "scripts" / "telegram_accounts.py").write_text("print('main')\nprint('work')\n")
+    stub(tmp_path / "telegram-backup" / "bin" / "daily.sh",
+         'echo "export done"; [ "$TELEGRAM_ACCOUNT" = main ] && echo "RESULT 3 chat" || echo "RESULT 2 chat"')
+    out = subprocess.run(["bash", "scripts/telegram-backup.sh"], cwd=tmp_path, capture_output=True, text=True,
+                         env={**os.environ, "SCHEDULER": ""})
+    assert out.returncode == 0, out.stderr
+    assert action_outcome.read_result(out.stdout) == {"count": 5, "unit": "chat"}, out.stdout
+
+
+def test_telegram_daily_counts_the_chats_this_run_changed(tmp_path):
+    """daily.sh's run_result: chats whose saved messages changed since the run began, never the older ones."""
+    text = (ROOT / "telegram-backup" / "bin" / "daily.sh").read_text()
+    body = text[text.index("RUN_MARK=$(mktemp"):text.index("\n}\n", text.index("run_result() {")) + 3]
+    msgs = tmp_path / "data" / "messages"
+    for chat in ("a", "b", "c"):
+        (msgs / chat).mkdir(parents=True)
+        (msgs / chat / "old.json").write_text("{}")
+        os.utime(msgs / chat / "old.json", (1_000_000, 1_000_000))
+    script = body + '\nsleep 1\necho new > "$ROOT/data/messages/a/1.json"; echo new > "$ROOT/data/messages/a/2.json"\n' \
+        'echo new > "$ROOT/data/messages/c/1.json"\nrun_result\n'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={**os.environ, "ROOT": str(tmp_path)})
+    assert action_outcome.read_result(out.stdout) == {"count": 2, "unit": "chat"}, out.stdout + out.stderr
+    # every finished run says it; the paused run (nothing ran) does not
+    assert text.count("run_result\n") == 2 and "rm -f \"$RUN_MARK\"; echo \"skipped" in text
+
+
+# ---- WhatsApp import: the messages it added
+
+def test_whatsapp_import_says_the_messages_it_added(tmp_path):
+    copy(tmp_path, "scripts/whatsapp-daily.sh")
+    allowed_stub(tmp_path)
+    msgs = tmp_path / "whatsapp-importer" / "data" / "whatsapp-messages.jsonl"
+    msgs.parent.mkdir(parents=True)
+    msgs.write_text("{}\n" * 10)
+    stub(tmp_path / "scripts" / "whatsapp-import.sh", f'echo "importing"; printf "{{}}\\n%.0s" 1 2 3 4 >> "{msgs}"')
+    out = subprocess.run(["bash", "scripts/whatsapp-daily.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert results(out.stdout) == [{"count": 4, "unit": "message"}], out.stdout
+    assert "importing" not in out.stdout, "the import's own output stays in its daily log"
+
+
+def test_whatsapp_import_that_fails_says_no_count(tmp_path):
+    copy(tmp_path, "scripts/whatsapp-daily.sh")
+    allowed_stub(tmp_path)
+    stub(tmp_path / "scripts" / "whatsapp-import.sh", "exit 3")
+    out = subprocess.run(["bash", "scripts/whatsapp-daily.sh"], cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 3 and results(out.stdout) == []
+
+
+# ---- Meetings feeder: the meetings the pass sent
+
+def test_meetings_feeder_says_the_meetings_it_sent(tmp_path):
+    copy(tmp_path, "meetings-incremental.sh")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "instance_settings.sh").write_text("true\n")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "feeder-guard.sh").write_text("source_on() { return 0; }\n")
+    bin_ = tmp_path / "bin"
+    stub(bin_ / "docker-compose", 'echo "  … 2 ingested"; echo "DONE: 3 ingested, 1 already-done, 0 too recent, 0 failed."')
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+    out = subprocess.run(["bash", "meetings-incremental.sh"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert results(out.stdout) == [{"count": 3, "unit": "meeting"}], out.stdout + out.stderr
+    assert "DONE: 3 ingested" in (tmp_path / "meetings-incremental.log").read_text(), "the pass's output still logged"
+    stub(bin_ / "docker-compose", 'echo "crashed"; exit 1')
+    out = subprocess.run(["bash", "meetings-incremental.sh"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert results(out.stdout) == [], "a pass that did not finish says no count (the apps say only Done)"
+
+
+# ---- Location feeder: the stays (trips) the pass sent
+
+@pytest.mark.parametrize("line, sent", [
+    ("done: 7 episode(s) ingested into 'location', 0 failed, estimated $0.10", 7),
+    ("aborted: daily cost guard; 2 episode(s) ingested, estimated $0.04", 2),
+    ("done: 5 episode(s) (dry-run) into 'location', estimated $0.10 at", None),
+])
+def test_location_feeder_reads_its_pass_line(line, sent):
+    text = (ROOT / "maps-graph-incremental.sh").read_text()
+    parse = next(ln for ln in text.splitlines() if ln.startswith("sent=$("))
+    result = next(ln for ln in text.splitlines() if ln.startswith('[ -n "$sent" ] && echo "RESULT'))
+    out = subprocess.run(["bash", "-c", f"done_line={json.dumps(line)}\n{parse}\n{result}"], capture_output=True, text=True)
+    assert results(out.stdout) == ([{"count": sent, "unit": "trip"}] if sent is not None else []), out.stdout + out.stderr
+
+
+# ---- Calendar and contacts syncs
+
+def load(name: str, path: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_calendar_sync_says_the_days_it_changed(tmp_path, monkeypatch, capsys):
+    cal = load("calendar_export_result", "scripts/calendar-export.py")
+    for k, v in {"OUT_MD_DIR": tmp_path / "Calendar", "OUT_JSONL": tmp_path / "data" / "ev.jsonl",
+                 "OUT_UPCOMING": tmp_path / "data" / "up.jsonl", "OUT_SETTINGS": tmp_path / "data" / "s.json"}.items():
+        monkeypatch.setattr(cal, k, str(v))
+    events = [{"id": "1", "summary": "A", "start": {"date": "2026-12-01"}, "end": {"date": "2026-12-02"}},
+              {"id": "2", "summary": "B", "start": {"date": "2026-12-03"}, "end": {"date": "2026-12-04"}}]
+    monkeypatch.setattr(cal, "read_secrets", lambda: {"GOOGLE_REFRESH_TOKEN_HOME": "t"})
+    monkeypatch.setattr(cal, "access_token", lambda sec, r: "tok")
+    monkeypatch.setattr(cal, "list_calendars", lambda tok: [{"id": "c", "summary": "Mine"}])
+    monkeypatch.setattr(cal, "past_events", lambda tok, cid: list(events))
+    monkeypatch.setattr(cal.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["calendar-export.py", "--upcoming-days", "0"])
+    cal.main()
+    assert action_outcome.read_result(capsys.readouterr().out) == {"count": 2, "unit": "day"}
+    cal.main()
+    assert action_outcome.read_result(capsys.readouterr().out) == {"count": 0, "unit": "day"}, "unchanged: nothing new"
+
+
+def test_contacts_sync_says_the_contacts_it_added(tmp_path, monkeypatch, capsys):
+    gc = load("google_contacts_result", "scripts/google-contacts.py")
+    monkeypatch.setattr(gc, "SECRETS", str(tmp_path / "secrets.env"))
+    monkeypatch.setattr(gc, "OUT", str(tmp_path / "wa" / "google-contacts.json"))
+    monkeypatch.setattr(gc, "OUT_PEOPLE", str(tmp_path / "data" / "contacts.json"))
+    (tmp_path / "secrets.env").write_text("GOOGLE_REFRESH_TOKEN_HOME=home-1\n")
+    book = [("Alex Example", "+1 555 010 0001")]
+    monkeypatch.setattr(gc, "access_token", lambda sec, refresh: "tok")
+    monkeypatch.setattr(gc, "fetch_contacts", lambda tok: [
+        {"resourceName": f"people/{i}", "names": [{"displayName": n}], "phoneNumbers": [{"value": ph}]}
+        for i, (n, ph) in enumerate(book)])
+    assert gc.main() == 0
+    assert action_outcome.read_result(capsys.readouterr().out) == {"count": 1, "unit": "contact"}
+    book.append(("Sam Example", "+1 555 010 0002"))
+    book.append(("Kim Example", "+1 555 010 0003"))
+    assert gc.main() == 0
+    assert action_outcome.read_result(capsys.readouterr().out) == {"count": 2, "unit": "contact"}
+    assert gc.main() == 0
+    assert action_outcome.read_result(capsys.readouterr().out) == {"count": 0, "unit": "contact"}
+
+
+# ---- what the apps then read
+
+@pytest.mark.parametrize("res, verb, said", [
+    ({"count": 12, "unit": "day"}, "Added", "Added 12 days."),
+    ({"count": 1, "unit": "chat"}, "Saved", "Saved 1 chat."),
+    ({"count": 0, "unit": "message"}, "Saved", "Nothing new."),
+    ({"count": None, "unit": "item"}, "Saved", ""),
+])
+def test_a_finished_runs_words(res, verb, said):
+    assert sources.said_line(verb, res) == said

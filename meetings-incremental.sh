@@ -12,8 +12,14 @@ source_on memory meetings || { echo "[$(date '+%F %T')] meetings-incremental ski
 exec 9>./.meetings-incremental.lock
 flock -n 9 || { echo "[$(date '+%F %T')] previous meetings-incremental still running; skipping" >> "$LOG"; exit 0; }
 echo "[$(date '+%F %T')] meetings-incremental START" >> "$LOG"
+pass_out=$(mktemp "${TMPDIR:-/tmp}/meetings-pass.XXXXXX")
 timeout 7200 docker-compose --profile feeder run --rm --no-deps \
   -e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MODEL="${GRAPH_LLM_MODEL:-deepseek-v4-flash}" -e FEEDER_LLM_BASE_URL="${GRAPH_LLM_BASE_URL:-https://api.deepseek.com}" \
-  meetings-feeder "$@" >> "$LOG" 2>&1 </dev/null \
-  || echo "[$(date '+%F %T')] meetings-feeder exited non-zero (resumes next run)" >> "$LOG"
+  meetings-feeder "$@" > "$pass_out" 2>&1 </dev/null \
+  || echo "[$(date '+%F %T')] meetings-feeder exited non-zero (resumes next run)" >> "$pass_out"
+cat "$pass_out" >> "$LOG"
+# what the pass put into memory, for the apps' "Feed now" line (scripts/action_outcome.py); no DONE line: no count
+sent=$(sed -nE 's/^DONE: ([0-9]+) ingested.*/\1/p' "$pass_out" | tail -1)
+rm -f "$pass_out"
+[ -n "$sent" ] && echo "RESULT $sent meeting"
 echo "[$(date '+%F %T')] meetings-incremental END" >> "$LOG"

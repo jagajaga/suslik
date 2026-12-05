@@ -15,12 +15,15 @@ fi
 accounts=$(python3 scripts/telegram_accounts.py); rc=$?
 [ -n "$accounts" ] || accounts=main
 failed=()
+said=$(mktemp "${TMPDIR:-/tmp}/tg-said.XXXXXX")     # each account's `RESULT <n> chat`; the run says their sum last
+trap 'rm -f "$said"' EXIT
 while read -r account; do
   [ -n "$account" ] || continue
   if [ "${SCHEDULER:-}" = container ]; then
     name="${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}-telegram-backup-daily-$account-$$"
-    docker-compose run --rm -T --name "$name" -e TELEGRAM_ACCOUNT="$account" telegram-backup bash bin/daily.sh "$@" </dev/null
-    r=$?
+    docker-compose run --rm -T --name "$name" -e TELEGRAM_ACCOUNT="$account" telegram-backup bash bin/daily.sh "$@" </dev/null \
+      | tee -a "$said"
+    r=${PIPESTATUS[0]}
     # 125 with the container still there: Docker (the stack's docker-proxy) went away under the client, a server
     # update restarting it ("error waiting for container: unexpected EOF"), while the backup itself goes on. Wait for
     # it instead of failing: 2026-12-02 the run was reported failed at 12:21 and finished fine at 15:03.
@@ -34,11 +37,13 @@ while read -r account; do
       fi
     fi
   else
-    TELEGRAM_ACCOUNT="$account" telegram-backup/bin/daily.sh "$@" </dev/null
-    r=$?
+    TELEGRAM_ACCOUNT="$account" telegram-backup/bin/daily.sh "$@" </dev/null | tee -a "$said"
+    r=${PIPESTATUS[0]}
   fi
   if [ "$r" != 0 ]; then failed+=("$account (exit $r)"); fi
 done <<<"$accounts"
+# every account's chats with new messages, as the run's last line (scripts/action_outcome.py); none said: no line
+grep -qE '^RESULT [0-9]+ chat$' "$said" && echo "RESULT $(awk '/^RESULT [0-9]+ chat$/ { s += $2 } END { print s + 0 }' "$said") chat"
 if [ "${#failed[@]}" -gt 0 ]; then
   echo "telegram-backup: failed for ${failed[*]}" >&2
   exit 1

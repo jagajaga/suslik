@@ -59,7 +59,7 @@ export const LEGACY_SPEC = {
       'Pausing the sync also stops new names reaching WhatsApp and meetings.'],
   },
   location: {
-    unit: 'day', memory: { feed: true }, upload: 'timeline',
+    unit: 'trip', memory: { feed: true }, upload: 'timeline',
     notes: ['New data comes from a Timeline export you send: Google no longer puts Timeline in Takeout.'],
   },
   slack: {
@@ -353,7 +353,8 @@ export class Sources {
     if (spec.backup) {
       const b = host.backup || {};
       out.backup = {
-        word: spec.backup.word, on: set.backup, schedule: b.schedule || '', lastRun: b.last || null,
+        word: spec.backup.word, on: set.backup, schedule: b.schedule || '', plan: planAt(b.plan, Math.floor(this.clock() / 1000)),
+        lastRun: b.last || null,
         newest: day(b.newest || ''), canRunNow: set.backup,
         ...(Array.isArray(b.phones) ? { phones: b.phones } : {}),
         ...(Array.isArray(b.accounts) ? { accounts: b.accounts.map((a) => String(a.email || a.label || '')) } : {}),

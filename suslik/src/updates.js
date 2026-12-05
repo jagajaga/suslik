@@ -78,13 +78,17 @@ function readJson (file) {
 const NOTES_FILE = 'notes.json';
 const NOTES_KEPT = 10;
 
+const isoOf = (d) => { const t = Date.parse(d); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+
 /** Keeps what each published app build brought, newest first, for Settings ▸ Updates (the installed and the offered
- *  version). `app` is 'android' or 'mac'. */
-export function recordAppNotes (appDir, app, { version, build = null, notes = [] }) {
+ *  version). `app` is 'android' or 'mac'; `publishedAt`: when its GitHub release was published, the one date a build
+ *  has (never the day this server happened to download it). */
+export function recordAppNotes (appDir, app, { version, build = null, notes = [], publishedAt = null }) {
   const file = path.join(appDir, NOTES_FILE);
   const all = readJson(file) || {};
+  const at = isoOf(publishedAt);
   const entry = { version: text(version, 40), build: Number.isSafeInteger(build) ? build : null,
-    date: new Date().toISOString().slice(0, 10), notes: lines(notes) };
+    publishedAt: at, date: at ? at.slice(0, 10) : null, notes: lines(notes) };
   const kept = [entry, ...(Array.isArray(all[app]) ? all[app] : [])
     .filter((r) => r && !(r.version === entry.version && r.build === entry.build))].slice(0, NOTES_KEPT);
   fs.mkdirSync(appDir, { recursive: true });
@@ -93,11 +97,14 @@ export function recordAppNotes (appDir, app, { version, build = null, notes = []
   fs.renameSync(tmp, file);
 }
 
-function appReleases (all, app) {
-  return (Array.isArray(all?.[app]) ? all[app] : []).filter((r) => r && r.version).slice(0, NOTES_KEPT).map((r) => ({
-    version: text(r.version, 40), build: Number.isSafeInteger(r.build) ? r.build : null,
-    date: DATE.test(String(r.date)) ? String(r.date) : null, notes: lines(r.notes),
-  }));
+/** `published(r)`: the GitHub release date of a build kept before the notes carried it (its version.json or
+ *  builds.json entry), else null: an old note's own `date` was the download day, so it is never shown. */
+function appReleases (all, app, published = () => null) {
+  return (Array.isArray(all?.[app]) ? all[app] : []).filter((r) => r && r.version).slice(0, NOTES_KEPT).map((r) => {
+    const at = isoOf(r.publishedAt) || published(r);
+    return { version: text(r.version, 40), build: Number.isSafeInteger(r.build) ? r.build : null,
+      publishedAt: at, date: at ? at.slice(0, 10) : null, notes: lines(r.notes) };
+  });
 }
 
 export const APP_PROBLEMS_FILE = 'problems.json';
@@ -118,14 +125,16 @@ export function appBuilds (appDir) {
   const macs = appDir ? readJson(path.join(appDir, 'mac', 'builds.json')) : null;
   const m = Array.isArray(macs) && macs.length ? macs[0] : null;
   const notes = appDir ? readJson(path.join(appDir, NOTES_FILE)) : null;
-  const iso = (d) => { const t = Date.parse(d); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+  const iso = isoOf;
   const problem = appProblems(appDir);
+  const androidAt = (r) => (a && r.version === a.versionName && (r.build === null || r.build === a.versionCode) ? iso(a.publishedAt) : null);
+  const macAt = (r) => iso((Array.isArray(macs) ? macs : []).find((b) => b && b.build === r.build && b.version === r.version)?.pubDate);
   return {
     android: a && a.versionName
-      ? { version: text(a.versionName, 40), publishedAt: iso(a.publishedAt), releases: appReleases(notes, 'android'), problem: problem.android }
+      ? { version: text(a.versionName, 40), publishedAt: iso(a.publishedAt), releases: appReleases(notes, 'android', androidAt), problem: problem.android }
       : null,
     mac: m && m.version
-      ? { version: text(m.version, 40), build: Number(m.build) || null, publishedAt: iso(m.pubDate), releases: appReleases(notes, 'mac'),
+      ? { version: text(m.version, 40), build: Number(m.build) || null, publishedAt: iso(m.pubDate), releases: appReleases(notes, 'mac', macAt),
           problem: problem.mac }
       : null,
   };

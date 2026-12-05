@@ -83,7 +83,7 @@ export function storeAndroid (appDir, meta, tmp, { publishedAt = new Date().toIS
   const manifest = { versionCode: meta.versionCode, versionName: meta.versionName, sha256: meta.sha256, size: meta.size,
     publishedAt, url: 'app/suslik.apk', ...(release ? { release } : {}) };
   writeAtomic(path.join(appDir, 'version.json'), JSON.stringify(manifest));
-  recordAppNotes(appDir, 'android', { version: meta.versionName, build: meta.versionCode, notes: meta.notes });
+  recordAppNotes(appDir, 'android', { version: meta.versionName, build: meta.versionCode, notes: meta.notes, publishedAt });
   return manifest;
 }
 
@@ -107,7 +107,7 @@ export function storeMac (appDir, builds, base) {
   for (const name of fs.readdirSync(dir)) if (ZIP_NAME.test(name) && !keep.has(name)) fs.rmSync(path.join(dir, name), { force: true });
   // Oldest first, so the newest build's notes end up first.
   for (const b of [...builds].sort((x, y) => x.build - y.build)) {
-    if (keep.has(`Suslik-${b.version}_${b.build}.zip`)) recordAppNotes(appDir, 'mac', { version: b.version, build: b.build, notes: b.notes });
+    if (keep.has(`Suslik-${b.version}_${b.build}.zip`)) recordAppNotes(appDir, 'mac', { version: b.version, build: b.build, notes: b.notes, publishedAt: b.pubDate });
   }
   return kept;
 }

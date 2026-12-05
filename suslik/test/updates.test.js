@@ -75,13 +75,31 @@ test('each published app build keeps what it brought; the apps show the installe
   recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: ['Заметки открываются сразу'] });
   recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: ['Заметки открываются сразу'] });
   recordAppNotes(dir, 'mac', { version: '1.5.0', build: 3, notes: [] });
-  const today = new Date().toISOString().slice(0, 10);
   assert.deepEqual(appBuilds(dir).android.releases, [
-    { version: '1.4.2', build: 9, date: today, notes: ['Заметки открываются сразу'] },     // a re-publish replaces, never repeats
-    { version: '1.4.1', build: 8, date: today, notes: ['You can pin a chat'] }]);
+    { version: '1.4.2', build: 9, publishedAt: null, date: null, notes: ['Заметки открываются сразу'] },     // a re-publish replaces, never repeats
+    { version: '1.4.1', build: 8, publishedAt: null, date: null, notes: ['You can pin a chat'] }]);
   assert.equal(appBuilds(dir).mac, null, 'no Mac build published: the notes alone do not make one');
   for (let i = 0; i < 15; i++) recordAppNotes(dir, 'android', { version: `2.0.${i}`, build: 100 + i });
   assert.equal(appBuilds(dir).android.releases.length, 10);
+});
+
+test('a build has one date, its GitHub release\'s: never the day this server downloaded it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updates-'));
+  fs.mkdirSync(path.join(dir, 'mac'));
+  fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ versionCode: 9, versionName: '1.4.2', publishedAt: '2026-11-28T22:30:00Z' }));
+  fs.writeFileSync(path.join(dir, 'mac', 'builds.json'), JSON.stringify([{ version: '1.5.0', build: 3, pubDate: 'Sat, 28 Nov 2026 09:00:00 GMT' }]));
+  recordAppNotes(dir, 'android', { version: '1.4.1', build: 8, notes: ['a'], publishedAt: '2026-11-20T08:00:00Z' });
+  // kept before the notes carried the date (their `date` was the download day): the build's own release date instead
+  const notes = JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'));
+  notes.android.unshift({ version: '1.4.2', build: 9, date: '2026-12-05', notes: ['b'] });
+  notes.mac = [{ version: '1.5.0', build: 3, date: '2026-12-05', notes: [] }, { version: '1.4.0', build: 2, date: '2026-12-05', notes: [] }];
+  fs.writeFileSync(path.join(dir, 'notes.json'), JSON.stringify(notes));
+  const b = appBuilds(dir);
+  assert.deepEqual(b.android.releases.map((r) => [r.version, r.publishedAt, r.date]), [
+    ['1.4.2', '2026-11-28T22:30:00.000Z', '2026-11-28'], ['1.4.1', '2026-11-20T08:00:00.000Z', '2026-11-20']]);
+  assert.equal(b.android.releases[0].publishedAt, b.android.publishedAt, 'the offered build: the same date in both places');
+  assert.deepEqual(b.mac.releases.map((r) => [r.version, r.publishedAt]), [['1.5.0', '2026-11-28T09:00:00.000Z'], ['1.4.0', null]],
+    'a build whose release date is not known has none, never the download day');
 });
 
 test('GET /api/v1/updates: owner only, no-store, server null without a connector or with an older one', async () => {

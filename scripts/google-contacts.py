@@ -135,6 +135,16 @@ def person(label: str, p: dict) -> dict | None:
                                    if nm.get("displayName") and nm.get("displayName") != name})}
 
 
+def known_people() -> int:
+    """How many people the last sync wrote (0 when there is no readable file yet)."""
+    try:
+        with open(OUT_PEOPLE, encoding="utf-8") as f:
+            people = json.load(f).get("people")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return len(people) if isinstance(people, list) else 0
+
+
 def write_json(path: str, content: dict, indent: int | None) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -200,9 +210,12 @@ def main() -> int:
     write_json(OUT, {"by_digits": by_digits, "by_last10": by_last10,
                      "count": len(by_digits), "accounts": used, "kept": kept}, 2)
     print(f"wrote {OUT}: {len(by_digits)} numbers → names ({', '.join(used)})")
+    before = known_people()
     write_json(OUT_PEOPLE, {"by_email": by_email, "people": people_out, "accounts": used,
                             "sources": sources, "kept": kept}, None)
     print(f"wrote {OUT_PEOPLE}: {len(people_out)} people, {len(by_email)} emails")
+    # the apps' "Sync now" line (scripts/action_outcome.py): the contacts this sync added
+    print(f"RESULT {max(0, len(people_out) - before)} contact")
     if temporary:
         print(f"couldn't refresh contacts of {len(kept) or 'some'} account(s) (a temporary error); "
               "the next run tries again", file=sys.stderr)

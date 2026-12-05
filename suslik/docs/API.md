@@ -571,7 +571,8 @@ Source = {
   "memory": null | {"on": true | false | null (fed by hand), "since": "2018-01-01" | null, "sinceOffered": true,
              "priority": "high" | "normal" | "low" | null (not offered), "waitsFor": "telegram" | null,
              "schedule": "daily at 13:00", "lastRun": Run | null, "canFeedNow": true, "canRemove": true},
-  "backup": null | {"word": "backup" | "sync", "on": true, "schedule": "daily at 12:00", "lastRun": Run | null,
+  "backup": null | {"word": "backup" | "sync", "on": true, "schedule": "daily at 12:00" (deprecated: the host's zone),
+             "plan": null | {"every": 1800} | {"daily": [epoch, …]},   (its run times, as state.schedule) "lastRun": Run | null,
              "newest": "2026-11-25" | "", "canRunNow": true,
              "phones": [{"phone": "…0101", "backupDate": "2026-11-21", "needsKey": false}],   (WhatsApp)
              "accounts": ["me@example.org"]},                                                (Gmail)
@@ -588,14 +589,17 @@ Request = {"id", "state": "queued" | "running" | "done" | "failed", "message", "
            "result"?: {"count", "unit"} | null, "reason"?: "<plain sentence>"}
           queued: asked, its job has not begun (at: when asked); running: the job runs (since: when it began);
           done: the job ended well (at: when it ended; result: what a feed put into memory, count 0 = nothing new;
-          null when its feeder does not say); failed: reason says why. `message` repeats it in words for apps
+          null when its job does not say); failed: reason says why. Every feed, backup and sync ends its run with a
+          log line `RESULT <count> <unit>` (scripts/action_outcome.py), read from its log or its journal: units
+          conversation, thread, meeting, trip, item (connectors) for feeds; chat (with new messages), message, day
+          (calendar days that changed), contact (added) for backups and syncs. `message` repeats it in words for apps
           released before `result`/`reason`. Every time is unix seconds: the apps show it in the device's time zone.
 Run = {"at": 1795616535, "ok": true, "running": false, "message": ""}
 State = {"on": true | false | null,           (null: nothing to switch: read live, or added as it is written)
   "feed": "off" | "waiting" | "running" | "current" | "behind" | "failed" | "upload" | "on_save" | "direct",
   "why": "<one plain sentence>" | null,       (never a date or a clock time: those are the fields below)
   "fix": null | {"action", "label"},
-  "count": 12000, "unit": "conversation" | "thread" | "meeting" | "day" | "note" | "item",
+  "count": 12000, "unit": "conversation" | "thread" | "meeting" | "day" | "trip" | "note" | "item",
   "newest": epoch | null, "oldest": epoch | null,
   "lastRun": null | {"at": epoch, "ok": true, "reason": "<plain sentence>" | null},
   "runningSince": epoch | null, "nextRun": epoch | null,
@@ -1355,13 +1359,16 @@ POST /api/v1/updates/local/<id> { action: "drop" | "rework" }   (owner only)
   404 not_found, 409 not_blocked (only the change that holds an update back), 400 bad_action, 403 owner_only
 Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }
 AppBuild = { version, build?: int, publishedAt: iso | null, problem: Problem,   // from /app/version.json and /app/mac/builds.json
-  releases: [{ version, build: int | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
+  releases: [{ version, build: int | null, publishedAt: iso | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
                                                 // what each published build brought (the installed and the offered one)
 ```
 
 A build's notes come with its GitHub release: `notes` (a JSON array of text) in the release's `update.json` (Android)
 or `sparkle.json` (Mac), the `Changelog:` lines of the app's commits since its previous tag; up to 40 lines of 300
 characters. Notes that are missing or malformed are an empty list and never stop a build being served.
+A build has one date: `publishedAt`, when its GitHub release was published (the same as the offered build's own
+`publishedAt`), never the day this server downloaded it; `date` is its UTC day, kept for older apps. Show
+`publishedAt` in the device's zone; null when not known.
 
 `server` is null when this server has no connector or an older one: say "This server doesn't report updates yet" and
 still show the app's own version. A 404 for the route itself means an older server; say the same. The lines are the

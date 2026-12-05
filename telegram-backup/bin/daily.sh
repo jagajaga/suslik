@@ -96,12 +96,21 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 echo "================ DAILY RUN $(date -u +%FT%TZ) ================"
 [ -z "$TB_ACCOUNT" ] || echo "account: $TB_ACCOUNT"
+# What this run saved, for the apps' "Back up now" line (scripts/action_outcome.py): the chats whose saved messages
+# changed since it began, as its last line `RESULT <n> chat`.
+RUN_MARK=$(mktemp "${TMPDIR:-/tmp}/tg-run.XXXXXX")
+run_result() {
+  local n=0
+  [ -d "$ROOT/data/messages" ] && n=$(find "$ROOT/data/messages" -type f -newer "$RUN_MARK" -printf '%h\n' 2>/dev/null | sort -u | wc -l)
+  rm -f "$RUN_MARK"
+  echo "RESULT $n chat"
+}
 
 # The owner can pause the backup in the apps (Memory ▸ Telegram ▸ Backup; scripts/sources.py in the checkout this
 # runs from). Without that script (the backup's own image) nothing is paused.
 if [ "$EXPORT" = 1 ] && [ -f "$BIN/../../scripts/sources.py" ] && command -v python3 >/dev/null; then
   why=$(cd "$BIN/../.." && python3 scripts/sources.py allowed backup telegram 2>/dev/null)
-  if [ $? = 1 ]; then echo "skipped: $why"; echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"; exit 0; fi
+  if [ $? = 1 ]; then rm -f "$RUN_MARK"; echo "skipped: $why"; echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"; exit 0; fi
 fi
 
 # Media goes to S3 (public) + Dropbox, never the vault/CouchDB. Fail fast otherwise so
@@ -159,6 +168,7 @@ python3 "$BIN/owned_notes.py" copy vault/Telegram "$NOTES_DEST" --ledger data/ow
 
 if [ "$MEDIA_MODE" = off ]; then
   echo "[4-6/6] media is off: notes only"
+  run_result
   echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"
   exit "$EXPORT_RC"
 fi
@@ -247,6 +257,7 @@ else
   echo "  TELEGRAM_MEDIA_MIRROR_REMOTE unset -> no secondary mirror"
 fi
 
+run_result
 echo "================ DAILY RUN DONE $(date -u +%FT%TZ) ================"
 # The notes and the media of earlier exports were handled either way; a failed export (not signed
 # in, network) still fails the run, so the scheduler and the health monitor report it.
