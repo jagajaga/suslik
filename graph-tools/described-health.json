@@ -7,7 +7,7 @@
       "notes"
     ],
     "vault": null,
-    "how": "Added to memory only when you start a notes import; nothing does it on a schedule.",
+    "how": "Your diary and notes are added to memory every few hours.",
     "days": null,
     "prefixes": [
       "notes_"

@@ -322,8 +322,9 @@ Two writers, one reader.
 - 18:40 — idea: rent the lake house for the team offsite
 ```
 
-**Your own notes** — any `.md` in a folder listed in `config/rules/notes_folders.json`
-(neutral default `notes_folders.example.json`: `default_folders: ["Diary"]`):
+**Your own notes** — any `.md` in a folder listed in `config/rules/notes_folders.json`,
+`default_folders` and `own_writing_folders` together (neutral default `notes_folders.example.json`:
+`Diary` and `Daily`):
 
 ```
 ---
@@ -335,7 +336,9 @@ Long day. Bella called about the keys; I promised to send the papers by Friday.
 ```
 
 **Reader.** `notes_feeder.py`, one `text` episode per file (sub-folders included), namespace
-from the rules (`namespaces`, else `notes_<folder in lower-case ASCII>`).
+from the rules (`namespaces`, else `notes_<folder in lower-case ASCII>`). `notes-incremental.sh`
+runs it every three hours (not at 03:45, before the backup), at most `NOTES_PASS_EPISODES` (100)
+notes a pass, under the subscription's pause and the memory-import cap.
 
 - **Date** of the entry, first that matches: a `**YYYY-MM-DD**` or `**YYYY-MM-DD HH:MM**` in
   the body; frontmatter `date:`, `created:` or `day:`; `YYYY-MM-DD` (or `YYYY.MM.DD`) in the
@@ -345,19 +348,23 @@ from the rules (`namespaces`, else `notes_<folder in lower-case ASCII>`).
   characters are fed (`NOTES_MAX_CHARS`); the rest is cut without notice. An empty body is
   skipped.
 - Frontmatter is recognised only as `---` on the first line … `---` on its own line.
+- **Never another source's folder.** A listed folder that is, is inside, or holds the vault
+  folder of another source (Telegram, WhatsApp, Gmail, meetings, the calendar, the timeline, the
+  assistant's own chat, a connector's `vault:` store) is not fed, and Memory ▸ Notes says so
+  (`graphiti-feeder/notes_folders.py`, `scripts/sources.py other-folders`).
 
-**Watermark.** `notes-feeder-state.json`: per namespace, the **path** of every file fed. A fed
-file is never fed again: **text appended later is not picked up** (a `Daily` note fed at noon
-keeps only its morning), while renaming or moving a file feeds it again as a new episode.
+**Watermark.** `notes-feeder-state.json`: `files`, per path relative to the vault, the sha256 of
+the file as fed. A file is fed once, and **fed again when its content changes** (a `Daily` note
+fed in the morning is fed again with the evening's text; the earlier episode stays). A file
+changed in the last hour (`NOTES_QUIET_S`) waits for a later run. Renaming or moving a file feeds
+it again as a new episode. A run stopped by `--max-episodes` or by the subscription's pause saves
+what it fed; the next run goes on from there.
 
 **Parser notes.**
-- No job in `config/jobs.toml` runs the notes feeder; it is run by hand
-  (`scripts/stack run --rm notes-feeder --folders Daily,Diary --dry-run`).
-- The example rules feed `Diary` only: captured notes in `Daily/` are not fed unless you add
-  the folder to `default_folders` or pass `--folders`.
-- `graph-tools/ask.py` searches "the user's own writing" in a fixed list of folder names
-  (`DIARY_DIRS`), which includes `Daily` but not `Diary`. A folder outside that list is still
-  found by full-text search.
+- A run by hand goes through the wrapper (`./notes-incremental.sh --dry-run`): the feeder sends
+  nothing unless it is told which folders other sources feed (`NOTES_OTHER_FOLDERS`).
+- `graph-tools/ask.py` searches "the user's own writing" in the `own_writing_folders`. A folder
+  outside that list is still found by full-text search.
 
 **Read-only.** Nothing regenerates these notes. The assistant can write here (`capture`,
 `vault-fs`); `scripts/vault-snapshot.sh` keeps hourly snapshots.

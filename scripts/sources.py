@@ -21,7 +21,7 @@ What each setting does, and the jobs that honour it:
 
     memory    false: nothing new goes into memory from this source (what is there stays). The feeders check it
               before every pass (feeder-guard.sh source_on): telegram-incremental, whatsapp-graph, the feed step
-              of gmail-incremental, meetings-incremental, maps-graph, connectors-feed. A connector's source
+              of gmail-incremental, meetings-incremental, notes-incremental, maps-graph, connectors-feed. A connector's source
               (`cx-<id>`, or the one its description names) is off until the owner turns it on: fetching is not
               importing.
     since     YYYY-MM-DD: only days from then on are fed (the Telegram and WhatsApp feeders' --since; the memory
@@ -37,11 +37,14 @@ What each setting does, and the jobs that honour it:
     sources.py tick                           do the waiting requests; rewrite status.json when it is old
     sources.py status [--write]               print (and write) status.json
     sources.py remove ID                      one removal request (started by `tick`, as its own process)
+    sources.py other-folders SOURCE           {vault folder: source} of every other source, as JSON (the notes
+                                              feeder never feeds these)
 
 Stdlib only: the feeder wrappers run it on the host, the scheduler in its container.
 """
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import fcntl
 import glob
@@ -749,15 +752,63 @@ def gmail_backup(s, cache: dict) -> dict:
     return {"accounts": accounts, "scope": scope}
 
 
+GRAPH_CATALOG = ROOT / "graph-tools" / "graphs_api.py"     # its LEGACY_CATALOG: each source's vault folder
+
+
+def _catalog_vaults() -> dict[str, str]:
+    """{vault folder: source} of the sources graph-tools' health catalog names a folder for (LEGACY_CATALOG `vault`:
+    the folder each source's export writes). Read from the file, not imported: graph-tools needs libraries the host
+    may not have."""
+    tree = ast.parse(GRAPH_CATALOG.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "LEGACY_CATALOG" for t in node.targets):
+            return {e["vault"]: e["id"] for e in ast.literal_eval(node.value) if e.get("vault")}
+    raise ValueError("the sources' folders could not be found in graph-tools")
+
+
+def other_folders(source: str) -> dict[str, str]:
+    """{vault folder: source} of every source but `source` that has a folder in the vault: the health catalog's
+    (Telegram, WhatsApp, Gmail, meetings, calendar, the timeline), every description's store at vault:<folder>, and
+    the assistant's own chat (config/rules/own_chat.json vault_dirs). The notes feeder refuses these
+    (graphiti-feeder/notes_folders.py). Raises when any of them cannot be read: then nothing is known to be safe."""
+    import connectors_registry as cr
+    import extension_gen
+    import instance_settings
+    out = {f: sid for f, sid in _catalog_vaults().items() if sid != source}
+    for d in cr.catalogue(cr.Roots()).extensions:
+        sid = extension_gen.memory_source(d) or d["id"]
+        for st in d.get("stores", []) if sid != source else []:
+            at = st.get("at")
+            if isinstance(at, str) and at.startswith("vault:"):
+                out.setdefault(at[len("vault:"):], sid)
+    for f in instance_settings.rules("own_chat").get("vault_dirs") or []:
+        if isinstance(f, str) and f.strip("/ "):
+            out.setdefault(f.strip("/ "), "assistant")
+    return out
+
+
 def notes_scope(s) -> list[dict]:
+    """The folders the notes feeder feeds (graphiti-feeder/notes_folders.py: the own-writing folders of
+    config/rules/notes_folders.json, less any another source feeds), and the ones it refuses, with why."""
     try:
         import instance_settings
         rules = instance_settings.rules("notes_folders")
     except Exception:  # noqa: BLE001
         rules = {}
-    folders = list(rules.get("default_folders") or [])
-    return [{"id": "folders", "label": "Folders fed into memory", "value": f"{len(folders)}", "items": folders,
-             "rule": "Notes go into memory only when you start a notes import, from these folders."}] if folders else []
+    sys.path.insert(0, str(ROOT / "graphiti-feeder"))
+    import notes_folders
+    try:
+        others = other_folders("notes")
+    except Exception:  # noqa: BLE001 - the feeder sends nothing then either; the folders are still shown
+        others = {}
+    fed, refused = notes_folders.select(notes_folders.own_writing(rules), others)
+    out = [{"id": "folders", "label": "Folders fed into memory", "value": f"{len(fed)}", "items": fed,
+            "rule": "Your diary and notes are added to memory every few hours, from these folders."}] if fed else []
+    if refused:
+        out.append({"id": "refused", "label": "Not fed", "value": f"{len(refused)}",
+                    "items": [f"{f}: {why}" for f, why in refused],
+                    "rule": "A folder another source already feeds is not fed again as your own writing."})
+    return out
 
 
 def location_scope(s) -> list[dict]:
@@ -1253,6 +1304,9 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 2 and argv[0] == "remove":
         return remove(argv[1])
+    if len(argv) == 2 and argv[0] == "other-folders":
+        print(json.dumps(other_folders(argv[1]), ensure_ascii=False, sort_keys=True))
+        return 0
     print(__doc__.split("\n\n")[-2], file=sys.stderr)
     return 2
 

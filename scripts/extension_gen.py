@@ -147,14 +147,17 @@ def _feeder_job(d: dict, run_id: str | None) -> str | None:
 
 def sources(cat) -> dict[str, dict]:
     """{source: entry} in scripts/sources.py LEGACY_SPEC's shape (§4.6): memory {job, lock?, prefixes|namespaces,
-    state, assistant?, since?, priority?, exact?} and, for an engine connector with a unit of its own, backup {job,
-    schedule, unit}. job None: fed by hand. The description's own `backup` is the off-server backup (§9), not this."""
+    state, assistant?, since?, priority?, exact?} (a feeder run's lock is .<its job>.lock in the checkout, which its
+    wrapper holds while it feeds, as notes-incremental.sh does) and, for an engine connector with a unit of its own,
+    backup {job, schedule, unit}. job None: fed by hand. The description's own `backup` is the off-server backup (§9), not this."""
     out: dict[str, dict] = {}
     for d, m in _sourced(cat):
         if _engine(d):
             mem = _connector_memory(d)
         else:
             mem = {"job": _feeder_job(d, m.get("feeder"))}
+            if mem["job"]:
+                mem["lock"] = f".{mem['job']}.lock"     # its feeder's lock in the checkout, held while it feeds
             for key in ("prefixes", "namespaces", "state"):
                 if m.get(key):
                     mem[key] = tuple(m[key])

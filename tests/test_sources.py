@@ -92,7 +92,7 @@ def test_check_request():
     assert sources.check_request(ok) is None
     assert sources.check_request({**ok, "id": "../x"})
     assert sources.check_request({**ok, "source": "meetings"})               # no backup job
-    assert sources.check_request({**ok, "source": "notes", "action": "feed-now"})   # fed by hand
+    assert sources.check_request({**ok, "source": "other", "action": "feed-now"})   # nothing feeds it
     assert sources.check_request({**ok, "source": "slack", "action": "remove"})     # not in memory
     rm = {"id": "b" * 16, "source": "other", "action": "remove"}
     assert sources.check_request(rm)                                         # names nothing

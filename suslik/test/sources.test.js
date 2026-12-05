@@ -208,7 +208,7 @@ test('actions are queued for the host; a removal switches feeding off first and 
   const post = (id, action, payload = {}) => app.inject({ method: 'POST', url: `/api/v1/memory/sources/${id}/${action}`, headers: owner, payload });
   assert.equal((await post('telegram', 'explode')).statusCode, 404);
   assert.equal((await post('meetings', 'backup-now')).statusCode, 400);
-  assert.equal((await post('notes', 'feed-now')).statusCode, 400);
+  assert.equal((await post('other', 'feed-now')).statusCode, 400);
   let r = await post('telegram', 'backup-now');
   assert.equal(r.statusCode, 200, r.body);
   const reqs = () => fs.readdirSync(path.join(d, 'requests')).map((f) => JSON.parse(fs.readFileSync(path.join(d, 'requests', f), 'utf8')));

@@ -1,5 +1,5 @@
 {
-  "_about": "Vault folders of the owner's own notes for graphiti-feeder/notes_feeder.py. default_folders are fed when --folders is not given; namespaces maps a folder name to its graph namespace (ASCII only: [A-Za-z0-9_-]). Unlisted folders get notes_<slug>. own_writing_folders are the folders graph-tools reads as the owner's own writing (default: default_folders).",
+  "_about": "Vault folders of the owner's own notes for graphiti-feeder/notes_feeder.py. default_folders and own_writing_folders together are fed every few hours (notes-incremental.sh; a folder another source feeds is never fed); namespaces maps a folder name to its graph namespace (ASCII only: [A-Za-z0-9_-]). Unlisted folders get notes_<slug>. own_writing_folders are also the folders graph-tools reads as the owner's own writing (default: default_folders).",
   "default_folders": [
     "Diary"
   ],

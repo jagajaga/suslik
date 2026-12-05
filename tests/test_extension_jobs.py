@@ -237,13 +237,14 @@ def test_load_all_is_the_manifest_and_the_generated_jobs(tmp_path, fixture_catal
            ["solo", "telegram-backup", "telegram-incremental", "mailco-token-check"]
 
 
-def test_production_descriptions_generate_no_jobs_today():
-    """The checkout's own connectors/ directories have no runs yet, so nothing changes on any installation; the
-    fixture tree is only ever read by tests."""
+def test_production_descriptions_generate_only_the_notes_feed():
+    """The checkout's own connectors/ directories have one scheduled run: the vault's notes feed (notes-incremental),
+    a platform part's, so it runs on every installation; the fixture tree is only ever read by tests."""
     cat = r.catalogue(r.Roots())
     assert cat.refused == []
-    assert g.jobs(cat, taken=frozenset(jobs.load()), strict=True) == {}      # strict: any refusal fails here
-    assert jobs.load_all() == jobs.load()
+    made = g.jobs(cat, taken=frozenset(jobs.load()), strict=True)      # strict: any refusal fails here
+    assert list(made) == ["notes-incremental"] and made["notes-incremental"].module == "ext:vault"
+    assert jobs.load_all() == {**jobs.load(), **made}
 
 
 def test_connectors_job_runs_one_command():

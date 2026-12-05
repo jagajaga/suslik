@@ -1,10 +1,10 @@
 {
   "notes": {
     "memory": {
-      "feed": false
+      "feed": true
     },
     "notes": [
-      "Notes go into memory only when you start a notes import, so there is no schedule to switch."
+      "Your diary and notes are added to memory every few hours."
     ]
   },
   "garmin": {

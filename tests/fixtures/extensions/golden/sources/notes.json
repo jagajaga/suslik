@@ -1,7 +1,8 @@
 {
   "spec": {
     "memory": {
-      "job": null,
+      "job": "notes-incremental",
+      "lock": ".notes-incremental.lock",
       "prefixes": [
         "notes_"
       ],
@@ -12,10 +13,10 @@
   },
   "view": {
     "memory": {
-      "feed": false
+      "feed": true
     },
     "notes": [
-      "Notes go into memory only when you start a notes import, so there is no schedule to switch."
+      "Your diary and notes are added to memory every few hours."
     ]
   },
   "health": {
@@ -26,7 +27,7 @@
       "notes"
     ],
     "vault": null,
-    "how": "Added to memory only when you start a notes import; nothing does it on a schedule.",
+    "how": "Your diary and notes are added to memory every few hours.",
     "days": null
   },
   "bucket": {

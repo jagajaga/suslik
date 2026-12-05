@@ -67,6 +67,7 @@
   "telegram-incremental",
   "gmail-incremental",
   "meetings-incremental",
+  "notes-incremental",
   "link-people"
  ],
  "writer_units": [
