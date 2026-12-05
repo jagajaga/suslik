@@ -18,6 +18,7 @@ All examples are synthetic: the owner is "Alex Example" (`OWNER_NAME`), contacts
 | [Calendar](#calendar) | `Calendar/<YYYY>/` | `scripts/calendar-export.py` | nothing (a JSON sidecar is used instead) |
 | [Diary and captured notes](#diary-and-captured-notes) | `Daily/`, your own folders | you; `openclaw/skills/capture/capture.py` | `graphiti-feeder/notes_feeder.py` |
 | [People](#people) | `People/` | `openclaw/skills/people-registry/people_notes.py` and you | not fed; it is a view of the people registry |
+| [Memory summaries](#memory-summaries) | `Memory Summaries/` (`MEMORY_SUMMARY_DIR`) | `scripts/memory_consolidate.py` | not fed; indexed as summaries, never as records |
 | [Real Meetings](#real-meetings) | `Real Meetings/<YYYY-MM-DD>/` | the meeting-sync service | `graphiti-feeder/meetings_feeder.py` |
 
 Every `.md` file anywhere in the vault is also read by full-text search
@@ -420,6 +421,24 @@ person), not a file in the vault. **What breaks:** frontmatter that does not sta
 with `---`; two notes carrying the same `person_id`; a note for someone the registry does not
 know yet (it stays unadopted until they appear in Telegram, a meeting, the calendar or your
 contacts).
+
+## Memory summaries
+
+**Path.** `Memory Summaries/Timeline.md` (the owner) and `Memory Summaries/People/<Name>.md` (the people he deals
+with most); the folder is `MEMORY_SUMMARY_DIR`. Written by the consolidation job (`memory-consolidate.sh`,
+docs/MEMORY.md). A note is rebuilt from the job's state only while it is the one the job wrote
+(`scripts/owned_notes.py`). A note you edit is left as you made it, and is written afresh once you delete it.
+
+**Format.** Frontmatter `derived: true`, `subject: owner` or `person:<id>`, `generated: YYYY-MM-DD`,
+`statements: N`. Then one `## YYYY` section per year, newest first, and one line per statement:
+
+    - **2016-02** Moved to Brenwal. ([[Telegram/Ada Sample/2016|2016-03-04]]; [[Diary/2016-06-10|2016-06-10]])
+
+Each link is a record the statement rests on (vault path without `.md`, and its day). A statement that rests on a
+graph fact whose record was not found names the fact's episode instead (`memory: <episode>, <day>`).
+
+**Readers.** The raw-text index indexes the folder; `ask` marks its passages as summaries, not records. The
+consolidation job never uses it as evidence. No feeder sends it to the graph.
 
 ## Real Meetings
 

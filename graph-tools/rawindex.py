@@ -264,15 +264,29 @@ class RawIndex:
         finally:
             con.close()
 
-    def search(self, queries: list[str], years=(), days=(), limit: int = 10, per_query: int = 30) -> list[dict]:
+    def search(self, queries: list[str], years=(), days=(), limit: int = 10, per_query: int = 30,
+               only_years=(), skip_prefixes=()) -> list[dict]:
         """The units that best match any of `queries` (each a few words; all of its words must occur, then any),
-        fused by reciprocal rank; units on the asked days or in the asked years rank higher.
+        fused by reciprocal rank; units on the asked days or in the asked years rank higher. `only_years` keeps
+        units dated in those years alone, and `skip_prefixes` leaves out vault paths that start with one of them
+        (both inside the query, so they do not use up `per_query`).
         -> [{"path", "day", "body", "score"}]"""
         con = self._connect_ro()
         if con is None:
             return []
         years = {str(y) for y in years}
         days = {str(d) for d in days}
+        only = sorted({str(y) for y in only_years})
+        skips = [str(p) for p in skip_prefixes if str(p)]
+        where, extra = "", []
+        if only:
+            where += f" AND substr(chunks.day, 1, 4) IN ({','.join('?' * len(only))})"
+            extra += only
+        for p in skips:
+            where += " AND substr(chunks.path, 1, ?) != ?"
+            extra += [len(p), p]
+        sql = (f"SELECT docs.rowid FROM docs JOIN chunks ON chunks.id = docs.rowid WHERE docs MATCH ?{where} "
+               "ORDER BY docs.rank LIMIT ?") if where else "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?"
         fused: dict[int, list] = {}
         try:
             def vocab_of(low):
@@ -290,8 +304,7 @@ class RawIndex:
                     exprs.append((" OR ".join(toks), 0.4))
                 for expr, weight in exprs:
                     try:
-                        rows = con.execute("SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?",
-                                           (expr, per_query)).fetchall()
+                        rows = con.execute(sql, (expr, *extra, per_query)).fetchall()
                     except sqlite3.Error:
                         continue
                     for rank, (rid,) in enumerate(rows):

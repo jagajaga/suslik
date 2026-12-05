@@ -7,7 +7,7 @@ WORKDIR /app
 # is not listed (requirements.in -> requirements.txt with `make lock`).
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
-COPY engine.py network.py evidence.py graph_view.py graph_view.html graphs_api.py described-health.json server.py context_reflex.py vault_search.py people_link.py link_people.py ask.py lexicon.py rawindex.py identity.py ./
+COPY engine.py network.py evidence.py graph_view.py graph_view.html graphs_api.py described-health.json server.py context_reflex.py vault_search.py people_link.py link_people.py ask.py lexicon.py rawindex.py identity.py memory_evidence.py ./
 
 # The raw-text index (rawindex.py) lives in its own named volume, mounted here: a derived, rebuildable copy of the
 # vault's text, so it is private (0700, the service's user only) and is not backed up.

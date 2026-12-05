@@ -59,6 +59,8 @@ SKIP_DIRS = tuple(d.strip() for d in (
 # Folders of the owner's own writing: config/rules/notes_folders.json.
 _NOTES = settings.rules("notes_folders")
 DIARY_DIRS = tuple(_NOTES.get("own_writing_folders") or _NOTES.get("default_folders") or ())
+# The consolidation job's notes (scripts/memory_consolidate.py): summaries written from the records, shown as such.
+SUMMARY_DIR = (os.environ.get("MEMORY_SUMMARY_DIR") or settings.get("MEMORY_SUMMARY_DIR") or "Memory Summaries").strip("/ ")
 MAX_PACK = 20000          # chars: the whole evidence pack
 PASSAGES = 10              # raw passages first in the pack
 PASSAGE_CHARS = 900       # chars of one passage (a window around its first matching word)
@@ -1234,7 +1236,9 @@ class Asker:
         for h in hits:
             body = _rawindex.excerpt(h["body"], words, PASSAGE_CHARS)
             head, _, rest = body.partition("\n")
-            out.append(f"▸ [{h['path']}] {h['day'] or 'undated'}")
+            kind = " · summary written from his records, not a record: cite the records its lines link to" \
+                if h["path"].startswith(SUMMARY_DIR + "/") else ""
+            out.append(f"▸ [{h['path']}] {h['day'] or 'undated'}{kind}")
             out += ["    " + ln for ln in rest.splitlines() if ln.strip()]
         return out
 

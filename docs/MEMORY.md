@@ -62,6 +62,45 @@ The raw-text index needs no switch. graph-tools reads the whole vault at start (
 every 10 minutes (`RAW_INDEX_EVERY_S`), only the files that changed. The assistant's own chat folders
 (`config/rules/own_chat.json`) are never indexed.
 
+## Timeline and profiles
+
+Facts and passages are scattered over thousands of chats and years. A daily job (`memory-consolidate.sh`, 08:20)
+gathers them into two kinds of notes in the vault's `Memory Summaries/` folder (docs/VAULT_FORMAT.md):
+
+- **`Timeline.md`**: the owner's life, one section per year: where he lived and worked, moves, trips, official
+  matters, relationships, decisions and events;
+- **`People/<Name>.md`**: the same for each of the `MEMORY_CONSOLIDATE_PEOPLE` (30) people the graph knows most
+  about.
+
+How it works, per unit (one subject in one year):
+
+1. **Evidence, no AI** (`graph-tools/memory_evidence.py`, in the graph-tools image). The subject is the owner's
+   `canonical_id` or a person's (see "One identity across sources"), so facts from every chat count. The unit gets
+   the facts on that subject dated in that year, with their episodes, and the raw records they came from: for each
+   fact, the index unit of its episode's day that matches its words. It also gets the records that name the
+   subject (a person's registry names) or what the owner's year is about.
+2. **Writing** (`scripts/memory_consolidate.py`). The graph's model writes dated statements in the owner's first
+   language, and each statement cites evidence ids. The code checks the answer and does not trust it. It drops a
+   statement that has no source, or cites an id that was not in its evidence, or is dated outside its year. Each
+   kept statement links to its records (vault path and day). When sources disagree, both versions stay, each with
+   its sources.
+
+The job is resumable and stays inside the caps:
+
+- A unit is saved the moment it is written.
+- A unit is asked again only when its facts change, or after `MEMORY_CONSOLIDATE_REFRESH_DAYS` (90).
+- A run writes at most `MEMORY_CONSOLIDATE_PASS_UNITS` (8) units: the owner first, newest year first.
+- On a Claude subscription its calls count toward the feeders' share (`SUBSCRIPTION_FEEDER_SHARE_7D`). The run
+  stops when the cap pauses the feeders and goes on after the reset.
+
+`MEMORY_CONSOLIDATE=0` turns it off. The state (`$MYBOT_STATE_DIR/memory-consolidate/state.json`) is private
+(0600). The evidence passes through a 0600 temporary file that is removed after the run. A note is replaced only
+while it is the one the job wrote (`scripts/owned_notes.py`). If the owner edits a note, it stays as he left it
+until he deletes it.
+
+The notes are summaries, not records. `ask` shows their passages as such, and the bot cites the records they link
+to. The job never reads its own notes as evidence.
+
 ## Writing to memory
 
 The assistant saves a fact only together with its source, either the owner's message or a record. It asks first,
@@ -71,6 +110,8 @@ plans or relationships. These rules are in `openclaw/skills/suslik-memory/SKILL.
 ## Cost
 
 - **The index and `ask`:** no AI calls. The index is SQLite inside graph-tools.
+- **Timeline and profiles:** one call per (subject, year) unit whose facts changed, at most 8 a day by default, on
+  the graph's model and inside the feeders' share.
 - **The feeders:** they extract with the model the install configures (`GRAPH_LLM_PROVIDER` / `GRAPH_LLM_MODEL`).
   On a Claude subscription they share the owner's weekly limit up to `SUBSCRIPTION_FEEDER_SHARE_7D`, then pause
   until the week resets (`graphiti-feeder/subscription_cap.py`).

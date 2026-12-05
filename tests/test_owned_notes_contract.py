@@ -97,7 +97,36 @@ class TelegramExtraAccount(Telegram):
         self.ledger = str(tmp / "accounts" / "work" / "data" / "owned-notes.json")
 
 
-DRIVERS = [WhatsApp, Telegram, TelegramExtraAccount]
+class Consolidation:
+    """The memory consolidation job's summaries (scripts/memory_consolidate.py): one note per subject, rebuilt from its
+    state. Here a chat is a person and its texts their statements; the note path is <root>/<chat>/<chat>.md as the
+    contract's checks expect (the job's own layout is <dir>/People/<Name>.md, the same writer)."""
+    name = "consolidation"
+    sources = ("scripts/memory_consolidate.py",)
+
+    def __init__(self, tmp, monkeypatch):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        self.mc = _load("scripts/memory_consolidate.py", "memory_consolidate_contract")
+        self.vault = tmp / "vault"
+        self.root = self.vault / "Memory Summaries"
+        self.state = tmp / "data" / "memory-consolidate" / "state.json"
+        monkeypatch.setattr(self.mc, "note_path", lambda subject, title: f"Memory Summaries/{title}/{title}.md")
+        self.st = {"version": 1, "units": {}, "titles": {}}
+
+    def run(self, chat, texts, split=False):
+        subject = f"person:{chat}"
+        self.st["titles"][subject] = chat
+        self.st["units"][f"{subject}/2020"] = {"facts_hash": str(len(texts)), "statements": [
+            {"date": "2020", "text": t, "records": [{"path": "Telegram/x.md", "day": "2020-03-12"}], "facts": []}
+            for t in texts]}
+        self.mc.render_all(self.st, self.vault, "2026-12-05", state=self.state)
+        return [self.root / chat / f"{chat}.md"]
+
+    def stale(self, chat):
+        return None                                   # it never deletes a note
+
+
+DRIVERS = [WhatsApp, Telegram, TelegramExtraAccount, Consolidation]
 
 
 def test_telegram_accounts_never_touch_each_others_notes(tmp_path, monkeypatch):

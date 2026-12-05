@@ -237,13 +237,15 @@ def test_load_all_is_the_manifest_and_the_generated_jobs(tmp_path, fixture_catal
            ["solo", "telegram-backup", "telegram-incremental", "mailco-token-check"]
 
 
-def test_production_descriptions_generate_only_the_notes_feed():
-    """The checkout's own connectors/ directories have one scheduled run: the vault's notes feed (notes-incremental),
-    a platform part's, so it runs on every installation; the fixture tree is only ever read by tests."""
+def test_production_descriptions_generate_only_the_platform_runs():
+    """The checkout's own connectors/ directories have two scheduled runs, both platform parts', so they run on every
+    installation: the vault's notes feed (notes-incremental) and the memory graph's consolidation (memory-consolidate);
+    the fixture tree is only ever read by tests."""
     cat = r.catalogue(r.Roots())
     assert cat.refused == []
     made = g.jobs(cat, taken=frozenset(jobs.load()), strict=True)      # strict: any refusal fails here
-    assert list(made) == ["notes-incremental"] and made["notes-incremental"].module == "ext:vault"
+    assert sorted(made) == ["memory-consolidate", "notes-incremental"]
+    assert made["notes-incremental"].module == "ext:vault" and made["memory-consolidate"].module == "ext:graph"
     assert jobs.load_all() == {**jobs.load(), **made}
 
 

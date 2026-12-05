@@ -126,3 +126,18 @@ def test_excerpt_keeps_the_header_and_centres_on_the_match():
     body = "Hdr · 2016-01-01\n" + "\n".join(f"line {i}" for i in range(400)) + "\nthe needle here\n"
     ex = R.excerpt(body, ["needle"], 200)
     assert ex.startswith("Hdr · 2016-01-01\n") and "needle" in ex and len(ex) < 300
+
+
+def test_only_years_keeps_units_of_those_years_alone(index):
+    hits = index.search(["przeprowadzka Brenwal", "sailing licence"], only_years={2017}, limit=10)
+    assert hits and {h["day"][:4] for h in hits} == {"2017"}
+    assert {h["day"][:4] for h in index.search(["przeprowadzka Brenwal", "sailing licence"], limit=10)} >= {"2015", "2016", "2017"}
+
+
+def test_skip_prefixes_leave_out_a_folder(index, vault):
+    (vault / "Memory Summaries").mkdir()
+    (vault / "Memory Summaries" / "Timeline.md").write_text("## 2016\n- Przeprowadzka: Brenwal.\n", encoding="utf-8")
+    index.update()
+    assert any(h["path"].startswith("Memory Summaries/") for h in index.search(["Brenwal"], limit=10))
+    hits = index.search(["Brenwal"], limit=10, skip_prefixes=("Memory Summaries/",))
+    assert hits and not any(h["path"].startswith("Memory Summaries/") for h in hits)

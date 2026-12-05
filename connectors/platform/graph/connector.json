@@ -4,6 +4,8 @@
   "icon": {"sf": "point.3.connected.trianglepath.dotted", "material": "hub"},
   "memory": {"source": "other", "exact": true,
              "notes": ["Merging into a source is not offered: moving this data into a source would change what Suslik finds for each chat."]},
+  "runs": [{"id": "consolidate", "job": "memory-consolidate", "run": ["./memory-consolidate.sh"],
+            "schedule": {"cron": ["20 8 * * *"]}, "timeout": "3h", "jitter": "10m", "catch_up": true}],
   "stores": [{"name": "memgraph", "what": "The memory graph, copied from a consistent snapshot", "at": "data:memgraph"}],
   "backup": {"stores": ["memgraph"], "consistency": "snapshot", "schedule": "daily",
              "quiesce": {"jobs": ["telegram-incremental", "gmail-incremental", "meetings-incremental", "notes-incremental",
