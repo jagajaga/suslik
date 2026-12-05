@@ -84,7 +84,7 @@ def test_the_job_runs_on_the_host_whatever_modules_are_on():
 
 def test_the_location_source_settings():
     mine = sources.static_spec()["location"]
-    assert mine == {"memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
+    assert mine == {"unit": "day", "memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
                                "state": ("maps-feeder-state.json",)}}
     assert "backup" not in mine
 

@@ -79,27 +79,32 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #   backup.job      the job that backs it up or syncs it; schedule: shown when the manifest does not have it
 LEGACY_SPEC: dict[str, dict] = {
     "telegram": {
+        "label": "Telegram", "unit": "conversation",
         "memory": {"job": "telegram-incremental", "lock": ".incremental.lock", "prefixes": ("tg_", "tgchat_"),
                    "assistant": True, "state": ("feeder-state.json",), "since": True, "priority": True},
         "backup": {"job": "telegram-backup"},
     },
     "whatsapp": {
+        "label": "WhatsApp", "unit": "conversation",
         "memory": {"job": "whatsapp-graph", "lock": ".whatsapp-graph.lock", "prefixes": ("wa_", "wachat_"),
                    "state": ("whatsapp-feeder-state.json",), "since": True, "priority": True},
         "backup": {"job": "whatsapp-import"},
     },
     "gmail": {
+        "label": "Gmail", "unit": "email thread",
         "memory": {"job": "gmail-incremental", "lock": ".gmail-incremental.lock", "prefixes": ("gmail_",),
                    "state": ("gmail-feeder-state.json", "gmail-feeder-state-shard-*.json"), "priority": True},
         "backup": {"job": "gmail-incremental"},
     },
     "meetings": {
+        "unit": "meeting",
         "memory": {"job": "meetings-incremental", "lock": ".meetings-incremental.lock", "namespaces": ("meetings",),
                    "state": ("meetings-feeder-state.json",)},
     },
     "calendar": {"backup": {"job": "calendar-export"}},
     "contacts": {"backup": {"job": "google-contacts"}},
     "location": {
+        "unit": "day",
         "memory": {"job": "maps-graph", "lock": ".maps-graph.lock", "namespaces": ("location",),
                    "state": ("maps-feeder-state.json",)},
     },
@@ -357,20 +362,41 @@ def held_back_by(source: str, cfg: dict[str, dict], progress: dict, now: float) 
     return None
 
 
+def log(msg: str) -> None:
+    """The job's own log (journal or the scheduler's log file): raw detail lives here, never in what the apps show."""
+    print(f"sources: {msg}", file=sys.stderr)
+
+
+def unit_of_source(sid: str) -> str:
+    """What one counted thing in memory is, in the apps' words (its spec's `unit`): a chat's day is a conversation; a
+    connector's entry is a day; anything else an item."""
+    sp = LEGACY_SPEC.get(sid) or {}
+    return sp.get("unit") or ("day" if sid.startswith("cx-") or sp.get("connector") else "item")
+
+
+def plain_end(result) -> str:
+    """Why a run failed, in the words the apps show (the raw result stays in the job's own log)."""
+    if result in ("timeout",):
+        return "It ran too long and was stopped."
+    if result in ("signal", "core-dump", "watchdog", "killed"):
+        return "It was stopped before it finished."
+    return "It stopped with an error."
+
+
 def allowed(kind: str, source: str, d: Path | None = None, now: float | None = None) -> tuple[bool, str]:
     cfg = settings(d)
     if source not in cfg:
         return True, ""
     c = cfg[source]
     if kind == "backup":
-        return (True, "") if c["backup"] else (False, f"{source}: the backup is paused in the app (Memory ▸ {source})")
+        return (True, "") if c["backup"] else (False, "The backup is paused: resume it first.")
     if not c["memory"]:
-        return False, f"{source}: feeding into memory is off in the app (Memory ▸ {source})"
+        return False, "Feeding into memory is off: turn it on first."
     if (spec()[source].get("memory") or {}).get("priority"):
         other = held_back_by(source, cfg, _progress(instance()), time.time() if now is None else now)
         if other:
-            return False, (f"{source}: waits for {other}, which has a higher priority in the app and still has "
-                           "history to import")
+            return False, (f"It waits for {(LEGACY_SPEC.get(other) or {}).get('label', other)}, which comes first and still has history to "
+                           "read in.")
     return True, ""
 
 
@@ -408,6 +434,58 @@ def schedule_text(job) -> str:
     return "daily at " + " and ".join(sorted(times))
 
 
+def _cron_field(v: str, top: int) -> list[int] | None:
+    """A cron field's values ("5", "1,5,17", "*/10", "*"), or None for a form not read here."""
+    if v == "*":
+        return list(range(top))
+    if v.startswith("*/") and v[2:].isdigit() and int(v[2:]) > 0:
+        return list(range(0, top, int(v[2:])))
+    parts = v.split(",")
+    if all(x.isdigit() and int(x) < top for x in parts):
+        return sorted({int(x) for x in parts})
+    return None
+
+
+def schedule_plan(job, tz, now: float) -> dict | None:
+    """A job's schedule for the apps to show in their own time zone: {"every": seconds} for an interval (or a cron
+    that runs every hour or more often), {"daily": [epoch, …]} for its run times over the next 24 hours, sorted; None
+    when unknown or not daily (weekly lines). `tz`: the zone its cron lines are read in."""
+    if job is None:
+        return None
+    if job.every:
+        return {"every": int(job.every)}
+    base = dt.datetime.fromtimestamp(now, tz)
+    times: set[int] = set()
+    for line in job.cron:
+        f = line.split()
+        if len(f) != 5 or f[2:] != ["*", "*", "*"]:
+            return None
+        mins, hours = _cron_field(f[0], 60), _cron_field(f[1], 24)
+        if mins is None or hours is None:
+            return None
+        if len(hours) == 24:
+            gaps = [b - a for a, b in zip(mins, mins[1:] + [mins[0] + 60])]
+            return {"every": 60 * min(gaps)}
+        for h in hours:
+            for m in mins:
+                at = base.replace(hour=h, minute=m, second=0, microsecond=0)
+                if at.timestamp() <= now:
+                    at = (at.replace(tzinfo=None) + dt.timedelta(days=1)).replace(tzinfo=tz)
+                times.add(int(at.timestamp()))
+    return {"daily": sorted(times)} if times else None
+
+
+def schedule_zone(s: dict[str, str]):
+    """The zone a job's cron lines are read in: OWNER_TZ for the scheduler; the host's own for systemd timers."""
+    from zoneinfo import ZoneInfo
+    if systemd_host():
+        return dt.datetime.now().astimezone().tzinfo
+    try:
+        return ZoneInfo(s.get("OWNER_TZ") or "UTC")
+    except (ValueError, KeyError):
+        return ZoneInfo("UTC")
+
+
 def systemd_host() -> bool:
     return shutil.which("systemctl") is not None and not os.environ.get("SCHEDULER")
 
@@ -440,15 +518,15 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
         running = p.get("ActiveState") in ("activating", "active", "reloading") and (end is None or (start or 0) > end)
         ok = p.get("Result") == "success" and p.get("ExecMainStatus", "0") == "0"
         return {"at": end or start, "ok": ok or running, "running": running,
-                "message": "" if ok or running else f"ended with {p.get('Result')} (status {p.get('ExecMainStatus')})"}
+                "message": "" if ok or running else plain_end(p.get("Result"))}
     st = _load_json(Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / f"{name}.json")
     if not isinstance(st, dict) or not (st.get("last_end") or st.get("last_start")):
         return None
     ok = st.get("result") in (None, "success")
     if st.get("result") == "interrupted":       # a server update cut it off (stack/scheduler/scheduler.py)
-        message = "was cut off by a server update" + ("; it starts again by itself" if st.get("retry_at") else "")
+        message = "A server update cut it off" + ("; it starts again by itself." if st.get("retry_at") else ".")
     else:
-        message = "" if ok else f"ended with {st.get('result')} (status {st.get('status')})"
+        message = "" if ok else plain_end(st.get("result"))
     return {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": bool(st.get("running")),
             "message": message}
 
@@ -509,7 +587,11 @@ def telegram_backup_run(s) -> dict | None:
     fatal = next((ln.strip() for ln in last.splitlines() if "FATAL" in ln), "")
     failed_export = "backup.sh reported errors" in last
     ok = done and not fatal
-    msg = fatal or ("the export reported errors" if failed_export else "" if ok or running else "did not finish")
+    if fatal:       # the raw line stays in the log: it can name chats, and it is not words for the apps
+        msg = ("Telegram signed this server out: sign in again in Settings ▸ Connections." if "AUTH_KEY" in fatal
+               else "It stopped with an error.")
+    else:
+        msg = "Some chats could not be saved." if failed_export else "" if ok or running else "It did not finish."
     return {"at": int(os.path.getmtime(newest)), "ok": ok or running, "running": running, "message": msg[:200]}
 
 
@@ -692,13 +774,15 @@ def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | 
     jobs = manifest()
     cache = _load_json(d / ".cache.json", {}) or {}
     progress = _progress(s)
+    zone = schedule_zone(s)
     out = {}
     for sid, sp in spec(s).items():
         e: dict = {"settings": cfg[sid]}
         mem = sp.get("memory")
         if mem and mem.get("job"):
             job = jobs.get(mem["job"])
-            e["memory"] = {"job": mem["job"], "schedule": schedule_text(job), "last": last_run(mem["job"], job, s)}
+            e["memory"] = {"job": mem["job"], "schedule": schedule_text(job), "plan": schedule_plan(job, zone, now),
+                           "last": last_run(mem["job"], job, s)}
             if mem.get("priority") and cfg[sid]["memory"]:
                 other = held_back_by(sid, cfg, progress, now)
                 if other:
@@ -709,6 +793,7 @@ def status(s: dict[str, str] | None = None, d: Path | None = None, now: float | 
         if bk:
             job = jobs.get(bk["job"])
             e["backup"] = {"job": bk["job"], "schedule": schedule_text(job) or bk.get("schedule", ""),
+                           "plan": schedule_plan(job, zone, now),
                            "last": last_run(bk["job"], job, s)}
         if sid == "telegram":
             e["scope"], newest = telegram_scope(s)
@@ -767,36 +852,38 @@ def known_namespace(ns: str) -> bool:
 def check_request(r) -> str | None:
     """Why a request is refused, or None."""
     if not isinstance(r, dict) or not ID_RE.match(str(r.get("id", ""))):
-        return "not a request"
+        return "This request could not be read."
     sid, action = r.get("source"), r.get("action")
     sp_all = spec()
     if action == "remove" and r.get("namespaces") is not None and _Described.failed and not deleted_connector(r):
         # which namespaces the described sources hold is not known: a stray might be one of theirs
-        return "the described sources cannot be read now; nothing outside the named sources is removed"
+        return "Your sources could not be read just now, so nothing was removed. Try again later."
     if sid not in sp_all and deleted_connector(r) and action == "remove":
         return None                     # a deleted connector's memory: nothing left in the registry to look it up in
     if sid not in sp_all or action not in ACTIONS:
-        return "unknown source or action"
+        return "This source or action is not known here."
     sp = sp_all[sid]
     if action == "backup-now" and not sp.get("backup"):
-        return "this source has no backup"
+        return "This source has no backup."
     if action == "feed-now" and not (sp.get("memory") or {}).get("job"):
-        return "this source is fed by hand"
+        return "This source goes into memory as it is written, so there is nothing to feed."
     if action == "remove":
         if not sp.get("memory"):
-            return "this source is not in memory"
+            return "This source is not in memory."
         if sid == "other":
             ns = r.get("namespaces")
             if not isinstance(ns, list) or not ns or len(ns) > 50 or not all(isinstance(n, str) and NS_RE.match(n) for n in ns):
-                return "name the namespaces to remove"
+                return "Choose what to remove."
             if any(known_namespace(n) for n in ns):
-                return "a namespace of a named source is removed from that source's own page"
+                return "This belongs to one of your sources: remove it from that source's own page."
     return None
 
 
-def result(d: Path, r: dict, state: str, message: str) -> None:
+def result(d: Path, r: dict, state: str, message: str, **extra) -> None:
+    """extra: `result` {count, unit} for a finished run, `reason` for a failed one (docs/API.md "Memory sources")."""
     _save_json(d / "results" / f"{r['id']}.json", {"id": r["id"], "source": r.get("source"), "action": r.get("action"),
-                                                   "state": state, "message": message[:300], "at": int(time.time())})
+                                                   "state": state, "message": message[:300], "at": int(time.time()),
+                                                   **extra})
 
 
 def tick(s=None, d=None) -> int:
@@ -962,21 +1049,28 @@ def remove(rid: str, s=None, d=None) -> int:
             prefixes, exact = (), tuple(r["namespaces"])
         lock = mem.get("lock")
         if lock:
-            result(d, r, "running", "waiting for its feeder to finish")
+            result(d, r, "running", "Waiting for its current run to finish.")
             with _locked(ROOT / lock, wait=REMOVE_LOCK_WAIT_S):
-                result(d, r, "running", "removing")
+                result(d, r, "running", "Removing.")
                 n = delete_namespaces(s, prefixes, exact)
                 moved = move_state_aside(s, mem.get("state") or ())
         else:
-            result(d, r, "running", "removing")
+            result(d, r, "running", "Removing.")
             n = delete_namespaces(s, prefixes, exact)
             moved = move_state_aside(s, mem.get("state") or ()) if sid != "other" else []
-        result(d, r, "done", f"{n:,} episode{'' if n == 1 else 's'} removed" + ("; its backup is kept, turn memory back on to feed it again"
-                                                           if sid != "other" and not gone else "") + (f" (state moved aside: {len(moved)} file(s))" if moved else ""))
+        if moved:
+            log(f"remove {rid}: {len(moved)} feeder state file(s) moved aside")
+        unit = unit_of_source(sid)
+        said = f"{n:,} {unit if n == 1 else unit + 's'} removed from memory" + (
+            "; the backup is kept, so turning memory back on feeds it again." if sid != "other" and not gone else ".")
+        result(d, r, "done", said, result={"count": n, "unit": unit})
     except TimeoutError:
-        result(d, r, "failed", "its feeder is still running after 3 hours; try again later")
+        why = "It is still running after 3 hours; try again later."
+        result(d, r, "failed", why, reason=why)
     except Exception as e:  # noqa: BLE001
-        result(d, r, "failed", str(e)[:300])
+        log(f"remove {rid}: {e}")
+        why = "Memory could not be changed just now; nothing was removed. Try again later."
+        result(d, r, "failed", why, reason=why)
     finally:
         try:
             (d / "running" / f"{rid}.json").unlink()
@@ -992,7 +1086,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[0] == "allowed" and argv[1] in ("memory", "backup"):
         ok, why = allowed(argv[1], argv[2])
         if why:
-            print(why)
+            print(f"{argv[2]}: {why}")   # a job log line: which source, then the words the apps show
         return 0 if ok else 1
     if len(argv) == 2 and argv[0] == "since":
         c = settings().get(argv[1])

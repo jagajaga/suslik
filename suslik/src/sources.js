@@ -31,22 +31,22 @@ const NS = /^[A-Za-z0-9_-]{1,120}$/;
 // (DESCRIBED below).
 export const LEGACY_SPEC = {
   telegram: {
-    memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'telegram',
-    notes: ['The schedule is fixed: memory is fed at 13:00, right after the 12:00 backup, so they run in order, and again at 17:00, 21:00, 1:00 and 5:00 to pick up what a cap held back.',
+    unit: 'conversation', memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'telegram',
+    notes: ['Memory is fed right after the daily backup, and a few more times a day to pick up what your cap held back.',
       'Backups are kept for good: they are what memory is fed from again.'],
   },
   whatsapp: {
-    memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'whatsapp',
+    unit: 'conversation', memory: { feed: true, since: true, priority: true }, backup: { word: 'backup' }, connection: 'whatsapp',
     notes: ['The backup reads your phone\'s WhatsApp backup on Google Drive: it is only as new as the phone\'s last backup.',
       'Backups are kept for good: they are what memory is fed from again.'],
   },
   gmail: {
-    memory: { feed: true, priority: true }, backup: { word: 'backup' }, connection: 'google',
+    unit: 'thread', memory: { feed: true, priority: true }, backup: { word: 'backup' }, connection: 'google',
     notes: ['No start date: the mail feeder cannot leave out older mail by date.',
-      'The filter is not changed here: a thread it left out by mistake is brought back on the server (unfilter.py).'],
+      'The mail filter itself is not changed here.'],
   },
   meetings: {
-    memory: { feed: true }, connection: 'meetings',
+    unit: 'meeting', memory: { feed: true }, connection: 'meetings',
     notes: ['No separate backup: recordings and their notes already live in your vault.'],
   },
   calendar: {
@@ -59,7 +59,7 @@ export const LEGACY_SPEC = {
       'Pausing the sync also stops new names reaching WhatsApp and meetings.'],
   },
   location: {
-    memory: { feed: true }, upload: 'timeline',
+    unit: 'day', memory: { feed: true }, upload: 'timeline',
     notes: ['New data comes from a Timeline export you send: Google no longer puts Timeline in Takeout.'],
   },
   slack: {
@@ -79,7 +79,60 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
 const isDay = (v) => typeof v === 'string' && DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 const day = (iso) => (typeof iso === 'string' && DATE.test(iso.slice(0, 10)) ? iso.slice(0, 10) : '');
 const ts = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t / 1000 : null; };
-const human = (iso) => { const t = new Date(`${day(iso)}T00:00:00Z`); return Number.isNaN(t.getTime()) ? day(iso) : `${t.getUTCDate()} ${t.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })}`; };
+// What one counted thing in memory is (its spec's `unit`; scripts/sources.py unit_of_source): a chat's day is a
+// conversation; a connector's entry is a day; anything else an item. The apps say it with their own plural words.
+export const unitOf = (id, spec) => spec?.unit || (isConnector(id, spec) ? 'day' : 'item');
+export const FEEDS = ['off', 'waiting', 'running', 'current', 'behind', 'failed', 'upload', 'on_save', 'direct'];
+
+/** A run-time plan ({every: s} | {daily: [epoch]}, scripts/sources.py schedule_plan) as of `now`: daily times that
+ * passed since the host wrote them roll on by whole days, so the list is always the next 24 hours. */
+export function planAt (plan, now) {
+  if (!plan || typeof plan !== 'object') return null;
+  if (Number.isFinite(plan.every) && plan.every > 0) return { every: Math.round(plan.every) };
+  if (!Array.isArray(plan.daily) || !plan.daily.length || !plan.daily.every(Number.isFinite)) return null;
+  const roll = (t) => (t > now ? t : t + Math.ceil((now - t + 1) / DAY) * DAY);
+  return { daily: plan.daily.map(roll).sort((a, b) => a - b) };
+}
+
+/** The one place a source's memory state is decided (docs/API.md "Memory sources", `state`): every app reads this,
+ * never the older fields. `s`: the shaped source (shape()); `host`: its status.json entry; `cat`: its graph catalog
+ * entry; `now`: epoch seconds; `checkedAt`: when the graph was counted. */
+export function stateOf (s, { spec, host, cat, now, checkedAt }) {
+  const m = host?.memory || {};
+  const last = m.last && typeof m.last === 'object' ? m.last : null;
+  const lastRun = last && Number.isFinite(last.at) ? { at: last.at, ok: last.ok !== false, reason: last.ok === false && !last.running ? (String(last.message || '') || 'It stopped with an error.') : null } : null;
+  const schedule = planAt(m.plan, now);
+  const nextRun = !schedule ? null : schedule.daily ? schedule.daily[0]
+    : lastRun ? Math.max(lastRun.at + schedule.every, now) : null;
+  const feeding = s.actions?.['feed-now'];
+  const running = !!last?.running || feeding?.state === 'running';
+  const out = {
+    on: s.memory && spec.memory?.feed ? s.memory.on === true : null,
+    feed: 'current', why: null, fix: null,
+    count: s.episodes || 0, unit: unitOf(s.id, spec),
+    newest: ts(cat?.newest || ''), oldest: ts(cat?.oldest || ''),
+    lastRun, runningSince: running ? (last?.running ? last.at : feeding?.at || null) : null,
+    nextRun, schedule, checkedAt: checkedAt || null,
+  };
+  const set = (feed, why = null, fix = null) => Object.assign(out, { feed, why, fix });
+  if (s.id === 'other') return set('on_save');
+  if (!s.memory) return set('direct');
+  if (!spec.memory.feed) return set('on_save');
+  if (!out.on) return set('off', 'Switched off: nothing new goes into memory.', { action: 'memory-on', label: 'Turn on' });
+  if (running) return set('running');
+  if (lastRun && !lastRun.ok) return set('failed', `The last run failed. ${lastRun.reason}`, s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
+  if (s.upload && cat?.status === 'stale') return set('behind', 'The last Timeline export you sent is not in memory yet.', null);
+  if (!out.count) {
+    if (s.upload) return set('upload', 'Waiting for a Timeline export from your phone.', null);
+    return set('waiting', lastRun ? 'Nothing is in memory yet: the runs so far found nothing to add.' : 'Nothing is in memory yet: its first run has not happened.',
+      s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
+  }
+  if (cat?.status === 'stale') {
+    const b = s.behind || {};
+    return set('behind', b.text || 'Nothing new went into memory lately.', b.fix || null);
+  }
+  return set('current');
+}
 
 /** A connector's source (cx-<id>, and the one a connector's description names, which its view marks):
  * fetching is not importing, so memory is off until he turns it on. */
@@ -157,7 +210,7 @@ export class Sources {
     if (!CONNECTOR_SOURCE.test(id) || !known) return null;
     return {
       memory: { feed: true }, connection: `more:${c.id}`, connectionTitle: c.title, title: c.title,
-      notes: ['Fetching costs nothing and goes on whatever this switch says; only memory is switched here.'],
+      notes: ['It keeps fetching whatever this switch says: the switch only decides what goes into memory.'],
     };
   }
 
@@ -225,6 +278,11 @@ export class Sources {
     const other = (health?.sources || []).find((s) => s.id === 'other');
     if ((other?.episodes || strays.length) && this.specOf('other', status)) ids.push('other');
     const sources = ids.map((id) => this.shape(id, { status, health, strays }));
+    const now = Math.floor(this.clock() / 1000);
+    const checkedAt = ts(health?.generatedAt || '');
+    for (const s of sources) {
+      s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt });
+    }
     return { sources, updated: Number(status.updated) || null, generatedAt: health?.generatedAt || null };
   }
 
@@ -246,7 +304,7 @@ export class Sources {
     const removing = res.remove && (res.remove.state === 'queued' || res.remove.state === 'running');
     const out = {
       id,
-      label: cat?.label || spec.title || (id === 'other' ? 'Other namespaces' : id),
+      label: id === 'other' ? 'Everything else in memory' : (cat?.label || spec.title || id),
       kind: id === 'other' ? 'other' : spec.memory ? 'graph' : 'direct',
       status: cat?.status || (id === 'other' ? 'manual' : spec.memory ? 'manual' : 'outside'),
       how: cat?.how || '',
@@ -268,6 +326,7 @@ export class Sources {
         sinceOffered: !!spec.memory.since,
         priority: spec.memory.priority ? set.priority : null,
         waitsFor: m.waitsFor || null,
+        waitsForLabel: (health?.catalog || []).find((c) => c.id === m.waitsFor)?.label || null,
         schedule: m.schedule || '',
         lastRun: m.last || null,
         canFeedNow: !!spec.memory.feed && set.memory && !removing,
@@ -308,19 +367,19 @@ export class Sources {
       const newest = phones.map((p) => p.backupDate).sort().at(-1);
       const raw = ts(s.backup?.newest || '');
       if (newest && now - ts(`${newest}T23:59:59Z`) > DAY && (!raw || !graphNewest || raw <= graphNewest + DAY)) {
-        return { reason: 'phone-backup', text: `Your phone last backed up WhatsApp to Google Drive on ${human(newest)}. On the phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ Back up; the next import takes it.`, fix: null };
+        return { reason: 'phone-backup', text: 'Your phone\'s last WhatsApp backup to Google Drive is more than a day old. On the phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ Back up; the next import takes it.', fix: null, at: ts(`${newest}T12:00:00Z`) };
       }
     }
     const raw = ts(s.backup?.newest ? `${s.backup.newest.slice(0, 10)}T23:59:59Z` : '');
     if (raw && graphNewest && raw > graphNewest + DAY) {
       const days = Math.round((raw - graphNewest) / DAY);
       if (s.memory?.waitsFor) {
-        return { reason: 'priority', text: `${days} days are backed up but not in memory yet: it waits for ${s.memory.waitsFor}, which has a higher priority.`, fix: null };
+        return { reason: 'priority', text: `${days} days are backed up but not in memory yet: it waits for ${s.memory.waitsForLabel || s.memory.waitsFor}, which comes first.`, fix: null };
       }
       return { reason: 'not-fed', text: `${days} days are backed up but not in memory yet.`, fix: s.memory?.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null };
     }
     if (s.backup) {
-      return { reason: 'nothing-new', text: `The ${s.backup.word} found nothing newer than ${human(s.newest) || 'what memory has'}.`, fix: s.backup.canRunNow ? { action: 'backup-now', label: `${s.backup.word === 'sync' ? 'Sync' : 'Back up'} now` } : null };
+      return { reason: 'nothing-new', text: `The ${s.backup.word} found nothing newer than what memory already has.`, fix: s.backup.canRunNow ? { action: 'backup-now', label: `${s.backup.word === 'sync' ? 'Sync' : 'Back up'} now` } : null };
     }
     return { reason: 'not-fed', text: 'Nothing new went into memory lately.', fix: s.memory?.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null };
   }
@@ -336,7 +395,7 @@ export class Sources {
     const cur = { ...(raw.sources[id] && typeof raw.sources[id] === 'object' ? raw.sources[id] : {}) };
     for (const [k, v] of Object.entries(b)) {
       if (k === 'memory') {
-        if (!spec.memory?.feed) throw new SourcesError(400, 'This source is not fed into memory by a job');
+        if (!spec.memory?.feed) throw new SourcesError(400, 'This source has no memory switch');
         if (typeof v !== 'boolean') throw new SourcesError(400, 'memory is true or false');
         cur.memory = v;
       } else if (k === 'backup') {
@@ -376,7 +435,7 @@ export class Sources {
       if (!spec.backup) throw new SourcesError(400, 'This source has no backup or sync');
       if (!set.backup) throw new SourcesError(409, `The ${spec.backup.word} is paused: resume it first`);
     } else if (action === 'feed-now') {
-      if (!spec.memory?.feed) throw new SourcesError(400, 'This source is fed by hand');
+      if (!spec.memory?.feed) throw new SourcesError(400, 'This source goes into memory as it is written, so there is nothing to feed');
       if (!set.memory) throw new SourcesError(409, 'Feeding into memory is off: turn it on first');
     } else {
       if (!spec.memory) throw new SourcesError(400, 'This source is not in memory');
@@ -384,10 +443,10 @@ export class Sources {
       if (id === 'other') {
         const ns = b.namespaces;
         if (!Array.isArray(ns) || !ns.length || ns.length > 50 || !ns.every((n) => typeof n === 'string' && NS.test(n))) {
-          throw new SourcesError(400, 'namespaces: the namespaces to remove');
+          throw new SourcesError(400, 'Choose what to remove');
         }
         const known = new Set((await this.strays()).map((s) => s.ns));
-        if (!ns.every((n) => known.has(n))) throw new SourcesError(400, 'Only namespaces outside the named sources can be removed here');
+        if (!ns.every((n) => known.has(n))) throw new SourcesError(400, 'Only memory outside your named sources can be removed here');
         req.namespaces = ns;
       }
       // what he saw when he confirmed: the count the sheet showed (the graph's cached one)

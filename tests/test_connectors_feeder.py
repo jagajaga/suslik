@@ -364,7 +364,7 @@ def test_the_wrapper_feeds_a_memory_on_connector_under_the_import_cap(tmp_path):
 
 def test_the_wrapper_obeys_the_switch_the_owner_just_turned_off(tmp_path):
     log, calls, _ = _wrapper(tmp_path, settings={"cx-oura": {"memory": False}})   # the registry file still says on
-    assert calls == [] and "oura: skipping: cx-oura: feeding into memory is off" in log
+    assert calls == [] and "oura: skipping: cx-oura: Feeding into memory is off" in log
 
 
 def test_nothing_runs_when_no_connector_has_memory_on(tmp_path):

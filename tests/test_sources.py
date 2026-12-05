@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/sources.py: the owner's per-source settings (Memory ▸ a source), what the jobs ask of them, the actions he
 asks for, and what the apps are shown about each source."""
+import datetime as dt
 import json
 import os
 import subprocess
@@ -39,7 +40,7 @@ def test_defaults_and_bad_values(d):
 def test_allowed_memory_and_backup(d):
     put(d, whatsapp={"memory": False}, telegram={"backup": False})
     assert sources.allowed("memory", "whatsapp", d)[0] is False
-    assert "off in the app" in sources.allowed("memory", "whatsapp", d)[1]
+    assert "is off: turn it on first" in sources.allowed("memory", "whatsapp", d)[1]
     assert sources.allowed("backup", "whatsapp", d) == (True, "")
     assert sources.allowed("backup", "telegram", d)[0] is False
     assert sources.allowed("memory", "nonesuch", d) == (True, "")     # unknown: never stops a job
@@ -150,7 +151,7 @@ def test_remove_switches_feeding_off_then_deletes_and_keeps_the_backup(d, monkey
     assert calls[0] == ("delete", ("wa_", "wachat_"), (), False)             # off before anything is deleted
     assert calls[1] == ("state", ("whatsapp-feeder-state.json",))
     r = json.loads((d / "results" / f"{rid}.json").read_text())
-    assert r["state"] == "done" and "1,234 episodes removed" in r["message"] and "backup is kept" in r["message"]
+    assert r["state"] == "done" and "1,234 conversations removed from memory" in r["message"] and "backup is kept" in r["message"] and r["result"] == {"count": 1234, "unit": "conversation"}
     assert not (d / "running" / f"{rid}.json").exists()
 
 
@@ -210,6 +211,23 @@ def test_schedule_text():
     assert sources.schedule_text(two) == "daily at 07:00 and 16:30"
 
 
+def test_schedule_plan_gives_the_apps_epochs_not_clock_text():
+    """The apps show run times in the phone's zone: the host sends epochs (or an interval), never "daily at 12:00"."""
+    import jobs
+    from zoneinfo import ZoneInfo
+    berlin = ZoneInfo("Europe/Berlin")
+    now = dt.datetime(2026, 12, 5, 14, 0, tzinfo=berlin).timestamp()
+    job = lambda **kw: jobs._job("x", {"module": "core", "run": ["true"], **kw})  # noqa: E731
+    at = lambda d, h, m: int(dt.datetime(2026, 12, d, h, m, tzinfo=berlin).timestamp())  # noqa: E731
+    assert sources.schedule_plan(job(every="30m"), berlin, now) == {"every": 1800}
+    assert sources.schedule_plan(job(cron=["7,37 * * * *"]), berlin, now) == {"every": 1800}
+    assert sources.schedule_plan(job(cron=["0 12 * * *"]), berlin, now) == {"daily": [at(6, 12, 0)]}
+    assert sources.schedule_plan(job(cron=["0 13 * * *", "0 1,5,17,21 * * *"]), berlin, now) == {
+        "daily": [at(5, 17, 0), at(5, 21, 0), at(6, 1, 0), at(6, 5, 0), at(6, 13, 0)]}
+    assert sources.schedule_plan(job(cron=["15 9 * * 1"]), berlin, now) is None
+    assert sources.schedule_plan(None, berlin, now) is None
+
+
 def test_changed_start_date_recounts_that_source(d, tmp_path, monkeypatch):
     mi = tmp_path / "mi"
     mi.mkdir()
@@ -251,7 +269,7 @@ def test_the_registry_adds_a_source_per_connector_and_garmin_keeps_its_own(reg):
 def test_a_connector_feeds_memory_only_when_the_owner_turns_it_on(d, reg):
     assert sources.allowed("memory", "cx-my-weather", d)[0] is False
     assert sources.allowed("memory", "garmin", d)[0] is False
-    assert "feeding into memory is off" in sources.allowed("memory", "cx-my-weather", d)[1]
+    assert "Feeding into memory is off" in sources.allowed("memory", "cx-my-weather", d)[1]
     put(d, **{"cx-my-weather": {"memory": True}})
     assert sources.allowed("memory", "cx-my-weather", d) == (True, "")
     assert sources.settings(d)["telegram"]["memory"] is True            # the fixed sources keep theirs
@@ -268,11 +286,11 @@ def test_status_names_the_connectors_for_the_apps(d, reg):
 
 def test_a_connector_can_be_removed_from_memory_and_only_its_namespace_goes(d, reg, monkeypatch):
     assert sources.check_request({"id": "a" * 16, "source": "cx-my-weather", "action": "remove"}) is None
-    assert sources.check_request({"id": "a" * 16, "source": "cx-unknown", "action": "remove"}) == "unknown source or action"
+    assert sources.check_request({"id": "a" * 16, "source": "cx-unknown", "action": "remove"}) == "This source or action is not known here."
     prefixes, exact = sources.namespaces_of("cx-my-weather", {})
     assert prefixes == () and exact == ("cx_my_weather",)
     assert sources.check_request({"id": "a" * 16, "source": "other", "action": "remove",
-                                  "namespaces": ["cx_my_weather"]}) == "a namespace of a named source is removed from that source's own page"
+                                  "namespaces": ["cx_my_weather"]}) == "This belongs to one of your sources: remove it from that source's own page."
 
 
 def test_forgetting_a_deleted_connector_really_removes_its_memory(d, reg, monkeypatch, tmp_path):
@@ -298,4 +316,4 @@ def test_forgetting_a_deleted_connector_really_removes_its_memory(d, reg, monkey
     assert sources.remove(rid, {}, d) == 0
     assert calls == [("delete", (), ("cx_my_gone",)), ("state", ("connectors-feeder-state-my-gone.json",))]
     res = json.loads((d / "results" / f"{rid}.json").read_text())
-    assert res["state"] == "done" and "7 episodes removed" in res["message"] and "backup is kept" not in res["message"]
+    assert res["state"] == "done" and "7 days removed from memory" in res["message"] and "backup is kept" not in res["message"]

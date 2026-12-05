@@ -578,9 +578,37 @@ Source = {
   "upload": null | {"kind": "timeline", "help": "<where the export is on the phone>"},      (send it with /api/v1/uploads)
   "notes": ["<what is not offered here, and why>"],
   "namespaces": [{"ns", "episodes", "examples", "detail"}],                                 (other only)
-  "actions": {"backup-now" | "feed-now" | "remove": null | {"id", "state": "queued" | "running" | "done" | "failed", "message", "at"}}}
+  "actions": {"backup-now" | "feed-now" | "remove": null | {"id", "state": "queued" | "running" | "done" | "failed", "message", "at",
+              "result"?: {"count", "unit"}, "reason"?: "<plain sentence>"}},
+  "state": State}
 Run = {"at": 1795616535, "ok": true, "running": false, "message": ""}
+State = {"on": true | false | null,           (null: nothing to switch: read live, or added as it is written)
+  "feed": "off" | "waiting" | "running" | "current" | "behind" | "failed" | "upload" | "on_save" | "direct",
+  "why": "<one plain sentence>" | null,       (never a date or a clock time: those are the fields below)
+  "fix": null | {"action", "label"},
+  "count": 12000, "unit": "conversation" | "thread" | "meeting" | "day" | "note" | "item",
+  "newest": epoch | null, "oldest": epoch | null,
+  "lastRun": null | {"at": epoch, "ok": true, "reason": "<plain sentence>" | null},
+  "runningSince": epoch | null, "nextRun": epoch | null,
+  "schedule": null | {"every": 1800} | {"daily": [epoch, …]},   (daily: its run times over the next 24 hours)
+  "checkedAt": epoch | null}                  (when the graph was counted: the count is up to this old)
 ```
+
+**`state` is the one place a source's memory state is read** (src/sources.js `stateOf`). Every screen that shows
+whether a source goes into memory, how much of it is there, whether it is current, or when it runs next reads `state`
+of that source: the source sheet, the Data health row, the Memory page's rows, a connector's or module's memory block
+in Connections (joined by `memory.source`), and every badge. The apps format `newest`, `lastRun.at`, `nextRun` and
+`schedule.daily` in the device's time zone and locale; `unit` picks their plural words. `count` is what is in memory
+(the graph's own count); the memory import's `done`/`total` is how much history has been read in, a different fact.
+`feed`: `off` switched off; `waiting` on, nothing in memory yet (`why` says whether a run has happened); `running` a
+run is under way since `runningSince`; `failed` the last run failed (`lastRun.reason`); `behind` late (`why`, `fix`);
+`upload` waiting for an export he sends; `on_save` added as it is written, never behind; `direct` read live, never
+stored.
+
+**Deprecated** (kept, unchanged, for apps released before `state`; removed once one release has shipped without a
+reader): `status`, `episodes`, `oldest`, `newest`, `memory.schedule`, `backup.schedule` (text in the host's time zone),
+`behind.text` as the row's status, and the copies of the same facts in `/api/v1/connect` (`more.connectors[].memory`,
+`extensions[].memory.{on,episodes,ready}`) and in `/api/v1/graphs/health` `catalog[].status` for a source this list has.
 
 Settings, written to `settings.json` for the host's jobs (only what the source offers; anything else 400):
 

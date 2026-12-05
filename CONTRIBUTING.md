@@ -92,6 +92,25 @@ neutral `*.example.json`.
 Never commit `config/instance.env`, `secrets.env`, `.env`, anything under `state/`, or real
 exports. Do not paste logs with message text into issues.
 
+## What the apps show
+
+The apps show the server's answers as they are, so these rules hold for every text and field
+they draw:
+
+- **One source of truth.** A fact the apps show in two places comes from one field. A source's
+  memory state (on or off, how much is in memory, current or behind, when it runs) is `state` on
+  `GET /api/v1/memory/sources` (`src/sources.js` `stateOf`), and nothing else computes it.
+- **Status runs to its end.** A "do it now" action reports queued, then running since a time,
+  then done with a result (a count, or "nothing new") or failed with a plain reason. Never
+  "done" when it has only started.
+- **Plain words.** No internal names in text: namespace, episode, the graph, job, container,
+  file names, HTTP codes, raw errors. Raw detail goes to the log; the app gets a sentence.
+- **Times as timestamps.** Never format a date or a clock time into text: the server's zone
+  is not the reader's. Send epoch seconds and let the apps format them locally.
+
+`suslik/test/sources.test.js` fails on a dated or jargon `why` or `behind` sentence, or a
+`state` that disagrees with the switch or the count.
+
 ## Commits and pull requests
 
 Commit subjects: `type(scope): lowercase imperative phrase`

@@ -13,7 +13,7 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
-import { Sources, LEGACY_SPEC, DESCRIBED, cleanSettings, describedView, isConnector } from '../src/sources.js';
+import { Sources, LEGACY_SPEC, DESCRIBED, FEEDS, cleanSettings, describedView, isConnector, planAt, stateOf } from '../src/sources.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const NOW = Date.parse('2026-11-26T10:00:00Z');
@@ -130,7 +130,8 @@ test('WhatsApp behind: the phone\'s own backup is old, no button pretends to fix
   const s = new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW });
   const wa = (await s.list()).sources.find((x) => x.id === 'whatsapp');
   assert.equal(wa.behind.reason, 'phone-backup');
-  assert.match(wa.behind.text, /23 Nov/);
+  assert.match(wa.behind.text, /more than a day old/);
+  assert.equal(wa.behind.at, Date.parse('2026-11-23T12:00:00Z') / 1000, 'the date goes as a field, not in the sentence');
   assert.equal(wa.behind.fix, null);
 });
 
@@ -152,6 +153,31 @@ test('behind: off, failed backup, not fed, each with its own fix', async () => {
   assert.equal(tg.status, 'off');
   assert.equal(tg.behind.reason, 'memory-off');
   assert.equal(tg.memory.canFeedNow, false);
+});
+
+test('behind: every reason is said without a date or a clock time (the apps show those in local time)', async () => {
+  const seen = new Set();
+  const say = (x) => {
+    seen.add(x.behind.reason);
+    assert.doesNotMatch(x.behind.text, CLOCK, `${x.behind.reason}: "${x.behind.text}"`);
+    assert.doesNotMatch(x.behind.text, JARGON, `${x.behind.reason}: "${x.behind.text}"`);
+  };
+  const tgStale = (newest) => ({ ...HEALTH, catalog: HEALTH.catalog.map((c) => (c.id === 'telegram' ? { ...c, status: 'stale', newest } : c)) });
+  const withTg = (backup, memory = STATUS.sources.telegram.memory) => dir({ ...STATUS, sources: { ...STATUS.sources, telegram: { ...STATUS.sources.telegram, memory, backup: { ...STATUS.sources.telegram.backup, ...backup } } } });
+  const cases = [
+    [withTg({ last: { at: 1, ok: false, running: false, message: 'It stopped with an error.' } }), tgStale('2026-11-20T00:00:00Z')],
+    [withTg({}), tgStale('2026-11-20T00:00:00Z')],
+    [withTg({}, { ...STATUS.sources.telegram.memory, waitsFor: 'whatsapp' }), tgStale('2026-11-20T00:00:00Z')],
+    [withTg({ newest: '2026-11-25' }), tgStale('2026-11-25T20:00:00Z')],
+  ];
+  for (const [d, health] of cases) say(await new Sources({ dir: d, graphs: fakeGraphs({ health }), clock: () => NOW }).one('telegram'));
+  say(await new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW }).one('whatsapp'));
+  const off = new Sources({ dir: withTg({}), graphs: fakeGraphs({ health: tgStale('2026-11-20T00:00:00Z') }), clock: () => NOW });
+  await off.update('telegram', { backup: false });
+  say(await off.one('telegram'));
+  await off.update('telegram', { memory: false });
+  say(await off.one('telegram'));
+  assert.deepEqual([...seen].sort(), ['backup-failed', 'backup-off', 'memory-off', 'not-fed', 'nothing-new', 'phone-backup', 'priority']);
 });
 
 test('settings: written for the host, checked, only what the source offers', async () => {
@@ -341,4 +367,61 @@ test('a described source offers what it offered before it moved into its descrip
     assert.deepEqual(withoutConnector(s.specOf(id, { sources: {} })), older, `${id}: with an older host`);
     assert.deepEqual(withoutConnector(s.specOf(id, null)), older, `${id}: with no host status`);
   }
+});
+
+// ---- state: the one place every app reads a source's memory state (docs/API.md "Memory sources")
+
+const CLOCK = /\b\d{1,2}:\d{2}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/;
+const JARGON = /namespace|episode|by hand|as written|\bgraph\b|\.py\b|\bHTTP\b|status \d|exit|\bjob\b/i;
+
+test('state: every source has one, in the documented shape, its words plain and time-free', async () => {
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW });
+  const all = (await s.list()).sources;
+  assert.ok(all.length >= 5);
+  for (const x of all) {
+    const st = x.state;
+    assert.ok(FEEDS.includes(st.feed), `${x.id}: ${st.feed}`);
+    assert.ok(['conversation', 'thread', 'meeting', 'day', 'note', 'item'].includes(st.unit), x.id);
+    assert.equal(st.count, x.episodes, `${x.id}: one count, the graph's`);
+    assert.equal(st.checkedAt, Date.parse(HEALTH.generatedAt) / 1000);
+    // what this module writes; the descriptions' own notes are checked with every UI string (tests/test_ui_words.py)
+    const own = Object.hasOwn(LEGACY_SPEC, x.id) ? x.notes : [];
+    for (const text of [st.why, st.fix?.label, x.behind?.text, ...own].filter(Boolean)) {
+      assert.doesNotMatch(text, CLOCK, `${x.id}: "${text}" carries a date or a clock time: send a field`);
+      assert.doesNotMatch(text, JARGON, `${x.id}: "${text}"`);
+    }
+  }
+  const by = Object.fromEntries(all.map((x) => [x.id, x.state]));
+  assert.deepEqual([by.telegram.on, by.telegram.feed, by.telegram.unit], [true, 'current', 'conversation']);
+  assert.equal(by.telegram.newest, Date.parse('2026-11-25T20:00:00Z') / 1000);
+  assert.deepEqual([by.whatsapp.feed, by.calendar.feed, by.calendar.on, by.other.feed], ['behind', 'direct', null, 'on_save']);
+});
+
+test('state: on agrees with the switch, whatever the graph says; nothing in memory says why', async () => {
+  const off = new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW });
+  await off.update('telegram', { memory: false });
+  const tg = (await off.list()).sources.find((x) => x.id === 'telegram');
+  assert.deepEqual([tg.state.on, tg.state.feed, tg.status], [false, 'off', 'off']);
+  // on, fed by a job that ran, nothing in the graph (the Garmin case): waiting, with the reason, never "manual"
+  const spec = { memory: { feed: true } };
+  const base = { id: 'cx-x', episodes: 0, memory: { on: true, canFeedNow: true }, actions: {} };
+  const ran = stateOf(base, { spec, host: { memory: { last: { at: 100, ok: true }, plan: { every: 1800 } } }, cat: { status: 'manual' }, now: 1000 });
+  assert.deepEqual([ran.on, ran.feed, ran.count, ran.unit], [true, 'waiting', 0, 'day']);
+  assert.match(ran.why, /found nothing to add/);
+  assert.deepEqual([ran.schedule, ran.nextRun], [{ every: 1800 }, 1900]);
+  const never = stateOf(base, { spec, host: {}, cat: null, now: 1000 });
+  assert.match(never.why, /first run has not happened/);
+  const failed = stateOf({ ...base, episodes: 5 }, { spec, host: { memory: { last: { at: 100, ok: false, message: 'It ran too long and was stopped.' } } }, now: 1000 });
+  assert.deepEqual([failed.feed, failed.lastRun], ['failed', { at: 100, ok: false, reason: 'It ran too long and was stopped.' }]);
+  const running = stateOf({ ...base, episodes: 5 }, { spec, host: { memory: { last: { at: 900, ok: true, running: true } } }, now: 1000 });
+  assert.deepEqual([running.feed, running.runningSince], ['running', 900]);
+});
+
+test('state: daily run times are epochs for the next 24 hours, rolled on from what the host wrote', () => {
+  const now = 1_000_000;
+  assert.deepEqual(planAt({ daily: [now - 10, now + 3600] }, now), { daily: [now + 3600, now - 10 + 86_400] });
+  assert.deepEqual(planAt({ daily: [now - 3 * 86_400 + 60] }, now), { daily: [now + 60] });
+  assert.deepEqual(planAt({ every: 1800 }, now), { every: 1800 });
+  assert.equal(planAt({ daily: [] }, now), null);
+  assert.equal(planAt('daily at 12:00', now), null);
 });
