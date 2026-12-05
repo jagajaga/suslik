@@ -14,7 +14,8 @@ import linkedin_mcp_server.setup as setup
 _wait_for_person = setup.wait_for_manual_login
 
 
-async def _type_credentials_then_wait(page, timeout=300000):
+async def _type_credentials_then_wait(page, timeout=300000, **kwargs):
+    # kwargs: what the tool passes to its own wait (4.32 adds stop_when: another process signed in); passed on.
     cred = json.load(open("/run/li-cred"))
     filled = False
     # LinkedIn's login page carries two copies of the form and the first one is hidden (0x0), so only visible fields.
@@ -38,12 +39,12 @@ async def _type_credentials_then_wait(page, timeout=300000):
             print("autologin: no login form found at", page.url.split("?")[0], fields[:25], flush=True)
         except Exception as e:
             print(f"autologin: no login form found ({type(e).__name__})", flush=True)
-        return await _wait_for_person(page, timeout=1000)
+        return await _wait_for_person(page, timeout=1000, **kwargs)
     print("autologin: credentials submitted", flush=True)
     await page.wait_for_timeout(8000)
     print("autologin: now at", page.url.split("?")[0], await page.evaluate(
         "() => [...document.querySelectorAll('h1,h2,[role=alert]')].map(e => e.innerText.trim().slice(0, 60))"), flush=True)
-    await _wait_for_person(page, timeout=timeout)
+    await _wait_for_person(page, timeout=timeout, **kwargs)
 
 
 setup.wait_for_manual_login = _type_credentials_then_wait

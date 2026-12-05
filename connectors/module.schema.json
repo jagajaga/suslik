@@ -83,7 +83,10 @@
         "port": {"type": "integer", "minimum": 1, "maximum": 65535},
         "path": {"type": "string", "x-form": "a path starting with /, such as /mcp", "pattern": "^/[A-Za-z0-9._/-]{0,100}$"},
         "bearer": {"description": "A file of the module's folder (mode 600) whose content the proxy sends as Authorization: Bearer.", "$ref": "#/$defs/relPath"},
-        "timeout": {"description": "How long the assistant waits for one call (default 60s).", "$ref": "#/$defs/duration"}
+        "timeout": {"description": "How long the assistant waits for one call (default 60s).", "$ref": "#/$defs/duration"},
+        "hideTools": {"description": "Tools of the server the assistant never gets: exact names or simple * globs (the assistant's toolFilter.exclude). Take a name out to give it that tool.",
+                      "type": "array", "maxItems": 64,
+                      "items": {"type": "string", "x-form": "a tool's name, or a name with * in it, such as login_view_*", "pattern": "^[A-Za-z0-9_.*-]{1,100}$"}}
       }
     },
     "liveness": {

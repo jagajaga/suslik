@@ -7,10 +7,11 @@
     {
       "name": "linkedin-mcp",
       "build": {"context": "image",
-                "from": "stickerdaniel/linkedin-mcp-server:4.31.0@sha256:2ef1c83400bc89377af3b7f1c7238c51618ce484cd0cda4aafbf7298e941b256"},
+                "from": "stickerdaniel/linkedin-mcp-server:4.32.0@sha256:0f6df321f19be91454a665dcf858bfa557a36564bbae68b929ad2660e3d0c9ee"},
       "command": ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000",
                   "--http-token-file", "/run/linkedin-token"],
-      "environment": {"FASTMCP_HTTP_ALLOWED_HOSTS": "[\"linkedin-mcp\",\"linkedin-mcp:8000\"]"},
+      "environment": {"FASTMCP_HTTP_ALLOWED_HOSTS": "[\"linkedin-mcp\",\"linkedin-mcp:8000\"]",
+                      "LINKEDIN_MCP_REMOTE_TOOLS": "off"},
       "mounts": [
         {"source": "session", "target": "/home/pwuser/.linkedin-mcp"},
         {"source": "token", "target": "/run/linkedin-token", "readOnly": true}
@@ -22,7 +23,8 @@
     }
   ],
   "mcp": {"server": "linkedin", "container": "linkedin-mcp", "port": 8000, "path": "/mcp", "bearer": "token",
-          "timeout": "200s"},
+          "timeout": "200s",
+          "hideTools": ["submit_easy_apply", "save_job", "open_login", "login_view_*"]},
   "jobs": [
     {"id": "check", "container": "linkedin-mcp", "every": "6h", "timeout": "10m",
      "run": ["python", "/opt/suslik-module/relogin.py", "check"],

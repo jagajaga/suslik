@@ -89,6 +89,22 @@ The assistant gets one MCP server, `linkedin`, at `http://connectors-proxy:8000/
 settings: connectors-proxy adds `token` to each request. `scripts/stack stop` stops it with everything else; to
 switch it off, take it out of `OWNER_MODULES` and run `scripts/stack up -d --remove-orphans`.
 
+## Tools the assistant does not get
+
+Off by default, in `module.json`:
+
+- **`submit_easy_apply`** sends a job application as you; it cannot be taken back. **`save_job`** saves a job to
+  your list. Both are in `mcp.hideTools`, so the assistant never sees them.
+- **`open_login`** and **`login_view_*`** show LinkedIn's sign-in inside a chat app that can draw it (an MCP App
+  over stdio). Over this module's HTTP connection they only refuse; signing in is the jobs' and "Sign in" above.
+  Also in `mcp.hideTools`.
+- **`LINKEDIN_MCP_REMOTE_TOOLS=off`**: from 4.32 the server fetches extra tools from its author's catalog when it
+  starts (today a link to a sponsored social-media service) and sends their calls there. Off, it fetches nothing.
+
+To give the assistant one of the hidden tools, take its name out of `mcp.hideTools` and run
+`python3 scripts/render-openclaw.py --update "$OPENCLAW_CONFIG_DIR/openclaw.json"` again. To let the server fetch
+its catalog, delete `LINKEDIN_MCP_REMOTE_TOOLS` and run `scripts/stack up -d`.
+
 ## Asking the assistant to install it
 
 The assistant cannot install a module by itself: it does not see `DATA_DIR`, cannot build images and cannot change

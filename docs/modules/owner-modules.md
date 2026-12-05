@@ -42,7 +42,7 @@ python3 scripts/render-openclaw.py --update "$OPENCLAW_CONFIG_DIR/openclaw.json"
 | `id`, `version`, `title`, `blurb` | the module; `id` is the folder's name |
 | `containers[]` | one to four containers: `name` (the module's id, or the id and a hyphen and more), either `build` (a directory of the folder, its `dockerfile`, and optionally `from`: every `FROM` must be this reference, pinned by digest) or `image` (someone else's image, pinned by digest), `command`, `environment`, `mounts`, `egress`, `user`, `memory`, `shm`, `pids`, `readOnly`, `healthcheck` |
 | `mounts[]` | `source` (a file or directory of the folder, which must exist), `target`, `readOnly` |
-| `mcp` | an MCP server for the assistant: its `container`, `port`, `path`, the `bearer` key file (mode 600) and the assistant's `server` name |
+| `mcp` | an MCP server for the assistant: its `container`, `port`, `path`, the `bearer` key file (mode 600), the assistant's `server` name, and `hideTools`: tools the assistant never gets |
 | `jobs[]` | `id`, the `container` it runs in, `run` (the program and its arguments), `every` or `cron`, `timeout`, `stop` (the container is stopped for the job), extra `mounts`, `onlyIf` (`file`: a file of the folder exists; `logs`: the container printed a matching line since the last run), `on_failure` |
 
 What every container gets, whatever the definition says:
@@ -71,6 +71,11 @@ Through connectors-proxy, as it reaches your Slack and your own MCP servers ([co
 `http://connectors-proxy:8000/m/<id>/mcp`. The proxy joins the `modules` network while a module with an MCP server is
 on, and adds the module's key (`mcp.bearer`) to each request. The assistant's entry (`mcp.servers.<server>` in
 `openclaw.json`, written by `scripts/render-openclaw.py --update`) has no key.
+
+A server may offer tools you do not want the assistant to have at all, such as one that cannot be undone. List them
+in `mcp.hideTools`, by exact name or with `*` (`login_view_*`): the entry then carries them as `toolFilter.exclude`
+and the assistant never sees them. To give it one later, take its name out and run
+`python3 scripts/render-openclaw.py --update "$OPENCLAW_CONFIG_DIR/openclaw.json"` again.
 
 ## Jobs
 

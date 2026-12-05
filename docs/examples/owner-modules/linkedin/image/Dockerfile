@@ -5,7 +5,7 @@
 # credentials sit beside it, outside the build context, and never enter an image.
 #
 # Own fixes to upstream's files go in as more COPY layers here (and the digest in module.json moves with the base).
-FROM stickerdaniel/linkedin-mcp-server:4.31.0@sha256:2ef1c83400bc89377af3b7f1c7238c51618ce484cd0cda4aafbf7298e941b256
+FROM stickerdaniel/linkedin-mcp-server:4.32.0@sha256:0f6df321f19be91454a665dcf858bfa557a36564bbae68b929ad2660e3d0c9ee
 
 COPY --chown=0:0 --chmod=755 jobs/ /opt/suslik-module/
 # tini and the upstream entrypoint as before; start.sh only clears Chromium's stale lock first.

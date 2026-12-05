@@ -74,6 +74,19 @@ def test_the_example_pins_its_base_in_the_definition_and_the_dockerfile(tmp_path
     assert any("build.from: every FROM of its Dockerfile must be" in r for r in _reasons(folder))
 
 
+def test_the_autologin_wait_takes_what_the_tool_passes_it():
+    """linkedin-mcp 4.32 calls wait_for_manual_login(page, timeout=..., stop_when=...). The replacement here took
+    (page, timeout) only, so the automatic sign-in would have died with a TypeError the next time LinkedIn signed
+    Suslik out. It takes the rest as keywords and passes them on to the tool's own wait."""
+    import ast
+    for path in (EXAMPLE / "image" / "jobs" / "autologin.py", pathlib.Path(ROOT, "scripts", "linkedin_autologin.py")):
+        tree = ast.parse(path.read_text())
+        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_type_credentials_then_wait")
+        assert fn.args.kwarg is not None, path
+        waits = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_wait_for_person"]
+        assert waits and all(any(k.arg is None for k in c.keywords) for c in waits), path
+
+
 def test_the_examples_autologin_is_the_scripts_one_with_its_own_paths():
     mine = (EXAMPLE / "image" / "jobs" / "autologin.py").read_text().splitlines()
     theirs = pathlib.Path(ROOT, "scripts", "linkedin_autologin.py").read_text().splitlines()
@@ -303,7 +316,29 @@ def test_the_proxy_joins_the_modules_network_with_the_route_and_the_key_only(tmp
 def test_the_assistant_gets_the_proxys_address_and_no_key(tmp_path):
     m, _ = _fragment(tmp_path)
     assert om.openclaw([m]) == {"linkedin": {"url": "http://connectors-proxy:8000/m/linkedin/mcp",
-                                             "transport": "streamable-http", "enabled": True, "requestTimeoutMs": 200000}}
+                                             "transport": "streamable-http", "enabled": True, "requestTimeoutMs": 200000,
+                                             "toolFilter": {"exclude": m.d["mcp"]["hideTools"]}}}
+
+
+def test_the_tools_a_module_hides_never_reach_the_assistant_and_none_hidden_means_no_filter(tmp_path):
+    folder = _install(tmp_path)
+    _edit(folder, lambda d: d["mcp"].update(hideTools=["send_*", "submit_easy_apply"]))
+    entry = om.openclaw([om.load(str(folder), TAKEN)])["linkedin"]
+    assert entry["toolFilter"] == {"exclude": ["send_*", "submit_easy_apply"]}
+    _edit(folder, lambda d: d["mcp"].pop("hideTools"))
+    assert "toolFilter" not in om.openclaw([om.load(str(folder), TAKEN)])["linkedin"]
+    _edit(folder, lambda d: d["mcp"].update(hideTools=["no spaces"]))
+    assert any("hideTools" in r for r in _reasons(folder))
+
+
+def test_the_example_keeps_what_cannot_be_undone_and_the_remote_catalog_off_by_default(tmp_path):
+    """submit_easy_apply sends a job application as the owner and cannot be taken back; save_job writes to his list.
+    The assistant gets neither, nor the sign-in view tools this HTTP connection cannot show, unless he takes a name
+    out. The server's remote catalog (4.32: tools fetched from its author at start, calls sent there) stays off."""
+    m = om.load(str(_install(tmp_path)), TAKEN)
+    hidden = set(om.openclaw([m])["linkedin"]["toolFilter"]["exclude"])
+    assert {"submit_easy_apply", "save_job", "open_login", "login_view_*"} <= hidden
+    assert m.d["containers"][0]["environment"]["LINKEDIN_MCP_REMOTE_TOOLS"] == "off"
 
 
 def test_the_modules_network_is_internal_and_inside_the_stacks_range():

@@ -457,14 +457,17 @@ def fragment(mods: list[Module], routes_dir: str) -> dict:
 
 
 def openclaw(mods: list[Module]) -> dict:
-    """{server: entry} the assistant gets for the modules with an MCP server: the proxy's address, no credential."""
+    """{server: entry} the assistant gets for the modules with an MCP server: the proxy's address, no credential, and
+    the tools the module hides from it (`mcp.hideTools`, OpenClaw's toolFilter.exclude: the assistant never sees them)."""
     out = {}
     for m in mods:
         mcp = m.d.get("mcp")
         if mcp:
-            out[mcp.get("server", m.id)] = {"url": f"{PROXY_URL}/m/{m.id}/mcp", "transport": "streamable-http",
-                                            "enabled": True,
-                                            "requestTimeoutMs": _duration_s(mcp.get("timeout", "60s")) * 1000}
+            entry = {"url": f"{PROXY_URL}/m/{m.id}/mcp", "transport": "streamable-http", "enabled": True,
+                     "requestTimeoutMs": _duration_s(mcp.get("timeout", "60s")) * 1000}
+            if mcp.get("hideTools"):
+                entry["toolFilter"] = {"exclude": list(mcp["hideTools"])}
+            out[mcp.get("server", m.id)] = entry
     return out
 
 
