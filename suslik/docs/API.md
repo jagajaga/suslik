@@ -875,6 +875,23 @@ read): say only "Done" with its time, never "nothing new" and never a count. The
 Runs that say how much today: a connector the engine runs (`connectors_run.py run <id>`, and a `connectors` tick when
 every connector it ran counted), the first history import (`1 backup made`) and Restart (services).
 
+How a run ended, whether scheduled or asked for now, is its `lastRun` (a module's `runs[].lastRun`, a connector's
+`more.connectors[].lastRun`):
+
+```
+RunEnd = { at: epoch, ok: bool,                  // ok: as before, it ended without an error (apps already out read it)
+           state: "done" | "partial" | "skipped" | "failed",
+           reason: text | null,                  // partial, skipped, failed: why, in plain words, to show as it is
+           result: { count: int, unit: text } | null }   // done, partial: what it did, when it said; else null ("Done")
+```
+
+`done`: it did its work (`result` when it said how much). `partial`: it did part of it (`reason` says what went
+wrong; `ok` is false when it ended on an error after writing some, as a connector whose fetch failed half-way).
+`skipped`: it did nothing this time, on purpose (`reason`: "The backup is paused: resume it first."). `failed`:
+`reason`. A run says it did part of its work or skipped itself with a line of its own output, `partial: <why>` or
+`skipped: <why>`, beside `RESULT <count> <unit>`; the scheduler keeps the last of each (stack/scheduler/scheduler.py
+`said`). A server older than this sends no `state`: read `ok` as before.
+
 > **Alias** (D54), kept while released apps still call it: the apps use this only when `GET /api/v1/connect` has no
 > `extensions` (an older server). New work uses "Extensions" below.
 >
@@ -1087,7 +1104,7 @@ Connector (additions) = {
   auth: [{ kind: "token" | "oauth2" | "form" | "none", label, field?: { name: "token", label, secret: true, placeholder, pattern, hint }, steps?: [text] }],
   on: bool,                                       // running (a connector that fetches)
   memory: { on, episodes, ready },                // whether its memory import is on, how many episodes, how many wait
-  lastRun: { at, ok, message, reason?, job? } | null,   // one of his own modules: reason (when not ok) is the plain why, job which of its tasks
+  lastRun: { at, ok, message, reason?, job?, state?, result? } | null,   // RunEnd (Action outcomes) with message; job: which of a module's tasks
   started: Outcome | null,                        // the run the server started itself (after approve, on, an update): count in items
   needsSignin: bool,                              // its sign-in ran out: sign in again
   restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
@@ -1150,8 +1167,8 @@ Extension = {
   accounts: [{ label, name }],                  // what it is signed in as; DELETE …/accounts/:label removes one
   stores: [{ what, sealed: bool }],             // "What Suslik keeps": never where
   runs: [{ id, role: role | null,
-           lastRun: { at, ok, reason: text | null, result?: { count: int | null, unit } } | null,   // reason when not ok; result
-                                                // when this run was asked for now and said what it did
+           lastRun: { at, ok, state, reason: text | null, result: { count: int | null, unit } | null } | null,   // RunEnd; result
+                                                // when it said what it did (count null: asked for now, did not say)
            running: { since: epoch } | null,    // it runs now, since then
            now: Outcome | null,                 // the last run asked for now (POST …/run/:run), until the server restarts
            next: epoch | null }],

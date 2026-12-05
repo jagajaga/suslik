@@ -13,7 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { ConnectError, shapeQr, shapeSummary, text } from './connect.js';
 import { SCHEMA_PATH } from './connector-def.js';
-import { outcomeFields, shapeOutcome } from './action-outcome.js';
+import { outcomeFields, runEndFields, shapeOutcome } from './action-outcome.js';
 
 const SCHEMA = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
 const enumOf = (name) => new Set(SCHEMA.$defs[name].enum);
@@ -48,7 +48,12 @@ const lastRunOf = (v) => nullable(v, (x) => {
   const out = { at: num(x.at), ok: x.ok === true, reason: x.ok === true ? null : (text(x.reason, 300) || 'It did not finish. Try again later.') };
   const r = x.result;
   if (x.ok === true && r && (r.count === null || (Number.isInteger(r.count) && r.count >= 0)) && typeof r.unit === 'string' && r.unit) out.result = { count: r.count, unit: text(r.unit, 40) };
-  return out;
+  // the real outcome (done, partial, skipped, failed) with why and how much; reason and result as it says
+  const end = runEndFields(x);
+  if (!end.state) return out;
+  // a done or partial run's count as the old field read it when it is unknown (null) too; skipped and failed have none
+  const result = end.state === 'done' || end.state === 'partial' ? end.result ?? out.result ?? null : null;
+  return { ...out, ...end, reason: end.reason ?? out.reason, result };
 });
 const icon = (v) => nullable(v, (x) => ({ sf: text(x.sf, 80), material: text(x.material, 80) }));
 

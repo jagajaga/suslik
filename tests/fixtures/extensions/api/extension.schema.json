@@ -1038,8 +1038,25 @@
             }
           ]
         },
+        "state": {
+          "type": "string",
+          "enum": [
+            "done",
+            "partial",
+            "skipped",
+            "failed"
+          ],
+          "description": "how it ended (docs/API.md Action outcomes, RunEnd); absent from an older server: read ok"
+        },
         "result": {
-          "$ref": "#/$defs/result"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/result"
+            }
+          ]
         }
       }
     },

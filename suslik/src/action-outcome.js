@@ -37,3 +37,20 @@ export function outcomeFields (o) {
   const s = shapeOutcome(o);
   return s || {};
 }
+
+// How a run ended, scheduled or asked for now (a module's runs[].lastRun, a connector's lastRun; scripts/action_outcome.py
+// run_end): done (result when it said how much, else null: "Done"), partial (did part of its work: reason, result
+// when known), skipped (did nothing on purpose: reason), failed (reason). Only these fields, only well-formed.
+const END_STATES = new Set(['done', 'partial', 'skipped', 'failed']);
+
+/** {state, reason, result} of a run's end, to spread beside its older fields (at, ok, …), or {} when there is none. */
+export function runEndFields (x) {
+  if (!x || typeof x !== 'object' || !END_STATES.has(x.state)) return {};
+  const r = x.result;
+  const result = x.state !== 'skipped' && x.state !== 'failed' && r && typeof r === 'object' && Number.isInteger(r.count) && r.count >= 0
+    && typeof r.unit === 'string' && r.unit ? { count: r.count, unit: r.unit.slice(0, 40) } : null;
+  const reason = typeof x.reason === 'string' && x.reason.trim() ? x.reason.trim().slice(0, 300) : null;
+  if (x.state === 'done') return { state: 'done', reason: null, result };
+  if (!reason) return {};                     // partial, skipped and failed always say why
+  return { state: x.state, reason, result };
+}

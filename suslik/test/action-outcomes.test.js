@@ -7,7 +7,7 @@
 // list of the extension routes that act is compared with extensions.js's own.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { outcomeProblem, shapeOutcome } from '../src/action-outcome.js';
+import { outcomeProblem, runEndFields, shapeOutcome } from '../src/action-outcome.js';
 import { Connect, connections, shapeMore } from '../src/connect.js';
 import { Extensions, EXTENSION_ROUTES, shapeExtension } from '../src/extensions.js';
 
@@ -111,4 +111,33 @@ test('an unknown count stays unknown: never turned into 0 ("nothing new") on the
   }
   const ext = shapeExtension({ id: 'chatapp', runs: [{ id: 'backup', role: 'copy', lastRun: { at: T, ok: true, reason: null, result: { count: null, unit: 'item' } }, now: null, next: null }] });
   assert.deepEqual(ext.runs[0].lastRun.result, { count: null, unit: 'item' });
+});
+
+test('a run\'s end reaches the apps as done, partial, skipped or failed with why and how much, in the module and connector rows', () => {
+  const T = 1796000000;
+  const ends = [
+    [{ at: T, ok: true, state: 'done', reason: null, result: { count: 7, unit: 'chat' } }, { state: 'done', reason: null, result: { count: 7, unit: 'chat' } }],
+    [{ at: T, ok: true, state: 'done', reason: null, result: null }, { state: 'done', reason: null, result: null }],
+    [{ at: T, ok: true, state: 'partial', reason: 'One feed did not answer.', result: { count: 3, unit: 'post' } },
+      { state: 'partial', reason: 'One feed did not answer.', result: { count: 3, unit: 'post' } }],
+    [{ at: T, ok: true, state: 'skipped', reason: 'The backup is paused: resume it first.', result: { count: 3, unit: 'chat' } },
+      { state: 'skipped', reason: 'The backup is paused: resume it first.', result: null }],
+    [{ at: T, ok: false, state: 'failed', reason: 'It took too long and was stopped.', result: null },
+      { state: 'failed', reason: 'It took too long and was stopped.', result: null }],
+  ];
+  for (const [given, want] of ends) {
+    assert.deepEqual(runEndFields(given), want);
+    const ext = shapeExtension({ id: 'chatapp', runs: [{ id: 'backup', role: 'copy', lastRun: given, now: null, next: null }] });
+    assert.deepEqual(ext.runs[0].lastRun, { at: T, ok: given.ok, ...want }, `module run: ${given.state}`);
+    const [row] = shapeMore({ connectors: [{ id: 'linkedin', title: 'LinkedIn', blurb: 'b', kind: 'form', state: 'connected', detail: 'd',
+      accounts: [], multiple: false, fields: [], steps: [], link: null, needsKeys: [], source: 'owner', auth: [], on: true,
+      memory: null, needsSignin: false, lastRun: { ...given, message: 'm', job: 'check' } }] }).connectors;
+    assert.deepEqual(row.lastRun, { at: T, ok: given.ok, message: 'm', job: 'check', ...want }, `connector: ${given.state}`);
+  }
+  // partial, skipped and failed never come without a why; an unknown state is not passed on (the old fields stay)
+  for (const bad of [{ state: 'partial', reason: ' ' }, { state: 'skipped' }, { state: 'failed', reason: null }, { state: 'ok' }]) {
+    assert.deepEqual(runEndFields(bad), {});
+    const ext = shapeExtension({ id: 'chatapp', runs: [{ id: 'backup', role: 'copy', lastRun: { at: T, ok: true, ...bad }, now: null, next: null }] });
+    assert.equal('state' in ext.runs[0].lastRun, false);
+  }
 });

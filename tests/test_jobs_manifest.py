@@ -285,6 +285,24 @@ def test_run_job_records_success_and_failure(tmp_path, monkeypatch):
     assert "START t" in log and "result=failed status=127" in log
 
 
+def test_run_job_keeps_what_the_run_said_about_itself(tmp_path, monkeypatch):
+    """A run's `RESULT <n> <unit>`, `partial: <why>` and `skipped: <why>` lines (the last of each kind) are kept in its
+    state for the apps' lastRun; a run that failed keeps none of them, and neither does the next run that said nothing."""
+    s = _scheduler(tmp_path, monkeypatch)
+    monkeypatch.setattr(s, "notify", lambda m: None)
+    lines = "echo 'RESULT 2 chat'; echo 'RESULT 5 chat'; echo 'partial: 1 of 3 accounts could not be read.'"
+    assert s.run_job(_job(run=[f"bash -c \"{lines}\""])) == "success"
+    assert s.read_state("t")["said"] == {"result": {"count": 5, "unit": "chat"},
+                                         "partial": "1 of 3 accounts could not be read.", "skipped": None}
+    assert s.run_job(_job(run=["bash -c 'echo \"skipped: The backup is paused: resume it first.\"'"])) == "success"
+    assert s.read_state("t")["said"] == {"result": None, "partial": None, "skipped": "The backup is paused: resume it first."}
+    assert s.run_job(_job(run=["bash -c 'echo RESULT 4 chat; exit 1'"])) == "failed"
+    assert s.read_state("t")["said"] == {"result": None, "partial": None, "skipped": None}
+    assert s.run_job(_job(run=["true"])) == "success" and s.read_state("t")["said"]["result"] is None
+    assert s.said(b"RESULT 1 chat\nnot RESULT 9 chat\nskipped:\nRESULT x chat\n") == {
+        "result": {"count": 1, "unit": "chat"}, "partial": None, "skipped": None}
+
+
 def test_a_run_docker_dropped_under_it_is_interrupted_and_starts_again_soon(tmp_path, monkeypatch):
     """2026-12-02: an update restarted docker-proxy at 12:21 under telegram-backup (exit 125, "error waiting for
     container: unexpected EOF"). That is an interruption to retry in minutes, not a failure to wait a day for."""

@@ -261,6 +261,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/action-outcome.js", "STATES"): "an action outcome's states as the API names them (docs/API.md Action outcomes)",
     ("scripts/action_outcome.py", "STATES"): "an action outcome's states as the API names them (docs/API.md Action outcomes)",
     ("suslik/meetings/server/app/jobs.py", "STAGE_REASONS"): "a recording's stage ids as the API names them (`stage`) and their interface text",
+    ("suslik/src/action-outcome.js", "END_STATES"): "how a run ended, as the API names it (docs/API.md Action outcomes)",
+    ("scripts/action_outcome.py", "END_STATES"): "how a run ended, as the API names it (docs/API.md Action outcomes)",
     ("scripts/connectors_more.py", "RESERVED"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("scripts/connectors_more.py", "probe_mcp"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("scripts/connectors_more.py", "More.state.c"): "the Connections API's ids and field names (docs/API.md) and their interface text (i18n output)",

@@ -158,3 +158,30 @@ def test_a_connectors_first_run_after_approve_keeps_the_rule(answer, parts, monk
     gate.set()
     for o in (first, ended(lambda: parts.reg.started_run("my-scale"))):
         assert A.check(o) == "", json.dumps(o)
+
+
+def test_a_runs_end_is_done_partial_skipped_or_failed_and_says_why():
+    """How a run ended (scripts/action_outcome.py run_end): partial, skipped and failed always say why; skipped and
+    failed carry no result; done never a reason; ok keeps its old meaning (ended without an error)."""
+    end = A.run_end
+    assert end(10.7, ok=True, result={"count": 3, "unit": "chat"}) == {
+        "at": 10, "ok": True, "state": "done", "reason": None, "result": {"count": 3, "unit": "chat"}}
+    assert end(10, ok=True)["result"] is None                                  # did not say how much: "Done"
+    assert end(10, ok=True, result={"count": -1, "unit": "chat"})["result"] is None
+    assert end(10, ok=True, partial="Part.", result={"count": 2, "unit": "chat"})["state"] == "partial"
+    assert end(10, ok=True, skipped="Paused.", partial="Part.", result={"count": 2, "unit": "chat"}) == {
+        "at": 10, "ok": True, "state": "skipped", "reason": "Paused.", "result": None}
+    assert end(10, ok=False, reason="It stopped.", skipped="Paused.") == {
+        "at": 10, "ok": False, "state": "failed", "reason": "It stopped.", "result": None}
+    with pytest.raises(ValueError):
+        end(10, ok=False)                                                      # failed without a reason
+    check = A.check_end
+    assert check({"at": 1, "ok": False, "state": "partial", "reason": "Part.", "result": None}) == ""
+    for bad in ({"at": 1, "ok": True, "state": "skipped", "reason": "", "result": None},
+                {"at": 1, "ok": True, "state": "skipped", "reason": "x", "result": {"count": 1, "unit": "a"}},
+                {"at": 1, "ok": True, "state": "done", "reason": "x", "result": None},
+                {"at": 1, "ok": True, "state": "failed", "reason": "x", "result": None},
+                {"at": 1, "ok": False, "state": "done", "reason": None, "result": None},
+                {"at": None, "ok": True, "state": "done", "reason": None, "result": None},
+                {"at": 1, "ok": True, "state": "ok", "reason": None, "result": None}):
+        assert check(bad), bad

@@ -484,7 +484,7 @@ def test_a_runs_last_and_next_come_from_the_scheduler(ext, world):
     with open(os.path.join(world.state_dir, "scheduler", "telegram-backup.json"), "w") as f:
         json.dump({"last_start": 1764331000.5, "last_end": 1764331440.2, "result": "success"}, f)
     runs = {x["id"]: x for x in ext.one("chatapp")["runs"]}
-    assert runs["backup"]["lastRun"] == {"at": 1764331440, "ok": True, "reason": None}
+    assert runs["backup"]["lastRun"] == {"at": 1764331440, "ok": True, "state": "done", "reason": None, "result": None}
     assert runs["backup"]["running"] is None and runs["backup"]["now"] is None
     assert runs["feed"]["lastRun"] is None and runs["signin"]["next"] is None
     assert isinstance(runs["backup"]["next"], int) and runs["backup"]["next"] % 60 == 0
@@ -498,7 +498,8 @@ def test_a_run_says_why_it_failed_and_since_when_one_runs(ext, world):
     with open(path, "w") as f:
         json.dump({"last_start": 1764331000, "last_end": 1764331440, "result": "timeout"}, f)
     last = {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]["lastRun"]
-    assert last == {"at": 1764331440, "ok": False, "reason": api.RUN_REASONS["timeout"]} and "timeout" not in last["reason"]
+    assert last == {"at": 1764331440, "ok": False, "state": "failed", "reason": api.RUN_REASONS["timeout"], "result": None}
+    assert "timeout" not in last["reason"]
     with open(path, "w") as f:
         json.dump({"last_start": 1764332000, "last_end": 1764331440, "result": "success", "running": True}, f)
     assert {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]["running"] == {"since": 1764332000}
@@ -507,8 +508,35 @@ def test_a_run_says_why_it_failed_and_since_when_one_runs(ext, world):
     with open(path, "w") as f:
         json.dump({"last_start": 1764331000, "last_end": 1764331440, "result": "success"}, f)
     run = {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]
-    assert run["lastRun"] == {"at": 1764331440, "ok": True, "reason": None, "result": {"count": 12, "unit": "messages"}}
+    assert run["lastRun"] == {"at": 1764331440, "ok": True, "state": "done", "reason": None, "result": {"count": 12, "unit": "messages"}}
     assert run["now"] == done
+
+
+def test_a_scheduled_run_says_what_it_did_did_in_part_or_skipped(ext, world):
+    """ui-truth: a scheduled run reported only ok. Its end is now done with what it said it did, partial or skipped with
+    its own plain why (the scheduler keeps the run's `RESULT`, `partial:` and `skipped:` lines), or failed with why."""
+    os.makedirs(os.path.join(world.state_dir, "scheduler"))
+    path = os.path.join(world.state_dir, "scheduler", "telegram-backup.json")
+
+    def last(**state):
+        with open(path, "w") as f:
+            json.dump({"last_start": 1764331000, "last_end": 1764331440, **state}, f)
+        return {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]["lastRun"]
+
+    said = {"result": {"count": 7, "unit": "chat"}, "partial": None, "skipped": None}
+    assert last(result="success", said=said) == {"at": 1764331440, "ok": True, "state": "done", "reason": None,
+                                                 "result": {"count": 7, "unit": "chat"}}
+    why = "2 of 3 accounts could not be read."
+    assert last(result="success", said={**said, "partial": why}) == {
+        "at": 1764331440, "ok": True, "state": "partial", "reason": why, "result": {"count": 7, "unit": "chat"}}
+    skip = "The backup is paused: resume it first."
+    assert last(result="success", said={"result": None, "partial": None, "skipped": skip}) == {
+        "at": 1764331440, "ok": True, "state": "skipped", "reason": skip, "result": None}
+    # what a failed run printed earlier says nothing: it failed, with the plain why
+    got = last(result="failed", said={"result": {"count": 7, "unit": "chat"}, "partial": None, "skipped": skip})
+    assert got == {"at": 1764331440, "ok": False, "state": "failed", "reason": api.RUN_REASONS["failed"], "result": None}
+    # a run's sentence is one line, cut to 300 characters
+    assert last(result="success", said={"partial": "a\nb " + "x" * 400})["reason"] == ("a b " + "x" * 400)[:300]
 
 
 # ── the overview's backup ──────────────────────────────────────────────────────────────────────

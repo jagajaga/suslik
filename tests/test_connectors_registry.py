@@ -143,7 +143,8 @@ def test_oura_connected_by_a_token_shows_its_last_run_and_memory(parts):
     parts.sources.memory["cx-oura"] = True
     oura = next(c for c in parts.reg.view({})["connectors"] if c["id"] == "oura")
     assert (oura["state"], oura["detail"]) == ("connected", "Connected")
-    assert oura["lastRun"] == {"at": 1_795_773_600, "ok": True, "message": "3 requests to api.ouraring.com"}
+    assert oura["lastRun"] == {"at": 1_795_773_600, "ok": True, "message": "3 requests to api.ouraring.com",
+                               "state": "done", "reason": None, "result": {"count": 4, "unit": "item"}}
     assert oura["memory"] == {"on": True, "episodes": 0, "ready": 828}
     (out / "status.json").write_text(json.dumps({"at": "2026-11-27T11:00:00Z", "result": "needs_signin: Oura needs you to sign in again.",
                                                   "requests": 0, "items": 0, "episodes": 0, "ready": 828}))
@@ -864,12 +865,47 @@ def test_an_owner_modules_health_is_its_containers(parts, seen, state, detail):
 def test_its_last_run_is_its_latest_job_and_a_failed_job_fails_it(parts):
     job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.5, result="success", running=False)
     reg, _ = owner_reg(parts, [module()], RUNNING)
-    assert owner_row(reg)["lastRun"] == {"at": 1_799_999_017, "ok": True, "job": "check", "reason": None, "message": "The last run went well"}
+    assert owner_row(reg)["lastRun"] == {"at": 1_799_999_017, "ok": True, "job": "check", "reason": None, "message": "The last run went well",
+                                         "state": "done", "result": None}
     job_state(parts, "login", last_start=1_799_999_500.0, last_end=1_799_999_600.0, result="timeout", running=False)
     row = owner_row(reg)
     assert row["lastRun"] == {"at": 1_799_999_600, "ok": False, "job": "login", "reason": "It took too long and was stopped",
-                              "message": "The last run failed: it took too long and was stopped"}
+                              "message": "The last run failed: it took too long and was stopped", "state": "failed", "result": None}
     assert (row["state"], row["detail"]) == ("failed", "Its last scheduled task took too long and was stopped")
+
+
+def test_a_modules_last_run_says_what_it_did_did_in_part_or_skipped(parts):
+    reg, _ = owner_reg(parts, [module()], RUNNING)
+    job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.0, result="success", running=False,
+              said={"result": {"count": 3, "unit": "post"}, "partial": None, "skipped": None})
+    last = owner_row(reg)["lastRun"]
+    assert (last["state"], last["result"], last["reason"]) == ("done", {"count": 3, "unit": "post"}, None)
+    job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.0, result="success", running=False,
+              said={"result": {"count": 3, "unit": "post"}, "partial": "One of the two feeds did not answer.", "skipped": None})
+    last = owner_row(reg)["lastRun"]
+    assert (last["ok"], last["state"], last["reason"], last["result"]) == (
+        True, "partial", "One of the two feeds did not answer.", {"count": 3, "unit": "post"})
+    assert last["message"] == "The last run did only part of its work: one of the two feeds did not answer."
+    job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.0, result="success", running=False,
+              said={"result": None, "partial": None, "skipped": "Nothing is signed in yet."})
+    last = owner_row(reg)["lastRun"]
+    assert (last["ok"], last["state"], last["reason"], last["result"]) == (True, "skipped", "Nothing is signed in yet.", None)
+    assert last["message"] == "The last run was skipped: nothing is signed in yet."
+
+
+def test_a_connector_that_failed_after_writing_some_items_did_part_of_its_work(parts):
+    parts.reg.set_token("oura", TOKEN)
+    out = parts.root / "oura" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "status.json").write_text(json.dumps({"at": "2026-11-27T10:00:00Z", "result": "failed: Oura did not answer for sleep",
+                                                  "requests": 3, "items": 9, "episodes": 2, "ready": 828}))
+    last = next(c for c in parts.reg.view({})["connectors"] if c["id"] == "oura")["lastRun"]
+    assert (last["ok"], last["state"], last["reason"], last["result"]) == (
+        False, "partial", "Oura did not answer for sleep.", {"count": 2, "unit": "item"})
+    (out / "status.json").write_text(json.dumps({"at": "2026-11-27T10:00:00Z", "result": "failed: Oura did not answer",
+                                                  "requests": 3, "items": 0, "episodes": 0, "ready": 828}))
+    last = next(c for c in parts.reg.view({})["connectors"] if c["id"] == "oura")["lastRun"]
+    assert (last["ok"], last["state"], last["reason"], last["result"]) == (False, "failed", "Oura did not answer.", None)
 
 
 def test_while_a_job_that_stops_its_container_runs_it_is_waiting_not_failed(parts):

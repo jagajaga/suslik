@@ -34,7 +34,7 @@ const PASSWORD = 'hunter2-PASTEDPASSWORD';
 const CALLBACK = 'https://bot.example.com/api/v1/connect/oauth/callback';
 
 /** The subset of JSON Schema the shape fixture uses: type, enum, pattern, minimum, required, properties,
- * additionalProperties false, items, anyOf, $ref to # and #/$defs. */
+ * additionalProperties false, items, anyOf, $ref to # and #/$defs; a type may be a list. */
 function problems (value, schema, where = '$') {
   if (schema.$ref) return problems(value, schema.$ref === '#' ? SHAPE : SHAPE.$defs[schema.$ref.split('/').pop()], where);
   if (schema.anyOf) {
@@ -43,11 +43,11 @@ function problems (value, schema, where = '$') {
   }
   const is = { object: (v) => v && typeof v === 'object' && !Array.isArray(v), array: Array.isArray, string: (v) => typeof v === 'string',
     boolean: (v) => typeof v === 'boolean', null: (v) => v === null, integer: Number.isInteger };
-  if (schema.type && !is[schema.type](value)) return [`${where}: ${JSON.stringify(value)} is not ${schema.type}`];
+  if (schema.type && ![schema.type].flat().some((t) => is[t](value))) return [`${where}: ${JSON.stringify(value)} is not ${schema.type}`];
   const out = [];
   if (schema.enum && !schema.enum.includes(value)) out.push(`${where}: ${value} is not one of ${schema.enum}`);
   if (schema.pattern && !new RegExp(schema.pattern).test(value)) out.push(`${where}: ${value} does not match ${schema.pattern}`);
-  if (schema.minimum !== undefined && value < schema.minimum) out.push(`${where}: ${value} < ${schema.minimum}`);
+  if (schema.minimum !== undefined && value !== null && value < schema.minimum) out.push(`${where}: ${value} < ${schema.minimum}`);
   if (schema.type === 'object') {
     for (const k of schema.required || []) if (!(k in value)) out.push(`${where}: ${k} is missing`);
     for (const [k, v] of Object.entries(value)) {
@@ -354,4 +354,19 @@ test('the backup summary passes on the proof, and an older connector never reads
   assertShape(now, SHAPE.$defs.backupOverview);
   const odd = shapeOverview({ backup: { problem: 'all good', vaultKey: { state: 'fine', inBackup: 'yes' }, verified: { at: '1' } } }).backup;
   assert.deepEqual([odd.problem, odd.vaultKey.state, odd.vaultKey.inBackup, odd.verified], ['unknown', 'unknown', null, null]);
+});
+
+test('every way a run ends keeps the shape the apps copy (lastRun: done, partial, skipped, failed, an older server\'s)', () => {
+  const T = 1796000000;
+  for (const lastRun of [
+    { at: T, ok: true, state: 'done', reason: null, result: { count: 7, unit: 'chat' } },
+    { at: T, ok: true, state: 'done', reason: null, result: null },
+    { at: T, ok: false, state: 'partial', reason: 'One feed did not answer.', result: { count: 2, unit: 'item' } },
+    { at: T, ok: true, state: 'skipped', reason: 'The backup is paused: resume it first.', result: null },
+    { at: T, ok: false, state: 'failed', reason: 'It stopped with an error.', result: null },
+    { at: T, ok: true },
+  ]) {
+    const got = shapeExtension({ id: 'chatapp', runs: [{ id: 'backup', role: 'copy', lastRun, now: null, next: null }] }).runs[0].lastRun;
+    assertShape(got, SHAPE.$defs.lastRun);
+  }
 });

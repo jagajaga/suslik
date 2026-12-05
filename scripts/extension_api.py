@@ -102,6 +102,12 @@ EMPTY_DETAIL = {
     "needs_signin": "It was signed out: sign in again.",
 }
 
+def _said(v) -> str | None:
+    """A run's own `partial:`/`skipped:` sentence as the apps show it: one line, at most 300 characters."""
+    v = " ".join(str(v).split())[:300] if isinstance(v, str) else ""
+    return v or None
+
+
 RUN_REASONS = {
     "timeout": "It took too long and was stopped. It tries again at its next scheduled time.",
     "interrupted": "A server update cut it short. It runs again within a few minutes.",
@@ -382,13 +388,21 @@ class ExtensionApi:
         now = self.ctx.job_run(name)        # the last run asked for now, while this service has kept it
         if _int(st.get("last_end")) is not None:
             ok = st.get("result") == "success"
-            last = {"at": _int(st["last_end"]), "ok": ok, "reason": None if ok else RUN_REASONS.get(
-                str(st.get("result")), RUN_REASONS["failed"])}
+            why = None if ok else RUN_REASONS.get(str(st.get("result")), RUN_REASONS["failed"])
+            told = st.get("said") if ok and isinstance(st.get("said"), dict) else {}
+            if hasattr(action_outcome, "run_end"):      # what it did, did in part or skipped, from its own lines
+                last = action_outcome.run_end(_int(st["last_end"]), ok=ok, reason=why, result=told.get("result"),
+                                              partial=_said(told.get("partial")), skipped=_said(told.get("skipped")))
+            else:
+                last = {"at": _int(st["last_end"]), "ok": ok, "reason": why}
             if now and now["state"] in ("done", "failed") and now.get("at") is not None and abs(now["at"] - last["at"]) <= 5:
                 if now["state"] == "done":
-                    last["result"] = now["result"]
+                    if last.get("state") in (None, "done", "partial"):
+                        last["result"] = now["result"]
                 else:
                     last["reason"] = now["reason"]
+                    if "state" in last:
+                        last.update(state="failed", result=None, ok=False)
         running = None
         if st.get("running") and _int(st.get("last_start")) is not None:
             running = {"since": _int(st["last_start"])}

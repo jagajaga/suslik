@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -54,6 +55,27 @@ MAX_RETRIES = 2
 # the update restarting them, not the job failing.
 UPDATE_SIGNS = (b"error waiting for container: unexpected EOF", b"Cannot connect to the Docker daemon",
                 b"error during connect:")
+
+
+# What a run says about itself, as lines of its own output (scripts/action_outcome.py, docs/API.md "Action outcomes"):
+#   RESULT <count> <unit>   what it did ("RESULT 12 message")
+#   partial: <why>          it did part of its work; why, in plain words ("2 of 5 accounts could not be read.")
+#   skipped: <why>          it did nothing this time, on purpose; why ("The backup is paused: resume it first.")
+RESULT_LINE = re.compile(rb"^RESULT (\d{1,9}) ([a-z][a-z ]{0,23})$")
+SAID_LINE = re.compile(rb"^(partial|skipped): (\S.{0,299})$")
+
+
+def said(output: bytes) -> dict:
+    """{result: {count, unit} | None, partial: why | None, skipped: why | None} from a run's own output (the last
+    line of each kind wins)."""
+    out: dict = {"result": None, "partial": None, "skipped": None}
+    for line in output.splitlines():
+        line = line.strip()
+        if m := RESULT_LINE.match(line):
+            out["result"] = {"count": int(m.group(1)), "unit": m.group(2).decode().strip()}
+        elif m := SAID_LINE.match(line):
+            out[m.group(1).decode()] = m.group(2).decode("utf-8", "replace").strip()
+    return out
 
 
 def state_path(name: str) -> str:
@@ -162,13 +184,16 @@ def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None, r
                 if status != 0 and not job.keep_going:
                     result = "failed"
                     break
-            if result == "failed" and cut_by_update(_read_from(log_path, begin)):
+            output = _read_from(log_path, begin)
+            if result == "failed" and cut_by_update(output):
                 result = "interrupted"
+            # what a run that ended well said about itself: the apps' lastRun (scripts/action_outcome.py run_end)
+            told = said(output) if result == "success" else {"result": None, "partial": None, "skipped": None}
             out.write(f"[{stamp()}] END {job.name} result={result} status={status}\n".encode())
         again = (retry_fields(job.name, retry, time.time(), RETRY_AFTER_S) if result == "interrupted"
                  else {"retry_at": None, "retries": 0})
         write_state(job.name, last_end=time.time(), running=False, result=result, status=status,
-                    duration=round(time.time() - started, 1), **again)
+                    duration=round(time.time() - started, 1), said=told, **again)
         log(f"{job.name}: {result} in {time.time() - started:.0f}s")
         if result != "success" and job.on_failure == "notify" and not again["retry_at"]:
             notify(f"🛑 {settings.get('BOT_NAME', 'bot')}: job {job.name} {result} "
@@ -263,7 +288,7 @@ def loop() -> None:
         st = read_state(name)               # it was interrupted, and starts again soon (an interval job at its
         if st.get("running"):               # next tick anyway)
             again = {} if job.every else retry_fields(name, True, time.time(), RESTART_RETRY_S)
-            write_state(name, running=False, result="interrupted", status=-2, last_end=time.time(), **again)
+            write_state(name, running=False, result="interrupted", status=-2, last_end=time.time(), said=None, **again)
             log(f"{name}: cut off by a restart" + (f"; starts again in {RESTART_RETRY_S}s" if again.get("retry_at") else ""))
     now_local = dt.datetime.now(tz)
     for job in todo.values():

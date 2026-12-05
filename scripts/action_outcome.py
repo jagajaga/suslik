@@ -10,7 +10,17 @@ known to have found nothing new, count null that it finished without saying how 
 say them in the phone's own zone.
 
 A run may say what it did with a last line `RESULT <count> <unit>` in its log (`RESULT 12 messages`); read_result
-reads it from a scheduler log."""
+reads it from a scheduler log.
+
+How a run ended, scheduled or asked for now, is `run_end` (a module's `runs[].lastRun`, a connector's `lastRun`):
+
+    {at: epoch, ok: bool, state: done|partial|skipped|failed, reason: text|null, result: {count, unit}|null}
+
+`ok` keeps its old meaning for the apps already out (it ended without an error; a partial run that ended on an error
+after doing some of its work is not ok); `state` is what happened. A run says
+it did part of its work, or skipped itself on purpose, with a line `partial: <why>` or `skipped: <why>` (the scheduler
+keeps them, stack/scheduler/scheduler.py `said`). done: `result` when it said how much (else null: say "Done");
+partial: `reason`, and `result` when known; skipped: `reason`, no result; failed: `reason`."""
 from __future__ import annotations
 
 import re
@@ -79,3 +89,49 @@ def read_result(log_text: str) -> dict | None:
         if m:
             found = {"count": int(m.group(1)), "unit": m.group(2).strip()}
     return found
+
+
+END_STATES = ("done", "partial", "skipped", "failed")
+
+
+def _result(r) -> dict | None:
+    if not isinstance(r, dict) or not isinstance(r.get("unit"), str) or not r["unit"]:
+        return None
+    c = r.get("count")
+    if not isinstance(c, int) or isinstance(c, bool) or c < 0:
+        return None
+    return {"count": c, "unit": r["unit"]}
+
+
+def run_end(at, *, ok: bool, reason: str | None = None, result: dict | None = None, partial: str | None = None,
+            skipped: str | None = None) -> dict:
+    """How a run ended (the module docstring): `ok` False is failed with `reason`; else skipped, partial or done from
+    what the run said about itself."""
+    if not ok:
+        out = {"at": _epoch(at), "ok": False, "state": "failed", "reason": str(reason or "") or None, "result": None}
+    elif skipped:
+        out = {"at": _epoch(at), "ok": True, "state": "skipped", "reason": str(skipped), "result": None}
+    elif partial:
+        out = {"at": _epoch(at), "ok": True, "state": "partial", "reason": str(partial), "result": _result(result)}
+    else:
+        out = {"at": _epoch(at), "ok": True, "state": "done", "reason": None, "result": _result(result)}
+    problem = check_end(out)
+    if problem:
+        raise ValueError(problem)
+    return out
+
+
+def check_end(o) -> str:
+    """'' when `o` is a well-formed run end; else what is wrong with it."""
+    if not isinstance(o, dict) or o.get("state") not in END_STATES or o.get("at") is None:
+        return f"not a run end: {o!r}"
+    has_reason = isinstance(o.get("reason"), str) and bool(o["reason"].strip())
+    if o["state"] in ("partial", "skipped", "failed") and not has_reason:
+        return f"{o['state']} without a reason"
+    if o["state"] == "done" and o.get("reason") is not None:
+        return "done with a reason"
+    if o["state"] in ("skipped", "failed") and o.get("result") is not None:
+        return f"{o['state']} with a result"
+    if (o["state"] == "failed" and o.get("ok") is not False) or (o["state"] in ("done", "skipped") and o.get("ok") is not True):
+        return "ok and state disagree"           # partial: either (false when it ended on an error after writing some)
+    return ""

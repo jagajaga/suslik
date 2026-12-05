@@ -701,7 +701,22 @@ class Registry:
             message = f"{n} request{'' if n == 1 else 's'}" + (f" to {', '.join(hosts)}" if hosts else "")
         else:
             message = result.split(": ", 1)[-1][:200]
-        return {"at": at, "ok": ok, "message": message}
+        out = {"at": at, "ok": ok, "message": message}
+        if not hasattr(action_outcome, "run_end"):
+            return out
+        # what the run did: the new items it wrote (status.json `episodes`); a fetch that failed after some of them
+        # were written is partial, not failed (connectors/engine/run.py writes what it got before it says why not)
+        n = st.get("episodes")
+        got = {"count": n, "unit": "item"} if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+        why = message.rstrip(".") + "." if message else "It stopped with an error."
+        if ok:
+            end = action_outcome.run_end(at, ok=True, result=got)
+        elif result.startswith("failed") and got and got["count"] > 0:
+            end = action_outcome.run_end(at, ok=True, result=got, partial=why[0].upper() + why[1:])
+            end["ok"] = False                   # as before for the apps already out: the run did not end well
+        else:
+            end = action_outcome.run_end(at, ok=False, reason=why[0].upper() + why[1:])
+        return {**out, **{k: end[k] for k in ("state", "reason", "result")}}
 
     def memory(self, cid: str) -> dict:
         st = orch.read_status(os.path.join(self.base(cid), "out", "status.json")) or {}
@@ -864,6 +879,16 @@ class Registry:
             why = None if ok else ("It took too long and was stopped" if st.get("result") == "timeout" else "It did not finish")
             last = {"at": at, "ok": ok, "job": jid, "reason": why,
                     "message": "The last run went well" if ok else f"The last run failed: {why[0].lower()}{why[1:]}"}
+            if hasattr(action_outcome, "run_end"):     # what it did, did in part or skipped, from its own lines
+                told = st.get("said") if ok and isinstance(st.get("said"), dict) else {}
+                part, skip = (" ".join(str(told.get(k) or "").split())[:300] or None for k in ("partial", "skipped"))
+                end = action_outcome.run_end(at, ok=ok, reason=why, result=told.get("result"),
+                                             partial=part, skipped=skip)
+                last.update(state=end["state"], reason=end["reason"], result=end["result"])
+                if end["state"] == "partial":
+                    last["message"] = f"The last run did only part of its work: {part[0].lower()}{part[1:]}"
+                elif end["state"] == "skipped":
+                    last["message"] = f"The last run was skipped: {skip[0].lower()}{skip[1:]}"
         stopping = [j["id"] for j in m["jobs"] if j["stop"] and (runs.get(j["id"]) or {}).get("running") is True]
         if seen is None:
             return "unavailable", "Its state can't be read right now.", last

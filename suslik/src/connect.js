@@ -12,6 +12,7 @@ import path from 'node:path';
 import { keyId } from './secrets.js';
 import { messagePage } from './pair-page.js';
 import { shapeOverview } from './extensions.js';
+import { runEndFields } from './action-outcome.js';
 import { outcomeFields, shapeOutcome } from './action-outcome.js';
 
 export class ConnectError extends Error {
@@ -427,7 +428,11 @@ export function shapeCare (c) {
 }
 
 function shapeRun (r) {
-  return r && typeof r === 'object' ? { at: num(r.at), ok: r.ok === true, message: text(r.message, 300) } : null;
+  if (!r || typeof r !== 'object') return null;
+  const out = { at: num(r.at), ok: r.ok === true, message: text(r.message, 300) };
+  if (typeof r.reason === 'string' && r.reason.trim()) out.reason = text(r.reason, 300);   // documented, never passed on before
+  if (typeof r.job === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(r.job)) out.job = r.job;
+  return { ...out, ...runEndFields(r) };      // the real outcome: state, reason, result (scripts/action_outcome.py)
 }
 
 // spec §10: what the connector framework adds to an entry; each is left out when the connector service does not send it
