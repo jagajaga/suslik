@@ -143,6 +143,7 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
   });
 
   if (init) await context.addInitScript((o) => { window.__FAKE_OPTS = o; }, init);
+  await context.addInitScript(holdBackground);
 
   if (reroute) {
     const target = hostMatcher(reroute);
@@ -179,6 +180,28 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
   const page = await context.newPage();
   await page.goto(liveUrl ?? PAGE_URL);
   return {page, destinations, statusResult, created, providerCalls, carriers};
+}
+
+// The live background (vendor/coaurora, the page's only requestAnimationFrame user) holds still while the run drives
+// the page, as in a background tab, which the page supports (setup/e2e flow.spec). Software GL draws the whole page
+// 30 times a second, three pages at once here: on a loaded CI runner the renderer had no frame left for anything else,
+// so screenshots timed out after 30 s and a button stayed "not stable" for Playwright's click (2026-12-05, main and
+// #21). `window.__e2eFrame()` lets the background draw one frame, for a picture: what it looks like, standing still.
+function holdBackground() {
+  const raf = window.requestAnimationFrame.bind(window);
+  let held = [];
+  window.requestAnimationFrame = (cb) => { held.push(cb); return 0; };
+  window.__e2eFrame = () => new Promise((resolve) => {
+    const queued = held;
+    held = [];
+    for (const cb of queued) raf(cb);
+    raf(() => raf(() => resolve()));
+  });
+}
+
+/** One frame of the held background (see holdBackground), drawn before a picture of [page]. */
+export async function drawBackground(page) {
+  await page.evaluate(() => window.__e2eFrame?.());
 }
 
 const tid = (page, id) => page.getByTestId(id);

@@ -14,6 +14,7 @@
 // video, no DOM dump.
 import {mkdir, writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {drawBackground} from './page.mjs';
 
 // contract 8 and the done screen (setup/src/done.js): the elements that hold a secret, a key or the
 // server's address. tests/setup-e2e/unit/shots.test.mjs pins this list.
@@ -125,8 +126,8 @@ async function wholePage(page, capture) {
   if (grow) {
     await page.setViewportSize({width: size.width, height: tall});
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.waitForTimeout(500);   // a frame of the background, drawn for the new size
   }
+  await drawBackground(page);   // a frame of the held background, at this size (lib/page.mjs)
   try {
     return await capture();
   } finally {

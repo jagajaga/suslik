@@ -79,3 +79,37 @@ test('the setup page and the landing page draw the same aurora', () => {
   assert.deepEqual(opts(readFileSync(join(repo, 'setup/src/main.js'), 'utf8')), opts(readFileSync(join(repo, 'site/aurora.js'), 'utf8')));
   assert.match(readFileSync(join(repo, 'setup/index.html'), 'utf8'), /<html lang="en" class="light liquid">/);
 });
+
+// The grain tile repeats every 64 px over the whole page, so a row or column of it that is darker on average draws a
+// faint line every 64 px. Its 64 noise samples per column had drawn some 20 grey levels apart (at alpha 5: 0.4 of a
+// level on screen, a grid the background's edge check measured at up to 4.07 against its limit of 4, setup / browsers
+// 2026-12-05). Every row and column now has the same mean.
+test('the grain tile has the same mean grey in every row and column, so its repeats draw no grid', async () => {
+  const { inflateSync } = await import('node:zlib');
+  const png = Buffer.from(/--grain: url\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/.exec(LOOK)[1], 'base64');
+  const w = png.readUInt32BE(16), h = png.readUInt32BE(20);
+  assert.deepEqual([w, h, png[24], png[25]], [64, 64, 8, 4], '64x64, 8-bit grey and alpha');
+  let idat = Buffer.alloc(0);
+  for (let p = 8; p < png.length;) {
+    const n = png.readUInt32BE(p), type = png.toString('latin1', p + 4, p + 8);
+    if (type === 'IDAT') idat = Buffer.concat([idat, png.subarray(p + 8, p + 8 + n)]);
+    p += 12 + n;
+  }
+  const raw = inflateSync(idat), stride = w * 2, grey = [];
+  let prev = new Uint8Array(stride);
+  for (let y = 0, i = 0; y < h; y++, i += stride + 1) {
+    const f = raw[i], line = Uint8Array.from(raw.subarray(i + 1, i + 1 + stride));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= 2 ? line[x - 2] : 0, b = prev[x], c = x >= 2 ? prev[x - 2] : 0;
+      const pr = a + b - c, pa = Math.abs(pr - a), pb = Math.abs(pr - b), pc = Math.abs(pr - c);
+      line[x] = (line[x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f]) & 255;
+    }
+    grey.push(Array.from({ length: w }, (_, x) => line[x * 2]));
+    prev = line;
+  }
+  const cols = Array.from({ length: w }, (_, x) => grey.reduce((s, r) => s + r[x], 0) / h);
+  const rows = grey.map((r) => r.reduce((s, v) => s + v, 0) / w);
+  const spread = (m) => Math.max(...m) - Math.min(...m);
+  assert.ok(spread(cols) <= 1, `column means differ by ${spread(cols).toFixed(1)} grey levels`);
+  assert.ok(spread(rows) <= 1, `row means differ by ${spread(rows).toFixed(1)} grey levels`);
+});

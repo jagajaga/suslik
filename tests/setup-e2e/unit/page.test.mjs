@@ -8,7 +8,7 @@ import http from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {startFakeServer, startFakeHetzner} from '../fixtures/fakes.mjs';
 import {Secrets} from '../lib/redact.mjs';
-import {PAGE_ORIGIN, PAGE_URL, isOwnRequest, openPage, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
+import {PAGE_ORIGIN, PAGE_URL, isOwnRequest, openPage, drawBackground, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
 
 const DIR = fileURLToPath(new URL('../fixtures/fake-page/', import.meta.url));
 const required = process.env.E2E_REQUIRE_BROWSER === '1';
@@ -272,5 +272,23 @@ test('another path on the page\'s host is recorded; its favicon is not', {skip},
   await withRun({init: {extraHost: 'https://jagajaga.github.io/favicon.ico'}}, async ({page, destinations}) => {
     await page.waitForLoadState('networkidle');
     assert.ok(!destinations.has('jagajaga.github.io'), [...destinations].join(','));
+  });
+});
+
+// The live background is the page's only requestAnimationFrame user: held while the run drives the page (a loaded
+// runner's software GL otherwise left no frame for screenshots and clicks), drawn one frame per picture.
+test('the background holds still while the run drives the page and draws one frame for a picture', {skip, timeout: 60_000}, async () => {
+  await withRun({}, async ({page}) => {
+    await page.evaluate(() => {
+      window.__frames = 0;
+      const tick = () => { window.__frames++; requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__frames), 0, 'no frame while held');
+    await drawBackground(page);
+    assert.equal(await page.evaluate(() => window.__frames), 1, 'one frame for the picture');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__frames), 1, 'and held again after it');
   });
 });
