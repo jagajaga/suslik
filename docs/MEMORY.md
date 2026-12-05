@@ -105,7 +105,19 @@ to. The job never reads its own notes as evidence.
 
 The assistant saves a fact only together with its source, either the owner's message or a record. It asks first,
 with a Save / Edit / Skip card showing the exact text, before saving anything sensitive: residence, health, money,
-plans or relationships. These rules are in `openclaw/skills/suslik-memory/SKILL.md`.
+plans or relationships. These rules are in `openclaw/skills/suslik-memory/SKILL.md`, and they are enforced in code.
+Before every write to memory (the graph's `add_memory`), the suslik-cards plugin's `before_tool_call` hook asks the
+Suslik gateway (`suslik/src/memory-gate.js`), and the write runs only if the gateway allows it:
+
+- **No source, no write.** A write with no `source_description` is refused.
+- **Approved lines go in.** A line goes in if the owner approved it, word for word, on a card in the same chat in
+  the last 24 hours. The card counts only if it was answered with its `save` option. If he edited the text before
+  tapping Save, his edit is what counts. Each approved line is saved once.
+- **Anything else must be judged not sensitive.** The model judges whether the write is sensitive. It is given only
+  the category names: residence or citizenship, health, money or taxes, plans, relationships, legal matters. If it
+  gives no answer, or no model is configured, the write counts as sensitive and is refused, with a reason telling
+  the assistant to ask the owner on a card.
+- **Fails closed.** If the gateway cannot be reached, nothing is saved.
 
 ## Cost
 

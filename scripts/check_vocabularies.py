@@ -329,6 +329,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/cards.js", "FIELD_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/cards.js", "LIMITS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/chat-merge.js", "DIGEST_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/memory-gate.js", "SENSITIVE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/chat-merge.js", "CONTINUE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/chat-merge.js", "L_CONTINUE"): "interface text shown to the user (i18n output)",
     ("suslik/src/tidy.js", "VERIFY_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // suslik-cards: the bot's `suslik_card`, `suslik_card_close`, `suslik_widget` and `suslik_new_chat` tools, the Telegram button handler for Suslik's cards, and
-// the owner-only gate for the owner's Mac's local tools (before_tool_call).
+// the owner-only gate for the owner's Mac's local tools, and the gate on the bot's writes to his memory (before_tool_call).
 // All only forward to suslik-gateway's bot listener (internal Docker network); the gateway does the rest
 // (suslik/docs/API.md "Interactive cards"). Install: deploy/install-openclaw-plugin.sh.
 import fs from 'node:fs';
@@ -11,6 +11,8 @@ const BASE = process.env.SUSLIK_CARDS_URL || 'http://suslik-gateway:8002';
 const TOKEN_FILE = process.env.SUSLIK_NOTIFY_TOKEN_FILE || '/home/node/.openclaw/credentials/suslik-notify.token';
 /** OpenClaw's names for the relay's tools: `<mcp server>__<tool>` (mcp.servers["suslik-mac"] in openclaw.json). */
 const MAC_TOOLS_PREFIX = 'suslik-mac__';
+/** The tools that write the owner's memory (mcp.servers.graphiti): each claimed with the gateway (src/memory-gate.js). */
+const MEMORY_WRITE_TOOLS = new Set(['graphiti__add_memory']);
 
 async function post (path, body) {
   const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
@@ -255,6 +257,20 @@ export default definePluginEntry({
         return { block: true, blockReason: r.reason || r.error || "The owner's Mac tools are not available here." };
       } catch (e) {
         return { block: true, blockReason: `Suslik is unreachable (${e.message}), so the owner's Mac tools cannot be used now.` };
+      }
+    }, { priority: 100 });
+
+    // The bot's writes to his memory: every fact with its source, and a sensitive one only after his Save on a card
+    // (the gateway decides; src/memory-gate.js). Fails closed: nothing is saved while the gateway cannot be asked.
+    api.on('before_tool_call', async (event, ctx) => {
+      const name = String(event?.toolName || '');
+      if (!MEMORY_WRITE_TOOLS.has(name)) return undefined;
+      try {
+        const r = await post('/internal/memory/claim', { sessionKey: ctx?.sessionKey || '', toolName: name, params: event?.params || {} });
+        if (r.ok === true) return undefined;
+        return { block: true, blockReason: r.reason || r.error || 'Not saved: this write to memory was refused.' };
+      } catch (e) {
+        return { block: true, blockReason: `Not saved: Suslik is unreachable (${e.message}), so the write cannot be checked. Try again later.` };
       }
     }, { priority: 100 });
 

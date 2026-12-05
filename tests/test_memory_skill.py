@@ -44,8 +44,11 @@ def test_sensitive_facts_are_asked_with_a_save_edit_skip_card():
     save = _section("Saving facts to memory")
     for cat in ("residence", "health", "money", "plans", "relationships"):
         assert cat in save, cat
-    assert "suslik_card" in save and all(b in save for b in ("**Save**", "**Edit**", "**Skip**"))
-    assert "exact fact text" in save and "source" in save
+    assert "suslik_card" in save and all(f'label: "{b}"' in save for b in ("Save", "Edit", "Skip"))
+    assert "exact fact text" in save and "source_description" in save
+    # the option id the skill gives the Save button is the one the gate in code accepts (suslik/src/memory-gate.js)
+    gate = (ROOT / "suslik" / "src" / "memory-gate.js").read_text(encoding="utf-8")
+    assert '{id: "save"' in save and "const SAVE_ID_RE = /^save(?:$|[:_.-])/i;" in gate
 
 
 def test_the_ask_tool_asks_for_terms_in_three_languages():

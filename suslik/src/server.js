@@ -1089,7 +1089,7 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
@@ -1160,6 +1160,12 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     app.post('/internal/mac-tools/claim', async (req) => macTools.claim(req.body || {}));
     registerMacMcp(app, { macTools, path: MAC_MCP_PATH });
   }
+  // The bot's writes to the owner's memory (the graph's add_memory): the plugin's before_tool_call hook claims each one
+  // here; a sensitive fact needs his Save on a card first, every fact its source (src/memory-gate.js).
+  app.post('/internal/memory/claim', async (req) => {
+    if (!memoryGate) return { ok: false, reason: 'Memory writes cannot be checked here, so nothing is saved.' };
+    return memoryGate.claim(req.body || {});
+  });
   app.post('/internal/cards/telegram', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');
     const b = req.body || {};

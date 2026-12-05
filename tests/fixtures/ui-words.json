@@ -87,6 +87,8 @@
     {"file": "suslik/src/mac-updates.js", "rule": "namespace", "text": "<?xml version", "why": "the Sparkle appcast's XML, not text"},
     {"file": "suslik/src/meeting-context.js", "rule": "file-name", "text": "discuss.py", "why": "the assistant's context: the command it runs, never shown to him"},
     {"file": "suslik/src/mentions.js", "rule": "formatted-date", "text": "inbox item", "why": "the assistant's context for a mentioned Inbox item, marked UTC for the model; never shown to him"},
+    {"file": "suslik/src/memory-gate.js", "rule": "job", "text": "You check one note before an assistant saves it", "why": "a prompt to the model, never shown to him: the word is a person's job title in an example"},
+    {"file": "suslik/src/memory-gate.js", "rule": "json", "text": "Show him the exact text first on a suslik_card", "why": "the reason a blocked tool call gives the bot, never shown to him: it spells out the card the bot must make"},
     {"file": "suslik/src/naming.js", "rule": "json", "text": "You name chats in a personal messenger", "why": "a prompt to the model, never shown to him: it names what the model must write"},
     {"file": "suslik/src/naming.js", "rule": "json", "text": "You pick the picture for a chat", "why": "a prompt to the model, never shown to him: it names what the model must write"},
     {"file": "suslik/src/openclaw.js", "rule": "raw-error", "text": "connect failed:", "why": "the bot connection's status for the server's log and the install check"},

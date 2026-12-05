@@ -21,6 +21,7 @@ import { Folders } from './folders.js';
 import { Tidy } from './tidy.js';
 import { Organiser } from './organiser.js';
 import { NewThread } from './new-thread.js';
+import { MemoryGate } from './memory-gate.js';
 import { Dossiers } from './dossier.js';
 import { TelegramIndex } from './telegram-index.js';
 import { Graphs } from './graphs.js';
@@ -75,6 +76,7 @@ const tidy = new Tidy({ store, bridge, folders, config, log });
 const organiser = new Organiser({ store, bridge, folders, config, log });
 folders.onFiled = (userId, chatId, folderId, why, score) => organiser.logFiled(userId, chatId, folderId, why, score);
 const newThread = new NewThread({ store, bridge, folders, namer, config, log });
+const memoryGate = new MemoryGate({ store, config, log });
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
 const fcmKey = loadServiceAccount(config.fcmDir);
 const apnsKey = loadApnsKey(config.apns);
@@ -175,7 +177,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });
