@@ -616,7 +616,10 @@ in Connections (joined by `memory.source`), and every badge. The apps format `ne
 `feed`: `off` switched off; `waiting` on, nothing in memory yet (`why` says whether a run has happened); `running` a
 run is under way since `runningSince`; `failed` the last run failed (`lastRun.reason`); `behind` late (`why`, `fix`);
 `upload` waiting for an export he sends; `on_save` added as it is written, never behind; `direct` read live, never
-stored.
+stored. A source with history the memory import has still to read in (its `sources[].done` < `total`) is
+never `current`: `running` while a feeder sends it (or the import runs round after round), else `behind`, with `why`
+saying how much of its history is in memory and why the rest waits (paused, stalled, a source that comes first, or
+the next import run, then `nextRun`).
 
 **Deprecated** (kept, unchanged, for apps released before `state`; removed once one release has shipped without a
 reader): `status`, `episodes`, `oldest`, `newest`, `memory.schedule`, `backup.schedule` (text in the host's time zone),

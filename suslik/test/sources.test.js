@@ -463,3 +463,32 @@ test('state: daily run times are epochs for the next 24 hours, rolled on from wh
   assert.equal(planAt({ daily: [] }, now), null);
   assert.equal(planAt('daily at 12:00', now), null);
 });
+
+test('state: a source with history still to read in is never up to date (the memory import\'s backlog)', async () => {
+  const imp = (over) => ({ view: () => ({ state: 'importing', continuous: false, next_run: NOW / 1000 + 3600, live: { sending: [] },
+    sources: [{ id: 'telegram', total: 12000, done: 3000 }, { id: 'gmail', total: 4600, done: 4600 }], ...over }) });
+  const at = async (over) => {
+    const all = (await new Sources({ dir: dir(), graphs: fakeGraphs(), memoryImport: imp(over), clock: () => NOW }).list()).sources;
+    return Object.fromEntries(all.map((x) => [x.id, x.state]));
+  };
+  let st = await at({ live: { sending: [{ source: 'telegram', passes: 1, episodes: 40 }] } });
+  assert.deepEqual([st.telegram.feed, st.gmail.feed], ['running', 'current'], 'fed now; the one read in fully is up to date');
+  assert.match(st.telegram.why, /^25% of its history is in memory; the rest is being read in now\.$/);
+  st = await at({ continuous: true });
+  assert.equal(st.telegram.feed, 'running', 'a continuous import goes on round after round');
+  st = await at({ state: 'paused', paused_until: NOW / 1000 + 600, paused_reason: 'cap' });
+  assert.deepEqual([st.telegram.feed, st.gmail.feed], ['behind', 'current']);
+  assert.match(st.telegram.why, /waits while your memory import is paused/);
+  st = await at({ state: 'stalled', stalled_since: NOW / 1000 - 86_400 * 2 });
+  assert.equal(st.telegram.feed, 'behind');
+  assert.match(st.telegram.why, /has stopped/);
+  st = await at({});
+  assert.deepEqual([st.telegram.feed, st.telegram.nextRun], ['behind', NOW / 1000 + 3600], 'between runs: behind, with the next run');
+  for (const s of Object.values(st)) if (s.why) assert.doesNotMatch(s.why, CLOCK);
+  st = await at({ sources: [{ id: 'telegram', total: 10000, done: 9995 }] });
+  assert.match(st.telegram.why, /^99% of its history/, 'never "100%" while some is left');
+  st = await at({ sources: [{ id: 'telegram', total: 12000, done: 12000 }] });
+  assert.equal(st.telegram.feed, 'current', 'all of it read in, nothing due: up to date');
+  st = (await new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW }).list()).sources.find((x) => x.id === 'telegram').state;
+  assert.equal(st.feed, 'current', 'no memory import here: the graph alone decides');
+});

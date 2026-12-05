@@ -832,9 +832,10 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // Graphs (src/graphs.js): the owner's network, people, meetings, pulse and the graph's health and problems.
     registerGraphs(api, graphs, { graphState: config.setup.graphState });
     // The memory import (src/memory-import.js): what is left to read into the graph, at what cost, and any pause.
-    registerMemoryImport(api, memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi }));
+    const theImport = memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi });
+    registerMemoryImport(api, theImport);
     // Memory ▸ a source's setup (src/sources.js): what each source offers, its settings and actions.
-    const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs });
+    const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport });
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
 

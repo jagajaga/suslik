@@ -97,7 +97,20 @@ export function planAt (plan, now) {
 /** The one place a source's memory state is decided (docs/API.md "Memory sources", `state`): every app reads this,
  * never the older fields. `s`: the shaped source (shape()); `host`: its status.json entry; `cat`: its graph catalog
  * entry; `now`: epoch seconds; `checkedAt`: when the graph was counted. */
-export function stateOf (s, { spec, host, cat, now, checkedAt }) {
+/** How far the memory import got with a source's history (src/memory-import.js view, or null): {done, total, left,
+ *  sending (a feeder sends it now), state (the import's: importing | paused | stalled | …), continuous, nextRun}. */
+export function backlogOf (id, imp) {
+  const src = (imp?.sources || []).find((x) => x.id === id);
+  if (!src || !(src.total > src.done)) return null;
+  const sending = (imp.live?.sending || []).some((x) => x.source === id && x.passes > 0);
+  return { done: src.done, total: src.total, left: src.total - src.done, sending, state: imp.state,
+    continuous: imp.continuous === true, nextRun: imp.next_run ?? null };
+}
+
+/** "75% of its history is in memory": a share, never 100 while some is left, never a count in internal units. */
+const share = (b) => `${Math.min(99, Math.floor((100 * b.done) / b.total))}% of its history is in memory`;
+
+export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null }) {
   const m = host?.memory || {};
   const last = m.last && typeof m.last === 'object' ? m.last : null;
   const lastRun = last && Number.isFinite(last.at) ? { at: last.at, ok: last.ok !== false, reason: last.ok === false && !last.running ? (String(last.message || '') || 'It stopped with an error.') : null } : null;
@@ -120,6 +133,10 @@ export function stateOf (s, { spec, host, cat, now, checkedAt }) {
   if (!spec.memory.feed) return set('on_save');
   if (!out.on) return set('off', 'Switched off: nothing new goes into memory.', { action: 'memory-on', label: 'Turn on' });
   if (running) return set('running');
+  const backlog = backlogOf(s.id, imp);
+  if (backlog && (backlog.sending || (backlog.continuous && backlog.state === 'importing'))) {
+    return set('running', `${share(backlog)}; the rest is being read in now.`);
+  }
   if (lastRun && !lastRun.ok) return set('failed', `The last run failed. ${lastRun.reason}`, s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
   if (s.upload && cat?.status === 'stale') return set('behind', 'The last Timeline export you sent is not in memory yet.', null);
   if (!out.count) {
@@ -136,6 +153,14 @@ export function stateOf (s, { spec, host, cat, now, checkedAt }) {
   if (cat?.status === 'stale') {
     const b = s.behind || {};
     return set('behind', b.text || 'Nothing new went into memory lately.', b.fix || null);
+  }
+  // history still to read in: never "up to date" (the import's own state says why it is not going in now)
+  if (backlog) {
+    if (backlog.state === 'paused') return set('behind', `${share(backlog)}; the rest waits while your memory import is paused, and goes on by itself.`);
+    if (backlog.state === 'stalled') return set('behind', `${share(backlog)}; reading in the rest has stopped. Memory ▸ Data health says why.`);
+    if (s.memory?.waitsFor) return set('behind', `${share(backlog)}; the rest goes in after ${s.memory.waitsForLabel || s.memory.waitsFor}, which comes first.`);
+    out.nextRun = backlog.nextRun || out.nextRun;
+    return set('behind', `${share(backlog)}; the rest goes in at the next import run.`);
   }
   return set('current');
 }
@@ -174,9 +199,10 @@ export class Sources {
   /**
    * dir: the sources directory ('' = not set up here: 501). graphs: src/graphs.js (its cached health and issues).
    */
-  constructor ({ dir, graphs = null, clock = Date.now, log = () => {} }) {
+  constructor ({ dir, graphs = null, memoryImport = null, clock = Date.now, log = () => {} }) {
     this.dir = dir || '';
     this.graphs = graphs;
+    this.memoryImport = memoryImport;   // src/memory-import.js: the history still to read in, per source
     this.clock = clock;
     this.log = log;
   }
@@ -290,8 +316,10 @@ export class Sources {
     const sources = ids.map((id) => this.shape(id, { status, health, strays }));
     const now = Math.floor(this.clock() / 1000);
     const checkedAt = ts(health?.generatedAt || '');
+    let imp = null;
+    try { imp = this.memoryImport?.view() || null; } catch (e) { this.log(`sources: memory import: ${e.message}`); }
     for (const s of sources) {
-      s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt });
+      s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt, imp });
       // apps released before `state` read "behind": the same decision, in its words (deprecated with it)
       if (s.status === 'waiting' && s.state.feed === 'waiting') s.behind = { reason: 'waiting', text: s.state.why, fix: s.state.fix };
     }
