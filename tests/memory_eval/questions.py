@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """50 questions about the invented person in vault.py. Each has:
-- `terms`: what the bot is told to pass (ru/en/fr variants);
+- `terms`: what the bot is told to pass (the same queries in each language of the invented records);
 - `answer`: text that must appear in the passages ask returns, matched case-insensitively.
-The question's language often differs from the record's, as it does for the real owner."""
+The question's language often differs from the record's."""
 
 Q = [
     # moving and paperwork

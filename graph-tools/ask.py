@@ -8,7 +8,7 @@ store and stops, or — in OpenClaw's code mode — calls a tool with a guessed 
 `ask` takes the question as asked and fans out to every store that can hold the answer:
 
   1. identity  — people named in the question, resolved through the people registry (any script,
-                 Russian case endings, partial surnames), with their People/ note card: emails, phones,
+                 case endings, partial surnames), with their People/ note card: emails, phones,
                  Telegram, last contact, recorded meetings, calendar;
   2. meetings  — Real Meetings/ recordings with that person (title/speakers/invited) or on the topic,
                  with date, place, summary, decisions and action items;
@@ -23,7 +23,8 @@ First of all it returns PASSAGES: the units of his own records (a chat's convers
 entry or note) that best match the question and the caller's `terms`, from the raw-text index (rawindex.py). The
 imports are the ground truth; graph facts are a secondary, sparser view of them (measured on a private 550-question
 eval, 2026-12-05: passages found the answer for 57% of questions against 48% for the old sections, and the gain comes
-from searching in all the owner's languages at once, which is what `terms` is for).
+from searching in all the owner's languages at once, which is what `terms` is for). Which languages those are is read
+from his records (rawindex.language_groups), and every pack names them, so the caller can cover each.
 
 It returns one compact, de-duplicated evidence pack where every line carries a date and a source path.
 Zero LLM calls; every stage fails open (a broken store drops its section, never the answer).
@@ -1218,9 +1219,10 @@ class Asker:
         return (text[:MAX_PERSON] + " …").splitlines() if len(text) > MAX_PERSON else lines
 
     # main ----------------------------------------------------------------------------------------
-    def passages(self, question: str, terms, topic: list[str], days, years) -> list[str]:
+    def passages(self, question: str, terms, topic: list[str], days, years, bodies=None) -> list[str]:
         """The raw-index units that best match the question and each of the caller's `terms` (each term is one
-        query: its words together), dated and with their vault path. Empty without an index."""
+        query: its words together), dated and with their vault path. Empty without an index. The units found are
+        added to `bodies` when it is given."""
         if self.raw is None:
             return []
         queries = [" ".join(topic)] if topic else []
@@ -1231,6 +1233,8 @@ class Asker:
             hits = self.raw.search(queries, years=years, days={d.isoformat() for d in days}, limit=PASSAGES)
         except Exception:                            # fail open: the other sections still answer
             return []
+        if bodies is not None:
+            bodies += [h["body"] for h in hits]
         words = [w for q in queries for w in q.split()]
         out = []
         for h in hits:
@@ -1240,6 +1244,26 @@ class Asker:
                 if h["path"].startswith(SUMMARY_DIR + "/") else ""
             out.append(f"▸ [{h['path']}] {h['day'] or 'undated'}{kind}")
             out += ["    " + ln for ln in rest.splitlines() if ln.strip()]
+        return out
+
+    def languages_note(self, bodies: list[str]) -> list[str]:
+        """The languages his records are written in, each shown by its most frequent words (rawindex.language_groups:
+        found in the records, never configured), and those no passage came back in. The caller reads any language:
+        it tells which ones these are and writes its `terms` in each."""
+        try:
+            groups = self.raw.languages() if self.raw is not None else []
+        except Exception:
+            groups = []
+        if not groups:
+            return []
+        shown = "; ".join(f"«{', '.join(g['words'])}» (~{round(100 * g['share'])}% of records)" for g in groups)
+        out = [f"His records are written in {len(groups)} language(s), each shown here by its most frequent words: "
+               f"{shown}. Your `terms` must cover every one of them."]
+        missed = [g for g in groups if not any(_rawindex.written_in(b, g) for b in bodies)]
+        if missed and len(groups) > 1:
+            out.append("No passage came back in the language of " + "; ".join(
+                f"«{', '.join(g['words'])}»" for g in missed) + ". If the answer may be written in it, call ask "
+                "again with `terms` in that language.")
         return out
 
     def ask(self, question: str, terms: list[str] | None = None) -> str:
@@ -1320,7 +1344,9 @@ class Asker:
                 st = lex.stem(w)
                 if len(st) >= 3 and st.lower() not in {t.lower() for t in topic_only}:
                     topic_only.insert(0, st)
-        passages = self.passages(question, terms, topic_only, days, years)
+        found: list[str] = []
+        passages = self.passages(question, terms, topic_only, days, years, found)
+        out += self.languages_note(found)
         if passages:
             sections.insert(0, ("Passages from his own records (chats, email, diary, notes; best match first)",
                              passages))
@@ -1433,8 +1459,8 @@ class Asker:
         if near:
             sections.append(("Graph facts closest to the question", near))
         if not sections:
-            out.append("\nNothing found in any store for this question. Try vault_search with synonyms in "
-                       "both languages, or ask the user for a name/date.")
+            out.append("\nNothing found in any store for this question. Try vault_search with synonyms in every "
+                       "language of his records, or ask the user for a name/date.")
         budget = MAX_PACK - len("\n".join(out))
         for title, lines in sections:
             block = f"\n## {title}\n" + "\n".join(lines)

@@ -107,10 +107,11 @@ def ask(question: str, terms: list[str] | None = None) -> str:
     any case form.
 
     `terms`: ALWAYS pass 4-8 short search queries (1-4 words each) that would find the answer in his raw
-    chats, emails and diary, covering Russian, English AND French wordings, names in both scripts (Cyrillic and
-    Latin), and likely synonyms, e.g. for "when did I get my new flat?": ["новая квартира", "переезд квартира",
-    "new flat", "moved flat", "nouvel appartement", "déménagement appartement"]. His records are in several
-    languages; the passages section finds only what these words match.
+    chats, emails and diary, in EVERY language his records are written in, with names in every script they are
+    written in and likely synonyms, e.g. for "when did I get my new flat?": ["new flat", "moved flat", "flat keys",
+    "rent contract"] and the same queries in each of his other languages. The passages section finds only what
+    these words match. Each pack starts by naming the languages of his records (each by its most frequent words)
+    and any your terms found no passage in: call ask again with terms in those.
 
     One call fans out to every store: the people registry (identity, emails, phones, Telegram), People
     notes (last contact), recorded meetings (summary, decisions, action items), the calendar, Gmail,

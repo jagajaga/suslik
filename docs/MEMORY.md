@@ -32,8 +32,8 @@ that needs an AI check of the ambiguous clusters.
 ## How a question is answered
 
 The assistant's first call for any question about the owner's life is `ask` (graph-tools). It passes the question
-and 4–8 search queries in each of the owner's languages. That rule is in the `ask` tool's own description and in
-the `suslik-memory` skill. `ask` returns one evidence pack:
+and 4–8 search queries in each language his records are written in. That rule is in the `ask` tool's own description
+and in the `suslik-memory` skill. `ask` returns one evidence pack:
 
 1. **Passages from his own records.** These come from the raw-text index: the best units for the question and
    every query, ranked higher when they fall on the dates or years the question names. Each passage carries its
@@ -44,6 +44,13 @@ the `suslik-memory` skill. `ask` returns one evidence pack:
 Passages come first because the records hold more than the extracted facts do. On a private eval of 550 questions
 over one owner's real data, the graph facts linked to the right episode held the answer for 49% of questions.
 `ask` with passages first answered 61% of a 150-question sample, up from 48% before.
+
+Which languages to search in is read from the records, never configured (`rawindex.language_groups`). After each
+update the index samples up to 3,000 units and groups the words found in many of them by the units they share: one
+language's common words fill the same units, so each group is a language. Every pack starts by naming those languages,
+each by its most frequent words, and the ones no passage came back in; the assistant, which reads any language, then
+searches again in those. There is no language list, no detector and no word list. Scripts written without spaces
+between words are indexed letter by letter (East Asian width W or F), so a word inside a run of text is found.
 
 The assistant answers in plain words and names its sources ("your chat with Anna on 3 May 2022"). It never names
 tools or engines in an answer.
@@ -138,7 +145,9 @@ leaves the server for indexing.
 ## Checking that it works
 
 - **In CI:** `tests/test_memory_eval.py` runs the real index and `ask` over an invented person's chats, email, diary
-  and notes (`tests/memory_eval/`), with 50 questions in Russian, English and French. A drop below 90% fails.
+  and notes (`tests/memory_eval/`), with 50 questions. A drop below 90% fails. `tests/test_memory_languages.py`
+  runs a second invented person whose records are in two other languages, one written without spaces: the
+  languages are found from the records and a question asked in one finds its answer in the other.
 - **On a fresh install:** `scripts/e2e-install-test.sh` checks three things:
   - graph-tools has built the index;
   - the assistant has the `suslik-memory` skill;

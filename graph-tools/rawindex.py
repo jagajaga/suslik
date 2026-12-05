@@ -5,20 +5,30 @@ meetings, the calendar) in one SQLite FTS5 table, searched with BM25. `ask` read
 Why: the owner's imports are the ground truth. Measured on a private 550-question eval of his own data (2026-12-05),
 graph facts alone held the answer for 49% of questions and Graphiti's search returned it for 28%. BM25 over the raw
 text, queried in the owner's languages, returned it for 57% with passages alone. Most of that gain comes from
-searching in several languages at once: the caller (the bot) passes Russian, English and French variants as `terms`.
+searching in several languages at once: the caller (the bot) passes the same queries in each language of the records.
 
     index = RawIndex(vault_dir, db_path, skip_dirs)
     index.update()                     # incremental: only files whose size or mtime changed; removed files leave
-    index.search(["new flat", "new apartment", "nouvel appartement"], years={2021}, limit=10)
+    index.search(["new flat", "new apartment"], years={2021}, limit=10)
+    index.languages()                  # the languages the records are written in, each as its most frequent words
 
 Units. A chat or mail log (a note with `**YYYY-MM-DD ...**` message headers) is cut into one unit per day, and a long
 day on message boundaries. Any other note is one unit, cut on paragraph boundaries. Each unit's text starts with a
 header line (folder, note title, day), so names and dates in the header are searchable too.
 
-Words. FTS5's unicode61 tokenizer folds case and diacritics. Inflecting languages (Russian, French) change a word's
-ending, so a query word is cut to the part its siblings in the index share (`stem_in`, from the index's own vocabulary)
-and matched as a prefix: a city's name in one grammatical case finds it in the others. No word lists
+Words. FTS5's unicode61 tokenizer folds case and diacritics, and a query word is cut into tokens by that same
+tokenizer, so both sides always agree. Inflecting languages change a word's ending, so a query word is cut to the part
+its siblings in the index share (`stem_in`, from the index's own vocabulary) and matched as a prefix: a city's name in
+one grammatical case finds it in the others. Scripts written without spaces between words have no word boundaries for
+the tokenizer to find, so every wide letter (East Asian width W or F, from Unicode data) is indexed as a token of its
+own and a query word written in them is matched as a phrase: a word anywhere inside a run of text. No word lists
 (docs/NO_VOCABULARIES.md).
+
+Languages. Which languages the records are in is read from the records, never configured: `language_groups` finds
+the words that fill a large share of units and groups those that occur in the same units. A language's function words
+occur together and seldom with another language's, so each group is one language, shown by its most frequent words.
+The bot, which reads any language, recognises them and writes its queries in each (ask.py puts them in every pack).
+No language list, no detector, no word list.
 
 The index is private data: a second copy of the vault's text. It lives in graph-tools' own state directory (never in
 the vault, so the vault's snapshots do not take it), its file is created 0600, and nothing here logs any text.
@@ -26,7 +36,9 @@ One writer (the updater thread); readers open their own read-only connections. S
 """
 from __future__ import annotations
 
+import json
 import os
+import random
 import re
 import sqlite3
 import threading
@@ -40,7 +52,37 @@ DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 UNIT_MAX = 3000          # chars: a longer day or note is cut on a message or paragraph boundary
 ALWAYS_SKIP = (".obsidian", ".smart-env", ".trash", "_trash")
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"     # 2: wide letters indexed one by one (`keys`)
+TOKENIZE = "unicode61 remove_diacritics 2"
+FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
+MESSAGE_HEADER = re.compile(r"^\*\*\d{4}-\d{2}-\d{2}[^\n]*$", re.M)
+SAMPLE_UNITS = 3000      # units read to find the languages: a language in 1% of the records still has 30 of them
+LANGUAGE_WORDS = 8       # words shown for each language
+LANGUAGES_EVERY_S = 6 * 3600
+
+
+def _wide_letters() -> re.Pattern:
+    """One character class of every letter of East Asian width W or F (Unicode data): the scripts written without
+    spaces between words (Han, kana, and the like)."""
+    runs, start = [], None
+    for cp in range(0x40000):
+        ch = chr(cp)
+        if ch.isalpha() and unicodedata.east_asian_width(ch) in ("W", "F"):
+            if start is None:
+                start = cp
+        elif start is not None:
+            runs.append((start, cp - 1))
+            start = None
+    return re.compile("[" + "".join(re.escape(chr(a)) + ("-" + re.escape(chr(b)) if b > a else "")
+                                    for a, b in runs) + "]")
+
+
+WIDE = _wide_letters()
+
+
+def spaced(text: str) -> str:
+    """`text` with every wide letter a word of its own, as the index stores it."""
+    return WIDE.sub(r" \g<0> ", text)
 
 
 
@@ -49,12 +91,13 @@ def fold(word: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", word.casefold()) if not unicodedata.combining(c))
 
 
-def stem_in(vocab: list[str], word: str) -> str:
+def stem_in(vocab: list[str], word: str, low: str | None = None) -> str:
     """The part of `word` its inflected siblings in the index share (the index's own vocabulary, as
     lexicon.CorpusStats.stem does with the vault's words; no ending tables, docs/NO_VOCABULARIES.md): siblings
     differ from it only in their last two letters and are at most two letters longer. A capitalised word (a
-    name) keeps at least five letters; a short word, or one with no sibling, stays whole."""
-    low = fold(word)
+    name) keeps at least five letters; a short word, or one with no sibling, stays whole. `low` is the word as the
+    index stores it, when the caller has it from the tokenizer."""
+    low = low or fold(word)
     if len(low) < 5:
         return low
     lo = max(5 if word[:1].isupper() else 4, len(low) - 2)
@@ -67,17 +110,87 @@ def stem_in(vocab: list[str], word: str) -> str:
     return low[:best]
 
 
-def _match_token(word: str, vocab_of) -> str | None:
-    """One query word as an FTS5 term: quoted (no operators can be injected); a prefix when its stem is shorter."""
-    low = fold(word).replace('"', "")
-    if not low:
+def tokenizer():
+    """word -> the tokens the index's own tokenizer makes of it, in order (an in-memory FTS5 table)."""
+    mem = sqlite3.connect(":memory:")
+    mem.execute(f"CREATE VIRTUAL TABLE t USING fts5(b, tokenize='{TOKENIZE}')")
+    mem.execute("CREATE VIRTUAL TABLE ti USING fts5vocab(t, 'instance')")
+
+    def tokens(word: str) -> list[str]:
+        mem.execute("DELETE FROM t")
+        mem.execute("INSERT INTO t(rowid, b) VALUES (1, ?)", (spaced(word),))
+        return [t for (t,) in mem.execute("SELECT term FROM ti ORDER BY offset")]
+    return tokens
+
+
+def _match_token(word: str, vocab_of, tokens_of) -> str | None:
+    """One query word as an FTS5 term: quoted (no operators can be injected); a prefix when its stem is shorter; a
+    phrase when the tokenizer makes several tokens of it (wide letters, or marks it splits on)."""
+    toks = [t.replace('"', "") for t in tokens_of(word)]
+    toks = [t for t in toks if t]
+    if not toks:
         return None
-    s = stem_in(vocab_of(low), word).replace('"', "")
+    if len(toks) > 1:
+        return '"' + " ".join(toks) + '"'
+    low = toks[0]
+    s = stem_in(vocab_of(low), word, low).replace('"', "")
     return f'"{s}"*' if s != low else f'"{s}"'
 
 
 def query_words(text: str) -> list[str]:
-    return [w for w in WORD.findall(text or "") if len(w) >= 2]
+    return [w for w in WORD.findall(text or "") if len(w) >= 2 or WIDE.search(w)]
+
+
+def unit_words(body: str) -> set[str]:
+    """The words a unit is written in, for telling its language: no header line (folder and note), frontmatter or
+    message headers (dates and senders), no words with digits; wide letters one by one."""
+    _, _, rest = body.partition("\n")
+    rest = MESSAGE_HEADER.sub("", FRONTMATTER.sub("", rest))
+    return {w.casefold() for w in WORD.findall(spaced(rest)) if not any(c.isdigit() for c in w)}
+
+
+def language_groups(bodies: list[str], words: int = LANGUAGE_WORDS, max_groups: int = 8) -> list[dict]:
+    """The languages `bodies` are written in, each as its most frequent words and its share of the units:
+    [{"share": 0.7, "words": [...]}], largest first.
+
+    How, with no language list: take the words found in many units, most frequent first. A word joins the group whose
+    core words share most of its units (half or more); a word whose units are mostly outside every group's starts a
+    new group. Function words of one language fill the same units, so a group is a language."""
+    n = len(bodies)
+    if not n:
+        return []
+    docs: dict[str, set[int]] = {}
+    for i, b in enumerate(bodies):
+        for w in unit_words(b):
+            docs.setdefault(w, set()).add(i)
+    least = max(2, n // 100)
+    top = sorted((w for w, d in docs.items() if len(d) >= least), key=lambda w: (-len(docs[w]), w))[:300]
+    core = 5                                     # a group's first words define the units it covers
+    groups: list[dict] = []
+    for w in top:
+        d = docs[w]
+        best, share = None, 0.0
+        for g in groups:
+            o = len(d & g["units"]) / len(d)
+            if o > share:
+                best, share = g, o
+        if best is not None and share >= 0.5:
+            if len(best["words"]) < words:
+                best["words"].append(w)
+                if len(best["words"]) <= core:
+                    best["units"] |= d
+            continue
+        covered = set().union(*(g["units"] for g in groups))
+        if len(groups) < max_groups and len(d - covered) * 2 >= len(d):
+            groups.append({"words": [w], "units": set(d)})
+    groups.sort(key=lambda g: -len(g["units"]))
+    return [{"share": round(len(g["units"]) / n, 2), "words": g["words"]} for g in groups]
+
+
+def written_in(body: str, group: dict) -> bool:
+    """Whether a unit is written in a language of `language_groups` (two of its words, or its one word)."""
+    ws = set(group.get("words") or [])
+    return len(ws & unit_words(body)) >= min(2, len(ws))
 
 
 def cut(text: str, limit: int = UNIT_MAX, boundary: re.Pattern | None = None) -> list[str]:
@@ -145,19 +258,27 @@ class RawIndex:
         con = sqlite3.connect(self.db, timeout=30)
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+            row = con.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
+            if row is None or row[0] != SCHEMA_VERSION:   # another layout: rebuilt from the vault
+                con.executescript("""
+                    DROP TRIGGER IF EXISTS chunks_ai; DROP TRIGGER IF EXISTS chunks_ad;
+                    DROP TABLE IF EXISTS vocab; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS chunks;
+                    DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;
+                """)
         con.executescript("""
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
-            CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, day TEXT, body TEXT);
+            CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, day TEXT, body TEXT, keys TEXT);
             CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, content='chunks', content_rowid='id',
-                tokenize='unicode61 remove_diacritics 2', prefix='3 4 5');
+                tokenize='{TOKENIZE}', prefix='3 4 5');
             CREATE VIRTUAL TABLE IF NOT EXISTS vocab USING fts5vocab(docs, 'row');
             CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-                INSERT INTO docs(rowid, body) VALUES (new.id, new.body); END;
+                INSERT INTO docs(rowid, body) VALUES (new.id, coalesce(new.keys, new.body)); END;
             CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-                INSERT INTO docs(docs, rowid, body) VALUES ('delete', old.id, old.body); END;
-        """)
+                INSERT INTO docs(docs, rowid, body) VALUES ('delete', old.id, coalesce(old.keys, old.body)); END;
+        """.replace("{TOKENIZE}", TOKENIZE))
         row = con.execute("SELECT v FROM meta WHERE k='schema'").fetchone()
         if row is None:
             con.execute("INSERT INTO meta VALUES ('schema', ?)", (SCHEMA_VERSION,))
@@ -207,8 +328,10 @@ class RawIndex:
                     continue
                 con.execute("DELETE FROM chunks WHERE path=?", (rel,))
                 rows = units(rel, text)
-                con.executemany("INSERT INTO chunks(path, day, body) VALUES (?,?,?)",
-                                [(rel, day, body) for day, body in rows])
+                # `keys` is what the full-text index reads when it differs from the text: wide letters spaced
+                con.executemany("INSERT INTO chunks(path, day, body, keys) VALUES (?,?,?,?)",
+                                [(rel, day, body, spaced(body) if WIDE.search(body) else None)
+                                 for day, body in rows])
                 con.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)", (rel, *sig))
                 if rel in known:
                     res.changed += 1
@@ -227,6 +350,8 @@ class RawIndex:
                     con.execute("DELETE FROM files WHERE path=?", (rel,))
                     res.removed += 1
                 con.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)", (str(int(time.time())),))
+                con.commit()
+                self._profile_languages(con, res.added + res.changed + res.removed > 0)
             con.commit()
             con.close()
             self.last_update = time.time()
@@ -239,6 +364,26 @@ class RawIndex:
         if self.last_error:
             out["error"] = self.last_error
         return out
+
+    def _profile_languages(self, con: sqlite3.Connection, changed: bool) -> None:
+        """Find the records' languages again (`language_groups` over a sample of units) when there is no profile
+        yet, or the records changed and either the profile is LANGUAGES_EVERY_S old or the number of units moved by
+        a tenth since (a first import into an empty vault)."""
+        at = con.execute("SELECT v FROM meta WHERE k='languages_at'").fetchone()
+        was = con.execute("SELECT v FROM meta WHERE k='languages_units'").fetchone()
+        ids = [i for (i,) in con.execute("SELECT id FROM chunks")]
+        if at is not None and was is not None and not (changed and (
+                time.time() - float(at[0]) >= LANGUAGES_EVERY_S or abs(len(ids) - int(was[0])) * 10 > int(was[0]))):
+            return
+        pick = random.sample(ids, SAMPLE_UNITS) if len(ids) > SAMPLE_UNITS else ids
+        bodies = []
+        for i in range(0, len(pick), 500):
+            part = pick[i:i + 500]
+            bodies += [b for (b,) in con.execute(
+                f"SELECT body FROM chunks WHERE id IN ({','.join('?' * len(part))})", part)]
+        con.execute("INSERT OR REPLACE INTO meta VALUES ('languages', ?)", (json.dumps(language_groups(bodies)),))
+        con.execute("INSERT OR REPLACE INTO meta VALUES ('languages_at', ?)", (str(time.time()),))
+        con.execute("INSERT OR REPLACE INTO meta VALUES ('languages_units', ?)", (str(len(ids)),))
 
     # ── reading ───────────────────────────────────────────────────────────────────────────────────
     def _connect_ro(self) -> sqlite3.Connection | None:
@@ -261,6 +406,20 @@ class RawIndex:
                     "updated": int(upd[0]) if upd else None}
         except sqlite3.Error:
             return {"ready": False}
+        finally:
+            con.close()
+
+    def languages(self) -> list[dict]:
+        """The languages the records are written in (`language_groups`, as of the last update): [] before the
+        first one."""
+        con = self._connect_ro()
+        if con is None:
+            return []
+        try:
+            row = con.execute("SELECT v FROM meta WHERE k='languages'").fetchone()
+            return json.loads(row[0]) if row else []
+        except (sqlite3.Error, ValueError):
+            return []
         finally:
             con.close()
 
@@ -293,9 +452,10 @@ class RawIndex:
                 lo = low[:4]
                 return [t for (t,) in con.execute("SELECT term FROM vocab WHERE term >= ? AND term < ? LIMIT 400",
                                                   (lo, lo + "\U0010ffff"))]
+            tokens_of = tokenizer()
             groups = []
             for q in queries:
-                toks = [t for t in (_match_token(w, vocab_of) for w in query_words(q)) if t]
+                toks = [t for t in (_match_token(w, vocab_of, tokens_of) for w in query_words(q)) if t]
                 if toks:
                     groups.append(list(dict.fromkeys(toks))[:6])
             for toks in groups:
@@ -344,8 +504,8 @@ def excerpt(body: str, words: list[str], width: int = 900) -> str:
     low = fold(rest)
     pos = -1
     for w in words:
-        s = fold(w)[:max(3, len(fold(w)) - 2)]
-        if len(s) >= 3:
+        s = fold(w) if WIDE.search(w) else fold(w)[:max(3, len(fold(w)) - 2)]
+        if len(s) >= 3 or WIDE.search(s):
             p = low.find(s)
             if p >= 0 and (pos < 0 or p < pos):
                 pos = p

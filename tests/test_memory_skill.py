@@ -29,10 +29,20 @@ def test_it_states_its_own_architecture_plainly():
     assert "check the config" in FLAT          # ... and is told not to say that
 
 
+def _named_languages(text):
+    """The languages `text` names, by their English names in CLDR (babel): the bot's rules must name none, because
+    which languages to search in comes from each user's own records (rawindex.language_groups)."""
+    from babel import Locale
+    names = {n for n in Locale("en").languages.values() if len(n) > 3}
+    return sorted(n for n in names if re.search(rf"\b{re.escape(n)}\b", text))
+
+
 def test_answers_search_in_all_the_owners_languages_and_cite_sources():
     ans = _section("Answering a question about his life")
-    assert "Russian, English and French" in ans and "`terms`" in ans and "passages" in ans
+    assert "every language his records are written in" in ans and "`terms`" in ans and "passages" in ans
+    assert "every pack starts by naming them" in ans and "call `ask` again" in ans
     assert "source" in ans
+    assert _named_languages(SKILL) == []
 
 
 def test_answers_never_name_tools_or_engines():
@@ -51,8 +61,14 @@ def test_sensitive_facts_are_asked_with_a_save_edit_skip_card():
     assert '{id: "save"' in save and "const SAVE_ID_RE = /^save(?:$|[:_.-])/i;" in gate
 
 
-def test_the_ask_tool_asks_for_terms_in_three_languages():
+def test_the_ask_tool_asks_for_terms_in_every_language_of_the_records():
     tree = ast.parse((ROOT / "graph-tools" / "server.py").read_text(encoding="utf-8"))
     ask = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "ask")
     doc = " ".join(ast.get_docstring(ask).split())
-    assert "Russian, English AND French" in doc and "PASSAGES" in doc
+    assert "in EVERY language his records are written in" in doc and "PASSAGES" in doc
+    assert "naming the languages of his records" in doc
+    assert _named_languages(doc) == []
+
+
+def test_the_language_guard_can_fail():
+    assert _named_languages("queries in German and Japanese") == ["German", "Japanese"]
