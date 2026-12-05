@@ -130,7 +130,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `fastapi` | 0.143.0, 0.165.0 | MIT | suslik/meetings/server, telegram-backup |
 | `filelock` | 4.3.1 | MIT | embedder |
 | `fsspec` | 2026.9.0 | BSD-3-Clause | embedder |
-| `garminconnect` | 0.3.2 | MIT | stack/scheduler |
+| `garminconnect` | 0.3.21 | MIT | stack/scheduler |
 | `gpsoauth` | 2.0.0 | MIT | whatsapp-importer |
 | `h11` | 0.16.0 | MIT | embedder, graph-tools, telegram-backup |
 | `hf-xet` | 1.8.0 | Apache-2.0 | embedder |
@@ -150,6 +150,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `joblib` | 1.6.0 | BSD-3-Clause | embedder |
 | `jsonschema` | 4.26.0 | MIT | graph-tools |
 | `jsonschema-specifications` | 2025.9.1 | MIT | graph-tools |
+| `kernels` | 0.19.1 | Apache-2.0 | embedder |
 | `license-expression` | 30.4.4 | Apache-2.0 | development |
 | `markdown-it-py` | 4.2.0, 4.3.0 | MIT | embedder, whatsapp-importer |
 | `markupsafe` | 3.0.4 | BSD-3-Clause | development, embedder, whatsapp-importer |
@@ -204,10 +205,10 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `threadpoolctl` | 3.8.0 | BSD-3-Clause | embedder |
 | `timezonefinder` | 9.0.0 | MIT | suslik/meetings/server |
 | `tokenizers` | 0.23.3 | Apache-2.0 | embedder |
-| `tomlkit` | 0.15.1 | MIT | development |
+| `tomlkit` | 0.15.1, 0.15.3 | MIT | development, embedder |
 | `torch` | 2.15.0+cpu | BSD-3-Clause AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSL-1.0 AND ISC AND Zlib | embedder |
 | `tqdm` | 4.70.1 | MPL-2.0 AND MIT | embedder, whatsapp-importer |
-| `transformers` | 5.24.0 | Apache-2.0 | embedder |
+| `transformers` | 5.25.0 | Apache-2.0 | embedder |
 | `tree-sitter` | 0.27.0 | MIT | development |
 | `tree-sitter-javascript` | 0.25.0 | MIT | development |
 | `truststore` | 0.10.5 | MIT | embedder |
@@ -216,7 +217,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `typing-inspection` | 0.4.2, 0.4.4, 0.4.5 | MIT | embedder, graph-tools, telegram-backup |
 | `ua-generator` | 2.1.9 | Apache-2.0 | stack/scheduler |
 | `urllib3` | 2.8.0 | MIT | stack/scheduler, whatsapp-importer |
-| `uvicorn` | 0.54.0 | BSD-3-Clause | graph-tools, suslik/meetings/server, telegram-backup |
+| `uvicorn` | 0.54.0, 0.55.0 | BSD-3-Clause | graph-tools, suslik/meetings/server, telegram-backup |
 | `uvloop` | 0.22.1 | MIT OR Apache-2.0 | telegram-backup |
 | `wa-crypt-tools` | 0.1.0 | GPL-3.0-or-later | whatsapp-importer |
 | `wabdd` | 0.1.7 | Apache-2.0 | whatsapp-importer |

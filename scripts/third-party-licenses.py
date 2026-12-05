@@ -43,7 +43,7 @@ PYPI = {
     "editor": "MIT", "fastapi": "MIT", "garminconnect": "MIT", "gpsoauth": "MIT", "h11": "MIT", "httpcore": "BSD-3-Clause",
     "httptools": "MIT", "httpx": "BSD-3-Clause", "httpx-sse": "MIT", "idna": "BSD-3-Clause",
     "iniconfig": "MIT", "inquirer": "MIT", "javaobj-py3": "Apache-2.0", "jinja2": "BSD-3-Clause",
-    "jinxed": "MPL-2.0", "license-expression": "Apache-2.0", "jsonschema": "MIT", "jsonschema-specifications": "MIT",
+    "jinxed": "MPL-2.0", "kernels": "Apache-2.0", "license-expression": "Apache-2.0", "jsonschema": "MIT", "jsonschema-specifications": "MIT",
     "markdown-it-py": "MIT", "markupsafe": "BSD-3-Clause", "mcp": "MIT", "mdurl": "MIT",
     "neo4j": "Apache-2.0 AND Python-2.0", "numpy": "BSD-3-Clause", "onnxruntime": "MIT", "opentelemetry-api": "Apache-2.0", "packaging": "Apache-2.0 OR BSD-2-Clause", "pexpect": "ISC",
     "pluggy": "MIT", "protobuf": "BSD-3-Clause", "ptyprocess": "ISC", "pycparser": "BSD-3-Clause",

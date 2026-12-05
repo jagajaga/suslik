@@ -3,6 +3,6 @@
 fastapi==0.165.0
 pexpect==4.9.0
 python-multipart==0.0.34
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 # not imported by the app: named to keep it at a release with the fix for CVE-2026-63374
 anyio>=4.16.0

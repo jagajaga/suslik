@@ -2,6 +2,7 @@
 """The `garmin` skill (the owner's Garmin bot moved into the assistant, 2026-11-15)."""
 import json
 import os
+import pathlib
 import re
 import sqlite3
 import subprocess
@@ -13,6 +14,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, "openclaw", "skills", "garmin")
 sys.path.insert(0, SKILL)
 import garmin_monitor as gm  # noqa: E402
+
+# garminconnect 0.3.10 and later need Python 3.12, the scheduler image's; the 3.11 test run installs the
+# scheduler lock without it (its marker), so the tests of the real library run on 3.12 alone.
+REAL_LIBRARY = pytest.mark.skipif(sys.version_info < (3, 12), reason="garminconnect needs Python 3.12")
 
 
 @pytest.fixture
@@ -344,8 +349,9 @@ def test_a_code_request_stops_password_sign_ins_until_the_apps_sign_in_again(sta
     assert orch.run("garmin", reason="test", env=stack.env).state == "ok"
 
 
+@REAL_LIBRARY
 def test_the_real_library_wraps_a_code_request_and_the_adapter_still_sees_it(tmp_path, monkeypatch):
-    """garminconnect 0.3.2's Garmin.login turns whatever prompt_mfa raises into GarminConnectConnectionError; pin that,
+    """garminconnect's Garmin.login turns whatever prompt_mfa raises into GarminConnectConnectionError; pin that,
     and that the adapter reads the request from what it saw, not from the exception."""
     import garminconnect
     import garminconnect.client as gc_client
@@ -399,14 +405,15 @@ def test_the_sandbox_is_shown_the_adapter_and_the_skills_fetchers_and_no_other_f
     assert policy.decide("POST", "/containers/create", {}, body, lambda kind, i: None) == ""
 
 
+@REAL_LIBRARY
 def test_the_definition_lists_the_exact_hosts_the_library_reaches():
     defn = json.load(open(os.path.join(ROOT, "connectors", "catalog", "garmin", "connector.json")))
     assert defn["adapter"] == "adapter" and defn["auth"][0]["kind"] == "form"
     assert all(not d.startswith("*") for d in defn["domains"])
     spec = importlib.util.find_spec("garminconnect")
-    assert spec is not None and spec.origin, "garminconnect 0.3.2 must be installed to pin the hosts"
-    lib = os.path.join(os.path.dirname(spec.origin), "client.py")
-    found = set(re.findall(r"https://([a-z.]+\.garmin\.com)", open(lib).read()))
+    assert spec is not None and spec.origin, "garminconnect must be installed to pin the hosts"
+    lib = pathlib.Path(spec.origin).parent                                     # 0.3.21 split client.py into a package
+    found = {h for f in lib.rglob("*.py") for h in re.findall(r"https://([a-z.]+\.garmin\.com)", f.read_text())}
     assert found and found <= set(defn["domains"]), found - set(defn["domains"])
     fields = {f["name"]: f.get("secret", False) for f in defn["auth"][0]["fields"]}
     assert fields == {"email": False, "password": True}
