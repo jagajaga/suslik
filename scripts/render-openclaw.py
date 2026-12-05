@@ -15,6 +15,10 @@ sections the gateway writes itself (`meta`, `wizard`). Settings and defaults: do
 The descriptions' part (docs: the one extension standard, §4.8) is merged in: extension_gen.openclaw over the
 checkout's descriptions and the extensions registry.json lists as on (channels, MCP servers, skill switches); the
 settings still win (BOT_SKILLS, BOT_SKILLS_OFF, channels.telegram).
+
+The plugins installed in the gateway's `extensions` directory (next to openclaw.json; suslik-cards goes there with
+suslik/deploy/install-openclaw-plugin.sh) are allowed and enabled. --update never takes a plugin out of
+`plugins.allow`, and keeps the keys of an MCP server's entry that the render does not set (connectionTimeoutMs, ...).
 """
 from __future__ import annotations
 
@@ -101,6 +105,32 @@ def owner_mcp() -> dict:
     return owner_modules.openclaw(mods)
 
 
+def installed_plugins(openclaw_dir: str) -> list[str]:
+    """The ids of the plugins installed in `openclaw_dir`/extensions (each a directory with an openclaw.plugin.json
+    carrying its `id`), sorted. A manifest that does not read is skipped (said on stderr)."""
+    root = os.path.join(openclaw_dir, "extensions")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        manifest = os.path.join(root, name, "openclaw.plugin.json")
+        if not os.path.isfile(manifest):
+            continue
+        try:
+            with open(manifest, encoding="utf-8") as f:
+                pid = json.load(f).get("id")
+        except (OSError, ValueError, AttributeError):
+            pid = None
+        if isinstance(pid, str) and pid:
+            out.append(pid)
+        else:
+            print(f"render-openclaw: extensions/{name}/openclaw.plugin.json has no readable id; not allowed",
+                  file=sys.stderr)
+    return list(dict.fromkeys(out))
+
+
 def _merge_fragment(cfg: dict, ext: dict) -> None:
     """The descriptions' part: a channel's extension that is off switches it off (on leaves the settings' choice),
     MCP servers are added, skill switches set (before the settings' BOT_SKILLS and BOT_SKILLS_OFF, which win)."""
@@ -113,9 +143,11 @@ def _merge_fragment(cfg: dict, ext: dict) -> None:
         cfg["skills"]["entries"][name] = dict(entry)
 
 
-def render(get=settings.get, get_list=settings.get_list, template: dict | None = None, ext: dict | None = None) -> dict:
+def render(get=settings.get, get_list=settings.get_list, template: dict | None = None, ext: dict | None = None,
+           plugins: list[str] | tuple = ()) -> dict:
     """The config for the given settings accessors. Pure apart from reading the template and, when no fragment `ext`
-    (extension_gen.openclaw) is given, the descriptions and registry.json (extension_fragment)."""
+    (extension_gen.openclaw) is given, the descriptions and registry.json (extension_fragment). `plugins`: the ids of
+    the installed plugins (installed_plugins), allowed and enabled."""
     if ext is None:
         ext = extension_fragment(get)
     if template is None:
@@ -170,6 +202,10 @@ def render(get=settings.get, get_list=settings.get_list, template: dict | None =
             if name not in cfg["plugins"]["allow"]:
                 cfg["plugins"]["allow"].append(name)
                 cfg["plugins"]["entries"][name] = {"enabled": True}
+    for name in plugins:
+        if name not in cfg["plugins"]["allow"]:
+            cfg["plugins"]["allow"].append(name)
+        cfg["plugins"]["entries"].setdefault(name, {"enabled": True})
 
     gw = cfg["gateway"]
     # Only these addresses may vouch for a signed-in user. A whole subnet here lets any container
@@ -258,9 +294,21 @@ def fragment_paths(ext: dict) -> list[str]:
             + [f"skills.entries.{n}" for n in ext.get("skills", {})])
 
 
+def _kept(path: str, new, old):
+    """What --update writes at `path`: `new`, except that `plugins.allow` keeps the plugins already allowed (one the
+    owner or an install script added is never dropped) and an MCP server's entry keeps the keys the render does not
+    set (an owner's connectionTimeoutMs, headers, ...)."""
+    if path == "plugins.allow" and isinstance(new, list) and isinstance(old, list):
+        return new + [p for p in old if p not in new]
+    if path.startswith("mcp.servers.") and isinstance(new, dict) and isinstance(old, dict):
+        return {**old, **new}
+    return new
+
+
 def update(existing: dict, rendered: dict, get_list=settings.get_list, ext: dict | None = None) -> list[str]:
     """Copy the settings-derived keys of `rendered` into `existing`, and those the descriptions' part `ext` sets
-    (extension_fragment() when not given); returns the paths changed."""
+    (extension_fragment() when not given); returns the paths changed. Nothing else is touched (`tools.deny`, an
+    owner's plugins, ...), and plugins.allow and MCP server entries only grow (_kept)."""
     if ext is None:
         ext = extension_fragment()
     paths = list(OWNED_PATHS) + ["skills.entries.exit-node.enabled"]
@@ -273,7 +321,8 @@ def update(existing: dict, rendered: dict, get_list=settings.get_list, ext: dict
               if p not in existing.get("plugins", {}).get("entries", {})]
     changed = []
     for path in paths:
-        new, old = _dig(rendered, path), _dig(existing, path)
+        old = _dig(existing, path)
+        new = _kept(path, _dig(rendered, path), old)
         if new == old:
             continue
         *parents, leaf = path.split(".")
@@ -298,7 +347,9 @@ def _write(cfg: dict, path: str) -> None:
 
 def main(argv: list[str]) -> int:
     ext = extension_fragment()
-    cfg = render(ext=ext)
+    # the gateway's directory: the file's own for --update, --compare and --write, else the settings'
+    home = os.path.dirname(os.path.abspath(argv[1])) if len(argv) >= 2 else settings.openclaw_home(ROOT)
+    cfg = render(ext=ext, plugins=installed_plugins(home))
     if argv[:1] == ["--update"] and len(argv) == 2:
         with open(argv[1], encoding="utf-8") as f:
             existing = json.load(f)

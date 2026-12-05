@@ -128,3 +128,104 @@ def test_update_sets_the_fragments_paths():
     assert {"channels.chatline.enabled", "mcp.servers.team-example", "skills.entries.trip-search"} <= set(changed)
     assert existing["mcp"]["servers"]["team-example"] == ROUTE
     assert oc.update(existing, cfg, get_list, ext=frag) == []
+
+
+# ── what --update must keep: installed plugins, the global tool deny list, an MCP server's own keys ─────
+HIDDEN = ["post_update", "delete_*"]
+BOARD = {"url": "http://connectors-proxy:8000/m/jobs-board/mcp", "transport": "streamable-http", "enabled": True,
+         "requestTimeoutMs": 60000, "toolFilter": {"exclude": HIDDEN}}
+
+
+def _invented_home(tmp_path):
+    """An invented gateway home as a live one looks after a day of hand edits: a plugin installed in extensions/ and
+    allowed by hand, a global tools.deny, an owner module's MCP server with its hidden tools and a timeout of the
+    owner's own."""
+    home = tmp_path / "gw-home"
+    plugin = home / "extensions" / "example-cards"
+    plugin.mkdir(parents=True)
+    (plugin / "openclaw.plugin.json").write_text(json.dumps({"id": "example-cards", "configSchema": {}}))
+    (home / "extensions" / "no-manifest").mkdir()
+    get, get_list = _settings({"TELEGRAM_OWNER_ID": "100000044"})
+    cfg = oc.render(get, get_list, ext=EMPTY)
+    cfg["plugins"]["allow"].append("example-cards")
+    cfg["plugins"]["entries"]["example-cards"] = {"enabled": True}
+    cfg["tools"]["deny"] = ["jobs-board__post_update", "jobs-board__delete_*"]
+    cfg["mcp"]["servers"]["jobs-board"] = dict(BOARD, connectionTimeoutMs=10000)
+    cfg["meta"] = {"lastTouchedVersion": "example"}
+    (home / "openclaw.json").write_text(json.dumps(cfg))
+    return home, cfg
+
+
+def test_installed_plugins_are_read_from_the_extensions_directory(tmp_path):
+    home, _ = _invented_home(tmp_path)
+    (home / "extensions" / "broken").mkdir()
+    (home / "extensions" / "broken" / "openclaw.plugin.json").write_text("{not json")
+    assert oc.installed_plugins(str(home)) == ["example-cards"]
+    assert oc.installed_plugins(str(tmp_path / "nowhere")) == []
+
+
+def test_an_installed_plugin_is_allowed_and_enabled_by_a_render():
+    get, get_list = _settings({})
+    cfg = oc.render(get, get_list, ext=EMPTY, plugins=["example-cards"])
+    assert cfg["plugins"]["allow"].count("example-cards") == 1
+    assert cfg["plugins"]["entries"]["example-cards"] == {"enabled": True}
+    existing = oc.render(get, get_list, ext=EMPTY)                          # rendered before it was installed
+    changed = oc.update(existing, cfg, get_list, ext=EMPTY)
+    assert set(changed) == {"plugins.allow", "plugins.entries.example-cards"}
+    assert "example-cards" in existing["plugins"]["allow"]
+
+
+def test_update_never_drops_an_allowed_plugin_the_render_does_not_know():
+    get, get_list = _settings({})
+    existing = oc.render(get, get_list, ext=EMPTY)
+    existing["plugins"]["allow"].append("hand-added")
+    existing["plugins"]["entries"]["hand-added"] = {"enabled": True, "config": {"mode": "example"}}
+    oc.update(existing, oc.render(get, get_list, ext=EMPTY), get_list, ext=EMPTY)
+    assert "hand-added" in existing["plugins"]["allow"]
+    assert existing["plugins"]["entries"]["hand-added"] == {"enabled": True, "config": {"mode": "example"}}
+
+
+def test_update_keeps_an_mcp_servers_own_keys_and_its_hidden_tools():
+    get, get_list = _settings({})
+    ext = dict(EMPTY, mcp={"jobs-board": dict(BOARD, requestTimeoutMs=200000)})
+    existing = oc.render(get, get_list, ext=EMPTY)
+    existing["mcp"]["servers"]["jobs-board"] = dict(BOARD, connectionTimeoutMs=10000)
+    assert oc.update(existing, oc.render(get, get_list, ext=ext), get_list, ext=ext) == ["mcp.servers.jobs-board"]
+    assert existing["mcp"]["servers"]["jobs-board"] == dict(BOARD, connectionTimeoutMs=10000, requestTimeoutMs=200000)
+
+
+def test_update_of_a_hand_edited_file_changes_nothing(tmp_path, monkeypatch):
+    """The whole --update, as the server runs it, on the invented home: what was added by hand survives and the file
+    is not even rewritten."""
+    home, before = _invented_home(tmp_path)
+    monkeypatch.setattr(oc, "extension_fragment", lambda *a: dict(EMPTY, mcp={"jobs-board": dict(BOARD)}))
+    get, get_list = _settings({"TELEGRAM_OWNER_ID": "100000044"})
+    real_render = oc.render
+    monkeypatch.setattr(oc, "render", lambda **kw: real_render(get, get_list, **kw))
+    path = home / "openclaw.json"
+    text = path.read_text()
+    assert oc.main(["--update", str(path)]) == 0
+    assert path.read_text() == text
+    after = json.loads(text)
+    assert "example-cards" in after["plugins"]["allow"]
+    assert after["tools"]["deny"] == before["tools"]["deny"]
+    assert after["mcp"]["servers"]["jobs-board"]["toolFilter"] == {"exclude": HIDDEN}
+    assert after["mcp"]["servers"]["jobs-board"]["connectionTimeoutMs"] == 10000
+
+
+def test_update_allows_a_plugin_just_installed(tmp_path, monkeypatch):
+    """install-openclaw-plugin.sh copies a plugin into extensions/; the next --update allows and enables it."""
+    home, before = _invented_home(tmp_path)
+    before["plugins"]["allow"].remove("example-cards")
+    del before["plugins"]["entries"]["example-cards"]
+    path = home / "openclaw.json"
+    path.write_text(json.dumps(before))
+    monkeypatch.setattr(oc, "extension_fragment", lambda *a: dict(EMPTY, mcp={"jobs-board": dict(BOARD)}))
+    get, get_list = _settings({"TELEGRAM_OWNER_ID": "100000044"})
+    real_render = oc.render
+    monkeypatch.setattr(oc, "render", lambda **kw: real_render(get, get_list, **kw))
+    assert oc.main(["--update", str(path)]) == 0
+    after = json.loads(path.read_text())
+    assert after["plugins"]["allow"].count("example-cards") == 1
+    assert after["plugins"]["entries"]["example-cards"] == {"enabled": True}
+    assert after["tools"]["deny"] == before["tools"]["deny"]

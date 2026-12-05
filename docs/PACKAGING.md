@@ -204,7 +204,10 @@ and a job cannot start another compose project.
 afterwards (`meta`, `wizard`), so it is rendered only when absent;
 `render-openclaw.py --compare FILE` lists the key paths that differ, never values, and
 `--update FILE` copies only the settings-derived keys into an existing file (used after a
-change of `AUTH_MODE`, `STACK_NET`, the model or the modules). Further settings:
+change of `AUTH_MODE`, `STACK_NET`, the model or the modules). The plugins installed in the
+`extensions` directory next to the file (each with an `openclaw.plugin.json`, such as `suslik-cards`) are
+allowed and enabled; `--update` never removes a plugin from `plugins.allow`, leaves `tools.deny` alone and
+keeps the keys of an MCP server's entry that the render does not set. Further settings:
 `TELEGRAM_API_ROOT` (a self-hosted Bot API), `BOT_LLM_BASE_URL` with `BOT_MODEL=<provider>/<id>`
 (any OpenAI-compatible endpoint; key `BOT_LLM_API_KEY`), `BOT_FALLBACK_MODELS` (the model's
 `fallbacks`: OpenClaw moves to them when the primary fails, a 403 or 404 included) and
