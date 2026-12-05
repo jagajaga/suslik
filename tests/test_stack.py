@@ -1573,3 +1573,13 @@ def test_the_assistant_can_write_no_part_of_the_checkout():
     writable = [(dest, src) for dest, (src, mode) in _sources("openclaw-gateway", values).items()
                 if mode != "ro" and (src == "/opt/suslik" or src.startswith("/opt/suslik/"))]
     assert writable == []
+
+
+def test_run_only_services_never_carry_a_healthcheck():
+    """A feeder or a job is a one-off `run --rm`. The feeders' image is graphiti-mcp's, whose healthcheck asks a server
+    on :8000 that a feeder never starts, so Docker and every health view called a working run "unhealthy" (2026-12).
+    Every service that only runs (no restart policy, in the feeder or jobs profile) has its healthcheck disabled."""
+    run_only = {n: s for n, s in SERVICES.items() if "restart" not in s and {"feeder", "jobs"} & set(s.get("profiles", []))}
+    assert {"graphiti-feeder", "connectors-feeder", "whatsapp-feeder", "telegram-backup", "backup"} <= set(run_only)
+    for name, svc in run_only.items():
+        assert (svc.get("healthcheck") or {}).get("disable") is True, name

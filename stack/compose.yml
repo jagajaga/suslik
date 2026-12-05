@@ -77,6 +77,10 @@ x-feeder: &feeder
   # graphiti-mcp's image (built from graphiti/memgraph): graphiti-core with the Memgraph driver
   image: ${IMAGE_PREFIX:-mybot}/graphiti-memgraph:${IMAGE_TAG:-latest}
   profiles: ["feeder"]
+  # A feeder is a one-off run: the image's own healthcheck (graphiti-mcp's server on :8000, which a feeder never
+  # starts) would call every working run "unhealthy". Run-only services never carry one (tests/test_stack.py).
+  healthcheck:
+    disable: true
   env_file:
     - path: ${STATE_DIR:-./state}/secrets/graph.env
       required: false
@@ -1079,6 +1083,8 @@ services:
         TOOLS_STAGE: ${TELEGRAM_TOOLS_STAGE:-tools-compile}
     image: ${IMAGE_PREFIX:-mybot}/telegram-backup:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
+    healthcheck:            # a one-off run (`run --rm`): never judged by a healthcheck
+      disable: true
     user: "${PUID:-1000}:${PGID:-1000}"
     # TG_API_ID and TG_API_HASH only: the Telegram application the helpers present.
     env_file:
@@ -1116,6 +1122,8 @@ services:
       labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/whatsapp-importer:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
+    healthcheck:            # a one-off run (`run --rm`): never judged by a healthcheck
+      disable: true
     user: "${PUID:-1000}:${PGID:-1000}"
     env_file:
       - path: ${STATE_DIR:-./state}/secrets/whatsapp.env
@@ -1138,6 +1146,8 @@ services:
     <<: *hardening
     image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
     profiles: ["jobs"]
+    healthcheck:            # a one-off run (`run --rm`): never judged by a healthcheck
+      disable: true
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       HOME: /tmp
@@ -1163,6 +1173,8 @@ services:
       labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/backup:${IMAGE_TAG:-latest}
     profiles: ["jobs"]
+    healthcheck:            # a one-off run (`run --rm`): never judged by a healthcheck
+      disable: true
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       HOME: /tmp
@@ -1194,6 +1206,8 @@ services:
     <<: *hardening
     image: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
     profiles: ["jobs"]
+    healthcheck:            # a one-off run (`run --rm`): never judged by a healthcheck
+      disable: true
     network_mode: none
     user: "${PUID:-1000}:${PGID:-1000}"
     command:

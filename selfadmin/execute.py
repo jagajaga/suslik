@@ -171,13 +171,16 @@ def policy() -> dict:
 # ----------------------------------------------------------------------------- read-only verbs
 
 def _containers(host: Host) -> list[dict]:
+    """The project's long-running containers. A one-off run (`run --rm`: a feeder, a job, link-people's graph-tools)
+    is left out: it inherits its image's healthcheck, so a run that works can read "unhealthy", and it ends anyway."""
     rc, out = host.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project()}",
-                        "--format", "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}"], timeout=30)
+                        "--format", "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t"
+                                    '{{.Label "com.docker.compose.oneoff"}}'], timeout=30)
     rows = []
     if rc == 0:
         for line in out.splitlines():
             parts = line.split("\t")
-            if len(parts) == 4:
+            if len(parts) in (4, 5) and parts[4:] != ["True"]:
                 rows.append({"name": parts[0], "state": parts[1], "status": parts[2], "image": parts[3]})
     return rows
 

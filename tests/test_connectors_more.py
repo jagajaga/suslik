@@ -1148,6 +1148,19 @@ def test_an_owner_module_he_switched_on_is_listed_after_the_catalog_as_running(c
         conn.more.registry.set_on("linkedin", False)
 
 
+def test_a_one_off_run_of_a_modules_job_never_makes_the_module_unhealthy(conn, host, tmp_path):
+    """A job of his module runs as `run --rm` of its service: the same service label, and the image's healthcheck may
+    call that working run unhealthy. Only the module's own container says how the module is."""
+    _install_linkedin(tmp_path)
+    host._settings["OWNER_MODULES"] = "linkedin"
+    host.answers["label=suslik.owner-module"] = (0, "linkedin\tlinkedin-mcp\trunning\tUp 4 hours\tFalse\n"
+                                                    "linkedin\tlinkedin-mcp\trunning\tUp 1 minute (unhealthy)\tTrue\n")
+    row = conn.state()["more"]["connectors"][-1]
+    assert (row["id"], row["state"]) == ("linkedin", "connected")
+    ps = next(a for a in host.ran if a[:2] == ["docker", "ps"])
+    assert any("com.docker.compose.oneoff" in a for a in ps)
+
+
 def test_an_owner_module_he_has_not_switched_on_is_off_and_docker_is_not_asked(conn, host, tmp_path):
     _install_linkedin(tmp_path)
     row = conn.state()["more"]["connectors"][-1]

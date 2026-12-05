@@ -1367,7 +1367,8 @@ class Connector:
     def owner_containers(self) -> dict | None:
         """{(module, container): (state, status)} of this project's owner-module containers, as docker ps says them
         ("running", "Up 2 hours (healthy)"); None when Docker cannot be asked. A read: the Docker proxy lets it by."""
-        fmt = '{{.Label "suslik.owner-module"}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}'
+        fmt = '{{.Label "suslik.owner-module"}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}\t' \
+              '{{.Label "com.docker.compose.oneoff"}}'
         rc, out = self.host.run(["docker", "ps", "-a", "--filter", "label=suslik.owner-module",
                                  "--filter", f"label=com.docker.compose.project={self._project()}", "--format", fmt], timeout=20)
         if rc != 0:
@@ -1375,7 +1376,8 @@ class Connector:
         seen = {}
         for line in out.splitlines():
             parts = line.split("\t")
-            if len(parts) == 4 and parts[0] and parts[1]:
+            # a one-off run of one of its jobs carries the same service label: it is not the module's container
+            if len(parts) in (4, 5) and parts[0] and parts[1] and parts[4:] != ["True"]:
                 seen[(parts[0], parts[1])] = (parts[2], parts[3])
         return seen
 

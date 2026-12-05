@@ -1122,3 +1122,17 @@ def test_restart_takes_a_container_of_his_own_modules_and_the_liveness_job_forge
     assert env.host.ran("docker", "restart") == [["docker", "restart", "-t", "20", execute.container("demo-mcp")]]
     state = json.loads((env.tmp / "state" / "liveness.json").read_text())
     assert state["history"][-1]["service"] == "demo-mcp" and state["history"][-1]["by"] == "assistant"
+
+
+def test_a_one_off_run_is_never_a_stack_problem(env):
+    """`run --rm` containers (a feeder, a job, link-people's graph-tools) inherit their image's healthcheck: a working
+    run can read "unhealthy". They are not the stack: a self-update must not roll back over one, nor status list it."""
+    rows = [f"{execute.container('graph-tools')}\trunning\tUp 1 hour (healthy)\timg\tFalse",
+            "bot-graphiti-feeder-run-1a2b\trunning\tUp 3 minutes (unhealthy)\timg\tTrue",
+            "bot-telegram-backup-run-9f\texited\tExited (0) 1 minute ago\timg\tTrue"]
+    env.host.script = lambda argv: (0, "\n".join(rows) + "\n") if argv[:2] == ["docker", "ps"] else None
+    assert execute.stack_problems(env.host) == set()
+    ps = next(a for a in env.host.ran("docker", "ps"))
+    assert any("com.docker.compose.oneoff" in a for a in ps)
+    rows[0] = rows[0].replace("(healthy)", "(unhealthy)")
+    assert execute.stack_problems(env.host) == {execute.container("graph-tools")}

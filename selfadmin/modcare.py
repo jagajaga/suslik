@@ -50,13 +50,15 @@ def _load(path: str, default):
 
 def _rows(host, mid: str | None = None) -> list[dict]:
     filt = f"label={LABEL}" + (f"={mid}" if mid else "")
-    fmt = "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t" + f'{{{{.Label "{SVC_LABEL}"}}}}\t{{{{.Label "{LABEL}"}}}}'
+    fmt = "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t" + f'{{{{.Label "{SVC_LABEL}"}}}}\t{{{{.Label "{LABEL}"}}}}' \
+        + '\t{{.Label "com.docker.compose.oneoff"}}'
     rc, out = host.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project()}",
                         "--filter", filt, "--format", fmt], timeout=30)
     rows = []
     for line in out.splitlines() if rc == 0 else []:
         p = line.split("\t")
-        if len(p) == 6 and re.fullmatch(verbs.NAME, p[4]) and re.fullmatch(verbs.NAME, p[5]):
+        # a one-off run of a module's job (owner_modules: `run --rm`) is not the module: its healthcheck says nothing
+        if len(p) in (6, 7) and p[6:] != ["True"] and re.fullmatch(verbs.NAME, p[4]) and re.fullmatch(verbs.NAME, p[5]):
             rows.append({"name": p[0], "state": p[1], "status": p[2], "image": p[3], "service": p[4], "module": p[5]})
     return rows
 
