@@ -15,7 +15,9 @@
 //   learning   per kind of chat, his outcomes (approved, undone, unticked, brought back) move the bar; a chat he
 //              brings back twice is "Keep visible". The batch size is a safety limit in the first week and then
 //              follows his undo rate.
-//   first run  a preview only: nothing is archived before he approves it in the app (POST /approve).
+//   first run  a preview only: nothing is archived before he approves it in the app (POST /approve). The approval is
+//              recorded and answered at once; the chats are archived after it in the background (the job), each one
+//              leaving his list as it goes, and the note with Undo comes when all are done.
 //   daily      one run a day: archives up to the batch size and leaves a note naming them, with Undo for the run.
 //   come back  something aimed at him in an archived chat (his message, a card, a question) or the "come back on"
 //              date of a known event brings it back, with a reason.
@@ -36,7 +38,8 @@ CREATE TABLE IF NOT EXISTS organiser_state (
   preview_at INTEGER NOT NULL DEFAULT 0,
   approved_at INTEGER NOT NULL DEFAULT 0,    -- 0: never approved, only previews
   last_run_at INTEGER NOT NULL DEFAULT 0,
-  enabled INTEGER NOT NULL DEFAULT 1         -- 0: preview only
+  enabled INTEGER NOT NULL DEFAULT 1,        -- 0: preview only
+  archiving TEXT NOT NULL DEFAULT ''         -- JSON: what he approved, while it is being archived or stopped half way
 );
 CREATE TABLE IF NOT EXISTS organiser_chats (
   chat_id INTEGER PRIMARY KEY,
@@ -171,6 +174,8 @@ export class Organiser {
     this.log = log;
     this.now = now;
     this.db.exec(ORGANISER_SCHEMA);
+    if (!this.db.prepare('PRAGMA table_info(organiser_state)').all().some((c) => c.name === 'archiving')) this.db.exec("ALTER TABLE organiser_state ADD COLUMN archiving TEXT NOT NULL DEFAULT ''");
+    this.archiving = new Map(); // userId -> the promise of his archiving job running in this process
     this.db.exec(CARDS_SCHEMA); // the signals read these; made here too when their modules are off
     ensureDraftsTable(this.db);
     this.ask = ask || ((...a) => folders.ask(...a));
@@ -420,6 +425,7 @@ export class Organiser {
   held (userId) {
     const st = this.state(userId);
     const ids = new Set(st.preview ? JSON.parse(st.preview).map((i) => i.chatId) : []);
+    for (const i of this.job(userId)?.left || []) ids.add(i.chatId); // approved, still to archive
     for (const r of this.db.prepare('SELECT oc.chat_id FROM organiser_chats oc JOIN chats c ON c.id = oc.chat_id WHERE c.user_id = ? AND c.archived = 1 AND oc.archived_log > 0').all(userId)) ids.add(r.chat_id);
     return ids;
   }
@@ -427,14 +433,25 @@ export class Organiser {
   // ------------------------------------------------------------------ acting
 
   state (userId) {
-    return this.db.prepare('SELECT * FROM organiser_state WHERE user_id = ?').get(userId) || { user_id: userId, preview: '', preview_at: 0, approved_at: 0, last_run_at: 0, enabled: 1 };
+    return this.db.prepare('SELECT * FROM organiser_state WHERE user_id = ?').get(userId) || { user_id: userId, preview: '', preview_at: 0, approved_at: 0, last_run_at: 0, enabled: 1, archiving: '' };
   }
+
+  /**
+   * His approved archiving while it is under way or stopped: { count, done, archived, run, left: [preview items still
+   * to archive], error: '' or why it stopped }, else null.
+   */
+  job (userId) {
+    const j = this.state(userId).archiving;
+    return j ? JSON.parse(j) : null;
+  }
+
+  setJob (userId, job) { this.setState(userId, { archiving: job ? JSON.stringify(job) : '' }); }
 
   setState (userId, fields) {
     const s = { ...this.state(userId), ...fields };
-    this.db.prepare(`INSERT INTO organiser_state (user_id, preview, preview_at, approved_at, last_run_at, enabled) VALUES (?, ?, ?, ?, ?, ?)
+    this.db.prepare(`INSERT INTO organiser_state (user_id, preview, preview_at, approved_at, last_run_at, enabled, archiving) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (user_id) DO UPDATE SET preview = excluded.preview, preview_at = excluded.preview_at, approved_at = excluded.approved_at,
-      last_run_at = excluded.last_run_at, enabled = excluded.enabled`).run(userId, s.preview, s.preview_at, s.approved_at, s.last_run_at, s.enabled);
+      last_run_at = excluded.last_run_at, enabled = excluded.enabled, archiving = excluded.archiving`).run(userId, s.preview, s.preview_at, s.approved_at, s.last_run_at, s.enabled, s.archiving || '');
   }
 
   async setArchived (chat, archived, { bound = false } = {}) {
@@ -455,8 +472,8 @@ export class Organiser {
     return id;
   }
 
-  async archiveItems (userId, items) {
-    let run = 0;
+  /** Archives [items] (the guards checked again), logged as one run: [run] when it continues one. */
+  async archiveItems (userId, items, run = 0) {
     const done = [];
     for (const it of items) {
       const chat = this.store.chatById(it.chatId);
@@ -484,6 +501,7 @@ export class Organiser {
       this.emit(userId);
       return { preview: true, counts: p.counts };
     }
+    if (st.archiving) return { archiving: true }; // his approval is still being carried out (or waits for Try again)
     if (!st.enabled || (!force && this.now() - st.last_run_at < 20 * 3600)) return { skipped: true };
     const tot = this.db.prepare('SELECT COALESCE(SUM(ok), 0) AS ok, COALESCE(SUM(undone), 0) AS undone FROM organiser_bars WHERE user_id = ?').get(userId);
     const limit = batchLimit({ approvedAt: st.approved_at, ok: tot.ok, undone: tot.undone, now: this.now() });
@@ -499,20 +517,79 @@ export class Organiser {
     return { archived: r.chatIds.length, run: r.run };
   }
 
-  /** He approved the preview, minus the chats he unticked: those become Keep visible, and teach their kinds. */
+  /**
+   * He approved the preview, minus the chats he unticked: those become Keep visible, and teach their kinds. Answers at
+   * once: the approval is recorded (the preview gives way to the job) and the chats are archived in the background
+   * (archiveJob). Pressed again while the job runs, it starts nothing new; after a failure it carries on (Try again).
+   */
   async approve (userId, { exclude = [] } = {}) {
     const st = this.state(userId);
-    const items = st.preview ? JSON.parse(st.preview) : [];
-    const skip = new Set((Array.isArray(exclude) ? exclude : []).map(Number));
-    for (const it of items.filter((i) => skip.has(i.chatId))) {
-      this.setMeta(it.chatId, { keep_visible: 1 });
-      this.outcome(userId, it.kind, 'undone');
+    const job = this.job(userId);
+    if (job) {
+      if (job.error) this.setJob(userId, { ...job, error: '' });
+    } else {
+      if (!st.preview) return this.view(userId); // nothing to approve (already done)
+      const items = JSON.parse(st.preview);
+      const skip = new Set((Array.isArray(exclude) ? exclude : []).map(Number));
+      for (const it of items.filter((i) => skip.has(i.chatId))) {
+        this.setMeta(it.chatId, { keep_visible: 1 });
+        this.outcome(userId, it.kind, 'undone');
+      }
+      const left = items.filter((i) => !skip.has(i.chatId));
+      this.setState(userId, { preview: '', approved_at: this.now(), last_run_at: this.now(),
+        archiving: JSON.stringify({ count: left.length, done: 0, archived: 0, run: 0, left, error: '' }) });
+      this.log(`organiser: user ${userId} approved ${left.length}, kept ${items.length - left.length}`);
     }
-    const r = await this.archiveItems(userId, items.filter((i) => !skip.has(i.chatId)));
-    for (const it of items) if (r.chatIds.includes(it.chatId)) this.outcome(userId, it.kind, 'ok');
-    this.setState(userId, { preview: '', approved_at: this.now(), last_run_at: this.now() });
     this.emit(userId);
+    this.startJob(userId);
     return this.view(userId);
+  }
+
+  /** Runs his archiving job in the background, once per user in this process; the promise settles when it ends. */
+  startJob (userId) {
+    if (!this.archiving.has(userId)) {
+      const p = Promise.resolve().then(() => this.archiveJob(userId))
+        .catch((e) => this.log(`organiser ${userId} job: ${e.message}`))
+        .finally(() => this.archiving.delete(userId));
+      this.archiving.set(userId, p);
+    }
+    return this.archiving.get(userId);
+  }
+
+  /** Waits for his archiving job running here, if any (tests; shutdown). */
+  async settled (userId) { await this.archiving.get(userId); }
+
+  /**
+   * Archives the job's chats one by one, saving after each, so a restart carries on where it stopped. Each chat leaves
+   * his list as it is archived (its chat event); the organiser view follows at most once a second. A failure stops
+   * the job with its reason, and what was archived so far stays (the note with Undo, and Try again for the rest).
+   */
+  async archiveJob (userId) {
+    let shown = Date.now();
+    for (;;) {
+      const job = this.job(userId);
+      if (!job || job.error) return;
+      const it = job.left[0];
+      if (!it) {
+        this.setJob(userId, null);
+        this.log(`organiser: user ${userId} archived ${job.archived} of ${job.count}`);
+        this.emit(userId);
+        return;
+      }
+      try {
+        const r = await this.archiveItems(userId, [it], job.run);
+        if (r.chatIds.length) { job.run = r.run; job.archived++; this.outcome(userId, it.kind, 'ok'); }
+      } catch (e) {
+        this.setJob(userId, { ...job, error: clip(e.message || String(e), 80) });
+        this.log(`organiser: user ${userId} archiving stopped after ${job.archived} of ${job.count}: ${e.message}`);
+        this.emit(userId);
+        return;
+      }
+      job.left.shift();
+      job.done++;
+      this.setJob(userId, job);
+      if (Date.now() - shown >= 1000) { shown = Date.now(); this.emit(userId); }
+    }
   }
 
   /** The review filed a chat itself (folders.js, after the trial): logged with Undo. */
@@ -544,6 +621,8 @@ export class Organiser {
       this.setMeta(r.chat_id, { archived_log: 0, comebacks: m.comebacks + 1, keep_visible: m.comebacks + 1 >= 2 ? 1 : m.keep_visible });
     }
     if (kinds.size) this.outcome(userId, [...kinds].sort((a, b) => b[1] - a[1])[0][0], 'undone');
+    const job = this.job(userId);
+    if (job?.error && run && Number(run) === job.run) this.setJob(userId, null); // he took the stopped run back: no Try again
     this.emit(userId);
     return this.view(userId);
   }
@@ -605,8 +684,9 @@ export class Organiser {
     const day = this.now() - DAY;
     const runs = this.db.prepare(`SELECT run, COUNT(*) AS n, MAX(at) AS at FROM organiser_log WHERE user_id = ? AND kind = 'archived' AND undone_at = 0 AND at >= ?
       GROUP BY run ORDER BY run DESC LIMIT 1`).get(userId, day);
+    const job = st.archiving ? JSON.parse(st.archiving) : null;
     let note = null;
-    if (runs && st.approved_at) {
+    if (runs && st.approved_at && !(job && !job.error)) { // while his archiving runs, the line says so instead
       const names = this.db.prepare("SELECT chat_id FROM organiser_log WHERE run = ? AND kind = 'archived' AND undone_at = 0 ORDER BY confidence DESC").all(runs.run)
         .map((r) => this.store.chatById(r.chat_id)).filter(Boolean).map((c) => clip(displayTitle(c), 24));
       note = { run: runs.run, at: runs.at, count: names.length, text: `Archived ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` + ${names.length - 2}` : ''}` };
@@ -618,6 +698,10 @@ export class Organiser {
     return {
       enabled: !!st.enabled,
       approved: !!st.approved_at,
+      archiving: job && {
+        count: job.count, done: job.done, archived: job.archived, failed: !!job.error, reason: job.error,
+        text: job.error ? `Archived ${job.archived} of ${job.count} chats: ${job.error}` : `Archiving ${job.count} chat${job.count === 1 ? '' : 's'}…`,
+      },
       preview: preview && { count: preview.length, items: preview.map(({ chatId, title, reason, kind, lastUse }) => ({ chatId, title, reason, kind, lastOpened: lastUse })),
         text: `Suslik can archive ${preview.length} chat${preview.length === 1 ? '' : 's'} you haven't needed` },
       note,
@@ -637,7 +721,11 @@ export class Organiser {
     if (this.ticker) return;
     const tick = async () => {
       for (const u of this.db.prepare('SELECT DISTINCT user_id FROM chats WHERE deleted = 0').all().map((r) => r.user_id)) {
-        try { await this.comeBackDue(u); await this.run(u); } catch (e) { this.log(`organiser ${u}: ${e.message}`); }
+        try {
+          const job = this.job(u);
+          if (job && !job.error) this.startJob(u); // a restart stopped it half way: carry on
+          await this.comeBackDue(u); await this.run(u);
+        } catch (e) { this.log(`organiser ${u}: ${e.message}`); }
       }
     };
     this.firstTimer = setTimeout(tick, firstDelayMs); this.firstTimer.unref?.();

@@ -857,7 +857,12 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     // The chat organiser (src/organiser.js): the first run's preview, the daily note, reasons, Keep visible, Undo.
     const needOrganiser = () => { if (!organiser) throw new BridgeError(501, 'The organiser is not enabled on this server'); return organiser; };
     api.get('/api/v1/organiser', async (req) => needOrganiser().view(req.device.user_id));
-    api.post('/api/v1/organiser/approve', async (req) => needOrganiser().approve(req.device.user_id, { exclude: (req.body || {}).exclude || [] }));
+    // Answers at once (202 while the chats are archived in the background; the "organiser" event follows the job).
+    api.post('/api/v1/organiser/approve', async (req, reply) => {
+      const v = await needOrganiser().approve(req.device.user_id, { exclude: (req.body || {}).exclude || [] });
+      if (v.archiving && !v.archiving.failed) reply.code(202);
+      return v;
+    });
     api.post('/api/v1/organiser/undo', async (req) => {
       const b = req.body || {};
       return b.filed ? needOrganiser().undoFiled(req.device.user_id, b.filed) : needOrganiser().undo(req.device.user_id, { run: b.run, chatId: b.chatId });

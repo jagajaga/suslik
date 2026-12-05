@@ -33,6 +33,12 @@ const MUTANTS = [
   ['a chat Suslik would archive is not offered for a folder', O, 'c.archived = 1 AND oc.archived_log > 0\').all(userId)) ids.add(r.chat_id);', 'c.archived = 1 AND oc.archived_log > 0\').all(userId)) void r;'],
   ['a chat he filed himself is judged with that', O, "if (filedByHim) return 'reference';", ''],
   ['a chat he filed himself is judged with that', O, "${f.byHim ? 'he filed it here; ' : ''}", ''],
+  ['approving answers before the archiving is done', O, '    this.startJob(userId);\n    return this.view(userId);', '    await this.startJob(userId);\n    return this.view(userId);'],
+  ['approving answers before the archiving is done', O, 'if (runs && st.approved_at && !(job && !job.error)) {', 'if (runs && st.approved_at) {'],
+  ['approving twice archives once', O, 'if (!this.archiving.has(userId)) {', 'if (true) {'],
+  ['a failure half way is told as it is', O, "this.setJob(userId, { ...job, error: clip(e.message || String(e), 80) });", 'job.left.shift(); job.done++; this.setJob(userId, job); continue;'],
+  ['a failure half way is told as it is', O, 'const r = await this.archiveItems(userId, [it], job.run);', 'const r = await this.archiveItems(userId, [it]);'],
+  ['a restart carries on the archiving', O, 'if (job && !job.error) this.startJob(u);', ''],
 ];
 
 for (const [guard, file, from, to] of MUTANTS) {

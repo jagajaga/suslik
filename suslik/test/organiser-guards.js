@@ -140,7 +140,7 @@ export const guards = {
     assert.ok(!store.chatById(ids.stale).archived && !store.chatById(ids.d1).archived, 'nothing archived before his tap');
     const v = org.view(1);
     assert.ok(v.preview.count >= 2 && v.preview.items.every((i) => i.reason));
-    await org.approve(1, { exclude: [ids.stale2] });
+    await org.approve(1, { exclude: [ids.stale2] }); await org.settled(1);
     assert.ok(store.chatById(ids.stale).archived && store.chatById(ids.d1).archived && !store.chatById(ids.stale2).archived);
     assert.ok(org.meta(ids.stale2).keep_visible, 'unticked: Keep visible');
     assert.ok(org.view(1).reasons[ids.stale], 'Archive shows the reason');
@@ -154,7 +154,7 @@ export const guards = {
     assert.equal(m.batchLimit({ approvedAt: 1, ok: 10, undone: 5, now: 1 + 30 * 86400 }), 0, 'many undos: previews only');
     const { org, ids } = setup(m);
     await org.run(1);
-    await org.approve(1);
+    await org.approve(1); await org.settled(1);
     const run = org.view(1).note.run;
     await org.undo(1, { run });
     const bars = org.bars(1);
@@ -166,7 +166,7 @@ export const guards = {
   /** Something aimed at him brings an archived chat back with a reason; a plain bot post does not. */
   async 'something for him brings a chat back' (m) {
     const { org, store, ids, fire } = setup(m);
-    await org.run(1); await org.approve(1);
+    await org.run(1); await org.approve(1); await org.settled(1);
     assert.ok(store.chatById(ids.stale).archived);
     fire('message', { chatId: ids.stale, role: 'assistant', text: 'Status update.' });
     await new Promise((r) => setImmediate(r));
@@ -180,7 +180,7 @@ export const guards = {
   /** He brings a chat back himself: a correction; the second time it is Keep visible. */
   async 'his unarchive is remembered' (m) {
     const { org, store, ids, bridge } = setup(m);
-    await org.run(1); await org.approve(1);
+    await org.run(1); await org.approve(1); await org.settled(1);
     store.updateChat(ids.stale, { archived: 0 }); bridge.emitChat(store.chatById(ids.stale));
     assert.equal(org.meta(ids.stale).comebacks, 1);
     await org.archiveItems(1, [{ chatId: ids.stale, kind: 'question', reason: 'x', confidence: 1 }]);
@@ -233,7 +233,7 @@ export const guards = {
     folders.ask = async () => JSON.stringify({ chats: [{ id: ids.stale, ref: `f${f.id}`, confidence: 0.95, why: 'A flight question' }] });
     folders.budget.take = () => true;
     assert.deepEqual(await folders.review(1, [ids.stale]), [], 'the review neither suggests nor files a held chat');
-    await org.approve(1, { exclude: [ids.stale2] });
+    await org.approve(1, { exclude: [ids.stale2] }); await org.settled(1);
     assert.ok(!offered().includes(ids.stale), 'archived by Suslik: still not offered');
     assert.ok(offered().includes(ids.stale2), 'he kept it: offered again');
     await org.undo(1, { chatId: ids.stale });
@@ -251,5 +251,106 @@ export const guards = {
     assert.match(block('Printer driver help'), /\[question\][\s\S]*folders: Travel \(\d/);
     assert.ok(!archivedIds(p).includes(ids.stale), 'at 0.9 the chat he filed stays');
     assert.ok(archivedIds(p).includes(ids.stale2), 'at 0.9 the question Suslik filed goes');
+  },
+  /**
+   * Pressing Archive answers at once: the approval is recorded (the preview gives way to "Archiving N chats…") and the
+   * chats are archived after it, in the background, each leaving the list as it goes; the note with Undo comes when all
+   * are done.
+   */
+  async 'approving answers before the archiving is done' (m) {
+    const { org, store, ids, events, bridge } = setup(m);
+    await org.run(1);
+    const n = org.view(1).preview.count;
+    let open;
+    const gate = new Promise((r) => { open = r; });
+    const plain = bridge.updateChat.bind(bridge);
+    let calls = 0;
+    bridge.updateChat = async (...a) => { if (++calls > 1) await gate; return plain(...a); }; // the first chat goes through
+    const answer = await Promise.race([org.approve(1), new Promise((r) => setTimeout(() => r('still waiting'), 300))]);
+    assert.notEqual(answer, 'still waiting', 'approve answers while no chat could be archived yet');
+    assert.deepEqual(answer.archiving, { count: n, done: 0, archived: 0, failed: false, reason: '', text: `Archiving ${n} chats…` });
+    assert.equal(answer.preview, null, 'the preview is gone at once');
+    assert.equal(answer.note, null, 'no note before it is done');
+    assert.ok(answer.approved, 'his approval is recorded');
+    assert.ok(events.some((e) => e.t === 'organiser' && e.v.archiving?.count === n), 'the apps are told it started');
+    for (let i = 0; i < 50 && calls < 2; i++) await new Promise((r) => setImmediate(r));
+    const mid = org.view(1);
+    assert.equal(mid.archiving.archived, 1, 'one chat archived, the rest under way');
+    assert.equal(mid.note, null, 'while it runs the line says "Archiving", not a note of a part');
+    open();
+    await org.settled(1);
+    assert.ok(store.chatById(ids.stale).archived && store.chatById(ids.d1).archived, 'archived in the background');
+    const v = org.view(1);
+    assert.equal(v.archiving, null, 'done: no more "Archiving"');
+    assert.equal(v.note.count, n, 'the note with Undo names the run');
+    const last = events.filter((e) => e.t === 'organiser').at(-1).v;
+    assert.ok(!last.archiving && last.note?.count === n, 'the apps are told it is done');
+  },
+
+  /** Pressed twice (two taps, two devices, a retried request): one job, each chat archived and logged once. */
+  async 'approving twice archives once' (m) {
+    const { org, ids, bridge } = setup(m);
+    await org.run(1);
+    const n = org.view(1).preview.count;
+    let open;
+    const gate = new Promise((r) => { open = r; });
+    const plain = bridge.updateChat.bind(bridge);
+    bridge.updateChat = async (...a) => { await gate; return plain(...a); };
+    await org.approve(1);
+    const again = await org.approve(1, { exclude: [ids.stale] });
+    assert.equal(again.archiving.count, n, 'the second press changes nothing');
+    org.startJob(1); // the ticker's restart check too
+    open();
+    await org.settled(1);
+    const rows = org.db.prepare("SELECT chat_id, COUNT(*) AS k FROM organiser_log WHERE kind = 'archived' GROUP BY chat_id").all();
+    assert.equal(rows.length, n);
+    assert.ok(rows.every((r) => r.k === 1), 'each chat logged once');
+    assert.equal(org.db.prepare("SELECT COUNT(DISTINCT run) AS r FROM organiser_log WHERE kind = 'archived'").get().r, 1, 'one run');
+    assert.equal((await org.approve(1)).archiving, null, 'pressed after it is done: nothing starts');
+  },
+
+  /** A failure half way stops with what was archived and why, never "done"; Try again archives the rest in the same run. */
+  async 'a failure half way is told as it is' (m) {
+    const { org, store, bridge } = setup(m);
+    await org.run(1);
+    const items = org.view(1).preview.items;
+    const n = items.length;
+    assert.ok(n >= 3);
+    const plain = bridge.updateChat.bind(bridge);
+    let calls = 0;
+    bridge.updateChat = async (...a) => { if (++calls === 3) throw new Error('OpenClaw did not answer'); return plain(...a); };
+    await org.approve(1);
+    await org.settled(1);
+    let v = org.view(1);
+    assert.deepEqual(v.archiving, { count: n, done: 2, archived: 2, failed: true, reason: 'OpenClaw did not answer', text: `Archived 2 of ${n} chats: OpenClaw did not answer` });
+    assert.equal(v.note.count, 2, 'the note counts only what was archived, with Undo');
+    assert.equal(items.filter((i) => store.chatById(i.chatId).archived).length, 2, 'the rest are still in his list');
+    const run = v.note.run;
+    await org.approve(1); await org.settled(1);
+    v = org.view(1);
+    assert.equal(v.archiving, null);
+    assert.equal(v.note.count, n, 'Try again: the rest archived');
+    assert.equal(v.note.run, run, 'in the same run, so one Undo takes it all back');
+    assert.ok(items.every((i) => store.chatById(i.chatId).archived));
+  },
+
+  /** A restart half way: the saved job carries on with the chats still to archive (the ticker starts it again). */
+  async 'a restart carries on the archiving' (m) {
+    const { org, store, bridge } = setup(m);
+    await org.run(1);
+    const items = org.view(1).preview.items;
+    const plain = bridge.updateChat.bind(bridge);
+    let calls = 0;
+    bridge.updateChat = async (...a) => { if (++calls === 2) { org.archiving.delete(1); throw new Error('stopped'); } return plain(...a); };
+    // As if the process stopped after the first chat: the job is saved with the rest still to do, and no error.
+    await org.approve(1); await org.settled(1);
+    org.setJob(1, { ...org.job(1), error: '' });
+    bridge.updateChat = plain;
+    org.start({ firstDelayMs: 0, everyMs: 3600_000 });
+    await new Promise((r) => setTimeout(r, 20));
+    await org.settled(1);
+    org.stop();
+    assert.ok(items.every((i) => store.chatById(i.chatId).archived), 'every approved chat archived after the restart');
+    assert.equal(org.view(1).archiving, null);
   },
 };
