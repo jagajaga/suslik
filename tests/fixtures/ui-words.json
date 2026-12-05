@@ -46,6 +46,7 @@
   ],
   "skip": [],
   "allow": [
+    {"file": "suslik/src/organiser.js", "rule": "formatted-date", "text": "Today is ", "why": "the model's prompt (organiser judgement), never shown in the apps"},
     {"file": "scripts/connector.py", "rule": "raw-error", "text": "they cannot be read (", "why": "a log line: _say_shown writes it to the log only"},
     {"file": "scripts/connector.py", "rule": "raw-error", "text": "has no row (", "why": "a log line: _say_shown writes it to the log only"},
     {"file": "scripts/connector.py", "rule": "file-name", "text": "com.docker.compose.service", "why": "a docker command's format argument, not text"},

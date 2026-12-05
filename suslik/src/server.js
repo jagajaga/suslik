@@ -194,7 +194,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -244,6 +244,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   bridge.on('chat.deleted', (d, userId) => broadcast({ type: 'chat.deleted', ...d }, userId));
   bridge.on('messages.deleted', (d, userId) => broadcast({ type: 'messages.deleted', ...d }, userId));
   bridge.on('folders', (view, userId) => broadcast({ type: 'folders', ...view }, userId));
+  bridge.on('organiser', (view, userId) => broadcast({ type: 'organiser', ...view }, userId));
   // Tidy up (tidy.js): the groups of similar chats and the combines that can be undone, whenever they change.
   bridge.on('tidy', (view, userId) => broadcast({ type: 'tidy', ...view }, userId));
   // Pins and favourites on every device at once (pins.js): the whole pinned order, one star taken or given.
@@ -853,6 +854,16 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/folders', async (req) => needFolders().create(req.device.user_id, req.body || {}));
     api.post('/api/v1/folders/order', async (req) => needFolders().reorder(req.device.user_id, (req.body || {}).ids));
     api.post('/api/v1/folders/rebuild', async (req) => { needFolders().rebuild(req.device.user_id); return needFolders().view(req.device.user_id); });
+    // The chat organiser (src/organiser.js): the first run's preview, the daily note, reasons, Keep visible, Undo.
+    const needOrganiser = () => { if (!organiser) throw new BridgeError(501, 'The organiser is not enabled on this server'); return organiser; };
+    api.get('/api/v1/organiser', async (req) => needOrganiser().view(req.device.user_id));
+    api.post('/api/v1/organiser/approve', async (req) => needOrganiser().approve(req.device.user_id, { exclude: (req.body || {}).exclude || [] }));
+    api.post('/api/v1/organiser/undo', async (req) => {
+      const b = req.body || {};
+      return b.filed ? needOrganiser().undoFiled(req.device.user_id, b.filed) : needOrganiser().undo(req.device.user_id, { run: b.run, chatId: b.chatId });
+    });
+    api.put('/api/v1/organiser/keep/:chatId', async (req) => needOrganiser().keepVisible(req.device.user_id, req.params.chatId, true));
+    api.delete('/api/v1/organiser/keep/:chatId', async (req) => needOrganiser().keepVisible(req.device.user_id, req.params.chatId, false));
     api.get('/api/v1/folders/suggestions', async (req) => ({ suggestions: needFolders().suggestionsJson(req.device.user_id) }));
     // Body {chatId}: decide one chat of an 'add' suggestion (the app reviews them one chat at a time).
     api.post('/api/v1/folders/suggestions/:id/accept', async (req) => needFolders().decide(req.device.user_id, req.params.id, true, { chatId: (req.body || {}).chatId ?? null }));
@@ -933,6 +944,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/chats/:id/read', async (req) => {
       const messageId = (req.body || {}).messageId;
       bridge.markRead(req.params.id, messageId, req.device.user_id);
+      organiser?.recordView(Number(req.params.id)); // his use of the chat (organiser.js): after markRead checked it is his
       // Read on this device: clear the notification on the others.
       push?.wake(req.device.user_id, { kind: 'read', chatId: Number(req.params.id), messageId }, { excludeDeviceId: req.device.id });
       return {};

@@ -99,6 +99,11 @@ export const SUGGEST_MIN = 0.8;
  * already in the other one.
  */
 export const MERGE_OVERLAP = 0.6;
+/** The review files a chat itself at this confidence, into a folder with OWNER_PLACED chats the owner put there. */
+export const AUTO_FILE = 0.9;
+export const OWNER_PLACED = 3;
+/** For this long after the first sure pick, sure picks are shown as "Suslik would file this" suggestions instead. */
+export const FILE_TRIAL_SEC = 14 * 24 * 3600;
 /** Chats per review call. */
 export const REVIEW_BATCH = 40;
 /** A folder is described to the model by up to this many of the chats in it, the owner's own picks first. */
@@ -378,6 +383,8 @@ export class Folders {
     this.db.exec(FOLDERS_SCHEMA);
     if (!this.db.prepare('PRAGMA table_info(folders)').all().some((c) => c.name === 'kind')) this.db.exec("ALTER TABLE folders ADD COLUMN kind TEXT NOT NULL DEFAULT ''");
     if (!this.db.prepare('PRAGMA table_info(folder_state)').all().some((c) => c.name === 'suggest_version')) this.db.exec('ALTER TABLE folder_state ADD COLUMN suggest_version INTEGER NOT NULL DEFAULT 0');
+    if (!this.db.prepare('PRAGMA table_info(folder_state)').all().some((c) => c.name === 'file_trial_until')) this.db.exec('ALTER TABLE folder_state ADD COLUMN file_trial_until INTEGER NOT NULL DEFAULT 0');
+    this.onFiled = null; // (userId, chatId, folderId, why, score): the organiser logs what the review filed itself
     this.budget = new Budget(this.db, 'folders', Number(this.ai.foldersPerDay ?? 60), now);
     this.ask = ask || ((system, text, schema, opts) => this.askModel(system, text, schema, opts));
     this.queue = new SerialQueue((key, args) => this.job(key, args), log);
@@ -978,6 +985,22 @@ export class Folders {
     return new Set([...n].filter(([, k]) => k >= 2).map(([st]) => st));
   }
 
+  /** Chats the owner put in this folder himself (by hand or by accepting a suggestion). */
+  ownerPlaced (folderId) {
+    return this.db.prepare("SELECT COUNT(*) AS n FROM chat_folders WHERE folder_id = ? AND source = 'manual' AND removed = 0").get(folderId).n;
+  }
+
+  /** Whether sure picks are still only shown ("Suslik would file this"): two weeks from the first one. */
+  fileTrial (userId) {
+    let until = this.db.prepare('SELECT file_trial_until FROM folder_state WHERE user_id = ?').get(userId)?.file_trial_until || 0;
+    if (!until) {
+      until = nowSec() + FILE_TRIAL_SEC;
+      this.db.prepare(`INSERT INTO folder_state (user_id, file_trial_until) VALUES (?, ?)
+        ON CONFLICT (user_id) DO UPDATE SET file_trial_until = excluded.file_trial_until`).run(userId, until);
+    }
+    return nowSec() < until;
+  }
+
   /** Live folders the chat is in. */
   foldersOf (chatId) {
     return this.db.prepare(`SELECT f.* FROM chat_folders cf JOIN folders f ON f.id = cf.folder_id
@@ -1018,9 +1041,12 @@ export class Folders {
   profiles (userId, folders = this.rows(userId)) {
     const stems = this.seriesStems(userId);
     return folders.map((f) => {
-      const chats = this.db.prepare(`SELECT c.*, cf.source, cf.score AS fscore FROM chat_folders cf JOIN chats c ON c.id = cf.chat_id
+      let chats = this.db.prepare(`SELECT c.*, cf.source, cf.score AS fscore FROM chat_folders cf JOIN chats c ON c.id = cf.chat_id
         WHERE cf.folder_id = ? AND cf.removed = 0 AND c.deleted = 0
         ORDER BY (cf.source = 'manual') DESC, cf.score DESC, c.updated_at DESC`).all(f.id);
+      // A folder's meaning is the owner's: once he has put 3+ chats in it, only those describe it (no drift towards
+      // what Suslik filed itself).
+      if (chats.filter((c) => c.source === 'manual').length >= OWNER_PLACED) chats = chats.filter((c) => c.source === 'manual');
       // A digest of a series says little about what a folder is for: it mentions everything.
       const shown = chats.filter((c) => !stems.has(seriesStem(displayTitle(c)))).slice(0, PROFILE_CHATS).map((c) => `"${clip(displayTitle(c), 60)}"`).join('; ');
       return `f${f.id}: ${f.emoji} ${f.title}${f.kind ? ` [${f.kind}]` : ''}${f.description ? ` (${clip(f.description, 160)})` : ''}`
@@ -1068,7 +1094,18 @@ export class Folders {
       }
     }
     if (!dry) {
-      for (const p of picks) this.suggest(userId, 'add', { folderId: p.folderId, chatIds: [p.chatId], score: p.score, why: p.why, source: p.source });
+      for (const p of picks) {
+        // Sure, and the folder's meaning is the owner's own (3+ chats he put there): filed, once the trial is over.
+        if (p.source === 'review' && p.score >= AUTO_FILE && this.ownerPlaced(p.folderId) >= OWNER_PLACED) {
+          if (this.fileTrial(userId)) p.wouldFile = true;
+          else {
+            this.link(p.chatId, p.folderId, p.score, 'auto');
+            this.onFiled?.(userId, p.chatId, p.folderId, p.why, p.score);
+            continue;
+          }
+        }
+        this.suggest(userId, 'add', { folderId: p.folderId, chatIds: [p.chatId], score: p.score, why: p.why, source: p.source, ...(p.wouldFile ? { wouldFile: true } : {}) });
+      }
       if (picks.length) this.emit(userId);
     }
     return picks;

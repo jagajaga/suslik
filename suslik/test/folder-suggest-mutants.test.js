@@ -20,7 +20,7 @@ const MUTANTS = [
   ['a dismissed chat is never suggested again', '(!want || want.has(c.id)) && !declined.has(c.id)', '(!want || want.has(c.id))'],
   ['the review sees folder descriptions, the chats in them and the chat\'s content', "${f.kind ? ` [${f.kind}]` : ''}${f.description ? ` (${clip(f.description, 160)})` : ''}", "${f.kind ? ` [${f.kind}]` : ''}"],
   ['the review sees folder descriptions, the chats in them and the chat\'s content', "${shown || 'none yet'}", 'none yet'],
-  ['each suggestion carries its reason', "score: p.score, why: p.why, source: p.source });\n      if (picks.length)", "score: p.score, source: p.source });\n      if (picks.length)"],
+  ['each suggestion carries its reason', "score: p.score, why: p.why, source: p.source, ...(p.wouldFile", "score: p.score, source: p.source, ...(p.wouldFile"],
   ['resuggest replaces the old open suggestions once', 'const picks = await this.review(userId, null, { dry: true });', 'let picks = []; try { picks = await this.review(userId, null, { dry: true }); } catch {}'],
   ['resuggest replaces the old open suggestions once', "WHERE folder_suggestions.status = 'stale'", "WHERE 0"],
   ['a new folder that means an existing one files into it', 'answer = await this.sameAsExisting(userId, answer, refs);', ''],
