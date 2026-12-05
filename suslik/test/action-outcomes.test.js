@@ -19,7 +19,9 @@ const ANSWERS = [
   { state: 'done', since: T, at: T + 9, result: { count: 3, unit: 'messages' }, reason: null },
   { state: 'done', since: T, at: T + 9, result: { count: 0, unit: 'item' }, reason: null },
   { state: 'failed', since: T, at: T + 9, result: null, reason: 'It took too long and was stopped.' },
+  { state: 'done', since: T, at: T + 9, result: { count: null, unit: 'item' }, reason: null },  // count unknown
   { state: 'done', since: T, at: T + 9, result: null, reason: null },                 // done without a result
+  { state: 'done', since: T, at: T + 9, result: { unit: 'item' }, reason: null },   // no count at all
   { state: 'done', since: T, at: T + 9, result: { count: -1, unit: 'x' }, reason: null },
   { state: 'done', since: T, at: T + 9, result: { count: 2 }, reason: null },
   { state: 'done', since: T, at: T + 9 },
@@ -78,8 +80,8 @@ test('no action answers done without a result or failed without a reason', async
 });
 
 test('a well-formed outcome is passed on as it is, and nothing beside it', () => {
-  for (const a of ANSWERS.slice(0, 5)) assert.deepEqual(shapeOutcome({ ...a, path: '/home/example', job: 'x' }), a);
-  for (const a of ANSWERS.slice(5)) assert.equal(shapeOutcome(a), null, JSON.stringify(a));
+  for (const a of ANSWERS.slice(0, 6)) assert.deepEqual(shapeOutcome({ ...a, path: '/home/example', job: 'x' }), a);
+  for (const a of ANSWERS.slice(6)) assert.equal(shapeOutcome(a), null, JSON.stringify(a));
 });
 
 test('a setup check answers its own outcome, never a bare ok', async () => {
@@ -91,4 +93,22 @@ test('a setup check answers its own outcome, never a bare ok', async () => {
   assert.equal(failed.ok, false);
   assert.equal(failed.reason, 'It took too long and was stopped.');
   await assert.rejects(ext({}).setup('mailco', 'redirects'), (e) => e.status === 502);
+});
+
+test('an unknown count stays unknown: never turned into 0 ("nothing new") on the way to the apps', async () => {
+  const unknown = { state: 'done', since: T, at: T + 9, result: { count: null, unit: 'item' }, reason: null };
+  assert.deepEqual(shapeOutcome(unknown).result, { count: null, unit: 'item' });
+  for (const [name, act] of ACTIONS) {
+    let got;
+    try {
+      got = await act(unknown);
+    } catch {
+      continue;
+    }
+    for (const [where, o] of outcomes(got)) {
+      if (o.state === 'done') assert.equal(o.result.count, null, `${name}: ${where} = ${JSON.stringify(o)}`);
+    }
+  }
+  const ext = shapeExtension({ id: 'chatapp', runs: [{ id: 'backup', role: 'copy', lastRun: { at: T, ok: true, reason: null, result: { count: null, unit: 'item' } }, now: null, next: null }] });
+  assert.deepEqual(ext.runs[0].lastRun.result, { count: null, unit: 'item' });
 });

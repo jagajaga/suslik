@@ -2,10 +2,11 @@
 """One shape for what an action the apps start is doing, the same for every action (docs/API.md "Action outcomes"):
 
     {state: queued|running|done|failed, since: epoch|null, at: epoch|null,
-     result: {count: int, unit: text}|null, reason: text|null}
+     result: {count: int|null, unit: text}|null, reason: text|null}
 
-`since` is when it was asked for or started, `at` when it ended. "done" always carries a result (count 0 means it
-found nothing new); "failed" always carries a reason in plain words. Times are epoch seconds, never text: the apps
+`since` is when it was asked for or started, `at` when it ended. "done" always carries a result: count 0 means it is
+known to have found nothing new, count null that it finished without saying how much (never shown as "nothing new");
+"failed" always carries a reason in plain words. Times are epoch seconds, never text: the apps
 say them in the phone's own zone.
 
 A run may say what it did with a last line `RESULT <count> <unit>` in its log (`RESULT 12 messages`); read_result
@@ -25,7 +26,8 @@ def _epoch(v) -> int | None:
 def make(state: str, *, since=None, at=None, result: dict | None = None, reason: str | None = None) -> dict:
     """The outcome, checked: a done without a result or a failed without a reason is a bug here, never an answer."""
     out = {"state": state, "since": _epoch(since), "at": _epoch(at),
-           "result": {"count": int(result["count"]), "unit": str(result["unit"])} if result else None,
+           "result": {"count": None if result["count"] is None else int(result["count"]), "unit": str(result["unit"])}
+           if result else None,
            "reason": str(reason) if reason else None}
     problem = check(out)
     if problem:
@@ -41,8 +43,9 @@ def running(since) -> dict:
     return make("running", since=since)
 
 
-def done(count: int, unit: str, *, since=None, at=None) -> dict:
-    return make("done", since=since, at=at, result={"count": max(0, int(count)), "unit": unit})
+def done(count: int | None, unit: str, *, since=None, at=None) -> dict:
+    """Done with what it did; `count` None when the run did not say how much (unknown, not zero)."""
+    return make("done", since=since, at=at, result={"count": None if count is None else max(0, int(count)), "unit": unit})
 
 
 def failed(reason: str, *, since=None, at=None) -> dict:
@@ -55,8 +58,10 @@ def check(o) -> str:
         return f"not an outcome: {o!r}"
     r = o.get("result")
     if o["state"] == "done":
-        if not isinstance(r, dict) or not isinstance(r.get("count"), int) or isinstance(r.get("count"), bool) \
-                or r["count"] < 0 or not isinstance(r.get("unit"), str) or not r["unit"]:
+        if not isinstance(r, dict) or "count" not in r or not isinstance(r.get("unit"), str) or not r["unit"]:
+            return "done without a result"
+        c = r["count"]
+        if c is not None and (not isinstance(c, int) or isinstance(c, bool) or c < 0):
             return "done without a result"
     if o["state"] == "failed" and not (isinstance(o.get("reason"), str) and o["reason"].strip()):
         return "failed without a reason"

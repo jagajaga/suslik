@@ -1137,6 +1137,10 @@ def test_a_run_asked_for_now_is_followed_to_its_real_outcome(host, conn, tmp_pat
     conn.run_job("demo-copy", count=lambda: next(counts))
     wait_for(lambda: conn.job_run("demo-copy")["state"] == "done")
     assert conn.job_run("demo-copy")["result"] == {"count": 4, "unit": "item"}
+    for counts in (iter([9, 9]), None):     # memory did not grow, or cannot be read: unknown, not "nothing new"
+        conn.run_job("demo-copy", count=(lambda c=counts: next(c)) if counts else None)
+        wait_for(lambda: conn.job_run("demo-copy")["state"] == "done")
+        assert conn.job_run("demo-copy")["result"] == {"count": None, "unit": "item"}
     for rc, word in ((2, "unknown"), (126, "unreachable"), (1, "failed")):
         host.answers["exec"] = (rc, "boom: Traceback")
         conn.run_job("demo-copy")

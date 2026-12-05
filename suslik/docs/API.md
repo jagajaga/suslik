@@ -816,7 +816,7 @@ first run after approve, a setup check) says what it is doing in one shape:
 Outcome = { state: "queued" | "running" | "done" | "failed",
             since: epoch | null,              // when it was asked for (queued) or started
             at: epoch | null,                 // when it ended (done, failed)
-            result: { count: int, unit: text } | null,   // done: what it did ("12 messages"); count 0 = nothing new
+            result: { count: int | null, unit: text } | null,   // done: what it did ("12 messages")
             reason: text | null }             // failed: why, in plain words, to show as it is
 ```
 
@@ -824,6 +824,12 @@ Outcome = { state: "queued" | "running" | "done" | "failed",
 no outcome that breaks this (suslik/test/action-outcomes.test.js, tests/test_action_outcomes.py). Times are epoch
 seconds: say them in the phone's zone. A run may print `RESULT <count> <unit>` as a line of its log; that is its
 result. Older fields beside an outcome stay for the apps already out.
+
+`result.count` is `0` only when the run is known to have found nothing new: say "nothing new". `null` means the run
+finished without saying how much (it printed no `RESULT` line and what is in memory did not grow, or could not be
+read): say only "Done" with its time, never "nothing new" and never a count. The same holds for `runs[].lastRun.result`.
+Runs that say how much today: a connector the engine runs (`connectors_run.py run <id>`, and a `connectors` tick when
+every connector it ran counted), the first history import (`1 backup made`) and Restart (services).
 
 > **Alias** (D54), kept while released apps still call it: the apps use this only when `GET /api/v1/connect` has no
 > `extensions` (an older server). New work uses "Extensions" below.
@@ -1099,7 +1105,7 @@ Extension = {
   accounts: [{ label, name }],                  // what it is signed in as; DELETE …/accounts/:label removes one
   stores: [{ what, sealed: bool }],             // "What Suslik keeps": never where
   runs: [{ id, role: role | null,
-           lastRun: { at, ok, reason: text | null, result?: { count, unit } } | null,   // reason when not ok; result
+           lastRun: { at, ok, reason: text | null, result?: { count: int | null, unit } } | null,   // reason when not ok; result
                                                 // when this run was asked for now and said what it did
            running: { since: epoch } | null,    // it runs now, since then
            now: Outcome | null,                 // the last run asked for now (POST …/run/:run), until the server restarts

@@ -47,7 +47,7 @@ const atOk = (v) => nullable(v, (x) => ({ at: num(x.at), ok: x.ok === true }));
 const lastRunOf = (v) => nullable(v, (x) => {
   const out = { at: num(x.at), ok: x.ok === true, reason: x.ok === true ? null : (text(x.reason, 300) || 'It did not finish. Try again later.') };
   const r = x.result;
-  if (x.ok === true && r && Number.isInteger(r.count) && r.count >= 0 && typeof r.unit === 'string' && r.unit) out.result = { count: r.count, unit: text(r.unit, 40) };
+  if (x.ok === true && r && (r.count === null || (Number.isInteger(r.count) && r.count >= 0)) && typeof r.unit === 'string' && r.unit) out.result = { count: r.count, unit: text(r.unit, 40) };
   return out;
 });
 const icon = (v) => nullable(v, (x) => ({ sf: text(x.sf, 80), material: text(x.material, 80) }));

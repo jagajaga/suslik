@@ -1002,8 +1002,12 @@
       ],
       "properties": {
         "count": {
-          "type": "integer",
-          "minimum": 0
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "null: the run finished without saying how much (unknown, not 0)"
         },
         "unit": {
           "type": "string"

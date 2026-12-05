@@ -48,6 +48,41 @@ def test_the_builder_refuses_what_the_rule_forbids():
         A.make("failed", since=1, at=2, reason="")
 
 
+def test_an_unknown_count_is_null_never_zero():
+    """A run that finished without saying how much is done with count null: the apps say "Done", and say "nothing
+    new" only for a count known to be 0. A result with no count at all is still no result."""
+    unknown = A.done(None, "item", since=1, at=2)
+    assert unknown["result"] == {"count": None, "unit": "item"} and A.check(unknown) == ""
+    assert A.done(0, "item", since=1, at=2)["result"]["count"] == 0
+    assert A.check({"state": "done", "since": 1, "at": 2, "result": {"unit": "item"}, "reason": None})
+    assert A.check({"state": "done", "since": 1, "at": 2, "result": {"count": True, "unit": "item"}, "reason": None})
+
+
+def _quiet_run_now(conn, tmp_path, count):
+    conn.more.base = str(tmp_path)
+    os.makedirs(os.path.join(tmp_path, "scheduler", "logs"), exist_ok=True)
+    with open(os.path.join(tmp_path, "scheduler", "logs", "demo-copy.log"), "w") as f:
+        f.write("[x] START demo-copy\nfetched\n")                      # no RESULT line
+    conn.run_job("demo-copy", count=count)
+    return ended(lambda: conn.job_run("demo-copy"))
+
+
+@pytest.mark.parametrize("count", [None, lambda: 7, lambda: 1 / 0], ids=["no-count", "unchanged", "unreadable"])
+def test_a_run_that_did_not_say_how_much_is_not_nothing_new(count, tmp_path, monkeypatch):
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path))
+    conn = C.Connector(TC.FakeHost(), state_dir=str(tmp_path), log=lambda text: None)
+    o = _quiet_run_now(conn, tmp_path, count)
+    assert o["state"] == "done" and o["result"] == {"count": None, "unit": "item"}, json.dumps(o)
+
+
+def test_a_first_run_that_did_not_count_is_not_nothing_new(parts, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(orch, "run", lambda cid, **kw: orch.RunResult("ok"))
+    TR.approve_scale(parts)
+    parts.reg._launch("my-scale")
+    o = ended(lambda: parts.reg.started_run("my-scale"))
+    assert o["result"] == {"count": None, "unit": "item"}, json.dumps(o)
+
+
 def test_read_result_takes_the_newest_runs_last_line():
     assert A.read_result("[a] START j\nRESULT 3 old\n[b] START j\nRESULT 4 messages\nRESULT 5 messages\n") == \
         {"count": 5, "unit": "messages"}

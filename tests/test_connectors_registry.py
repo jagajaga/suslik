@@ -940,8 +940,9 @@ def test_a_modules_row_carries_its_resources_history_and_waiting_fixes_and_nothi
 
 # ── the first run after approve: its outcome where the apps read the connector (ui-truth 2.9) ─────
 @pytest.mark.parametrize("answer,want", [
-    (orch.RunResult("ok", episodes=7), {"state": "done", "result": {"count": 7, "unit": "item"}, "reason": None}),
-    (orch.RunResult("ok"), {"state": "done", "result": {"count": 0, "unit": "item"}, "reason": None}),
+    (orch.RunResult("ok", episodes=7, counted=True), {"state": "done", "result": {"count": 7, "unit": "item"}, "reason": None}),
+    (orch.RunResult("ok", counted=True), {"state": "done", "result": {"count": 0, "unit": "item"}, "reason": None}),
+    (orch.RunResult("ok"), {"state": "done", "result": {"count": None, "unit": "item"}, "reason": None}),
     (orch.RunResult("needs_signin"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["needs_signin"]}),
     (orch.RunResult("timeout"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["timeout"]}),
     (RuntimeError("docker said no"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["error"]}),

@@ -1156,7 +1156,8 @@ class Connector:
     def run_job(self, job: str, count=None) -> dict:
         """Run one scheduler job now, in the background, as "Copy now" does (the next runs follow its schedule). Its
         outcome is kept (job_run) from queued to done with what it did, or failed with why: what it printed as
-        `RESULT <n> <unit>`, else how much more `count()` (what it has in memory) says, else nothing new."""
+        `RESULT <n> <unit>`, else how much more `count()` (what it has in memory) says, else an unknown count (null,
+        never 0: a run that did not say is not "nothing new")."""
         started = int(self.host.now())
         with self.lock:
             self.job_runs[job] = action_outcome.queued(started)
@@ -1176,8 +1177,10 @@ class Connector:
                 result = self._job_log_result(job)
                 if result is None and before is not None:
                     with contextlib.suppress(Exception):
-                        result = {"count": max(0, int(count()) - before), "unit": "item"}
-                result = result or {"count": 0, "unit": "item"}
+                        grew = int(count()) - before
+                        # more in memory is what this run added; none more proves nothing (it may feed later)
+                        result = {"count": grew, "unit": "item"} if grew > 0 else None
+                result = result or {"count": None, "unit": "item"}       # it did not say how much: unknown, not 0
                 out = action_outcome.done(result["count"], result["unit"], since=started, at=end)
             else:
                 st = self._job_state(job)

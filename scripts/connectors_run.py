@@ -113,6 +113,7 @@ class RunResult:
     state: str                                  # ok | failed | needs_signin | timeout
     episodes: int = 0
     requests: list = dataclasses.field(default_factory=list)
+    counted: bool = False                       # the run said how many (status.json `episodes`): else unknown, not 0
 
 
 @dataclasses.dataclass
@@ -922,7 +923,9 @@ def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
     else:
         write_status(base, "", requests, kept=kept, at=at)
         state = {0: "ok", 1: "failed", 3: "needs_signin"}[code]
-        result = RunResult(state, kept.get("episodes", 0), requests)
+        n = kept.get("episodes")
+        counted = isinstance(n, int) and not isinstance(n, bool) and n >= 0
+        result = RunResult(state, n if counted else 0, requests, counted=counted)
     if published:
         publish_store(paths, base, result.state, read_status(status_path), seen, defn)
     return result
@@ -1097,6 +1100,7 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
     env = env or default_env()
     now = now or out.utc_now()
     done = []
+    whole = True                                # every due connector ran to an end that said how many it fetched
     try:
         names = set(os.listdir(env.paths.root))
     except OSError:
@@ -1115,18 +1119,24 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
             if result is None:
                 continue
         except Busy:
+            whole = False
             break
         except NotEngine:
             continue                            # an extension switched on in the registry: its runs are not ours
         except ValueError as e:
             print(f"connectors: {cid}: skipped, {e}", file=sys.stderr)
+            whole = False
             continue
         except Exception as e:                                  # noqa: BLE001
             print(f"connectors: {cid}: failed with {e.__class__.__name__}", file=sys.stderr)
+            whole = False
             continue
         done.append((cid, result))
+        whole = whole and result.state == "ok" and result.counted
         print(f"connectors: {cid}: {result.state}, {result.episodes} new episode(s)")
     write_registry(env)
+    if whole:       # what the tick fetched, for a run asked for now (scripts/action_outcome.py); else it says nothing
+        print(f"RESULT {sum(r.episodes for _, r in done)} item")
     return done
 
 
@@ -1357,6 +1367,8 @@ def main(argv=None) -> int:
             print(f"connectors: {e}", file=sys.stderr)
             return 2
         print(f"connectors: {argv[1]}: {result.state}, {result.episodes} new episode(s)")
+        if result.state == "ok" and result.counted:
+            print(f"RESULT {result.episodes} item")        # what a run asked for now did (scripts/action_outcome.py)
         return 0 if result.state == "ok" else 1
     print("usage: connectors_run.py tick | run <id>", file=sys.stderr)
     return 2

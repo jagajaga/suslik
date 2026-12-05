@@ -486,6 +486,29 @@ def test_tick_runs_connectors_that_are_on_and_due(paths):
     assert [c for c, _ in again] == ["oura"]
 
 
+def test_a_tick_says_how_many_it_fetched_only_when_every_run_counted(paths, capsys):
+    """RESULT <n> item is what a run asked for now reports (scripts/action_outcome.py): printed only when every due
+    connector ended ok with its count; a run that did not count leaves the tick silent (unknown, not 0)."""
+    import datetime as dt
+    os.makedirs(paths.root + "/oura")
+    open(paths.root + "/oura/on", "w").close()
+    now = dt.datetime.now(dt.timezone.utc)
+    done = orch.tick(env_for(paths, docker=FakeDocker(on_run=status_writer(episodes=2))), now=now)
+    assert done[0][1].counted and "RESULT 2 item" in capsys.readouterr().out.splitlines()
+    assert orch.tick(env_for(paths), now=now) == [] and "RESULT 0 item" in capsys.readouterr().out.splitlines()
+    uncounted = status_writer()
+
+    def no_count(body):
+        uncounted(body)
+        out = [b.split(":")[0] for b in body["HostConfig"]["Binds"] if b.endswith(":/out:rw")][0]
+        st = json.load(open(os.path.join(out, "status.json")))
+        del st["episodes"]
+        json.dump(st, open(os.path.join(out, "status.json"), "w"))
+    done = orch.tick(env_for(paths, docker=FakeDocker(on_run=no_count)), now=now + dt.timedelta(hours=7))
+    assert done and not done[0][1].counted and done[0][1].episodes == 0
+    assert "RESULT" not in capsys.readouterr().out
+
+
 def test_shortest_every_comes_from_the_definition(paths):
     assert orch.shortest_every_minutes(oura(paths)) == 360
 

@@ -1242,7 +1242,8 @@ class Registry:
             try:
                 r = orch.run(cid, reason="approve", env=self.env, wait=True)
                 state = getattr(r, "state", "error")
-                out = (action_outcome.done(int(getattr(r, "episodes", 0) or 0), "item", since=since, at=self.clock())
+                count = int(r.episodes or 0) if getattr(r, "counted", False) else None    # unknown is not 0
+                out = (action_outcome.done(count, "item", since=since, at=self.clock())
                        if state == "ok" else
                        action_outcome.failed(self.RUN_FAILED.get(state, self.RUN_FAILED["failed"]), since=since, at=self.clock()))
             except Exception as e:                                  # noqa: BLE001 - the class only
