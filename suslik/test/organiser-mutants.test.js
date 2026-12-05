@@ -25,6 +25,7 @@ const MUTANTS = [
   ['something for him brings a chat back', O, "/\\?\\s*$/.test(String(m.text || '')) ? 'Back: a question for you'", "false ? 'Back: a question for you'"],
   ['his unarchive is remembered', O, "this.setMeta(id, { archived_log: 0, comebacks: meta.comebacks + 1, keep_visible: meta.comebacks + 1 >= 2 ? 1 : meta.keep_visible });", 'this.setMeta(id, { archived_log: 0, comebacks: meta.comebacks + 1, keep_visible: meta.keep_visible });'],
   ['sure filing waits two weeks as would-file', 'folders.js', 'if (this.fileTrial(userId)) p.wouldFile = true;', 'if (false) p.wouldFile = true;'],
+  ['a model that cannot answer keeps every judged chat', O, "      if (!j) { counts.kept++; continue; }", "      if (!j) { counts.archive++; archive.push({ chatId: m.c.id, title: '', kind: m.kind, reason: 'x', confidence: 1, comeBack: 0, lastUse: 0 }); continue; }"],
 ];
 
 for (const [guard, file, from, to] of MUTANTS) {

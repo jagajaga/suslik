@@ -66,6 +66,19 @@ export const guards = {
     for (const k of ['pinned', 'fav', 'young', 'stale', 'stale2', 'other']) assert.ok(!archivedIds(p).includes(ids[k]), `${k} is never archived`);
   },
 
+  /** With the model unavailable (subscription used up, no network) every judged chat is kept; the obvious still is decided. */
+  async 'a model that cannot answer keeps every judged chat' (m) {
+    const { org, ids } = setup(m);
+    org.ask = async () => { throw new Error('rate limited: weekly limit reached'); };
+    let p = await org.plan(1);
+    assert.deepEqual(archivedIds(p), [ids.d1], 'only the older digest, decided without the model');
+    assert.ok(p.counts.kept >= 2 && p.counts.judged === 0, 'the middle is kept');
+    const v = setup(m);
+    v.org.budget.take = () => false; // the daily budget used up: the same
+    p = await v.org.plan(1);
+    assert.deepEqual(archivedIds(p), [v.ids.d1]);
+  },
+
   /** Archive only at or above the kind's bar; unsure and below the bar keep. */
   async 'archive only when the model is sure enough' (m) {
     const { org, ids } = setup(m, { answer: (id, ids) => ({ id, decision: id === ids.stale ? 'archive' : 'unsure', confidence: id === ids.stale ? 0.9 : 0.99, why: 'Done', comeBack: '' }) });
