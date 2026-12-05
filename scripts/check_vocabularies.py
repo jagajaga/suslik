@@ -359,6 +359,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/folders.js", "RETITLE_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "SIMILAR_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/folders.js", "ASSIGN_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "REVIEW_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
+    ("suslik/src/folders.js", "SAME_SCHEMA"): "JSON schema of a model's structured output or a tool's parameters",
     ("suslik/src/inbox.js", "TARGET"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/live.js", "event"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/live.js", "SPEAKER_NAME"): "the live protocol's speaker ids and their labels",

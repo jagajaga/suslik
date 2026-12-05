@@ -28,7 +28,7 @@ function setup (answers) {
   const calls = [];
   const ask = async (system, text, schema, opts) => {
     calls.push({ system, text, opts });
-    const a = answers[opts.purpose];
+    const a = answers[opts.purpose] ?? (opts.purpose === 'review' ? { chats: [] } : undefined);
     return JSON.stringify(typeof a === 'function' ? a(text, ids) : a);
   };
   const events = [];
@@ -50,8 +50,14 @@ const firstBuild = (ids) => ({
   merge: [],
 });
 
-test('the first build makes the folders, multi-label, only the owner\'s chats, maybes as suggestions', async () => {
-  const { folders, ids, calls, events } = setup({ organise: (t, ids) => firstBuild(ids) });
+/** The folder ref of the folder with this emoji in a prompt ("f3: 🛍️ Shopping"). */
+const refOf = (t, emoji) => `f${t.match(new RegExp(`f(\\d+): ${emoji}`))[1]}`;
+
+test('the first build makes the folders, multi-label, only the owner\'s chats, maybes go to the review', async () => {
+  const { folders, ids, calls, events } = setup({
+    organise: (t, ids) => firstBuild(ids),
+    review: (t, ids) => ({ chats: [{ id: ids.car, ref: refOf(t, '🛍️'), confidence: 0.8, why: 'Shopping for the car' }] }),
+  });
   await folders.organise(1);
   assert.ok(!calls[0].text.includes('Someone else'), 'another account\'s chats are never sent');
   assert.ok(calls[0].opts.maxTokens >= 64000, 'room to think first: 32 000 was cut off live');
@@ -62,8 +68,10 @@ test('the first build makes the folders, multi-label, only the owner\'s chats, m
   assert.ok(by['Folder B'].includes(ids.draft) && by['Folder A'].includes(ids.draft), 'a chat can be in two folders');
   assert.deepEqual(by['Mail'], [ids.mail], 'an unknown chat id from the model is dropped');
   assert.ok(!by['Shopping'].includes(ids.car), `below ${AUTO_SCORE} is not filed`);
+  const review = calls.find((c) => c.opts.purpose === 'review');
+  assert.ok(review && review.text.includes('Car stereo update') && review.text.includes('Project A chat'), 'the maybes go to the review');
   const add = v.suggestions.filter((s) => s.kind === 'add');
-  assert.ok(add.some((s) => s.chatIds.includes(ids.car)) && add.some((s) => s.chatIds.includes(ids.pa)), 'maybes are suggestions');
+  assert.deepEqual(add.map((s) => [s.chatIds, s.why]), [[[ids.car], 'Shopping for the car']], 'only what the review picked is suggested, with its reason');
   assert.ok(events.some((e) => e.t === 'folders' && e.u === 1));
   assert.equal(folders.view(2).folders.length, 0);
 });
@@ -130,6 +138,7 @@ test('a new chat is filed into existing folders by score', async () => {
   const { folders, store, ids } = setup({
     organise: (t, ids) => firstBuild(ids),
     assign: (t) => ({ folders: [{ ref: t.match(/f(\d+): 🧮/) ? `f${t.match(/f(\d+): 🧮/)[1]}` : 'x', score: 0.8 }, { ref: `f${t.match(/f(\d+): 💰/)[1]}`, score: 0.5 }] }),
+    review: (t) => ({ chats: t.includes('Dex questions') ? [{ id: Number(t.match(/#(\d+) \[app\] Dex questions/)[1]), ref: refOf(t, '💰'), confidence: 0.8, why: 'Dex is a money question' }] : [] }),
   });
   await folders.organise(1);
   const c = store.createChat({ sessionKey: 'agent:main:t:new', title: 'Dex questions', userId: 1 });
@@ -171,7 +180,7 @@ test('folder titles are English: Russian ones are asked again once, then refused
   const ru = (ids) => ({ folders: [{ ref: 'new1', title: 'Почта', emoji: '📧', description: '', chats: [{ id: ids.mail, score: 0.9 }] }], merge: [] });
   const { folders, calls } = setup({ organise: (t, ids) => (++n === 1 ? ru(ids) : firstBuild(ids)) });
   await folders.organise(1);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter((c) => c.opts.purpose === 'organise').length, 2);
   assert.match(calls[1].text, /must be in English/);
   assert.ok(folders.view(1).folders.every((f) => /^[A-Za-z ]+$/.test(f.title)));
   const twice = setup({ organise: (t, ids) => ru(ids) });
@@ -275,7 +284,10 @@ const orgA = (ids) => ({ ref: 'new1', kind: 'organisation', title: 'Org A', emoj
 
 test('an organisation folder is never held back by how many folders there are', async () => {
   // The owner's case: 14 folders already (9 areas), the old total cap of 14 made the organisation folder impossible.
-  const { folders, ids } = setup({ organise: (t, ids) => ({ folders: [orgA(ids)], merge: [] }) });
+  const { folders, ids } = setup({
+    organise: (t, ids) => ({ folders: [orgA(ids)], merge: [] }),
+    review: (t, ids) => ({ chats: [{ id: ids.mail, ref: refOf(t, '🏢'), confidence: 0.8, why: 'Mail about Org A' }] }),
+  });
   seedFolders(folders, ids, { areas: MAX_AREAS, orgs: 14 - MAX_AREAS });
   await folders.organise(1);
   const v = folders.view(1);
@@ -321,7 +333,7 @@ test('folders not yet classified count as areas, and the model\'s kinds for exis
   assert.equal(v.folders.find((f) => f.id === 1).kind, 'organisation', 'the model reclassified f1');
   assert.ok(v.folders.some((f) => f.title === 'Boats'), 'f1 is no area now, so there is room for one more');
   await folders.organise(1);
-  assert.match(calls[2].text, /^f1: 📁 area 0 \[organisation\]; chats/m, 'the kind goes back to the model');
+  assert.match(calls.filter((c) => c.opts.purpose === 'organise')[2].text, /^f1: 📁 area 0 \[organisation\]; chats/m, 'the kind goes back to the model');
 });
 
 test('past SOFT_MAX_FOLDERS an organisation folder is still made, and the least-used auto folder is offered for merging', async () => {
@@ -381,6 +393,8 @@ test('the model never offers to merge away the owner\'s folder, one made this we
   folders.create(1, { title: 'Science & ideas', chatIds: [ids.pa] }); // f1: his
   seedFolders(folders, ids, { areas: 4, orgs: 2 }); // f2..f5 areas, f6 f7 organisations
   folders.update(1, 3, { title: 'Named by him' }); // f3: named by him
+  // Each folder that may go holds the same chats as the one it would go into (a merge needs that).
+  for (const [from, into] of [[1, 2], [3, 2], [4, 2], [5, 2], [6, 2], [6, 7]]) for (const c of folders.members(from)) folders.link(c, into, 0.9, 'auto');
   await folders.organise(1);
   assert.deepEqual(folders.view(1).suggestions.filter((s) => s.kind === 'merge'), [], 'all made this week (live: an organisation folder offered into an area a day after)');
   age(folders);
@@ -409,7 +423,7 @@ test('suslik-admin folders organise: a re-sort started by hand on the internal p
   let release;
   const { folders, ids } = setup({});
   // The model's answer is held until the test lets it go.
-  folders.ask = async (s, t, schema, opts) => JSON.stringify(await new Promise((r) => { release = () => r({ folders: [orgA(ids)], merge: [] }); }));
+  folders.ask = async (s, t, schema, opts) => opts.purpose !== 'organise' ? '{"chats":[]}' : JSON.stringify(await new Promise((r) => { release = () => r({ folders: [orgA(ids)], merge: [] }); }));
   const auth = { user: (id) => (id === 1 ? { id: 1 } : null) };
   const app = buildInternalServer({ auth, bridge: null, folders });
   const r = await app.inject({ method: 'POST', url: '/internal/folders/1/organise' });
