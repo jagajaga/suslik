@@ -397,9 +397,13 @@ def wait_until_clear(minutes: int, log=print) -> str | None:
 
 
 def gateway_skills() -> dict[str, dict] | None:
-    """name -> status entry, as the running gateway sees the main agent's skills; None if it did not answer."""
+    """name -> status entry, as the running gateway sees the main agent's skills; None if it did not answer.
+
+    `refresh`: the gateway rescans the skill folders first. Without it, skills.status answers from the gateway's last
+    scan (OpenClaw 2026.11 rescans on its own only about once a minute), so a skill the split had just written was
+    never listed, and every nightly split since 4 Dec 2026 failed and rolled back."""
     r = sh(["docker", "exec", OPENCLAW_CONTAINER, "node", "dist/index.js", "gateway", "call", "skills.status",
-            "--params", json.dumps({"agentId": "main"}), "--json"], timeout=120)
+            "--params", json.dumps({"agentId": "main", "refresh": True}), "--json"], timeout=120)
     try:
         data = json.loads(r.stdout[r.stdout.index("{"):])
         return {s["name"]: s for s in data["skills"]}

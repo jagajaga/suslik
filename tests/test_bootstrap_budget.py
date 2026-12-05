@@ -364,3 +364,20 @@ def test_live_agents_md_is_under_the_alert_line():
     max_chars, _ = hc.bootstrap_limits(hc.load_json(os.path.join(hc.OPENCLAW_DIR, "openclaw.json")))
     with open(path, encoding="utf-8") as f:
         assert len(f.read()) <= max_chars * hc.BOOTSTRAP_ALERT_SHARE
+
+
+def test_gateway_skills_asks_the_gateway_to_rescan_first(monkeypatch):
+    """skills.status answers from the gateway's last scan unless asked to rescan: the skill a split had just written was
+    not listed, and every nightly split from 4 Dec 2026 failed and rolled back."""
+    seen = []
+
+    def sh(argv, timeout=60):
+        seen.append(argv)
+        out = json.dumps({"skills": [{"name": "vault-notes-search", "eligible": True, "modelVisible": True}]})
+        return types.SimpleNamespace(returncode=0, stdout="log line\n" + out, stderr="")
+    monkeypatch.setattr(bb, "sh", sh)
+    assert bb.gateway_skills() == {"vault-notes-search": {"name": "vault-notes-search", "eligible": True, "modelVisible": True}}
+    argv = seen[0]
+    assert argv[argv.index("skills.status") + 1] == "--params"
+    params = json.loads(argv[argv.index("--params") + 1])
+    assert params == {"agentId": "main", "refresh": True}
