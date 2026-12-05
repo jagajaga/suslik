@@ -43,7 +43,7 @@
     "module": "extra",
     "graph": [],
     "vault": null,
-    "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.",
+    "how": "Synced every 30 minutes for Suslik to read; a short daily summary goes into memory while memory is on for it.",
     "days": null
   },
   "bucket": null,

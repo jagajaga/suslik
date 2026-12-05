@@ -493,7 +493,7 @@ test('a combine that fails puts everything back, says why on its group, and Retr
   const v = await s.tidy.view(1);
   assert.equal(v.groups.length, 1);
   assert.equal(v.groups[0].job.state, 'failed');
-  assert.match(v.groups[0].job.text, /^Couldn’t combine: The automations could not be moved \(nope\)\. Nothing was lost/);
+  assert.match(v.groups[0].job.text, /^Couldn’t combine: The automations could not be moved\. Nothing was lost/);
   assert.equal(v.groups[0].job.retryLabel, 'Retry');
   assert.equal(v.groups[0].chats.length, 3, 'the group as it is now, ticks and all');
   assert.match(v.activity.text, /1 group couldn’t be combined/);

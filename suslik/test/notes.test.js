@@ -182,3 +182,14 @@ test('vault: an index made before note ids is rebuilt once, then kept', async ()
   assert.equal(again.search('keeper').notes.length, 2);
   again.db.close();
 });
+
+test('a block scalar in frontmatter is its text, not ">" (a skill\'s folded description)', () => {
+  const md = '---\nname: trip\ndescription: >\n  Plans a trip from what you said,\n  then books it.\n\n  Asks first.\nsteps: |\n  one\n  two\nkeep: |+\n  x\n\ntags: [a, b]\n---\nBody';
+  const { fm, body } = parseFrontmatter(md);
+  assert.equal(fm.description, 'Plans a trip from what you said, then books it.\nAsks first.');
+  assert.equal(fm.steps, 'one\ntwo');
+  assert.equal(fm.keep, 'x\n');
+  assert.deepEqual(fm.tags, ['a', 'b']);
+  assert.equal(fm.name, 'trip');
+  assert.equal(body, 'Body');
+});

@@ -549,7 +549,7 @@ def run_now(name: str, s: dict[str, str]) -> tuple[bool, str]:
                                capture_output=True, text=True, timeout=30)
             return r.returncode == 0, (r.stderr.strip()[:200] or "started")
         if job is None or job.runner == "host":
-            return False, "this job runs on the host's own timer here"
+            return False, "This runs on the server's own schedule here, so the app cannot start it"
         subprocess.Popen([sys.executable, str(ROOT / "stack" / "scheduler" / "scheduler.py"), "--once", name],
                          cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
@@ -757,7 +757,7 @@ def notes_scope(s) -> list[dict]:
         rules = {}
     folders = list(rules.get("default_folders") or [])
     return [{"id": "folders", "label": "Folders fed into memory", "value": f"{len(folders)}", "items": folders,
-             "rule": "Notes go into memory by hand (notes-feeder), from these vault folders."}] if folders else []
+             "rule": "Notes go into memory only when you start a notes import, from these folders."}] if folders else []
 
 
 def location_scope(s) -> list[dict]:

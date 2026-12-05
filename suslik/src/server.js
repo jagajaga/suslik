@@ -321,7 +321,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
     }
     if (err.code && String(err.code).toUpperCase() === err.code && err.message) {
       req.log?.warn?.(err);
-      return reply.code(502).send({ error: `Bot backend: ${err.message}` });
+      return reply.code(502).send({ error: 'The assistant could not do that right now. Try again in a minute.' });   // its own words are in the log
     }
     req.log?.error?.(err);
     return reply.code(err.statusCode || 500).send({ error: 'Internal error' });
@@ -601,7 +601,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
           response: b.response, expectedChallenge: challenge, expectedOrigin: origins, expectedRPID: rpID, requireUserVerification: true,
         });
       } catch (e) {
-        throw new AuthError(400, `Passkey was not accepted: ${e.message}`);
+        req.log?.warn?.(`passkey not accepted: ${e.message}`);   // the library's words for the log
+        throw new AuthError(400, 'Passkey was not accepted. Try again, or use another passkey.');
       }
       if (!result.verified) throw new AuthError(400, 'Passkey was not accepted');
       const c = result.registrationInfo.credential;

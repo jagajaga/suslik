@@ -293,7 +293,7 @@ class Ops:
             line, _ = modcare.card(verb, args, rec["id"], self)
             if line:
                 lines.append(f"Change: {line[:400]}")
-        lines.append(f"Risk: {rec['tier']}{extra}. Expires {time.strftime('%H:%M', time.localtime(rec['expires']))}. "
+        lines.append(f"Risk: {rec['tier']}{extra}. {approval.expires_in(rec['expires'])}. "
                      f"Id {rec['id'][:8]}.")
         url = f"{execute.panel_url()}/selfadmin?r={rec['id']}"
         buttons = [("Approve", url + "&d=approve"), ("Deny", url + "&d=deny")]

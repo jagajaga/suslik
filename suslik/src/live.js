@@ -568,7 +568,7 @@ export class LiveSessions {
     if (s.oc_key) return s.oc_key;
     if (!this.oc?.ready) throw new LiveError(503, 'The bot is not reachable right now');
     const key = `agent:${this.agentId}:suslik:live:${sid}`;
-    const r = await this.oc.request('sessions.create', { agentId: this.agentId, key, model: this.cfg.model, thinkingLevel: this.cfg.thinking, label: `Live call ${new Date(s.started_at).toISOString().slice(0, 16).replace('T', ' ')}` });
+    const r = await this.oc.request('sessions.create', { agentId: this.agentId, key, model: this.cfg.model, thinkingLevel: this.cfg.thinking, label: 'Live call' });   // no clock time in a label: the session's own start time is a field
     this.db.prepare('UPDATE live_sessions SET oc_key = ?, oc_session_id = ? WHERE id = ?').run(r?.key || key, r?.sessionId || null, sid);
     await this.oc.request('sessions.messages.subscribe', { key: r?.key || key, agentId: this.agentId });
     return r?.key || key;
@@ -629,13 +629,14 @@ export class LiveSessions {
           const text = displayText(p.message ? extractText(p.message.content) : acc).trim();
           finish(null, text);
         } else if (p.state === 'error' || p.state === 'aborted') {
-          finish(new LiveError(502, p.errorMessage ? `The bot failed: ${String(p.errorMessage).slice(0, 200)}` : 'The bot did not answer'));
+          if (p.errorMessage) this.log(`live: the bot failed: ${String(p.errorMessage).slice(0, 300)}`);   // its words: the log only
+          finish(new LiveError(502, p.errorMessage ? 'The bot stopped with an error. Ask again in a moment.' : 'The bot did not answer'));
         }
       };
       const timer = setTimeout(() => finish(new LiveError(504, 'The bot took too long')), timeoutMs);
       this.oc.on('event', on);
       this.oc.request('chat.send', { sessionKey: key, agentId: this.agentId, message, idempotencyKey: `live-${sid}-${crypto.randomUUID()}` }, { timeoutMs: 60_000 })
-        .catch((e) => finish(new LiveError(502, `The bot is not reachable: ${e.message}`)));
+        .catch((e) => { this.log(`live: chat.send: ${e.message}`); finish(new LiveError(502, 'The bot is not reachable right now')); });
     });
   }
 

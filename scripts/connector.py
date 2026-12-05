@@ -135,10 +135,10 @@ from selfadmin import secret_formats  # noqa: E402  (what each key looks like; t
 # (name, description). The apps show them in this order.
 # (name, label, description): the label is what the apps call the key (never its variable name).
 KEYS: list[tuple[str, str, str]] = [
-    ("ANTHROPIC_API_KEY", "Anthropic API key", "The assistant, the graph and meeting notes"),
-    ("OPENAI_API_KEY", "OpenAI API key", "The assistant or the graph, when OpenAI is your AI"),
+    ("ANTHROPIC_API_KEY", "Anthropic API key", "The assistant, memory and meeting notes"),
+    ("OPENAI_API_KEY", "OpenAI API key", "The assistant or memory, when OpenAI is your AI"),
     ("ELEVENLABS_API_KEY", "ElevenLabs API key", "Speaker names in voice notes and meetings, replies read aloud"),
-    ("GOOGLE_OAUTH_CLIENT_ID", "Google OAuth client ID", "Your own Google app (a Desktop OAuth client): Gmail and Calendar"),
+    ("GOOGLE_OAUTH_CLIENT_ID", "Google OAuth client ID", "Your own Google app (a Web application OAuth client): Gmail, Calendar, Contacts and Drive"),
     ("GOOGLE_OAUTH_CLIENT_SECRET", "Google OAuth client secret", "The secret that comes with the Google OAuth client ID"),
     ("FIREFLIES_API_KEY", "Fireflies API key", "Meetings Fireflies recorded become notes"),
     ("SERPAPI_KEY", "SerpApi key", "Live Google Flights prices"),
@@ -1404,7 +1404,7 @@ class Connector:
         live = _load("suslik_liveness", "scripts/liveness.py")
         seen = live.containers(self.host.run, proj=self._project())
         if seen is None:
-            raise Refused(503, "unavailable", "The server's containers can't be read right now")
+            raise Refused(503, "unavailable", "The server's modules can't be read right now")
         services = live.services_of(seen, ident)
         if not services:
             raise Refused(404, "unknown", "Nothing of that name runs on this server")
@@ -1455,7 +1455,8 @@ class Connector:
         except installer.Stop as e:
             message = str(e).splitlines()[0][:300]
         except Exception as e:  # noqa: BLE001 — reported, never crash the service
-            message = f"The switch failed ({e.__class__.__name__})"
+            message = "The switch failed; the details are in the server's log"
+            self.log(f"module {conn}: {e.__class__.__name__}: {str(e)[:300]}")
         self.log(f"module {conn} {'on' if on else 'off'}: {'ok' if ok else 'failed'}: {message}")
         with self.lock:
             self.busy = None
@@ -1747,13 +1748,15 @@ class Connector:
         pend = self._google_pending(state)
         if not pend:
             raise Refused(409, "wrong_state", "This Google answer is old or was used; connect again")
+        if error != "access_denied":
+            self.log(f"google sign-in refused: {error[:40]}")       # Google's word for the log; plain words for him
         if pend.get("ask", {}).get("drive"):
             return self._set_login("google", state="failed", drive=True, message=(
                 "Google was not allowed to share Drive or Sheets; nothing changed" if error == "access_denied"
-                else f"Google answered {error[:40]}; nothing changed"))
+                else "Google did not finish the sign-in; nothing changed"))
         return self._set_login("google", state="failed", message=(
             "Google was not allowed to share the account; nothing was linked" if error == "access_denied"
-            else f"Google answered {error[:40]}; nothing was linked"))
+            else "Google did not finish the sign-in; nothing was linked"))
 
     def _google_code(self, state: str, code: str) -> dict:
         pend = self._google_pending(state)
@@ -2073,7 +2076,7 @@ class Connector:
         names = {k: what for k, _, _, what in ASSISTANT_SETTINGS}
         if not isinstance(values, dict) or not values or any(k not in names or v not in ("true", "false")
                                                              for k, v in values.items()):
-            raise Refused(400, "bad_request", "settings is {KEY: \"true\"|\"false\"} of this row's settings")
+            raise Refused(400, "bad_request", "Each of this row's settings is sent as true or false")
         before = {s["key"]: s["value"] for s in self._assistant_settings()}
         changed = {k: v for k, v in values.items() if before.get(k) != v}
         if not changed:
@@ -2195,7 +2198,8 @@ class Connector:
             return {"state": "no_scope", "count": 0, "message": "This account was linked without it: link it again with it ticked"}
         if status == 0:
             return {"state": "failed", "count": 0, "message": "Google could not be reached from your server"}
-        return {"state": "failed", "count": 0, "message": f"Google answered {status}" + (f": {text[:160]}" if text else "")}
+        self.log(f"google check {part}: Google answered {status}" + (f": {text[:160]}" if text else ""))
+        return {"state": "failed", "count": 0, "message": "Google refused this check; try again later"}
 
     def google_check(self) -> dict:
         """The live check (`./install doctor calendar`'s Google half): per account, Google accepts its token, and each
@@ -2221,7 +2225,10 @@ class Connector:
                     "Google ended this link (access removed, password changed, or the 7-day Testing limit): link it again"
                     if error == "invalid_grant" else "Google does not accept the OAuth client any more: set it again"
                     if error in ("invalid_client", "deleted_client", "unauthorized_client") else
-                    "Google could not be reached from your server" if status == 0 else f"Google answered {status}")}
+                    "Google could not be reached from your server" if status == 0 else
+                    "Google refused the sign-in of this account; try again later, or link it again")}
+                if status and error not in ("invalid_grant", "invalid_client", "deleted_client", "unauthorized_client"):
+                    self.log(f"google check {a['label']}: Google answered {status} {error[:40]}")
             else:
                 row["token"] = {"ok": True, "message": ""}
                 for part, service, url in GOOGLE_APIS:
@@ -2268,8 +2275,9 @@ class Connector:
             with self.lock:
                 ok = outcome["state"] == "done"
                 self.imports[conn] = {"state": "done" if ok else "failed", "at": end,
-                                      "message": "Imported; new messages daily" if ok else
-                                      "Stopped; tries again daily", "outcome": outcome}
+                                      # backed up, not yet in memory: memory takes it from the backup on its own schedule, while it is on
+                                      "message": "Backed up; new messages are backed up every day" if ok
+                                      else outcome["reason"], "outcome": outcome}
         threading.Thread(target=run, daemon=True).start()
 
     # whatsapp
@@ -2520,7 +2528,7 @@ def make_handler(conn: Connector, token: callable):
                 if method == "POST" and len(rest) == 1:
                     b = self._body()
                     if not isinstance(b.get("definition"), str):
-                        raise Refused(400, "bad_request", "definition is the connector.json text")
+                        raise Refused(400, "bad_request", "The connector's definition is sent as text")
                     return reg.propose(b["definition"], b.get("transform"), str(b.get("by") or "assistant"))
                 if method == "GET" and len(rest) == 2:
                     return reg.proposal(rest[1])

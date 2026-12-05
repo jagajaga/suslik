@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppReleases, edVerify, androidMeta, macMeta } from '../src/app-releases.js';
+import { appBuilds } from '../src/updates.js';
 import { loadConfig } from './test-config.js';
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -99,6 +100,9 @@ test('an APK that is not the file update.json and SHA256SUMS describe is refused
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).versionCode, 5);
   assert.deepEqual(fs.readFileSync(path.join(dir, 'suslik.apk')), good);
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.startsWith('.')), [], 'no temporary file left');
+  // Settings ▸ Updates says the check failed (apps.android.problem), never the raw error
+  assert.equal(appBuilds(dir).android.problem, 'check_failed');
+  assert.ok(!fs.readFileSync(path.join(dir, 'problems.json'), 'utf8').includes('SHA256'));
 });
 
 test('a server never goes back to an older Android build than it serves', async () => {

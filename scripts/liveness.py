@@ -152,12 +152,12 @@ def _tool_failed(msg: dict | None, tool: str) -> str:
     tool, wrong arguments) is the definition's fault, and a tool error the service's own, so neither restarts it;
     except a tool error that says it timed out, which is the hang the call is made to find."""
     if not msg:
-        return f"{tool} had no answer"
+        return "a test request got no answer"
     result = msg.get("result")
     if not isinstance(result, dict) or not result.get("isError"):
         return ""
     text = " ".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)).lower()
-    return f"{tool} timed out inside the server" if "timed out" in text or "timeout" in text else ""
+    return "a test request took too long inside it" if "timed out" in text or "timeout" in text else ""
 
 
 def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S, tool: str = "", args: dict | None = None) -> str:
@@ -179,7 +179,7 @@ def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S, tool: str = "
             session = r.headers.get("Mcp-Session-Id") or ""
             msg = _answer(r, 1, time.monotonic() + timeout)
         if not msg or "result" not in msg:
-            return "initialize had no result"
+            return "it did not answer the first request properly"
         if session:
             headers["Mcp-Session-Id"] = session
         with contextlib.suppress(urllib.error.HTTPError), \
@@ -188,7 +188,7 @@ def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S, tool: str = "
         with _post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers, timeout) as r:
             msg = _answer(r, 2, time.monotonic() + timeout)
         if not msg or not isinstance((msg.get("result") or {}).get("tools"), list):
-            return "tools/list had no list of tools"
+            return "it did not list what it can do"
         if tool:
             call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args or {}}}
             with _post(url, call, headers, timeout) as r:
@@ -197,13 +197,19 @@ def probe_mcp(url: str, key: str = "", timeout: float = TIMEOUT_S, tool: str = "
     except urllib.error.HTTPError as e:
         # It answered, and in time: a hung server answers nothing. A 4xx is the probe's own fault (a Host, a key, a
         # path) and never a reason to restart a working module; a 5xx is the server failing, and counts.
-        return "" if 400 <= e.code < 500 else f"HTTP {e.code}"
+        if 400 <= e.code < 500:
+            return ""
+        print(f"liveness: {url} answered HTTP {e.code}", file=sys.stderr)    # the code for the log, plain words for him
+        return "it answered with a server error"
     except http.client.HTTPException as e:    # a reply cut off or not HTTP
-        return f"a broken reply ({e.__class__.__name__})"
+        print(f"liveness: {url}: a broken reply ({e.__class__.__name__})", file=sys.stderr)
+        return "its answer was cut off or garbled"
     except (TimeoutError, OSError) as e:      # a timeout, a refused or reset connection
         reason = getattr(e, "reason", e)
-        return "no answer within the timeout" if "timed out" in str(reason) or isinstance(reason, TimeoutError) \
-            else f"cannot be reached ({reason.__class__.__name__})"
+        if "timed out" in str(reason) or isinstance(reason, TimeoutError):
+            return "it did not answer in time"
+        print(f"liveness: {url} cannot be reached ({reason.__class__.__name__})", file=sys.stderr)
+        return "it cannot be reached"
     finally:
         if session:                            # leave no session behind in the server
             with contextlib.suppress(Exception), _post(url, None, headers, 5, method="DELETE"):
@@ -335,7 +341,7 @@ def _over(t: Target, used: tuple[int, float] | None) -> str:
     if t.max_pids and pids > t.max_pids:
         return f"it runs {pids} processes and threads, more than its limit of {t.max_pids}"
     if t.max_mem_mb and mem > t.max_mem_mb:
-        return f"it uses {mem:.0f} MiB of memory, more than its limit of {t.max_mem_mb}"
+        return f"it uses {mem:.0f} MB of memory, more than its limit of {t.max_mem_mb} MB"
     return ""
 
 
@@ -346,7 +352,7 @@ def check(t: Target, row: dict | None, probe: Callable[..., str] = probe_mcp, us
     if not row or row["state"] != "running" or "(health: starting)" in row["status"]:
         return None
     if "(unhealthy)" in row["status"]:
-        return "Docker reports it unhealthy"
+        return "it reports itself unhealthy"
     over = _over(t, used)
     if over:
         return over
@@ -354,7 +360,7 @@ def check(t: Target, row: dict | None, probe: Callable[..., str] = probe_mcp, us
         tool = t.tool if tool_due else ""
         why = probe(t.url, _key(t.bearer), t.timeout, tool, t.args) if tool else probe(t.url, _key(t.bearer), t.timeout)
         if why:
-            return f"its MCP check failed: {why}"
+            return f"it failed its health check: {why}"
         if t.tool and not tool_due:
             return None             # the layer answers; whether the backend does is only known when the tool is due
     return ""

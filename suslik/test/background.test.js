@@ -152,8 +152,9 @@ test('a failed sub-agent says why in one safe line; a stopped one is cancelled; 
   await settle();
   let b = bg.at(-1).b;
   assert.equal(b.status, 'failed');
-  assert.equal(b.error, 'LLM request rejected: Claude Code 2.1.280 does not support this model see docs.example.com');
-  assert.doesNotMatch(b.error, /key=abc|\| 400/);
+  // the raw error stays in the log; the app gets a plain reason
+  assert.equal(b.error, 'It stopped with an error. Ask the assistant what went wrong, or try again.');
+  assert.doesNotMatch(b.error, /LLM|key=abc|400/);
   oc.push('sessions.changed', changed(subRow(INNER, CHAT_KEY, { label: 'Second try' })));
   await settle();
   const second = bg.at(-1).b;

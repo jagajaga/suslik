@@ -24,6 +24,7 @@ const IMPORTING = {
   live: { sending: [{ source: 'telegram', passes: 3, episodes: 41, day: '2026-11-26' }], last_episode_at: NOW - 30,
     per_hour: { last_hour: 52, last_day: 12.5 }, updated: NOW - 20 },
   updated: NOW - 60,
+  problem: null,
 };
 
 test('the status file is served as written', () => {
@@ -60,8 +61,10 @@ test('the live view carries only sources, counts and days', () => {
 });
 
 test('no file, a broken one or unknown fields give nothing to show', () => {
-  assert.deepEqual(memoryImportView(null, NOW), NOTHING);
-  assert.deepEqual(memoryImportView({ state: 'exploded' }, NOW), NOTHING);
+  // nothing to show always says why (3.7: not set up, not counted yet, unreadable are not "nothing to do")
+  assert.deepEqual(memoryImportView(null, NOW), { ...NOTHING, problem: 'unreadable' });
+  assert.deepEqual(memoryImportView(null, NOW, 'not_counted_yet'), { ...NOTHING, problem: 'not_counted_yet' });
+  assert.deepEqual(memoryImportView({ state: 'exploded' }, NOW), { ...NOTHING, problem: 'unreadable' });
   const odd = memoryImportView({ ...IMPORTING, sources: [{ id: '../x', total: 1, done: 1 }, { id: 'gmail', total: 5, done: 9 }],
     cap: { usd: 5, period: 'week' }, paused_reason: 'whim', secret: 'x' }, NOW);
   assert.deepEqual(odd.sources, [{ id: 'gmail', total: 5, done: 5 }]);
@@ -94,7 +97,7 @@ test('GET /api/v1/memory-import: the owner only, never cached', async () => {
   const { app, owner, tester } = await setup(dir);
   let r = await app.inject({ url: '/api/v1/memory-import', headers: owner });
   assert.equal(r.statusCode, 200);
-  assert.deepEqual(r.json(), NOTHING);                       // nothing written yet: the apps show nothing
+  assert.deepEqual(r.json(), { ...NOTHING, problem: 'not_counted_yet' });   // nothing written yet: nothing, and why
   fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(IMPORTING));
   r = await app.inject({ url: '/api/v1/memory-import', headers: owner });
   assert.deepEqual(r.json(), IMPORTING);

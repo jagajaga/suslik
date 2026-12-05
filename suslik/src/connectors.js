@@ -41,7 +41,7 @@ export function checkProposal (body) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   let textDef = b.definition;
   if (textDef && typeof textDef === 'object' && !Array.isArray(textDef)) textDef = JSON.stringify(textDef);
-  if (typeof textDef !== 'string' || !textDef.trim()) throw new ConnectError(400, 'bad_request', 'definition is the connector.json (an object or its text)');
+  if (typeof textDef !== 'string' || !textDef.trim()) throw new ConnectError(400, 'bad_request', 'The connector\'s definition is missing');
   if (Buffer.byteLength(textDef) > DEFINITION_MAX) throw new ConnectError(413, 'too_large', `The definition is over ${DEFINITION_MAX / 1024} KB.`);
   const transform = b.transform === undefined || b.transform === null || b.transform === '' ? null : b.transform;
   if (transform !== null && typeof transform !== 'string') throw new ConnectError(400, 'bad_request', 'transform is the script\'s text');
@@ -195,7 +195,7 @@ export class Connectors {
     } else if (typeof b.memory === 'boolean' && b.on === undefined) {
       await this.client.call('PUT', `/v1/connectors/${cid}`, { memory: b.memory, by: 'app' });
     } else {
-      throw new ConnectError(400, 'bad_request', 'send {"on": false} or {"memory": true|false}');
+      throw new ConnectError(400, 'bad_request', 'Say what to change: turn it off, or memory on or off');
     }
     this.log(`connectors: ${cid} ${b.on === false ? 'off' : `memory ${b.memory ? 'on' : 'off'}`}`);
     return this.one(cid);

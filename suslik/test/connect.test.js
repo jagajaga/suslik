@@ -408,7 +408,7 @@ test('the history imports are off until he opts in, then connecting, importing a
   const { call, notes } = await setup({ st });
   await call('GET', '/api/v1/connect');
   await call('GET', '/api/v1/connect');
-  const told = notes.filter((n) => n.title === 'Your Telegram history is imported');
+  const told = notes.filter((n) => n.title === 'Your Telegram history is backed up');
   assert.equal(told.length, 1);
   assert.equal(told[0].kind, 'setup');
 });
@@ -661,7 +661,7 @@ test('a module the liveness job gave up on is one Inbox item with Restart, once 
   assert.equal(told.length, 1, 'once, and never for a malformed service');
   assert.equal(told[0].title, 'Demo stopped answering');
   assert.deepEqual(told[0].actions, [{ id: 'restart', label: 'Restart' }]);
-  assert.ok(told[0].body.includes('`demo-mcp`') && told[0].body.includes('no answer within the timeout'));
+  assert.ok(!told[0].body.includes('demo-mcp') && told[0].body.includes('no answer within the timeout'), 'no container name, the reason as said');
   assert.equal(told[0].dedupeKey, `liveness:demo-mcp:${at}`);
   st.liveness.broken[0].at = at + 600;                             // broke again later: told again
   await connect.checkLiveness();
@@ -719,7 +719,7 @@ test('Telegram signed the server out: the row is failed with its sign-in, and th
   assert.equal(told[0].priority, 'high');
   assert.equal(told[0].target, 'suslik://settings/connections');
   assert.match(told[0].title, /sign in again/);
-  assert.ok(told[0].body.includes('(AUTH_KEY_UNREGISTERED)'));
+  assert.ok(!told[0].body.includes('AUTH_KEY'), 'Telegram\'s own word stays in the log');
   st.telegram.signedOut = { reason: 'SESSION_REVOKED', at: at + 3600 };     // signed out again later: told again
   await connect.checkSignins();
   assert.equal(told.length, 2);

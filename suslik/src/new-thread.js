@@ -236,7 +236,8 @@ export class NewThread {
       for (const j of done) {
         await this.bridge.oc.request('cron.update', { id: j.id, patch: { sessionTarget: `session:${source.session_key}` } }).catch((x) => this.log(`new-thread: moving ${j.id} back: ${x.message}`));
       }
-      throw new NewThreadError(502, `The automations could not be moved (${e.message}); they still report to this chat.`);
+      this.log(`new-thread: moving the automations: ${e.message}`);
+      throw new NewThreadError(502, 'The automations could not be moved; they still report to this chat.');
     }
     const moved = [...JSON.parse(row.moved || '[]'), ...done];
     this.db.prepare('UPDATE chat_continues SET moved = ? WHERE id = ?').run(JSON.stringify(moved), row.id);

@@ -4,7 +4,7 @@
       "feed": false
     },
     "notes": [
-      "Notes go into memory by hand (notes-feeder): there is no daily job to switch."
+      "Notes go into memory only when you start a notes import, so there is no schedule to switch."
     ]
   },
   "garmin": {
@@ -29,7 +29,7 @@
       "feed": false
     },
     "notes": [
-      "Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."
+      "Merging into a source is not offered: moving this data into a source would change what Suslik finds for each chat."
     ]
   }
 }

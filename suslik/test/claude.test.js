@@ -195,7 +195,7 @@ test('another account whose subscription call is limited (429) or refused (401) 
       const logs = [];
       await assert.rejects(
         claudeMessages(api.fetch, { claudeTokenDb: withToken('tok'), anthropicKey: 'sk-ant-api-key' }, body, { userId, log: (m) => logs.push(m), label: 'naming chat 5' }),
-        (e) => e.status === status && e.message === `Claude subscription refused (HTTP ${status}); the API key is only for the owner's account`);
+        (e) => e.status === status && e.message === 'Your Claude subscription refused this, and the API key is only for the owner\'s account');
       assert.equal(api.calls.length, 1, 'one call, with the subscription');
       assert.ok(!api.calls.some((c) => c.headers['x-api-key']), 'the key is never sent');
       assert.ok(logs.some((l) => l.includes(`no API key fallback for user ${userId ?? 'unknown'}`)), logs.join('\n'));

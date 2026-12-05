@@ -985,7 +985,9 @@ export class Tidy {
       }
       this.log(`tidy job ${job.id}: ${e.message}; putting everything back`);
       await this.putBack(job);
-      this.saveJob(job, { state: 'failed', error: clip(e.message, 300) });
+      // our own words when it is ours, else a plain reason (the raw text is in the log above)
+      const why = e instanceof TidyError ? e.message : 'It stopped with an error; everything was put back as it was.';
+      this.saveJob(job, { state: 'failed', error: clip(why, 300) });
       job.status = e.status;
       this.settle(job);
     }
@@ -1049,7 +1051,8 @@ export class Tidy {
           try {
             await this.bridge.oc.request('cron.update', { id: m.id, patch: { sessionTarget: target } });
           } catch (e) {
-            throw new TidyError(e.status === 503 ? 503 : 502, `The automations could not be moved (${e.message})`);
+            this.log(`tidy: moving the automations: ${e.message}`);
+            throw new TidyError(e.status === 503 ? 503 : 502, 'The automations could not be moved');
           }
         }
         p.moved.push({ id: m.id, name: m.name, from: m.from, to: chat.session_key });

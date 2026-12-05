@@ -712,7 +712,7 @@ def sentence(out: dict) -> str:
     if out["outcome"] == "rolled_back":
         return f"The update to OpenClaw {to} failed and was rolled back: {why}. I run {frm} again, as before."
     return (f"The update to OpenClaw {to} failed ({why}) AND the rollback to {frm} did not come up healthy. "
-            "Someone has to look at the server now (docs/UPDATES.md, the copies are in ~/backups).")
+            "Someone has to look at the server now: the update guide says how, and the copies of the old version are kept.")
 
 
 def report(ops, job: dict, out: dict) -> None:

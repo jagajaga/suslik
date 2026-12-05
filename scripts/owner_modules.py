@@ -356,7 +356,7 @@ def installed(get=settings.get, get_list=settings.get_list, taken: frozenset[str
         row = {"id": mid, "title": mid, "blurb": "", "wanted": mid in wanted, "accepted": mid in on, "why": "",
                "containers": [], "jobs": [], "state": None}
         if folder is None or mid not in names:
-            row["why"] = f"there is no {mid}/{DEFINITION} in the modules folder"
+            row["why"] = "it is not in your modules folder"
             out.append(row)
             continue
         row.update(_said(folder))
@@ -369,7 +369,7 @@ def installed(get=settings.get, get_list=settings.get_list, taken: frozenset[str
                        jobs=[{"id": j["id"], "stop": bool(j.get("stop"))} for j in m.d.get("jobs") or []],
                        state=os.path.join(m.folder, "state"))
             if mid in wanted and mid not in on:
-                row["why"] = "one of its containers has the name of another module's"
+                row["why"] = "a part of it has the same name as a part of another module"
         out.append(row)
     return out
 

@@ -358,7 +358,7 @@ export function connections (st) {
       const running = login && LOGIN_STATES.has(login.state) && !FINAL.has(login.state);
       if (signedOut) history = historyOf('failed', 'Stopped: Telegram signed Suslik out', signedOutAt);
       else if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at, imp.outcome);
-      else if (connected) history = historyOf('done', 'Imported; new messages daily');
+      else if (connected) history = historyOf('done', 'Backed up; new messages are backed up every day');
       else if (busy?.id === id || running) history = historyOf('connecting', 'Connecting');
       else history = historyOf('off', 'Not imported');
     }
@@ -513,8 +513,8 @@ export class Connect {
       if (s?.ok && c.module) await this.tell(c.id, 'switch', num(s.at), `${c.title} switched ${c.module.on ? 'on' : 'off'}`);
       if (c.login?.state === 'done') await this.tell(c.id, 'login', c.login.at, `${c.title} connected`);
       if (c.history?.state === 'done' && c.history.at) {
-        await this.tell(c.id, 'import', c.history.at, c.id === 'telegram' ? 'Your Telegram history is imported' : 'Your WhatsApp history is imported',
-          'New messages follow every day. Settings ▸ Memory import shows how much of it is in your memory yet.');
+        await this.tell(c.id, 'import', c.history.at, c.id === 'telegram' ? 'Your Telegram history is backed up' : 'Your WhatsApp history is backed up',
+          'New messages are backed up every day. The Memory page shows how much of it is in your memory yet.');
       }
     }
     const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? { id: st.busy.id, message: String(st.busy.message || ''), at: num(st.busy.at) } : null;
@@ -759,7 +759,7 @@ export class Connect {
         await this.notify(1, {
           title: `${title} stopped answering`,
           body: `${title} stopped answering${why ? ` (${why})` : ''}, and restarting it by itself three times in an hour did not help. `
-            + `Tap **Restart** and the assistant asks to restart it (its container is \`${service}\`), or open Settings ▸ Connections ▸ ${title}.`,
+            + `Tap **Restart** and the assistant asks to restart it, or open Settings ▸ Connections ▸ ${title}.`,
           kind: 'health', priority: 'high', actions: [RESTART_ACTION], dedupeKey: `liveness:${service}:${at}`,
         });
         this.log(`connect: told the owner ${service} stopped answering`);
@@ -788,11 +788,12 @@ export class Connect {
     if (!at || (this.told.has(k) && this.told.get(k) >= at)) return;
     this.told.set(k, at);
     if (Date.now() / 1000 - at > 7 * 24 * 3600) return;     // seen first long after: the Connections page says it
-    const why = /^[A-Za-z_]{1,40}$/.test(String(st.telegram.signedOut.reason || '')) ? ` (${st.telegram.signedOut.reason})` : '';
+    // Telegram's own word for it (AUTH_KEY_UNREGISTERED) goes to the log, not to him
+    if (/^[A-Za-z_]{1,40}$/.test(String(st.telegram.signedOut.reason || ''))) this.log(`connect: Telegram signed out: ${st.telegram.signedOut.reason}`);
     try {
       await this.notify(1, {
         title: 'Telegram signed Suslik out: sign in again',
-        body: `Telegram ended the session Suslik uses to back up your chats${why}, so the daily Telegram backup has stopped. `
+        body: `Telegram ended the session Suslik uses to back up your chats, so the daily Telegram backup has stopped. `
           + 'Tap to open Settings ▸ Connections and sign in to **Telegram account** again. Nothing is lost: the next backup '
           + 'takes what came since.',
         kind: 'health', priority: 'high', target: 'suslik://settings/connections', dedupeKey: `connect:${k}:${at}`,
@@ -853,7 +854,7 @@ export async function connectorOp (client, op, a) {
     if (a.secret !== undefined && a.secret !== null && (typeof a.secret !== 'string' || a.secret.length > 4096)) throw new ConnectError(400, 'bad_request', 'The token is text');
     const body = { digest, ...(typeof a.secret === 'string' && a.secret ? { secret: a.secret } : {}) };
     const r = await client.call('POST', `/v1/connectors/${id}/approve`, body, { timeoutMs: CUSTOM_TIMEOUT_MS });
-    return `${text(r.id, 40) || 'The connector'} is approved and starts its first run; its memory import stays off until you turn it on.`;
+    return `${text(r.id, 40) || 'The connector'} is approved and its first run starts now; its page shows how the run went. What it fetches stays out of memory until you turn memory on for it.`;
   }
   if (!MORE_ID.test(id)) throw new ConnectError(404, 'unknown', 'No such connector');
   if (op === 'connector.on') {

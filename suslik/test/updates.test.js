@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Settings ▸ Updates (src/updates.js): the connector's answer reaches the apps in the documented shape only, the app
-// builds come from the files CI publishes, an older connector or none gives `server: null` (the apps say the server does
-// not report updates yet), and only the owner sees it. scripts/updates_view.py is checked in tests/test_updates_view.py.
+// builds come from the apps' GitHub releases this server keeps, an older connector or none gives `server: null` with
+// `serverProblem` saying which (not reported vs not answering now), and only the owner sees it. scripts/updates_view.py is checked in tests/test_updates_view.py.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerUpdates, shapeServer, appBuilds, recordAppNotes, parseNotes } from '../src/updates.js';
+import { registerUpdates, shapeServer, appBuilds, recordAppNotes } from '../src/updates.js';
 import { ConnectError } from '../src/connect.js';
 
 const REL = { version: 'v1.3.0', date: '2026-12-01', new: ['Settings ▸ Updates shows what changed'], fixed: ['A fix'], security: [] };
@@ -51,7 +51,7 @@ test('a development build says what it brought, by day, in the words its pull re
   assert.deepEqual(shapeServer({ ...ANSWER, whatsNew: { since: 'main', days: 'no' } }).whatsNew, { since: null, days: [] });
 });
 
-test('the app builds come from what CI published, and are null when nothing was', () => {
+test('the app builds come from the releases this server took, and are null when there are none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updates-'));
   assert.deepEqual(appBuilds(dir), { android: null, mac: null });
   fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ versionCode: 9, versionName: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z' }));
@@ -59,19 +59,21 @@ test('the app builds come from what CI published, and are null when nothing was'
   fs.writeFileSync(path.join(dir, 'mac', 'builds.json'), JSON.stringify([
     { version: '1.5.0', build: 20261130, pubDate: 'Mon, 30 Nov 2026 12:00:00 GMT' }, { version: '1.4.0', build: 20261120 }]));
   assert.deepEqual(appBuilds(dir), {
-    android: { version: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z', releases: [] },
-    mac: { version: '1.5.0', build: 20261130, publishedAt: '2026-11-30T12:00:00.000Z', releases: [] },
+    android: { version: '1.4.2', publishedAt: '2026-11-30T10:00:00.000Z', releases: [], problem: null },
+    mac: { version: '1.5.0', build: 20261130, publishedAt: '2026-11-30T12:00:00.000Z', releases: [], problem: null },
   });
+  // a failed check of the releases says so next to the build it may leave old (the error is in the log)
+  fs.writeFileSync(path.join(dir, 'problems.json'), JSON.stringify({ mac: { problem: 'check_failed', at: 1 }, android: { problem: 'odd' } }));
+  assert.equal(appBuilds(dir).mac.problem, 'check_failed');
+  assert.equal(appBuilds(dir).android.problem, null);
 });
 
 test('each published app build keeps what it brought; the apps show the installed and the offered version', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'updates-'));
   fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ versionCode: 9, versionName: '1.4.2' }));
-  assert.deepEqual(parseNotes('not json'), []);
-  assert.deepEqual(parseNotes(JSON.stringify({ a: 1 })), []);
-  recordAppNotes(dir, 'android', { version: '1.4.1', build: 8, notes: parseNotes(JSON.stringify(['You can pin a chat', ''])) });
-  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: parseNotes(JSON.stringify(['Заметки открываются сразу'])) });
-  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: parseNotes(JSON.stringify(['Заметки открываются сразу'])) });
+  recordAppNotes(dir, 'android', { version: '1.4.1', build: 8, notes: ['You can pin a chat', ''] });
+  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: ['Заметки открываются сразу'] });
+  recordAppNotes(dir, 'android', { version: '1.4.2', build: 9, notes: ['Заметки открываются сразу'] });
   recordAppNotes(dir, 'mac', { version: '1.5.0', build: 3, notes: [] });
   const today = new Date().toISOString().slice(0, 10);
   assert.deepEqual(appBuilds(dir).android.releases, [
@@ -97,10 +99,14 @@ test('GET /api/v1/updates: owner only, no-store, server null without a connector
   assert.equal(other.body.code, 'owner_only');
   assert.equal(calls.length, 1);
 
+  assert.equal(ok.body.serverProblem, null);
   const old = route({ enabled: true, client: { call: async () => { throw new ConnectError(404, 'not_found', 'not found'); } } }, null);
-  assert.equal((await old()).body.server, null);
-  assert.equal((await route(null, null)()).body.server, null);
+  assert.deepEqual([(await old()).body.server, (await old()).body.serverProblem], [null, 'not_reported']);
+  assert.deepEqual([(await route(null, null)()).body.server, (await route(null, null)()).body.serverProblem], [null, 'not_reported']);
   assert.equal((await route({ enabled: false }, null)()).body.server, null);
+  // a connector that reports updates but fails now is not "doesn't report updates" (3.8)
+  const down = route({ enabled: true, client: { call: async () => { throw new ConnectError(502, 'connector_error', 'down'); } } }, null);
+  assert.deepEqual([(await down()).body.server, (await down()).body.serverProblem], [null, 'unreachable']);
   const broken = route({ enabled: true, client: { call: async () => { throw new TypeError('bug'); } } }, null);
   await assert.rejects(broken(), TypeError);
 });

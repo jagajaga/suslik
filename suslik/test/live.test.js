@@ -413,7 +413,7 @@ test('bot errors reach the app as an answer error, not a dead socket', async (t)
   s.oc.onSend = async (params) => { setTimeout(() => s.oc.push('chat', { sessionKey: params.sessionKey, state: 'error', errorMessage: 'rate limited' }), 5); };
   c.send({ type: 'live.ask', id: 'q', session: a.id, question: 'hi' });
   const e = await c.next((f) => f.type === 'live.answer' && f.state === 'error');
-  assert.match(e.error, /rate limited/);
+  assert.equal(e.error, 'The bot stopped with an error. Ask again in a moment.');   // the bot's own words stay in the log
   c.send({ type: 'live.segment', session: a.id, seq: 1, speaker: 'me', t0: 0, t1: 1, text: 'still here' });
   assert.equal((await c.next((f) => f.type === 'live.ack')).seq, 1);
 });

@@ -267,9 +267,10 @@ def _queued(ops, mid: str, action: str, args: dict | None = None, undo: dict | N
     done = _wait(ops, tid, 2)
     if done is not None and not done.get("ok"):
         raise Refused(done.get("message", "the host could not do it"))
-    msg = done.get("message") if done else (f"queued for the host (task {tid[:8]}); it is done within about a minute, "
-                                           f"and checked and rolled back by itself if {mid} does not answer after it. "
-                                           f"`module.history {mid}` shows how it ended.")
+    # the task id stays in the data, not in the sentence the owner reads
+    msg = done.get("message") if done else ("Asked: it is done within about a minute, and checked and undone by itself "
+                                           "if the module does not answer after it. The module's history shows how it "
+                                           "ended.")
     return msg, {"module": mid, "task": tid, **((done or {}).get("data") or {})}, undo or {"kind": "none"}
 
 

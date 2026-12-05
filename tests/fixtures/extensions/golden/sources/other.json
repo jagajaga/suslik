@@ -10,7 +10,7 @@
       "feed": false
     },
     "notes": [
-      "Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."
+      "Merging into a source is not offered: moving this data into a source would change what Suslik finds for each chat."
     ]
   },
   "health": null,

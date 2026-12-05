@@ -15,7 +15,7 @@
       "feed": false
     },
     "notes": [
-      "Notes go into memory by hand (notes-feeder): there is no daily job to switch."
+      "Notes go into memory only when you start a notes import, so there is no schedule to switch."
     ]
   },
   "health": {
@@ -26,7 +26,7 @@
       "notes"
     ],
     "vault": null,
-    "how": "Fed into the graph by hand (notes-feeder); no daily job.",
+    "how": "Added to memory only when you start a notes import; nothing does it on a schedule.",
     "days": null
   },
   "bucket": {

@@ -275,12 +275,15 @@ def test_health_calls_a_source_stale_when_imports_run_but_bring_nothing_new():
                   "location": "manual", "other": "manual"}
     tg = next(s for s in h["sources"] if s["id"] == "telegram")
     assert tg["dataAgeDays"] == pytest.approx(7.9, abs=0.1) and tg["written7d"] == 0
-    assert any(w["source"] == "telegram" and "2026-11-11" in w["text"] for w in h["warnings"])
+    w = next(w for w in h["warnings"] if w["source"] == "telegram")
+    # the dates go next to the sentence, as epochs, never inside it
+    assert "2026" not in w["text"] and w["newestAt"] == int(datetime(2026, 11, 11, 7, 50, tzinfo=timezone.utc).timestamp())
     issues = GA.stale_issues(h)
     assert [i["id"] for i in issues] == ["stale_source:telegram", "stale_source:assistant"]
     assert issues[0]["severity"] == "high"
     ask = next(a for a in issues[0]["actions"] if a["kind"] == "ask")["prompt"]
-    assert "newer than 2026-11-11" in ask and "last import 2026-11-19" in ask
+    assert "nothing new from Telegram chats for 7 days" in ask and "2026" not in ask
+    assert issues[0]["subject"]["newestAt"] == GA.epoch("2026-11-11T07:50:00Z")
     assert h["totals"]["episodes"] == 30 and h["dates"] == {"future": 2}
 
 
@@ -327,13 +330,14 @@ def test_health_lists_every_source_and_says_plainly_whether_it_is_in_the_graph()
     assert list(cat) == ["telegram", "whatsapp", "gmail", "calendar", "contacts", "garmin"]
     assert {i: c["inGraph"] for i, c in cat.items()} == {
         "telegram": True, "whatsapp": False, "gmail": True, "calendar": False, "contacts": False, "garmin": False}
-    assert cat["telegram"]["note"].startswith("In the graph: 10 episodes, 2015-03-01 to 2026-11-18.")
-    assert cat["whatsapp"]["note"].startswith("Not in the graph yet.") and cat["whatsapp"]["status"] == "stale"
-    assert cat["calendar"]["note"].startswith("Not in the graph.") and cat["calendar"]["status"] == "outside"
+    assert cat["telegram"]["note"].startswith("In memory: 10 items.")
+    assert cat["telegram"]["oldestAt"] == GA.epoch(cat["telegram"]["oldest"]) and cat["telegram"]["oldest"][:10] == "2015-03-01"
+    assert cat["whatsapp"]["note"].startswith("Not in memory yet.") and cat["whatsapp"]["status"] == "stale"
+    assert cat["calendar"]["note"].startswith("Not kept in memory.") and cat["calendar"]["status"] == "outside"
     assert cat["calendar"]["export"] == {"where": "vault/Calendar", "lastWrite": "2026-11-19T05:00:00Z"}
     warn = [w["text"] for w in h["warnings"] if w["level"] == "warn"]
-    assert any(t.startswith("WhatsApp: not in the graph yet.") for t in warn)
-    assert "Not in the graph: Google Calendar, Google Contacts, Garmin. Suslik reads them directly." in warn
+    assert any(t.startswith("WhatsApp: not in memory yet.") for t in warn)
+    assert "Not kept in memory: Google Calendar, Google Contacts, Garmin. Suslik reads them directly." in warn
 
 
 def test_a_source_that_belongs_in_the_graph_but_is_empty_gets_a_behind_card_and_an_issue():
@@ -342,7 +346,7 @@ def test_a_source_that_belongs_in_the_graph_but_is_empty_gets_a_behind_card_and_
     assert (wa["status"], wa["episodes"], wa["inGraph"]) == ("stale", 0, False)
     assert OLD_SOURCE_FIELDS <= set(wa)                    # today's apps parse it like any card
     issue = next(i for i in GA.stale_issues(h) if i["id"] == "stale_source:whatsapp")
-    assert issue["title"] == "WhatsApp chats: not in the graph yet"
+    assert issue["title"] == "WhatsApp chats: not in memory yet"
     # a module that is off is not expected
     assert "whatsapp" not in {s["id"] for s in _catalog_health(modules={"telegram"})["sources"]}
 
@@ -474,8 +478,7 @@ def test_location_is_as_new_as_the_last_phone_export_and_says_when_it_reached_th
     # the newest data is the export's end, not the first day of the last trip episode
     assert (loc["status"], loc["newest"][:10], loc["lastUpload"][:10]) == ("ok", "2026-11-16", "2026-11-16")
     cat = next(c for c in h["catalog"] if c["id"] == "location")
-    assert cat["note"].startswith("In the graph: 500 episodes, 2015-01-01 to 2026-11-16. "
-                                  "Last export 2026-11-16, in the graph since 2026-11-19. ")
+    assert cat["note"].startswith("In memory: 500 items. Your last export is in memory. ")
     assert "Takeout export" not in cat["note"] and "until the next export" not in cat["note"]
     assert cat["export"]["where"] == "phone export" and cat["status"] == "ok"
     assert not [w for w in h["warnings"] if w["source"] == "location"]
@@ -492,12 +495,13 @@ def test_location_is_behind_only_while_an_export_waits_more_than_six_hours():
     h = _maps_health(now + timedelta(hours=4), **waiting)
     loc = next(s for s in h["sources"] if s["id"] == "location")
     assert loc["status"] == "stale"
-    assert any(w["source"] == "location" and "the export sent 2026-11-16 is not in the graph after 6 h" in w["text"]
+    assert any(w["source"] == "location" and "the last export you sent is not in memory after 6 hours" in w["text"]
+               and w["exportAt"]
                for w in h["warnings"])
     cat = next(c for c in h["catalog"] if c["id"] == "location")
-    assert "Last export 2026-11-16, waiting to be fed into the graph." in cat["note"]
+    assert "Your last export is waiting to go into memory." in cat["note"]
     issue = next(i for i in GA.stale_issues(h) if i["id"] == "stale_source:location")
-    assert issue["title"] == "Location history: an export is waiting for the graph"
+    assert issue["title"] == "Location history: an export is waiting to go into memory"
     assert "None" not in issue["detail"]
 
 
@@ -520,7 +524,8 @@ def test_a_source_he_has_not_turned_on_is_never_behind():
     assert not [i for i in GA.stale_issues(h) if i["id"].endswith(":telegram")]
     on = GA.health_from(rows, [], set(), now, {}, {}, None, None, modules={"gmail", "telegram"})
     warn = next(w for w in on["warnings"] if w["source"] == "telegram")
-    assert warn["text"] == "Telegram chats: 17 days behind (newest 2026-11-01, last import 2026-11-02)"
+    assert warn["text"] == "Telegram chats: 17 days behind"
+    assert (warn["newestAt"], warn["lastImportAt"]) == (GA.epoch("2026-11-01T07:50:00Z"), GA.epoch("2026-11-02T05:13:00Z"))
 
 
 def test_stray_namespaces_are_health_s_other_and_never_a_known_source():

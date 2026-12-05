@@ -84,6 +84,19 @@ def iso_day(v) -> str:
         return ""
 
 
+def epoch(v) -> int | None:
+    """Seconds since 1970 (UTC) of a driver datetime or an ISO string; None when there is none. Dates go to the
+    apps as these numbers next to a time-free sentence, so each app shows them in its own zone and format."""
+    t = iso_time(v)
+    if not t:
+        return None
+    try:
+        d = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
 def iso_time(v) -> str:
     """'YYYY-MM-DDTHH:MM:SSZ' (UTC) of a driver datetime or an ISO string; '' when there is none."""
     if v is None:
@@ -811,7 +824,7 @@ class Graphs:
     # one answer per view; ApiError for 4xx/5xx
     def handle(self, view: str, q: dict) -> dict:
         if view not in VIEWS:
-            raise ApiError(404, f"no graph view '{view}'", views=list(VIEWS))
+            raise ApiError(404, "there is no such memory view", views=list(VIEWS))
         self.eng.reload_if_changed()
         if view == "network":
             return self.network(q.get("limit"))
@@ -850,7 +863,7 @@ class Graphs:
     def _net(self) -> dict:
         net = self.eng._network()
         if net is None:
-            raise ApiError(503, "the people registry is unavailable, so people cannot be joined across chats")
+            raise ApiError(503, "your people list cannot be read right now, so people cannot be joined across chats")
         return net
 
     def _person_node(self, net, pid, *, group=-1, weight=0.0, subtitle="", detail="", focus=False, pin=None,
@@ -1063,7 +1076,7 @@ class Graphs:
     def _resolve(self, who: str, field: str):
         who = (who or "").strip()
         if not who:
-            raise ApiError(400, f"{field} is required (a registry person id p_… or a name)")
+            raise ApiError(400, "say who: a person from your people list, or a name")
         p, note, dis = self.eng._resolve(who)
         if dis:
             pl = self.eng._people()
@@ -1075,7 +1088,7 @@ class Graphs:
                 pass
             raise ApiError(409, f"'{who}' matches several people", candidates=cands)
         if p is None:
-            raise ApiError(404, f"'{who}' is not in the people registry")
+            raise ApiError(404, f"'{who}' is not in your people list")
         return p
 
     def person(self, who: str, limit=None) -> dict:
@@ -1137,7 +1150,7 @@ class Graphs:
         else:
             ps = self.eng._people().owner()
             if ps is None:
-                raise ApiError(503, "the registry has no owner record")
+                raise ApiError(503, "your people list has no entry for you yet")
         if ps.id == pt.id:
             raise ApiError(400, "the same person on both sides")
         you = ps.id == owner
@@ -1366,8 +1379,9 @@ class Graphs:
             name = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\)\s*$", "", name)
             day = iso_day(r["at"])
             rid = self.recording_id(r["name"] or "")
-            g.add(node("m:" + r["uuid"], "meeting", _day_label(day) or name, name=name, group=0, weight=0.8,
-                       subtitle=day, link=meeting_link(rid), meta={"date": day, "recordingId": rid}))
+            # no date in the label: `meta.at` carries it for each app to show in its own zone and format
+            g.add(node("m:" + r["uuid"], "meeting", name or "Meeting", name=name, group=0, weight=0.8,
+                       link=meeting_link(rid), meta={"date": day, "at": epoch(r["at"]), "recordingId": rid}))
         for k in shared:
             if k.startswith("t:"):
                 n_topics += 1
@@ -1619,7 +1633,7 @@ class Graphs:
         kinds = self.ISSUE_KINDS if kind in ("", "all") else tuple(k for k in kind.split(",") if k)
         bad = [k for k in kinds if k not in self.ISSUE_KINDS]
         if bad:
-            raise ApiError(400, f"unknown issue kind {bad[0]}", kinds=list(self.ISSUE_KINDS))
+            raise ApiError(400, "this kind of problem is unknown", kinds=list(self.ISSUE_KINDS))
         every = self._cached("issues", self.ISSUES_TTL, self._issues)
         items = [i for i in every if i["kind"] in kinds]
         counts = Counter(i["kind"] for i in every)
@@ -1684,7 +1698,7 @@ class Graphs:
                 f"{why}; linked to {ties} people in your network",
                 subject={"type": "person", "id": pid, "name": name, "link": person_link(pid)}, score=ties,
                 actions=[act_open(pid), act_not_person(pid, not_person_kind(why)), act_rename(pid, name),
-                         act_ask(f"«{name}» ({pid}) in my people registry is not a real person. What is it, and how "
+                         act_ask(f"«{name}» in my people list is not a real person. What is it, and how "
                                  f"should we clean it up?")]))
         return out
 
@@ -1697,7 +1711,7 @@ class Graphs:
             pl._fresh()
             db = pl.reg.db
             not_same = {tuple(sorted(r)) for r in db.execute("SELECT a, b FROM not_same").fetchall()}
-            pairs = [(r["a"], r["b"], "the registry asks: same person?", r["score"])
+            pairs = [(r["a"], r["b"], "your people list asks: same person?", r["score"])
                      for r in db.execute("SELECT a, b, score FROM candidate WHERE state = 'pending' ORDER BY score DESC")]
             for grp in db.execute(
                     "SELECT group_concat(id, ' ') AS ids FROM person WHERE status = 'active' AND display_name LIKE '% %' "
@@ -1744,14 +1758,17 @@ class Graphs:
             title = self.titles.get(ns[7:])
             out.append(issue(
                 "unnamed_group", ns, "low" if title else "medium",
-                f"Group {ns[7:]} has no name in the roster" + (f" (Telegram calls it «{title}»)" if title else ""),
-                f"{r['c']} episodes, last {iso_day(r['last']) or '?'}; "
-                + ("the apps show Telegram's title, the bot's answers still say the number" if title
-                   else "no title found in the Telegram notes either"),
-                subject={"type": "group", "ns": ns, "name": title, "suggestedName": title}, score=r["c"],
-                actions=[act_unavailable("name", "Name it", "only the web People panel (graph-ui) can name a group today"),
-                         act_ask(f"The Telegram group {ns} has no name in my roster"
-                                 + (f"; Telegram calls it «{title}»" if title else "") + ". What is it?")]))
+                (f"The Telegram group «{title}» has no name of its own in your people list" if title
+                 else "A Telegram group has no name"),
+                f"{r['c']} items in memory; "
+                + ("the apps show Telegram's title, the assistant's answers still say its number" if title
+                   else "its title is not in your Telegram notes either"),
+                subject={"type": "group", "ns": ns, "name": title, "suggestedName": title, "lastAt": epoch(r["last"])},
+                score=r["c"],
+                actions=[act_unavailable("name", "Name it", "only the web People page can name a group for now"),
+                         act_ask("A Telegram group has no name in my people list"
+                                 + (f"; Telegram calls it «{title}»" if title else f" (its number is {ns[7:]})")
+                                 + ". What is it?")]))
         return out
 
     def _stray(self) -> list[dict]:
@@ -1768,12 +1785,13 @@ class Graphs:
             ns = r["g"] or "(none)"
             out.append(issue(
                 "stray_namespace", ns, "medium" if r["c"] else "low",
-                f"{r['c']} episodes in the namespace «{ns}»",
-                f"last written {iso_day(r['last']) or '?'}: " + "; ".join(short(n, 40) for n in r["names"]),
-                subject={"type": "namespace", "ns": ns, "episodes": r["c"], "examples": [short(n, 80) for n in r["names"]]},
-                score=r["c"], actions=[act_ask(f"The graph has {r['c']} episodes in the namespace «{ns}» "
-                                               f"(e.g. {short(r['names'][0] if r['names'] else '', 60)}). "
-                                               "Where should they live?")]))
+                f"{r['c']} items in memory belong to no known source",
+                "for example: " + "; ".join(short(n, 40) for n in r["names"]),
+                subject={"type": "namespace", "ns": ns, "episodes": r["c"], "examples": [short(n, 80) for n in r["names"]],
+                         "lastAt": epoch(r["last"])},
+                score=r["c"], actions=[act_ask(f"My memory has {r['c']} items that belong to no known source "
+                                               f"(for example: {short(r['names'][0] if r['names'] else '', 60)}). "
+                                               "Where should they go?")]))
         return out
 
     def _dates(self) -> list[dict]:
@@ -1789,24 +1807,17 @@ class Graphs:
         out = []
         for r in rows:
             valid, invalid = iso_day(r["valid"]), iso_day(r["invalid"])
-            why = (f"ends {invalid} before it starts {valid}" if invalid and valid and invalid < valid
-                   else f"dated {valid}, more than a year ahead")
+            why = ("it ends before it starts" if invalid and valid and invalid < valid
+                   else "it is dated more than a year ahead")
             pl = place(self.eng, r["g"] or "", self.titles)
             out.append(issue(
                 "bad_date", r["uuid"] or (r["g"] + ":" + short(r["fact"], 30)), "low", short(r["fact"], 120),
                 f"{why}; in {place_text(pl)}",
                 subject={"type": "fact", "uuid": r["uuid"], "fact": short(r["fact"], 300), "validAt": valid,
                          "invalidAt": invalid, "place": pl},
-                actions=[act_ask(f"This fact in my graph has a wrong date ({why}): «{short(r['fact'], 200)}». "
+                actions=[act_ask(f"This fact in my memory has a wrong date ({why}): «{short(r['fact'], 200)}». "
                                  "What is the right date?")]))
         return out
-
-
-def _day_label(day: str) -> str:
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", day or "")
-    if not m:
-        return ""
-    return f"{int(m.group(3))} {date(2000, int(m.group(2)), 1).strftime('%b')}"   # the C locale's month
 
 
 # ── issues: words and actions ───────────────────────────────────────────────────────────────────
@@ -2001,23 +2012,23 @@ LEGACY_SOURCES_TAIL = 2
 # graph). vault: the folder its export writes, for export.lastWrite. how: one plain sentence on how it gets here.
 LEGACY_CATALOG = [
     {"id": "telegram", "label": "Telegram", "module": "telegram", "graph": ("telegram", "groups", "assistant"),
-     "vault": "Telegram", "how": "Backed up daily and fed into the graph daily."},
+     "vault": "Telegram", "how": "Backed up daily; new messages go into memory several times a day."},
     {"id": "whatsapp", "label": "WhatsApp", "module": "whatsapp", "graph": ("whatsapp", "wagroups"),
-     "vault": "WhatsApp", "how": "Backed up daily from the phone's Google Drive backup and fed into the graph daily, "
-                                 "newest months first; groups of more than 25 people stay out."},
+     "vault": "WhatsApp", "how": "Backed up daily from the phone's Google Drive backup; new messages go into memory several "
+                                 "times a day, newest months first. Large groups stay out."},
     {"id": "gmail", "label": "Gmail", "module": "gmail", "graph": ("email",), "vault": "Gmail",
-     "how": "Imported and fed into the graph daily."},
+     "how": "Backed up and added to memory several times a day."},
     {"id": "meetings", "label": "Recorded meetings", "module": "meetings", "graph": ("meetings",),
-     "vault": "Real Meetings", "how": "Fed into the graph daily."},
+     "vault": "Real Meetings", "how": "Added to memory once a day."},
     {"id": "calendar", "label": "Google Calendar", "module": "calendar", "graph": (), "vault": "Calendar",
-     "how": "Exported to the vault every hour; Suslik reads it directly, it is not fed into the graph."},
+     "how": "Copied to your notes every hour; Suslik reads it from there, so it is not added to memory."},
     {"id": "contacts", "label": "Google Contacts", "module": "calendar", "graph": (), "vault": None,
-     "how": "Synced daily into the people registry, which names people across sources; not fed into the graph."},
+     "how": "Synced daily into your people list, which names people across sources; not added to memory."},
     {"id": "location", "label": "Google Maps timeline", "module": None, "graph": ("location",), "vault": "Maps",
-     "how": "Fed into the graph by itself whenever a Timeline export from the phone is sent to the assistant "
+     "how": "Added to memory by itself whenever you send a Timeline export from your phone to the assistant "
             "(Google Takeout no longer includes Timeline)."},
     {"id": "slack", "label": "Slack", "module": "extra", "graph": (), "vault": None,
-     "how": "Read live by Suslik; neither backed up nor fed into the graph."},
+     "how": "Read live by Suslik; not backed up and not kept in memory."},
 ]
 LEGACY_CATALOG_TAIL = 1
 
@@ -2221,7 +2232,8 @@ def _apply_upload(a: dict, up: dict, now: datetime) -> str | None:
     late = [t for t in pending if (_age_days(now, t) or 0) * 24 > UPLOAD_LATE_H]
     a["status"] = "stale" if late else "ok"
     if late:
-        return f"the export sent {min(late)[:10]} is not in the graph after {UPLOAD_LATE_H} h"
+        a["lateExportAt"] = epoch(min(late))
+        return f"the last export you sent is not in memory after {UPLOAD_LATE_H} hours"
     return None
 
 
@@ -2287,19 +2299,21 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
         # their cadence is a week.
         if up and every is None:
             if late:
-                warnings.append({"level": "warn", "source": sid, "text": f"{label}: {late}"})
+                warnings.append({"level": "warn", "source": sid, "text": f"{label}: {late}",
+                                 "exportAt": a.get("lateExportAt")})
         elif every is None:
             a["status"] = "manual"
         elif age is None or age > every or (data_age is not None and data_age > every + 1):
             a["status"] = "stale"
             warnings.append({"level": "warn", "source": sid,
                              "text": (f"{label}: {int(data_age)} days behind" if data_age is not None else f"{label}: behind")
-                                     + f" (newest {a['newest'][:10] or 'none'}, last import {a['lastWrite'][:10] or 'never'})"})
+                                     + ("" if a["lastWrite"] else ", never imported"),
+                             "newestAt": epoch(a["newest"]), "lastImportAt": epoch(a["lastWrite"])})
         else:
             a["status"] = "ok"
         if sid == "other" and described is not None:
             warnings.append({"level": "info", "source": sid,
-                             "text": f"{a['episodes']:,} episodes in memory come from none of the sources above"})
+                             "text": f"{a['episodes']:,} items in memory come from none of the sources above"})
         sources.append(a)
     total = {"namespaces": sum(a["namespaces"] for a in agg.values()), "episodes": sum(a["episodes"] for a in agg.values()),
              **counts}
@@ -2307,12 +2321,12 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
     # a connector's memory is the owner's to turn on: none in the graph is a warning about nothing
     missing = [c for c in catalog if not c["inGraph"] and c["graphSources"] and not c.get("connector")]
     for c in missing:
-        warnings.append({"level": "warn", "source": c["id"], "text": f"{c['label']}: not in the graph yet. {c['how']}"})
+        warnings.append({"level": "warn", "source": c["id"], "text": f"{c['label']}: not in memory yet. {c['how']}"})
     outside = [c["label"] for c in catalog if not c["graphSources"] and not c.get("connector")]
     if outside:
         # Said plainly where today's apps look (they show "warn" lines); an app that shows `catalog` can drop it.
         warnings.append({"level": "warn", "source": "catalog",
-                         "text": f"Not in the graph: {', '.join(outside)}. Suslik reads them directly."})
+                         "text": f"Not kept in memory: {', '.join(outside)}. Suslik reads them directly."})
     return {"view": "health", "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "totals": total, "sources": sources,
             "catalog": catalog, "dates": {k: int(v or 0) for k, v in dates.items()}, "registry": registry,
             "network": network, "warnings": warnings}
@@ -2337,23 +2351,25 @@ def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, conn
         newest = max((p["newest"] for p in parts if p["newest"]), default="")
         oldest = min((p["oldest"] for p in parts if p["oldest"]), default="")
         up = (exports.get(c["id"]) or {}).get("upload")
+        # Time-free sentences: the dates go next to them (oldestAt, newestAt, export.*At) for each app to show in
+        # its own zone and format.
         if episodes:
-            note = f"In the graph: {episodes:,} episodes, {oldest[:10] or '?'} to {newest[:10] or '?'}. "
+            note = f"In memory: {episodes:,} items. "
             if up and up.get("lastUpload"):
-                note += f"Last export {up['lastUpload'][:10]}" + (
-                    ", waiting to be fed into the graph. " if up.get("pending")
-                    else f", in the graph since {up['lastIngest'][:10]}. " if up.get("lastIngest") else ". ")
+                note += ("Your last export is waiting to go into memory. " if up.get("pending")
+                         else "Your last export is in memory. " if up.get("lastIngest") else "")
             note += c["how"]
         elif c["graph"]:
-            note = "Not in the graph yet. " + c["how"]
+            note = "Not in memory yet. " + c["how"]
         else:
-            note = "Not in the graph. " + c["how"]
+            note = "Not kept in memory. " + c["how"]
         statuses = [p.get("status") for p in parts if p.get("status")]
         status = ("stale" if "stale" in statuses else "ok" if "ok" in statuses else "manual" if statuses
                   else "outside")
         out.append({"id": c["id"], "label": c["label"], "inGraph": episodes > 0, "graphSources": list(c["graph"]),
-                    "episodes": episodes, "newest": newest, "oldest": oldest, "status": status, "how": c["how"],
-                    "note": note, "export": exports.get(c["id"])})
+                    "episodes": episodes, "newest": newest, "oldest": oldest, "newestAt": epoch(newest),
+                    "oldestAt": epoch(oldest), "status": status, "how": c["how"], "note": note,
+                    "export": exports.get(c["id"])})
     return out + _connector_catalog(out, connectors, ns_rows)
 
 
@@ -2376,13 +2392,14 @@ def _connector_catalog(have: list[dict], connectors, ns_rows) -> list[dict]:
         a = by_ns.get(c["namespace"], {"episodes": 0, "newest": "", "oldest": ""})
         how = CONNECTOR_HOW
         on = c.get("memory_on")          # None: a registry too old to say
-        note = (f"In the graph: {a['episodes']:,} episodes, {a['oldest'][:10] or '?'} to {a['newest'][:10] or '?'}. " if a["episodes"]
+        note = (f"In memory: {a['episodes']:,} items. " if a["episodes"]
                 else "Not in memory yet: feeding is on. " if on else "Not in memory: feeding is off. " if on is False
-                else "Not in the graph yet. ") + how
+                else "Not in memory yet. ") + how
         # what its memory switch says, the same as its own page: never "manual" (it is fed by a job every 30 minutes)
         status = "off" if on is False else "ok" if a["episodes"] else "waiting" if on else "manual"
         item = {"id": c["source"], "label": c["label"], "inGraph": a["episodes"] > 0, "graphSources": ["connectors"],
-                "episodes": a["episodes"], "newest": a["newest"], "oldest": a["oldest"],
+                "episodes": a["episodes"], "newest": a["newest"], "oldest": a["oldest"], "newestAt": epoch(a["newest"]),
+                "oldestAt": epoch(a["oldest"]),
                 "status": status, "how": how, "note": note, "export": None, "connector": True,
                 **({"memoryOn": on} if on is not None else {})}
         mine = next((x for x in have if x["id"] == c["source"]), None)
@@ -2407,28 +2424,27 @@ def stale_issues(health: dict) -> list[dict]:
     for s in health.get("sources", []):
         if s.get("status") == "stale" and not s.get("episodes"):
             out.append(issue(
-                "stale_source", s["id"], "high", f"{s['label']}: not in the graph yet",
-                "backed up, but nothing of it has been fed into the graph",
+                "stale_source", s["id"], "high", f"{s['label']}: not in memory yet",
+                "backed up, but nothing of it has gone into memory",
                 subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": "", "newest": ""},
-                score=999, actions=[act_ask(f"{s['label']} is backed up but not in the graph. When will it be?")]))
+                score=999, actions=[act_ask(f"{s['label']} is backed up but not in memory. When will it be?")]))
         elif s.get("status") == "stale" and s.get("pendingUploads"):
             out.append(issue(
-                "stale_source", s["id"], "high", f"{s['label']}: an export is waiting for the graph",
-                f"sent {s.get('lastUpload', '')[:10] or '?'}, not in the graph after {UPLOAD_LATE_H} h; "
-                f"the graph has data up to {s['newest'][:10] or '?'}",
+                "stale_source", s["id"], "high", f"{s['label']}: an export is waiting to go into memory",
+                f"your last export is not in memory after {UPLOAD_LATE_H} hours",
                 subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": s["lastWrite"],
-                         "newest": s["newest"]}, score=s.get("dataAgeDays") or 0,
-                actions=[act_ask(f"The {s['label']} export I sent on {s.get('lastUpload', '')[:10] or '?'} is "
-                                 "not in the graph yet. Why?")]))
+                         "newest": s["newest"], "exportAt": epoch(s.get("lastUpload")), "newestAt": epoch(s["newest"])},
+                score=s.get("dataAgeDays") or 0,
+                actions=[act_ask(f"The last {s['label']} export I sent is not in memory yet. Why?")]))
         elif s.get("status") == "stale":
             out.append(issue(
                 "stale_source", s["id"], "high",
-                f"{s['label']}: nothing newer than {s['newest'][:10] or '?'} ({int(s.get('dataAgeDays') or 0)} days)",
-                f"last write {s['lastWrite'][:10] or 'never'}, newest data {s['newest'][:10] or '?'}; "
-                f"expected every {s['expectEveryDays']} days",
+                f"{s['label']}: nothing new for {int(s.get('dataAgeDays') or 0)} days",
+                ("never imported" if not s["lastWrite"] else "the import runs but brings nothing new")
+                + f"; new data is due at least every {s['expectEveryDays']} days",
                 subject={"type": "source", "id": s["id"], "label": s["label"], "lastWrite": s["lastWrite"],
-                         "newest": s["newest"]}, score=s.get("dataAgeDays") or 0,
-                actions=[act_ask(f"The graph has nothing from {s['label']} newer than {s['newest'][:10] or '?'} "
-                                 f"(last import {s['lastWrite'][:10] or 'never'}). Why is the import not bringing "
-                                 "new data?")]))
+                         "newest": s["newest"], "lastImportAt": epoch(s["lastWrite"]), "newestAt": epoch(s["newest"])},
+                score=s.get("dataAgeDays") or 0,
+                actions=[act_ask(f"Memory has nothing new from {s['label']} for {int(s.get('dataAgeDays') or 0)} "
+                                 "days. Why is the import not bringing new data?")]))
     return out

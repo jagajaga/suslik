@@ -3,8 +3,8 @@
   "blurb": "Your notes, and the notes Suslik writes for you.",
   "icon": {"sf": "book.closed", "material": "menu_book"},
   "memory": {"source": "notes", "prefixes": ["notes_"], "state": ["notes-feeder-state.json"], "label": "Notes and diary",
-             "how": "Fed into the graph by hand (notes-feeder); no daily job.", "listed": "data",
-             "notes": ["Notes go into memory by hand (notes-feeder): there is no daily job to switch."]},
+             "how": "Added to memory only when you start a notes import; nothing does it on a schedule.", "listed": "data",
+             "notes": ["Notes go into memory only when you start a notes import, so there is no schedule to switch."]},
   "stores": [{"name": "vault", "what": "Every note in the vault", "at": {"setting": "VAULT_HOST_DIR", "default": "data:vault"}}],
   "backup": {"stores": ["vault"], "consistency": "plain", "schedule": "daily",
              "exclude": [{"store": "vault", "glob": ".obsidian/workspace*"}, {"store": "vault", "glob": ".smart-env"}]}

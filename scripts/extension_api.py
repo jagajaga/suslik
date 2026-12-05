@@ -73,7 +73,7 @@ class NotYet(Refused):
     """A sign-in kind (or a change) that is designed and not built yet: 501 not_enabled."""
 
     def __init__(self, what: str):
-        super().__init__(501, "not_enabled", f"{what} is not built yet on this server.")
+        super().__init__(501, "not_enabled", f"{what} is not available on this server yet.")
 
 
 @dataclasses.dataclass
@@ -96,6 +96,12 @@ class Context:
 
 
 # why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
+# What a state that needs him says when nothing more precise is known (it never comes with an empty detail).
+EMPTY_DETAIL = {
+    "failed": "Its last run did not finish. If it keeps failing, ask the assistant to look at it.",
+    "needs_signin": "It was signed out: sign in again.",
+}
+
 RUN_REASONS = {
     "timeout": "It took too long and was stopped. It tries again at its next scheduled time.",
     "interrupted": "A server update cut it short. It runs again within a few minutes.",
@@ -314,6 +320,8 @@ class ExtensionApi:
             state, detail = "off", ""
         else:
             state, detail = self.reg._state_of(d, on), ""
+        if not detail and state in EMPTY_DETAIL:          # a state that needs him never comes without its reason
+            detail = EMPTY_DETAIL[state]
         if state in ("connected", "running") and on and missing and own_switch(d):
             state, detail = "needs_keys", "Needs: " + ", ".join(labels.get(k, "key") for k in missing)
         ways = [way_of(d, a) for a in auths(d)]
@@ -510,7 +518,7 @@ class ExtensionApi:
 
     def _memory_switch(self, d: dict, value) -> None:
         if not isinstance(value, dict) or set(value) != {"on"} or not isinstance(value["on"], bool):
-            raise Refused(400, "bad_request", 'memory is {"on": true|false}.')
+            raise Refused(400, "bad_request", "Say whether memory is on or off.")
         if engine(d):
             self.reg.set_memory(d["id"], value["on"], "app")
         else:
@@ -523,7 +531,7 @@ class ExtensionApi:
 
     def _settings(self, cat, d: dict, values) -> None:
         if not isinstance(values, dict) or not values or not all(isinstance(v, str) for v in values.values()):
-            raise Refused(400, "bad_request", "settings is {KEY: text}.")
+            raise Refused(400, "bad_request", "Each setting is sent as text.")
         mine = {s["key"]: s for s in d.get("settings", [])}
         for key, value in values.items():
             if key not in mine:
@@ -577,7 +585,7 @@ class ExtensionApi:
         b = body if isinstance(body, dict) else {}
         values = b.get("values")
         if not isinstance(values, dict) or not all(isinstance(v, str) and len(v) <= VALUE_MAX for v in values.values()):
-            raise Refused(400, "bad_request", "values is {name: text}.")
+            raise Refused(400, "bad_request", "Each answer is sent as text.")
         d = self._find(self.reg.catalogue(), cid)
         handler = next((h for h in (self._handler(d, a["kind"]) for a in d.get("auth", [])) if h.waiting()), None)
         if handler is None:
@@ -603,7 +611,7 @@ class ExtensionApi:
         if not isinstance(label, str) or label not in {a["label"] for a in view["accounts"]}:
             raise registry._unknown("No such account")
         if d["place"] == "custom":
-            raise Refused(400, "signed_required", "Your own connectors are deleted, a signed change (connector.delete).")
+            raise Refused(400, "signed_required", "Your own connectors are deleted with a signed change.")
         self._handler(d).remove(label)
         self.ctx.log(f"extensions: {cid} account removed")
         return self._plain(cid)
@@ -749,7 +757,7 @@ class OAuth2SignIn(SignIn):
         self._owner_client()
         device, redirect = body.get("device"), body.get("redirect")
         if not isinstance(device, str) or not device or not isinstance(redirect, str) or not redirect:
-            raise Refused(400, "bad_request", "device and redirect are text (the gateway sends them).")
+            raise Refused(400, "bad_request", "This sign-in came without its device or its way back to the app.")
         url = self.api.reg.oauth_start(self.cid, device, redirect)
         return {"kind": self.kind, "state": "open_url", "detail": "", "fields": [], "url": url}
 

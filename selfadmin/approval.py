@@ -173,3 +173,15 @@ def revoke_grant(gid: str) -> bool:
     left = [g for g in items if g.get("id") != gid]
     store.save_json(store.spath("grants.json"), left)
     return len(left) != len(items)
+
+
+def expires_in(at: float, now: float | None = None) -> str:
+    """'Expires in 30 minutes': how long a request waits, never a clock time (the server's zone is not his)."""
+    left = max(0, int(at - (time.time() if now is None else now)))
+    if left < 60:
+        return "Expires in less than a minute"
+    mins = round(left / 60)
+    if mins < 90:
+        return f"Expires in {mins} minute{'' if mins == 1 else 's'}"
+    hours = round(left / 3600)
+    return f"Expires in {hours} hours"

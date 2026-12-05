@@ -7,7 +7,7 @@
       "notes"
     ],
     "vault": null,
-    "how": "Fed into the graph by hand (notes-feeder); no daily job.",
+    "how": "Added to memory only when you start a notes import; nothing does it on a schedule.",
     "days": null,
     "prefixes": [
       "notes_"
@@ -20,7 +20,7 @@
     "module": "extra",
     "graph": [],
     "vault": null,
-    "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.",
+    "how": "Synced every 30 minutes for Suslik to read; a short daily summary goes into memory while memory is on for it.",
     "days": null,
     "prefixes": [],
     "namespaces": []

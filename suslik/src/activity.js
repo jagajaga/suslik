@@ -116,10 +116,10 @@ export function toolStep (name, args) {
     }
     case 'process': {
       const action = String(a.action || '').toLowerCase();
-      if (action === 'kill' || action === 'stop') return step('command', 'Stopping a background job');
+      if (action === 'kill' || action === 'stop') return step('command', 'Stopping a background task');
       if (action === 'write' || action === 'send-keys' || action === 'paste') return step('command', 'Answering a running command');
-      if (action === 'list') return step('wait', 'Checking background jobs');
-      return step('wait', 'Checking on a background job');
+      if (action === 'list') return step('wait', 'Checking background tasks');
+      return step('wait', 'Checking on a background task');
     }
     case 'memory_search':
     case 'memory_get':

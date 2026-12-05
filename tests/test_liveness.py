@@ -128,14 +128,14 @@ def test_a_server_that_lists_its_tools_passes_and_its_session_is_closed(mcp):
 
 def test_a_server_that_takes_the_request_and_never_answers_fails_within_the_timeout(mcp):
     s = mcp("hang")
-    assert liveness.probe_mcp(s.url, KEY, 1) == "no answer within the timeout"
+    assert liveness.probe_mcp(s.url, KEY, 1) == "it did not answer in time"
 
 
 def test_a_port_nobody_answers_on_fails(mcp):
     s = mcp("ok")
     url = s.url
     s.close()
-    assert liveness.probe_mcp(url, KEY, 1).startswith("cannot be reached")
+    assert liveness.probe_mcp(url, KEY, 1)== "it cannot be reached"
 
 
 def test_a_server_that_answers_4xx_is_alive_and_never_restarted(mcp):
@@ -151,14 +151,14 @@ def test_the_probe_names_localhost_so_a_rebinding_guard_lets_it_in(mcp):
 
 
 def test_a_server_failing_with_5xx_counts_as_failing(mcp):
-    assert liveness.probe_mcp(mcp("fail").url, KEY, 5) == "HTTP 500"
+    assert liveness.probe_mcp(mcp("fail").url, KEY, 5) == "it answered with a server error"
 
 
 def test_a_backend_that_hangs_behind_a_live_mcp_layer_fails_the_tool_call(mcp):
     s = mcp("toolhang")
     assert liveness.probe_mcp(s.url, KEY, 1) == ""                      # tools/list alone: it looks alive
     assert "tools/call" not in [c[0] for c in s.calls]                   # and no tool is called unless named
-    assert liveness.probe_mcp(s.url, KEY, 1, "get_status") == "no answer within the timeout"
+    assert liveness.probe_mcp(s.url, KEY, 1, "get_status") == "it did not answer in time"
 
 
 def test_a_tool_that_answers_passes_and_its_arguments_are_sent(mcp):
@@ -169,7 +169,7 @@ def test_a_tool_that_answers_passes_and_its_arguments_are_sent(mcp):
 
 def test_a_tool_error_is_an_answer_unless_it_says_it_timed_out(mcp):
     assert liveness.probe_mcp(mcp("toolerror").url, KEY, 5, "get_status") == ""
-    assert liveness.probe_mcp(mcp("tooltimeout").url, KEY, 5, "get_status") == "get_status timed out inside the server"
+    assert liveness.probe_mcp(mcp("tooltimeout").url, KEY, 5, "get_status") == "a test request took too long inside it"
 
 
 def test_a_4xx_is_still_alive_when_a_tool_is_named(mcp):
@@ -208,7 +208,7 @@ def test_a_stopped_or_starting_container_is_never_judged():
     assert liveness.check(t, {"state": "exited", "status": "Exited (0)"}, never) is None
     assert liveness.check(t, {"state": "running", "status": "Up 5s (health: starting)"}, never) is None
     assert liveness.check(t, None, never) is None
-    assert liveness.check(t, {"state": "running", "status": "Up 1h (unhealthy)"}, never) == "Docker reports it unhealthy"
+    assert liveness.check(t, {"state": "running", "status": "Up 1h (unhealthy)"}, never) == "it reports itself unhealthy"
 
 
 # ── the job, end to end with a hanging server ──────────────────────────────────────────────────
@@ -276,7 +276,7 @@ def test_a_hanging_mcp_module_is_restarted_by_the_job(tmp_path, mcp):
     assert docker.restarts() == ["p-demo-mcp-1"]                  # that one container, not the one-off run
     state = json.loads((tmp_path / "liveness.json").read_text())
     assert state["history"][-1]["event"] == "restarted" and state["history"][-1]["service"] == "demo-mcp"
-    assert "no answer within the timeout" in state["history"][-1]["why"] and not told
+    assert "it did not answer in time" in state["history"][-1]["why"] and not told
 
 
 def test_a_healthy_module_is_left_alone(tmp_path, mcp):
@@ -329,7 +329,7 @@ def test_a_module_whose_tool_call_hangs_is_restarted_although_it_lists_its_tools
     docker, told, clock = Docker(), [], [1000.0]
     _passes(tmp_path, m, docker, 3, told.append, clock)
     assert docker.restarts() == ["p-demo-mcp-1"]
-    assert "no answer within the timeout" in json.loads((tmp_path / "liveness.json").read_text())["history"][-1]["why"]
+    assert "it did not answer in time" in json.loads((tmp_path / "liveness.json").read_text())["history"][-1]["why"]
 
 
 def test_without_a_named_tool_the_same_module_is_never_called_nor_restarted(tmp_path, mcp):

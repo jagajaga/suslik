@@ -505,7 +505,7 @@ def test_every_installed_module_is_listed_with_its_own_title_and_whether_it_is_o
     assert linkedin["jobs"] == [{"id": "check", "stop": False}, {"id": "watch", "stop": False}, {"id": "login", "stop": True}]
     assert (broken_row["title"], broken_row["blurb"], broken_row["accepted"]) == ("Broken one", "Mine.", False)
     assert broken_row["why"] and broken_row["containers"] == []
-    assert (gone["wanted"], gone["accepted"], gone["why"]) == (True, False, "there is no gone/module.json in the modules folder")
+    assert (gone["wanted"], gone["accepted"], gone["why"]) == (True, False, "it is not in your modules folder")
     off = om.installed(lambda k, d="": get(k, d), lambda k: [], TAKEN)
     assert [(r["id"], r["wanted"], r["accepted"]) for r in off] == [("broken", False, False), ("linkedin", False, False)]
     assert off[1]["why"] == "" and off[1]["containers"] == ["linkedin-mcp"]       # checked while off too

@@ -483,7 +483,8 @@ export class Files {
       await pipeline(r.body, count, fs.createWriteStream(tmp));
     } catch (e) {
       fs.rmSync(tmp, { force: true });
-      throw new FileError(502, `The bot's file could not be fetched: ${e.message}`);
+      this.log?.(`files: the bot's file: ${e.message}`);
+      throw new FileError(502, "The bot's file could not be fetched. Try again in a minute.");
     }
     if (!got) {
       fs.rmSync(tmp, { force: true });

@@ -3,7 +3,7 @@
   "blurb": "Copies of everything above, encrypted, on the places you choose.",
   "icon": {"sf": "externaldrive.badge.timemachine", "material": "backup"},
   "stores": [
-    {"name": "staging", "what": "The consistent copies a backup takes: the graph's snapshot, the SQLite copies and the feeders' watermarks", "at": "data:backups/staging"},
+    {"name": "staging", "what": "The consistent copies a backup takes: a snapshot of memory, copies of the databases, and how far each import has got", "at": "data:backups/staging"},
     {"name": "keys", "what": "The backup's key and its sign-ins, never inside the backup they unlock", "at": "data:backups/config"},
     {"name": "scratch", "what": "The restore test's scratch", "at": "data:backups/restore-test"},
     {"name": "cache", "what": "The backup's cache", "at": "data:backups/restic-cache"},

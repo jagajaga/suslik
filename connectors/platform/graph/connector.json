@@ -3,7 +3,7 @@
   "blurb": "What the assistant remembers, as one graph.",
   "icon": {"sf": "point.3.connected.trianglepath.dotted", "material": "hub"},
   "memory": {"source": "other", "exact": true,
-             "notes": ["Merging into a source is not offered: moving episodes between namespaces would change what Suslik finds for each chat."]},
+             "notes": ["Merging into a source is not offered: moving this data into a source would change what Suslik finds for each chat."]},
   "stores": [{"name": "memgraph", "what": "The memory graph, copied from a consistent snapshot", "at": "data:memgraph"}],
   "backup": {"stores": ["memgraph"], "consistency": "snapshot", "schedule": "daily",
              "quiesce": {"jobs": ["telegram-incremental", "gmail-incremental", "meetings-incremental", "link-people"],

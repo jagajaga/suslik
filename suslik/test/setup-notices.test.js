@@ -15,7 +15,7 @@ test('graph off for want of a key gives one notice that says how to add one', ()
   assert.equal(n[0].kind, 'setup');
   assert.equal(n[0].priority, 'normal');
   assert.equal(n[0].title, 'Your knowledge graph is off');
-  assert.equal(n[0].body, 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).');
+  assert.equal(n[0].body, 'Long-term memory needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).');
   assert.ok(!/searchable|embed/i.test(n[0].body));
 });
 
@@ -24,7 +24,7 @@ test('graph off on a small machine says it is the memory, not a key', () => {
   assert.equal(n.length, 1);
   assert.equal(n[0].dedupe, 'setup-graph-off');
   assert.equal(n[0].title, 'Your knowledge graph is off');
-  assert.equal(n[0].body, 'This server has too little memory for the graph: its embedder needs 4 GB of memory or more.');
+  assert.equal(n[0].body, 'This server has too little memory to run Suslik\'s long-term memory: it needs 4 GB of memory or more.');
   assert.ok(!n[0].body.includes('./install secret'));
 });
 

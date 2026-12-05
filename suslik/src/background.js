@@ -216,13 +216,19 @@ export class BackgroundTracker {
     const tokens = {};
     for (const [k, f] of [['total', 'totalTokens'], ['output', 'outputTokens']]) if (Number.isFinite(row[f])) tokens[k] = row[f];
     if (Object.keys(tokens).length) item.tokens = { ...item.tokens, ...tokens };
-    if (typeof row.lastRunError === 'string' && row.lastRunError) item.error = shortError(row.lastRunError);
+    if (typeof row.lastRunError === 'string' && row.lastRunError) item.error = this.failedWith(item, row.lastRunError);
     const running = row.status === 'running' || !!row.hasActiveRun || (Array.isArray(row.activeRunIds) && row.activeRunIds.length > 0);
     const status = running ? 'running' : STATUS[row.status];
     if (status) this.rowStatus(item, status, Number(row.endedAt) || null);
     if (fresh) this.statusChanged(item);
     else this.changed(item, { now: true });
     return item;
+  }
+
+  /** The raw error goes to the log; the app shows a plain reason (a model's or a library's words are not his). */
+  failedWith (item, raw) {
+    this.log(`background: ${item.id} failed: ${shortError(raw)}`);
+    return FAILED_REASON;
   }
 
   rowStatus (item, status, endedAt) {
@@ -290,7 +296,7 @@ export class BackgroundTracker {
     } else if (status === 'cancelled') {
       item.error = null;
     } else if (!item.error) {
-      item.error = status === 'failed' ? 'It stopped with an error' : null;
+      item.error = status === 'failed' ? FAILED_REASON : null;
     }
     this.statusChanged(item);
   }
@@ -327,7 +333,7 @@ export class BackgroundTracker {
         const files = this.filesOf(p.message, item.userId) || [];
         if (files.length) item.lastFiles = files;
       } else if (p.state === 'error' && p.errorMessage) {
-        item.error = shortError(p.errorMessage);
+        item.error = this.failedWith(item, p.errorMessage);
       }
     }
     return true;
@@ -640,6 +646,8 @@ function mergeFiles (attached, written) {
 }
 
 /** One line of why it failed, without paths, keys or URLs. */
+const FAILED_REASON = 'It stopped with an error. Ask the assistant what went wrong, or try again.';
+
 function shortError (text) {
   const line = String(text || '').replace(/\\(.)/g, '$1').split(/\n| \| /)[0];
   return sanitizeLabel(line, 120) || 'It stopped with an error';

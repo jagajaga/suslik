@@ -426,9 +426,9 @@ export class Secrets {
     if (out.state === 'done' && !out.ok && out.code === 'stale') throw new SecretsError(409, 'stale', out.message);
     if (out.state !== 'done' || out.ok) {
       const what = op.say(p.args);
-      const when = new Date(this.now()).toISOString().slice(0, 16).replace('T', ' ');
+      // no clock time in the sentence: the Inbox item carries when it came, for the app to show in his zone
       await this.tell(device, `🔐 ${what}`,
-        `${what} from ${device.name} (device ${device.id}, key ${keyId(b.key)}) at ${when} UTC${out.state === 'done' ? '' : ' (waiting for the server)'}.\n\n` +
+        `${what} from ${device.name} (device ${device.id}, key ${keyId(b.key)})${out.state === 'done' ? '' : ', waiting for the server'}.\n\n` +
         `Not you? Sign that device out in Settings → Devices, then ${this.forget(keyId(b.key))}.`,
         `secrets:${p.id}`);
     }

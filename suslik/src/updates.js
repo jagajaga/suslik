@@ -3,7 +3,8 @@
 // Settings ▸ Updates in the apps: the release this server runs, the newest one, what changed in between (the
 // change log people read, scripts/changelog.py), when it last checked, and the newest app builds this server offers.
 // The server part comes from the stack's connector (scripts/updates_view.py through suslik-connect); the app builds
-// from the files CI publishes here (/app/version.json, /app/mac/builds.json). Read only. Contract: docs/API.md "Updates".
+// from the apps' GitHub releases this server checks and keeps in /app/ (src/app-releases.js writes version.json,
+// mac/builds.json and, when a check fails, problems.json). Read only. Contract: docs/API.md "Updates".
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConnectError } from './connect.js';
@@ -77,13 +78,6 @@ function readJson (file) {
 const NOTES_FILE = 'notes.json';
 const NOTES_KEPT = 10;
 
-/** The `notes` query parameter of a publish (a JSON array of the `Changelog:` lines of the build), cut to size;
- *  [] when absent or not that. A publish never fails over its notes. */
-export function parseNotes (raw) {
-  if (typeof raw !== 'string' || !raw) return [];
-  try { return lines(JSON.parse(raw)); } catch { return []; }
-}
-
 /** Keeps what each published app build brought, newest first, for Settings ▸ Updates (the installed and the offered
  *  version). `app` is 'android' or 'mac'. */
 export function recordAppNotes (appDir, app, { version, build = null, notes = [] }) {
@@ -106,19 +100,33 @@ function appReleases (all, app) {
   }));
 }
 
-/** The newest builds of each app this server offers (published by the apps' CI) with what the recent ones brought,
- *  or null per app. */
+export const APP_PROBLEMS_FILE = 'problems.json';
+const APP_PROBLEMS = new Set(['check_failed']);
+
+/** Why each app's builds may be old or missing ({android, mac}: 'check_failed' while the last check of its GitHub
+ *  releases failed, else null). src/app-releases.js writes it; the raw error stays in the server's log. */
+export function appProblems (appDir) {
+  const all = (appDir && readJson(path.join(appDir, APP_PROBLEMS_FILE))) || {};
+  const one = (x) => (x && APP_PROBLEMS.has(x.problem) ? x.problem : null);
+  return { android: one(all.android), mac: one(all.mac) };
+}
+
+/** The newest builds of each app this server offers (taken from the apps' GitHub releases) with what the recent ones
+ *  brought, or null per app; `problem` says why one may be old (appProblems). */
 export function appBuilds (appDir) {
   const a = appDir ? readJson(path.join(appDir, 'version.json')) : null;
   const macs = appDir ? readJson(path.join(appDir, 'mac', 'builds.json')) : null;
   const m = Array.isArray(macs) && macs.length ? macs[0] : null;
   const notes = appDir ? readJson(path.join(appDir, NOTES_FILE)) : null;
   const iso = (d) => { const t = Date.parse(d); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
+  const problem = appProblems(appDir);
   return {
     android: a && a.versionName
-      ? { version: text(a.versionName, 40), publishedAt: iso(a.publishedAt), releases: appReleases(notes, 'android') } : null,
+      ? { version: text(a.versionName, 40), publishedAt: iso(a.publishedAt), releases: appReleases(notes, 'android'), problem: problem.android }
+      : null,
     mac: m && m.version
-      ? { version: text(m.version, 40), build: Number(m.build) || null, publishedAt: iso(m.pubDate), releases: appReleases(notes, 'mac') }
+      ? { version: text(m.version, 40), build: Number(m.build) || null, publishedAt: iso(m.pubDate), releases: appReleases(notes, 'mac'),
+          problem: problem.mac }
       : null,
   };
 }
@@ -129,15 +137,19 @@ export function registerUpdates (api, { connect, appDir, bridge = null }) {
     reply.header('cache-control', 'no-store');
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner sees updates', code: 'owner_only' });
     let server = null;
+    // why `server` is null: this server does not report updates (no connector, or an older one: 404), or it does but
+    // did not answer now (anything else). The two read differently in the apps.
+    let serverProblem = connect?.enabled ? null : 'not_reported';
     if (connect?.enabled) {
       try {
         server = shapeServer(await connect.client.call('GET', '/v1/updates'));
       } catch (e) {
         if (!(e instanceof ConnectError)) throw e;
-        server = null;    // an older connector (404) or none answering: the apps say the server does not report it
+        server = null;
+        serverProblem = e.status === 404 ? 'not_reported' : 'unreachable';
       }
     }
-    return { server, apps: appBuilds(appDir) };
+    return { server, serverProblem, apps: appBuilds(appDir), appProblems: appProblems(appDir) };
   });
 
   // The owner's answer to a local change that holds an update back (docs/UPDATES.md "Your own changes"): update without

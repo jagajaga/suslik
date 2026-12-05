@@ -13,8 +13,12 @@ const STATES = new Set(['waiting', 'importing', 'paused', 'stalled', 'done', 'of
 export const NOTHING = Object.freeze({
   state: 'waiting', ai: null, cap: null, sources: [], episodes: { total: 0, done: 0, left: 0 },
   estimate: { seconds: null, usd: null }, spent: null, paused_until: null, paused_reason: null, stalled_since: null,
-  last_episode_at: null, next_run: null, continuous: false, live: null, updated: null,
+  last_episode_at: null, next_run: null, continuous: false, live: null, updated: null, problem: null,
 });
+
+/** Why there is nothing to show (`problem`, null when the counts are real): this server does not import
+ *  (`not_set_up`), the host has not counted yet (`not_counted_yet`), or its answer cannot be read (`unreadable`). */
+export const PROBLEMS = Object.freeze(['not_set_up', 'not_counted_yet', 'unreadable']);
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
@@ -37,8 +41,8 @@ function liveView (raw) {
 }
 
 /** The status file's JSON, checked field by field (anything odd is dropped), as of `nowS` (unix seconds). */
-export function memoryImportView (raw, nowS) {
-  if (!raw || typeof raw !== 'object' || !STATES.has(raw.state)) return { ...NOTHING };
+export function memoryImportView (raw, nowS, problem = null) {
+  if (!raw || typeof raw !== 'object' || !STATES.has(raw.state)) return { ...NOTHING, problem: problem || 'unreadable' };
   const sources = Array.isArray(raw.sources)
     ? raw.sources.filter((s) => s && typeof s.id === 'string' && /^[a-z]{1,20}$/.test(s.id))
       .map((s) => ({ id: s.id, total: count(s.total), done: Math.min(count(s.done), count(s.total)) }))
@@ -70,6 +74,7 @@ export function memoryImportView (raw, nowS) {
     continuous: raw.continuous === true && raw.state !== 'done' && raw.state !== 'off',
     live: liveView(raw.live),
     updated: num(raw.updated),
+    problem: null,
   };
   // A pause whose time has come is over: the feeders go on at that run, before the host writes the file again.
   if (out.state === 'paused' && (out.paused_until === null || out.paused_until <= nowS)) out.state = 'importing';
@@ -155,10 +160,11 @@ export class MemoryImport {
 
   view () {
     let raw = null;
+    let problem = this.file ? null : 'not_set_up';
     if (this.file) {
-      try { raw = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { raw = null; }
+      try { raw = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch (e) { problem = e?.code === 'ENOENT' ? 'not_counted_yet' : 'unreadable'; }
     }
-    return memoryImportView(raw, Math.floor(this.clock() / 1000));
+    return memoryImportView(raw, Math.floor(this.clock() / 1000), problem);
   }
 }
 

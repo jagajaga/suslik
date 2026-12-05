@@ -61,7 +61,7 @@ below):
   extension `oauth2` link can't be read again. Never start a sign-in automatically.
 
 Apps put a fresh key on every queued action and send the same key on every retry of that action. Keys are per account:
-the same value from another account is its own key. Sign-in, pairing and CI publishing (no account) ignore the header.
+the same value from another account is its own key. Sign-in and pairing (no account) ignore the header.
 Messages keep their own `clientId` (`POST /api/v1/chats/:id/messages`), which also makes a resend safe; a key there
 works as well.
 
@@ -455,8 +455,8 @@ name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unrea
 | `GET /api/v1/graphs/path` | `to` (required), `from` (default: him), `limit` 5–80 (30) | `from` pinned left, `to` right; the chats/groups/meetings they share (`kind: place`), mutual contacts on strong ties (`flags: ["mutual"]`), else the shortest chain of strong ties (`flags: ["chain"]`); `summary {direct (strong only), places, mutual, mutualTotal, chain, directEvidence, alsoMentioned [{id, name, link, evidence}], alsoMentionedTotal}` |
 | `GET /api/v1/graphs/meetings` | `days` 7–730 (60), `limit` 10–80 (60) | The latest meetings (at most 24) and the people/topics named in two or more of them; meeting `link` = `suslik://meeting/<recording id>` when known. Plus `threads` (storylines: `{id, title, topics, people [{id, name, link, count}], meetings [Meeting]}`, newest activity first) and `loose` (meetings in none); Meeting `{id, title, date, time?, link?, recordingId?, people [p_…], topics}` |
 | `GET /api/v1/graphs/pulse` | `months` 3–24 (12), `limit` 1–50 (15) | Lists, not a graph: `fading`, `rising`, `lately`, `top`, each `{id, name, link, months: [active days per month], recentPerMonth, beforePerMonth, lately, last, first, sources {telegram, email, meetings}, why?}`; `months` labels; `asOf` = newest data per source |
-| `GET /api/v1/graphs/health` | | `totals`, `sources [{id, label, namespaces, episodes, newest, lastWrite, ageDays, dataAgeDays, expectEveryDays, written24h, written7d, status ok\|stale\|manual\|off}]` (off: its module, e.g. a history import, is not turned on; never a warning), `dates`, `registry`, `network`, `warnings [{level, source, text}]` |
-| `GET /api/v1/graphs/issues` | `kind` = `all` or a comma list of `stale_source, junk_person, duplicate, unnamed_group, stray_namespace, bad_date`; `limit` 1–200 (50) | `{ counts, items: [{id, kind, severity high\|medium\|low, title, detail, subject, actions, score}], truncated }`. An action is `{kind, label, available, method?, path?, body?, input?, why?}`: `open`, `rename`, `merge`, `different`, `not_person` (POST `…/people/<p_…>/not-person` with `{what: bot\|channel\|group\|junk}`, what the record looks like: one tap takes it out of his people, the graphs and this list for good) and `ask` |
+| `GET /api/v1/graphs/health` | | `totals`, `sources [{id, label, namespaces, episodes, newest, lastWrite, ageDays, dataAgeDays, expectEveryDays, written24h, written7d, status ok\|stale\|manual\|off}]` (off: its module, e.g. a history import, is not turned on; never a warning), `dates`, `registry`, `network`, `warnings [{level, source, text, newestAt?, lastImportAt?, exportAt?}]`; `catalog [{…, newestAt, oldestAt}]` (epochs: the text and `note` never hold a date or a clock time, an app shows these in its own zone) |
+| `GET /api/v1/graphs/issues` | `kind` = `all` or a comma list of `stale_source, junk_person, duplicate, unnamed_group, stray_namespace, bad_date`; `limit` 1–200 (50) | `{ counts, items: [{id, kind, severity high\|medium\|low, title, detail, subject, actions, score}], truncated }` (`title` and `detail` hold no date: `subject` carries `newestAt`, `lastImportAt`, `exportAt` or `lastAt` as epochs). An action is `{kind, label, available, method?, path?, body?, input?, why?}`: `open`, `rename`, `merge`, `different`, `not_person` (POST `…/people/<p_…>/not-person` with `{what: bot\|channel\|group\|junk}`, what the record looks like: one tap takes it out of his people, the graphs and this list for good) and `ask` |
 
 Graph answers (network, person, path, meetings) share one shape:
 
@@ -465,7 +465,7 @@ Graph answers (network, person, path, meetings) share one shape:
 Node { id, kind: you|person|place|meeting|topic, label (≤24 chars), name (full), group (colour slot 0–7, -1 grey),
        weight 0..1, subtitle?, detail?, link? (suslik://person/<p_…> | suslik://meeting/<id>), focus?, pin? [x, y] in -1..1,
        flags? [bridge|mutual|chain|indirect], place? {ns, kind: chat|email|group|meetings|assistant|other, name|null, person?},
-       meta? {circle, ties, betweenness, meetings, date, recordingId} }
+       meta? {circle, ties, betweenness, meetings, date, at (epoch), recordingId} }   // a meeting's label is its title, never a date
 Edge { source, target (node ids), weight 0..1 (log-scaled to the strongest), kinds? [fact|mention|group|meeting|…],
        detail? (English), evidence? [Evidence], strength? strong|weak }
 Evidence { kind: dm|email|group|attended|org (strong) | meeting|fact|mention (weak), strength: strong|weak, count,
@@ -493,7 +493,9 @@ Owner only (another account: 403). `GET /api/v1/memory-import`: how far the serv
 (Telegram, WhatsApp, mail) into the graph, what is left, the time and cost at his cap, and any pause. The host writes
 it (`scripts/memory_import.py`, every 15 min and after each feeder pass) to `SUSLIK_MEMORY_IMPORT_DIR/status.json`;
 the gateway serves it field by field (`src/memory-import.js`), turning a pause whose `paused_until` has passed back
-into `importing`. No file: `{ state: "waiting", sources: [], … }` (nothing to show).
+into `importing`. No file: `{ state: "waiting", sources: [], … }` (nothing to show) with `problem` saying why:
+`"not_set_up"` (this server does not import), `"not_counted_yet"` (the host has not written it yet) or `"unreadable"`;
+`problem` is null whenever the counts are real.
 
 ```json
 {"state": "waiting" | "importing" | "paused" | "stalled" | "done" | "off", "ai": "api-key" | "subscription" | null,
@@ -907,7 +909,8 @@ Connection = {
   history: { state: "off" | "connecting" | "importing" | "done" | "failed", message, at, outcome: Outcome | null } | null }
                                            // telegram, whatsapp: the history import. Off until he opts in (connecting it);
                                            // the first import then starts at once, and new messages follow daily.
-                                           // message: a few words for a row's second line ("Not imported", "Importing")
+                                           // message: a few words for a row's second line ("Not imported", "Importing",
+                                           // done: "Backed up; new messages are backed up every day", failed: why)
                                            // outcome: the first import's, once it started here. Its done means the
                                            // history is backed up on this server ({count: 1, unit: "backup made"});
                                            // memory takes it from there on its own schedule
@@ -1003,7 +1006,7 @@ Errors are `{ error, code, … }`:
 
 Every successful connection, and every module switched, puts a notification in the inbox (kind `security`,
 "Telegram account connected", "Tailscale switched on"): never with a value. A finished first history import puts one
-more (kind `setup`, "Your Telegram history is imported").
+more (kind `setup`, "Your Telegram history is backed up").
 
 ### More connectors (Settings ▸ Connections ▸ More Connectors, and setup's "Add a connector")
 
@@ -1077,7 +1080,7 @@ Connector (additions) = {
   auth: [{ kind: "token" | "oauth2" | "form" | "none", label, field?: { name: "token", label, secret: true, placeholder, pattern, hint }, steps?: [text] }],
   on: bool,                                       // running (a connector that fetches)
   memory: { on, episodes, ready },                // whether its memory import is on, how many episodes, how many wait
-  lastRun: { at, ok, message } | null,
+  lastRun: { at, ok, message, reason?, job? } | null,   // one of his own modules: reason (when not ok) is the plain why, job which of its tasks
   started: Outcome | null,                        // the run the server started itself (after approve, on, an update): count in items
   needsSignin: bool,                              // its sign-in ran out: sign in again
   restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
@@ -1318,7 +1321,12 @@ server runs, the newest published one, what changed in between, when it last loo
 offers. Read only: nothing here updates anything.
 
 ```
-GET /api/v1/updates → { server: Server | null, apps: { android: AppBuild | null, mac: AppBuild | null } }
+GET /api/v1/updates → { server: Server | null, serverProblem: null | "not_reported" | "unreachable",
+  apps: { android: AppBuild | null, mac: AppBuild | null }, appProblems: { android: Problem, mac: Problem } }
+// serverProblem: why server is null. not_reported: this server does not report updates (no connector, or an older
+// one); unreachable: it does, but did not answer now (say "can't check right now", not "doesn't report updates").
+// Problem: null | "check_failed": the last check of that app's GitHub releases failed, so its build may be old (the
+// reason is in the server's log). Also in AppBuild.problem when there is a build.
 Server = { running: "v1.2.0" | "untagged",      // the release the checkout is at, read live (right just after an update)
   commit: "6e67cf4" | null,                     // its commit: always a public one (local changes are never commits)
   latest: "v1.3.0" | null,                      // the newest published release; null before the first check or release
@@ -1346,7 +1354,7 @@ POST /api/v1/updates/local/<id> { action: "drop" | "rework" }   (owner only)
                         proposal is approved like any other (self-admin), then used at the update
   404 not_found, 409 not_blocked (only the change that holds an update back), 400 bad_action, 403 owner_only
 Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }
-AppBuild = { version, build?: int, publishedAt: iso | null,   // from /app/version.json and /app/mac/builds.json
+AppBuild = { version, build?: int, publishedAt: iso | null, problem: Problem,   // from /app/version.json and /app/mac/builds.json
   releases: [{ version, build: int | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
                                                 // what each published build brought (the installed and the offered one)
 ```

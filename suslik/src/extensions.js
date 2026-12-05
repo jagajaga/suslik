@@ -172,9 +172,9 @@ const plainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 /** {name: text} of what a sign-in is given; refused here when it is not that. */
 function checkValues (v, what = 'values') {
   if (v === undefined) return undefined;
-  if (!plainObject(v)) throw new ConnectError(400, 'bad_request', `${what} is an object of texts`);
+  if (!plainObject(v)) throw new ConnectError(400, 'bad_request', 'Each value is sent as text');
   for (const [k, x] of Object.entries(v)) {
-    if (!FIELD.test(k) || typeof x !== 'string' || x.length > VALUE_MAX) throw new ConnectError(400, 'bad_request', `${k} is text`);
+    if (!FIELD.test(k) || typeof x !== 'string' || x.length > VALUE_MAX) throw new ConnectError(400, 'bad_request', 'Each value is sent as text');
   }
   return { ...v };
 }
@@ -187,12 +187,12 @@ function checkChange (b) {
   if (plainObject(body.memory) && typeof body.memory.on === 'boolean') return { memory: { on: body.memory.on } };
   if (plainObject(body.settings) && Object.keys(body.settings).length) {
     for (const [k, v] of Object.entries(body.settings)) {
-      if (!KEY.test(k) || typeof v !== 'string' || v.length > 500) throw new ConnectError(400, 'bad_request', 'settings is {KEY: text}');
+      if (!KEY.test(k) || typeof v !== 'string' || v.length > 500) throw new ConnectError(400, 'bad_request', 'Each setting is sent as text');
     }
     return { settings: { ...body.settings } };
   }
   if (plainObject(body.backup)) return { backup: { ...body.backup } };
-  throw new ConnectError(400, 'bad_request', 'send {"on": true|false}, {"memory": {"on": true|false}}, {"settings": {KEY: text}} or {"backup": {…}}');
+  throw new ConnectError(400, 'bad_request', 'Say what to change: on or off, memory, settings or backup');
 }
 
 const id = (v) => {
@@ -224,8 +224,8 @@ export class Extensions {
   async signin (cid, body, device) {
     id(cid);
     const b = plainObject(body) ? body : {};
-    if (typeof b.way !== 'string' || !KINDS.has(b.way)) throw new ConnectError(400, 'bad_request', 'way is one of the extension\'s ways in');
-    if (b.label !== undefined && (typeof b.label !== 'string' || (b.label && !LABEL.test(b.label)))) throw new ConnectError(400, 'bad_value', 'label: a-z, 0-9 and _, starting with a letter');
+    if (typeof b.way !== 'string' || !KINDS.has(b.way)) throw new ConnectError(400, 'bad_request', 'Choose one of its ways to sign in');
+    if (b.label !== undefined && (typeof b.label !== 'string' || (b.label && !LABEL.test(b.label)))) throw new ConnectError(400, 'bad_value', 'A name for the account uses small letters, digits and _, and starts with a letter');
     const values = checkValues(b.values);
     const out = { way: b.way, ...(b.label ? { label: b.label } : {}), ...(values ? { values } : {}) };
     if (b.way === 'oauth2') {
@@ -249,7 +249,7 @@ export class Extensions {
   async input (cid, body) {
     id(cid);
     const values = checkValues(plainObject(body) ? body.values : undefined);
-    if (!values) throw new ConnectError(400, 'bad_request', 'values is what the sign-in waits for');
+    if (!values) throw new ConnectError(400, 'bad_request', 'Send what the sign-in asks for');
     this.log(`extensions: ${cid} sign-in input`);
     return shapeExtension(await this.client.call('POST', `/v1/ext/${id(cid)}/signin/input`, { values }, { timeoutMs: SLOW_MS }));
   }

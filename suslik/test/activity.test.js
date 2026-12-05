@@ -30,7 +30,7 @@ test('known tools read naturally', () => {
   assert.deepEqual(toolStep('browser', { action: 'open', targetUrl: 'https://news.ycombinator.com/item?id=1' }), { kind: 'browse', label: 'Browsing news.ycombinator.com' });
   assert.deepEqual(toolStep('sessions_spawn', { label: 'research', task: 'a long private brief' }), { kind: 'agent', label: 'Starting a helper: Research' });
   assert.deepEqual(toolStep('sessions_yield', {}), { kind: 'wait', label: 'Waiting for results' });
-  assert.deepEqual(toolStep('process', { action: 'poll', sessionId: 'abc' }), { kind: 'wait', label: 'Checking on a background job' });
+  assert.deepEqual(toolStep('process', { action: 'poll', sessionId: 'abc' }), { kind: 'wait', label: 'Checking on a background task' });
   assert.deepEqual(toolStep('graph-tools__ask', { question: 'who is Bryan' }), { kind: 'memory', label: 'Searching memory for “who is Bryan”' });
   assert.deepEqual(toolStep('some_new_tool', {}), { kind: 'tool', label: 'Using some new tool' });
   for (const name of ['exec', 'read', 'process', 'web_search', 'sessions_spawn', 'x']) assert.ok(KINDS.includes(toolStep(name, {}).kind));

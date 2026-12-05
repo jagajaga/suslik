@@ -147,7 +147,7 @@ export async function claudeMessages (fetchImpl, ai = {}, body, { timeoutMs = 60
       }
       if (cred.via === 'subscription' && ownerOnly && (e.status === 401 || e.status === 429)) {
         log(`${label}: subscription refused (HTTP ${e.status}); no API key fallback for user ${userId ?? 'unknown'}`);
-        throw new AiError(`Claude subscription refused (HTTP ${e.status}); the API key is only for the owner's account`, { status: e.status });
+        throw new AiError('Your Claude subscription refused this, and the API key is only for the owner\'s account', { status: e.status });
       }
       throw e;
     }

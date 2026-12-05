@@ -222,7 +222,7 @@ export class Graphs {
       r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (e) {
       this.log(`graphs: ${view}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
-      throw new GraphsError(503, 'The graph is not reachable right now');
+      throw new GraphsError(503, 'Memory is not reachable right now. Try again in a minute.');
     }
     const body = await r.json().catch(() => null);
     this.log(`graphs: ${view} ${r.status} ms=${this.now() - t0}`);
@@ -231,7 +231,9 @@ export class Graphs {
       const { error, ...extra } = body;
       throw new GraphsError(r.status, String(error), extra);
     }
-    throw new GraphsError(502, body?.error ? `Graph: ${body.error}` : `Graph: answer ${r.status}`);
+    // its own words and code stay in the log (above); the app gets a plain reason
+    if (body?.error) this.log(`graphs: ${view}: ${String(body.error).slice(0, 300)}`);
+    throw new GraphsError(502, 'Memory could not answer right now. Try again in a minute.');
   }
 }
 

@@ -2,8 +2,8 @@
 
 // What a first run leaves off, said once in the Inbox at start-up so nothing is half-working in silence.
 
-export const GRAPH_SMALL_MACHINE = 'This server has too little memory for the graph: its embedder needs 4 GB of memory or more.';
-export const GRAPH_NO_KEY = 'The graph needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
+export const GRAPH_SMALL_MACHINE = 'This server has too little memory to run Suslik\'s long-term memory: it needs 4 GB of memory or more.';
+export const GRAPH_NO_KEY = 'Long-term memory needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
 
 // The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on.
 export const FEATURE_NAMES = {

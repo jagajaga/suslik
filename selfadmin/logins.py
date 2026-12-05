@@ -213,7 +213,7 @@ def owner_message(name: str, rec: dict, ev: dict) -> str:
         f"Amount (the assistant's words): {a['amount']} {a['currency']}; printed on the page: {seen}",
         f"Amounts on the page: {', '.join(ev.get('amounts', [])[:8]) or 'none found'}",
         f"Why (not verified): “{rec.get('reason', '')[:200]}”",
-        f"Needs your code every time. Expires {time.strftime('%H:%M', time.localtime(rec['expires']))}. Id {rec['id'][:8]}.",
+        f"Needs your code every time. {approval.expires_in(rec['expires'])}. Id {rec['id'][:8]}.",
     ])
 
 

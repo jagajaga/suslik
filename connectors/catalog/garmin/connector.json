@@ -11,7 +11,7 @@
   "adapter": "adapter",
   "adapterModules": ["garmin_monitor"],
   "icon": {"sf": "heart.text.square", "material": "monitor_heart"},
-  "memory": {"source": "garmin", "how": "Synced every 30 minutes for Suslik to read; not fed into the graph.", "listed": "named",
+  "memory": {"source": "garmin", "how": "Synced every 30 minutes for Suslik to read; a short daily summary goes into memory while memory is on for it.", "listed": "named",
              "notes": ["Suslik reads your health numbers directly; memory gets one short daily summary, and only once you turn this on."],
              "unfed": ["Not fed into memory: Suslik reads health numbers directly."]},
   "legacy": {"systemd": "garmin-sync"},

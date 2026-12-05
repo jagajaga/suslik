@@ -212,7 +212,7 @@ def summary(defn: dict, transform: str | None = None) -> dict:
     title = defn.get("title", "")
     fetches = _once([f"Reads from {host_of(f['url'])}" for f in defn.get("fetch", [])])
     hosts = sorted({host_of(f["url"]) for f in defn.get("fetch", [])} or defn.get("domains", []))
-    stores = ["Each item becomes a memory episode" for _ in defn.get("episodes", [])]
+    stores = ["Each item it fetches is kept in memory" for _ in defn.get("episodes", [])]
     stores += [f"A {f['every']}ly summary" for f in defn.get("facts", [])]
     needs = []
     for a in defn.get("auth", []):
@@ -852,25 +852,31 @@ class Registry:
         if not m["wanted"]:
             return "off", f"Off · {mine}", None
         if not m["accepted"]:
-            return "failed", f"Not started: {m['why'] or 'its module.json is refused'}", None
+            return "failed", f"Not started: {m['why'] or 'its description could not be read'}", None
         runs = {j["id"]: self._job_state(m["id"], j["id"]) for j in m["jobs"]}
         ended = [(int(st["last_end"]), jid, st) for jid, st in runs.items()
                  if st and isinstance(st.get("last_end"), (int, float))]
         last = None
         if ended:
             at, jid, st = max(ended, key=lambda x: x[0])
-            last = {"at": at, "ok": st.get("result") == "success", "message": f"{jid} job " + ("ok" if st.get("result") == "success" else str(st.get("result") or "unknown"))}
+            ok = st.get("result") == "success"
+            # plain words for the app; which of its scheduled tasks it was stays a field, not part of the sentence
+            why = None if ok else ("It took too long and was stopped" if st.get("result") == "timeout" else "It did not finish")
+            last = {"at": at, "ok": ok, "job": jid, "reason": why,
+                    "message": "The last run went well" if ok else f"The last run failed: {why[0].lower()}{why[1:]}"}
         stopping = [j["id"] for j in m["jobs"] if j["stop"] and (runs.get(j["id"]) or {}).get("running") is True]
         if seen is None:
             return "unavailable", "Its state can't be read right now.", last
         for name in m["containers"]:
             state, status = seen.get((m["id"], name), ("missing", ""))
             if state != "running" and stopping:
-                return "waiting", f"Its {stopping[0]} job is running; it is back in a few minutes", last
+                return "waiting", "It is busy with a scheduled task and is back in a few minutes", last
             if state != "running":
-                return "failed", f"Not running: its container {name} is {state}", last
+                return "failed", ("Not running: part of it was never started" if state == "missing"
+                                  else "Not running: part of it keeps restarting" if state == "restarting"
+                                  else "Not running: part of it has stopped"), last
             if "(unhealthy)" in status:
-                return "failed", f"Its container {name} is unhealthy", last
+                return "failed", "Part of it runs but does not answer properly", last
         live = self._liveness()
         for name in m["containers"]:
             rec = live.get(name)
@@ -879,11 +885,12 @@ class Registry:
                                   "ask the assistant to restart it."), last
         failed = [(jid, st.get("result")) for jid, st in runs.items() if st and st.get("last_end") and st.get("result") != "success"]
         if failed:
-            return "failed", f"Its {failed[0][0]} job did not succeed ({failed[0][1] or 'no result'})", last
+            return "failed", ("Its last scheduled task took too long and was stopped" if failed[0][1] == "timeout"
+                              else "Its last scheduled task failed"), last
         relogin = engine_out.read_json(Path(m["state"]) / "relogin.json", {}) if m.get("state") else {}
         fail = relogin.get("last_fail") if isinstance(relogin, dict) else None
         if isinstance(fail, (int, float)) and not isinstance(fail, bool) and 0 <= self.clock() - fail < RELOGIN_WAIT_S:
-            return "failed", f"{m['title'][:60]} signed you out and signing in again failed: sign in by hand, as its README says", last
+            return "failed", f"{m['title'][:60]} signed you out and signing in again failed: sign in again yourself, as its instructions say", last
         return "connected", f"Running · {mine}", last
 
     # -- registry.json

@@ -171,7 +171,7 @@ def test_the_summary_of_the_open_meteo_example_is_exactly_these_lines(parts):
     got = parts.reg.propose(WEATHER, None, "owner")
     s = parts.reg.proposal(got["id"])["summary"]
     assert s == {"fetches": ["Reads from api.open-meteo.com"], "domains": ["api.open-meteo.com"], "every": "Every 6 hours",
-                 "stores": ["Each item becomes a memory episode"], "needs": [], "script": None}
+                 "stores": ["Each item it fetches is kept in memory"], "needs": [], "script": None}
 
 
 def test_the_summary_comes_from_structure_not_from_what_the_author_wrote(parts):
@@ -183,7 +183,7 @@ def test_the_summary_comes_from_structure_not_from_what_the_author_wrote(parts):
     assert s["fetches"] == ["Reads from api.example.com", "Reads from sleep.example.com"]
     assert s["domains"] == ["api.example.com", "sleep.example.com"]
     assert s["every"] == "Every 30 minutes"
-    assert s["stores"] == ["Each item becomes a memory episode", "A weekly summary"]
+    assert s["stores"] == ["Each item it fetches is kept in memory", "A weekly summary"]
     assert s["needs"] == [{"kind": "token", "label": "Your Scale token (sent to api.example.com, sleep.example.com)"}]
     assert s["script"] == {"lines": 4}
     assert "honest" not in json.dumps(s)
@@ -848,11 +848,11 @@ def test_a_refused_or_missing_module_he_switched_on_has_failed_and_says_why(part
 
 
 @pytest.mark.parametrize("seen, state, detail", [
-    ({}, "failed", "Not running: its container linkedin-mcp is missing"),
-    ({("linkedin", "linkedin-mcp"): ("exited", "Exited (1) 2 minutes ago")}, "failed", "Not running: its container linkedin-mcp is exited"),
-    ({("linkedin", "linkedin-mcp"): ("running", "Up 1 hour (unhealthy)")}, "failed", "Its container linkedin-mcp is unhealthy"),
+    ({}, "failed", "Not running: part of it was never started"),
+    ({("linkedin", "linkedin-mcp"): ("exited", "Exited (1) 2 minutes ago")}, "failed", "Not running: part of it has stopped"),
+    ({("linkedin", "linkedin-mcp"): ("running", "Up 1 hour (unhealthy)")}, "failed", "Part of it runs but does not answer properly"),
     ({("linkedin", "linkedin-mcp"): ("running", "Up 1 hour (healthy)")}, "connected", "Running · installed by you"),
-    ({("other", "linkedin-mcp"): ("running", "Up 1 hour")}, "failed", "Not running: its container linkedin-mcp is missing"),
+    ({("other", "linkedin-mcp"): ("running", "Up 1 hour")}, "failed", "Not running: part of it was never started"),
     (None, "unavailable", "Its state can't be read right now."),
 ])
 def test_an_owner_modules_health_is_its_containers(parts, seen, state, detail):
@@ -864,18 +864,19 @@ def test_an_owner_modules_health_is_its_containers(parts, seen, state, detail):
 def test_its_last_run_is_its_latest_job_and_a_failed_job_fails_it(parts):
     job_state(parts, "check", last_start=1_799_999_000.0, last_end=1_799_999_017.5, result="success", running=False)
     reg, _ = owner_reg(parts, [module()], RUNNING)
-    assert owner_row(reg)["lastRun"] == {"at": 1_799_999_017, "ok": True, "message": "check job ok"}
+    assert owner_row(reg)["lastRun"] == {"at": 1_799_999_017, "ok": True, "job": "check", "reason": None, "message": "The last run went well"}
     job_state(parts, "login", last_start=1_799_999_500.0, last_end=1_799_999_600.0, result="timeout", running=False)
     row = owner_row(reg)
-    assert row["lastRun"] == {"at": 1_799_999_600, "ok": False, "message": "login job timeout"}
-    assert (row["state"], row["detail"]) == ("failed", "Its login job did not succeed (timeout)")
+    assert row["lastRun"] == {"at": 1_799_999_600, "ok": False, "job": "login", "reason": "It took too long and was stopped",
+                              "message": "The last run failed: it took too long and was stopped"}
+    assert (row["state"], row["detail"]) == ("failed", "Its last scheduled task took too long and was stopped")
 
 
 def test_while_a_job_that_stops_its_container_runs_it_is_waiting_not_failed(parts):
     job_state(parts, "login", last_start=1_799_999_900.0, running=True)
     reg, _ = owner_reg(parts, [module()], {("linkedin", "linkedin-mcp"): ("exited", "Exited (0) 1 minute ago")})
     row = owner_row(reg)
-    assert (row["state"], row["detail"]) == ("waiting", "Its login job is running; it is back in a few minutes")
+    assert (row["state"], row["detail"]) == ("waiting", "It is busy with a scheduled task and is back in a few minutes")
 
 
 def test_a_failed_sign_in_waits_for_him_for_twelve_hours(parts, tmp_path):

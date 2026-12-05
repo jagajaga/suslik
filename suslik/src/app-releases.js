@@ -20,7 +20,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { MAC_KEEP, ZIP_NAME, renderAppcast } from './mac-updates.js';
-import { recordAppNotes } from './updates.js';
+import { APP_PROBLEMS_FILE, recordAppNotes } from './updates.js';
 
 const MAX_META = 64 * 1024;
 const MAX_APK = 512 * 1024 * 1024;
@@ -223,6 +223,24 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     return fresh.length ? `published ${fresh.map((b) => `${b.version} (${b.build})`).join(', ')}` : 'up to date';
   }
 
+  /** Keeps why an app's builds may be old for Settings ▸ Updates (`apps.<app>.problem`): set while its last check
+   *  failed, cleared by the next one that works. The error itself stays in the log. */
+  function noteProblem (app, failed) {
+    const file = path.join(config.appDir, APP_PROBLEMS_FILE);
+    const all = readJson(file) || {};
+    if (!failed && !all[app]) return;
+    if (failed) all[app] = { problem: 'check_failed', at: Math.floor(Date.now() / 1000) };
+    else delete all[app];
+    try {
+      fs.mkdirSync(config.appDir, { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(all));
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      log(`app releases: ${app}: the problem could not be kept: ${e.message}`);
+    }
+  }
+
   /** One pass over both apps; never throws (each app's outcome is logged). */
   async function sync () {
     if (running) return running;
@@ -233,9 +251,11 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
         try {
           out[app] = await fn();
           if (out[app] !== 'unchanged') log(`app releases: ${app}: ${out[app]}`);
+          noteProblem(app, false);
         } catch (e) {
           out[app] = `error: ${e.message}`;
           log(`app releases: ${app}: ${e.message}`);
+          noteProblem(app, true);
         }
       }
       return out;

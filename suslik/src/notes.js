@@ -16,14 +16,17 @@ export class NotesError extends Error {
 const MAX_NOTE_BYTES = 1024 * 1024; // larger .md files (chat exports) are indexed by their first MiB
 const SKIP_DIRS = new Set(['.obsidian', '.trash', '.git', 'node_modules']);
 
-/** Frontmatter: scalar keys and simple lists ("aliases:\n  - X" or "[a, b]"). Enough for our keys. */
+/** Frontmatter: scalar keys, simple lists ("aliases:\n  - X" or "[a, b]") and YAML block scalars ("description: >"
+ *  folded into one paragraph, "|" kept line by line). Enough for our keys. */
 export function parseFrontmatter (text) {
   if (!text.startsWith('---\n') && !text.startsWith('---\r\n')) return { fm: {}, body: text };
   const end = text.indexOf('\n---', 4);
   if (end < 0) return { fm: {}, body: text };
   const fm = {};
   let list = null;
-  for (const raw of text.slice(4, end).split(/\r?\n/)) {
+  const rows = text.slice(4, end).split(/\r?\n/);
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
     const item = raw.match(/^\s+-\s+(.*)$/);
     if (item && list) { list.push(unquote(item[1])); continue; }
     const kv = raw.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
@@ -31,10 +34,28 @@ export function parseFrontmatter (text) {
     const [, k, v] = kv;
     if (v === '') { fm[k] = list = []; continue; }
     list = null;
+    const block = v.match(/^([>|])([+-]?)\d?\s*(?:#.*)?$/);
+    if (block) {
+      const lines = [];
+      while (i + 1 < rows.length && (/^\s/.test(rows[i + 1]) || rows[i + 1] === '')) lines.push(rows[++i]);
+      fm[k] = blockScalar(lines, block[1], block[2]);
+      continue;
+    }
     fm[k] = v.startsWith('[') && v.endsWith(']') ? v.slice(1, -1).split(',').map((x) => unquote(x.trim())).filter(Boolean) : unquote(v);
   }
   const after = text.indexOf('\n', end + 4);
   return { fm, body: after < 0 ? '' : text.slice(after + 1) };
+}
+
+/** A block scalar's text: its lines without their common indent; `>` folds lines into spaces (a blank line stays a
+ *  paragraph break), `|` keeps them. Trailing blank lines go unless kept (`+`). */
+function blockScalar (lines, style, chomp) {
+  const indent = Math.min(...lines.filter((l) => l.trim()).map((l) => l.match(/^\s*/)[0].length), Infinity);
+  const body = lines.map((l) => (l.trim() ? l.slice(indent === Infinity ? 0 : indent) : ''));
+  let out = style === '|' ? body.join('\n')
+    : body.reduce((acc, l) => (l === '' ? `${acc}\n` : acc === '' || acc.endsWith('\n') ? acc + l : `${acc} ${l}`), '');
+  if (chomp !== '+') out = out.replace(/\n+$/, '');
+  return out;
 }
 
 function unquote (s) {
