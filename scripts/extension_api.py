@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import inspect
 import json
 import os
 import re
@@ -38,6 +39,10 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+try:
+    import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
+except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
+    action_outcome = None
 import connectors_registry as registry  # noqa: E402
 import extension_gen  # noqa: E402
 import server_proof  # noqa: E402
@@ -76,16 +81,26 @@ class Context:
     """What the view reads beside the registry, and the effects it may have, all injected: secrets.env (names and
     whether set; values are never answered), instance.env and its writer, connectors_more's More (None: only the
     registry's rows), the MODULES switch in progress (switching(module)), MYBOT_STATE_DIR (the scheduler's job state
-    and backup-status.json), the scheduler's one-off run (run_job(name)), the keys' labels and the service's log."""
+    and backup-status.json), the scheduler's one-off run (run_job(name[, count]) -> its outcome) and the outcome of
+    the last one asked for (job_run(name)), the keys' labels and the service's log."""
     secrets: Callable[[], dict] = dict
     settings: Callable[[], dict] = dict
     set_settings: Callable[[dict], None] | None = None
     more: object | None = None
     switching: Callable[[str], bool] = lambda module: False
     state_dir: str | None = None
-    run_job: Callable[[str], None] | None = None
+    run_job: Callable[..., dict | None] | None = None
+    job_run: Callable[[str], dict | None] = lambda name: None
     key_labels: dict = dataclasses.field(default_factory=dict)
     log: Callable[[str], None] = lambda text: None
+
+
+# why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
+RUN_REASONS = {
+    "timeout": "It took too long and was stopped. It tries again at its next scheduled time.",
+    "interrupted": "A server update cut it short. It runs again within a few minutes.",
+    "failed": "It stopped with an error. If it keeps failing, ask the assistant to look at it.",
+}
 
 
 # ── what a description says ────────────────────────────────────────────────────────────────────
@@ -355,10 +370,24 @@ class ExtensionApi:
         last = None
         st = _read_json(os.path.join(self.ctx.state_dir, "scheduler", f"{name}.json")) \
             if self.ctx.state_dir and JOB_RE.fullmatch(name) else None
-        if isinstance(st, dict) and _int(st.get("last_end")) is not None:
-            last = {"at": _int(st["last_end"]), "ok": st.get("result") == "success"}
-        return {"id": run["id"], "role": run.get("role"), "lastRun": last,
-                "next": self._next(jobs.get(name), st if isinstance(st, dict) else {})}
+        st = st if isinstance(st, dict) else {}
+        now = self.ctx.job_run(name)        # the last run asked for now, while this service has kept it
+        if _int(st.get("last_end")) is not None:
+            ok = st.get("result") == "success"
+            last = {"at": _int(st["last_end"]), "ok": ok, "reason": None if ok else RUN_REASONS.get(
+                str(st.get("result")), RUN_REASONS["failed"])}
+            if now and now["state"] in ("done", "failed") and now.get("at") is not None and abs(now["at"] - last["at"]) <= 5:
+                if now["state"] == "done":
+                    last["result"] = now["result"]
+                else:
+                    last["reason"] = now["reason"]
+        running = None
+        if st.get("running") and _int(st.get("last_start")) is not None:
+            running = {"since": _int(st["last_start"])}
+        elif now and now["state"] in ("queued", "running"):
+            running = {"since": now["since"]}
+        return {"id": run["id"], "role": run.get("role"), "lastRun": last, "running": running, "now": now,
+                "next": self._next(jobs.get(name), st)}
 
     def _next(self, job, st: dict) -> int | None:
         """When the scheduler starts it next: `every` after its last start, as it is (an overdue job answers that
@@ -593,9 +622,13 @@ class ExtensionApi:
         name = self._job_name(d, run)
         if self.ctx.run_job is None or not JOB_RE.fullmatch(name):
             raise NotYet("Starting a run")
-        self.ctx.run_job(name)
+        source = registry.source_of(d) if engine(d) else extension_gen.memory_source(d)
+        count = (lambda: self.reg.episodes(source)) if source else None
+        takes_count = "count" in inspect.signature(self.ctx.run_job).parameters
+        out = self.ctx.run_job(name, count=count) if takes_count else self.ctx.run_job(name)
         self.ctx.log(f"extensions: {cid} run {run_id} started")
-        return {"ok": True, "job": name}
+        outcome = out if isinstance(out, dict) and not action_outcome.check(out) else action_outcome.queued(time.time())
+        return {"ok": True, "job": name, **outcome}
 
     def upload(self, cid: str) -> dict:
         self._find(self.reg.catalogue(), cid)

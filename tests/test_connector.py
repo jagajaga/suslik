@@ -1101,6 +1101,60 @@ def test_a_sign_in_starts_the_first_import_at_once(host, conn):
     assert ["docker", "exec", "bot-scheduler-1", "python3", "stack/scheduler/scheduler.py", "--once", "telegram-backup"] in host.ran
     assert conn.login("telegram")["message"] == "Connected: @ann. Importing your chats now"
 
+    outcome = conn.state()["imports"]["telegram"]["outcome"]
+    # done means backed up on the server, and says so: one backup made (memory takes it on its own schedule)
+    assert outcome["state"] == "done" and outcome["result"] == {"count": 1, "unit": "backup made"}
+
+
+def _scheduler_log(conn, job, text):
+    logs = os.path.join(conn.more.base, "scheduler", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, f"{job}.log"), "w") as f:
+        f.write(text)
+
+
+def test_a_first_import_that_skipped_itself_is_not_done(host, conn, tmp_path):
+    """ui-truth 2.8: the backup job ends 0 when it skips itself ("skipped: …"); that is not a backup."""
+    conn.more.base = str(tmp_path)
+    _scheduler_log(conn, "telegram-backup", "[x] START telegram-backup\nskipped: telegram is off\n")
+    conn.start_import("telegram")
+    wait_for(lambda: conn.state()["imports"]["telegram"]["state"] != "importing")
+    imp = conn.state()["imports"]["telegram"]
+    assert imp["state"] == "failed" and imp["outcome"]["reason"] == conn.IMPORT_SKIPPED and "telegram" not in imp["outcome"]["reason"]
+
+
+def test_a_run_asked_for_now_is_followed_to_its_real_outcome(host, conn, tmp_path):
+    """ui-truth 2.5: "Run now" answered {ok} at the thread's start and only logged the exit code. Now queued, then
+    done with what the run printed as RESULT (else what memory gained), or failed with a plain reason."""
+    conn.more.base = str(tmp_path)
+    _scheduler_log(conn, "demo-copy", "[x] START demo-copy\nRESULT 3 old\n[y] START demo-copy\nfetched\nRESULT 12 messages\n")
+    first = conn.run_job("demo-copy")
+    assert first["state"] in ("queued", "running", "done") and first["since"] == 1_800_000_000
+    wait_for(lambda: conn.job_run("demo-copy")["state"] == "done")
+    assert conn.job_run("demo-copy")["result"] == {"count": 12, "unit": "messages"}
+    _scheduler_log(conn, "demo-copy", "")
+    counts = iter([5, 9])
+    conn.run_job("demo-copy", count=lambda: next(counts))
+    wait_for(lambda: conn.job_run("demo-copy")["state"] == "done")
+    assert conn.job_run("demo-copy")["result"] == {"count": 4, "unit": "item"}
+    for rc, word in ((2, "unknown"), (126, "unreachable"), (1, "failed")):
+        host.answers["exec"] = (rc, "boom: Traceback")
+        conn.run_job("demo-copy")
+        wait_for(lambda: conn.job_run("demo-copy")["state"] == "failed")
+        assert conn.job_run("demo-copy")["reason"] == conn.RUN_REASONS[word]
+    host.answers["exec"] = (1, "")
+    os.makedirs(os.path.join(conn.more.base, "scheduler"), exist_ok=True)
+    with open(os.path.join(conn.more.base, "scheduler", "demo-copy.json"), "w") as f:
+        json.dump({"last_start": 1_800_000_000, "result": "timeout"}, f)
+    conn.run_job("demo-copy")
+    wait_for(lambda: conn.job_run("demo-copy")["state"] == "failed")
+    assert conn.job_run("demo-copy")["reason"] == conn.RUN_REASONS["timeout"]
+    with open(os.path.join(conn.more.base, "scheduler", "demo-copy.json"), "w") as f:
+        json.dump({"last_start": 1_700_000_000, "running": True}, f)
+    conn.run_job("demo-copy")
+    wait_for(lambda: conn.job_run("demo-copy")["state"] == "failed")
+    assert conn.job_run("demo-copy")["reason"] == conn.RUN_REASONS["busy"]
+
 
 def test_the_whatsapp_key_is_taken_as_whatsapp_shows_it(host, conn):
     shown = "1234 5678 9012 3456\n7890 1234 5678 9012\n3456-7890-1234-5678 9012 3456 7890 1234"
@@ -1646,7 +1700,10 @@ def test_restart_restarts_the_containers_of_one_module_only_and_forgets_its_fail
         except urllib.error.HTTPError as e:
             return e.code, json.load(e)
     try:
-        assert call("/v1/connectors/demo/restart") == (200, {"ok": True, "restarted": ["demo-mcp"]})
+        assert call("/v1/connectors/demo/restart") == (200, {
+            "ok": True, "restarted": ["demo-mcp"], "state": "done", "since": 1_800_000_000, "at": 1_800_000_000,
+            "result": {"count": 1, "unit": "service"}, "reason": None})
+        assert ["docker", "exec", "bot-scheduler-1", "python3", "scripts/liveness.py", "probe", "demo-mcp"] in host.ran
         assert [a for a in host.ran if a[:2] == ["docker", "restart"]] == [["docker", "restart", "-t", "20", "bot-demo-mcp-1"]]
         assert any("label=com.docker.compose.project=bot" in a for a in host.ran[0])
         assert json.loads((tmp_path / "liveness.json").read_text())["services"]["demo-mcp"]["broken"] is False
@@ -1654,6 +1711,23 @@ def test_restart_restarts_the_containers_of_one_module_only_and_forgets_its_fail
         assert call("/v1/connectors/Bad!/restart")[0] == 404
     finally:
         srv.shutdown()
+
+
+def test_a_restart_is_done_only_once_the_module_answers_else_it_fails_with_a_plain_reason(host, conn, tmp_path, monkeypatch):
+    """Live bug (ui-truth 2.6): the apps said "restarted, back within a minute" when the POST returned, never checking
+    it came back. Done now waits for its liveness probe; one that does not answer in time is a failure he can read."""
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path))
+    host.answers["ps"] = (0, "\t".join(["bot-demo-mcp-1", "running", "Up 2 days", "demo-mcp", "", "demo", "False"]) + "\n")
+    conn.restart_wait_s, conn.restart_every_s = 2, 0
+    host.answers["exec"] = (3, "still starting")                    # never judged: it never answers
+    with pytest.raises(C.Refused) as e:
+        conn.restart_module("demo")
+    assert e.value.status == 502 and e.value.code == "not_answering"
+    assert "does not answer" in str(e.value) and "demo-mcp" not in str(e.value)
+    host.answers["exec"] = (1, "its MCP check failed: HTTP 503")      # answers wrongly: the same, the details in the log
+    with pytest.raises(C.Refused) as e:
+        conn.restart_module("demo")
+    assert "HTTP" not in str(e.value) and any("HTTP 503" in line for line in conn.logs)
 
 
 def test_liveness_lists_only_the_services_the_job_gave_up_on(conn, tmp_path, monkeypatch):

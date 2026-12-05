@@ -12,6 +12,7 @@ import path from 'node:path';
 import { keyId } from './secrets.js';
 import { messagePage } from './pair-page.js';
 import { shapeOverview } from './extensions.js';
+import { outcomeFields, shapeOutcome } from './action-outcome.js';
 
 export class ConnectError extends Error {
   constructor (status, code, message, extra = {}) { super(message); this.status = status; this.code = code; this.extra = extra; }
@@ -62,7 +63,8 @@ const HISTORY_STATES = new Set(['importing', 'done', 'failed']);
 const TELEGRAM_SIGNED_OUT = 'Telegram signed Suslik out of your account, so the daily backup has stopped. Sign in again';
 const telegramSignedOut = (st) => !!st.telegram?.signedOut && typeof st.telegram.signedOut === 'object';
 const FINAL = new Set(['done', 'failed', 'cancelled']);
-const historyOf = (state, message, at = 0) => ({ state, message: String(message || ''), at: Number(at) || 0 });
+// `outcome`: the first import's own (action-outcome.js): done means the history is backed up on the server
+const historyOf = (state, message, at = 0, outcome = null) => ({ state, message: String(message || ''), at: Number(at) || 0, outcome: shapeOutcome(outcome) });
 
 /** The connector's internal API (scripts/connector.py). */
 export class ConnectClient {
@@ -355,7 +357,7 @@ export function connections (st) {
       const imp = st.imports?.[id];
       const running = login && LOGIN_STATES.has(login.state) && !FINAL.has(login.state);
       if (signedOut) history = historyOf('failed', 'Stopped: Telegram signed Suslik out', signedOutAt);
-      else if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at);
+      else if (imp && HISTORY_STATES.has(imp.state)) history = historyOf(imp.state, imp.message, imp.at, imp.outcome);
       else if (connected) history = historyOf('done', 'Imported; new messages daily');
       else if (busy?.id === id || running) history = historyOf('connecting', 'Connecting');
       else history = historyOf('off', 'Not imported');
@@ -436,6 +438,8 @@ function shapeFramework (c) {
   if (typeof c.on === 'boolean') out.on = c.on;
   if (c.memory && typeof c.memory === 'object') out.memory = { on: c.memory.on === true, episodes: num(c.memory.episodes), ready: num(c.memory.ready) };
   if (c.lastRun !== undefined) out.lastRun = shapeRun(c.lastRun);
+  // the run the server started itself (after approve, on, an update): queued, running, done with a count or failed with why
+  if (c.started !== undefined) out.started = shapeOutcome(c.started);
   if (typeof c.needsSignin === 'boolean') out.needsSignin = c.needsSignin;
   if (c.restartable === true) out.restartable = true;
   if (c.care && typeof c.care === 'object') out.care = shapeCare(c.care);
@@ -568,7 +572,8 @@ export class Connect {
     if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such module');
     const r = await this.client.call('POST', `/v1/connectors/${id}/restart`, {}, { timeoutMs: CUSTOM_TIMEOUT_MS });
     this.log(`connect: ${id} restarted`);
-    return { ok: true, restarted: (Array.isArray(r?.restarted) ? r.restarted : []).map((x) => text(x, 64)).slice(0, 8) };
+    // only once its services answer again (the connector waits for that); else the call failed with a plain reason
+    return { ok: true, restarted: (Array.isArray(r?.restarted) ? r.restarted : []).map((x) => text(x, 64)).slice(0, 8), ...outcomeFields(r) };
   }
 
   /** The owner's own MCP server: checked by the connector, then given to the assistant without its key. */

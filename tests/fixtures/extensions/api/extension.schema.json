@@ -296,7 +296,36 @@
                 "type": "null"
               },
               {
-                "$ref": "#/$defs/atOk"
+                "$ref": "#/$defs/lastRun"
+              }
+            ]
+          },
+          "running": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "since"
+                ],
+                "properties": {
+                  "since": {
+                    "type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "now": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/outcome"
               }
             ]
           },
@@ -961,6 +990,114 @@
         },
         "backup": {
           "$ref": "#/$defs/backupOverview"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "unit"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string"
+        }
+      }
+    },
+    "lastRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "ok"
+      ],
+      "properties": {
+        "at": {
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/result"
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "since",
+        "at",
+        "result",
+        "reason"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "done",
+            "failed"
+          ]
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/result"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         }
       }
     }

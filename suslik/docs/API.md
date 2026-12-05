@@ -807,6 +807,24 @@ without `device`, carried as files) still work for the apps already out; new scr
 
 ## Connections (Settings ▸ Connections)
 
+### Action outcomes
+
+Every action the apps start that ends later (a run asked for now, Restart, the first history import, a connector's
+first run after approve, a setup check) says what it is doing in one shape:
+
+```
+Outcome = { state: "queued" | "running" | "done" | "failed",
+            since: epoch | null,              // when it was asked for (queued) or started
+            at: epoch | null,                 // when it ended (done, failed)
+            result: { count: int, unit: text } | null,   // done: what it did ("12 messages"); count 0 = nothing new
+            reason: text | null }             // failed: why, in plain words, to show as it is
+```
+
+`done` always has a `result`, `failed` always a `reason`, `queued` and `running` a `since`: the gateway passes on
+no outcome that breaks this (suslik/test/action-outcomes.test.js, tests/test_action_outcomes.py). Times are epoch
+seconds: say them in the phone's zone. A run may print `RESULT <count> <unit>` as a line of its log; that is its
+result. Older fields beside an outcome stay for the apps already out.
+
 > **Alias** (D54), kept while released apps still call it: the apps use this only when `GET /api/v1/connect` has no
 > `extensions` (an older server). New work uses "Extensions" below.
 >
@@ -845,10 +863,13 @@ Connection = {
   module: { name, on } | null,             // the server module behind it
   accounts: [{ label, email }],            // google: the linked accounts; whatsapp: the backup account; telegram: the signed-in user ("@name"); else []
   login: Login | null,                     // the sign-in running now (or just finished)
-  history: { state: "off" | "connecting" | "importing" | "done" | "failed", message, at } | null }
+  history: { state: "off" | "connecting" | "importing" | "done" | "failed", message, at, outcome: Outcome | null } | null }
                                            // telegram, whatsapp: the history import. Off until he opts in (connecting it);
                                            // the first import then starts at once, and new messages follow daily.
                                            // message: a few words for a row's second line ("Not imported", "Importing")
+                                           // outcome: the first import's, once it started here. Its done means the
+                                           // history is backed up on this server ({count: 1, unit: "backup made"});
+                                           // memory takes it from there on its own schedule
 ```
 
 States: `needs_keys` (connect is refused until `needs` are set), `off` (can be connected or switched on),
@@ -1016,6 +1037,7 @@ Connector (additions) = {
   on: bool,                                       // running (a connector that fetches)
   memory: { on, episodes, ready },                // whether its memory import is on, how many episodes, how many wait
   lastRun: { at, ok, message } | null,
+  started: Outcome | null,                        // the run the server started itself (after approve, on, an update): count in items
   needsSignin: bool,                              // its sign-in ran out: sign in again
   restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
   care: Care,                                     // one of the owner's own modules: its page's health, resources, history, fixes waiting (absent: none)
@@ -1036,7 +1058,7 @@ More.proposals = [{ id, title, state: "new" | "update", at }]     // waiting for
 | `POST /api/v1/connect/more/:id/oauth` | | `{ url }`: open it in the browser; the provider sends the browser to `https://<public host>/api/v1/connect/oauth/callback`. 400 `no_callback` when this server has no public https name |
 | `PUT /api/v1/connect/more/:id` | `{ on: false }` or `{ memory: bool }` | `Connector`. `{ on: true }` is refused (400 `signed_required`): send the signed `connector.on` ("Changing: signed requests") |
 | `POST /api/v1/connect/more/:id/token` | `{ token }` | `Connector`. For a connector whose `auth` has a token: checked against `auth[].field.pattern` (400 `bad_value` with the field's hint), then sealed by the connector service; never answered back or logged |
-| `POST /api/v1/connect/:id/restart` | | `{ ok: true, restarted: [service] }`: restarts the containers of the owner's own module (or an extension's service) `:id`, for a row with `restartable`; it is back within a minute. The server's liveness job does the same by itself when a module stops answering (docs/modules/owner-modules.md "Liveness"), at most 3 times an hour; then the row is `failed` and says to tap Restart. The server also puts one Inbox item in then (`kind: "health"`, high, action `Restart`, which goes to the assistant in that item's chat), from the connector's `GET /v1/liveness`, checked every 2 minutes. 404 `unknown` when nothing of that name runs, 502 `restart_failed` |
+| `POST /api/v1/connect/:id/restart` | | `{ ok: true, restarted: [service], ...Outcome }` (done, `{count, unit: "service"}`): restarts the containers of the owner's own module (or an extension's service) `:id`, for a row with `restartable`, and answers once each answers its liveness check again (up to a minute); 502 `not_answering` with a plain reason when it does not. The server's liveness job does the same by itself when a module stops answering (docs/modules/owner-modules.md "Liveness"), at most 3 times an hour; then the row is `failed` and says to tap Restart. The server also puts one Inbox item in then (`kind: "health"`, high, action `Restart`, which goes to the assistant in that item's chat), from the connector's `GET /v1/liveness`, checked every 2 minutes. 404 `unknown` when nothing of that name runs, 502 `restart_failed` |
 | `GET /api/v1/connect/oauth/callback?state&code` | | **public** (no session). A small HTML page saying "You can close this page and go back to Suslik." (200), or the same page with 400 when the state is unknown, used or expired. `Cache-Control: no-store`, a CSP, rate limited per address (30 a minute; 429 with `Retry-After`) |
 
 Approve, turn on and delete are the signed ops `connector.approve`, `connector.on` and `connector.delete`; there is no
@@ -1076,7 +1098,12 @@ Extension = {
   signin: { ways: [Way], login: Login | null },
   accounts: [{ label, name }],                  // what it is signed in as; DELETE …/accounts/:label removes one
   stores: [{ what, sealed: bool }],             // "What Suslik keeps": never where
-  runs: [{ id, role: role | null, lastRun: { at, ok } | null, next: epoch | null }],
+  runs: [{ id, role: role | null,
+           lastRun: { at, ok, reason: text | null, result?: { count, unit } } | null,   // reason when not ok; result
+                                                // when this run was asked for now and said what it did
+           running: { since: epoch } | null,    // it runs now, since then
+           now: Outcome | null,                 // the last run asked for now (POST …/run/:run), until the server restarts
+           next: epoch | null }],
   memory: { source, on, episodes, ready } | null,
   backup: { on, schedule, last: { at, ok } | null, destinations: [id] } | null,
   settings: [{ key, label, type, value }],      // instance.env settings it declares
@@ -1122,9 +1149,9 @@ every answer against it, and the apps copy it. The enums are the schema's
 | `GET /api/v1/connect/ext/:id/signin` | | `{ ways, login }`. `Cache-Control: no-store` |
 | `DELETE /api/v1/connect/ext/:id/signin` | | `{ ways, login: null }`: the waiting sign-in is stopped; what is signed in stays |
 | `POST /api/v1/connect/ext/:id/signin/input` | `{ values: { name: text } }` | `Extension`: what the sign-in waits for (the emailed code). 409 `wrong_state` when nothing waits |
-| `POST /api/v1/connect/ext/:id/signin/setup/:check` | `{}` | an owner client's setup check; 501 `not_enabled` until the Google migration, 400 for a kind without one |
+| `POST /api/v1/connect/ext/:id/signin/setup/:check` | `{}` | an owner client's setup check: `{ ok, ...Outcome }`, the check's own answer (`ok` is `state == "done"`; `reason` says what to fix). 502 when the check gave no answer; 501 `not_enabled` until the Google migration, 400 for a kind without one |
 | `DELETE /api/v1/connect/ext/:id/accounts/:label` | | `Extension`. 404 for a label it does not list; his own are deleted with the signed `connector.delete` |
-| `POST /api/v1/connect/ext/:id/run/:run` | `{}` | `{ ok: true }`: the run's job starts now ("Copy now"); the next runs follow its schedule. 409 when the extension is off, 400 for its sign-in run |
+| `POST /api/v1/connect/ext/:id/run/:run` | `{}` | `{ ok: true, ...Outcome }` (queued, since now): the run's job starts now ("Copy now"); the next runs follow its schedule. Follow it in the row's `runs[].now` to done with its result or failed with why. 409 when the extension is off, 400 for its sign-in run |
 
 Values (a token, a password, a code, a setting) pass through once and are never logged or answered back.
 

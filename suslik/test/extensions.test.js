@@ -88,6 +88,9 @@ function overviewOf () {
   };
 }
 
+const QUEUED = { state: 'queued', since: 1764331000, at: null, result: null, reason: null };
+const CHECKED = { state: 'done', since: 1764331000, at: 1764331002, result: { count: 2, unit: 'address' }, reason: null };
+
 /** The connector's HTTP side, answering like scripts/connector.py. */
 function fakeConnector ({ withExtensions = true } = {}) {
   const calls = [];
@@ -108,7 +111,8 @@ function fakeConnector ({ withExtensions = true } = {}) {
     if (rest === '/signin' && body?.way === 'device-link') return json(501, { error: 'Linking as a device is not built yet', code: 'not_enabled' });
     if (rest === '/signin' && opts.method === 'GET' && id === 'linker') return json(200, { ways: [], login: { ...LOGINS.valid[2], secret: 'leak' } });
     if (rest === '/signin' && opts.method === 'GET') return json(200, { ways: sample().signin.ways, login: { kind: 'form', state: 'input', detail: 'Enter the code', fields: [], secret: 'leak' } });
-    if (rest.startsWith('/run/')) return json(200, { ok: true, job: 'telegram-backup', path: '/home/example' });
+    if (rest.startsWith('/run/')) return json(200, { ok: true, job: 'telegram-backup', path: '/home/example', ...QUEUED });
+    if (rest.startsWith('/signin/setup/')) return json(200, { ...CHECKED, path: '/home/example' });
     return json(200, { ...sample({ id }), ...(rest === '' && opts.method === 'GET' ? { summary: { fetches: [], domains: [], every: '', stores: [], needs: [], script: null } } : {}) });
   };
   return { fetchImpl, calls };
@@ -289,11 +293,11 @@ test('each route goes to its connector route with only what it takes', async () 
   [, c] = await relayed('POST', '/api/v1/connect/ext/garmin/signin/input', { values: { code: '123456' }, extra: 1 });
   assert.deepEqual(c.body, { values: { code: '123456' } });
   [r, c] = await relayed('POST', '/api/v1/connect/ext/mailco/signin/setup/redirects', {});
-  assert.deepEqual([c.method, c.path, r.json()], ['POST', '/v1/ext/mailco/signin/setup/redirects', { ok: true }], 'never the connector\'s own body');
+  assert.deepEqual([c.method, c.path, r.json()], ['POST', '/v1/ext/mailco/signin/setup/redirects', { ok: true, ...CHECKED }], 'the check\'s own answer, and nothing else of the connector\'s body');
   [, c] = await relayed('DELETE', '/api/v1/connect/ext/slack/accounts/work');
   assert.deepEqual([c.method, c.path], ['DELETE', '/v1/ext/slack/accounts/work']);
   [r, c] = await relayed('POST', '/api/v1/connect/ext/chatapp/run/backup', {});
-  assert.deepEqual([c.method, c.path, r.json()], ['POST', '/v1/ext/chatapp/run/backup', { ok: true }]);
+  assert.deepEqual([c.method, c.path, r.json()], ['POST', '/v1/ext/chatapp/run/backup', { ok: true, ...QUEUED }]);
 });
 
 test('bad requests stop here; the connector\'s refusals come back as they are', async () => {

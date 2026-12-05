@@ -96,6 +96,10 @@ more_mod = _load("suslik_connectors_more", "scripts/connectors_more.py")
 sys.path.insert(0, HERE)
 import extension_api as ext_mod  # noqa: E402  (one module: its dataclasses and Refused are the registry's own)
 try:
+    import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
+except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
+    action_outcome = None
+try:
     import updates_view  # noqa: E402  (Settings > Updates: read only; a tree mixed with older files has none)
 except ImportError:
     updates_view = None
@@ -104,6 +108,10 @@ try:
 except ImportError:
     patches_mod = None
 sys.path.insert(0, ROOT)
+
+
+def _int_or(v, default: int) -> int:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
 
 
 def local_change(pid: str, action: str) -> tuple[int, dict]:
@@ -741,6 +749,8 @@ class Connector:
         self.wa_number = ""                       # the WhatsApp phone whose Google account the running sign-in is for
         self.google_pending: dict[str, dict] = {}  # state -> {label, verifier, redirect, at}
         self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
+        self.job_runs: dict[str, dict] = {}       # job -> the outcome of its last "now" run (action_outcome's shape)
+        self.restart_wait_s, self.restart_every_s = 60, 3   # a Restart is done once its services answer within this
         self.state_dir = state_dir
         # where the secrets panel reads which Google answers to send on (its data folder: ./secrets-panel/data)
         self.handoff_file = os.path.join(self.host.root, "secrets-panel", "data", "google-handoff.json")
@@ -750,7 +760,9 @@ class Connector:
         self.ext = ext_mod.ExtensionApi(self.more.registry, ext_mod.Context(
             secrets=self.host.secrets, settings=self.host.settings, set_settings=self.host.set_settings, more=self.more,
             switching=self.switching, state_dir=self.more.base, run_job=self.run_job, key_labels=dict(KEY_LABELS),
-            log=lambda text: self.log(text)))
+            log=lambda text: self.log(text),
+            # an older extension_api (an update half done) has no job_run: its rows stay as they were
+            **({"job_run": self.job_run} if "job_run" in getattr(ext_mod.Context, "__dataclass_fields__", {}) else {})))
 
     # -- paths and small reads
     def _stack(self) -> str:
@@ -1104,13 +1116,80 @@ class Connector:
             busy = dict(self.busy) if self.busy else None
         return bool(busy) and module in busy["modules"]
 
-    def run_job(self, job: str) -> None:
-        """Run one scheduler job now, in the background, as "Copy now" does (the next runs follow its schedule)."""
+    # why a run asked for now did not finish, in the owner's words (the scheduler's own word and exit code: the log)
+    RUN_REASONS = {
+        "timeout": "It took too long and was stopped. It tries again at its next scheduled time.",
+        "interrupted": "A server update cut it short. It runs again within a few minutes.",
+        "busy": "It was already running, so this one was skipped. The run already going finishes on its own.",
+        "unknown": "This server does not have it set up yet. Update the server, then try again.",
+        "unreachable": "The server could not start it right now. Try again in a minute.",
+        "failed": "It stopped with an error. Try again later; if it keeps failing, ask the assistant to look at it.",
+    }
+
+    def job_run(self, job: str) -> dict | None:
+        """The outcome of the last run of `job` asked for now (queued, running, done or failed), else None."""
+        with self.lock:
+            r = self.job_runs.get(job)
+            return dict(r) if r else None
+
+    def _job_log(self, job: str) -> str:
+        """The scheduler log's newest run of `job` (its last 64 KiB), '' when there is none."""
+        try:
+            with open(os.path.join(self.more.base, "scheduler", "logs", f"{job}.log"), encoding="utf-8", errors="replace") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - 65536))
+                return f.read().rsplit(" START ", 1)[-1]
+        except OSError:
+            return ""
+
+    def _job_log_result(self, job: str) -> dict | None:
+        return action_outcome.read_result(self._job_log(job))
+
+    def _job_state(self, job: str) -> dict:
+        try:
+            with open(os.path.join(self.more.base, "scheduler", f"{job}.json"), encoding="utf-8") as f:
+                st = json.load(f)
+            return st if isinstance(st, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def run_job(self, job: str, count=None) -> dict:
+        """Run one scheduler job now, in the background, as "Copy now" does (the next runs follow its schedule). Its
+        outcome is kept (job_run) from queued to done with what it did, or failed with why: what it printed as
+        `RESULT <n> <unit>`, else how much more `count()` (what it has in memory) says, else nothing new."""
+        started = int(self.host.now())
+        with self.lock:
+            self.job_runs[job] = action_outcome.queued(started)
+        before = None
+        if count is not None:
+            with contextlib.suppress(Exception):
+                before = int(count())
+
         def run() -> None:
+            with self.lock:
+                self.job_runs[job] = action_outcome.running(started)
             rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3",
                                    "stack/scheduler/scheduler.py", "--once", job], timeout=12 * 3600)
             self.log(f"run {job}: exit {rc}")
+            end = int(self.host.now())
+            if rc == 0:
+                result = self._job_log_result(job)
+                if result is None and before is not None:
+                    with contextlib.suppress(Exception):
+                        result = {"count": max(0, int(count()) - before), "unit": "item"}
+                result = result or {"count": 0, "unit": "item"}
+                out = action_outcome.done(result["count"], result["unit"], since=started, at=end)
+            else:
+                st = self._job_state(job)
+                word = ("unknown" if rc == 2 else "unreachable" if rc in (-1, 125, 126, 127) or rc is None
+                        else st.get("result") if st.get("result") in self.RUN_REASONS
+                        and _int_or(st.get("last_start"), 0) >= started - 5
+                        else "busy" if st.get("running") else "failed")
+                out = action_outcome.failed(self.RUN_REASONS[word], since=started, at=end)
+            with self.lock:
+                self.job_runs[job] = out
         threading.Thread(target=run, daemon=True).start()
+        return self.job_run(job)
 
     # -- keys
     def set_keys(self, rid: str, changes: dict, by: str = "") -> dict:
@@ -1324,12 +1403,44 @@ class Connector:
         services = live.services_of(seen, ident)
         if not services:
             raise Refused(404, "unknown", "Nothing of that name runs on this server")
+        since = int(self.host.now())
         done, why = live.restart(services, "app", call=self.host.run, proj=self._project(),
                                  path=self._liveness_path(live))
         if not done:
             raise Refused(502, "restart_failed", f"It was not restarted: {why}")
         self.log(f"connect: restarted {', '.join(done)}")
-        return {"ok": True, "restarted": done}
+        late = self._answers_after_restart(done)
+        if late:
+            self.log(f"connect: restarted {', '.join(done)} but {late}")
+            raise Refused(502, "not_answering", "It restarted but does not answer yet. Give it a few minutes; "
+                          "if it still does not answer, ask the assistant to look at it.")
+        return {"ok": True, "restarted": done,
+                **action_outcome.done(len(done), "service", since=since, at=int(self.host.now()))}
+
+    def _probe(self, svc: str) -> str | None:
+        """The liveness probe of one service, run in the scheduler (on the modules' network), as the module doctor
+        does: '' it answers, None not judged yet (still starting), else why not (for the log)."""
+        rc, out = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3", "scripts/liveness.py",
+                                 "probe", svc], timeout=30)
+        if rc == 0:
+            return ""
+        if rc == 3:
+            return None
+        return (out.strip().splitlines() or ["it did not answer"])[-1][:300]
+
+    def _answers_after_restart(self, services: list[str]) -> str:
+        """'' once every restarted service answers its liveness probe, within restart_wait_s; else why not (the log's)."""
+        waited, why = 0, "it did not answer"
+        while True:
+            answers = {s: self._probe(s) for s in services}
+            if all(a == "" for a in answers.values()):
+                return ""
+            bad = [f"{s}: {a}" for s, a in answers.items() if a] or [f"{s}: still starting" for s, a in answers.items() if a is None]
+            why = bad[0]
+            if waited >= self.restart_wait_s:
+                return why
+            time.sleep(self.restart_every_s)
+            waited += max(1, self.restart_every_s)
 
     def _switch(self, conn: str, on: bool, then, only: str | None = None) -> None:
         ok, message = False, ""
@@ -2123,22 +2234,37 @@ class Connector:
 
     # the first import, at once: the user said yes by signing in (nothing imports before; the modules are off)
     IMPORT_JOBS = {"telegram": "telegram-backup", "whatsapp": "whatsapp-import"}
+    IMPORT_FAILED = "The backup of your history stopped before the end. It tries again at its next daily run."
+    IMPORT_SKIPPED = "Your history was not backed up this time. It tries again at its next daily run."
 
     def start_import(self, conn: str) -> None:
         """Run the source's import job now instead of at its daily time; later runs follow the schedule."""
         job = self.IMPORT_JOBS[conn]
+        since = int(self.host.now())
         with self.lock:
-            self.imports[conn] = {"state": "importing", "at": int(self.host.now()),
-                                  "message": "Importing"}
+            self.imports[conn] = {"state": "importing", "at": since,
+                                  "message": "Importing", "outcome": action_outcome.running(since)}
 
         def run() -> None:
             rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3",
                                    "stack/scheduler/scheduler.py", "--once", job], timeout=12 * 3600)
             self.log(f"first import {conn}: exit {rc}")
+            end = int(self.host.now())
+            # this job backs the history up on the server (memory takes it from there on its own schedule): done is
+            # one backup made, or what the run printed as its RESULT; a run that skipped itself made none
+            log = self._job_log(job) if rc == 0 else ""
+            result = action_outcome.read_result(log) or {"count": 1, "unit": "backup made"}
+            if rc != 0:
+                outcome = action_outcome.failed(self.IMPORT_FAILED, since=since, at=end)
+            elif re.search(r"^skipped: |skipping this tick", log, re.M):
+                outcome = action_outcome.failed(self.IMPORT_SKIPPED, since=since, at=end)
+            else:
+                outcome = action_outcome.done(result["count"], result["unit"], since=since, at=end)
             with self.lock:
-                self.imports[conn] = {"state": "done" if rc == 0 else "failed", "at": int(self.host.now()),
-                                      "message": "Imported; new messages daily" if rc == 0 else
-                                      "Stopped; tries again daily"}
+                ok = outcome["state"] == "done"
+                self.imports[conn] = {"state": "done" if ok else "failed", "at": end,
+                                      "message": "Imported; new messages daily" if ok else
+                                      "Stopped; tries again daily", "outcome": outcome}
         threading.Thread(target=run, daemon=True).start()
 
     # whatsapp
@@ -2422,7 +2548,7 @@ def make_handler(conn: Connector, token: callable):
                 pid = rest[0]
                 cid = reg.connector_of(pid)
                 reg.approve(pid, b["digest"], b.get("secret"))
-                return {"ok": True, "id": cid}
+                return {"ok": True, "id": cid, **(reg.started_run(cid) or {})}     # its first run: queued since
             elif len(rest) == 2 and method == "POST" and rest[1] == "oauth":
                 b = self._body()
                 if not isinstance(b.get("device"), str) or not isinstance(b.get("redirect"), str):

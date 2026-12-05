@@ -62,6 +62,10 @@ if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))                 # appended: the repository never shadows the stdlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+try:
+    import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
+except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
+    action_outcome = None
 import check_vocabularies  # noqa: E402  (the same guard the tree is held to: a proposed script is scanned by it)
 import connectors_run as orch  # noqa: E402
 import extension_gen  # noqa: E402
@@ -537,6 +541,7 @@ class Registry:
         self.cleaner = cleaner or self._clean_in_sandbox
         self.episodes = episodes or (lambda source: 0)     # what is in memory: the feeder's count, when there is one
         self.clock = clock
+        self.started: dict[str, dict] = {}     # cid -> the outcome of the run this service started (approve, on, update)
         self.lock = threading.RLock()
 
     @property
@@ -717,7 +722,7 @@ class Registry:
         text, script = self._installed_text(cid)
         marker = self.is_on(cid)
         e.update(on=marker, memory=self.memory(cid), lastRun=self.last_run(cid), needsSignin=self.needs_signin(cid),
-                 summary=summary(defn, script), digest=definition.digest(text, script))
+                 summary=summary(defn, script), digest=definition.digest(text, script), started=self.started_run(cid))
         return e
 
     def _entry(self, defn: dict, custom: bool, have: dict[str, str]) -> dict:
@@ -1209,13 +1214,42 @@ class Registry:
         fd = os.open(os.path.join(self.base(cid), ON), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         os.close(fd)
 
+    # why a run this service started did not work, by the orchestrator's word for it, in the owner's words
+    RUN_FAILED = {
+        "needs_signin": "It needs you to sign in again. Open it and sign in.",
+        "timeout": "It took too long and was stopped. It tries again at its next run.",
+        "failed": "It could not fetch anything. It tries again at its next run.",
+        "error": "It could not be started. Try again in a minute.",
+    }
+
+    def started_run(self, cid: str) -> dict | None:
+        """The outcome of the last run this service started for `cid` (its first run after approve, on, an update):
+        queued, running, done with how many items it fetched, or failed with why. None: none since it started."""
+        with self.lock:
+            o = self.started.get(cid)
+            return dict(o) if o else None
+
     def _launch(self, cid: str) -> None:
-        """The first run, in the background: the owner's answer does not wait for a sandbox."""
+        """The first run, in the background: the owner's answer does not wait for a sandbox. Its outcome is kept
+        (started_run), so the apps can say how it went."""
+        since = self.clock()
+        with self.lock:
+            self.started[cid] = action_outcome.queued(since)
+
         def go() -> None:
+            with self.lock:
+                self.started[cid] = action_outcome.running(since)
             try:
-                orch.run(cid, reason="approve", env=self.env, wait=True)
+                r = orch.run(cid, reason="approve", env=self.env, wait=True)
+                state = getattr(r, "state", "error")
+                out = (action_outcome.done(int(getattr(r, "episodes", 0) or 0), "item", since=since, at=self.clock())
+                       if state == "ok" else
+                       action_outcome.failed(self.RUN_FAILED.get(state, self.RUN_FAILED["failed"]), since=since, at=self.clock()))
             except Exception as e:                                  # noqa: BLE001 - the class only
                 print(f"connectors: {cid}: first run failed with {e.__class__.__name__}", file=sys.stderr)
+                out = action_outcome.failed(self.RUN_FAILED["error"], since=since, at=self.clock())
+            with self.lock:
+                self.started[cid] = out
             self.refresh()
         threading.Thread(target=go, daemon=True).start()
 

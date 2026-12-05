@@ -9,6 +9,7 @@ import os
 import stat
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -935,3 +936,34 @@ def test_a_modules_row_carries_its_resources_history_and_waiting_fixes_and_nothi
                                                       "Restarted automatically: it stopped answering"]
     assert care["history"][1]["by"] == ""                                       # the job's name is not his word
     assert care["pending"] == [{"id": "a" * 20, "sentence": "restart the module linkedin", "tier": "low", "expires": 9}]
+
+
+# ── the first run after approve: its outcome where the apps read the connector (ui-truth 2.9) ─────
+@pytest.mark.parametrize("answer,want", [
+    (orch.RunResult("ok", episodes=7), {"state": "done", "result": {"count": 7, "unit": "item"}, "reason": None}),
+    (orch.RunResult("ok"), {"state": "done", "result": {"count": 0, "unit": "item"}, "reason": None}),
+    (orch.RunResult("needs_signin"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["needs_signin"]}),
+    (orch.RunResult("timeout"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["timeout"]}),
+    (RuntimeError("docker said no"), {"state": "failed", "result": None, "reason": R.Registry.RUN_FAILED["error"]}),
+])
+def test_the_first_run_is_followed_to_its_outcome_on_the_connectors_row(parts, monkeypatch, answer, want):
+    gate = threading.Event()
+
+    def run(cid, **kw):
+        gate.wait(5)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(orch, "run", run)
+    approve_scale(parts)
+    parts.reg._launch("my-scale")
+    assert parts.reg.extras("my-scale")["started"]["state"] in ("queued", "running")
+    assert parts.reg.extras("my-scale")["started"]["since"] == 1_800_000_000
+    gate.set()
+    for _ in range(500):
+        if parts.reg.started_run("my-scale")["state"] in ("done", "failed"):
+            break
+        time.sleep(0.01)
+    got = parts.reg.extras("my-scale")["started"]
+    assert {k: got[k] for k in want} == want and got["at"] == 1_800_000_000
+    assert "docker" not in json.dumps(got)

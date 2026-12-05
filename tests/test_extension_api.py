@@ -126,6 +126,7 @@ class World:
     def __init__(self, tmp):
         self.secrets, self.settings = {}, {"OWNER_TZ": "UTC"}
         self.settings_set, self.ran, self.busy = [], [], set()
+        self.job_runs = {}
         self.state_dir = str(tmp / "state")
         os.makedirs(self.state_dir, exist_ok=True)
 
@@ -133,7 +134,7 @@ class World:
         return api.Context(secrets=lambda: dict(self.secrets), settings=lambda: dict(self.settings),
                            set_settings=lambda v: (self.settings_set.append(dict(v)), self.settings.update(v)),
                            more=more, switching=lambda module: module in self.busy, state_dir=self.state_dir,
-                           run_job=self.ran.append, key_labels={"CHAT_API_ID": "Chat app id"})
+                           run_job=self.ran.append, job_run=self.job_runs.get, key_labels={"CHAT_API_ID": "Chat app id"})
 
 
 def tree_from(tmp, sources: list[str]):
@@ -465,7 +466,9 @@ def test_nothing_waits_when_no_sign_in_runs(ext):
 
 # ── runs ───────────────────────────────────────────────────────────────────────────────────────
 def test_a_run_starts_its_job_when_on(ext, world):
-    assert ext.run("chatapp", "backup") == {"ok": True, "job": "telegram-backup"} and world.ran == ["telegram-backup"]
+    out = ext.run("chatapp", "backup")
+    assert out["ok"] is True and out["job"] == "telegram-backup" and world.ran == ["telegram-backup"]
+    assert out["state"] == "queued" and isinstance(out["since"], int) and out["result"] is None and out["reason"] is None
     for run, status in (("signin", 400), ("nope", 404)):
         with pytest.raises(r.Refused) as e:
             ext.run("chatapp", run)
@@ -481,9 +484,31 @@ def test_a_runs_last_and_next_come_from_the_scheduler(ext, world):
     with open(os.path.join(world.state_dir, "scheduler", "telegram-backup.json"), "w") as f:
         json.dump({"last_start": 1764331000.5, "last_end": 1764331440.2, "result": "success"}, f)
     runs = {x["id"]: x for x in ext.one("chatapp")["runs"]}
-    assert runs["backup"]["lastRun"] == {"at": 1764331440, "ok": True}
+    assert runs["backup"]["lastRun"] == {"at": 1764331440, "ok": True, "reason": None}
+    assert runs["backup"]["running"] is None and runs["backup"]["now"] is None
     assert runs["feed"]["lastRun"] is None and runs["signin"]["next"] is None
     assert isinstance(runs["backup"]["next"], int) and runs["backup"]["next"] % 60 == 0
+
+
+def test_a_run_says_why_it_failed_and_since_when_one_runs(ext, world):
+    """ui-truth 3.10/2.5: a failed run had no reason and a running one no "since"; both are plain now, and a run asked
+    for now carries what it did (the outcome the connector keeps) once its end is the scheduler's last end."""
+    os.makedirs(os.path.join(world.state_dir, "scheduler"))
+    path = os.path.join(world.state_dir, "scheduler", "telegram-backup.json")
+    with open(path, "w") as f:
+        json.dump({"last_start": 1764331000, "last_end": 1764331440, "result": "timeout"}, f)
+    last = {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]["lastRun"]
+    assert last == {"at": 1764331440, "ok": False, "reason": api.RUN_REASONS["timeout"]} and "timeout" not in last["reason"]
+    with open(path, "w") as f:
+        json.dump({"last_start": 1764332000, "last_end": 1764331440, "result": "success", "running": True}, f)
+    assert {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]["running"] == {"since": 1764332000}
+    done = {"state": "done", "since": 1764331000, "at": 1764331441, "result": {"count": 12, "unit": "messages"}, "reason": None}
+    world.job_runs["telegram-backup"] = done
+    with open(path, "w") as f:
+        json.dump({"last_start": 1764331000, "last_end": 1764331440, "result": "success"}, f)
+    run = {x["id"]: x for x in ext.one("chatapp")["runs"]}["backup"]
+    assert run["lastRun"] == {"at": 1764331440, "ok": True, "reason": None, "result": {"count": 12, "unit": "messages"}}
+    assert run["now"] == done
 
 
 # ── the overview's backup ──────────────────────────────────────────────────────────────────────

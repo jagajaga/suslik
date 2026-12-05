@@ -13,6 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { ConnectError, shapeQr, shapeSummary, text } from './connect.js';
 import { SCHEMA_PATH } from './connector-def.js';
+import { outcomeFields, shapeOutcome } from './action-outcome.js';
 
 const SCHEMA = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
 const enumOf = (name) => new Set(SCHEMA.$defs[name].enum);
@@ -42,6 +43,13 @@ const num = (v) => (Number.isFinite(Number(v)) ? Math.trunc(Number(v)) : 0);
 const list = (v) => (Array.isArray(v) ? v : []);
 const nullable = (v, fn) => (v && typeof v === 'object' ? fn(v) : null);
 const atOk = (v) => nullable(v, (x) => ({ at: num(x.at), ok: x.ok === true }));
+// a run's last end: when, whether it worked, why not (plain words) and what it did when that is known
+const lastRunOf = (v) => nullable(v, (x) => {
+  const out = { at: num(x.at), ok: x.ok === true, reason: x.ok === true ? null : (text(x.reason, 300) || 'It did not finish. Try again later.') };
+  const r = x.result;
+  if (x.ok === true && r && Number.isInteger(r.count) && r.count >= 0 && typeof r.unit === 'string' && r.unit) out.result = { count: r.count, unit: text(r.unit, 40) };
+  return out;
+});
 const icon = (v) => nullable(v, (x) => ({ sf: text(x.sf, 80), material: text(x.material, 80) }));
 
 function shapeField (f) {
@@ -104,7 +112,8 @@ export function shapeExtension (e) {
     accounts: list(e.accounts).map((a) => ({ label: text(a?.label, 40), name: text(a?.name, 120) })),
     stores: list(e.stores).map((s) => ({ what: text(s?.what, 300), sealed: s?.sealed === true })),
     runs: list(e.runs).filter((r) => RUN.test(String(r?.id))).map((r) => ({ id: String(r.id), role: ROLES.has(r.role) ? r.role : null,
-      lastRun: atOk(r.lastRun), next: Number.isInteger(r.next) ? r.next : null })),
+      lastRun: lastRunOf(r.lastRun), running: nullable(r.running, (x) => (Number.isFinite(x.since) ? { since: Math.floor(x.since) } : null)),
+      now: shapeOutcome(r.now), next: Number.isInteger(r.next) ? r.next : null })),
     memory, backup,
     settings: list(e.settings).filter((s) => KEY.test(String(s?.key)) && SETTING_TYPES.has(s.type))
       .map((s) => ({ key: String(s.key), label: text(s.label, 80), type: s.type, value: text(s.value, 500) })),
@@ -247,8 +256,11 @@ export class Extensions {
 
   async setup (cid, check) {
     if (!RUN.test(String(check))) throw new ConnectError(404, 'unknown', 'No such check');
-    await this.client.call('POST', `/v1/ext/${id(cid)}/signin/setup/${check}`, {}, { timeoutMs: SLOW_MS });
-    return { ok: true };            // a check's own answer is documented with its migration (step 1: none passes yet)
+    // the check's own answer: done with what it found, or failed with why (a check that says nothing is not passed)
+    const r = await this.client.call('POST', `/v1/ext/${id(cid)}/signin/setup/${check}`, {}, { timeoutMs: SLOW_MS });
+    const o = shapeOutcome(r);
+    if (!o) throw new ConnectError(502, 'connector_error', 'The check gave no answer. Try again in a minute.');
+    return { ok: o.state === 'done', ...o };
   }
 
   async removeAccount (cid, label) {
@@ -260,9 +272,9 @@ export class Extensions {
 
   async run (cid, run) {
     if (!RUN.test(String(run))) throw new ConnectError(404, 'unknown', 'No such run');
-    await this.client.call('POST', `/v1/ext/${id(cid)}/run/${run}`, {});
+    const r = await this.client.call('POST', `/v1/ext/${id(cid)}/run/${run}`, {});
     this.log(`extensions: ${cid} run ${run}`);
-    return { ok: true };
+    return { ok: true, ...outcomeFields(r) };     // queued or running, since when; the run's `now` follows it to its end
   }
 }
 
