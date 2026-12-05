@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""graph-tools/rawindex.py: the raw-text index ask's passages come from, on a temp vault of invented notes."""
+from __future__ import annotations
+
+import os
+import stat
+import time
+
+import pytest
+
+import ask
+import rawindex as R
+
+CHAT = """---
+aliases: ["Ada Sample"]
+---
+# Ada Sample
+
+**2016-03-04 10:00 · Ada Sample**
+Jak poszła przeprowadzka do Brenwala?
+
+**2016-03-04 10:05 · Me**
+Przeprowadziliśmy się w Brenwalu w lutym, mieszkanie przy rzece.
+
+**2017-07-01 09:00 · Ada Sample**
+Did you get the sailing licence?
+"""
+
+DIARY = """---
+date: 2015-11-02
+---
+Postanowione: wiosną się przeprowadzamy. Brenwal, potentially near the river.
+"""
+
+
+@pytest.fixture()
+def vault(tmp_path):
+    v = tmp_path / "vault"
+    (v / "Telegram" / "Ada Sample").mkdir(parents=True)
+    (v / "Telegram" / "Ada Sample" / "2016.md").write_text(CHAT, encoding="utf-8")
+    (v / "Diary").mkdir()
+    (v / "Diary" / "2015-11-02.md").write_text(DIARY, encoding="utf-8")
+    (v / "Telegram" / "Bot").mkdir()
+    (v / "Telegram" / "Bot" / "log.md").write_text("**2016-03-04 10:00 · Bot**\nprzeprowadzka do Brenwala\n", encoding="utf-8")
+    (v / ".obsidian").mkdir()
+    (v / ".obsidian" / "x.md").write_text("przeprowadzka", encoding="utf-8")
+    return v
+
+
+@pytest.fixture()
+def index(vault, tmp_path):
+    ix = R.RawIndex(vault, tmp_path / "state" / "raw.sqlite", skip_dirs=("Telegram/Bot/",))
+    st = ix.update()
+    assert st["done"] and st["added"] == 2
+    return ix
+
+
+def test_stem_comes_from_the_indexs_own_words():
+    vocab = ["brenwalu", "brenwal", "brenwala", "przeprowadzili", "przeprowadzka"]
+    assert R.stem_in(vocab, "Brenwalem") == "brenwal"        # its siblings share «brenwal»
+    assert R.stem_in(vocab, "Ada") == "ada"                  # short: whole
+    assert R.stem_in([], "przeprowadzili") == "przeprowadzili"         # no sibling: whole
+    assert R.fold("Résidence") == "residence"
+
+
+def test_a_log_is_one_unit_per_day_with_a_header():
+    us = R.units("Telegram/Ada Sample/2016.md", CHAT)
+    assert [d for d, _ in us] == ["2016-03-04", "2017-07-01"]
+    assert us[0][1].splitlines()[0] == "Telegram · 2016 · 2016-03-04"
+    assert "mieszkanie przy rzece" in us[0][1] and "sailing licence" not in us[0][1]
+
+
+def test_search_matches_other_word_forms_and_ranks_the_asked_year(index):
+    hits = index.search(["Brenwalem"])         # neither word form is in the note
+    assert hits and hits[0]["path"] == "Telegram/Ada Sample/2016.md" and hits[0]["day"] == "2016-03-04"
+    # the diary says it in another form; the year asked puts it first
+    hits = index.search(["przeprowadzamy Brenwal"], years={2015})
+    assert hits[0]["path"] == "Diary/2015-11-02.md"
+
+
+def test_skipped_folders_are_never_indexed(index):
+    paths = {h["path"] for h in index.search(["przeprowadzka"], limit=50)}
+    assert "Telegram/Bot/log.md" not in paths and not any(p.startswith(".obsidian") for p in paths)
+
+
+def test_update_is_incremental_and_follows_edits_and_removals(index, vault):
+    assert index.update()["added"] == 0                        # nothing changed: nothing re-read
+    p = vault / "Diary" / "2015-11-02.md"
+    p.write_text(DIARY + "\nAlso: bought a bicycle.\n", encoding="utf-8")
+    os.utime(p, (time.time() + 5, time.time() + 5))
+    st = index.update()
+    assert st["changed"] == 1
+    assert index.search(["bicycle"])[0]["path"] == "Diary/2015-11-02.md"
+    p.unlink()
+    assert index.update()["removed"] == 1
+    assert index.search(["bicycle"]) == []
+
+
+def test_query_text_cannot_inject_fts_syntax(index):
+    assert index.search(['"; DROP TABLE chunks; --', "NEAR(", "*", "Brenwal OR"]) is not None
+    assert index.status()["chunks"] > 0
+
+
+def test_the_index_file_is_private(index, tmp_path):
+    mode = stat.S_IMODE(os.stat(tmp_path / "state" / "raw.sqlite").st_mode)
+    assert mode & 0o077 == 0
+
+
+def test_no_index_means_no_passages(tmp_path):
+    ix = R.RawIndex(tmp_path / "v", tmp_path / "none.sqlite")
+    assert ix.search(["x"]) == [] and ix.status() == {"ready": False}
+
+
+def test_ask_puts_passages_first_and_uses_the_callers_terms(index, vault, monkeypatch):
+    monkeypatch.setattr(ask, "SKIP_DIRS", ("Telegram/Bot/",))
+    monkeypatch.setattr(ask, "DIARY_DIRS", ("Diary",))        # so another section answers too
+    a = ask.Asker(str(vault), lexicon=ask.Lexicon(), raw=index)
+    pack = a.ask("When did I move to Brenwal?", terms=["przeprowadzka Brenwal", "moved Brenwal"])
+    sections = [ln for ln in pack.splitlines() if ln.startswith("## ")]
+    assert len(sections) > 1 and sections[0].startswith("## Passages from his own records")
+    assert "[Telegram/Ada Sample/2016.md] 2016-03-04" in pack
+    assert "mieszkanie przy rzece" in pack
+
+
+def test_excerpt_keeps_the_header_and_centres_on_the_match():
+    body = "Hdr · 2016-01-01\n" + "\n".join(f"line {i}" for i in range(400)) + "\nthe needle here\n"
+    ex = R.excerpt(body, ["needle"], 200)
+    assert ex.startswith("Hdr · 2016-01-01\n") and "needle" in ex and len(ex) < 300

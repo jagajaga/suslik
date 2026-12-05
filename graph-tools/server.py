@@ -20,7 +20,35 @@ import graphs_api as _graphs_api
 
 ENG = _engine.from_env()
 _VAULT_DIR = _vault_search.vault_dir()
-_ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG))
+import rawindex as _rawindex
+import threading as _threading
+import time as _time
+
+# The raw-text index (rawindex.py), in graph-tools' own state directory (RAW_INDEX_DB; empty: off). One updater
+# thread keeps it in step with the vault: a full pass at start, then every RAW_INDEX_EVERY_S seconds only what changed.
+_RAW_DB = os.environ.get("RAW_INDEX_DB", "/rawindex/raw.sqlite")
+_RAW = _rawindex.RawIndex(_VAULT_DIR, _RAW_DB, _ask.SKIP_DIRS) if _RAW_DB else None
+
+
+def _raw_updater():
+    every = int(os.environ.get("RAW_INDEX_EVERY_S") or "600")
+    while True:
+        try:
+            st = _RAW.update()
+            if st.get("error"):
+                print(f"raw index: update failed ({st['error']})", file=sys.stderr)
+            elif st.get("added") or st.get("changed") or st.get("removed"):
+                print(f"raw index: +{st['added']} ~{st['changed']} -{st['removed']} files, {st['chunks']} units",
+                      file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - the server keeps answering without passages
+            print(f"raw index: update failed ({type(e).__name__})", file=sys.stderr)
+        _time.sleep(every)
+
+
+if _RAW is not None:
+    _threading.Thread(target=_raw_updater, name="raw-index", daemon=True).start()
+
+_ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG), raw=_RAW)
 
 # Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
 # straight from these tools without invoking the advise skill, which is where the verification mandate
@@ -55,14 +83,21 @@ def ask(question: str, terms: list[str] | None = None) -> str:
     about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
     event (when did I go to Y, where did I stay), an email or chat, his notes/diary, or a count (how many
     meetings/emails with X). Pass the user's question VERBATIM as `question` — any language, names in
-    any case form. Optional `terms`: extra keywords such as synonyms or the other language
-    (e.g. ['одиночество'] for 'loneliness').
+    any case form.
+
+    `terms`: ALWAYS pass 4-8 short search queries (1-4 words each) that would find the answer in his raw
+    chats, emails and diary, covering Russian, English AND French wordings, names in both scripts (Cyrillic and
+    Latin), and likely synonyms, e.g. for "when did I get my new flat?": ["новая квартира", "переезд квартира",
+    "new flat", "moved flat", "nouvel appartement", "déménagement appartement"]. His records are in several
+    languages; the passages section finds only what these words match.
 
     One call fans out to every store: the people registry (identity, emails, phones, Telegram), People
     notes (last contact), recorded meetings (summary, decisions, action items), the calendar, Gmail,
     Telegram/WhatsApp chats, the diary, raw full-text and the graph — and returns one evidence pack where
-    every line has a date and a [source path]. Answer from it; use about/vault_search/trajectory only to
-    dig further when the pack lacks something."""
+    every line has a date and a [source path]. Its first section, PASSAGES, is his own records (the ground truth):
+    read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
+    If the answer is not there, call ask again with other `terms` before saying you don't know; use
+    about/vault_search/trajectory only to dig further."""
     return _ASKER.ask(question, terms=terms)
 
 

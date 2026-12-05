@@ -19,6 +19,12 @@ store and stops, or — in OpenClaw's code mode — calls a tool with a guessed 
   6. notes     — raw full-text hits across the vault (Telegram, WhatsApp, Gmail, diary);
   7. graph     — the person's graph profile (about) and topic facts.
 
+First of all it returns PASSAGES: the units of his own records (a chat's conversation-day, an email thread, a diary
+entry or note) that best match the question and the caller's `terms`, from the raw-text index (rawindex.py). The
+imports are the ground truth; graph facts are a secondary, sparser view of them (measured on a private 550-question
+eval, 2026-12-05: passages found the answer for 57% of questions against 48% for the old sections, and the gain comes
+from searching in all the owner's languages at once, which is what `terms` is for).
+
 It returns one compact, de-duplicated evidence pack where every line carries a date and a source path.
 Zero LLM calls; every stage fails open (a broken store drops its section, never the answer).
 Standard library only; `engine` and `people` are injected (graph-tools Engine / people_link.PeopleLink).
@@ -35,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+import rawindex as _rawindex
 import vault_search as _vs
 
 import sys
@@ -52,7 +59,9 @@ SKIP_DIRS = tuple(d.strip() for d in (
 # Folders of the owner's own writing: config/rules/notes_folders.json.
 _NOTES = settings.rules("notes_folders")
 DIARY_DIRS = tuple(_NOTES.get("own_writing_folders") or _NOTES.get("default_folders") or ())
-MAX_PACK = 12000          # chars: the whole evidence pack
+MAX_PACK = 20000          # chars: the whole evidence pack
+PASSAGES = 10              # raw passages first in the pack
+PASSAGE_CHARS = 900       # chars of one passage (a window around its first matching word)
 MAX_PERSON = 4500         # chars: one person's section
 GREP_TIMEOUT = 15
 
@@ -729,8 +738,9 @@ MEETING_NEAR = 0.45             # a recording this close to the question is abou
 
 class Asker:
     def __init__(self, vault_dir: str, engine=None, people=None, today: date | None = None,
-                 lexicon: Lexicon | None = None):
+                 lexicon: Lexicon | None = None, raw=None):
         self.vault = Path(vault_dir)
+        self.raw = raw                          # rawindex.RawIndex, or None: no passages section
         self.engine = engine
         self._people = people
         self.today = today
@@ -1206,6 +1216,28 @@ class Asker:
         return (text[:MAX_PERSON] + " …").splitlines() if len(text) > MAX_PERSON else lines
 
     # main ----------------------------------------------------------------------------------------
+    def passages(self, question: str, terms, topic: list[str], days, years) -> list[str]:
+        """The raw-index units that best match the question and each of the caller's `terms` (each term is one
+        query: its words together), dated and with their vault path. Empty without an index."""
+        if self.raw is None:
+            return []
+        queries = [" ".join(topic)] if topic else []
+        queries += [t for t in (terms or []) if isinstance(t, str) and t.strip()]
+        if not queries:
+            return []
+        try:
+            hits = self.raw.search(queries, years=years, days={d.isoformat() for d in days}, limit=PASSAGES)
+        except Exception:                            # fail open: the other sections still answer
+            return []
+        words = [w for q in queries for w in q.split()]
+        out = []
+        for h in hits:
+            body = _rawindex.excerpt(h["body"], words, PASSAGE_CHARS)
+            head, _, rest = body.partition("\n")
+            out.append(f"▸ [{h['path']}] {h['day'] or 'undated'}")
+            out += ["    " + ln for ln in rest.splitlines() if ln.strip()]
+        return out
+
     def ask(self, question: str, terms: list[str] | None = None) -> str:
         t0 = time.monotonic()
         question = (question or "").strip()
@@ -1234,7 +1266,8 @@ class Asker:
         topic = topic_terms(question, terms, lex)
         out = [f"# Evidence for: {question}",
                "(Gathered from the people registry, People notes, recorded meetings, calendar, email, chats, "
-               "notes and the graph. Every line has a date and a [source path]. Answer from these lines; "
+               "notes and the graph. Every line has a date and a [source path]. The passages come first: they are "
+               "his own records, the ground truth. Answer from these lines; "
                "state names, dates and numbers only as they appear here. If something is missing, say so "
                "or follow up with vault_search/about.)"]
         sections: list[tuple[str, list[str]]] = []
@@ -1283,6 +1316,10 @@ class Asker:
                 st = lex.stem(w)
                 if len(st) >= 3 and st.lower() not in {t.lower() for t in topic_only}:
                     topic_only.insert(0, st)
+        passages = self.passages(question, terms, topic_only, days, years)
+        if passages:
+            sections.insert(0, ("Passages from his own records (chats, email, diary, notes; best match first)",
+                             passages))
         seen_pid = set()
         ppl_lines = []
         for span, form, p, others in persons[:3]:

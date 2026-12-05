@@ -300,6 +300,9 @@ services:
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/home/.local/state/suslik/connectors/_registry:/connectors:ro   # a copy of registry.json alone: no sealed/ in sight
+      # The raw-text index of the vault (graph-tools/rawindex.py): ask's passages. Derived and rebuilt from the vault
+      # at start if lost, so it is not backed up; private (0700 in the image).
+      - graph_tools_rawindex:/rawindex
     depends_on:
       memgraph:
         condition: service_healthy
@@ -1491,6 +1494,7 @@ networks:
 
 volumes:
   graphiti_feeder_state:
+  graph_tools_rawindex:
   couchdb_data:
   bridge_state:
   edge_data:
