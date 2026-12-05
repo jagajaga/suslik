@@ -28,8 +28,8 @@ import os
 import re
 import time
 
-from . import approval, browser, domains, passvault, store, verbs
-from .execute import Refused, layout
+from . import approval, browser, domains, passvault, payrecords, store, verbs
+from .execute import PAYMENT_UNCERTAIN, Refused, layout
 
 WHY = {
     "no_tab_on_origin": "no tab of the browser is open on that page; open it first",
@@ -60,6 +60,13 @@ WHY = {
     "page_changed": "the page changed since the owner saw it; nothing was clicked",
     "button_changed": "the button changed since the owner saw it; nothing was clicked",
 }
+
+
+# A failed click with exactly one of these codes is answered in the words above; any other with PAYMENT_UNCERTAIN.
+# The code alone doesn't show whether anything was clicked or paid. docker_unavailable and bad_command: the browser
+# never started.
+CLICK_WORDS = frozenset({"tab_closed", "not_https", "origin_changed", "page_changed", "selector_not_unique",
+                         "button_changed", "browser_not_running", "docker_unavailable", "bad_command"})
 
 
 def enabled() -> bool:
@@ -213,8 +220,18 @@ def owner_message(name: str, rec: dict, ev: dict) -> str:
         f"Amount (the assistant's words): {a['amount']} {a['currency']}; printed on the page: {seen}",
         f"Amounts on the page: {', '.join(ev.get('amounts', [])[:8]) or 'none found'}",
         f"Why (not verified): “{rec.get('reason', '')[:200]}”",
+        *([w] if (w := open_warning(ev.get("site", ""))) else []),
         f"Needs your code every time. {approval.expires_in(rec['expires'])}. Id {rec['id'][:8]}.",
     ])
+
+
+def open_warning(site: str) -> str:
+    """With payment records on: the warning about an earlier payment or purchase on this site that may have gone
+    through ("" when none, or records are off)."""
+    try:
+        return payrecords.warning_for(site) if site and payrecords.is_on() else ""
+    except OSError:
+        return "⚠️ The payment records couldn't be read: an earlier payment here may have gone through."
 
 
 # ----------------------------------------------------------------------------- verbs
@@ -260,11 +277,35 @@ def v_purchase(ops, args):
     if not ev:
         raise Refused("the host has no record of the page the owner approved")
     origin, site = origin_site(args["origin"])
+    records = payrecords.is_on()
+    entry = payrecords.purchase_entry(rid, site, args["amount"], args["currency"])
+    if records:
+        if payrecords.purchase_started(rid, ops.current.get("created", 0)):
+            raise Refused("Not pressed again: this purchase was started once already. " + PAYMENT_UNCERTAIN)
+        try:                                        # synced before the click that could buy
+            payrecords.append({**entry, "event": "started", "chat": ops.current.get("approved_by", "")}, ops.now())
+        except OSError:
+            try:
+                payrecords.append({**entry, "event": "outcome", "result": "refused", "why": "record_unsaved"}, ops.now())
+            except OSError:
+                pass
+            raise Refused("nothing was clicked: the payment record could not be saved, so the host did not start. "
+                          "Tell the owner briefly.") from None
     r = browser.run({"op": "click", "origin": origin, "site": site, "target": ev["target"], "url": ev["url"],
                      "selector": args["selector"], "text": args["button_text"], "outer": ev["outer"]}, timeout=120)
+    why = r.get("why")
+    definite = r.get("ok") or (isinstance(why, str) and why in CLICK_WORDS)
+    if records and definite:                        # right away: the screenshot and logout below can still fail
+        try:
+            payrecords.append({**entry, "event": "outcome", "result": "clicked" if r.get("ok") else "refused",
+                               "why": "" if r.get("ok") else why}, ops.now())
+        except OSError:
+            pass                                    # no outcome: the purchase stays unclear, which is true
     ops.audit(rid, "host", "purchase_click", "purchase.confirm",
               f"site={site} amount={args['amount']} {args['currency']} result={r.get('why') or ('clicked' if r.get('ok') else 'failed')}")
     if not r.get("ok"):
+        if not definite:
+            raise Refused(PAYMENT_UNCERTAIN)
         raise Refused(f"nothing was clicked: {_why(r)}")
     if r.get("shot"):
         with open(store.spath("purchases", f"{rid}-after.png"), "wb") as f:

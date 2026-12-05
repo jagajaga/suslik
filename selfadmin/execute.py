@@ -21,6 +21,11 @@ from .redact import cap
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LOG_CAP = 6000
+# The answer when the host cannot tell whether a payment, order or booking went through.
+PAYMENT_UNCERTAIN = (
+    "This payment, order or booking may have gone through, or may still go through, even if its status says "
+    "\"failed\" or \"refused\". Tell the owner, who can ask the shop or bank about it. Not finding it doesn't "
+    "prove that it won't go through later.")
 POLICY_DEFAULTS = {"expiry_minutes": "30", "max_pending": "5", "changes_per_hour": "12", "always_allow": "on"}
 
 

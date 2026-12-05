@@ -37,7 +37,8 @@ import subprocess
 import tempfile
 import time
 
-from . import approval, connectapi, payments, secret_formats, store, verbs
+from . import approval, connectapi, payments, payrecords, secret_formats, store, verbs
+from .execute import PAYMENT_UNCERTAIN
 
 WINDOW_MS = 5 * 60 * 1000
 MAX_BYTES = 32_000
@@ -182,6 +183,19 @@ def forget(fp: str) -> bool:
 
 class Refused(Exception):
     pass
+
+
+class PurchaseError(Exception):
+    """An unexpected error while a purchase's approval was decided, after which it may have been pressed; its cause
+    is the error itself."""
+
+
+def _purchase_may_have_started(rec: dict) -> bool:
+    """False only when payment records are on and hold no start of this purchase: then nothing was pressed."""
+    try:
+        return not payrecords.is_on() or bool(payrecords.purchase_started(rec["id"], rec.get("created", 0)))
+    except Exception:       # an unreadable journal: it may have
+        return True
 
 
 def _seen(nonce: str, now_ms: int) -> bool:
@@ -377,9 +391,24 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
         if not rec or rec.get("state") != "pending":
             raise ValueError("nothing like that is waiting (decided or expired)")
         decision = {"approval.approve": "approve", "approval.always": "always", "approval.deny": "deny"}[op]
-        state = ops.decide(rec, decision, None, by, a.get("digest"), proof="phone" if decision != "deny" else None)
+        purchase = rec.get("verb") == "purchase.confirm" and decision in ("approve", "always")
+        try:
+            state = ops.decide(rec, decision, None, by, a.get("digest"), proof="phone" if decision != "deny" else None)
+        except Refused:
+            raise
+        except ValueError as e:
+            if purchase and _purchase_may_have_started(rec):
+                raise ValueError(PAYMENT_UNCERTAIN) from e
+            raise
+        except Exception as e:
+            if purchase and _purchase_may_have_started(rec):
+                raise PurchaseError from e
+            raise
         if state in ("done", "denied"):
             return "Approved and done." if state == "done" else "Denied."
+        # `decide` changed this very record; the saved one, read below, may be missing or older.
+        if purchase and rec.get("state") == "failed" and PAYMENT_UNCERTAIN in str(rec.get("message")):
+            raise ValueError(rec["message"])
         rec = store.load_record(aid) or {}
         raise ValueError(f"not done ({state})" + (f": {rec['message']}" if rec.get("message") and state == "failed" else ""))
     if op == "device.forget":
@@ -516,6 +545,9 @@ def _drain(ops, inbox, outbox, channel: str, keep_s: int) -> int:
         inbox.remove(name)
         try:
             res = handle(ops, name, raw, channel)
+        except PurchaseError as e:             # logged like any other error, under its own type
+            ops.audit(name[:24], "app", "error", "", type(e.__cause__).__name__)
+            res = {"ok": False, "message": PAYMENT_UNCERTAIN}
         except Exception as e:                 # one bad request must not stop the service
             ops.audit(name[:24], "app", "error", "", type(e).__name__)
             res = {"ok": False, "message": f"internal error ({type(e).__name__}); nothing was changed"}

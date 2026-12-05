@@ -55,7 +55,7 @@ from zoneinfo import ZoneInfo
 
 from . import approval, browser, domains, payrecords, store, understand
 from .cdpfill import NUM, currency_in, parse_amount  # noqa: F401  (one parser, host and filler)
-from .execute import Refused
+from .execute import PAYMENT_UNCERTAIN, Refused
 
 SUMMARY_TTL = 30 * 60
 DEFAULT_LIMITS = {"per_payment": "", "monthly": "", "currency": "EUR"}  # no limits unless the owner sets one
@@ -732,6 +732,21 @@ WHY = {
 }
 
 
+# A failed fill with exactly one of these codes is answered in the words above; any other with PAYMENT_UNCERTAIN.
+# The code alone doesn't show whether anything was typed, clicked or paid. docker_unavailable and bad_command: the
+# browser never started.
+FILL_WORDS = frozenset({"total_over", "currency_differs", "no_total", "no_pay_button", "several_pay_buttons",
+                        "no_card_fields", "not_https", "origin_changed", "no_tab_on_origin",
+                        "several_tabs_on_origin", "browser_not_running", "docker_unavailable", "bad_command"})
+
+
+def _uncertain_failure(r: dict) -> bool:
+    """A failed press whose words can't be trusted: an unknown code, or any failure after the order button of a
+    saved-card checkout was pressed once (its confirmation step)."""
+    why = r.get("why")
+    return not r.get("ok") and (bool(r.get("after_press")) or not isinstance(why, str) or why not in FILL_WORDS)
+
+
 def _why(r: dict) -> str:
     return WHY.get(str(r.get("why")), "it did not work") + (f" ({r['detail']})" if r.get("detail") else "")
 
@@ -822,7 +837,7 @@ def _open_data() -> dict:
 
 def _open_text() -> str:
     rs = _open_data().get("unresolved") or []
-    return ("" if not rs else " Not settled yet (tell the owner; never pay these again without his new approval): "
+    return ("" if not rs else " Not settled yet (tell the owner; never pay or press these again without his new approval): "
             + "; ".join(payrecords.describe(r) for r in rs) + ".")
 
 
@@ -1005,6 +1020,8 @@ def pay_saved(rec: dict) -> dict:
             # not a question to confirm: an error or a result in a dialog, read like any page after the click
             return {**r, "state": "submitted"}
         r = browser.run({**cmd, "confirm": label, "dialog_text": (r.get("dialog") or {}).get("text", "")}, timeout=150)
+        if not r.get("ok"):                 # the order button was already pressed once: the words can't be trusted
+            r = {**r, "after_press": True}
     return r
 
 
@@ -1018,15 +1035,25 @@ def _finish(ops, rec: dict, r: dict, page: str):
     entry = {"ref": rec["ref"], "site": rec["site"], "amount": rec["amount"], "currency": rec["currency"],
              "page_total": norm_amount((parse_amount(r.get("total", "")) or ("0",))[0]) if r.get("total") else "",
              "result": result, "why": "" if r.get("ok") else str(r.get("why", "")), "mode": rec.get("mode", "card")}
-    if rec.get("records") and payrecords.is_on():
+    uncertain = _uncertain_failure(r)
+    # With records on, a failure that may have paid gets no outcome anywhere: it stays unclear (warned about,
+    # counted, readable with pay.check, closed by the operator) instead of a final "refused". The log line keeps
+    # what happened, with no result.
+    unclear = uncertain and rec.get("records") and payrecords.is_on()
+    if rec.get("records") and payrecords.is_on() and not unclear:
         try:
             payrecords.outcome(rec, result, ops.now(), entry["why"])
         except OSError:
             pass                                    # the log line below still records the outcome
+    if unclear:
+        entry["result"] = ""
     log_attempt(entry, ops.now())
-    rec["state"] = {"paid": "paid", "3ds": "3ds", "declined": "declined", "submitted": "submitted"}.get(result, "refused")
+    if not unclear:                                 # an unclear one stays "filling": pay.check and close reach it
+        rec["state"] = {"paid": "paid", "3ds": "3ds", "declined": "declined", "submitted": "submitted"}.get(result, "refused")
     save_rec(rec)
     if not r.get("ok"):
+        if uncertain:
+            raise Refused(PAYMENT_UNCERTAIN)
         if r.get("why") in ("total_over", "currency_differs"):
             raise Refused(f"stopped before paying: {_why(r)} (page: {r.get('total', '?')}, approved: {rec['amount']} "
                           f"{rec['currency']}). Nothing was paid. Tell the owner and send a new pay.summary.")

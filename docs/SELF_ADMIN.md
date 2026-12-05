@@ -249,12 +249,26 @@ Off by default; while off, payments work exactly as before. While on, `pay.fill`
 typed or the button pressed, and the outcome after (`selfadmin/payrecords.py`). If the line can't
 be saved, nothing is typed. A payment that started and has no outcome is **unclear**: the same
 summary never pays again, it counts in the monthly limit, `pay.status` lists it, and the next
-summary for that site warns the owner. `pay.check` settles it from the page.
+summary for that site warns the owner. `pay.check` settles it from the page. A card fill that
+failed in a way that may still have paid (an unknown error, or any failure after a saved-card
+checkout's order button was pressed) is kept unclear the same way, not closed as refused.
+
+Purchases (`purchase.confirm`) get the same lines under `buy-<request id>`: started before the
+click, `clicked` or `refused` after it, unclear when the click may have happened. The same purchase
+is never pressed again once started; while one on a site is unclear, a new purchase there always
+needs the owner, whose message carries the warning. Purchases never count in the card's monthly
+limit (their amount is the assistant's words). Records go on only when no purchase is waiting for
+approval either.
+
+Replies say "This payment, order or booking may have gone through…" whenever the host can't tell
+that nothing was paid or pressed. This is a partial change of wording: some errors keep their
+earlier words or give no reply at all.
 
 ```bash
 scripts/selfadmin payment-records                 # status: ON/OFF, unclear payments, old open ones
 scripts/selfadmin payment-records on              # refused while an old payment is open; it names them
 scripts/selfadmin payment-records close PAY-XXXX paid|declined|not-paid   # after checking the shop or bank
+scripts/selfadmin payment-records close buy-<id> paid|declined|not-paid   # the same for a purchase (a pressed buy button)
 scripts/selfadmin payment-records off             # always works; the rollback. The journal stays, unread
 ```
 

@@ -23,6 +23,13 @@ So after a crash the journal tells the two cases apart:
     `pay.check`. The operator closes it with `payment-records close REF paid|declined|not-paid`
     after checking the shop or the bank.
 
+Purchases (`purchase.confirm`, the host pressing a shop's buy button the owner approved) get the same lines under
+`buy-<request id>`, mode `purchase`: a `started` line before the click (if it can't be saved, nothing is clicked), and
+`clicked` or `refused` after it, or nothing when the click may have happened. The same request is never pressed again
+once started. An unclear purchase is shown and warned about (and a new purchase on that site then always needs the
+owner), but purchases never count in the card's monthly limit: their amount is the assistant's words. Closing one
+writes only the journal.
+
 Records are switched on only when the old path has nothing unresolved (`pending_old`): the journal
 knows nothing about payments started before it, so it refuses and names them instead. Switching
 off always works and is the rollback: the journal stays on disk, unread, and payments.py goes back
@@ -33,13 +40,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 from . import payments, store
 from .execute import Refused
 
 OPEN_OLD_STATES = ("filling", "submitted", "3ds")       # the old path's payments that have no final outcome
-FINAL = ("paid", "declined", "refused", "not-paid")
+FINAL = ("paid", "declined", "refused", "not-paid", "clicked")   # clicked: a purchase's button was pressed
+PURCHASE_REF = re.compile(r"^buy-[a-f0-9]{16,24}$")              # "buy-" + the purchase request's id (verbs.ID_RE)
 CLOSE_AS = {"paid": "paid", "declined": "declined", "not-paid": "refused"}
 
 
@@ -111,6 +120,27 @@ def outcome(rec: dict, result: str, now: float, why: str = "") -> None:
     append({**_entry(rec), "event": "outcome", "result": result, "why": why[:80]}, now)
 
 
+# ---------------------------------------------------------------------------- purchases (logins.v_purchase)
+# A purchase is the owner-approved press of a shop's buy button. With records on it gets the same journal lines as a
+# card payment, under "buy-<request id>", mode "purchase". It is never counted in the card's monthly limit: its
+# amount is the assistant's words, and a buy may not charge the card.
+
+def purchase_ref(rid: str) -> str:
+    return f"buy-{rid}"
+
+
+def purchase_started(rid: str, since: float) -> dict | None:
+    """The journal's `started` line of this purchase request, if one was written at or after [since] (the request's
+    creation: an old request id used again isn't this purchase)."""
+    ref = purchase_ref(rid)
+    return next((e for e in journal() if e.get("ref") == ref and e.get("event") == "started"
+                 and e.get("at", 0) >= int(since)), None)
+
+
+def purchase_entry(rid: str, site: str, amount: str, currency: str) -> dict:
+    return {"ref": purchase_ref(rid), "site": site, "amount": amount, "currency": currency, "mode": "purchase"}
+
+
 def unresolved() -> list[dict]:
     """Payments the journal saw start whose outcome is unknown or still open (submitted, 3-D Secure).
     An outcome in either the journal or the old log counts: the later one wins."""
@@ -131,7 +161,7 @@ def uncounted_spent(month: str, currency: str) -> float:
     """What the old monthly total misses: started payments with no outcome logged anywhere."""
     logged = {e.get("ref") for e in payments.log_entries() if e.get("result")}
     return round(sum(float(r["amount"]) for r in unresolved()
-                     if r["ref"] not in logged and r.get("currency") == currency
+                     if r["ref"] not in logged and r.get("currency") == currency and r.get("mode") != "purchase"
                      and payments._month_key(r.get("at", 0)) == month), 2)
 
 
@@ -141,6 +171,9 @@ def unclear(ref: str) -> dict | None:
 
 def describe(r: dict) -> str:
     when = time.strftime("%d %b %H:%M", time.localtime(r.get("at", 0)))
+    if r.get("mode") == "purchase":
+        state = "purchase: the button may have been pressed; result unknown, it may have gone through"
+        return f"{r['ref']} {r['amount']} {r['currency']} at {r['site']} ({when}): {state}"
     state = {"": "result unknown, it may have gone through", "submitted": "submitted, result not confirmed",
              "3ds": "waiting for the bank's confirmation"}.get(r["result"], r["result"])
     return f"{r['ref']} {r['amount']} {r['currency']} at {r['site']} ({when}): {state}"
@@ -164,7 +197,7 @@ def pending_old(now: float) -> list[str]:
     try:
         names = sorted(os.listdir(payments.pdir("pending")))
     except FileNotFoundError:
-        return out
+        return pending_purchases(now)
     for name in names:
         rec = store.load_json(payments.pdir("pending", name), None)
         if not isinstance(rec, dict):
@@ -175,7 +208,14 @@ def pending_old(now: float) -> list[str]:
             out.append(f"{rec.get('ref', name)} ({state})")
         elif state == "awaiting" and now <= rec.get("expires", 0):
             out.append(f"{rec.get('ref', name)} (waiting for approval)")
-    return out
+    return out + pending_purchases(now)
+
+
+def pending_purchases(now: float) -> list[str]:
+    """Purchase requests still waiting for the owner: one interrupted mid-click while records were off is still
+    waiting, and records wouldn't know it was pressed. They expire within minutes."""
+    return [f"purchase {r['id'][:8]} (waiting for approval)" for r in store.records()
+            if r.get("verb") == "purchase.confirm" and r.get("state") == "pending" and now <= r.get("expires", 0)]
 
 
 def enable(now: float, by: str) -> str:
@@ -206,6 +246,13 @@ def close(ref: str, how: str, now: float, by: str) -> str:
     """The operator's verdict on a payment with no final outcome, after checking the shop or the bank."""
     if how not in CLOSE_AS:
         raise Refused("close it as paid, declined or not-paid")
+    if PURCHASE_REF.match(ref):                 # a purchase: journal lines only, never the card's payment log
+        open_ = next((r for r in unresolved() if r["ref"] == ref), None)
+        if not open_:
+            raise Refused(f"{ref} has no open purchase")
+        append({**purchase_entry(ref[len("buy-"):], open_["site"], open_["amount"], open_["currency"]),
+                "event": "outcome", "result": how, "why": f"closed by {by}"[:80]}, now)
+        return f"{ref} closed as {how}."
     rec = payments.load_rec(ref)
     if not rec or rec.get("state") not in OPEN_OLD_STATES:
         raise Refused(f"{ref} has no open payment")

@@ -227,7 +227,10 @@ class Ops:
             evidence = self.precheck(verb, args, rid)
         except Refused as e:
             return self._reply(rid, verb, "failed", str(e), "refused")
-        if verb == "purchase.confirm" and logins.under_limit(args, evidence or {}):
+        # Within the owner's own per-site limit, a purchase needs no approval, unless an earlier payment or purchase
+        # on that site may have gone through (payment records): then the owner sees it, with the warning.
+        if verb == "purchase.confirm" and logins.under_limit(args, evidence or {}) \
+                and not logins.open_warning((evidence or {}).get("site", "")):
             store.save_record(rec)               # within the owner's own per-site limit
             return self.execute(rec, args, f"limit:{evidence.get('site')}")
         kind = verbs.kind_of(verb, args)
@@ -301,6 +304,35 @@ class Ops:
             buttons.append(("Always allow this kind", url + "&d=always"))
         self.notify("\n".join(lines), buttons)
 
+    @staticmethod
+    def _error_message(rec: dict, verb: str, args: dict, e: Exception) -> str:
+        """The answer to an unexpected error. For a payment, purchase or payment check it says the payment may have
+        gone through, unless the host knows nothing started: a payment summary of this very reference still waiting,
+        or with payment records on, nothing written to the journal for it yet. Only reads; any doubt is uncertain."""
+        general = f"internal error ({type(e).__name__}); nothing more was done"
+        uncertain = f"internal error ({type(e).__name__}). {execute.PAYMENT_UNCERTAIN}"
+        if verb not in ("purchase.confirm", "pay.fill", "pay.check"):
+            return general
+        from . import payrecords
+        try:
+            if verb == "purchase.confirm":
+                if payrecords.is_on() and not payrecords.purchase_started(rec["id"], rec.get("created", 0)):
+                    return general
+                return uncertain
+            saved = payments.load_rec(args["ref"])
+            if not isinstance(saved, dict) or saved.get("ref") != args["ref"]:
+                return uncertain
+            state = saved.get("state")
+            if verb == "pay.check" and state in payrecords.FINAL:     # a check only reads the page of a closed one
+                return general
+            if verb == "pay.fill" and (state == "awaiting" or (
+                    state == "filling" and saved.get("records") and payrecords.is_on()
+                    and not any(x.get("ref") == args["ref"] and x.get("event") == "started" for x in payrecords.journal()))):
+                return general
+        except Exception:       # an unreadable record or journal: the first error is still the one reported
+            pass
+        return uncertain
+
     def execute(self, rec: dict, args: dict, approved_by: str) -> None:
         self.current = rec
         rec["approved_by"] = approved_by
@@ -312,7 +344,7 @@ class Ops:
             self.audit(rec["id"], approved_by, "failed", verb, f"{self._detail(rec)} :: {e}")
             return
         except Exception as e:                                    # a bug must not stop the service
-            self.finish(rec, "failed", False, f"internal error ({type(e).__name__}); nothing more was done")
+            self.finish(rec, "failed", False, self._error_message(rec, verb, args, e))
             self.audit(rec["id"], approved_by, "error", verb, f"{type(e).__name__}: {e}")
             return
         if undo is not None:
@@ -724,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif sub in ([], ["status"]):
                     msg = payrecords.status(time.time())
                 else:
-                    print("usage: payment-records [status] | on | off | close PAY-XXXX paid|declined|not-paid",
+                    print("usage: payment-records [status] | on | off | close PAY-XXXX|buy-<id> paid|declined|not-paid",
                           file=sys.stderr)
                     return 2
             except Refused as e:
