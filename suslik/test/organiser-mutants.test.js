@@ -26,6 +26,13 @@ const MUTANTS = [
   ['his unarchive is remembered', O, "this.setMeta(id, { archived_log: 0, comebacks: meta.comebacks + 1, keep_visible: meta.comebacks + 1 >= 2 ? 1 : meta.keep_visible });", 'this.setMeta(id, { archived_log: 0, comebacks: meta.comebacks + 1, keep_visible: meta.keep_visible });'],
   ['sure filing waits two weeks as would-file', 'folders.js', 'if (this.fileTrial(userId)) p.wouldFile = true;', 'if (false) p.wouldFile = true;'],
   ['a model that cannot answer keeps every judged chat', O, "      if (!j) { counts.kept++; continue; }", "      if (!j) { counts.archive++; archive.push({ chatId: m.c.id, title: '', kind: m.kind, reason: 'x', confidence: 1, comeBack: 0, lastUse: 0 }); continue; }"],
+  ['a chat Suslik would archive is not offered for a folder', 'folders.js', 'const chats = all.filter((c) => !held.has(c.id));', 'const chats = all;'],
+  ['a chat Suslik would archive is not offered for a folder', 'folders.js', '&& !declined.has(c.id) && !held.has(c.id));', '&& !declined.has(c.id));'],
+  ['a chat Suslik would archive is not offered for a folder', 'folders.js', 'const shown = (p.chatIds || []).filter((c) => !held.has(c));', 'const shown = p.chatIds || [];'],
+  ['a chat Suslik would archive is not offered for a folder', O, 'if (folders) folders.held = (userId) => this.held(userId);', ''],
+  ['a chat Suslik would archive is not offered for a folder', O, 'c.archived = 1 AND oc.archived_log > 0\').all(userId)) ids.add(r.chat_id);', 'c.archived = 1 AND oc.archived_log > 0\').all(userId)) void r;'],
+  ['a chat he filed himself is judged with that', O, "if (filedByHim) return 'reference';", ''],
+  ['a chat he filed himself is judged with that', O, "${f.byHim ? 'he filed it here; ' : ''}", ''],
 ];
 
 for (const [guard, file, from, to] of MUTANTS) {

@@ -385,6 +385,9 @@ export class Folders {
     if (!this.db.prepare('PRAGMA table_info(folder_state)').all().some((c) => c.name === 'suggest_version')) this.db.exec('ALTER TABLE folder_state ADD COLUMN suggest_version INTEGER NOT NULL DEFAULT 0');
     if (!this.db.prepare('PRAGMA table_info(folder_state)').all().some((c) => c.name === 'file_trial_until')) this.db.exec('ALTER TABLE folder_state ADD COLUMN file_trial_until INTEGER NOT NULL DEFAULT 0');
     this.onFiled = null; // (userId, chatId, folderId, why, score): the organiser logs what the review filed itself
+    // (userId) => Set of chat ids the organiser is putting away (its preview, or archived by Suslik). Suslik never offers
+    // to archive a chat and to file it at once: these are left out of suggestions until he keeps the chat.
+    this.held = () => new Set();
     this.budget = new Budget(this.db, 'folders', Number(this.ai.foldersPerDay ?? 60), now);
     this.ask = ask || ((system, text, schema, opts) => this.askModel(system, text, schema, opts));
     this.queue = new SerialQueue((key, args) => this.job(key, args), log);
@@ -414,6 +417,7 @@ export class Folders {
 
   suggestionsJson (userId) {
     const live = new Set(this.rows(userId).map((f) => f.id));
+    const held = this.held(userId);
     const out = [];
     const shown = new Set(); // one suggestion per chat: a chat already in an earlier 'add' is not shown twice
     for (const s of this.db.prepare("SELECT * FROM folder_suggestions WHERE user_id = ? AND status = 'pending' ORDER BY id").all(userId)) {
@@ -424,12 +428,15 @@ export class Folders {
         this.db.prepare("UPDATE folder_suggestions SET status = 'stale' WHERE id = ?").run(s.id);
         continue;
       }
-      const chats = (p.chatIds || []).map((id) => this.store.chatById(id))
+      const all = (p.chatIds || []).map((id) => this.store.chatById(id))
         .filter((c) => c && !c.deleted && !(s.kind === 'add' && (this.isMember(c.id, p.folderId) || shown.has(c.id))));
-      if (s.kind !== 'merge' && !chats.length) {
+      if (s.kind !== 'merge' && !all.length) {
         this.db.prepare("UPDATE folder_suggestions SET status = 'stale' WHERE id = ?").run(s.id);
         continue;
       }
+      // A chat the organiser is putting away waits here, unshown: it comes back if he keeps the chat.
+      const chats = all.filter((c) => !held.has(c.id));
+      if (s.kind !== 'merge' && !chats.length) continue;
       if (s.kind === 'add') for (const c of chats) shown.add(c.id);
       out.push({ id: s.id, kind: s.kind, ...p, why: this.suggestionWhy(s.kind, p, chats), chatIds: chats.map((c) => c.id), chatTitles: chats.map((c) => displayTitle(c)), text: this.suggestionText(s.kind, p, chats) });
     }
@@ -598,12 +605,15 @@ export class Folders {
       return this.view(userId);
     }
     if (accept) {
+      // He accepts what he was shown: a chat held back by the organiser was not on it.
+      const held = this.held(userId);
+      const shown = (p.chatIds || []).filter((c) => !held.has(c));
       if (s.kind === 'create') {
         const f = this.insertAuto(userId, { ...p, kind: p.folderKind || '' }, { origin: 'auto' });
-        for (const c of p.chatIds) this.link(c, f, 0.9, 'manual');
+        for (const c of shown) this.link(c, f, 0.9, 'manual');
       } else if (s.kind === 'add') {
         this.requireFolder(p.folderId, userId);
-        for (const c of p.chatIds) if (this.store.chatById(c)) this.link(c, p.folderId, 0.9, 'manual');
+        for (const c of shown) if (this.store.chatById(c)) this.link(c, p.folderId, 0.9, 'manual');
       } else if (s.kind === 'merge') {
         this.requireFolder(p.fromId, userId); this.requireFolder(p.intoId, userId);
         for (const c of this.members(p.fromId)) this.link(c, p.intoId, 0.9, 'manual');
@@ -1057,16 +1067,17 @@ export class Folders {
   /**
    * Suggests at most one folder for each of these chats (all of them when null): a series chat where the owner files
    * its series, any other by the review model (REVIEW_SYSTEM), which sees each folder through the chats in it. Never
-   * a chat the owner dismissed a suggestion for, never a folder it is in or he took it out of, nothing below
-   * SUGGEST_MIN. Each pick carries `why`, the line the apps show under it. `dry`: returns the picks, records nothing.
+   * a chat the owner dismissed a suggestion for, never one the organiser is putting away (held), never a folder it is
+   * in or he took it out of, nothing below SUGGEST_MIN. Each pick carries `why`, the line the apps show under it. `dry`: returns the picks, records nothing.
    */
   async review (userId, chatIds = null, { dry = false } = {}) {
     const folders = this.rows(userId);
     if (!folders.length) return [];
     const byId = new Map(folders.map((f) => [f.id, f]));
     const declined = this.declinedChats(userId);
+    const held = this.held(userId);
     const want = chatIds ? new Set(chatIds.map(Number)) : null;
-    const cands = this.chatDigest(userId, { series: true, long: true }).filter((c) => (!want || want.has(c.id)) && !declined.has(c.id));
+    const cands = this.chatDigest(userId, { series: true, long: true }).filter((c) => (!want || want.has(c.id)) && !declined.has(c.id) && !held.has(c.id));
     const ok = (chatId, folderId) => byId.has(folderId) && !this.isMember(chatId, folderId) && !this.isRemoved(chatId, folderId);
     const picks = [];
     for (const c of cands.filter((x) => x.stem)) {

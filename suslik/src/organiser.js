@@ -10,7 +10,7 @@
 //              chat of a dated series with a newer one: archive. Everything else is the uncertain middle.
 //   judgement  the middle goes to the model in batches with each chat's context (his use and rhythm, what is due,
 //              its folders and whether they are active, whether it is reference material, its recent content, his
-//              corrections). It answers keep / archive / unsure with a confidence and a reason; archive only at or
+//              corrections, and whether he filed it in a folder himself). It answers keep / archive / unsure with a confidence and a reason; archive only at or
 //              above the learned bar of the chat's kind, unsure keeps. Answers are cached by the context's hash.
 //   learning   per kind of chat, his outcomes (approved, undone, unticked, brought back) move the bar; a chat he
 //              brings back twice is "Keep visible". The batch size is a safety limit in the first week and then
@@ -100,7 +100,7 @@ Think like him, from the context given:
 - his own use of the chat and its rhythm: a chat he uses monthly or every November is not stale after three weeks;
 - what is needed soon: a meeting, trip, deadline or promise tied to it;
 - importance: the people and projects it serves and whether they are active now or finished;
-- reference value: notes, details or documents he comes back to;
+- reference value: notes, details or documents he comes back to; a chat he filed in a folder himself he meant to find again;
 - what it is about now.
 
 Archive only what is clearly done, one-off or dormant. When in doubt answer unsure. confidence 0..1 is how sure you are he would agree. why: one short plain line in English, at most 7 words and 45 characters (e.g. "Deal closed; no calls since October"). comeBack: a date (YYYY-MM-DD) when it should come back for a known future event, or "".
@@ -181,6 +181,7 @@ export class Organiser {
     this.onMessage = (m) => this.noticeMessage(m);
     bridge?.on('chat', this.onChat);
     bridge?.on('message', this.onMessage);
+    if (folders) folders.held = (userId) => this.held(userId);
   }
 
   // ------------------------------------------------------------------ signals
@@ -263,11 +264,13 @@ export class Organiser {
     return heads;
   }
 
-  kindOf (chat, use, { stem, bound, folderKinds }) {
+  kindOf (chat, use, { stem, bound, folderKinds, filedByHim }) {
     if (stem) return 'series';
     if (bound) return 'automation';
     if (use.longGapReturn || (use.startedByHim && use.longest > 400)) return 'reference';
     if (folderKinds.includes('organisation')) return 'project';
+    // He put it in a folder himself (or accepted Suslik's suggestion): kept to be found again, not a one-off.
+    if (filedByHim) return 'reference';
     if (use.writes <= 2) return 'question';
     return 'chat';
   }
@@ -296,6 +299,7 @@ export class Organiser {
     let jobs = [];
     try { jobs = await this.jobs(); } catch { jobs = []; }
     const folderOf = (id) => this.folders ? this.folders.foldersOf(id) : [];
+    const byHim = (id) => new Set(this.db.prepare("SELECT folder_id FROM chat_folders WHERE chat_id = ? AND source = 'manual' AND removed = 0").all(id).map((r) => r.folder_id));
     const activeFolder = new Map();
     const counts = { visible: 0, never: 0, keep: 0, stale: 0, judged: 0, archive: 0, unsure: 0, kept: 0 };
     const archive = [];
@@ -308,8 +312,9 @@ export class Organiser {
       const st = seriesStem(displayTitle(c));
       const head = st ? heads.get(st) : null;
       const bound = boundJobs(jobs, c.session_key).length > 0;
-      const folders = folderOf(c.id);
-      const kind = this.kindOf(c, use, { stem: st && head && head.id !== c.id ? st : '', bound, folderKinds: folders.map((f) => f.kind) });
+      const filed = byHim(c.id);
+      const folders = folderOf(c.id).map((f) => ({ ...f, byHim: filed.has(f.id) }));
+      const kind = this.kindOf(c, use, { stem: st && head && head.id !== c.id ? st : '', bound, folderKinds: folders.map((f) => f.kind), filedByHim: folders.some((f) => f.byHim) });
       // Keep: used lately for its own rhythm, or something waits for him this week.
       const recent = Math.max(7, 2 * (use.rhythm || 0)) * DAY;
       // The newest chat of a dated series stays (the digest he reads next).
@@ -356,7 +361,7 @@ export class Organiser {
 
   contextLine ({ c, use, kind, folders }, activeFolder) {
     const d = (t) => (t ? dayText(t) : 'never');
-    const fl = folders.map((f) => { const a = activeFolder.get(f.id); return `${f.title}${f.kind === 'organisation' ? ' [project]' : ''} (${a?.month || 0} of ${a?.size || 0} chats used this month)`; }).join('; ') || 'no folder';
+    const fl = folders.map((f) => { const a = activeFolder.get(f.id); return `${f.title}${f.kind === 'organisation' ? ' [project]' : ''} (${f.byHim ? 'he filed it here; ' : ''}${a?.month || 0} of ${a?.size || 0} chats used this month)`; }).join('; ') || 'no folder';
     const meetings = c.meeting_ids ? (JSON.parse(c.meeting_ids || '[]') || []).length : 0;
     const corr = this.meta(c.id).comebacks;
     const line = this.folders ? (this.folders.chatDigest(c.user_id, { series: true, long: true }).find((x) => x.id === c.id)?.line || '') : '';
@@ -405,6 +410,18 @@ export class Organiser {
       }
     }
     return out;
+  }
+
+  /**
+   * The chats Suslik is putting away: in the preview waiting for his tap, or archived by Suslik and not brought back.
+   * The folder suggestions leave these out (Folders.held), so Suslik never offers to archive a chat and to file it at
+   * once; they are offered again once he keeps the chat (unticks it, undoes, or it comes back).
+   */
+  held (userId) {
+    const st = this.state(userId);
+    const ids = new Set(st.preview ? JSON.parse(st.preview).map((i) => i.chatId) : []);
+    for (const r of this.db.prepare('SELECT oc.chat_id FROM organiser_chats oc JOIN chats c ON c.id = oc.chat_id WHERE c.user_id = ? AND c.archived = 1 AND oc.archived_log > 0').all(userId)) ids.add(r.chat_id);
+    return ids;
   }
 
   // ------------------------------------------------------------------ acting
@@ -569,6 +586,7 @@ export class Organiser {
     this.db.prepare('UPDATE organiser_log SET undone_at = ? WHERE id = ?').run(this.now(), meta.archived_log);
     this.outcome(chat.user_id, meta.kind, 'undone');
     this.setMeta(id, { archived_log: 0, comebacks: meta.comebacks + 1, keep_visible: meta.comebacks + 1 >= 2 ? 1 : meta.keep_visible });
+    this.emit(chat.user_id);
   }
 
   /** Archived chats whose "come back on" date is near come back. */
@@ -609,7 +627,10 @@ export class Organiser {
     };
   }
 
-  emit (userId) { this.bridge?.emit('organiser', this.view(userId), userId); }
+  emit (userId) {
+    this.bridge?.emit('organiser', this.view(userId), userId);
+    this.folders?.emit(userId); // what it holds back changed, and with it the folder suggestions shown
+  }
 
   /** A tick every few hours: chats due back come back; once a day a run (the first one only previews). */
   start ({ firstDelayMs = 120_000, everyMs = 3 * 3600_000 } = {}) {

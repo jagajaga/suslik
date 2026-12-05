@@ -207,4 +207,49 @@ export const guards = {
     assert.ok(folders.isMember(ids.stale2, f.id) && filed && filed[2] === f.id, 'after the trial: filed and logged');
     void store;
   },
+
+  /**
+   * Suslik never offers to archive a chat and to file it at once: a chat in the preview, or archived by Suslik, is left
+   * out of the folder suggestions (and the review), and offered again once he keeps it.
+   */
+  async 'a chat Suslik would archive is not offered for a folder' (m) {
+    const { org, folders, ids } = setup(m);
+    const f = folders.create(1, { title: 'Trips', emoji: '🧳', chatIds: [ids.fav] });
+    folders.suggest(1, 'add', { folderId: f.id, chatIds: [ids.stale], score: 0.9, why: 'A flight question', source: 'review' });
+    folders.suggest(1, 'add', { folderId: f.id, chatIds: [ids.stale2], score: 0.9, why: 'Printing for a trip', source: 'review' });
+    folders.suggest(1, 'create', { title: 'Questions', emoji: '❓', chatIds: [ids.stale, ids.fresh] });
+    const offered = () => folders.suggestionsJson(1).flatMap((s) => s.chatIds);
+    assert.ok(offered().includes(ids.stale) && offered().includes(ids.stale2), 'before the organiser runs: offered');
+    await org.run(1);
+    const preview = org.view(1).preview.items.map((i) => i.chatId);
+    assert.ok(preview.includes(ids.stale) && preview.includes(ids.stale2), 'both are in the preview');
+    for (const id of preview) assert.ok(!offered().includes(id), `#${id} is in the preview: not offered for a folder`);
+    assert.ok(offered().includes(ids.fresh), 'the rest of a new-folder suggestion is still offered');
+    assert.equal(org.view(1).today.suggests, 0, 'the card counts only what is offered');
+    const c = folders.suggestionsJson(1).find((s) => s.kind === 'create');
+    folders.decide(1, c.id, true);
+    const made = folders.rows(1).find((x) => x.title === 'Questions');
+    assert.deepEqual(folders.members(made.id), [ids.fresh], 'accepting files only the chats he was shown');
+    folders.ask = async () => JSON.stringify({ chats: [{ id: ids.stale, ref: `f${f.id}`, confidence: 0.95, why: 'A flight question' }] });
+    folders.budget.take = () => true;
+    assert.deepEqual(await folders.review(1, [ids.stale]), [], 'the review neither suggests nor files a held chat');
+    await org.approve(1, { exclude: [ids.stale2] });
+    assert.ok(!offered().includes(ids.stale), 'archived by Suslik: still not offered');
+    assert.ok(offered().includes(ids.stale2), 'he kept it: offered again');
+    await org.undo(1, { chatId: ids.stale });
+    assert.ok(offered().includes(ids.stale), 'he undid the archive: offered again');
+  },
+
+  /** A chat he put in a folder himself is judged as one he keeps to find again: the model is told, and its bar is higher. */
+  async 'a chat he filed himself is judged with that' (m) {
+    const { org, folders, ids, calls } = setup(m, { answer: (id) => ({ id, decision: 'archive', confidence: 0.9, why: 'Done', comeBack: '' }) });
+    const f = folders.create(1, { title: 'Travel', chatIds: [ids.stale] });
+    folders.link(ids.stale2, f.id, 0.9, 'auto'); // filed by Suslik: says nothing about him
+    const p = await org.plan(1);
+    const block = (title) => calls.map((x) => x.text).join('\n').split(/\n(?=#\d+ ")/).find((b) => b.includes(`"${title}"`)) || '';
+    assert.match(block('Old flight question'), /\[reference\][\s\S]*folders: Travel \(he filed it here; /);
+    assert.match(block('Printer driver help'), /\[question\][\s\S]*folders: Travel \(\d/);
+    assert.ok(!archivedIds(p).includes(ids.stale), 'at 0.9 the chat he filed stays');
+    assert.ok(archivedIds(p).includes(ids.stale2), 'at 0.9 the question Suslik filed goes');
+  },
 };
