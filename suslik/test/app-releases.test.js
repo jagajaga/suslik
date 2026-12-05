@@ -37,7 +37,11 @@ function fakeGitHub () {
       if (gh.token && h.authorization !== `Bearer ${gh.token}`) return new Response('{}', { status: 404 });
       let m = url.match(/\/repos\/([^/]+\/[^/]+)\/releases\?/);
       if (m) {
-        const body = JSON.stringify(repos[m[1]] || []);
+        // GitHub's pages: drafts and pre-releases count towards them like any release, newest first
+        const q = new URL(url).searchParams;
+        const per = Math.min(Number(q.get('per_page') || 30), 100);
+        const page = Number(q.get('page') || 1);
+        const body = JSON.stringify((repos[m[1]] || []).slice((page - 1) * per, page * per));
         const etag = `"${sha(body).slice(0, 16)}"`;
         if (h['if-none-match'] === etag) return new Response(null, { status: 304 });
         return new Response(body, { status: 200, headers: { etag } });
@@ -192,4 +196,42 @@ test('the metadata checks and the signature check refuse what they should', () =
   assert.throws(() => macMeta({ version: '1', build: 1, asset: '../x.zip', length: 1, edSignature: sign(b), sha256: sha(b) }), /asset/);
   assert.throws(() => macMeta({ version: '1', build: 1, asset: 'x.zip', length: 1, edSignature: 'x', sha256: sha(b) }), /edSignature/);
   assert.equal(macMeta({ version: '1', build: 1, asset: 'x.zip', length: 1, edSignature: sign(b), sha256: sha(b) }).minimumSystemVersion, '26.0');
+});
+
+/** CI's draft releases (emulator APKs, captures) on top of the list, as in suslik-android, December 2026. */
+function ciDrafts (gh, repo, n) {
+  for (let i = 0; i < n; i++) gh.release(repo, `emulator-apk-branch-${i}`, { 'suslik-emulator.apk': 'x' }, { draft: true, published_at: null });
+}
+
+test('the newest Android release is found behind pages of CI drafts and pre-releases, and only as far as needed', async () => {
+  const { dir, gh, rel } = setup({ SUSLIK_MAC_RELEASES_REPO: '' });
+  ciDrafts(gh, 'o/android', 150);   // older ones: a fourth page, never read
+  androidRelease(gh, 'v2.1.98', 98);
+  const body = androidRelease(gh, 'v2.1.101', 101);
+  ciDrafts(gh, 'o/android', 230);   // the first two pages of 100 hold no release that is out
+  gh.release('o/android', 'v2.2.0-rc1', { 'suslik.apk': apk() }, { prerelease: true });
+  assert.equal((await rel.sync()).android, 'published 2.1.101 (101) from v2.1.101');
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'suslik.apk')), body);
+  const lists = gh.seen.filter((r) => r.url.includes('/releases?'));
+  assert.deepEqual(lists.map((r) => new URL(r.url).searchParams.get('page')), ['1', '2', '3'], 'stops at the page with the release');
+  gh.seen.length = 0;
+  assert.equal((await rel.sync()).android, 'unchanged', 'unchanged pages (304) download nothing');
+  assert.equal(gh.seen.length, 3);
+  ciDrafts(gh, 'o/android', 1);   // a new draft shifts every page: read again, nothing new to take
+  assert.equal((await rel.sync()).android, 'up to date (2.1.101)');
+});
+
+test('Mac builds are found behind pages of CI drafts too: the newest five', async () => {
+  const { dir, gh, rel } = setup({ SUSLIK_ANDROID_RELEASES_REPO: '' });
+  for (let i = 1; i <= 6; i++) { macRelease(gh, `1.0.${i}`, 100 + i); ciDrafts(gh, 'o/mac', 40); }
+  await rel.sync();
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'mac', 'builds.json'), 'utf8')).map((b) => b.build), [106, 105, 104, 103, 102]);
+});
+
+test('a list of nothing but drafts is read for at most ten pages', async () => {
+  const { gh, rel } = setup({ SUSLIK_MAC_RELEASES_REPO: '' });
+  androidRelease(gh, 'v1.0.0', 1);
+  ciDrafts(gh, 'o/android', 1000);
+  assert.equal((await rel.sync()).android, 'no release with update.json yet');
+  assert.equal(gh.seen.filter((r) => r.url.includes('/releases?')).length, 10);
 });

@@ -29,6 +29,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const VERSION = /^[\w.+-]{1,40}$/;
 const SIGNATURE = /^[A-Za-z0-9+/]{40,200}={0,2}$/;
 const MACOS = /^\d+(\.\d+){0,2}$/;
+const RELEASE_PAGE = 100;    // releases per page of GitHub's list (its maximum)
+const RELEASE_PAGES = 10;    // at most this many pages per check
 
 const writeAtomic = (file, data) => {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
@@ -115,24 +117,40 @@ export function storeMac (appDir, builds, base) {
 export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log = () => {} }) {
   const rc = config.appReleases;
   const api = rc.api.replace(/\/+$/, '');
-  const etags = new Map();   // the releases list per repository: unchanged lists cost no rate limit
+  const pages = new Map();   // per page of a releases list: its ETag and releases, so unchanged pages cost no rate limit
   const base = () => config.publicOrigin + config.basePath;
   let running = null;
 
   const headers = (accept) => ({ accept, 'user-agent': 'suslik-server', 'x-github-api-version': '2022-11-28',
     ...(rc.token ? { authorization: `Bearer ${rc.token}` } : {}) });
 
-  /** The repository's published releases, newest first, or null when unchanged since the last read. */
-  async function releases (repo) {
-    const url = `${api}/repos/${repo}/releases?per_page=20`;
-    const seen = etags.get(repo);
-    const r = await fetchImpl(url, { headers: { ...headers('application/vnd.github+json'), ...(seen ? { 'if-none-match': seen.etag } : {}) } });
-    if (r.status === 304 && seen) return null;
-    if (!r.ok) throw new Error(`${repo}: releases HTTP ${r.status}`);
-    const list = (await r.json()).filter((x) => x && !x.draft && !x.prerelease && Array.isArray(x.assets));
-    return { list, etag: r.headers.get('etag') };
+  /** The repository's published releases (no drafts, no pre-releases), newest first, read page by page until
+   *  `enough(list)` or the list ends (at most RELEASE_PAGES pages); null when every page read is unchanged since the
+   *  last remembered read. Drafts count towards GitHub's pages: CI's draft releases can fill the first ones. */
+  async function releases (repo, enough) {
+    const list = [];
+    const fresh = [];
+    for (let page = 1; page <= RELEASE_PAGES; page++) {
+      const url = `${api}/repos/${repo}/releases?per_page=${RELEASE_PAGE}&page=${page}`;
+      const seen = pages.get(url);
+      const r = await fetchImpl(url, { headers: { ...headers('application/vnd.github+json'), ...(seen ? { 'if-none-match': seen.etag } : {}) } });
+      let got = seen;
+      if (!(r.status === 304 && seen)) {
+        if (!r.ok) throw new Error(`${repo}: releases HTTP ${r.status}`);
+        const raw = await r.json();
+        if (!Array.isArray(raw)) throw new Error(`${repo}: releases: not a list`);
+        got = { etag: r.headers.get('etag'), count: raw.length, list: raw.filter(published).map(slim) };
+        fresh.push([url, got]);
+      }
+      list.push(...got.list);
+      if (got.count < RELEASE_PAGE || enough(list)) break;
+    }
+    return fresh.length ? { list, fresh } : null;
   }
-  const remember = (repo, got) => { if (got?.etag) etags.set(repo, { etag: got.etag }); };
+  const published = (x) => x && !x.draft && !x.prerelease && Array.isArray(x.assets);
+  const slim = (x) => ({ tag_name: x.tag_name, published_at: x.published_at,
+    assets: x.assets.filter((a) => a && typeof a.name === 'string').map((a) => ({ id: a.id, name: a.name })) });
+  const remember = (repo, got) => { for (const [url, p] of got?.fresh || []) if (p.etag) pages.set(url, p); };
   const asset = (rel, name) => rel.assets.find((a) => a.name === name);
 
   /** An asset's bytes through the API (works for private releases too), at most `max`. */
@@ -169,9 +187,10 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
 
   async function syncAndroid () {
     const repo = rc.androidRepo;
-    const got = await releases(repo);
+    const usable = (x) => asset(x, 'update.json') && asset(x, 'suslik.apk');
+    const got = await releases(repo, (list) => list.some(usable));
     if (!got) return 'unchanged';
-    const rel = got.list.find((x) => asset(x, 'update.json') && asset(x, 'suslik.apk'));
+    const rel = got.list.find(usable);
     if (!rel) { remember(repo, got); return 'no release with update.json yet'; }
     const meta = androidMeta(await fetchJson(repo, asset(rel, 'update.json')));
     const have = readJson(path.join(config.appDir, 'version.json'));
@@ -197,13 +216,14 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
 
   async function syncMac () {
     const repo = rc.macRepo;
-    const got = await releases(repo);
+    const usable = (x) => asset(x, 'sparkle.json');
+    const got = await releases(repo, (list) => list.filter(usable).length >= MAC_KEEP);
     if (!got) return 'unchanged';
     const have = readJson(path.join(config.appDir, 'mac', 'builds.json'));
     const known = new Set((Array.isArray(have) ? have : []).map((b) => `${b.build}:${b.sha256}`));
     const fresh = [];
     const errors = [];
-    for (const rel of got.list.filter((x) => asset(x, 'sparkle.json')).slice(0, MAC_KEEP)) {
+    for (const rel of got.list.filter(usable).slice(0, MAC_KEEP)) {
       try {
         const meta = macMeta(await fetchJson(repo, asset(rel, 'sparkle.json')));
         if (known.has(`${meta.build}:${meta.sha256}`)) continue;
