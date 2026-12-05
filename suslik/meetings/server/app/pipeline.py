@@ -9,6 +9,7 @@ gets duplicates.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import subprocess
@@ -22,9 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import httpx
+
 from . import asking, context, llm, looks, match, meetingdate, people, render, scribe, speakers, summarize, vault, voices
 from .config import Settings
-from .jobs import JobStore
+from .jobs import STAGE_REASONS, UNEXPECTED, JobStore
 from .merge import link_new as link_live
 from .telegram import Telegram, shrink_audio
 from .transcript import build_turns, duration_label, render_plain, speaker_ids
@@ -54,6 +57,44 @@ class Deps:
     upcoming: context.Upcoming | None = None              # calendar-upcoming.jsonl: what is on now (live meetings)
 
 
+class RecordingProblem(RuntimeError):
+    """A failure the pipeline understands: `reason` says it in plain words (the message stays for the log)."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+NO_KEY = "Transcription is not set up: add the ElevenLabs API key in Settings ▸ Secrets."
+NO_AUDIO = "The audio file is missing on the server, so there was nothing to turn into text."
+NO_SPEECH = "No speech was heard in this recording."
+OUT_OF_CREDITS = "The transcription service has run out of credits. The recording is kept and tried again every hour."
+
+
+def plain_reason(exc: BaseException, stage: str | None) -> str:
+    """Why a recording failed, in plain words, from what was caught: its type and its structured fields (an HTTP
+    status, an errno), never its text. Anything else says the stage it stopped at."""
+    if isinstance(exc, RecordingProblem):
+        return exc.reason
+    if is_quota_error(exc):
+        return OUT_OF_CREDITS
+    if isinstance(exc, scribe.ScribeError):
+        if exc.status in (401, 403):
+            return "The transcription service did not accept the ElevenLabs API key. Check it in Settings ▸ Secrets."
+        if exc.status == 413:
+            return "The recording is too large for the transcription service."
+        if exc.status == 429:
+            return "The transcription service was busy and turned the recording away."
+        return "The transcription service had a problem on its side."
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, ConnectionError)):
+        return "The server could not reach the transcription service."
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return "The server ran out of disk space."
+    if isinstance(exc, subprocess.CalledProcessError):
+        return "The audio file could not be read. It may be damaged or in a format Suslik can't open."
+    return STAGE_REASONS.get(str(stage or ""), UNEXPECTED)
+
+
 def default_deps(settings: Settings) -> Deps:
     tg = None
     if settings.telegram_bot_token and settings.telegram_chat_id:
@@ -62,7 +103,7 @@ def default_deps(settings: Settings) -> Deps:
 
     def _transcribe(path: Path) -> dict:
         if not settings.elevenlabs_api_key:
-            raise RuntimeError("ELEVENLABS_API_KEY is not set")
+            raise RecordingProblem("ELEVENLABS_API_KEY is not set", NO_KEY)
         return scribe.transcribe(path, settings.elevenlabs_api_key, settings.scribe_model,
                                  diarization_threshold=settings.scribe_diarization_threshold)
 
@@ -240,13 +281,13 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
     raw = _load(d / "scribe.json")
     if raw is None:
         if source is None:
-            raise RuntimeError("no transcript and no audio to transcribe")
+            raise RecordingProblem("no transcript and no audio to transcribe", NO_AUDIO)
         store.update(job_id, stage="transcribing")
         raw = deps.transcribe(source)
         _save(d / "scribe.json", raw)
     turns = build_turns(raw)
     if not turns:
-        raise RuntimeError("transcript is empty (no speech detected)")
+        raise RecordingProblem("transcript is empty (no speech detected)", NO_SPEECH)
     language = raw.get("language_code") or ""
 
     duration = (probe_duration(source) if has_audio else None) or meta.get("duration_s") \
@@ -348,7 +389,7 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
         # already has this meeting; it is not sent again.
         if audio is not None:
             audio.unlink(missing_ok=True)
-        store.update(job_id, status="done", stage="done", error=None, finished_at=time.time())
+        store.update(job_id, status="done", stage="done", error=None, reason=None, finished_at=time.time())
         speakers.mark_render(store, job_id, True)
         try:
             speakers.rerender(store, job_id, settings, deps.bank, deps.write_pdf,
@@ -394,7 +435,7 @@ def process(job_id: str, store: JobStore, settings: Settings, deps: Deps) -> dic
     # 5. The vault holds the audio now; drop the working copy.
     if audio is not None:
         audio.unlink(missing_ok=True)
-    return store.update(job_id, status="done", stage="done", error=None, result=placed, finished_at=time.time())
+    return store.update(job_id, status="done", stage="done", error=None, reason=None, result=placed, finished_at=time.time())
 
 
 def request_summary(deps: Deps, turns, names: dict, v: dict | None, meta: dict, start: datetime,
@@ -825,7 +866,7 @@ def run_once(store: JobStore, settings: Settings, deps: Deps) -> bool:
     except Exception as exc:  # noqa: BLE001
         if is_quota_error(exc):
             # Out of paid credits: not the recording's fault. Wait without burning attempts; tell the owner once.
-            store.update(meta["id"], status="retry", error=f"{type(exc).__name__}: {exc}"[:500],
+            store.update(meta["id"], status="retry", error=f"{type(exc).__name__}: {exc}"[:500], reason=OUT_OF_CREDITS,
                          next_attempt_at=time.time() + QUOTA_RETRY_S)
             mark = settings.data_dir / QUOTA_MARK
             if not mark.exists():
@@ -841,7 +882,9 @@ def run_once(store: JobStore, settings: Settings, deps: Deps) -> bool:
             log.warning("job %s waiting for transcription credits", meta["id"])
             return True
         log.exception("job %s failed", meta["id"])
-        failed = store.fail(meta["id"], f"{type(exc).__name__}: {exc}", settings.max_attempts)
+        stage = (store.read(meta["id"]) or {}).get("stage")
+        failed = store.fail(meta["id"], f"{type(exc).__name__}: {exc}", settings.max_attempts,
+                            reason=plain_reason(exc, stage))
         if failed["status"] == "failed":
             notify_failure(deps, failed)
         return True

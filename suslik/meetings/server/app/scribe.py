@@ -11,7 +11,11 @@ SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 
 
 class ScribeError(RuntimeError):
-    pass
+    """Scribe refused or answered nonsense; `status` its HTTP status (None: it answered, but not a transcript)."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def transcribe(audio: Path, api_key: str, model: str = "scribe_v2", *, diarization_threshold: float | None = None,
@@ -43,7 +47,7 @@ def transcribe(audio: Path, api_key: str, model: str = "scribe_v2", *, diarizati
         if own:
             client.close()
     if resp.status_code >= 400:
-        raise ScribeError(f"scribe HTTP {resp.status_code}: {resp.text[:300]}")
+        raise ScribeError(f"scribe HTTP {resp.status_code}: {resp.text[:300]}", status=resp.status_code)
     out = resp.json()
     if not isinstance(out, dict) or ("words" not in out and "text" not in out):
         raise ScribeError(f"unexpected scribe payload: {str(out)[:300]}")

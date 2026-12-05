@@ -150,11 +150,36 @@ class JobStore:
         metas = [m for d in self.jobs.iterdir() if d.is_dir() and (m := self.read(d.name))]
         return sorted(metas, key=recorded_epoch, reverse=True)[:limit]
 
-    def fail(self, job_id: str, error: str, max_attempts: int) -> dict:
+    def fail(self, job_id: str, error: str, max_attempts: int, reason: str | None = None) -> dict:
+        """`error` the raw error (the log's), `reason` why in plain words (the apps')."""
         meta = self.read(job_id) or {}
         attempts = int(meta.get("attempts", 0)) + 1
         if attempts >= max_attempts:
-            return self.update(job_id, status="failed", attempts=attempts, error=error)
+            return self.update(job_id, status="failed", attempts=attempts, error=error, reason=reason)
         delay = BACKOFF_S[min(attempts - 1, len(BACKOFF_S) - 1)]
-        return self.update(job_id, status="retry", attempts=attempts, error=error,
+        return self.update(job_id, status="retry", attempts=attempts, error=error, reason=reason,
                            next_attempt_at=time.time() + delay)
+
+
+# Why a recording failed (or waits to be tried again), in plain words the apps show as they are. The pipeline says it
+# when it catches the failure, from what it caught (pipeline.plain_reason), and the job keeps it as `reason`; `error`
+# stays the raw error, for the server's log and the owner's Telegram notice. A job that failed before the pipeline
+# kept a reason says the stage it stopped at (its `stage`, as the pipeline names them).
+STAGE_REASONS = {
+    "transcribing": "It stopped while turning the audio into text.",
+    "recognising voices": "It stopped while working out who spoke.",
+    "summarizing": "It stopped while writing the summary.",
+    "writing": "It stopped while saving the meeting notes.",
+    "sending": "It stopped while sending the meeting notes.",
+}
+UNEXPECTED = "It stopped with an error that Suslik did not expect."
+
+
+def failure_reason(meta: dict) -> str | None:
+    """Why this recording failed, or waits to be tried again, in plain words; None for any other status."""
+    if meta.get("status") not in ("failed", "retry"):
+        return None
+    said = meta.get("reason")
+    if isinstance(said, str) and said.strip():
+        return said
+    return STAGE_REASONS.get(str(meta.get("stage") or ""), UNEXPECTED)

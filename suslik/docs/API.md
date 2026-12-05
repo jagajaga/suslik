@@ -1322,6 +1322,10 @@ the name typed. The task's own `voice` can change as the meetings service merges
 restarts mid-way still knows which row it was naming. No WebSocket event: the apps poll the task (about once a second
 while one is running).
 
+A recording object that failed (`status: "failed"`) or waits to be tried again (`"retry"`) carries `reason`: why,
+in plain words from the real failure ("No speech was heard in this recording."), to show as it is; null otherwise.
+Its `error` is the raw error, for the server's log: never show it.
+
 ## Updates (Settings ▸ Updates)
 
 `GET /api/v1/updates` (owner only: another account 403 `owner_only`; `Cache-Control: no-store`): which release this

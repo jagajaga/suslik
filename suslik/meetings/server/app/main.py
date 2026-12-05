@@ -31,7 +31,9 @@ GET  /v1/calendar/current?at=  {event: {title, start, end, location, attendees [
                                recording has "merged_live" [ids] and "notice" "Merged with your Live notes"
 GET  /v1/fireflies/skipped     Fireflies meetings not imported, newest first: {id, title, reason short|overlap|
                                download failed, job (the recording that covers it), minutes, at}
-GET  /v1/recordings/{id}       job status
+GET  /v1/recordings/{id}       job status. A recording that failed (status "failed") or waits to be tried again
+                               ("retry") has "reason": why, in plain words to show as it is (pipeline.plain_reason;
+                               "error" stays the raw error, for the log), else null; the list rows carry it too
 GET  /v1/recordings/{id}/detail  summary, speakers and full transcript of a processed meeting; "live_notes"
                                [{id, status, title, summary}]: the Live sessions merged into it
 GET  /v1/recordings/{id}/audio   the meeting audio (supports HTTP Range, for in-app playback); 404 for a live
@@ -133,6 +135,7 @@ from .config import Settings, load_settings
 from .jobs import JobStore, recorded_epoch, start_with_offset
 from . import pipeline
 from .pipeline import Deps, default_deps, questions_path, worker_loop
+from .jobs import failure_reason
 
 log = logging.getLogger("suslik.meetings")
 MAX_UPLOAD_BYTES = 4 * 1024**3
@@ -145,6 +148,7 @@ def public_job(meta: dict) -> dict:
             "sha256", "source_sha256")
     out = {k: meta.get(k) for k in keys}
     out["meeting_start"] = start_with_offset(meta)
+    out["reason"] = failure_reason(meta)
     if meta.get("result"):
         out["title"] = meta["result"].get("title")
     place = meta.get("place") or {}
