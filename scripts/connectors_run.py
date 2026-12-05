@@ -1357,6 +1357,11 @@ def access_token(cid: str, *, env: Env | None = None) -> str:
 # ── command line ─────────────────────────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv == ["registry"]:
+        # registry.json again from the owner's switches as they are now (the feed asks before each run: a memory
+        # switch turned on a minute ago must not wait for the next tick to count)
+        write_registry(default_env())
+        return 0
     if argv[:1] == ["tick"] and len(argv) == 1:
         tick()
         return 0
@@ -1370,7 +1375,7 @@ def main(argv=None) -> int:
         if result.state == "ok" and result.counted:
             print(f"RESULT {result.episodes} item")        # what a run asked for now did (scripts/action_outcome.py)
         return 0 if result.state == "ok" else 1
-    print("usage: connectors_run.py tick | run <id>", file=sys.stderr)
+    print("usage: connectors_run.py tick | run <id> | registry", file=sys.stderr)
     return 2
 
 

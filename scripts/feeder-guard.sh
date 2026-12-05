@@ -148,9 +148,33 @@ import_reserve() {
 import_settle() {
   local sent granted="$3"
   [ "$2" = - ] && sent=0 || sent=$(sed -nE 's/^done: ([0-9]+) episode\(s\) ingested.*/\1/p; s/^aborted: stopped after ([0-9]+) ingested.*/\1/p' "$2" 2>/dev/null | tail -1)
+  # the run's RESULT line counts it (feed_result_start); a pass that did not say how much makes the count unknown
+  [ -n "${FEED_RESULT_FILE:-}" ] && echo "${sent:-?}" >> "$FEED_RESULT_FILE"
   [ "$granted" = all ] && granted=0
   python3 scripts/memory_import.py settle --source "$1" --reserved "${granted:-0}" --episodes "${sent:-}" \
     >/dev/null 2>>"${LOG:-/dev/null}" || true
+}
+
+# What a whole feeder run put into memory, as its last log line `RESULT <count> <unit>` (scripts/action_outcome.py:
+# the apps' "Done 18:40 · added 12"): every pass it books with import_settle counts, across the rounds a run re-execs
+# itself for (feeder_loop_exec keeps FEED_RESULT_FILE; exec skips the EXIT trap, so only the last round prints). No
+# line when a pass did not say how much: an unknown count is never printed as a number.
+#   feed_result_start UNIT    call once the run holds its lock (a run that skips prints nothing)
+feed_result_start() {
+  FEED_RESULT_UNIT="$1"
+  if [ -z "${FEED_RESULT_FILE:-}" ] || [ ! -f "$FEED_RESULT_FILE" ]; then
+    FEED_RESULT_FILE=$(mktemp /tmp/feed-result.XXXXXX) || { FEED_RESULT_FILE=""; return 0; }
+    export FEED_RESULT_FILE
+  fi
+  trap feed_result_print EXIT
+}
+
+feed_result_print() {
+  [ -n "${FEED_RESULT_FILE:-}" ] && [ -f "$FEED_RESULT_FILE" ] || return 0
+  if ! grep -q '[^0-9]' "$FEED_RESULT_FILE"; then
+    echo "RESULT $(awk '{ s += $1 } END { print s + 0 }' "$FEED_RESULT_FILE") ${FEED_RESULT_UNIT:-item}"
+  fi
+  rm -f "$FEED_RESULT_FILE"
 }
 
 SOURCE_OFF_WHY=""

@@ -15,7 +15,7 @@
   },
   "health": null,
   "bucket": {
-    "label": "Other namespaces",
+    "label": "Everything else in memory",
     "days": null
   },
   "memoryImport": null

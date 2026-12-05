@@ -53,6 +53,7 @@ source_on memory whatsapp || { log "whatsapp-graph skipping: $SOURCE_OFF_WHY"; e
 
 exec 9>./.whatsapp-graph.lock
 flock -n 9 || { log "whatsapp-graph: another run is still going; skipping"; exit 0; }
+feed_result_start conversation
 log "whatsapp-graph START ($LANES lane(s))"
 
 # Group sizes + phone -> person (host side: the importer's backup and the people registry stay off containers).

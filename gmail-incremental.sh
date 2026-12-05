@@ -38,6 +38,7 @@ LLM_ENV=(-e FEEDER_LLM_PROVIDER="${GRAPH_LLM_PROVIDER:-openai}" -e FEEDER_LLM_MO
 
 exec 9>./.gmail-incremental.lock
 flock -n 9 || { echo "[$(date '+%F %T')] previous gmail-incremental still running; skipping" >> "$LOG"; exit 0; }
+feed_result_start thread
 
 echo "[$(date '+%F %T')] gmail-incremental START (window=$WINDOW, shards=$N)" >> "$LOG"
 

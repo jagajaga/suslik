@@ -1990,7 +1990,7 @@ LEGACY_SOURCES = [
     ("location", "Location history", lambda g, a: g == "location", None),
     # the connector framework's namespaces (cx_<id>); each connector is its own source in the catalog below
     ("connectors", "Connector data", lambda g, a: g.startswith("cx_"), None),
-    ("other", "Other namespaces", lambda g, a: True, None),
+    ("other", "Everything else in memory", lambda g, a: True, None),
 ]
 LEGACY_SOURCES_TAIL = 2
 
@@ -2147,7 +2147,8 @@ def connector_sources(path: str | None = None) -> list[dict]:
                 and isinstance(title, str) and title.strip()):
             named = e.get("source")
             out.append({"id": cid, "source": named if named in (cid, f"cx-{cid}") else f"cx-{cid}", "label": title.strip()[:80],
-                        "namespace": ns})
+                        "namespace": ns,
+                        "memory_on": e["memory_on"] if isinstance(e.get("memory_on"), bool) else None})
     return out
 
 
@@ -2298,7 +2299,7 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
             a["status"] = "ok"
         if sid == "other" and described is not None:
             warnings.append({"level": "info", "source": sid,
-                             "text": f"{a['episodes']} episodes in namespaces outside the known sources"})
+                             "text": f"{a['episodes']:,} episodes in memory come from none of the sources above"})
         sources.append(a)
     total = {"namespaces": sum(a["namespaces"] for a in agg.values()), "episodes": sum(a["episodes"] for a in agg.values()),
              **counts}
@@ -2356,6 +2357,9 @@ def catalog_from(agg: dict, modules: set[str] | None, extra, exports: dict, conn
     return out + _connector_catalog(out, connectors, ns_rows)
 
 
+CONNECTOR_HOW = "Its data goes into memory only while Feed into memory is on."
+
+
 def _connector_catalog(have: list[dict], connectors, ns_rows) -> list[dict]:
     """One catalog entry per connector of the registry, with what its own namespace holds. A connector whose source
     is already listed (its description has a health entry, shown when the instance names it) gains its episodes there
@@ -2370,13 +2374,17 @@ def _connector_catalog(have: list[dict], connectors, ns_rows) -> list[dict]:
     out = []
     for c in connectors:
         a = by_ns.get(c["namespace"], {"episodes": 0, "newest": "", "oldest": ""})
-        how = "Fetched by its connector; its episodes go into the graph only while its memory switch is on."
+        how = CONNECTOR_HOW
+        on = c.get("memory_on")          # None: a registry too old to say
         note = (f"In the graph: {a['episodes']:,} episodes, {a['oldest'][:10] or '?'} to {a['newest'][:10] or '?'}. " if a["episodes"]
+                else "Not in memory yet: feeding is on. " if on else "Not in memory: feeding is off. " if on is False
                 else "Not in the graph yet. ") + how
+        # what its memory switch says, the same as its own page: never "manual" (it is fed by a job every 30 minutes)
+        status = "off" if on is False else "ok" if a["episodes"] else "waiting" if on else "manual"
         item = {"id": c["source"], "label": c["label"], "inGraph": a["episodes"] > 0, "graphSources": ["connectors"],
                 "episodes": a["episodes"], "newest": a["newest"], "oldest": a["oldest"],
-                "status": "manual" if not a["episodes"] else "ok", "how": how, "note": note, "export": None,
-                "connector": True}
+                "status": status, "how": how, "note": note, "export": None, "connector": True,
+                **({"memoryOn": on} if on is not None else {})}
         mine = next((x for x in have if x["id"] == c["source"]), None)
         if mine is not None:
             mine.update({k: v for k, v in item.items() if k not in ("id", "label", "export")})

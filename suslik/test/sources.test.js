@@ -332,6 +332,42 @@ test('PUT memory on a connector flips it and the host reads it from settings.jso
   assert.equal(list.json().sources.find((x) => x.id === 'cx-my-weather').memory.on, false);
 });
 
+test('Garmin fed but empty: state "waiting" with why, the same in the older fields, never "manual"', async () => {
+  const d = dir(CONNECTORS_STATUS);
+  fs.writeFileSync(path.join(d, 'settings.json'), JSON.stringify({ sources: { garmin: { memory: true } } }));
+  const cat = [...HEALTH.catalog, { id: 'garmin', label: 'Garmin', status: 'manual', episodes: 0, oldest: '', newest: '', how: 'x' }];
+  const s = new Sources({ dir: d, graphs: fakeGraphs({ health: { ...HEALTH, catalog: cat } }), clock: () => NOW });
+  let g = await s.one('garmin');
+  assert.equal(g.state.feed, 'waiting');
+  assert.equal(g.state.unit, 'day');
+  assert.equal(g.status, 'waiting', 'the graph\'s older word for it ("manual") is not what this page says');
+  assert.deepEqual(g.behind, { reason: 'waiting', text: g.state.why, fix: g.state.fix }, 'older apps read the same decision');
+  assert.deepEqual(g.state.fix, { action: 'feed-now', label: 'Feed now' });
+  // the feed he asked for: its real outcome, when the run began, and what it added
+  fs.mkdirSync(path.join(d, 'results'));
+  const line = { id: 'a', source: 'garmin', action: 'feed-now', state: 'done', message: 'Nothing added. Feeding into memory is off: turn it on first.', at: 1200, since: 1100, result: { count: 0, unit: 'day' }, reason: 'Feeding into memory is off: turn it on first.' };
+  fs.writeFileSync(path.join(d, 'results', 'a.json'), JSON.stringify(line));
+  g = await s.one('garmin');
+  assert.deepEqual(g.actions['feed-now'], { id: 'a', state: 'done', message: line.message, at: 1200, since: 1100, result: { count: 0, unit: 'day' }, reason: line.reason });
+  assert.equal(g.state.why, 'Nothing is in memory yet: the last feed added nothing. Feeding into memory is off: turn it on first.');
+  fs.writeFileSync(path.join(d, 'results', 'a.json'), JSON.stringify({ ...line, state: 'running', result: undefined, reason: undefined }));
+  g = await s.one('garmin');
+  assert.equal(g.state.feed, 'running');
+  assert.equal(g.state.runningSince, 1100, 'running since the job began, not since he asked');
+  // with episodes it is a fed source like any other; switched off it is "off"
+  cat[cat.length - 1] = { ...cat[cat.length - 1], status: 'ok', episodes: 3 };
+  fs.rmSync(path.join(d, 'results', 'a.json'));
+  assert.equal((await s.one('garmin')).status, 'ok');
+  fs.writeFileSync(path.join(d, 'settings.json'), JSON.stringify({ sources: { garmin: { memory: false } } }));
+  assert.equal((await s.one('garmin')).state.feed, 'off');
+});
+
+test('every note a source page shows is whole sentences: no newline for the apps to keep', () => {
+  const notes = [...Object.values(LEGACY_SPEC), ...Object.values(DESCRIBED)].flatMap((v) => [...(v.notes || []), ...(v.unfed || [])]);
+  assert.ok(notes.length > 10);
+  assert.deepEqual(notes.filter((n) => /[\r\n]/.test(n)), []);
+});
+
 test('without the registry Garmin stays a source that is read directly', async () => {
   const s = new Sources({ dir: dir(), graphs: fakeGraphs({ health: { ...HEALTH, catalog: [...HEALTH.catalog, { id: 'garmin', label: 'Garmin', status: 'outside', episodes: 0, oldest: '', newest: '', how: 'x' }] } }), clock: () => NOW });
   const g = (await s.list()).sources.find((x) => x.id === 'garmin');

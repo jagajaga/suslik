@@ -562,7 +562,9 @@ GET /api/v1/memory/sources/:id → Source
 Source = {
   "id": "telegram" | "whatsapp" | "gmail" | "meetings" | "calendar" | "contacts" | "location" | "notes" | "garmin" | "slack" | "other",
   "label": "Telegram", "kind": "graph" | "direct" | "other",
-  "status": "ok" | "stale" | "manual" | "outside" | "off",        (off: its feeding is switched off here)
+  "status": "ok" | "stale" | "manual" | "outside" | "off" | "waiting",
+            (off: its feeding is switched off here; waiting: feeding is on and nothing is in memory yet, `behind` says
+            why; manual: no import on a schedule, never behind: notes, the assistant's chat, Timeline exports, other)
   "how": "<one sentence: how it gets here>", "episodes": 12000, "oldest": "2019-03-01" | "", "newest": "2026-11-25" | "",
   "memory": null | {"on": true | false | null (fed by hand), "since": "2018-01-01" | null, "sinceOffered": true,
              "priority": "high" | "normal" | "low" | null (not offered), "waitsFor": "telegram" | null,
@@ -572,15 +574,20 @@ Source = {
              "phones": [{"phone": "…0101", "backupDate": "2026-11-21", "needsKey": false}],   (WhatsApp)
              "accounts": ["me@example.org"]},                                                (Gmail)
   "scope": [{"id", "label", "value", "rule"?, "items"?: [string], "counts"?: [{"reason", "threads"}]}],   view only
-  "behind": null | {"reason": "memory-off" | "backup-off" | "backup-failed" | "phone-backup" | "priority" | "not-fed" | "nothing-new",
+  "behind": null | {"reason": "memory-off" | "backup-off" | "backup-failed" | "phone-backup" | "priority" | "not-fed" | "nothing-new" | "waiting",
                     "text": "<one sentence>", "fix": null | {"action": "memory-on" | "backup-on" | "backup-now" | "feed-now", "label"}},
   "connection": null | {"id": "telegram" | "whatsapp" | "google" | "meetings", "title"},   (Settings ▸ Connections)
   "upload": null | {"kind": "timeline", "help": "<where the export is on the phone>"},      (send it with /api/v1/uploads)
   "notes": ["<what is not offered here, and why>"],
   "namespaces": [{"ns", "episodes", "examples", "detail"}],                                 (other only)
-  "actions": {"backup-now" | "feed-now" | "remove": null | {"id", "state": "queued" | "running" | "done" | "failed", "message", "at",
-              "result"?: {"count", "unit"}, "reason"?: "<plain sentence>"}},
+  "actions": {"backup-now" | "feed-now" | "remove": null | Request},
   "state": State}
+Request = {"id", "state": "queued" | "running" | "done" | "failed", "message", "at", "since"?,
+           "result"?: {"count", "unit"} | null, "reason"?: "<plain sentence>"}
+          queued: asked, its job has not begun (at: when asked); running: the job runs (since: when it began);
+          done: the job ended well (at: when it ended; result: what a feed put into memory, count 0 = nothing new;
+          null when its feeder does not say); failed: reason says why. `message` repeats it in words for apps
+          released before `result`/`reason`. Every time is unix seconds: the apps show it in the device's time zone.
 Run = {"at": 1795616535, "ok": true, "running": false, "message": ""}
 State = {"on": true | false | null,           (null: nothing to switch: read live, or added as it is written)
   "feed": "off" | "waiting" | "running" | "current" | "behind" | "failed" | "upload" | "on_save" | "direct",

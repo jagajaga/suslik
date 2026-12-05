@@ -18,7 +18,14 @@ log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 
 exec 9>./.connectors-incremental.lock
 flock -n 9 || { log "connectors-incremental: another run is still going; skipping"; exit 0; }
+. scripts/feeder-guard.sh || exit 1
+feed_result_start item                   # RESULT <n> item: what every connector's pass of this run sent
 
+# registry.json from the switches as they are now: it is otherwise rewritten every 5 minutes, and a memory switch
+# turned on just before a "Feed now" was missed by this run
+if [ -f scripts/connectors_run.py ]; then
+  python3 scripts/connectors_run.py registry 2>>"$LOG" || log "connectors-incremental: registry.json not refreshed"
+fi
 # "<id> <source>" of every connector with memory on (the registry the connector service writes)
 list=$(python3 scripts/memory_import.py connectors 2>>"$LOG") || list=""
 [ -n "$list" ] || exit 0                 # none is on: nothing to do, and nothing to log every 30 minutes

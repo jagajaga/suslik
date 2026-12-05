@@ -12,7 +12,9 @@ the first host):
     settings.json       {"sources": {"telegram": {"memory": true, "since": "2018-01-01", "priority": "normal",
                         "backup": true}, ...}, "at": unix, "by": "app:<device>"}; a missing key is its default
     requests/<id>.json  {"id", "source", "action", "namespaces"?, "at", "by"}: an action he asked for
-    results/<id>.json   {"id", "source", "action", "state": running|done|failed, "message", "at"}
+    results/<id>.json   {"id", "source", "action", "state": queued|running|done|failed, "message", "at", "started"?,
+                        "added"?}: queued until its job really runs, running while it does, then what it did
+    following/<id>.json a request whose job was started, followed by `tick` until that run ends
     status.json         what the host knows about every source (written by `tick`), for GET /api/v1/memory/sources
 
 What each setting does, and the jobs that honour it:
@@ -371,7 +373,7 @@ def unit_of_source(sid: str) -> str:
     """What one counted thing in memory is, in the apps' words (its spec's `unit`): a chat's day is a conversation; a
     connector's entry is a day; anything else an item."""
     sp = LEGACY_SPEC.get(sid) or {}
-    return sp.get("unit") or ("day" if sid.startswith("cx-") or sp.get("connector") else "item")
+    return sp.get("unit") or ("day" if is_connector(sid) else "item")      # Garmin is a connector named "garmin"
 
 
 def plain_end(result) -> str:
@@ -517,7 +519,7 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
             return None
         running = p.get("ActiveState") in ("activating", "active", "reloading") and (end is None or (start or 0) > end)
         ok = p.get("Result") == "success" and p.get("ExecMainStatus", "0") == "0"
-        return {"at": end or start, "ok": ok or running, "running": running,
+        return {"at": end or start, "ok": ok or running, "running": running, "started": start, "ended": end,
                 "message": "" if ok or running else plain_end(p.get("Result"))}
     st = _load_json(Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / f"{name}.json")
     if not isinstance(st, dict) or not (st.get("last_end") or st.get("last_start")):
@@ -527,8 +529,9 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
         message = "A server update cut it off" + ("; it starts again by itself." if st.get("retry_at") else ".")
     else:
         message = "" if ok else plain_end(st.get("result"))
+    num = lambda v: int(v) if isinstance(v, (int, float)) else None  # noqa: E731
     return {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": bool(st.get("running")),
-            "message": message}
+            "started": num(st.get("last_start")), "ended": num(st.get("last_end")), "message": message}
 
 
 def run_now(name: str, s: dict[str, str]) -> tuple[bool, str]:
@@ -879,11 +882,123 @@ def check_request(r) -> str | None:
     return None
 
 
-def result(d: Path, r: dict, state: str, message: str, **extra) -> None:
-    """extra: `result` {count, unit} for a finished run, `reason` for a failed one (docs/API.md "Memory sources")."""
+def result(d: Path, r: dict, state: str, message: str, at: float | None = None, **extra) -> None:
+    """A request's line in the apps (docs/API.md "Memory sources", Request). `at`: when it reached this state (default
+    now). extra: `since` when its job really began (running, done), `result` {count, unit} for a finished run (count
+    None: nobody said how much), `reason` why it failed, or why a feed added nothing."""
     _save_json(d / "results" / f"{r['id']}.json", {"id": r["id"], "source": r.get("source"), "action": r.get("action"),
-                                                   "state": state, "message": message[:300], "at": int(time.time()),
-                                                   **extra})
+                                                   "state": state, "message": message[:300],
+                                                   "at": int(time.time() if at is None else at), **extra})
+
+
+FOLLOW_MAX_S = 6 * 3600          # a job asked to run that has not begun by then: the request failed
+
+
+def fed_count(source: str, s: dict[str, str]) -> tuple[int, float] | None:
+    """(episodes sent so far, when the last were sent) of a source whose feeder books its sends with the memory
+    import (memory_import.py settle: Telegram, WhatsApp, Gmail, the connectors); None for one that does not."""
+    e = _progress(s).get(source)
+    if not isinstance(e, dict):
+        return (0, 0.0) if is_connector(source) or source in _mi.LEGACY_SOURCES else None
+    sent = e.get("sent")
+    return int(e.get("done") or 0), float(sent) if isinstance(sent, (int, float)) else 0.0
+
+
+def job_log_result(job: str) -> dict | None:
+    """{count, unit} of the job's newest scheduler run, from its `RESULT <n> <unit>` line (scripts/action_outcome.py;
+    the feeders print it through feeder-guard.sh feed_result_start), else None."""
+    import action_outcome
+    path = Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / "logs" / f"{job}.log"
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 65536))
+            return action_outcome.read_result(fh.read())
+    except OSError:
+        return None
+
+
+def _unknown(unit: str) -> tuple[str, dict, None]:
+    return "", {"count": None, "unit": unit}, None    # finished without saying how much: never "nothing new"
+
+
+def feed_outcome(f: dict, s: dict[str, str], d: Path) -> tuple[str, dict, str | None]:
+    """What a finished feed did: (message for older apps, result {count, unit}, with count None when nobody says how
+    much; reason when it added nothing for a reason other than there being nothing new). This source's own sends
+    (memory-import's progress) first, as they are its alone; else the job's RESULT line, which counts the whole run."""
+    before, now = f.get("before"), fed_count(f["source"], s)
+    unit = unit_of_source(f["source"])
+    if before is None or now is None:
+        said = job_log_result(f["job"])
+        if not said:
+            return _unknown(unit)
+        n = said["count"]
+        word = said["unit"] if n == 1 or said["unit"].endswith("s") else said["unit"] + "s"
+        return (f"Added {n:,} {word}." if n else "Nothing new."), said, None
+    done, sent = now
+    if sent >= f["asked"] and done > before[0]:
+        n = done - before[0]
+        return f"Added {n:,} {unit if n == 1 else unit + 's'}.", {"count": n, "unit": unit}, None
+    if sent >= f["asked"]:
+        return _unknown(unit)        # sent during the run, but the count was redone meanwhile: the number is not known
+    ok, why = allowed("memory", f["source"], d)
+    if not ok:
+        return f"Nothing added. {why}", {"count": 0, "unit": unit}, why
+    paused = (_load_json(ROOT / "data" / "memory-import" / "status.json", {}) or {}).get("paused_reason")
+    if isinstance(paused, str) and paused.strip():
+        log(f"feed {f['id']}: nothing added while the memory import is paused: {paused.strip()[:200]}")
+        why = "Your memory import is paused just now; it goes on by itself."
+        return f"Nothing added. {why}", {"count": 0, "unit": unit}, why
+    return "Nothing new.", {"count": 0, "unit": unit}, None
+
+
+def follow(s: dict[str, str], d: Path, now: float | None = None) -> bool:
+    """Every request whose job was started: its line follows the job itself, not the asking. Queued until the job
+    runs, running (`since` it began) while it does, then done with what it did, or failed with why. A job that was
+    already running when asked counts: its end is what he waits for. True when one ended."""
+    now = time.time() if now is None else now
+    paths = sorted(glob.glob(str(d / "following" / "*.json")))
+    if not paths:
+        return False
+    jobs, ended_any = manifest(), False
+    for path in paths:
+        f = _load_json(Path(path))
+        if not isinstance(f, dict) or not ID_RE.match(str(f.get("id", ""))) or not f.get("job") \
+                or not isinstance(f.get("asked"), (int, float)):
+            _unlink(Path(path))
+            continue
+        run = last_run(f["job"], jobs.get(f["job"]), s) or {}
+        started, ended = run.get("started"), run.get("ended")
+        if ended is None and started is None and run.get("at") and not run.get("running"):
+            ended = run["at"]                 # a run known only by when it was last seen (telegram-backup's files)
+        if run.get("running"):
+            result(d, f, "running", "", at=f["at"], since=started or run.get("at"))
+            continue
+        if ended is not None and ended >= f["asked"] - 1 and (started is None or ended >= started):
+            if run.get("ok", True):
+                if f.get("kind") == "memory":
+                    msg, res, why = feed_outcome(f, s, d)
+                else:                 # a backup or sync: what its run said, else unknown
+                    res, why = job_log_result(f["job"]) or {"count": None, "unit": "item"}, None
+                    msg = f"Saved {res['count']:,} {res['unit']}." if res["count"] else ""
+                result(d, f, "done", msg, at=ended, since=started, result=res, **({"reason": why} if why else {}))
+            else:
+                why = run.get("message") or "It did not finish."
+                result(d, f, "failed", why, at=ended, since=started, reason=why)
+            _unlink(Path(path))
+            ended_any = True
+        elif now - f["asked"] > FOLLOW_MAX_S:
+            why = "It did not start. Try again."
+            result(d, f, "failed", why, reason=why)
+            _unlink(Path(path))
+    return ended_any
+
+
+def _unlink(p: Path) -> None:
+    try:
+        p.unlink()
+    except OSError:
+        pass
 
 
 def tick(s=None, d=None) -> int:
@@ -900,7 +1015,7 @@ def tick(s=None, d=None) -> int:
         why = check_request(r)
         if why:
             if isinstance(r, dict) and ID_RE.match(str(r.get("id", ""))):
-                result(d, r, "failed", why)
+                result(d, r, "failed", why, reason=why)
             continue
         if r["action"] == "remove":
             _save_json(d / "running" / f"{r['id']}.json", r)
@@ -912,14 +1027,25 @@ def tick(s=None, d=None) -> int:
         kind = "backup" if r["action"] == "backup-now" else "memory"
         ok, why = allowed(kind, r["source"], d)
         if not ok:
-            result(d, r, "failed", why)
+            result(d, r, "failed", why, reason=why)
             continue
+        asked = time.time()
+        before = fed_count(r["source"], s) if kind == "memory" else None
         ok, msg = run_now(job, s)
-        result(d, r, "done" if ok else "failed", "started" if ok else msg)
+        if not ok:
+            log(f"{r['action']} {r['id']}: {job} did not start: {msg}")
+            why = "Your server could not start it. Try again."
+            result(d, r, "failed", why, reason=why)
+            continue
+        # asked, not done: the line follows the job from here (follow)
+        _save_json(d / "following" / f"{r['id']}.json", {**r, "job": job, "kind": kind, "asked": asked,
+                                                         "before": list(before) if before else None})
+        result(d, r, "queued", "", at=r.get("at") or asked)
+    finished = follow(s, d)
     st = _load_json(d / "status.json", {}) or {}
     recount_changed_since(st, settings(d))
     newest_setting = max((os.path.getmtime(f) for f in [d / "settings.json"] if f.exists()), default=0)
-    if reqs or time.time() - (st.get("updated") or 0) > STATUS_MAX_AGE_S or newest_setting > (st.get("updated") or 0):
+    if reqs or finished or time.time() - (st.get("updated") or 0) > STATUS_MAX_AGE_S or newest_setting > (st.get("updated") or 0):
         write_status(s, d)
     # results older than a week go
     for f in glob.glob(str(d / "results" / "*.json")):

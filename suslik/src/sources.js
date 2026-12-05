@@ -111,7 +111,7 @@ export function stateOf (s, { spec, host, cat, now, checkedAt }) {
     feed: 'current', why: null, fix: null,
     count: s.episodes || 0, unit: unitOf(s.id, spec),
     newest: ts(cat?.newest || ''), oldest: ts(cat?.oldest || ''),
-    lastRun, runningSince: running ? (last?.running ? last.at : feeding?.at || null) : null,
+    lastRun, runningSince: running ? (last?.running ? last.at : feeding?.since || feeding?.at || null) : null,
     nextRun, schedule, checkedAt: checkedAt || null,
   };
   const set = (feed, why = null, fix = null) => Object.assign(out, { feed, why, fix });
@@ -124,6 +124,12 @@ export function stateOf (s, { spec, host, cat, now, checkedAt }) {
   if (s.upload && cat?.status === 'stale') return set('behind', 'The last Timeline export you sent is not in memory yet.', null);
   if (!out.count) {
     if (s.upload) return set('upload', 'Waiting for a Timeline export from your phone.', null);
+    if (feeding?.state === 'queued') return set('waiting', 'Nothing is in memory yet: the feed you asked for starts within a minute.', null);
+    // the feed he asked for, when it is newer than the last run the host saw: what it really did
+    if (feeding?.state === 'done' && feeding.result?.count === 0 && (!lastRun || feeding.at >= lastRun.at)) {
+      return set('waiting', `Nothing is in memory yet: the last feed added nothing.${feeding.reason ? ` ${feeding.reason}` : ''}`,
+        s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
+    }
     return set('waiting', lastRun ? 'Nothing is in memory yet: the runs so far found nothing to add.' : 'Nothing is in memory yet: its first run has not happened.',
       s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
   }
@@ -225,6 +231,10 @@ export class Sources {
       const cur = out[r.action];
       if (!cur || (r.at || 0) >= (cur.at || 0)) {
         out[r.action] = { id: String(r.id), state: String(r.state), message: String(r.message || ''), at: Number(r.at) || 0,
+          ...(Number.isFinite(r.since) && r.since > 0 ? { since: Math.floor(r.since) } : {}),
+          ...(r.result === null || (r.result && Number.isInteger(r.result.count) && r.result.count >= 0 && typeof r.result.unit === 'string')
+            ? { result: r.result && { count: r.result.count, unit: r.result.unit } } : {}),
+          ...(typeof r.reason === 'string' && r.reason ? { reason: r.reason.slice(0, 300) } : {}),
           ...(Array.isArray(r.namespaces) ? { namespaces: r.namespaces.map(String) } : {}) };
       }
     }
@@ -282,6 +292,8 @@ export class Sources {
     const checkedAt = ts(health?.generatedAt || '');
     for (const s of sources) {
       s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt });
+      // apps released before `state` read "behind": the same decision, in its words (deprecated with it)
+      if (s.status === 'waiting' && s.state.feed === 'waiting') s.behind = { reason: 'waiting', text: s.state.why, fix: s.state.fix };
     }
     return { sources, updated: Number(status.updated) || null, generatedAt: health?.generatedAt || null };
   }
@@ -334,6 +346,9 @@ export class Sources {
       };
       // switched off here: the row says so instead of "Behind"
       if (spec.memory.feed && !set.memory) out.status = 'off';
+      // on, and nothing in memory yet: "Not in memory yet" with why, never "manual" or a silent 0 (the graph's own
+      // view of a connector's switch can be a few minutes older than this one)
+      else if (spec.memory.feed && set.memory && !out.episodes && id !== 'other') out.status = 'waiting';
     }
     if (spec.backup) {
       const b = host.backup || {};
@@ -344,7 +359,7 @@ export class Sources {
         ...(Array.isArray(b.accounts) ? { accounts: b.accounts.map((a) => String(a.email || a.label || '')) } : {}),
       };
     }
-    out.behind = cat?.status === 'stale' ? this.behind(out, host) : null;
+    out.behind = cat?.status === 'stale' && out.status !== 'waiting' ? this.behind(out, host) : null;
     return out;
   }
 

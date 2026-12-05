@@ -53,6 +53,7 @@ source_on memory telegram || { log "skipping: $SOURCE_OFF_WHY"; exit 0; }
 
 exec 9>./.incremental.lock
 flock -n 9 || { log "previous incremental still running; skipping"; exit 0; }
+feed_result_start conversation
 
 log "incremental start ($LANES lane(s))"
 # The passes' output, where scripts/memory_import.py live counts what is being sent (the apps' live import view)

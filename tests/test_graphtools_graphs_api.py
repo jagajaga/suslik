@@ -549,6 +549,7 @@ def test_the_registry_is_read_and_checked(tmp_path):
         {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin", "source": "garmin"},
         {"id": "Bad Id", "title": "X", "namespace": "cx_x"}, {"id": "ok", "title": "", "namespace": "cx_ok"}, "junk"])
     got = GA.connector_sources(path)
+    assert [c["memory_on"] for c in got] == [None, None]          # not said: an older registry
     assert [(c["id"], c["source"], c["label"], c["namespace"]) for c in got] == [
         ("my-weather", "cx-my-weather", "My weather", "cx_my_weather"), ("garmin", "garmin", "Garmin", "cx_garmin")]
     assert GA.connector_sources(str(tmp_path / "none.json")) == []
@@ -577,7 +578,20 @@ def test_each_connector_is_a_catalog_source_with_its_own_episodes_and_no_warning
     cat = {c["id"]: c for c in h["catalog"]}
     assert cat["cx-oura"]["episodes"] == 7 and cat["cx-oura"]["inGraph"] and cat["cx-oura"]["label"] == "Oura"
     assert cat["cx-oura"]["oldest"].startswith("2026-11-01") and cat["cx-oura"]["status"] == "ok"
-    assert cat["cx-my-weather"]["episodes"] == 0 and cat["cx-my-weather"]["status"] == "manual"
+    assert cat["cx-my-weather"]["episodes"] == 0 and cat["cx-my-weather"]["status"] == "manual"   # an older registry
     assert cat["garmin"]["episodes"] == 3 and [c["id"] for c in h["catalog"]].count("garmin") == 1
     assert not [w for w in h["warnings"] if w["source"] in ("cx-my-weather", "cx-oura", "garmin")]
     assert {s["id"] for s in h["sources"]} == {"connectors"} and h["sources"][0]["episodes"] == 10
+
+
+def test_a_connector_fed_but_empty_is_waiting_not_manual(tmp_path):
+    reg = GA.connector_sources(_registry_file(tmp_path, [
+        {"id": "garmin", "title": "Garmin", "namespace": "cx_garmin", "source": "garmin", "memory_on": True},
+        {"id": "oura", "title": "Oura", "namespace": "cx_oura", "memory_on": False}]))
+    h = GA.health_from(
+        [], [], set(), datetime(2026, 12, 5, 3, 0, tzinfo=timezone.utc), {}, {}, None, None,
+        modules=set(), extra={"garmin"}, exports={}, connectors=reg, described=DESCRIBED)
+    cat = {c["id"]: c for c in h["catalog"]}
+    assert (cat["garmin"]["status"], cat["garmin"]["memoryOn"]) == ("waiting", True)
+    assert cat["garmin"]["note"].startswith("Not in memory yet: feeding is on.")
+    assert (cat["cx-oura"]["status"], cat["cx-oura"]["memoryOn"]) == ("off", False)

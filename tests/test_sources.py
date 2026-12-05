@@ -112,6 +112,7 @@ def test_tick_runs_actions_and_writes_results(d, monkeypatch):
     started = []
     monkeypatch.setattr(sources, "run_now", lambda job, s: (started.append(job) or True, "started"))
     monkeypatch.setattr(sources, "write_status", lambda s=None, d=None: {})
+    monkeypatch.setattr(sources, "last_run", lambda name, job, s: None)       # nothing has begun yet
     detached = []
     monkeypatch.setattr(sources, "start_detached", lambda args, unit: detached.append(args))
     put(d, gmail={"backup": False})
@@ -126,7 +127,9 @@ def test_tick_runs_actions_and_writes_results(d, monkeypatch):
     sources.tick({}, d)
     res = {p.stem: json.loads(p.read_text()) for p in (d / "results").glob("*.json")}
     assert started == ["telegram-backup", "whatsapp-graph"]
-    assert res["1" * 16]["state"] == "done"
+    # asked is not done: queued until the job itself runs (the old "done · started" said the opposite of the truth)
+    assert res["1" * 16]["state"] == "queued" and res["3" * 16]["state"] == "queued"
+    assert {p.stem for p in (d / "following").glob("*.json")} == {"1" * 16, "3" * 16}
     assert res["2" * 16]["state"] == "failed" and "paused" in res["2" * 16]["message"]
     assert res["4" * 16]["state"] == "running" and detached == [["remove", "4" * 16]]
     assert res["5" * 16]["state"] == "failed"
@@ -317,3 +320,107 @@ def test_forgetting_a_deleted_connector_really_removes_its_memory(d, reg, monkey
     assert calls == [("delete", (), ("cx_my_gone",)), ("state", ("connectors-feeder-state-my-gone.json",))]
     res = json.loads((d / "results" / f"{rid}.json").read_text())
     assert res["state"] == "done" and "7 days removed from memory" in res["message"] and "backup is kept" not in res["message"]
+
+
+FEED_ID = "f" * 16
+
+
+def _asked_feed(d, monkeypatch, runs, progress):
+    """A Feed now for Garmin asked at t=1000; `runs`: the job's last run at each tick; `progress`: memory-import's."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(sources.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(sources, "write_status", lambda s=None, d=None: {})
+    monkeypatch.setattr(sources, "run_now", lambda job, s: (True, "started"))
+    monkeypatch.setattr(sources, "manifest", lambda: {})
+    it = iter(runs)
+    monkeypatch.setattr(sources, "last_run", lambda name, job, s: next(it))
+    monkeypatch.setattr(sources, "_progress", lambda s: progress["now"])
+    monkeypatch.setattr(sources, "spec", lambda s=None: {"garmin": {"memory": {"job": "connectors-feed"}}})
+    monkeypatch.setattr(sources, "is_connector", lambda source, listed=None: True)
+    monkeypatch.setattr(sources, "allowed", lambda kind, source, d=None, now=None: (True, ""))
+    (d / "requests").mkdir()
+    (d / "requests" / f"{FEED_ID}.json").write_text(json.dumps({"id": FEED_ID, "source": "garmin", "action": "feed-now",
+                                                                 "at": 990}))
+    return clock
+
+
+def _line(d):
+    return json.loads((d / "results" / f"{FEED_ID}.json").read_text())
+
+
+def test_feed_now_line_follows_the_real_run_queued_running_done_with_what_it_added(d, monkeypatch):
+    progress = {"now": {"garmin": {"done": 4, "sent": 500.0}}}
+    before = {"at": 900, "ok": True, "running": False, "started": 880, "ended": 900, "message": ""}
+    running = {"at": 1060, "ok": True, "running": True, "started": 1060, "ended": 900, "message": ""}
+    ended = {"at": 1200, "ok": True, "running": False, "started": 1060, "ended": 1200, "message": ""}
+    clock = _asked_feed(d, monkeypatch, [before, running, ended], progress)
+    sources.tick({}, d)
+    assert _line(d)["state"] == "queued" and _line(d)["at"] == 990          # asked; the job has not begun
+    clock["now"] = 1070
+    sources.tick({}, d)
+    assert _line(d)["state"] == "running" and _line(d)["since"] == 1060     # "Running since" the job's own start
+    progress["now"] = {"garmin": {"done": 16, "sent": 1190.0}}
+    clock["now"] = 1260
+    sources.tick({}, d)
+    line = _line(d)
+    assert (line["state"], line["at"], line["since"]) == ("done", 1200, 1060)
+    assert line["result"] == {"count": 12, "unit": "day"} and line["message"] == "Added 12 days."
+    assert "reason" not in line
+    assert not list((d / "following").glob("*.json"))
+
+
+def test_feed_now_that_sent_nothing_says_so_and_a_failed_run_says_why(d, monkeypatch):
+    progress = {"now": {}}
+    ended = {"at": 1001, "ok": True, "running": False, "started": 1000, "ended": 1001, "message": ""}
+    _asked_feed(d, monkeypatch, [ended], progress)
+    sources.tick({}, d)
+    line = _line(d)
+    assert (line["state"], line["result"], line["message"]) == ("done", {"count": 0, "unit": "day"}, "Nothing new.")
+
+
+def test_feed_now_failed_run(d, monkeypatch):
+    failed = {"at": 1005, "ok": False, "running": False, "started": 1000, "ended": 1005, "message": "ended with exit-code (status 1)"}
+    _asked_feed(d, monkeypatch, [failed], {"now": {}})
+    sources.tick({}, d)
+    assert _line(d)["state"] == "failed" and _line(d)["reason"] == "ended with exit-code (status 1)"
+
+
+def test_feed_now_whose_job_never_begins_fails_after_the_wait(d, monkeypatch):
+    old = {"at": 900, "ok": True, "running": False, "started": 880, "ended": 900, "message": ""}
+    clock = _asked_feed(d, monkeypatch, [old, old], {"now": {}})
+    sources.tick({}, d)
+    assert _line(d)["state"] == "queued"
+    clock["now"] = 1000 + sources.FOLLOW_MAX_S + 1
+    sources.tick({}, d)
+    assert _line(d)["state"] == "failed" and _line(d)["reason"] == "It did not start. Try again."
+
+
+def test_feed_now_of_a_source_without_its_own_count_reads_the_runs_result_line_else_says_unknown(d, monkeypatch, tmp_path):
+    ended = {"at": 1001, "ok": True, "running": False, "started": 1000, "ended": 1001, "message": ""}
+    _asked_feed(d, monkeypatch, [ended], {"now": {}})
+    monkeypatch.setattr(sources, "fed_count", lambda source, s: None)          # a feeder that books nothing
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path / "state"))
+    sources.tick({}, d)
+    assert _line(d)["result"] == {"count": None, "unit": "day"}               # unknown: never "nothing new"
+    logs = tmp_path / "state" / "scheduler" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "connectors-feed.log").write_text("[a] START connectors-feed\nRESULT 9 item\n[b] END connectors-feed\n")
+    (d / "requests").mkdir(exist_ok=True)
+    (d / "requests" / f"{FEED_ID}.json").write_text(json.dumps({"id": FEED_ID, "source": "garmin", "action": "feed-now", "at": 990}))
+    monkeypatch.setattr(sources, "last_run", lambda name, job, s: ended)
+    sources.tick({}, d)
+    assert _line(d)["result"] == {"count": 9, "unit": "item"} and _line(d)["message"] == "Added 9 items."
+
+
+def test_a_feeder_run_prints_what_all_its_passes_sent_and_nothing_when_one_did_not_say(tmp_path):
+    guard = os.path.join(ROOT, "scripts", "feeder-guard.sh")
+    out = tmp_path / "pass.out"
+
+    def run(lines):
+        out.write_text(lines)
+        body = (f'cd {tmp_path}; mkdir -p scripts; printf "" > scripts/memory_import.py; . {guard}; feed_result_start day; '
+                f'import_settle garmin {out} all; import_settle garmin - all')
+        return subprocess.run(["bash", "-c", body], capture_output=True, text=True).stdout
+
+    assert run("done: 12 episode(s) ingested (0 skipped)\n").splitlines()[-1] == "RESULT 12 day"
+    assert "RESULT" not in run("it crashed\n")                    # a pass that did not say: the run's count is unknown
