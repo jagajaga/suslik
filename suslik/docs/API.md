@@ -1371,15 +1371,24 @@ Server = { running: "v1.2.0" | "untagged",      // the release the checkout is a
   updateNow: { available: false, detail: text },     // not built yet: show detail
   local: Local | null }                         // this server's own code changes; null: an older server, say nothing
 Local = { changes: [{ id: "01-gmail-retry", title: text, reason: text,  // in their order (docs/UPDATES.md "Your own changes")
-    state: "applied" | "retired" | "blocked" | "dropped",   // applied: runs; retired: the release has it now; blocked:
-                                                // holds the update back; dropped: left out at the next update
+    state: "applied" | "retired" | "blocked" | "reworked" | "dropped",   // applied: runs; retired: the release has it
+                                                // now; blocked: holds the update back; reworked: its reworked version for
+                                                // the waiting release is kept, so the update can go ahead (it runs as
+                                                // before until then); dropped: left out at the next update
     detail: text | null, date: "YYYY-MM-DD" | null }],     // retired: when; else when it was made
-  waiting: { release: "v1.4.0", patch: id, detail: text } | null,   // an update a change holds back
+  waiting: { release: "v1.4.0", patch: id, detail: text,          // an update a change holds back
+             rework: { state: "asked" | "ready", at: epoch | null } | null } | null,
+                                                // rework: he asked for one (at: when; null for one asked before the
+                                                // server kept the time). asked: the assistant works on it in its chat
+                                                // "Rework: <title>" and he approves what it proposes; ready: the reworked
+                                                // version is kept, the update can go ahead (the change reads reworked,
+                                                // never blocked, and the update waits for nothing). The server keeps it, so every
+                                                // device shows the same; a new release that waits starts with none
   drift: bool }                                 // code changed outside the list (health is red): say so in one line
 
 POST /api/v1/updates/local/<id> { action: "drop" | "rework" }   (owner only)
   drop   → 200 { ok }   update without this change: it stays until the next update, then it is left out
-  rework → 202 { ok }   a new chat "Rework: <title>" asks the assistant to rework it for the waiting release; its
+  rework → 202 { ok, rework }   (rework as in `waiting`, now "asked") a new chat "Rework: <title>" asks the assistant to rework it for the waiting release; its
                         proposal is approved like any other (self-admin), then used at the update
   404 not_found, 409 not_blocked (only the change that holds an update back), 400 bad_action, 403 owner_only
 Release = { version: "v1.3.0", date: "YYYY-MM-DD" | null, new: [text], fixed: [text], security: [text] }

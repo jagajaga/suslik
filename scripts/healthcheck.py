@@ -844,7 +844,10 @@ def patch_problems(guard: dict | None, view: dict | None) -> list[Problem]:
                            + "; ".join(guard.get("problems") or [])[:400]
                            + " (scripts/patches.py check; make it a declared change or take it away)", severity="critical"))
     waiting = (view or {}).get("waiting")
-    if waiting:
+    if waiting and ((waiting.get("rework") or {}).get("state")) == "ready":
+        out.append(Problem("patches:waiting", f"the update to {waiting.get('release') or 'the new release'} can go ahead: "
+                           f"the local change {waiting.get('patch')} was reworked for it. Run the update"))
+    elif waiting:
         out.append(Problem("patches:waiting", f"the update to {waiting.get('release') or 'the new release'} waits: "
                            f"the local change {waiting.get('patch')} does not fit it ({waiting.get('detail') or 'conflict'}). "
                            "Settings ▸ Updates: update without it, or have it reworked"))

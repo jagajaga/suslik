@@ -137,7 +137,7 @@ test('local changes reach the apps in the documented shape only', () => {
   assert.deepEqual(s.local, {
     changes: [{ id: '01-a', title: 'A', reason: 'why', state: 'retired', detail: 'contained in v1.3.0', date: '2026-12-01' },
       { id: '02-c', title: 'C', reason: '', state: 'blocked', detail: 'conflicts', date: null }],
-    waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts' }, drift: true });
+    waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts', rework: null }, drift: true });
   assert.ok(!JSON.stringify(s).includes('/srv'));
 });
 
@@ -157,7 +157,8 @@ test('POST /api/v1/updates/local/:id: drop, or rework in a chat of its own; owne
   const connect = { enabled: true, client: { call: async (m, p, b) => {
     calls.push(`${m} ${p} ${b.action}`);
     if (p.endsWith('/09-x')) throw new ConnectError(409, 'not_blocked', 'only a change that holds an update back');
-    return { ok: true, change, waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts' } };
+    return { ok: true, change, waiting: { release: 'v1.4.0', patch: '02-c', detail: 'conflicts',
+      rework: b.action === 'rework' ? { state: 'asked', at: 1796000000 } : null } };
   } } };
   const sent = [];
   const bridge = { createChat: async (title) => { sent.push(['chat', title]); return { id: 7 }; },
@@ -167,6 +168,7 @@ test('POST /api/v1/updates/local/:id: drop, or rework in a chat of its own; owne
   assert.equal(sent.length, 0);
   const r = await post('02-c', 'rework');
   assert.equal(r.status, 202);
+  assert.deepEqual(r.body, { ok: true, rework: { state: 'asked', at: 1796000000 } }, 'the rework as the server keeps it');
   assert.deepEqual(sent[0], ['chat', 'Rework: C thirty']);
   assert.match(sent[1][2], /The update to v1\.4\.0 waits because my local change "C thirty" \(02-c\)/);
   assert.match(sent[1][2], /code\.propose/);
@@ -176,4 +178,12 @@ test('POST /api/v1/updates/local/:id: drop, or rework in a chat of its own; owne
   assert.equal((await post('../etc', 'drop')).status, 404);
   assert.equal((await post('02-c', 'merge')).status, 400);
   assert.equal(calls.length, 3, 'nothing refused here reaches the connector');
+});
+
+test('a rework he asked for is the server\'s to say: asked or ready, with when; anything else is no rework', () => {
+  const local = (rework) => shapeServer({ ...ANSWER, local: { changes: [], waiting: { release: 'v1.4.0', patch: '02-c', detail: '', rework } } }).local.waiting.rework;
+  assert.deepEqual(local({ state: 'asked', at: 1796000000, chat: '/srv' }), { state: 'asked', at: 1796000000 });
+  assert.deepEqual(local({ state: 'ready', at: null }), { state: 'ready', at: null });
+  assert.deepEqual(local({ state: 'asked', at: '2026-12-05' }), { state: 'asked', at: null });
+  for (const bad of [undefined, null, 'asked', { state: 'working', at: 1 }, { at: 1 }]) assert.equal(local(bad), null);
 });

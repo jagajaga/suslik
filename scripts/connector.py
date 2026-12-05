@@ -126,7 +126,8 @@ def local_change(pid: str, action: str) -> tuple[int, dict]:
     if change["state"] != "blocked":
         return 409, {"error": "only a change that holds an update back can be left out or reworked", "code": "not_blocked"}
     (patches_mod.drop if action == "drop" else patches_mod.rework)(pid)
-    return 200, {"ok": True, "change": change, "waiting": view["waiting"]}
+    # the waiting update as it is now: with the rework he just asked for (rework.state "asked", since when)
+    return 200, {"ok": True, "change": change, "waiting": patches_mod.view(ROOT)["waiting"] if action == "rework" else view["waiting"]}
 from selfadmin import secret_formats  # noqa: E402  (what each key looks like; the panel's rules)
 
 # -- what can be set and connected ------------------------------------------------------------

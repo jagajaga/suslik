@@ -56,6 +56,12 @@ export function shapeServer (s) {
 const LOCAL_ID = /^\d{2,3}-[a-z0-9][a-z0-9-]{0,48}$/;
 const LOCAL_STATE = /^[a-z]{1,12}$/;   // scripts/patches.py view names it (docs/API.md "Updates")
 
+/** The rework he asked for, the server's answer for every device: {state: asked|ready, at: epoch|null}, else null. */
+function shapeRework (r) {
+  if (!r || typeof r !== 'object' || !['asked', 'ready'].includes(r.state)) return null;
+  return { state: r.state, at: Number.isSafeInteger(r.at) && r.at > 0 ? r.at : null };
+}
+
 /** This server's own code changes (scripts/patches.py view): what each is and whether it is applied, in the release
  *  now (retired), holds an update back (blocked) or is left out at the next update (dropped). null: not reported. */
 export function shapeLocal (l) {
@@ -67,7 +73,7 @@ export function shapeLocal (l) {
     }));
   const w = l.waiting;
   const waiting = w && typeof w === 'object' && LOCAL_ID.test(String(w.patch))
-    ? { release: text(w.release, 40), patch: String(w.patch), detail: text(w.detail) } : null;
+    ? { release: text(w.release, 40), patch: String(w.patch), detail: text(w.detail), rework: shapeRework(w.rework) } : null;
   return { changes, waiting, drift: l.drift === true };
 }
 
@@ -188,6 +194,6 @@ export function registerUpdates (api, { connect, appDir, bridge = null }) {
         + `${w?.detail ? ` (${w.detail})` : ''}. Its reason: ${c.reason || 'not given'}. Please rework it for ${w?.release || 'the new release'}:`
         + ' propose a code change (code.propose) on that release that does the same, replacing this one, and tell me what changed.' }, req.device.user_id);
     }
-    return reply.code(202).send({ ok: true });
+    return reply.code(202).send({ ok: true, rework: w?.rework ?? null });
   });
 }

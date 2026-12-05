@@ -206,3 +206,73 @@ def test_the_cli_exits_by_outcome(repo):
     assert run("check") == 0
     open(os.path.join(repo["co"], "README"), "a").write("x\n")
     assert run("check") == 1
+
+
+def test_a_rework_he_asked_for_is_kept_until_the_release_changes(repo, monkeypatch):
+    """ui-truth 2.18: the server, not one app, says a rework was asked for (and since when) and when it is ready."""
+    patches.add(repo["co"], a_patch(repo, "c", "C = 3", "C = 30"), "C thirty", "r")
+    sha = release(repo, lambda up: (up / "scripts" / "tool.py").write_text(tool(1, 2, "'three'")))
+    patches.record_waiting(patches.plan(repo["co"], sha), "v1.2.0")
+    assert patches.view(repo["co"])["waiting"]["rework"] is None
+    monkeypatch.setattr(patches.time, "time", lambda: 1796000000.5)
+    patches.rework("01-c-thirty")
+    assert patches.view(repo["co"])["waiting"]["rework"] == {"state": "asked", "at": 1796000000}
+    assert patches.view(repo["co"])["waiting"]["patch"] == "01-c-thirty"
+    # the assistant's proposal is approved and kept as the reworked version (selfadmin/codeprop.py)
+    s = patches.status()
+    s["waiting"]["reworked"] = "p-1"
+    patches.save_status(s)
+    v = patches.view(repo["co"])
+    assert v["waiting"]["rework"] == {"state": "ready", "at": 1796000000}
+    assert [(c["id"], c["state"], c["detail"]) for c in v["changes"]] == [("01-c-thirty", "reworked", None)]
+    # a new release that waits starts with no rework
+    patches.record_waiting(patches.plan(repo["co"], sha), "v1.3.0")
+    w = patches.view(repo["co"])["waiting"]
+    assert w["release"] == "v1.3.0" and w["rework"] is None
+
+
+def test_a_rework_asked_before_the_time_was_kept_still_reads_as_asked():
+    assert patches.rework_state({"patch": "01-c", "rework": "2026-12-01"}) == {"state": "asked", "at": None}
+    assert patches.rework_state({"patch": "01-c"}) is None and patches.rework_state(None) is None
+    assert patches.rework_state({"patch": "01-c", "rework_at": True}) is None
+
+
+def test_asking_for_a_rework_answers_the_rework_as_kept(repo, monkeypatch):
+    """POST /v1/updates/local/<id> {rework}: the answer is the waiting update after the ask (the gateway passes it on)."""
+    import importlib.util
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("connector_rework", os.path.join(root, "scripts", "connector.py"))
+    C = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(C)
+    monkeypatch.setattr(C, "patches_mod", patches)
+    monkeypatch.setattr(C, "ROOT", repo["co"])
+    patches.add(repo["co"], a_patch(repo, "c", "C = 3", "C = 30"), "C thirty", "r")
+    sha = release(repo, lambda up: (up / "scripts" / "tool.py").write_text(tool(1, 2, "'three'")))
+    patches.record_waiting(patches.plan(repo["co"], sha), "v1.2.0")
+    monkeypatch.setattr(patches.time, "time", lambda: 1796000000.0)
+    code, body = C.local_change("01-c-thirty", "rework")
+    assert code == 200 and body["waiting"]["rework"] == {"state": "asked", "at": 1796000000}
+
+
+def test_no_change_blocks_the_update_while_its_rework_is_ready(repo):
+    """One truth (ui-truth review): a change reads `blocked` only while the update really waits for it; once its
+    reworked version is kept it reads `reworked`, and only the change the update waits for is ever either."""
+    patches.add(repo["co"], a_patch(repo, "a", "A = 1", "A = 10"), "A ten", "r")
+    patches.add(repo["co"], a_patch(repo, "c", "C = 3", "C = 30"), "C thirty", "r")
+    sha = release(repo, lambda up: (up / "scripts" / "tool.py").write_text(tool(1, 2, "'three'")))
+    patches.record_waiting(patches.plan(repo["co"], sha), "v1.2.0")
+    seen = []
+    for step in ("waits", "asked", "ready"):
+        if step == "asked":
+            patches.rework("02-c-thirty")
+        if step == "ready":
+            s = patches.status()
+            s["waiting"]["reworked"] = "p-1"
+            patches.save_status(s)
+        v = patches.view(repo["co"])
+        ready = (v["waiting"]["rework"] or {}).get("state") == "ready"
+        states = {c["id"]: c["state"] for c in v["changes"]}
+        assert not (ready and "blocked" in states.values()), (step, states)
+        assert [i for i, st in states.items() if st in ("blocked", "reworked")] == [v["waiting"]["patch"]]
+        seen.append(states["02-c-thirty"])
+    assert seen == ["blocked", "blocked", "reworked"] and states["01-a-ten"] == "applied"

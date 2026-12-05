@@ -109,7 +109,8 @@ Every installation runs the public code. What it adds of its own lives in its da
   waits: "update waiting: change X conflicts"). The owner then chooses in the apps: **Update without it** (it stays
   until the update, then is left out and recorded) or **Ask Suslik to rework it** (a new chat asks the assistant for a
   reworked change for the new release; it is a self-admin proposal like any other, approved with the owner's code,
-  and kept beside the old one until the update uses it).
+  and kept beside the old one until the update uses it). The server keeps that he asked, and when the reworked
+  version is ready, so every device shows the same.
 - **Visible.** Settings ▸ Updates shows "N local changes" and each one's state: applied, in the release now
   (retired), blocks the update, or left out at the next update. The health monitor is yellow while a change holds
   an update back, and red for drift: an edit to a tracked file or a commit outside the list (`scripts/patches.py

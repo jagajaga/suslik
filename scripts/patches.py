@@ -9,7 +9,8 @@ the list. Each patch lives in the data folder, never in the checkout:
     <state>/patches/NN-slug.patch     the change (a unified diff, as `git apply` takes it)
     <state>/patches/NN-slug.json      {id, title, reason, created, proposal, state, release, detail}
     <state>/patches/NN-slug.next.patch  a reworked version for the release an update waits for (optional)
-    <state>/patches/status.json       {checked, drift, waiting: {release, sha, patch, detail} | null}
+    <state>/patches/status.json       {checked, drift, waiting: {release, sha, patch, detail, rework_at?, reworked?} | null}
+                                      rework_at: when he asked for a rework (epoch); reworked: the proposal kept for it
 
 <state> is SUSLIK_PATCHES_DIR's parent, else MYBOT_STATE_DIR, else DATA_DIR/home/.local/state/suslik, else
 ~/.local/state/suslik. A patch's state: applied (in the code that runs), retired (the release now contains it;
@@ -45,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
@@ -513,6 +515,7 @@ def rework(pid: str, d: str | None = None) -> dict:
     w = s.get("waiting") or {}
     if w.get("patch") == pid:
         w["rework"] = dt.date.today().isoformat()
+        w["rework_at"] = int(time.time())
         s["waiting"] = w
         save_status(s, d)
     return m
@@ -530,16 +533,34 @@ def record_waiting(result: dict, release: str, d: str | None = None) -> None:
     save_status(s, d)
 
 
+def rework_state(waiting: dict | None) -> dict | None:
+    """Where the rework he asked for stands, the same on every device: asked (the assistant works on it in its chat
+    "Rework: …"; he approves what it proposes) or ready (a reworked version is kept: the update can go ahead, and the
+    change reads `reworked`, no longer `blocked`). None:
+    no rework asked for the change this update waits for (a new release that waits starts with none)."""
+    if not waiting:
+        return None
+    at = waiting.get("rework_at")
+    at = int(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+    if waiting.get("reworked"):
+        return {"state": "ready", "at": at}
+    if at is not None or waiting.get("rework"):
+        return {"state": "asked", "at": at}
+    return None
+
+
 def view(root: str = ROOT, d: str | None = None) -> dict:
     """`local` of the apps' Settings ▸ Updates (suslik/docs/API.md "Updates")."""
     d = d or patches_dir()
     s = status(d)
     waiting = s.get("waiting") if isinstance(s.get("waiting"), dict) else None
+    rework = rework_state(waiting)
     changes = []
     for m in entries(d):
         state = m["state"]
         if waiting and waiting.get("patch") == m["id"] and state == "applied":
-            state = "blocked"
+            # one truth: once its reworked version is kept it no longer holds the update back
+            state = "reworked" if rework and rework["state"] == "ready" else "blocked"
         changes.append({"id": m["id"], "title": str(m.get("title") or m["id"])[:200], "reason": str(m.get("reason") or "")[:600],
                         "state": state, "detail": (waiting.get("detail") if state == "blocked" else m.get("detail")) or None,
                         "date": m.get("retired") if state == "retired" else m.get("created")})
@@ -549,7 +570,7 @@ def view(root: str = ROOT, d: str | None = None) -> dict:
         drift = True
     return {"changes": changes,
             "waiting": {"release": str(waiting.get("release") or "")[:40], "patch": waiting.get("patch"),
-                        "detail": str(waiting.get("detail") or "")[:300]} if waiting else None,
+                        "detail": str(waiting.get("detail") or "")[:300], "rework": rework} if waiting else None,
             "drift": drift}
 
 
