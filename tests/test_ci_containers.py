@@ -259,6 +259,7 @@ def test_the_dind_container_removes_itself_once_it_exits_unless_kept():
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 # containers: $S/c/<name> holds the created time, $S/c/<name>.fail how many removals still fail
+[ "$1" = --fake ] && { echo "fake docker"; exit 0; }
 echo "docker $*" >> "$S/log"
 nf() { echo "Error response from daemon: No such $1: $2" >&2; exit 1; }
 case "$1 $2" in
@@ -284,6 +285,7 @@ echo "fake docker: unexpected $*" >&2; exit 99
 
 FAKE_GH = r"""#!/usr/bin/env bash
 # gh api repos/R/actions/runs/<run>/attempts/<n> --jq ...: $S/runs/<run>-<n> holds "status path"
+[ "$1" = --fake ] && { echo "fake gh"; exit 0; }
 echo "gh $*" >> "$S/log"
 [[ "$2" =~ ^repos/o/r/actions/runs/([0-9]+)/attempts/([0-9]+)$ ]] || { echo "fake gh: unexpected $*" >&2; exit 99; }
 f="$S/runs/${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
@@ -292,12 +294,34 @@ cat "$f"
 """
 
 
+FAKES = {"docker": FAKE_DOCKER, "gh": FAKE_GH}
+# What the helper and the fakes need. Only these and the fakes are on its PATH.
+TOOLS = ["bash", "cat", "date", "grep", "ls", "rm", "sleep", "timeout"]
+
+
+def system(tool):
+    found = [p for p in (f"/usr/bin/{tool}", f"/bin/{tool}") if os.path.exists(p)]
+    assert found, f"{tool} is needed to run the helper"
+    return found[0]
+
+
+def check_fakes(bin_dir):
+    """Each fake must be a regular, executable file that answers as a fake."""
+    for tool in FAKES:
+        path = bin_dir / tool
+        assert path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), f"the fake {tool} cannot run"
+        r = subprocess.run([str(path), "--fake"], env={"PATH": str(bin_dir)}, capture_output=True, text=True, timeout=60)
+        assert r.stdout == f"fake {tool}\n", f"the fake {tool} did not answer"
+
+
 @pytest.fixture
 def box(tmp_path):
     bin_dir = tmp_path / "bin"
     for d in ("bin", "c", "v", "runs"):
         (tmp_path / d).mkdir()
-    for tool, body in (("docker", FAKE_DOCKER), ("gh", FAKE_GH)):
+    for tool in TOOLS:
+        (bin_dir / tool).symlink_to(system(tool))
+    for tool, body in FAKES.items():
         (bin_dir / tool).write_text(textwrap.dedent(body))
         (bin_dir / tool).chmod(0o755)
     (tmp_path / "log").write_text("")
@@ -325,10 +349,20 @@ def box(tmp_path):
         def calls(self, prefix):
             return [line for line in (tmp_path / "log").read_text().splitlines() if line.startswith(prefix)]
 
-        def run(self, *args, **env):
-            full = {"PATH": f"{bin_dir}:/usr/bin:/bin", "S": str(tmp_path), "GITHUB_RUN_ID": "500", "GITHUB_RUN_ATTEMPT": "1",
-                    "GITHUB_REPOSITORY": "o/r", "E2E_NAME": "suslik-e2e-500-1", "REMOVE_RETRY_SECONDS": "0", **env}
-            return subprocess.run(["bash", os.path.join(ROOT, HELPER), *args], env=full, capture_output=True, text=True, timeout=60)
+        def run(self, *args, unchecked=False, **env):
+            """`unchecked` starts the helper even when a fake cannot run, to show that nothing takes its place."""
+            own = {"PATH": str(bin_dir), "HOME": str(tmp_path), "S": str(tmp_path)}
+            assert not {*own, "BASH_ENV", "GH_TOKEN"} & set(env), "a test does not set these"
+            full = {"GITHUB_RUN_ID": "500", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "o/r",
+                    "E2E_NAME": "suslik-e2e-500-1", "REMOVE_RETRY_SECONDS": "0", **env, **own}
+            assert full["PATH"] == str(bin_dir), "the helper has only the test's tools"
+            if not unchecked:
+                check_fakes(bin_dir)
+            r = subprocess.run([system("bash"), "--noprofile", "--norc", os.path.join(ROOT, HELPER), *args], env=full,
+                               capture_output=True, text=True, timeout=60)
+            if not unchecked:
+                check_fakes(bin_dir)
+            return r
 
     return Box()
 
@@ -379,6 +413,39 @@ def test_remove_own_fails_when_a_container_without_a_volume_stays(box):
 def test_remove_own_is_quiet_and_green_when_there_was_nothing(box):
     r = box.run("remove-own", "hub-mirror-500-1")
     assert r.returncode == 0 and box.calls("docker rm") == []
+    assert box.calls("docker") == ["docker container inspect --format {{.Name}} hub-mirror-500-1"]   # the fake was asked
+
+
+@pytest.mark.parametrize("broken", sorted(FAKES))
+def test_a_fake_that_cannot_run_stops_the_test_and_nothing_takes_its_place(box, tmp_path, monkeypatch, broken):
+    others, ran = tmp_path / "others", tmp_path / "ran"
+    others.mkdir()
+    for tool in FAKES:
+        (others / tool).write_text(f"#!/bin/sh\necho {tool} >> '{ran}'\n")
+        (others / tool).chmod(0o755)
+        subprocess.run([str(others / tool)], env={}, check=True, timeout=60)
+        assert ran.read_text() == f"{tool}\n"          # a marker records that it ran
+        ran.unlink()
+    monkeypatch.setenv("PATH", f"{others}{os.pathsep}{os.environ['PATH']}")
+    (box.path / "bin" / broken).chmod(0o644)
+    box.container("suslik-e2e-1-1")
+    box.run_status(1, 1, "completed")
+    args = {"docker": ["remove-own", "hub-mirror-500-1"], "gh": ["sweep-e2e", "90", ".github/workflows/test.yml"]}[broken]
+    with pytest.raises(AssertionError, match=f"the fake {broken} cannot run"):
+        box.run(*args, REMOVE_DEADLINE="1")
+    assert box.calls("") == []                          # the helper did not start
+    r = box.run(*args, unchecked=True, REMOVE_DEADLINE="1")
+    # docker is started by `timeout` inside the helper's dk(), gh by bash itself
+    denied = {"docker": "failed to run command 'docker': Permission denied", "gh": "/gh: Permission denied"}[broken]
+    assert denied in r.stdout + r.stderr, r.stdout + r.stderr
+    if broken == "docker":
+        assert r.returncode == 1 and "::error::the container hub-mirror-500-1 is still there" in r.stdout
+        assert box.calls("") == []
+    else:
+        assert r.returncode == 0 and "suslik-e2e-1-1 left alone: GitHub could not say" in r.stdout
+        assert box.calls("gh") == [] and box.calls("docker rm") == []
+    assert box.left("c") == ["suslik-e2e-1-1"]
+    assert not ran.exists()                             # neither marker ran
 
 
 @pytest.mark.parametrize("args", [
