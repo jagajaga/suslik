@@ -124,7 +124,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
 | `cloudpickle` | 3.1.3 | BSD-3-Clause | embedder |
-| `cryptography` | 50.0.2 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
+| `cryptography` | 51.0.0 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `curl-cffi` | 0.17.0 | MIT | stack/scheduler |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
 | `fastapi` | 0.143.0, 0.165.0 | MIT | suslik/meetings/server, telegram-backup |
