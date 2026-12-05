@@ -58,10 +58,12 @@ def _load(name):
 
 
 def _host_lines(text):
-    """The script's lines that talk to the host daemon: comments dropped, and the e2e test's
-    commands run in its own nested daemon (`inside ...`, `sh_in ...`) left out."""
+    """The script's lines that talk to the host daemon: comments dropped, the e2e test's
+    commands run in its own nested daemon (`inside ...`, `sh_in ...`) left out, and a call through
+    ci-containers.sh's time-bounded wrapper (`dk rm ...`) read as the docker call it is."""
     for line in text.splitlines():
         line = re.sub(r"(^|\s)#.*$", "", line)
+        line = re.sub(r"(?<![\w-])dk\s", "docker ", line)
         if re.match(r"\s*(inside|sh_in)\s", line):
             continue
         yield line
@@ -240,7 +242,7 @@ def test_only_the_helper_and_the_install_test_remove_a_volume_and_only_by_its_ex
     lines = [(where, line.strip()) for where, text in _sources() for line in _host_lines(text)
              if re.search(r"\bdocker\s+volume\s+(?:rm|remove)\b", said.sub("", line))]
     assert sorted(lines) == sorted([
-        ("scripts/ci-containers.sh", 'out="$(docker volume rm "$name" 2>&1)" || echo "docker volume rm $name: $out (trying again)"'),
+        ("scripts/ci-containers.sh", 'out="$(docker volume rm "$name")" || echo "docker volume rm $name: $out (trying again)"'),
         ("scripts/e2e-install-test.sh", 'docker volume rm "$NAME-docker" >/dev/null 2>&1 || true'),
         ("scripts/e2e-install-test.sh", 'docker volume rm "$NAME-docker" >/dev/null 2>&1 || true'),
     ]), lines
@@ -266,10 +268,12 @@ case "$1 $2" in
     for c in "$S"/c/*; do [ "${c##*/}-docker" = "$n" ] && { echo "volume is in use" >&2; exit 1; }; done
     rm -f "$S/v/$n"; exit 0 ;;
   "volume ls") ls "$S/v"; exit 0 ;;
-  "ps -a") ls "$S/c" | grep -v '\.fail$'; exit 0 ;;
+  "ps -a") ls "$S/c" | grep -v '\.fail$' | grep -v '\.hang$'; exit 0 ;;
 esac
 if [ "$1" = rm ]; then
   n="${@: -1}"; [ -f "$S/c/$n" ] || nf container "$n"
+  h=$(cat "$S/c/$n.hang" 2>/dev/null || echo 0)       # dockerd waiting for an exit event that does not come
+  if [ "$h" -gt 0 ]; then echo $((h-1)) > "$S/c/$n.hang"; exec sleep 40; fi
   k=$(cat "$S/c/$n.fail" 2>/dev/null || echo 0)
   if [ "$k" -gt 0 ]; then echo $((k-1)) > "$S/c/$n.fail"
     echo "could not kill container: tried to kill container, but did not receive an exit event" >&2; exit 1; fi
@@ -301,11 +305,13 @@ def box(tmp_path):
     class Box:
         path = tmp_path
 
-        def container(self, name, hours_old=3, fails=0):
+        def container(self, name, hours_old=3, fails=0, hangs=0):
             created = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(time.time() - hours_old * 3600))
             (tmp_path / "c" / name).write_text(created + "\n")
             if fails:
                 (tmp_path / "c" / f"{name}.fail").write_text(str(fails))
+            if hangs:
+                (tmp_path / "c" / f"{name}.hang").write_text(str(hangs))
 
         def volume(self, name):
             (tmp_path / "v" / name).write_text("")
@@ -314,7 +320,7 @@ def box(tmp_path):
             (tmp_path / "runs" / f"{run}-{attempt}").write_text(f"{status} {path}\n")
 
         def left(self, kind):
-            return sorted(p.name for p in (tmp_path / kind).iterdir() if not p.name.endswith(".fail"))
+            return sorted(p.name for p in (tmp_path / kind).iterdir() if not p.name.endswith((".fail", ".hang")))
 
         def calls(self, prefix):
             return [line for line in (tmp_path / "log").read_text().splitlines() if line.startswith(prefix)]
@@ -343,6 +349,25 @@ def test_remove_own_fails_loudly_when_the_container_stays(box):
     r = box.run("remove-own", "suslik-e2e-500-1", "suslik-e2e-500-1-docker", REMOVE_DEADLINE="1")
     assert r.returncode == 1 and "::error::the container suslik-e2e-500-1 is still there" in r.stdout
     assert "::error::the volume suslik-e2e-500-1-docker is still there" in r.stdout
+
+
+# 2026-12-05, run 47483665054: on the CI box at load 55 `docker rm -f` of the scratch Memgraph hung past the whole
+# 3-minute step, which was killed with every test passed and nothing said about the container.
+def test_a_docker_call_that_hangs_is_cut_off_and_tried_again(box):
+    box.container("scratch-memgraph-500-1-3", hangs=1)
+    t0 = time.monotonic()
+    r = box.run("remove-own", "scratch-memgraph-500-1-3", DOCKER_CALL_SECONDS="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "did not answer within 1 s (trying again)" in r.stdout and box.left("c") == []
+    assert time.monotonic() - t0 < 15
+
+
+def test_a_docker_that_never_answers_still_ends_by_the_deadline_saying_what_is_left(box):
+    box.container("scratch-memgraph-500-1-3", hangs=10_000)
+    t0 = time.monotonic()
+    r = box.run("remove-own", "scratch-memgraph-500-1-3", REMOVE_DEADLINE="3")      # each call 30 s, but never past 3 s
+    assert r.returncode == 1 and "::error::the container scratch-memgraph-500-1-3 is still there" in r.stdout, r.stdout
+    assert time.monotonic() - t0 < 3 + 5 + 5
 
 
 def test_remove_own_fails_when_a_container_without_a_volume_stays(box):

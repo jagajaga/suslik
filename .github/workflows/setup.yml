@@ -236,7 +236,7 @@ jobs:
       - name: Remove the Playwright container
         if: always()
         working-directory: .
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Upload the screenshots (and their contrast-stretched copies)
         if: always()

@@ -9,11 +9,15 @@ import { bundle } from '../build.mjs';
 
 const srcDir = join(import.meta.dirname, '..', 'src');
 const EXPORT_NAME = /^export (?:async )?(?:function|const|class) ([A-Za-z0-9_$]+)/gm;
+const TEMP_ENTRY = /^zz-(?:all|probe|bundle)-\d+\.js$/;
 
 function entrySource(prerelease) {
   const lines = [], used = [];
   for (const file of readdirSync(srcDir).filter((f) => f.endsWith('.js')).sort()) {
-    if (file === `zz-all-${process.pid}.js`) continue;
+    // Entry files the bundling tests write into src/ for a moment (zz-all-, zz-probe-, zz-bundle-<pid>.js), this
+    // one's and those of the test files running beside it: not page modules, and one can be gone by the time it
+    // is read (ENOENT, 2026-12-05: gate-host-bundle's zz-probe-*.js under this test on a loaded runner).
+    if (TEMP_ENTRY.test(file)) continue;
     if (file === 'prerelease.js' && !prerelease) continue;
     const names = [...readFileSync(join(srcDir, file), 'utf8').matchAll(EXPORT_NAME)].map((m) => m[1]);
     if (names.length === 0) continue;
@@ -38,3 +42,7 @@ for (const prerelease of [false, true]) {
     }
   });
 }
+
+test('the page modules are not named like a test\'s entry file, so none is ever left out', () => {
+  assert.deepEqual(readdirSync(srcDir).filter((f) => f.startsWith('zz-') && !TEMP_ENTRY.test(f)), []);
+});

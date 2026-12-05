@@ -281,7 +281,7 @@ jobs:
       - name: Remove the browser's container
         if: always()
         working-directory: .
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
           REMOVE_DEADLINE: "90"
         run: |

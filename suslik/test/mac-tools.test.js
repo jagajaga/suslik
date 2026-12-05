@@ -168,6 +168,8 @@ test('a Mac that drops keeps its tools for the grace period, then they go with l
   const ev = await s.events();
   const mac = await s.device('MacBook');
   await announced(s, mac);
+  // The announce's own list_changed first (it comes over the stream after the list has the tools), then a clean slate.
+  await until(() => ev.got.some((m) => m.method === 'notifications/tools/list_changed'), { what: "the announce's list_changed" });
   ev.got.length = 0;
   mac.ws.close();
   await until(() => !s.macTools.online, { what: 'the gateway to see the Mac drop' });

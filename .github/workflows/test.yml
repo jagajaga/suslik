@@ -304,7 +304,7 @@ jobs:
         run: scripts/ci-tmpfs.sh remove
       - name: Stop the scratch Memgraph
         if: always()
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: '[ -z "${MEMGRAPH:-}" ] || scripts/ci-containers.sh remove-own "$MEMGRAPH"'
 
   # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a

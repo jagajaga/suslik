@@ -30,7 +30,7 @@ const haveBrowser = !!exe && existsSync(exe);
 const skip = haveBrowser ? false : 'Chromium is not installed (npm ci and npx playwright install chromium in tests/setup-e2e); set E2E_REQUIRE_BROWSER=1 to fail instead';
 if (!haveBrowser && required) test('Chromium is installed (E2E_REQUIRE_BROWSER=1)', () => assert.fail('Chromium is not installed'));
 
-async function dry(extraArgs, {env = {}, onDry, ...deps} = {}) {
+async function dry(extraArgs, {env = {}, onDry, onLine, ...deps} = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'run-test-'));
   const lines = [];
   const fakes = {};
@@ -38,8 +38,8 @@ async function dry(extraArgs, {env = {}, onDry, ...deps} = {}) {
   const started = Date.now();
   const code = await main(['--scenarios', 'cloud,linux,cloud-failure', '--source', 'ref', '--dry', '--summary', path.join(dir, 'summary.json'), ...extraArgs], {
     env: {E2E_RUN_ID: 'test-1', E2E_TIMEOUT_MIN: '1', GITHUB_STEP_SUMMARY: stepSummary, ...env},
-    stdout: (l) => lines.push(l),
-    stderr: (l) => lines.push(l),
+    stdout: (l) => { lines.push(l); onLine?.(l); },
+    stderr: (l) => { lines.push(l); onLine?.(l); },
     onDry: (f) => { Object.assign(fakes, f); onDry?.(f); },
     ...deps,
   });
@@ -453,26 +453,47 @@ test('the dry-run knobs are never changed by a run', {skip, timeout: 120_000}, a
 });
 
 // SIGINT on cancel, then SIGTERM (and a repeated SIGINT): one cleanup, one summary, one exit code.
+// The signals go out the moment the run creates its first server, so they always land mid-run. (They
+// used to follow a 20 ms poll for that server: on a loaded CI box the run could end first, its handlers
+// gone, and the test waited 120 s for an exit nobody would call. Now a missing exit fails within 60 s,
+// with the run's log.)
 test('signals during a run clean up once and write the summary', {skip, timeout: 120_000}, async () => {
   const signals = new EventEmitter();
   const exits = [];
+  const cleanups = [];
+  const lines = [];
   let hetzner;
+  let runEnded = false;
+  let signalledMidRun = null;
   let exited;
   const exitedP = new Promise((r) => { exited = r; });
-  const cleanups = [];
+  const signal = () => {
+    signalledMidRun = !runEnded && signals.listenerCount('SIGINT') > 0;
+    signals.emit('SIGINT');
+    signals.emit('SIGTERM');
+    signals.emit('SIGINT');
+  };
   const runP = dry([], {
     handleSignals: true, signals, exit: (c) => { exits.push(c); exited(); },
     cleanupImpl: (...a) => { cleanups.push(Date.now()); return cleanup(...a); },
-    onDry: (f) => { hetzner = f.hetzner; },
-  });
-  const deadline = Date.now() + 30_000;
-  while (!(hetzner?.state.created.length) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
-  assert.ok(hetzner.state.created.length, 'no server was created');
-  signals.emit('SIGINT');
-  signals.emit('SIGTERM');
-  signals.emit('SIGINT');
-  await exitedP;
+    onLine: (l) => lines.push(l),
+    onDry: (f) => {
+      hetzner = f.hetzner;
+      const created = hetzner.state.created;
+      const push = created.push.bind(created);
+      created.push = (...a) => { const n = push(...a); if (n === 1) setImmediate(signal); return n; };
+    },
+  }).finally(() => { runEnded = true; });
+  let late;
+  const noExit = new Promise((_, reject) => { late = setTimeout(() => reject(new Error(`no exit 60 s after the signals (sent mid-run: ${signalledMidRun}); the run said:\n${lines.join('\n')}`)), 60_000); });
+  try {
+    await Promise.race([exitedP, noExit]);
+  } finally {
+    clearTimeout(late);
+  }
+  assert.equal(signalledMidRun, true, 'the signals came while the run was going, with its handlers on');
   const {code, summary, log} = await runP;
+  assert.ok(hetzner.state.created.length, 'no server was created');
   assert.deepEqual(exits, [130]);
   assert.equal(code, 130);
   const markerChecks = hetzner.state.calls.filter((c) => c.method === 'GET' && c.path === '/ssh_keys' && c.query.includes('name='));

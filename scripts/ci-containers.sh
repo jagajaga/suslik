@@ -8,7 +8,9 @@
 #       This job's own container NAME (it must end in -$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT, or that and
 #       -<matrix index>) and, for
 #       the install test only (NAME is suslik-e2e-...), its volume NAME-docker. Retries until both
-#       are gone or REMOVE_DEADLINE seconds (default 180) pass, then fails and says what is left.
+#       are gone or REMOVE_DEADLINE seconds (default 180) pass, then fails and says what is left. Each
+#       docker call is cut off after DOCKER_CALL_SECONDS (default 30) and never runs past the deadline,
+#       so the step that runs this needs only a little more than REMOVE_DEADLINE (tests/test_workflows.py).
 #
 #       Why retry: `docker rm -f` of the install test's Docker-in-Docker container returns 500
 #       "could not kill container: tried to kill container, but did not receive an exit event"
@@ -28,10 +30,27 @@ set -uo pipefail
 
 die() { echo "::error::ci-containers: $*" >&2; exit 2; }
 
+# One docker call, bounded: at most DOCKER_CALL_SECONDS (default 30), and never past `deadline` (epoch seconds,
+# when set). On 2026-12-05 (run 47483665054, the CI box at load 55) `docker rm -f` of a scratch Memgraph that did not
+# die hung for the whole 3-minute step: the step was killed before this script could retry or say what was left.
+# A call that runs out of time fails with 124 and says so, and the loop around it tries again or reports.
+deadline=""
+dk() {
+  local limit="${DOCKER_CALL_SECONDS:-30}" left out rc
+  if [ -n "${deadline:-}" ]; then
+    left=$(( deadline - $(date +%s) ))
+    [ "$left" -lt "$limit" ] && limit=$(( left > 1 ? left : 1 ))
+  fi
+  out="$(timeout --kill-after=5 "$limit" docker "$@" 2>&1)"; rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then out="docker $1 did not answer within ${limit} s"; rc=124; fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return "$rc"
+}
+
 # 0 when docker says there is no such object, 1 when it exists, 2 when docker could not tell
 absent() {   # kind (container|volume) name
   local out
-  if out="$(docker "$1" inspect --format '{{.Name}}' "$2" 2>&1)"; then return 1; fi
+  if out="$(dk "$1" inspect --format '{{.Name}}' "$2")"; then return 1; fi
   if grep -qi 'no such' <<<"$out"; then return 0; fi
   echo "docker $1 inspect $2: $out" >&2
   return 2
@@ -48,9 +67,9 @@ remove_until_gone() {   # kind name deadline(epoch seconds)
       return 1
     fi
     if [ "$kind" = container ]; then
-      out="$(docker rm -f "$name" 2>&1)" || echo "docker rm -f $name: $out (trying again)"
+      out="$(dk rm -f "$name")" || echo "docker rm -f $name: $out (trying again)"
     else
-      out="$(docker volume rm "$name" 2>&1)" || echo "docker volume rm $name: $out (trying again)"
+      out="$(dk volume rm "$name")" || echo "docker volume rm $name: $out (trying again)"
     fi
     absent "$kind" "$name" && continue
     sleep "${REMOVE_RETRY_SECONDS:-3}"
@@ -89,7 +108,7 @@ sweep_e2e() {
     [[ "$name" =~ ^suslik-e2e-([0-9]+)-([0-9]+)$ ]] || { echo "not an install test's name, left alone: $name"; continue; }
     run="${BASH_REMATCH[1]}"; attempt="${BASH_REMATCH[2]}"
     [ "$name" != "$E2E_NAME" ] || continue
-    created="$(docker container inspect --format '{{.Created}}' "$name" 2>/dev/null)" || continue
+    created="$(dk container inspect --format '{{.Created}}' "$name")" || continue
     age=$(( (now - $(date -d "$created" +%s)) / 60 ))
     if [ "$age" -lt "$min_age" ]; then echo "$name: $age min old, younger than $min_age, left alone"; continue; fi
     if ! info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt" --jq '.status + " " + .path' 2>&1)"; then
@@ -105,14 +124,14 @@ sweep_e2e() {
     echo "$name: run $run attempt $attempt is completed ($path), $age min old: removing the container"
     deadline=$(( $(date +%s) + ${REMOVE_DEADLINE:-180} ))
     remove_until_gone container "$name" "$deadline" || echo "::warning::$name could not be removed"
-  done < <(docker ps -a --filter 'name=^suslik-e2e-' --format '{{.Names}}')
+  done < <(dk ps -a --filter 'name=^suslik-e2e-' --format '{{.Names}}')
   # Volumes are the owner's to remove when their job could not: list them, touch none.
   while IFS= read -r name; do
     [[ "$name" =~ ^(suslik-e2e-[0-9]+-[0-9]+)-docker$ ]] || continue
     [ "${BASH_REMATCH[1]}" != "$E2E_NAME" ] || continue
     absent container "${BASH_REMATCH[1]}" \
       && echo "::warning::volume $name of a finished install test is left on the runner (its job could not remove it)"
-  done < <(docker volume ls --filter 'name=^suslik-e2e-' --format '{{.Name}}')
+  done < <(dk volume ls --filter 'name=^suslik-e2e-' --format '{{.Name}}')
   return 0
 }
 

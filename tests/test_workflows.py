@@ -779,3 +779,20 @@ def test_the_pages_deploy_publishes_the_release_s_own_page_and_only_once_public(
     assert script.index("grep -Eq") < script.index("sha256sum -c --ignore-missing --strict SHA256SUMS") < script.index("index.html")
     assert '[ "$state" = "false false" ]' in script                # no draft, no pre-release
     assert wf["jobs"]["deploy"]["needs"] == "page" and wf["jobs"]["deploy"]["environment"]["name"] == "github-pages"
+
+
+# scripts/ci-containers.sh remove-own retries until REMOVE_DEADLINE (default 180 s) and then says what is left; each
+# docker call is cut off after 30 s (+5 s to kill it) and never starts past the deadline. A step that ends sooner is
+# killed mid-retry and reports nothing: on 2026-12-05 "Stop the scratch Memgraph" had 3 minutes for a 180 s deadline,
+# `docker rm -f` hung on a loaded box, and main went red with every test passed and no word about the container.
+def test_every_step_that_removes_its_containers_outlasts_the_helper_s_deadline():
+    found = 0
+    for wf in NAMES:
+        for _job, step in _steps(_load(wf)):
+            if "ci-containers.sh remove-own" not in str(step.get("run", "")):
+                continue
+            found += 1
+            deadline = int((step.get("env") or {}).get("REMOVE_DEADLINE", 180))
+            assert step.get("timeout-minutes"), (wf, step.get("name"))
+            assert step["timeout-minutes"] * 60 >= deadline + 30 + 5 + 25, (wf, step.get("name"), step["timeout-minutes"], deadline)
+    assert found >= 5
