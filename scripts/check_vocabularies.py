@@ -58,6 +58,7 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
+    ("scripts/backup.py", "RESTIC_DIRS"): "restic's repository layout: the format's own fixed folder names",
     ("scripts/check_vocabularies.py", "_PY_CONSUMERS"): "Python function names a table may be handed to",
     ("scripts/check_vocabularies.py", "_PY_RE_FUNCS"): "the names of Python's re functions",
     ("scripts/check_vocabularies.py", "_js_const"): "tree-sitter's JavaScript node types",

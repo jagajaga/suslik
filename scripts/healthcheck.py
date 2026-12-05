@@ -357,8 +357,8 @@ def backup_problems(st: dict, now: float) -> list[Problem]:
         out.append(Problem("backup:plan", "BACKUP INCOMPLETE, its plan has a problem: " + st["plan_error"][:300],
                            "critical"))
     if st.get("mirror_error"):
-        out.append(Problem("backup:mirror", "Dropbox mirror of the backup failed: "
-                           + st["mirror_error"][-200:]))
+        out.append(Problem("backup:mirror", "Second copy of the backup (BACKUP_MIRROR): "
+                           + st["mirror_error"][-300:]))
     rok = st.get("last_restore_ok")
     if st.get("last_restore_result") == "failed":
         lt = st.get("last_restore_test", {})

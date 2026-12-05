@@ -61,8 +61,25 @@ started through the socket proxy:
 | `CREATE SNAPSHOT` in the running Memgraph, then the new snapshot file hard-linked into `DATA_DIR/backups/staging/memgraph` | `memgraph` (through `docker exec`) | the graph's own snapshot directory |
 | online copies of every SQLite database (people registry, promises, importer state) | — (the scheduler) | read-only on the source |
 | `restic backup`, `forget`, `check` (Sundays: prune and read back 10 %) | `backup` (restic + rclone, no Docker access) | the checkout, the vault and the data directory read-only; `DATA_DIR/backups` read-write |
-| optional `rclone sync` to `BACKUP_MIRROR` | `backup` | the same |
+| optional `rclone sync` to `BACKUP_MIRROR`, after the mirror check below | `backup` | the same |
 | restore test | `backup`, `memgraph-restore` (no network, a scratch directory, never the live graph) | `DATA_DIR/backups/restore-test`, removed afterwards |
+
+**The second copy (`BACKUP_MIRROR`).** `rclone sync` deletes whatever the source doesn't have, so before it runs
+`check_mirror()` makes sure the place is this backup and nothing else:
+
+| What is there | What happens |
+|---|---|
+| nothing, or the folder doesn't exist (also `lost+found` on a fresh disk) | a new copy is made |
+| this backup: restic opens it with this backup's password and its repository id is this backup's (the id survives format upgrades; after one, the new `config` is copied first) | synced as before |
+| this backup's unfinished first copy: only restic's own files, and no keys or only this backup's keys | completed |
+| another restic repository (another password, or another id), other files, or keys of another backup | **not touched**: no copy, no deletion, alert `backup:mirror` with the reason and the way out (empty that folder, or point `BACKUP_MIRROR` elsewhere) |
+| it can't be checked (listing or restic failed, a timeout) | not touched this night; alert; checked again next night |
+
+Hardened layout: the backup container can write only under `DATA_DIR/backups`, so a local-folder mirror elsewhere is
+refused with an alert (before, its "copy" went into the container's throwaway layer and looked successful). Use an
+rclone remote. Tested with real restic and rclone on a local folder and an rclone `local` remote; Dropbox and other
+remotes use the same calls but weren't tested here. The main backup's result never depends on the mirror; its state
+(`ok`, `new`, `refused`, `unchecked`) is kept as `mirror_state`.
 
 Backed up: the checkout (code, `config/`, `secrets.env`, `.env`, `state/`, the registry and
 the assistant's state), the vault, the data directory (importer state, the media store and its

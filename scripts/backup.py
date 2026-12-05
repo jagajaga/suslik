@@ -46,6 +46,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -477,6 +478,119 @@ def mirror_max_delete() -> int:
     return max_delete_for(count)
 
 
+# The mirror guard (docs/modules/backup.md, "The second copy"): rclone sync deletes what the source doesn't have,
+# so it may only run onto this repository, a new place, or this repository's unfinished first copy.
+RESTIC_DIRS = ("data", "index", "keys", "locks", "snapshots")   # restic's repository layout (its own fixed names)
+_HEX64 = r"[0-9a-f]{64}"
+RESTIC_NAME = re.compile(rf"^(config|{RESTIC_DIRS[0]}/[0-9a-f]{{2}}/{_HEX64}|({'|'.join(RESTIC_DIRS[1:])})/{_HEX64})$")
+RESTIC_TOP = {"config", *(f"{d}/" for d in RESTIC_DIRS)}
+MIRROR_CHECK_TIMEOUT = 600
+MIRROR_WAY_OUT = "Nothing was copied or deleted there. Empty that folder or point BACKUP_MIRROR elsewhere."
+
+
+def tolerated(name: str) -> bool:
+    """Leftovers that don't make a place someone else's: lost+found at the top of a fresh disk, and rclone's
+    temporary "<restic name>[.<hex>].partial" of a copy that was killed (rclone 1.63+)."""
+    n = name.rstrip("/")
+    if n == "lost+found":
+        return True
+    stem = re.sub(r"(\.[0-9a-f]{1,16})?\.partial$", "", n)
+    return stem != n and bool(RESTIC_NAME.match(stem))
+
+
+def mirror_is_local(mirror: str) -> bool:
+    """A plain folder ("/mnt/disk/restic"), not an rclone remote ("dropbox:backup")."""
+    return mirror.startswith("/") or ":" not in mirror.split("/", 1)[0]
+
+
+def _lsf(path: str, *extra: str) -> tuple[int, list[str]]:
+    r = rclone(["lsf", path, *extra], check=False, timeout=MIRROR_CHECK_TIMEOUT, capture=True)
+    return r.returncode, [n for n in (r.stdout or "").splitlines() if n.strip()]
+
+
+def _repo_id(repository: str | None) -> tuple[int, str | None]:
+    """restic's own id of a repository (kept through format upgrades), read with this backup's password and no lock.
+    None: the source (this backup's repository)."""
+    args = (["-r", f"rclone:{repository}"] if repository else []) + ["--no-lock", "--no-cache", "cat", "config"]
+    r = restic(args, check=False, capture=True, timeout=MIRROR_CHECK_TIMEOUT)
+    if r.returncode != 0:
+        return r.returncode, None
+    try:
+        return 0, json.loads(r.stdout)["id"]
+    except (ValueError, KeyError, TypeError):
+        return 1, None
+
+
+def check_mirror() -> tuple[str, str]:
+    """(state, reason) before the nightly sync: "ok" (this repository), "new" (empty, missing, or this repository's
+    unfinished first copy): sync; "refused" (another backup or other files) or "unchecked" (couldn't tell): no sync.
+    Any failure or timeout is "unchecked", never a sync."""
+    try:
+        return _check_mirror()
+    except Exception as e:  # noqa: BLE001 - a hung or broken check must never fail the backup or allow a sync
+        return "unchecked", f"Couldn't check the second copy ({type(e).__name__}); it is tried again next night."
+
+
+def _check_mirror() -> tuple[str, str]:
+    if HARDENED and mirror_is_local(MIRROR) and not os.path.abspath(MIRROR).startswith(BASE.rstrip("/") + "/"):
+        return "refused", (f"A folder outside {BASE} isn't reachable from the backup container, so nothing was really "
+                           "copied there. Use an rclone remote for BACKUP_MIRROR (docs/modules/backup.md).")
+    rc, top = _lsf(MIRROR, "--max-depth", "1")
+    if rc == 3:
+        return "new", "A new second copy: it is made now."
+    if rc != 0:
+        return "unchecked", f"Couldn't list the second copy (rclone exit {rc}); it is tried again next night."
+    top = [n for n in top if not tolerated(n)]
+    if not top:
+        return "new", "A new second copy: it is made now."
+    other = [n for n in top if n not in RESTIC_TOP]
+    if other:
+        return "refused", f"The second copy's folder holds other files ({', '.join(sorted(other)[:3])}). {MIRROR_WAY_OUT}"
+    rc, keys = _lsf(f"{MIRROR}/keys", "--files-only") if "keys/" in top else (0, [])
+    if rc not in (0, 3):
+        return "unchecked", f"Couldn't list the second copy's keys (rclone exit {rc}); it is tried again next night."
+    if keys and "config" in top:
+        rc_m, mirror_id = _repo_id(MIRROR)
+        if rc_m in (10, 12) or (rc_m == 0 and mirror_id is None):
+            return "refused", f"The second copy is a different backup, which this backup's password doesn't open. {MIRROR_WAY_OUT}"
+        if rc_m != 0:
+            return "unchecked", f"Couldn't open the second copy (restic exit {rc_m}); it is tried again next night."
+        rc_s, source_id = _repo_id(None)
+        if rc_s != 0 or not source_id:
+            return "unchecked", f"Couldn't read this backup's own id (restic exit {rc_s}); it is tried again next night."
+        if mirror_id != source_id:
+            return "refused", f"The second copy is a different backup (another repository id). {MIRROR_WAY_OUT}"
+        return "ok", "The second copy is this backup."
+    # No keys yet (an interrupted first copy: rclone copies config and data/ before keys/), or keys without config.
+    rc, files = _lsf(MIRROR, "--files-only", "-R", *[a for d in RESTIC_DIRS for a in ("--include", f"/{d}/**")], "--include", "/config")
+    if rc != 0:
+        return "unchecked", f"Couldn't list the second copy (rclone exit {rc}); it is tried again next night."
+    odd = [n for n in files if not RESTIC_NAME.match(n) and not tolerated(n)]
+    if odd:
+        return "refused", f"The second copy's folder holds files that aren't this backup's ({', '.join(sorted(odd)[:3])}). {MIRROR_WAY_OUT}"
+    if keys:
+        rc, source_keys = _lsf(f"{BUCKET}/restic/keys", "--files-only")
+        if rc != 0:
+            return "unchecked", f"Couldn't list this backup's keys (rclone exit {rc}); it is tried again next night."
+        if not set(keys) <= set(source_keys):
+            return "refused", f"The second copy holds keys of a different backup. {MIRROR_WAY_OUT}"
+    return "new", "The second copy's first run didn't finish: it is completed now."
+
+
+def _config_hash(root: str) -> str | None:
+    """SHA-1 of a repository's config as downloaded (config is binary, and not every backend keeps the same hash)."""
+    r = rclone(["hashsum", "sha1", "--download", f"{root}/config"], check=False, timeout=MIRROR_CHECK_TIMEOUT, capture=True)
+    return (r.stdout or "").split()[0] if r.returncode == 0 and (r.stdout or "").strip() else None
+
+
+def mirror_config_in_step() -> None:
+    """After an id match: a format upgrade rewrites config at the same size, which --size-only never copies; the
+    mirror then doesn't open. Copy it when it differs."""
+    src = _config_hash(f"{BUCKET}/restic")
+    if src and _config_hash(MIRROR) != src:
+        rclone(["copyto", f"{BUCKET}/restic/config", f"{MIRROR}/config"], check=False, timeout=MIRROR_CHECK_TIMEOUT)
+
+
 def own(path: str) -> None:
     """Run by root on the host (./install): hand what was created to the containers' user."""
     if os.getuid() == 0:
@@ -811,13 +925,26 @@ def do_backup(st: dict, weekday: int) -> dict:
         m = subprocess.CompletedProcess([], 0, "", "")
         st.pop("last_mirror_ok", None)
     else:
-        m = rclone(["sync", f"{BUCKET}/restic", MIRROR, "--size-only", "--transfers", "4",
-                    "--tpslimit", "10", "--max-delete", str(mirror_max_delete()),
-                    "--stats-one-line", "-q"],
-                   check=False, timeout=4 * 3600, capture=True)
+        # Never onto another backup or someone's files (check_mirror); the sync itself is unchanged.
+        state, why = check_mirror()
+        st["mirror_state"] = state
+        stats["mirror_state"] = state
+        if state in ("ok", "new"):
+            if state == "ok":
+                try:
+                    mirror_config_in_step()
+                except Exception:  # noqa: BLE001 - the sync below still runs; the restore test of the mirror is separate
+                    pass
+            m = rclone(["sync", f"{BUCKET}/restic", MIRROR, "--size-only", "--transfers", "4",
+                        "--tpslimit", "10", "--max-delete", str(mirror_max_delete()),
+                        "--stats-one-line", "-q"],
+                       check=False, timeout=4 * 3600, capture=True)
+        else:
+            m = subprocess.CompletedProcess([], 1, "", why)
     stats["mirror_s"] = round(time.time() - t)
     if HARDENED and not MIRROR:
         st.pop("mirror_error", None)
+        st.pop("mirror_state", None)
     elif m.returncode != 0:
         st["mirror_error"] = (m.stderr or "")[-600:]
     else:
