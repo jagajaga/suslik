@@ -14,6 +14,7 @@ import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { PushService } from '../src/push.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
@@ -52,7 +53,7 @@ async function newChat (t, text = 'hello') {
 async function botReply (t, chatId, text) {
   const row = t.store.chatById(chatId);
   t.oc.push('chat', { runId: `r-${crypto.randomUUID()}`, sessionKey: row.session_key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text }] } });
-  await new Promise((r) => setTimeout(r, 40));
+  await until(() => t.store.messagesAfter(chatId, 0, 1000).some((m) => m.role === 'assistant' && m.text === text), { what: `the reply "${text}" stored` });
 }
 
 const patch = (t, id, payload) => t.app.inject({ method: 'PATCH', url: `/api/v1/chats/${id}`, headers: t.h, payload });
@@ -133,12 +134,13 @@ test('a muted chat sends no Google push; unmuting restores it; other chats are n
   await patch(t, a.id, { muted: true });
   await botReply(t, a.id, 'muted reply');
   await botReply(t, b.id, 'other reply');
-  await new Promise((r) => setTimeout(r, 20));
   const chats = () => t.sent.filter((d) => d.kind === 'message').map((d) => Number(d.chatId));
+  // The push of the later reply is waited for: the muted chat's, had there been one, would have come before it.
+  await until(() => chats().includes(b.id), { what: 'the push for the chat that is not muted' });
   assert.deepEqual(chats(), [b.id], 'only the chat that is not muted woke the phone');
   await patch(t, a.id, { muted: false });
   await botReply(t, a.id, 'after unmute');
-  await new Promise((r) => setTimeout(r, 20));
+  await until(() => chats().length > 1, { what: 'the push after unmuting' });
   assert.deepEqual(chats(), [b.id, a.id], 'unmuted: the next reply pushes again');
 });
 

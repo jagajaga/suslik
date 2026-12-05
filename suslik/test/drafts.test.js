@@ -15,6 +15,7 @@ import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { TEXT_MAX, TOMBSTONE_DAYS } from '../src/drafts.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { roundTrip } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
@@ -56,7 +57,8 @@ const del = (t, h, chatId, at) => t.app.inject({ method: 'DELETE', url: `/api/v1
 const one = async (t, h, chatId) => (await t.app.inject({ url: `/api/v1/drafts/${chatId}`, headers: h })).json();
 const all = async (t, h) => (await t.app.inject({ url: '/api/v1/drafts', headers: h })).json().drafts;
 
-/** A live socket of one device; `next(type)` waits for the next event of that type. */
+/** A live socket of one device; `next(type)` waits for the next event of that type (`ms` only bounds a wait for
+ * what must come; a short `ms` checks that nothing comes). */
 async function socket (t, h) {
   if (!t.port) { await t.app.listen({ port: 0, host: '127.0.0.1' }); t.port = t.app.server.address().port; }
   const ws = new WebSocket(`ws://127.0.0.1:${t.port}/api/v1/events`, { headers: h });
@@ -70,7 +72,7 @@ async function socket (t, h) {
     for (const w of waiters.splice(0)) w();
   });
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const next = async (type, from = 0, ms = 1000, ok = () => true) => {
+  const next = async (type, from = 0, ms = 10_000, ok = () => true) => {
     const deadline = Date.now() + ms;
     for (;;) {
       const e = got.slice(from).find((x) => x.type === type && ok(x));
@@ -83,7 +85,7 @@ async function socket (t, h) {
   return { ws, got, next };
 }
 
-test('a draft typed on the phone reaches the Mac over a real socket within a second, with mentions, reply and comments', async (ctx) => {
+test('a draft typed on the phone reaches the Mac over a real socket at once, with mentions, reply and comments', async (ctx) => {
   const t = await setup(ctx);
   const c = await newChat(t);
   const mac = await socket(t, t.mac);
@@ -100,9 +102,11 @@ test('a draft typed on the phone reaches the Mac over a real socket within a sec
   });
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(r.json().changed, true);
-  const ev = await mac.next('draft', from);
-  assert.ok(ev, 'the Mac heard the draft');
-  assert.ok(ev.receivedAt - sentAt < 1000, `heard in ${ev.receivedAt - sentAt} ms`);
+  // At once: pushed while the PUT was handled, so it is on the wire before the pong to a ping sent after the answer.
+  // (Not "within a second" by the clock: a loaded CI box took longer than that to read its own socket.)
+  await roundTrip(mac.ws);
+  const ev = mac.got.slice(from).find((x) => x.type === 'draft');
+  assert.ok(ev, `the Mac heard the draft before its next round trip: ${JSON.stringify(mac.got.slice(from))}`);
   const d = ev.draft;
   assert.equal(d.chatId, c.id);
   assert.equal(d.text, text);
@@ -163,7 +167,7 @@ test('sending a text from either device clears the draft everywhere; a draft typ
   const from = phone.got.length;
   const sent = await send(t, t.mac, c.id, 'the whole thought');
   assert.equal(sent.statusCode, 200, sent.body);
-  const ev = await phone.next('draft', from, 1000, (e) => e.draft.empty);
+  const ev = await phone.next('draft', from, undefined, (e) => e.draft.empty);
   assert.ok(ev, 'the phone heard the clear');
   assert.equal(ev.draft.empty, true);
   assert.equal(ev.draft.device, 'MacBook');
@@ -202,12 +206,12 @@ test('clearing the field clears it everywhere (empty PUT or DELETE)', async (ctx
   let from = mac.got.length;
   const r = await put(t, t.phone, c.id, { text: '  ', mentions: [], comments: [], attachments: [] });
   assert.equal(r.json().changed, true);
-  assert.ok(await mac.next('draft', from, 1000, (e) => e.draft.empty));
+  assert.ok(await mac.next('draft', from, undefined, (e) => e.draft.empty));
   await put(t, t.phone, c.id, { text: 'y' });
-  assert.ok(await mac.next('draft', from, 1000, (e) => e.draft.text === 'y'));
+  assert.ok(await mac.next('draft', from, undefined, (e) => e.draft.text === 'y'));
   from = mac.got.length;
   assert.equal((await del(t, t.phone, c.id)).json().changed, true);
-  assert.ok(await mac.next('draft', from, 1000, (e) => e.draft.empty));
+  assert.ok(await mac.next('draft', from, undefined, (e) => e.draft.empty));
   // Clearing what is already clear tells nobody.
   from = mac.got.length;
   assert.equal((await del(t, t.phone, c.id)).json().changed, false);

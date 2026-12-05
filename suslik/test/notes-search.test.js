@@ -87,24 +87,71 @@ function bigVault () {
   return root;
 }
 
-test('search: a common word over megabyte notes answers its first page within 300 ms, a rare one within 100 ms', async (t) => {
+/** The fastest of `n` runs of `fn`, in ms, and its last answer. A loaded machine only ever adds time to a run (stalls,
+ * other processes), so the fastest run is the closest to what the work itself costs. Stops after 3 s in all: a run
+ * that slow has failed already, and many of them would pass the test's own timeout. */
+function fastest (fn, n = 25) {
+  let best = Infinity;
+  let r;
+  const start = process.hrtime.bigint();
+  for (let i = 0; i < n && Number(process.hrtime.bigint() - start) / 1e6 < 3000; i++) {
+    const t0 = process.hrtime.bigint();
+    r = fn();
+    best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  return { r, ms: best };
+}
+
+/** The rows `fn` reads from the vault's index: a count, the same on any machine. */
+function rowsRead (v, fn) {
+  let rows = 0;
+  const prepare = v.db.prepare;
+  v.db.prepare = (sql) => {
+    const st = prepare.call(v.db, sql);
+    return {
+      get: (...a) => { const r = st.get(...a); if (r) rows++; return r; },
+      all: (...a) => { const r = st.all(...a); rows += r.length; return r; },
+    };
+  };
+  try { fn(); } finally { delete v.db.prepare; }
+  return rows;
+}
+
+// What this guards (#9): a search made FTS5's snippet() in the ranked query, an excerpt of every match before LIMIT,
+// tokenizing whole megabyte notes: seconds on the live vault, while ranking alone takes a few ms. It is checked
+// against that ranking on the same index in the same run, not against a wall clock: a page costs about 15 times the
+// ranking (25 ms here), the old query 2000 times (3 s). The bound sits far between the two, so a box stalled to a
+// few times slower still passes (CPU-starved and frozen in turns, its fastest page took 80 ms) and the old query
+// still fails by ten times. Rows read count the rest exactly. The old fixed budgets (300 ms, 100 ms) are kept for
+// a quiet machine: SUSLIK_PERF_BUDGETS=1.
+test('search: a common word over megabyte notes costs about its ranking and reads one page of rows, not an excerpt of every match; a rare one too', async (t) => {
   const root = bigVault();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const v = new Vault({ root });
   await v.reindex();
-  const time = (q) => {
-    const t0 = process.hrtime.bigint();
-    const r = v.search(q);
-    return { r, ms: Number(process.hrtime.bigint() - t0) / 1e6 };
-  };
-  time('meeting'); // warm the page cache
-  const common = time('meeting');
+  const ranking = (q) => () => v.db.prepare('SELECT rowid FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts, 0, 5, 1) LIMIT 31').all(`"${q}"*`);
+  v.search('meeting'); // warm the page cache
+  const commonRank = fastest(ranking('meeting'));
+  const common = fastest(() => v.search('meeting'));
+  assert.equal(commonRank.r.length, 31, 'the ranking sees more than a page');
   assert.equal(common.r.notes.length, 30);
   assert.equal(common.r.hasMore, true);
   assert.ok(common.r.notes.every((n) => /«meeting»/.test(n.snippet)), 'each row shows where it matched');
-  assert.ok(common.ms < 300, `common word: ${common.ms.toFixed(1)} ms`);
+  const ratio = (x, base) => `${x.ms.toFixed(1)} ms against ${base.ms.toFixed(1)} ms of ranking`;
+  t.diagnostic(`common word: ${ratio(common, commonRank)}`);
+  assert.ok(common.ms < 25 * commonRank.ms + 250, `common word: ${ratio(common, commonRank)}`);
   assert.equal(v.search('meeting', { limit: 500 }).notes.length, 100, 'at most 100 a page');
-  const rare = time('lighthousekeeper');
+  // Only the page becomes rows with excerpts: the 31 ids ranked, then (at most) a note and a body for each of the 30
+  // shown. Excerpts of every match read a row per match: 400 here.
+  const read = rowsRead(v, () => v.search('meeting'));
+  assert.ok(read <= 31 + 30 + 30, `rows read for one page of a word every note has: ${read}`);
+  const rareRank = fastest(ranking('lighthousekeeper'));
+  const rare = fastest(() => v.search('lighthousekeeper'));
   assert.equal(rare.r.notes.length, 4);
-  assert.ok(rare.ms < 100, `rare word: ${rare.ms.toFixed(1)} ms`);
+  t.diagnostic(`rare word: ${ratio(rare, rareRank)}`);
+  assert.ok(rare.ms < 25 * rareRank.ms + 100, `rare word: ${ratio(rare, rareRank)}`);
+  if (process.env.SUSLIK_PERF_BUDGETS === '1') {
+    assert.ok(common.ms < 300, `common word: ${common.ms.toFixed(1)} ms`);
+    assert.ok(rare.ms < 100, `rare word: ${rare.ms.toFixed(1)} ms`);
+  }
 });

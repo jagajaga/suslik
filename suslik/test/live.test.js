@@ -18,6 +18,7 @@ import { buildServer } from '../src/server.js';
 import { LiveSessions, LiveError, liveStatus, ACTIVE_MS, RETRY_MINUTES, parseFrame, clock, transcriptLines, quotesFor, parseSummary, meetingBody, FRAMES, MAX_FRAME, QUICK, CATCH_UP_SECONDS, catchUpWindow, askMessage } from '../src/live.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -133,7 +134,7 @@ async function setup (t, { meetingsApi, graphs = null, config = {}, dbPath = ':m
       got.push(f);
       for (const w of [...waiters]) if (w.match(f)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(f); }
     });
-    const next = (match, ms = 3000) => {
+    const next = (match, ms = 10_000) => {
       const have = got.find((f) => match(f) && !f.__taken);
       if (have) { have.__taken = true; return Promise.resolve(have); }
       return new Promise((resolve, reject) => {
@@ -167,7 +168,7 @@ test('the owner starts a call, sends segments (acked, stored once), asks and get
   assert.equal(ctx.event.title, 'Pilot with Northwind');
   assert.deepEqual(ctx.people, [{ name: 'Ann Lee', email: 'ann@northwind.example' }]);
   // Warm-up: one session per call with the live model, primed with the context.
-  await sleep(50);
+  await until(() => s.live.row(session.id)?.primed, { what: 'the bot warmed up' });
   const create = s.oc.calls.find((x) => x.method === 'sessions.create');
   assert.equal(create.params.key, `agent:main:suslik:live:${session.id}`);
   assert.equal(create.params.model, 'anthropic/claude-sonnet-5-5');
@@ -242,8 +243,7 @@ test('ending a call: the bot writes the record, the meetings service gets the tr
   assert.doesNotMatch(JSON.stringify(post.body), /audio|pcm|wav|base64/i);
   // The meetings service has the transcript: the gateway's copy is gone, and the bot's session is archived.
   assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM live_segments').get().n, 0);
-  await sleep(20);
-  assert.ok(s.oc.calls.some((x) => x.method === 'sessions.patch' && x.params.archived === true && x.params.key === `agent:main:suslik:live:${session.id}`));
+  await until(() => s.oc.calls.some((x) => x.method === 'sessions.patch' && x.params.archived === true && x.params.key === `agent:main:suslik:live:${session.id}`), { what: "the bot's session archived" });
   // Ending again answers with the saved state.
   c.send({ type: 'live.end', id: 'e2', session: session.id });
   assert.equal((await c.next((f) => f.type === 'live.ended' && f.id === 'e2')).state, 'saved');
@@ -394,12 +394,12 @@ test('the start brings the calendar event and what the graph knows about the peo
   bot(s.oc, 'ready');
   const c = s.connect();
   await c.open;
-  await started(c);
+  const session = await started(c);
   const ctx = await c.next((f) => f.type === 'live.context');
   assert.equal(ctx.event.title, 'Northwind sync');
   assert.deepEqual(ctx.people[0], { name: 'Ann Lee', email: 'ann@nw.example', personId: 'p_ann', brief: 'knows him directly: dm ×40 (last 2026-11-02); attended "Q3 review" (last 2026-10-01); shared: Northwind team; 2 mutual contacts' });
   assert.deepEqual(ctx.people[1], { name: 'Bob Unknown' });
-  await sleep(30);
+  await until(() => s.live.row(session.id)?.primed, { what: 'the bot warmed up' });
   assert.match(s.oc.calls.find((x) => x.method === 'chat.send').params.message, /Ann Lee <ann@nw\.example> \(p_ann\): knows him directly/);
 });
 
@@ -409,7 +409,7 @@ test('bot errors reach the app as an answer error, not a dead socket', async (t)
   const c = s.connect();
   await c.open;
   const a = await started(c);
-  await sleep(30);
+  await until(() => s.live.row(a.id)?.primed, { what: 'the bot warmed up' });
   s.oc.onSend = async (params) => { setTimeout(() => s.oc.push('chat', { sessionKey: params.sessionKey, state: 'error', errorMessage: 'rate limited' }), 5); };
   c.send({ type: 'live.ask', id: 'q', session: a.id, question: 'hi' });
   const e = await c.next((f) => f.type === 'live.answer' && f.state === 'error');
@@ -460,7 +460,7 @@ test('a room session: in-person rules for the bot, Room lines, and a meeting wit
   await c.open;
   const session = await started(c, { mode: 'room', lang: 'ru', app: 'Android (in person)' });
   assert.equal(session.mode, 'room');
-  await sleep(40);
+  await until(() => s.live.row(session.id)?.primed, { what: 'the bot warmed up' });
   const sends = () => s.oc.calls.filter((x) => x.method === 'chat.send');
   assert.match(sends()[0].params.message, /in an in-person meeting right now; his phone on the table hears the room/);
   assert.match(sends()[0].params.message, /"Room" is everyone at the table, Alex included/);
@@ -568,8 +568,7 @@ test('a joined device hears a session the sweep ends, and stops hearing once its
   assert.equal((await phone.next((f) => f.type === 'live.ended' && f.state === 'saved', 5000)).session.id, a.id);
   phone.ws.close();
   await phone.closed;
-  await sleep(20);
-  assert.equal(s.live.watchers.get(1).size, 0);
+  await until(() => s.live.watchers.get(1).size === 0, { what: 'the closed phone to stop watching' });
 });
 
 test('sessions stored before rooms existed read as calls, and rooms start on the old table', async () => {
@@ -667,7 +666,7 @@ test('quick actions over the socket: streamed into the usual answer card, the la
   await c.open;
   const session = await started(c);
   // Nothing said yet: Catch up answers at once, without the bot.
-  await sleep(30);
+  await until(() => s.live.row(session.id)?.primed, { what: 'the bot warmed up' });
   const before = s.oc.calls.filter((x) => x.method === 'chat.send').length;
   c.send({ type: 'live.ask', id: 'c0', session: session.id, action: 'catchup', question: 'Что я пропустил (последняя минута)' });
   const empty = await c.next((f) => f.type === 'live.answer' && f.id === 'c0' && f.state === 'done');
@@ -830,7 +829,7 @@ test('a save a restart cut short is saved again by the sweep, with the record th
   await c.next((f) => f.type === 'live.ack' && f.seq === 3);
   c.send({ type: 'live.end', id: 'e', session: a.id, count: 3 });
   await c.next((f) => f.type === 'live.ended' && f.state === 'saving');
-  for (let i = 0; i < 50 && !before.live.row(a.id).summary; i++) await sleep(10);
+  await until(() => before.live.row(a.id).summary, { what: 'the summary made before the deploy' });
   assert.equal(summaries, 1);
   await before.stop(); // the deploy, mid-save
   release();
@@ -877,6 +876,9 @@ test('failed saves are retried by the sweep on a backoff, and stop after the las
 
 test('live status: a call heard from lately counts, a quiet one or a failed save does not, a save in progress does; pongs keep a call fresh', async (t) => {
   let now = Date.now();
+  // The heartbeat runs on a mocked interval moved by hand: a real 40 ms beat on a stalled CI box came round before
+  // the pong to the last one was read, and dropped a live socket.
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const s = await setup(t, { heartbeatMs: 40 });
   s.live.now = () => now;
   bot(s.oc, 'ready');
@@ -890,9 +892,8 @@ test('live status: a call heard from lately counts, a quiet one or a failed save
   assert.equal(st.sessions[0].id, a.id);
   now += ACTIVE_MS + 1000;
   // The socket answers the gateway's pings: seen just now.
-  await sleep(150);
-  st = liveStatus(s.db, now);
-  assert.equal(st.active, 1, JSON.stringify(st));
+  t.mock.timers.tick(40);
+  await until(() => liveStatus(s.db, now).active === 1, { what: `the pong to count (${JSON.stringify(liveStatus(s.db, now))})` });
   c.ws.terminate();
   now += ACTIVE_MS + 1000;
   st = liveStatus(s.db, now);

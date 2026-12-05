@@ -16,6 +16,7 @@ import { buildServer, buildInternalServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { changeTime } from '../src/pins.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { roundTrip } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
@@ -61,7 +62,8 @@ const listed = async (t, h) => (await t.app.inject({ url: '/api/v1/chats', heade
 const star = (t, h, chatId, mid, on, at) => t.app.inject({ method: on ? 'POST' : 'DELETE', url: `/api/v1/chats/${chatId}/messages/${mid}/favourite${at ? `?at=${at}` : ''}`, headers: h });
 const favourites = async (t, h) => (await t.app.inject({ url: '/api/v1/favourites', headers: h })).json().favourites;
 
-/** A live socket of one device; `next(type)` waits for the next event of that type. */
+/** A live socket of one device; `next(type)` waits for the next event of that type (`ms` only bounds a wait for
+ * what must come). */
 async function socket (t, h) {
   if (!t.port) { await t.app.listen({ port: 0, host: '127.0.0.1' }); t.port = t.app.server.address().port; }
   const ws = new WebSocket(`ws://127.0.0.1:${t.port}/api/v1/events`, { headers: h });
@@ -75,7 +77,7 @@ async function socket (t, h) {
     for (const w of waiters.splice(0)) w();
   });
   await new Promise((resolve) => ws.once('message', resolve));
-  const next = async (type, from = got.length, ms = 1000, ok = () => true) => {
+  const next = async (type, from = got.length, ms = 10_000, ok = () => true) => {
     const deadline = Date.now() + ms;
     for (;;) {
       const e = got.slice(from).find((x) => x.type === type && ok(x));
@@ -137,13 +139,14 @@ test('a pin on the phone reaches the Mac at once: chat events, then the whole or
   const mac = await socket(t, t.mac);
   const phone = await socket(t, t.phone);
   let from = mac.got.length;
-  const sentAt = Date.now();
   await pin(t, t.phone, a.id, true);
   await pin(t, t.phone, b.id, true);
-  const last = await mac.next('pins', from, 1000, (e) => e.chatIds.length === 2);
+  // At once: sent while the pin was handled, so it is in before the pong to a ping sent after the answer (an order,
+  // not "within a second" by the clock, which a loaded CI box can miss without anything being late).
+  await roundTrip(mac.ws);
+  const last = mac.got.slice(from).findLast((e) => e.type === 'pins');
   assert.ok(last, JSON.stringify(mac.got.slice(from)));
   assert.deepEqual(last.chatIds, [b.id, a.id]);
-  assert.ok(last.receivedAt - sentAt < 1000, `within a second (${last.receivedAt - sentAt} ms)`);
   const chats = mac.got.slice(from).filter((e) => e.type === 'chat').map((e) => [e.chat.id, e.chat.pinned, e.chat.pinOrder]);
   assert.deepEqual(chats.at(-2), [b.id, true, 1]);
   assert.deepEqual(chats.at(-1), [a.id, true, 2], 'a chat pushed down by the new pin is announced with its new place');
@@ -151,12 +154,12 @@ test('a pin on the phone reaches the Mac at once: chat events, then the whole or
   // Unpin on the Mac: the phone hears it.
   from = phone.got.length;
   await pin(t, t.mac, b.id, false);
-  assert.deepEqual((await phone.next('pins', from, 1000, (e) => e.chatIds.length === 1))?.chatIds, [a.id]);
+  assert.deepEqual((await phone.next('pins', from, undefined, (e) => e.chatIds.length === 1))?.chatIds, [a.id]);
   // Reorder on the phone (Telegram X's drag): the Mac hears the new order.
   await pin(t, t.phone, b.id, true);
   from = mac.got.length;
   await reorder(t, t.phone, [a.id, b.id]);
-  assert.deepEqual((await mac.next('pins', from, 1000, (e) => e.chatIds[0] === a.id && e.chatIds.length === 2))?.chatIds, [a.id, b.id]);
+  assert.deepEqual((await mac.next('pins', from, undefined, (e) => e.chatIds[0] === a.id && e.chatIds.length === 2))?.chatIds, [a.id, b.id]);
 });
 
 test('a star on the Mac reaches the phone as a favourite event with the whole list item; unstar too', async (ctx) => {
@@ -164,10 +167,10 @@ test('a star on the Mac reaches the phone as a favourite event with the whole li
   const chat = await newChat(t, t.mac, 'the hotel booking');
   const phone = await socket(t, t.phone);
   let from = phone.got.length;
-  const before = Date.now();
   assert.equal((await star(t, t.mac, chat.id, chat.messageId, true)).statusCode, 200);
-  const ev = await phone.next('favourite', from);
-  assert.ok(ev && ev.receivedAt - before < 1000, JSON.stringify(phone.got.slice(from)));
+  await roundTrip(phone.ws); // at once: in before the pong to a ping sent after the answer
+  const ev = phone.got.slice(from).find((e) => e.type === 'favourite');
+  assert.ok(ev, JSON.stringify(phone.got.slice(from)));
   assert.equal(ev.favourite, true);
   assert.equal(ev.entry.message.text, 'the hotel booking');
   assert.deepEqual([ev.chatId, ev.messageId, ev.entry.chatId, ev.entry.message.favourite], [chat.id, chat.messageId, chat.id, true]);

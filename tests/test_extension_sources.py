@@ -350,10 +350,23 @@ def test_feed_wrapper_refuses_an_id_the_registry_does_not_feed(fake_feeder_guard
 def test_feed_wrapper_takes_the_connectors_lock(fake_feeder_guard):
     """Run alone it holds the lock connectors-incremental.sh holds; run from that loop it shares the loop's."""
     lock = fake_feeder_guard.repo / ".connectors-incremental.lock"
-    held = subprocess.Popen(["bash", "-c", f"exec 9>{lock}; flock -n 9 && exec sleep 5"])
+    held = subprocess.Popen(["bash", "-c", f"exec 9>{lock}; flock -n 9 && exec sleep 60"])
     try:
+        import fcntl
         import time
-        time.sleep(0.3)
+
+        def taken():                                            # waited for, not slept on: CI can be slow to fork
+            with open(lock, "a") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(f, fcntl.LOCK_UN)
+                return False
+        end = time.monotonic() + 20
+        while not taken():
+            assert held.poll() is None and time.monotonic() < end, "the other run never took the lock"
+            time.sleep(0.01)
         out = fake_feeder_guard.run("scripts/extension-feed.sh", "chatapp")
         assert out.calls == [] and "another run is still going" in out.log
     finally:

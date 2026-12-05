@@ -18,6 +18,7 @@ import { buildServer, buildInternalServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { TelegramMirror } from '../src/telegram-mirror.js';
 import { FakeOpenClaw, row } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -310,17 +311,18 @@ test('files OpenClaw adds to the reply row after sending it (no further event) a
   s.oc.push('session.message', { sessionKey: key, message: replyWithFiles('Here it is.', []) });
   s.oc.histories.set(key, [row('user', 'Make a tiny PDF', { id: 'oc-u', idempotencyKey: 'c1:user' }), replyWithFiles('Here it is.', [attachment(UUID, { label: 'hello.pdf', sizeBytes: pdf.length })])]);
   s.oc.push('chat', { runId: 'c1', sessionKey: key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: 'Here it is.' }] } });
-  await new Promise((r) => setTimeout(r, 60));
-  await s.done();
+  // The run's end reads the row again, fetches the file and stores it: waited for, not slept on.
+  await until(async () => { await s.done(); return (await messages(s, chat.id))[1]?.attachments?.length; }, { what: 'the file on the reply' });
   const list = await messages(s, chat.id);
   assert.equal(list.length, 2);
   assert.deepEqual(list[1].attachments.map((a) => a.name), ['hello.pdf']);
   const dl = await s.app.inject({ url: `/api/v1/files/${list[1].attachments[0].fileId}`, headers: s.h });
   assert.ok(dl.rawPayload.equals(pdf));
-  await new Promise((r) => setTimeout(r, 100));
+  const docs = () => s.tg.sent(500).filter((c) => c.method === 'sendDocument');
+  await until(async () => { await s.done(); return docs().length; }, { what: 'the file sent to Telegram' });
+  await new Promise((r) => setTimeout(r, 100)); // and no second copy after it
   await s.done();
-  const docs = s.tg.sent(500).filter((c) => c.method === 'sendDocument');
-  assert.equal(docs.length, 1, 'to Telegram once');
+  assert.equal(docs().length, 1, 'to Telegram once');
   await s.close();
 });
 

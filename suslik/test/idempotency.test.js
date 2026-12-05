@@ -22,6 +22,7 @@ import { Extensions, registerExtensions } from '../src/extensions.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const key = () => crypto.randomUUID();
 
@@ -137,7 +138,7 @@ test('a retry while the first is still running is 409 idempotency_in_progress wi
   const { a, ran, release } = app();
   const k = key();
   const first = send(a, 'POST', '/api/v1/slow', k);
-  await new Promise((r) => setTimeout(r, 20));
+  await until(() => ran.slow === 1, { what: 'the first request to be running' });
   const dup = await send(a, 'POST', '/api/v1/slow', k);
   assert.equal(dup.statusCode, 409);
   assert.deepEqual(dup.json(), { error: 'idempotency_in_progress' });

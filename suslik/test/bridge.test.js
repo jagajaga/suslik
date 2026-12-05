@@ -5,6 +5,7 @@ import { openDb, Store } from '../src/db.js';
 import { Bridge, extractText } from '../src/bridge.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw, row, telegramThread } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const keyOf = (bridge, id) => bridge.store.chatById(id).session_key;
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -303,7 +304,8 @@ test('a reply that arrives in one burst is revealed progressively, ending with t
   const key = keyOf(bridge, chat.id);
   oc.push('chat', { runId: 'p1', sessionKey: key, state: 'delta', message: { role: 'assistant', content: [{ type: 'text', text: story }] } });
   oc.push('chat', { runId: 'p1', sessionKey: key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text: story }] } });
-  await new Promise((r) => setTimeout(r, 600));
+  // The reveal is counted in steps, not milliseconds: its end is waited for (600 ms was not always enough under load).
+  await until(() => events.some((e) => e.t === 'message' && e.e.role === 'assistant' && !e.e.streaming), { what: 'the reveal to finish' });
   const updates = events.filter((e) => e.t === 'message' && e.e.role === 'assistant').map((e) => e.e);
   assert.ok(updates.length >= 10, `only ${updates.length} updates`);
   for (let i = 1; i < updates.length; i++) assert.ok(updates[i].text.length >= updates[i - 1].text.length, 'text only grows');
@@ -340,7 +342,7 @@ test('real deltas reach the app as they come, without paced re-chunking', async 
     await new Promise((r) => setTimeout(r, 120));
   }
   oc.push('chat', { runId: 'live-1', sessionKey: key, state: 'final', message: { role: 'assistant', content: [{ type: 'text', text }] } });
-  await new Promise((r) => setTimeout(r, 300));
+  await until(() => bubble().some((e) => !e.e.streaming), { what: 'the final update' });
   const live = bubble();
   assert.ok(live.length >= 25, `every delta went out (${live.length})`);
   assert.ok(live.length <= 32, `one update per delta, not re-chunked (${live.length})`);

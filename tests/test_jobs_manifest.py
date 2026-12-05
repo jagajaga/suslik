@@ -358,15 +358,26 @@ def test_run_job_refuses_a_second_instance(tmp_path, monkeypatch):
     assert s.run_job(_job(run=["true"])) == "success"
 
 
+def _until(cond, what, timeout=20.0):
+    """Waits for cond() instead of sleeping a guess: a loaded CI box can take longer than any short sleep."""
+    end = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < end, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
 def test_two_runs_of_one_job_do_not_overlap(tmp_path, monkeypatch):
     import threading
     s = _scheduler(tmp_path, monkeypatch)
-    slow = _job(run=["sleep 2"])
+    go = tmp_path / "go"
+    # runs until the test lets it end (or fails after 20 s, so an overlapping second run cannot hang the test)
+    slow = _job(run=[f"bash -c 'for i in $(seq 400); do [ -e {go} ] && exit 0; sleep 0.05; done; exit 1'"])
     results = []
     first = threading.Thread(target=lambda: results.append(s.run_job(slow)))
     first.start()
-    time.sleep(0.5)
+    _until(lambda: s.read_state("t").get("running"), "the first run to start")
     assert s.run_job(slow) == "busy"
+    go.touch()
     first.join()
     assert results == ["success"]
 
@@ -393,10 +404,25 @@ def test_a_start_waiting_out_its_delay_does_not_block_a_run_by_hand(tmp_path, mo
     job = _job(run=[f"bash -c 'echo x >> {marker}'"], jitter="10m")
     delays = iter([1.0, 1.7])
     monkeypatch.setattr(s.random, "uniform", lambda a, b: next(delays))
+    # The random delay is waited out on a gate the test opens, not on the clock: with real sleeps a loaded CI box
+    # could pass the 1 s delay before the run by hand, or not reach its end in the time the test gave it.
+    gate, waited = __import__("threading").Event(), []
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def sleep(self, secs):
+            if secs in (1.0, 1.7):
+                waited.append(secs)
+                assert gate.wait(20), "the gate never opened"
+            else:
+                time.sleep(secs)
+    monkeypatch.setattr(s, "time", Clock())
     s.start(job)
     s.start(job)                                              # a second tick while it waits: one start only
-    time.sleep(0.3)
     assert not marker.exists() and s.run_job(job) == "success"      # --once is not "busy"
     assert marker.read_text() == "x\n"
-    time.sleep(2.4)
-    assert marker.read_text() == "x\nx\n" and not s._pending       # the delayed start ran once, not twice
+    gate.set()
+    _until(lambda: not s._pending, "the delayed start to finish")
+    assert marker.read_text() == "x\nx\n" and waited == [1.0]       # the delayed start ran once, not twice

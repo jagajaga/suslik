@@ -13,6 +13,7 @@ import { buildServer, buildInternalServer, apkKeyHashOrigin } from '../src/serve
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 import { storeAndroid } from '../src/app-releases.js';
+import { until } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
@@ -122,7 +123,8 @@ test('live events reach a connected app over the WebSocket', async () => {
   await app.inject({ method: 'POST', url: `/api/v1/chats/${chat.id}/messages`, headers: h, payload: { clientId: 'r', text: 'hi' } });
   chat.sessionKey = oc.calls.find((c) => c.method === 'chat.send').params.sessionKey;
   oc.push('chat', { runId: 'r', sessionKey: chat.sessionKey, state: 'delta', message: { role: 'assistant', content: [{ type: 'text', text: 'Hi!' }] } });
-  await new Promise((r) => setTimeout(r, 100));
+  // Live deltas go out at most every 100 ms: waited for, not slept on (a 100 ms sleep raced that very timer).
+  await until(() => got.some((e) => e.type === 'message' && e.message.role === 'assistant'), { what: `the streamed reply (got ${JSON.stringify(got)})` });
   const msg = got.find((e) => e.type === 'message' && e.message.role === 'assistant');
   assert.ok(msg, JSON.stringify(got));
   assert.equal(msg.message.text, 'Hi!');
@@ -131,7 +133,7 @@ test('live events reach a connected app over the WebSocket', async () => {
   assert.ok(got.some((e) => e.type === 'typing' && e.active));
   // Thinking steps travel as `activity` events, and a socket opened mid-turn gets the current one.
   oc.push('session.tool', { runId: 'r2', sessionKey: chat.sessionKey, stream: 'tool', data: { phase: 'start', name: 'exec', toolCallId: 'x', args: { title: 'Search memory for lunch', command: 'grep lunch' } } });
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => got.some((e) => e.type === 'activity'), { what: 'the activity event' });
   const act = got.find((e) => e.type === 'activity');
   assert.equal(act?.activity.chatId, chat.id);
   assert.deepEqual(act.activity.steps.map((st) => [st.kind, st.label, st.status]), [['command', 'Search memory for lunch', 'running']]);

@@ -110,13 +110,23 @@ test('when the model fails the place heading shows, and it is asked again later'
   assert.equal(names(await c.decorate(body([WORK])))['org:northwind.example'][1], 'generated');
 });
 
-test('a slow model does not hold the answer longer than waitMs', async () => {
+test('a slow model does not hold the answer longer than waitMs', async (t) => {
+  // On a mocked clock: the answer comes when waitMs has passed, not a moment before, and the model (which never
+  // answers until released) is not waited for. Measured by the wall clock, a loaded CI box overran the bound.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const turn = () => new Promise((r) => setImmediate(r));
   let release;
   const namer = { enabled: true, name: () => new Promise((resolve) => { release = resolve; }) };
   const c = new CircleNames({ db: openDb(':memory:'), namer, waitMs: 30 });
-  const t0 = Date.now();
-  const out = await c.decorate(body([WORK]));
-  assert.ok(Date.now() - t0 < 1000);
+  let out = null;
+  c.decorate(body([WORK])).then((o) => { out = o; });
+  await turn();
+  t.mock.timers.tick(29);
+  await turn();
+  assert.equal(out, null, 'it waits for the model up to waitMs');
+  t.mock.timers.tick(1);
+  await turn();
+  assert.ok(out, 'at waitMs it answers without the model');
   assert.equal(out.groups[0].nameSource, 'place');
   release(new Map([[0, 'Northwind']]));
 });

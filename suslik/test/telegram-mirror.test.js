@@ -10,6 +10,7 @@ import { loadConfig } from './test-config.js';
 import { TelegramMirror } from '../src/telegram-mirror.js';
 import { mdToTelegramHtml, splitForTelegram, visibleLength } from '../src/telegram-format.js';
 import { FakeOpenClaw, row, telegramThread } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const OWNER_TG = '1';
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -482,9 +483,8 @@ test('a Telegram session of a one-way topic is not shown as its own chat; its ap
   oc.push('sessions.changed', { sessionKey: 'agent:main:main:thread:1:500', session: { channel: 'telegram', kind: 'direct', classification: 'thread', lastChannel: 'telegram', updatedAt: Date.now() } });
   assert.deepEqual(bridge.listChats(1).map((c) => c.id), [chat.id], 'no "Untitled" chat for it');
   assert.equal(oc.calls.slice(before).filter((c) => c.method === 'sessions.create').length, 0, 'not forked under a running turn');
-  await new Promise((r) => setTimeout(r, 60));
-  await done();
-  assert.equal(keyOf(bridge, chat.id), 'agent:main:main:thread:1:500');
+  // Forked once quiet (20 ms here): waited for, not slept on.
+  await until(async () => { await done(); return keyOf(bridge, chat.id) === 'agent:main:main:thread:1:500'; }, { what: 'the chat forked into the topic' });
   assert.equal(oc.calls.filter((c) => c.method === 'sessions.create' && c.params.fork).at(-1).params.parentSessionKey, meetingKey);
   assert.equal(store.chats().filter((c) => !c.deleted).length, 1);
   // Other Telegram threads still show as their own (read-only) chats.

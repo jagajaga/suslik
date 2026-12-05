@@ -14,6 +14,7 @@ import { buildServer, buildInternalServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { Tts, speechText, clip, textLanguage, TTS_VOICES, PREVIEW_TEXT } from '../src/tts.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 const KEY = 'test-elevenlabs-key';
@@ -187,7 +188,7 @@ test('the whole answer back to the owner, streamed, then a cache hit that costs 
   assert.equal(r1.headers['x-tts-chars'], String(call.body.text.length));
 
   // Wait for the file to land (the tee renames it after the last chunk).
-  for (let i = 0; i < 50 && t.tts.inflight.size; i++) await new Promise((r) => setTimeout(r, 10));
+  await until(() => !t.tts.inflight.size, { what: 'the clip written to the cache' });
   const r2 = await speak(t, { chatId: chat.id, messageId: last.id });
   assert.equal(r2.statusCode, 200);
   assert.equal(r2.headers['x-tts-cache'], 'hit');

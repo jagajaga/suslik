@@ -18,6 +18,7 @@ import { buildServer, buildBotServer, MAC_MCP_PATH } from '../src/server.js';
 import { MacTools, toolName, canonical, summarize, MAX_NAME, slug } from '../src/mac-tools.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { until } from './wait.js';
 
 const BOT = 'b'.repeat(64);
 const MAC = 'm'.repeat(64);
@@ -32,7 +33,9 @@ async function setup (t, opts = {}) {
   const oc = new FakeOpenClaw();
   const bridge = new Bridge({ store, oc, config });
   const logs = [];
-  const macTools = new MacTools({ store, bridge, log: (l) => logs.push(l), callTimeoutMs: 400, graceMs: 300, waitOnlineMs: 250, fallbackMs: 200, ...opts });
+  // A call the Mac answers must not time out because a loaded CI box stalled: 10 s. The tests about a timeout, the
+  // grace or the fallback set the one they wait out, and wait for its effect rather than sleeping past it.
+  const macTools = new MacTools({ store, bridge, log: (l) => logs.push(l), callTimeoutMs: 10_000, graceMs: 300, waitOnlineMs: 250, fallbackMs: 200, ...opts });
   const app = buildServer({ config, auth, bridge, store, macTools, heartbeatMs: 0 });
   const bot = buildBotServer({ inbox: null, token: BOT, deliver: () => {}, bridge, macTools, macToolsToken: MAC });
   oc.connect();
@@ -92,8 +95,7 @@ const FIREFOX = {
 
 async function announced (s, mac, servers = [FIREFOX]) {
   mac.send({ type: 'mcp.tools', servers });
-  for (let i = 0; i < 50 && !s.macTools.list().length === !!servers.length; i++) await sleep(10);
-  await sleep(30);
+  await until(() => !s.macTools.list().length === !servers.length, { what: 'the announced tools to be listed' });
 }
 
 /** An owner chat whose bot session the hook claims calls for. */
@@ -140,8 +142,7 @@ test('the owner\'s Mac announces its tools: the bot lists them namespaced and he
   assert.deepEqual(tools.map((x) => x.name), ['mac_firefox__navigate_page', 'mac_firefox__list_pages']);
   assert.match(tools[0].description, /owner's Mac \(Firefox\): Navigate/);
   assert.deepEqual(tools[1].annotations, { readOnlyHint: true });
-  await sleep(50);
-  assert.ok(ev.got.some((m) => m.method === 'notifications/tools/list_changed'), JSON.stringify(ev.got));
+  await until(() => ev.got.some((m) => m.method === 'notifications/tools/list_changed'), { what: `list_changed (got ${JSON.stringify(ev.got)})` });
 });
 
 test('a device of another account is never listened to: its tools are not offered', async (t) => {
@@ -162,17 +163,18 @@ test('the endpoint needs its own token: the bot token and no token are refused',
 });
 
 test('a Mac that drops keeps its tools for the grace period, then they go with list_changed', async (t) => {
-  const s = await setup(t);
+  // A grace long enough that a stalled CI box still asks within it; its end is waited for, not slept past.
+  const s = await setup(t, { graceMs: 2000 });
   const ev = await s.events();
   const mac = await s.device('MacBook');
   await announced(s, mac);
   ev.got.length = 0;
   mac.ws.close();
-  await sleep(100);
+  await until(() => !s.macTools.online, { what: 'the gateway to see the Mac drop' });
   assert.equal((await s.rpc('tools/list')).body.result.tools.length, 2, 'still listed during the grace');
-  await sleep(350);
-  assert.equal((await s.rpc('tools/list')).body.result.tools.length, 0);
-  assert.ok(ev.got.some((m) => m.method === 'notifications/tools/list_changed'));
+  assert.ok(!ev.got.some((m) => m.method === 'notifications/tools/list_changed'), 'a drop within the grace is not a change');
+  await until(async () => (await s.rpc('tools/list')).body.result.tools.length === 0, { what: 'the tools to go after the grace' });
+  await until(() => ev.got.some((m) => m.method === 'notifications/tools/list_changed'), { what: 'list_changed after the grace' });
 });
 
 test('the Mac turning its tools off (kill switch: an empty list) takes them away at once', async (t) => {
@@ -249,7 +251,7 @@ test('a claim lets exactly one call through', async (t) => {
 });
 
 test('a Mac that does not answer: the call ends with a timeout error and the Mac is told to cancel', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, { callTimeoutMs: 400 });
   const chat = ownerChat(s);
   const mac = await s.device('MacBook');
   await announced(s, mac);
@@ -259,8 +261,7 @@ test('a Mac that does not answer: the call ends with a timeout error and the Mac
   assert.equal(r.body.result.isError, true);
   assert.match(r.body.result.content[0].text, /did not answer within/);
   assert.ok(Date.now() - t0 >= 380, 'waited for the timeout');
-  await sleep(30);
-  assert.ok(mac.got.some((m) => m.type === 'mcp.cancel' && m.callId === mac.calls()[0].callId));
+  await until(() => mac.got.some((m) => m.type === 'mcp.cancel' && m.callId === mac.calls()[0].callId), { what: 'the Mac to be told to cancel' });
 });
 
 test('no Mac online: a clear "your Mac is offline" error', async (t) => {
@@ -273,12 +274,12 @@ test('no Mac online: a clear "your Mac is offline" error', async (t) => {
 });
 
 test('a call during a drop waits for the Mac to come back and goes to the new socket', async (t) => {
-  const s = await setup(t, { waitOnlineMs: 1000, graceMs: 2000 });
+  const s = await setup(t, { waitOnlineMs: 10_000, graceMs: 20_000 });
   const chat = ownerChat(s);
   const first = await s.device('MacBook');
   await announced(s, first);
   first.ws.close();
-  await sleep(50);
+  await until(() => !s.macTools.online, { what: 'the gateway to see the Mac drop' });
   await s.claim({ sessionKey: chat.session_key, toolName: 'suslik-mac__mac_firefox__list_pages', params: {} });
   const pending = s.rpc('tools/call', { name: 'mac_firefox__list_pages', arguments: {} });
   await sleep(100);
@@ -315,8 +316,7 @@ test('what ran is attached under the run\'s last reply as localTools when the ru
   s.macTools.attachPending(chat.id, 'run-7');
   const m = messageJson(s.store.message(chat.id, reply.id));
   assert.deepEqual(m.localTools.map(({ ms, ...x }) => x), [{ server: 'Firefox', tool: 'navigate_page', summary: 'example.com — Example Domain', ok: true }]);
-  await sleep(50);
-  assert.ok(mac.got.some((e) => e.type === 'message' && e.message.id === reply.id && e.message.localTools?.length === 1), 'every device hears the updated reply');
+  await until(() => mac.got.some((e) => e.type === 'message' && e.message.id === reply.id && e.message.localTools?.length === 1), { what: 'every device to hear the updated reply' });
 });
 
 test('a call refused on the Mac (Local tools off) shows as failed; a run that wrote nothing gets a short message of its own', async (t) => {
@@ -328,10 +328,7 @@ test('a call refused on the Mac (Local tools off) shows as failed; a run that wr
   await s.claim({ sessionKey: chat.session_key, toolName: 'suslik-mac__mac_firefox__navigate_page', params: { url: 'https://example.com' }, runId: 'run-9' });
   const r = await s.rpc('tools/call', { name: 'mac_firefox__navigate_page', arguments: { url: 'https://example.com' } });
   assert.equal(r.body.result.isError, true);
-  await sleep(250);
-  const msgs = s.store.messagesAfter(chat.id, 0, 10).map(messageJson);
-  const shown = msgs.find((m) => m.localTools);
-  assert.ok(shown, 'attached after the fallback');
+  const shown = await until(() => s.store.messagesAfter(chat.id, 0, 10).map(messageJson).find((m) => m.localTools), { what: 'the calls attached after the fallback' });
   assert.equal(shown.localTools[0].ok, false);
   assert.equal(shown.localTools[0].summary, 'Local tools are off');
 });
@@ -411,7 +408,7 @@ test('a run id the chat never saw: after the fallback the calls go under the new
   await s.claim({ sessionKey: chat.session_key, toolName: 'suslik-mac__mac_firefox__list_pages', params: {}, runId: 'hook-run' });
   await s.rpc('tools/call', { name: 'mac_firefox__list_pages', arguments: {} });
   const reply = s.store.addMessage(chat.id, { role: 'assistant', text: 'Two tabs.', runId: 'chat-run' });
-  await sleep(250);
+  await until(() => s.store.messagesAfter(chat.id, 0, 10).map(messageJson).some((m) => m.localTools), { what: 'the calls attached after the fallback' });
   const msgs = s.store.messagesAfter(chat.id, 0, 10).map(messageJson);
   assert.equal(msgs.length, 1, msgs.map((m) => m.text).join(' | '));
   assert.equal(msgs[0].id, reply.id);

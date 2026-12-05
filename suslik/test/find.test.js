@@ -14,6 +14,7 @@ import { Find, deepLink } from '../src/find.js';
 import { keyboardSwap } from '../src/keyboard.js';
 import { KEYMAP, KEYSYMS } from './fixtures/xkb-us-ru.js';
 import { fold, indexText, stemAmong, latinOf, nameVariants, typeNamed, FIND_TYPES, damerau, typoBudget, parseQuery, dateRange } from '../src/find-text.js';
+import { until } from './wait.js';
 
 // ------------------------------------------------------------------ text
 
@@ -334,12 +335,12 @@ test('find: bridge events update the index; paging within one type', async () =>
   const { find, store, ids, bridge } = await setup();
   const m = store.addMessage(ids.hf, { role: 'assistant', text: 'Zanzibar trip booked' });
   bridge.emit('message', { chatId: ids.hf, id: m.id, streaming: false }, 1);
-  await new Promise((r) => setTimeout(r, 30));
+  // Waited for, not slept on: the refresh is a debounce away (5 ms here; the periodic pass, 5 minutes).
+  await until(async () => flat(await find.find(1, { q: 'zanzibar' })).length, { what: 'the new message in the index' });
   assert.equal(flat(await find.find(1, { q: 'zanzibar' }))[0]?.messageId, m.id);
   store.updateMessage(ids.hf, m.id, { hidden: 1 });
   bridge.emit('message', { chatId: ids.hf, id: m.id }, 1);
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(flat(await find.find(1, { q: 'zanzibar' })).length, 0, 'hidden messages leave the index');
+  await until(async () => !flat(await find.find(1, { q: 'zanzibar' })).length, { what: 'hidden messages to leave the index' });
 
   const p1 = await find.find(1, { q: 'scheduling', types: 'message', limit: 1 });
   assert.equal(p1.groups[0].items.length, 1);
@@ -396,12 +397,13 @@ test('find: a new attachment and a new inbox item reach the index without waitin
   db.prepare("INSERT INTO files (id, user_id, origin, name, mime, size, received, rel_path, created_at) VALUES ('f_new', 1, 'upload', 'Quarterly_Report.xlsx', 'application/vnd.ms-excel', 10, 1, 'q.xlsx', ?)").run(NOW);
   store.addMessage(ids.hf, { role: 'user', text: 'see attached', attachments: [{ fileId: 'f_new', name: 'Quarterly_Report.xlsx' }] });
   find.soon(ids.hf);
-  await new Promise((r) => setTimeout(r, 40));
-  assert.ok(flat(await find.find(1, { q: 'quarterly', types: 'file' })).some((i) => i.ref === 'file:f_new' && i.chatId === ids.hf));
+  // The chat's refresh (a debounce away) sees the new attachment and asks for the files pass: two debounces, not
+  // the periodic pass 5 minutes away. Waited for, not slept on: one sleep for both was missed on a loaded CI box.
+  await until(async () => flat(await find.find(1, { q: 'quarterly', types: 'file' })).some((i) => i.ref === 'file:f_new' && i.chatId === ids.hf),
+    { what: 'the new attachment in the index' });
   new Inbox({ db }).create(1, { title: 'Zebra crossing reminder' });
   find.soon('inbox');
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(flat(await find.find(1, { q: 'zebra' }))[0]?.type, 'inbox');
+  await until(async () => flat(await find.find(1, { q: 'zebra' }))[0]?.type === 'inbox', { what: 'the new inbox item in the index' });
 });
 
 // feature: files.sort_search

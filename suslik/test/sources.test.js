@@ -13,6 +13,7 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { settles } from './wait.js';
 import { Sources, LEGACY_SPEC, DESCRIBED, FEEDS, cleanSettings, describedView, isConnector, planAt, stateOf } from '../src/sources.js';
 
 const SECRET = Buffer.from('12345678901234567890');
@@ -273,9 +274,10 @@ test('graph numbers come from the cache at any age, never waiting on the graph o
   now = 60 * 60_000;                                    // an hour later: far past their lifetime
   hang = true;                                          // and the graph now hangs
   const before = calls;
-  const t0 = Date.now();
-  const all = await s.list();
-  assert.ok(Date.now() - t0 < 1000);
+  // The graph never answers until the test lets it: a list that waited on it would never come (a bound of seconds,
+  // not "under a second" by the clock, which a loaded CI box can miss without anything waiting).
+  const all = await settles(s.list(), { what: 'the list, waiting on the hanging graph' });
+  assert.ok(pending.length > 0, 'it answered while the graph still hung');
   assert.equal(all.sources.find((x) => x.id === 'telegram').episodes, 12000);
   assert.equal(all.sources.find((x) => x.id === 'other').namespaces.length, 1);
   assert.ok(calls > before, 'refreshes started behind it');
