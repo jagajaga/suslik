@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import voice_tasks, lines, render, vault, voices
-from .jobs import JobStore
+from .jobs import JobStore, recorded_epoch, start_with_offset
 from .transcript import build_turns
 
 log = logging.getLogger("suslik.meetings.speakers")
@@ -532,12 +532,11 @@ def search_similar(store: JobStore, bank: voices.VoiceBank, task, remap: dict[st
                 meetings[s["person"]].append(d.name)
 
     def recordings(pid: str) -> list[dict]:
-        out = []
-        for job in meetings.get(pid, []):
-            meta = store.read(job) or {}
-            out.append({"id": job, "title": (meta.get("result") or {}).get("title"), "date": meta.get("meeting_start")})
-        out.sort(key=lambda r: r["date"] or "", reverse=True)
-        return out[:3]
+        # newest first by the instant, each date said with its offset (an app shows it in its own zone)
+        metas = sorted(((job, store.read(job) or {}) for job in meetings.get(pid, [])),
+                       key=lambda jm: (bool(jm[1].get("meeting_start")), recorded_epoch(jm[1])), reverse=True)
+        return [{"id": job, "title": (meta.get("result") or {}).get("title"), "date": start_with_offset(meta)}
+                for job, meta in metas[:3]]
 
     def row(pid: str, sc: float | None, state: str, label: str | None = None) -> dict:
         return {"id": pid, "label": label or bank.name(pid) or bank.anon_label(pid), "named": bool(bank.name(pid)),

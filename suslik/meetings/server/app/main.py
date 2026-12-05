@@ -36,7 +36,8 @@ GET  /v1/recordings/{id}/detail  summary, speakers and full transcript of a proc
                                [{id, status, title, summary}]: the Live sessions merged into it
 GET  /v1/recordings/{id}/audio   the meeting audio (supports HTTP Range, for in-app playback); 404 for a live
                                transcript (the detail's "audio" is null then)
-GET  /v1/voices                every voice the bank knows (named, owner, anonymous)
+GET  /v1/voices                every voice the bank knows (named, owner, anonymous); "last_seen" is the start of its
+                               newest meeting, with its UTC offset as meeting_start (null: in no dated meeting)
 GET  /v1/voices/unknown        anonymous voices worth naming, best candidates first
 GET  /v1/voices/{id}/sample    a few stitched clips of that voice (OGG/Opus)
 POST /v1/voices/{id}/name      {"name": "..."} ("me" = the owner): names it everywhere
@@ -129,7 +130,7 @@ from . import (asking, discuss, fireflies, groups, live, match, merge, resumable
 from .people import KINDS, NOT_PERSON_KINDS, VERDICTS, Unavailable
 
 from .config import Settings, load_settings
-from .jobs import JobStore, recorded_epoch
+from .jobs import JobStore, recorded_epoch, start_with_offset
 from . import pipeline
 from .pipeline import Deps, default_deps, questions_path, worker_loop
 
@@ -137,29 +138,6 @@ log = logging.getLogger("suslik.meetings")
 MAX_UPLOAD_BYTES = 4 * 1024**3
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".amr", ".3gp", ".flac", ".webm", ".mp4", ".wma"}
 _SHA = re.compile(r"^[0-9a-f]{64}$")
-
-
-def start_with_offset(meta: dict) -> str | None:
-    """meeting_start as the owner lived it plus its UTC offset ("2026-11-24T12:05:00-08:00"): one instant everywhere.
-
-    The stored meeting_start is a wall-clock time in the meeting's zone; read bare, an app takes it for its own zone
-    and a meeting dated in New York shows three hours late on a phone in California (in the future: "now", on top).
-    The wall-clock part is kept (to the second), so readers that slice the date/time see what they did before."""
-    start = meta.get("meeting_start")
-    if not start:
-        return None
-    try:
-        local = datetime.fromisoformat(start)
-        utc = datetime.fromisoformat(str(meta.get("meeting_utc") or "").replace("Z", "+00:00"))
-    except ValueError:
-        return start
-    if local.tzinfo is not None or utc.tzinfo is None:
-        return start
-    minutes = round((local - utc.astimezone(timezone.utc).replace(tzinfo=None)).total_seconds() / 60)
-    if abs(minutes) > 14 * 60:
-        return start
-    sign = "-" if minutes < 0 else "+"
-    return f"{local.replace(microsecond=0).isoformat()}{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 
 
 def public_job(meta: dict) -> dict:
@@ -660,10 +638,12 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
 
     def person_view(pid: str, p: dict, bank, index: dict, with_suggestions: bool = False) -> dict:
         e = index.get(pid, {"jobs": set(), "seconds": 0.0, "pairs": []})
-        last = max(((store.read(j) or {}).get("meeting_start") or "" for j in e["jobs"]), default="")
+        # the newest meeting by its instant (not by its wall-clock text: two zones), said with its offset
+        dated = [m for j in e["jobs"] if (m := store.read(j) or {}).get("meeting_start")]
+        last = start_with_offset(max(dated, key=recorded_epoch)) if dated else None
         out = {"id": pid, "name": p.get("name"), "owner": bool(p.get("owner")), "label": p.get("name") or bank.anon_label(pid),
                "meetings": len(e["jobs"]), "seconds": round(e["seconds"], 1), "aliases": p.get("aliases", []),
-               "last_seen": last or None, "recognition": recognition(p)}
+               "last_seen": last, "recognition": recognition(p)}
         if with_suggestions and not p.get("name"):
             out["suggestions"] = [x.as_dict() for x in suggest.suggest(store, bank, pid, pairs=e["pairs"], roster=deps.roster)]
         return out

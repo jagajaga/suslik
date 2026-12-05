@@ -31,6 +31,29 @@ def _epoch(iso: str | None) -> float | None:
     return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def start_with_offset(meta: dict) -> str | None:
+    """meeting_start as the owner lived it plus its UTC offset ("2026-11-24T12:05:00-08:00"): one instant everywhere.
+
+    The stored meeting_start is a wall-clock time in the meeting's zone; read bare, an app takes it for its own zone
+    and a meeting dated in New York shows three hours late on a phone in California (in the future: "now", on top).
+    The wall-clock part is kept (to the second), so readers that slice the date/time see what they did before."""
+    start = meta.get("meeting_start")
+    if not start:
+        return None
+    try:
+        local = datetime.fromisoformat(start)
+        utc = datetime.fromisoformat(str(meta.get("meeting_utc") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return start
+    if local.tzinfo is not None or utc.tzinfo is None:
+        return start
+    minutes = round((local - utc.astimezone(timezone.utc).replace(tzinfo=None)).total_seconds() / 60)
+    if abs(minutes) > 14 * 60:
+        return start
+    sign = "-" if minutes < 0 else "+"
+    return f"{local.replace(microsecond=0).isoformat()}{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
 def recorded_epoch(meta: dict) -> float:
     """When the recording itself was made, not when it reached the server.
 

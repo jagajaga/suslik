@@ -245,3 +245,48 @@ def test_meeting_tz_is_the_configured_zone_else_the_containers_else_utc(monkeypa
     assert load_settings().meeting_tz == "America/Chicago"
     monkeypatch.setenv("MEETING_TZ", "America/New_York")
     assert load_settings().meeting_tz == "America/New_York"
+
+
+
+# ------------------------------------------------------------------------- a voice's last meeting and its dates
+
+
+def two_zones(tmp_path):
+    """Petr's two meetings: at 21:00 in Berlin, and half an hour later at 15:30 in New York (whose wall-clock text
+    sorts first)."""
+    from test_asking import meetings
+    s, store, bank, jobs = meetings(tmp_path)
+    store.update(jobs[0], meeting_start="2026-10-10T21:00:00", meeting_utc="2026-10-10T19:00:00+00:00")
+    store.update(jobs[1], meeting_start="2026-10-10T15:30:00", meeting_utc="2026-10-10T19:30:00+00:00")
+    return s, store, bank, jobs
+
+
+def test_last_seen_is_the_newest_meeting_with_its_offset(tmp_path):
+    from app import speakers
+    from test_voice_tasks import client
+    s, store, bank, jobs = two_zones(tmp_path)
+    petr = speakers.load_voices(store.dir(jobs[0]))["speakers"][2]["person"]
+    with client(s, bank) as c:
+        got = next(v for v in c.get("/v1/voices", headers=AUTH).json()["voices"] if v["id"] == petr)
+        assert got["meetings"] == 2
+        assert got["last_seen"] == "2026-10-10T15:30:00-04:00"  # the later instant, said as he lived it
+        assert c.get(f"/v1/voices/{petr}", headers=AUTH).json()["last_seen"] == "2026-10-10T15:30:00-04:00"
+
+
+def test_a_voices_meetings_in_a_naming_task_carry_their_offset(tmp_path):
+    from app import speakers
+    from test_voice_tasks import client, wait
+    from test_voices import OWNER, SASHA, run_meeting, scribe_for
+    s, store, bank, jobs = two_zones(tmp_path)
+    p = scribe_for(("speaker_0", 6), ("speaker_1", 14), ("speaker_0", 3), ("speaker_1", 14))
+    job, _, _ = run_meeting(tmp_path, s, store, bank, p, {"speaker_0": OWNER, "speaker_1": SASHA}, "Voice_261020_100000.m4a")
+    petr = speakers.load_voices(store.dir(jobs[0]))["speakers"][2]["person"]
+    sasha = speakers.load_voices(store.dir(job))["speakers"][2]["person"]
+    real = bank.similarity
+    bank.similarity = lambda a, b: 0.55 if {a, b} == {petr, sasha} else min(real(a, b), 0.3)
+    with client(s, bank) as c:
+        t = wait(c, c.post(f"/v1/voices/{sasha}/name?async=true", json={"name": "Sasha"}, headers=AUTH).json()["id"])
+    assert t["status"] == "done", t
+    match = next(m for m in t["matches"] if m["id"] == petr)
+    assert [(r["id"], r["date"]) for r in match["recordings"]] == [(jobs[1], "2026-10-10T15:30:00-04:00"),
+                                                                 (jobs[0], "2026-10-10T21:00:00+02:00")]

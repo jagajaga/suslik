@@ -1293,7 +1293,7 @@ GoogleSetup = {
 
 The meetings service is reached at `/api/v1/meetings/<its path>` (owner only). Its recording objects (`GET /api/v1/meetings/v1/recordings`, `…/recordings/<id>`, `…/<id>/detail`) carry an
 optional `emoji`: one emoji for what the meeting was about, chosen by the model that writes the summary (meetings
-summarised earlier get it later, from a background batch); the apps show 🎙 when it is absent. Naming is a task there: the apps call
+summarised earlier get it later, from a background batch); the apps show 🎙 when it is absent. Its times carry their UTC offset ("2026-10-10T15:30:00-04:00", the wall-clock time where the meeting was): a recording's `meeting_start`, a voice's `last_seen` (`GET …/v1/voices`, `…/voices/<id>`) and a match's recording `date`; one not dated yet comes without one. Show them in the device's zone. Naming is a task there: the apps call
 `POST /api/v1/meetings/v1/recordings/<id>/speakers/<n>/name?async=true` (`{name, person_id?}`; also
 `/v1/voices/<id>/name`, `…/speakers/<n>/not`, `/v1/voices/<id>/not|merge`, all with `?async=true`), which answers
 **202** with a task at once, and follow it at `GET /api/v1/meetings/v1/voices/tasks/<task id>` (404 once the meetings service
@@ -1304,6 +1304,7 @@ what an app reads on start to pick up a naming still running). The task (`meetin
 { id: "vt-…", kind: name|not|merge|split, voice, name, status: running|done|failed, error,
   steps: [{ key: saving|learning|searching|relabelling, state: pending|running|done|skipped|failed, done, total }],
   matches: [{ id, label, named, owner, score, state: suggested|merged, meetings, recordings: [{id, title, date}] }],
+                     // date: the meeting's start with its UTC offset ("2026-10-10T15:30:00-04:00"), newest first
   result,            // the synchronous answer once done: {speaker, person, name, relabelled} for a speaker
   asked }            // added by the gateway, see below
 ```
