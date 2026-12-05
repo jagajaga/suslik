@@ -30,7 +30,7 @@ async function setup (env = {}) {
   const app = buildServer({ config, auth, bridge, store });
   oc.connect();
   await new Promise((r) => setTimeout(r, 10));
-  return { app, oc, config, auth, appDir, bridge };
+  return { app, oc, config, auth, appDir, bridge, store };
 }
 
 const code = () => totpAt(SECRET, Math.floor(Date.now() / 30_000));
@@ -255,6 +255,28 @@ test('health reports OpenClaw state without secrets', async () => {
   const r = (await app.inject({ url: '/healthz' })).json();
   assert.deepEqual(r, { ok: true, openclaw: 'ready', login: 'local' });
   await app.close();
+});
+
+test('/me names this server with an id made once with its database', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-server-id-'));
+  const file = path.join(dir, 'suslik.db');
+  const a = openDb(file);
+  const first = a.prepare('SELECT value FROM server_identity WHERE id = 1').get().value;
+  a.close();
+  const again = openDb(file);
+  assert.equal(again.prepare('SELECT value FROM server_identity WHERE id = 1').get().value, first, 'the same database keeps its id');
+  again.close();
+  const other = openDb(path.join(dir, 'other.db'));
+  assert.notEqual(other.prepare('SELECT value FROM server_identity WHERE id = 1').get().value, first, 'another database is another server');
+  other.close();
+  assert.match(first, /^[0-9a-f]{32}$/);
+  const { app, store } = await setup();
+  const { token } = await login(app);
+  const me = (await app.inject({ url: '/api/v1/me', headers: { authorization: `Bearer ${token}` } })).json();
+  assert.equal(me.server.id, store.db.prepare('SELECT value FROM server_identity WHERE id = 1').get().value);
+  assert.match(me.server.id, /^[0-9a-f]{32}$/);
+  await app.close();
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('a device lists and revokes devices and passkeys of its own account', async () => {

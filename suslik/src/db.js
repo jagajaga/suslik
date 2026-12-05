@@ -34,6 +34,14 @@ INSERT OR IGNORE INTO auth_state (id) VALUES (1);
 
 -- Sign-in failures (auth.js): scope 'ip:<address>', 'user:<name>' or 'global'. Failures count within a window of
 -- the lockout length; reaching the scope's limit locks that scope (only) until locked_until (ms).
+-- This server's own id, made once with the database (a restore from backup keeps it). Apps use it with the
+-- user id to tell whose recordings and unsent work they hold: an address is not an identity (LAN, public, tailnet).
+CREATE TABLE IF NOT EXISTS server_identity (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO server_identity (id, value) VALUES (1, lower(hex(randomblob(16))));
+
 CREATE TABLE IF NOT EXISTS login_failures (
   scope TEXT PRIMARY KEY,
   failures INTEGER NOT NULL DEFAULT 0,

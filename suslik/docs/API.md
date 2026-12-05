@@ -111,7 +111,7 @@ that file (setup is then consumed).
 
 | | |
 |---|---|
-| `GET /api/v1/me` | owner, bot, `account` (the Authelia user this device signed in as), device `{id, name, method}`, user `{id, role}`, passkeys, OpenClaw state |
+| `GET /api/v1/me` | owner, bot, `account` (the Authelia user this device signed in as), device `{id, name, method}`, user `{id, role}`, server `{id}` (this server's id, made once with its database: with `user.id` it names whose queued work an app holds; an address is not an identity), passkeys, OpenClaw state |
 | `POST /api/v1/auth/logout` | revokes this device token |
 | `GET /api/v1/devices` / `DELETE /api/v1/devices/:id` | signed-in devices of this account (`current` marks this one) / sign one out |
 | `GET /api/v1/passkeys` / `DELETE /api/v1/passkeys/:id` | passkeys of this account / remove one |

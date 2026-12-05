@@ -205,6 +205,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // Idempotency-Key on signed-in writes (src/idempotency.js): the answer is kept before compression encodes it.
   const idem = idempotency || (store.db ? new Idempotency({ db: store.db }) : null);
   const claimIdempotencyKey = idem ? registerIdempotency(app, idem) : async () => {};
+  // This server's id for /me (db.js server_identity); '' with a store that has no database (tests).
+  const serverId = store.db?.prepare('SELECT value FROM server_identity WHERE id = 1').get()?.value || '';
   // JSON answers of 1 KB and more brotli/gzip encoded per Accept-Encoding (src/compress.js); first, so every route has it.
   registerCompression(app);
   // 8 MB: the Mac's local tools answer with screenshots on this socket (mac-tools.js); everything else is small.
@@ -542,6 +544,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
       device: { id: req.device.id, name: req.device.name, method: req.device.method },
       openclaw: bridge.oc.status,
       user: { id: req.device.user_id, role: auth.user(req.device.user_id)?.role },
+      // This server's id (db.js server_identity): with user.id, who the apps' queued work belongs to.
+      server: { id: serverId },
       passkeys: store.db.prepare('SELECT id, name, created_at FROM passkeys WHERE user_id = ?').all(req.device.user_id),
     }));
 
