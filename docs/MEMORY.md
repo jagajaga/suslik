@@ -12,6 +12,23 @@ How the assistant remembers its owner's life, and how to check that it works. Da
 | **The memory graph** | Graphiti, a temporal knowledge graph on Memgraph. Each conversation-day, email thread, meeting, trip or diary entry becomes an episode, and an AI model extracts people, places and facts from it. Every fact links to its episodes and to the dates it was true. | `graphiti-feeder/`, Memgraph |
 | **The people registry** | One entry per real person, with names in every script, phones, emails and chat handles. | `openclaw/skills/people-registry` |
 
+## One identity across sources
+
+Graphiti resolves an entity only inside its own namespace, and every chat and mail correspondent is a namespace. So
+graph-tools gives the same real thing one `canonical_id` across all of them (`graph-tools/identity.py`). It runs
+15 minutes after start and then daily (`GRAPH_IDENTITY_EVERY_H`; 0 turns it off), makes no AI calls, never merges
+nodes, and can be undone by removing the property.
+
+- `owner`: entities linked to the owner in the people registry, his 2+-word names, and his bare first name in a
+  one-to-one chat whose partner does not share it.
+- `person:<id>`: any other registry person, as linked by `link_people`.
+- `name:<key>`: anything else whose folded name occurs in two or more namespaces, unless it is someone's full name
+  or, on its own, someone's given name. Two people can share a name, so people are only joined through the
+  registry.
+
+Names written in different scripts (Cyrillic and Latin), and names that are also someone's given name, are not joined yet;
+that needs an AI check of the ambiguous clusters.
+
 ## How a question is answered
 
 The assistant's first call for any question about the owner's life is `ask` (graph-tools). It passes the question

@@ -48,6 +48,27 @@ def _raw_updater():
 if _RAW is not None:
     _threading.Thread(target=_raw_updater, name="raw-index", daemon=True).start()
 
+# One identity across namespaces (identity.py): canonical_id on graph entities, written by one thread, first
+# GRAPH_IDENTITY_DELAY_S after start, then every GRAPH_IDENTITY_EVERY_H hours (0: off). No AI calls.
+def _identity_runner():
+    import identity as _identity
+    import people_link as _pl
+    _time.sleep(int(os.environ.get("GRAPH_IDENTITY_DELAY_S") or "900"))
+    every = float(os.environ.get("GRAPH_IDENTITY_EVERY_H") or "24")
+    while True:
+        try:
+            pl = _pl.from_env()
+            if pl is not None:
+                s = _identity.run(ENG.driver, pl, True)
+                print("identity: " + ", ".join(f"{k} {v}" for k, v in s.items()), file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - the server keeps answering without it
+            print(f"identity: pass failed ({type(e).__name__})", file=sys.stderr)
+        _time.sleep(every * 3600)
+
+
+if float(os.environ.get("GRAPH_IDENTITY_EVERY_H") or "24") > 0:
+    _threading.Thread(target=_identity_runner, name="identity", daemon=True).start()
+
 _ASKER = _ask.Asker(_VAULT_DIR, engine=ENG, lexicon=_ask.default_lexicon(_VAULT_DIR, ENG), raw=_RAW)
 
 # Rides on the RETURNED DATA, not on a skill's instructions — because the agent frequently answers
