@@ -168,9 +168,10 @@ on a release tag, so the scripts it mounts into the containers and the images ma
 
 **Cleaning up images.** The jobs' images (`backup`, `telegram-backup`, `whatsapp-importer`, the
 scheduler's, `graphiti-memgraph` for the feeders) are used by `run` only, so between runs no container
-holds them and `docker image prune -a` deletes them; the next run then fails or rebuilds. Every image the
-stack builds or publishes carries the label `me.jagajaga.suslik.keep`, so a host's own clean-up keeps them
-with a filter:
+holds them and `docker image prune -a` deletes them; the next run then fails or rebuilds. And an image a
+container does use loses all but one of its tags to it: the prune removes them one by one, and only the last is
+refused. Every image the stack builds or publishes, and every owner module's image, carries the label
+`me.jagajaga.suslik.keep`, so a host's own clean-up keeps them with a filter:
 
 ```
 docker image prune -a -f --filter "label!=me.jagajaga.suslik.keep"

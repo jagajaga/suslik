@@ -64,6 +64,11 @@ JOB = "owner-"                               # a module's job's name: owner-<id>
 LABEL = "suslik.owner-module"
 VERSION_LABEL, DOCTOR_LABEL, TEST_LABEL = "suslik.module-version", "suslik.doctor", "suslik.test"
 IMAGE = "localhost/suslik-owner/{}:local"    # localhost: a pull of it can never reach a public registry
+# On every module image built here, as on the stack's own (stack/compose.yml x-image-labels): a host's nightly
+# `docker image prune -a --filter "label!=..."` skips it. Without it the prune untags :local of an image a container
+# still uses whenever that image has a second tag (it removes the references one by one and only the last is refused),
+# and the next `stack up --no-build` fails with "No such image".
+KEEP_LABEL = "me.jagajaga.suslik.keep"
 NETWORK, EGRESS = "modules", "egress"
 # The name a module's container answers to on `modules` alone. Its plain name is ambiguous for a container that is on
 # egress too (connectors-proxy, a job of an egress module): Docker may answer with the egress address, where
@@ -392,7 +397,7 @@ def service(m: Module, c: dict) -> dict:
                  "networks": {NETWORK: {"aliases": [ALIAS.format(c["name"])]}, **({EGRESS: {}} if c.get("egress") else {})}}
     if "build" in c:
         svc["build"] = {"context": _context(m.folder, c["build"]["context"]),
-                        "dockerfile": c["build"].get("dockerfile", "Dockerfile")}
+                        "dockerfile": c["build"].get("dockerfile", "Dockerfile"), "labels": {KEEP_LABEL: "true"}}
         svc["image"] = IMAGE.format(c["name"])
         svc["pull_policy"] = "never"           # built here, never pulled: no registry has it
     else:

@@ -396,7 +396,8 @@ class Doctor:
             ref = self.image(c["name"], f"cand-{cid}")
             argv = ["docker", "build", "-t", ref, "-f", os.path.join(src, c["build"]["context"],
                                                                          c["build"].get("dockerfile", "Dockerfile")),
-                    "--label", f"com.docker.compose.project={self.proj()}"]
+                    "--label", f"com.docker.compose.project={self.proj()}",
+                    "--label", f"{om.KEEP_LABEL}=true"]    # it becomes :local, the one before it :prev: no prune takes them
             if patch:
                 argv += ["--network", "none"]        # unreviewed code: it builds from what it has
             rc, out = self.call([*argv, os.path.join(src, c["build"]["context"])], timeout=BUILD_TIMEOUT_S)
@@ -404,6 +405,7 @@ class Doctor:
                 rec["state"] = "failed"
                 rec["why"] = f"{c['name']} does not build: " + (out.strip().splitlines() or [""])[-1][:300]
                 _save(os.path.join(d, "candidate.json"), rec)
+                self._drop(rec)
                 return False, rec["why"], {"candidate": cid}
             rec["images"][c["name"]] = ref
             rec["tests"][c["name"]] = self.test(c, ref)
@@ -417,8 +419,14 @@ class Doctor:
             with open(os.path.join(d, "patch.diff"), "w", encoding="utf-8") as f:
                 f.write(patch)
         if bad:
+            self._drop(rec)
             return False, f"the candidate {cid} is not good: {rec['why']}", {"candidate": cid}
         return True, f"candidate {cid} is built and passed its checks; module.update {cid} switches to it", {"candidate": cid}
+
+    def _drop(self, rec: dict) -> None:
+        """Remove the images of a candidate that will never go live: their label keeps them from any prune."""
+        for ref in rec["images"].values():
+            self.call(["docker", "image", "rm", ref], timeout=60)
 
     def _private(self, m) -> set[str]:
         """Paths of the folder a candidate never gets: its state, what it mounts, its key."""

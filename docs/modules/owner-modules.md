@@ -56,7 +56,9 @@ What every container gets, whatever the definition says:
   members cannot reach each other.
 - **No published port.**
 - **Its image named `localhost/suslik-owner/<container>:local`**, built from your folder on your machine. No
-  registry serves that name, so nothing is ever pulled in its place.
+  registry serves that name, so nothing is ever pulled in its place. It carries the label `me.jagajaga.suslik.keep`,
+  as the stack's own images do, so a host's `docker image prune -a` with that filter leaves it and its `:prev` alone
+  ([INSTALL.md](../INSTALL.md) "Cleaning up images").
 
 A definition is refused, with the reason, when it asks for `privileged`, `network_mode`, `networks`, `ports`,
 `volumes`, `cap_add`, `devices`, `pid`, `ipc` or `security_opt`, names a path outside its folder, takes the name of

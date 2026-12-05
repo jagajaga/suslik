@@ -199,6 +199,16 @@ def _fragment(tmp_path):
     return m, om.fragment([m], str(tmp_path / "routes"))
 
 
+def test_a_module_image_carries_the_label_a_hosts_image_prune_keeps(tmp_path):
+    """Docker's `image prune -a` untags an image a container still uses when that image has a second tag: it removes
+    its references one by one, and only the last one is refused. A module image with :local and another tag lost
+    :local overnight that way, and the next `stack up --no-build` failed with "No such image". The keep label takes
+    it out of the prune altogether (docs/INSTALL.md "Cleaning up images")."""
+    _, doc = _fragment(tmp_path)
+    assert doc["services"]["linkedin-mcp"]["build"]["labels"] == {om.KEEP_LABEL: "true"}
+    assert om.KEEP_LABEL == "me.jagajaga.suslik.keep"
+
+
 def test_every_module_service_has_the_stacks_hardening_and_only_its_own_folder(tmp_path):
     m, doc = _fragment(tmp_path)
     svc = doc["services"]["linkedin-mcp"]

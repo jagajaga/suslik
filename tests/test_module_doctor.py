@@ -262,6 +262,7 @@ def test_a_patch_is_built_without_network_tested_soaked_and_only_switched_after_
     cid = out["data"]["candidate"]
     (build,) = docker.ran("docker", "build")
     assert build[build.index("--network") + 1] == "none"
+    assert "me.jagajaga.suslik.keep=true" in build[build.index("-t"):]  # :prev and :local survive a host's prune
     (test,) = docker.ran("docker", "run", "--rm")
     assert test[test.index("--network") + 1] == "none" and "--read-only" in test and "ALL" in test
     assert (host.folder / "src" / "app.py").read_text() == "print('serve')\n"      # nothing live changed
@@ -283,6 +284,21 @@ def test_an_update_that_does_not_answer_is_rolled_back_to_the_previous_image_and
     assert not out["ok"] and "rolled back by itself" in out["message"]
     assert docker.images["localhost/suslik-owner/demo-mcp:local"] == "sha256:old"
     assert (host.folder / "src" / "app.py").read_text() == "print('serve')\n"
+
+
+def test_a_candidate_that_fails_its_checks_is_removed_since_its_label_keeps_it_from_any_prune(host):
+    doctor, docker = host()
+    patch = ("diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n"
+             "-print('serve')\n+print('leaky')\n")
+
+    def its_tests_fail(argv, **kw):
+        return (1, "FAILED (failures=1)") if argv[:3] == ["docker", "run", "--rm"] else docker(argv, **kw)
+    doctor.call = its_tests_fail
+    out = task(doctor, "build", {"patch": patch}, tid="9" * 20)
+    assert not out["ok"] and "not good" in out["message"]
+    (rm,) = docker.ran("docker", "image", "rm")
+    assert rm[-1] == f"localhost/suslik-owner/demo-mcp:cand-{out['data']['candidate']}"
+    assert not docker.ran("docker", "image", "rm", "localhost/suslik-owner/demo-mcp:local")
 
 
 def test_a_patch_may_not_touch_the_definition_a_mount_or_anything_outside_the_build_context(host):
