@@ -8,7 +8,8 @@ voices, calendar/place, summary, vault note, Telegram.
 State lives in data/fireflies.json:
   since      where the import window starts when FIREFLIES_SINCE is unset: the moment the importer first ran,
              so by default only meetings after that are imported. FIREFLIES_SINCE (ISO date or datetime, UTC
-             unless it has an offset) overrides it; setting it earlier and restarting backfills.
+             unless it has an offset) overrides it. The server reads it only when it starts; restarting to backfill isn't
+             a safe step.
   imported   Fireflies id -> job id. An imported id is never imported again, whatever the window.
   skipped    Fireflies id -> {reason, ...}: too short, or a phone recording already covers the meeting.
   settled    {since, before}: everything older than `before` (for that window) is imported or skipped, so

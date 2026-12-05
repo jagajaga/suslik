@@ -76,13 +76,10 @@ the speaker models against `deploy/meetings-models.sha256`, writes the gateway's
 ```sh
 docker logs -f suslik-meetings                                  # pipeline log
 ls "$SUSLIK_MEETINGS_HOME/data/jobs/"                           # one dir per upload; meta.json has status
-# retry a failed job now:
-python3 - "$SUSLIK_MEETINGS_HOME" <job-id> <<'PY'
-import json,sys; p=f"{sys.argv[1]}/data/jobs/{sys.argv[2]}/meta.json"
-m=json.load(open(p)); m.update(status="queued", next_attempt_at=0, attempts=0); json.dump(m, open(p,"w"))
-PY
-docker restart suslik-meetings
 ```
+
+Don't edit job files or restart Meetings to retry a job. Work may be lost, paid for again or sent twice.
+Keep the files unchanged and ask for help. This guide has no safe way to retry a failed job by hand.
 
 ## How it works
 
@@ -284,8 +281,9 @@ voices, calendar/place, summary, vault note, Telegram. The meeting is dated by F
 title, speaker names and participant emails go into the summarizer's context.
 
 - **Window**: `FIREFLIES_SINCE` (ISO date/datetime) sets how far back to import. Unset, the first run records
-  "now" in `data/fireflies.json` and only later meetings are imported. To backfill later, set
-  `FIREFLIES_SINCE` and restart; ids already imported are never imported again.
+  "now" in `data/fireflies.json` and only later meetings are imported. The server reads
+  this setting only when it starts. Don't restart Meetings to change it: work may be lost, paid for again or
+  sent twice. This guide has no safe way to change it after Meetings has first started.
 - **Skipped** (recorded in `data/fireflies.json`): shorter than `FIREFLIES_MIN_MINUTES` (3); or a phone
   recording (or another import) overlaps it by at least half of the shorter one. A meeting waits while it has
   no audio, for `FIREFLIES_GRACE_MIN` (60) after it ends (so the phone copy wins), and while a phone upload
