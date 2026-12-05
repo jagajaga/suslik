@@ -1,0 +1,77 @@
+# Memory
+
+How the assistant remembers its owner's life, and how to check that it works. Database details are in
+[MEMGRAPH.md](MEMGRAPH.md). The vault's folders and note formats are in [VAULT_FORMAT.md](VAULT_FORMAT.md).
+
+## The parts
+
+| Part | What it holds | Where |
+|---|---|---|
+| **The records** | Everything imported: Telegram and WhatsApp chats, Gmail, recorded meetings, the calendar, the diary and the owner's notes. The ground truth. | the vault (`VAULT_HOST_DIR`) |
+| **The raw-text index** | Every vault note, cut into units (one per conversation-day for chats and mail; one per note otherwise), searchable with BM25. | `graph-tools/rawindex.py`, volume `graph_tools_rawindex` |
+| **The memory graph** | Graphiti, a temporal knowledge graph on Memgraph. Each conversation-day, email thread, meeting, trip or diary entry becomes an episode, and an AI model extracts people, places and facts from it. Every fact links to its episodes and to the dates it was true. | `graphiti-feeder/`, Memgraph |
+| **The people registry** | One entry per real person, with names in every script, phones, emails and chat handles. | `openclaw/skills/people-registry` |
+
+## How a question is answered
+
+The assistant's first call for any question about the owner's life is `ask` (graph-tools). It passes the question
+and 4–8 search queries in each of the owner's languages. That rule is in the `ask` tool's own description and in
+the `suslik-memory` skill. `ask` returns one evidence pack:
+
+1. **Passages from his own records.** These come from the raw-text index: the best units for the question and
+   every query, ranked higher when they fall on the dates or years the question names. Each passage carries its
+   vault path and date.
+2. People, meetings, calendar, email and chat summaries, from the registry and the vault.
+3. Graph facts on the topic, and those closest to the question by meaning.
+
+Passages come first because the records hold more than the extracted facts do. On a private eval of 550 questions
+over one owner's real data, the graph facts linked to the right episode held the answer for 49% of questions.
+`ask` with passages first answered 61% of a 150-question sample, up from 48% before.
+
+The assistant answers in plain words and names its sources ("your chat with Anna on 3 May 2022"). It never names
+tools or engines in an answer.
+
+## What gets into memory
+
+Every source has a feeder job, listed on the app's Memory page with its switch, its feed state, counts and last run:
+
+- Telegram, WhatsApp, Gmail, meetings, location and connectors (`config/jobs.toml`, and each description's `runs`);
+- **the diary and notes** (`notes-incremental`): the folders in `config/rules/notes_folders.json`
+  (`own_writing_folders` and `default_folders`) every few hours, up to 100 notes per pass, resuming where it
+  stopped. It is on by default. A folder another source already feeds is refused, so nothing is fed twice. An
+  edited note is fed again.
+
+The raw-text index needs no switch. graph-tools reads the whole vault at start (about 90 s for 19k notes) and then,
+every 10 minutes (`RAW_INDEX_EVERY_S`), only the files that changed. The assistant's own chat folders
+(`config/rules/own_chat.json`) are never indexed.
+
+## Writing to memory
+
+The assistant saves a fact only together with its source, either the owner's message or a record. It asks first,
+with a Save / Edit / Skip card showing the exact text, before saving anything sensitive: residence, health, money,
+plans or relationships. These rules are in `openclaw/skills/suslik-memory/SKILL.md`.
+
+## Cost
+
+- **The index and `ask`:** no AI calls. The index is SQLite inside graph-tools.
+- **The feeders:** they extract with the model the install configures (`GRAPH_LLM_PROVIDER` / `GRAPH_LLM_MODEL`).
+  On a Claude subscription they share the owner's weekly limit up to `SUBSCRIPTION_FEEDER_SHARE_7D`, then pause
+  until the week resets (`graphiti-feeder/subscription_cap.py`).
+
+## Privacy
+
+The raw-text index is a second copy of the vault's text. It lives only in graph-tools' own volume: the directory is
+0700 and the file 0600, the service's user only. It is never in the vault, so the vault's snapshots don't take it,
+and it is not backed up, because it is rebuilt from the vault. Nothing in graph-tools logs note text. No note text
+leaves the server for indexing.
+
+## Checking that it works
+
+- **In CI:** `tests/test_memory_eval.py` runs the real index and `ask` over an invented person's chats, email, diary
+  and notes (`tests/memory_eval/`), with 50 questions in Russian, English and French. A drop below 90% fails.
+- **On a fresh install:** `scripts/e2e-install-test.sh` checks three things:
+  - graph-tools has built the index;
+  - the assistant has the `suslik-memory` skill;
+  - the shipped image passes the same invented-data eval.
+- **On a real install:** the owner can keep a private eval of his own data on his server, never in this
+  repository.

@@ -64,6 +64,7 @@
 +docs/LICENSING.md
 +docs/LOGIN_PROVIDERS.md
 +docs/MEMGRAPH.md
++docs/MEMORY.md
 
 # Model weights (the author's speaker models are private and never published; public ones are downloaded from their
 # upstream, suslik/deploy/meetings-models.sha256). publish-export.sh also refuses to run while one is tracked.

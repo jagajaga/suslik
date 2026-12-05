@@ -3,6 +3,7 @@
 The Graphiti knowledge graph runs on **Memgraph 3.14 Community** (C++, the whole graph in memory). It is
 the only graph database of the stack: no Neo4j server runs. The clients keep their `NEO4J_*` variable
 names and the `neo4j` Python package because Memgraph speaks the same Bolt protocol.
+How memory as a whole works (records, raw-text index, graph, how questions are answered): [MEMORY.md](MEMORY.md).
 
 ## What runs
 

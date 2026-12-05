@@ -172,6 +172,15 @@ check "the assistant cannot open a connection to the graph database or the socke
 check "the same probe does see a server it should reach" \
   sh_in 'docker exec mybot-openclaw-gateway-1 node /tmp/reach_probe.js graph-tools-proxy:8000'
 
+# Memory: graph-tools builds its raw-text index of the (empty) vault at start; the assistant has the memory rules
+# skill; the shipped image answers the public memory eval (an invented person's records, tests/memory_eval/).
+check "graph-tools built the raw-text index of the vault" \
+  sh_in 'for _ in $(seq 1 60); do docker exec mybot-graph-tools-1 python -c "import sys; sys.path.insert(0, \"/app\"); import rawindex; sys.exit(0 if rawindex.RawIndex(\"/vault\", \"/rawindex/raw.sqlite\").status().get(\"ready\") else 1)" && exit 0; sleep 2; done; exit 1'
+check "the assistant has the memory rules skill" \
+  sh_in 'docker exec mybot-openclaw-gateway-1 test -s /home/node/.openclaw/skills/suslik-memory/SKILL.md'
+check "the shipped image answers the public memory eval" \
+  sh_in 'docker exec mybot-graph-tools-1 mkdir -p /tmp/me && docker cp tests/e2e/memory_eval_probe.py mybot-graph-tools-1:/tmp/me/ >/dev/null && docker cp tests/memory_eval mybot-graph-tools-1:/tmp/me/ >/dev/null && docker exec mybot-graph-tools-1 python /tmp/me/memory_eval_probe.py'
+
 say "== 6. a message in, a reply out =="
 calls() { inside curl -fsS "$MOCK/_calls"; }
 replied_to() { calls | python3 -c "
