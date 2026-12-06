@@ -148,10 +148,13 @@ THIRD_PARTY_LICENSES.md in the image, and a source offer for the GPL and AGPL pr
 | whatsapp-importer | wabdd (Apache-2.0, modified), whatsapp-chat-exporter (MIT, modified), **wa-crypt-tools (GPL-3.0+)** | notices stating the modifications; source offer for wa-crypt-tools |
 | graphiti-feeder | the Graphiti image (Apache-2.0) plus `anthropic` | keep upstream's NOTICE |
 
+## Decided
+
+- The contact for commercial licence enquiries and for security reports is a@jagajaga.me
+  (COMMERCIAL.md, SECURITY.md, NOTICE).
+
 ## Still for the owner to decide
 
-- The address for commercial enquiries (`<commercial-contact>` in COMMERCIAL.md) and the
-  security contact (SECURITY.md).
 - A lawyer's review of COMMERCIAL.md's scope, CLA.md, and the commercial agreement itself.
 - Whether to send the licence request to livesync-bridge, and what to do if it is refused.
 - Whether the `whatsapp` module is offered under commercial licences at all (wa-crypt-tools).

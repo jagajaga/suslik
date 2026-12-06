@@ -72,7 +72,6 @@ other terms as well. A contribution without a signed agreement is not merged.
 ## Contact
 
 a@jagajaga.me
-<!-- MAINTAINER: replace with the address or form for licence enquiries before publishing. -->
 
 Please say what you want to do with the software, roughly how many installations and users,
 and whether you need support.
