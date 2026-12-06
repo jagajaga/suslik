@@ -871,7 +871,7 @@
               "type": "null"
             },
             {
-              "$ref": "#/$defs/atOk"
+              "$ref": "#/$defs/lastBackup"
             }
           ]
         },
@@ -957,6 +957,145 @@
               "type": "boolean"
             }
           }
+        },
+        "restore": {
+          "description": "The last restore test; null when none is recorded. at is null for a failed test with no time.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "at",
+                "ok"
+              ],
+              "properties": {
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "ok": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "mirror": {
+          "description": "The second copy (BACKUP_MIRROR); null when none is set. state null: no run has checked it yet. lastFailed: the last sync to it did not finish.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "lastOk",
+                "lastFailed"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    null,
+                    "ok",
+                    "new",
+                    "refused",
+                    "unchecked"
+                  ]
+                },
+                "lastOk": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lastFailed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "running": {
+          "description": "A backup under way, since when (0: the time is not known).",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "since"
+              ],
+              "properties": {
+                "since": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "canBackUpNow": {
+          "type": "boolean"
+        },
+        "backUpNowAfter": {
+          "description": "When Back up now may start again (one start an hour); null: it may now.",
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "canConfirmKey": {
+          "type": "boolean"
+        },
+        "keyProblem": {
+          "description": "Why the key cannot be shown, when the server can tell.",
+          "enum": [
+            null,
+            "no_key",
+            "unreadable",
+            "not_text"
+          ]
+        },
+        "keyConfirmed": {
+          "type": "boolean",
+          "description": "The owner confirmed the backup key in use now (it resets when the key changes)."
+        },
+        "keyConfirmedAt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1118,6 +1257,31 @@
             {
               "type": "string"
             }
+          ]
+        }
+      }
+    },
+    "lastBackup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "ok",
+        "result"
+      ],
+      "description": "The last backup run: result partial is a backup without a fresh graph snapshot (the graph was busy); ok is true only for result ok.",
+      "properties": {
+        "at": {
+          "type": "integer"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed"
           ]
         }
       }

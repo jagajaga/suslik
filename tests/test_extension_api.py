@@ -541,20 +541,24 @@ def test_a_scheduled_run_says_what_it_did_did_in_part_or_skipped(ext, world):
 
 # ── the overview's backup ──────────────────────────────────────────────────────────────────────
 UNKNOWN_KEY = {"state": "unknown", "lostAt": None, "inBackup": None, "exported": False}
+# the Backups page's own fields (scripts/backup_page.py; tests/test_backup_page.py), on a server with nothing set up
+PAGE = {"restore": None, "mirror": None, "running": None, "canBackUpNow": False, "backUpNowAfter": None,
+        "canConfirmKey": False, "keyProblem": None, "keyConfirmed": False, "keyConfirmedAt": None}
 
 
 def test_the_backup_overview_says_where_and_when(ext, world, monkeypatch):
     monkeypatch.delenv("CX_VAULT_KEY", raising=False)
     assert ext.overview()["backup"] == {"keyExported": False, "offServer": False, "last": None, "verified": None,
-                                        "problem": "not_set_up", "vaultKey": UNKNOWN_KEY}
+                                        "problem": "not_set_up", "vaultKey": UNKNOWN_KEY, **PAGE}
     world.settings["BACKUP_REMOTE"] = "remote:bucket"
     with open(os.path.join(world.state_dir, "backup-status.json"), "w") as f:
         json.dump({"last_backup_ok": 1764303000.4, "last_backup_result": "ok"}, f)
-    assert ext.overview()["backup"] == {"keyExported": False, "offServer": True, "last": {"at": 1764303000, "ok": True},
-                                        "verified": None, "problem": "not_verified", "vaultKey": UNKNOWN_KEY}
+    assert ext.overview()["backup"] == {"keyExported": False, "offServer": True,
+                                        "last": {"at": 1764303000, "ok": True, "result": "ok"},
+                                        "verified": None, "problem": "not_verified", "vaultKey": UNKNOWN_KEY, **PAGE}
     with open(os.path.join(world.state_dir, "backup-status.json"), "w") as f:
         json.dump({"last_backup_ok": 1764303000, "last_backup_failed": 1764389400, "last_backup_result": "failed"}, f)
-    assert ext.overview()["backup"]["last"] == {"at": 1764389400, "ok": False}
+    assert ext.overview()["backup"]["last"] == {"at": 1764389400, "ok": False, "result": "failed"}
     assert ext.overview()["backup"]["problem"] == "failed"
 
 

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The three signed connector changes (connector.approve, connector.on, connector.delete), host side of the web panel.
+"""The signed connector changes (connector.approve, connector.on, connector.delete) and the backup key's two
+(backup.key.export, backup.key.confirm), host side of the web panel.
 
 The host checks the phone's signature and the op's arguments (appops.py), writes down the decision, and answers ok
 with an instruction naming the op and its identifying arguments. It does not call the connector service: the Suslik
 gateway is the one on that network, and it carries out the instruction only when this answer is ok and the instruction
 is exactly what the owner signed. A pasted token never reaches this host: it travels beside the signed request and
-the request holds only its sha256 (`secretHash`); the gateway keeps the token in memory.
+the request holds only its sha256 (`secretHash`); the gateway keeps the token in memory. The backup key's two take no
+arguments: the key, and the groups the owner types back to confirm it, never reach this host, not even as a hash.
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ DIGEST_RE = re.compile(r"^[a-f0-9]{64}$")
 # The host's redactor hides anything that looks like a secret (a 64-hex digest does), so the instruction names the digest by
 # its first 12 characters: enough for the gateway to tell the signed change from another.
 HEAD = 12
+KEY_OPS = {"backup.key.export", "backup.key.confirm"}
 
 
 class Refused(ValueError):
@@ -28,7 +31,12 @@ class Refused(ValueError):
 
 
 def instruction(op: str, a: dict) -> dict:
-    """Check one signed connector change; the instruction the gateway carries out: {op, id, digestHead} or {op, id, data}."""
+    """Check one signed connector change; the instruction the gateway carries out: {op, id, digestHead}, {op, id, data}
+    or (the backup key's) {op}."""
+    if op in KEY_OPS:
+        if a:
+            raise Refused("The backup key's changes have no arguments")
+        return {"op": op}
     ident, digest = str(a.get("id") or ""), str(a.get("digest") or "")
     if op == "connector.approve":
         if not PROPOSAL_RE.match(ident) or not DIGEST_RE.match(digest):

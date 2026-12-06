@@ -51,8 +51,8 @@ UNSIGNED = {"pay.off", "approval.deny", "selfadmin.lock"}
 OPS = {"device.enroll", "secret.set", "secret.clear", "google.unlink", "slack.unlink", "grant.revoke", "card.save",
        "card.delete", "pay.save", "pay.limits", "pay.on", "pay.off", "approval.approve", "approval.always",
        "approval.deny", "selfadmin.lock", "selfadmin.unlock", "device.forget", "connector.approve", "connector.on",
-       "connector.delete"}
-CONNECTOR_OPS = {"connector.approve", "connector.on", "connector.delete"}
+       "connector.delete", "backup.key.export", "backup.key.confirm"}
+CONNECTOR_OPS = {"connector.approve", "connector.on", "connector.delete", "backup.key.export", "backup.key.confirm"}
 SECRET_OPS = {"secret.set", "secret.clear", "google.unlink", "slack.unlink"}
 # A Slack workspace's fields exist before the workspace does: the first paste makes it.
 SLACK_KEY_RE = re.compile(r"^SLACK_(USER_TOKEN|CLIENT_ID|CLIENT_SECRET)_[A-Z][A-Z0-9_]{0,15}$")
@@ -297,7 +297,8 @@ def add_device(name: str, key: str, by: str, now: float | None = None) -> str:
 def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
     if op in CONNECTOR_OPS:
         # decided here (signature and arguments); the gateway does it on the connector service and keeps the token
-        ops.audit(rid, by, "connector_" + op.split(".")[1], "", str(a.get("id") or "")[:40])
+        ops.audit(rid, by, op.replace(".", "_") if op in connectapi.KEY_OPS else "connector_" + op.split(".")[1], "",
+                  str(a.get("id") or "")[:40])
         connectapi.instruction(op, a)
         return "Confirmed. The server applies it now."
     if op in SECRET_OPS:

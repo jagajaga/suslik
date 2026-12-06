@@ -3,6 +3,9 @@
 """Nightly off-server backup of suslik's irreplaceable state, plus a real restore test.
 
     backup.py run            snapshot -> encrypted upload -> retention -> mirror -> restore test
+    backup.py run --manual   Back up now (the apps' Backups page): snapshot -> upload -> mirror only; no retention,
+                             prune or check, no restore test (the nightly run does those). A nightly run that finds a
+                             manual one running waits for it instead of skipping the night.
     backup.py restore-test   restore the latest snapshot to a temp dir and prove it is usable
     backup.py init           create the bucket + restic repository (once)
     backup.py restic ARGS..  run restic against the repository (snapshots, ls, restore, ...)
@@ -91,6 +94,8 @@ FEEDER_STATE_VOLUME = f"{PROJECT}_graphiti_feeder_state"
 # Containers that write to the graph (the units and jobs are the plan's): the snapshot waits until none runs.
 GRAPH_WRITER_CONTAINER_MARKERS = ("feeder", "-run-")   # compose `run` containers: link-people etc.
 QUIET_WAIT_S = 45 * 60
+MANUAL_QUIET_WAIT_S = 10 * 60      # Back up now: a daytime run waits less for the graph, then backs up without it
+NIGHT_WAITS_FOR_MANUAL_S = 6 * 3600
 
 COUNT_QUERIES = {
     "entities": "MATCH (n:Entity) RETURN count(n)",
@@ -838,14 +843,14 @@ def cmd_init() -> None:
     restic(["init"], timeout=600)
 
 
-def do_backup(st: dict, weekday: int) -> dict:
+def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
     stats: dict = {}
     t0 = time.time()
     os.makedirs(STAGING, exist_ok=True)
     os.chmod(STAGING, 0o700)
 
     # 1) graph, only when no feeder is writing: Memgraph's online snapshot
-    busy = wait_for_quiet()
+    busy = wait_for_quiet(MANUAL_QUIET_WAIT_S if manual else QUIET_WAIT_S)
     graph = None
     if busy:
         st["graph_dump_skipped"] = f"graph writers still active after {QUIET_WAIT_S // 60} min: {busy}"
@@ -913,10 +918,11 @@ def do_backup(st: dict, weekday: int) -> dict:
               "files_changed", "total_files_processed"):
         stats[k] = summary.get(k)
 
-    # 4) retention + integrity of the repository structure
+    # 4) retention + integrity of the repository structure (the nightly run's only: a manual run never prunes)
     t = time.time()
-    restic(retention_args(weekday), timeout=3 * 3600)
-    restic(check_args(weekday), timeout=3 * 3600)
+    if not manual:
+        restic(retention_args(weekday), timeout=3 * 3600)
+        restic(check_args(weekday), timeout=3 * 3600)
     stats["retention_check_s"] = round(time.time() - t)
 
     # 5) second provider: mirror the (already encrypted) repository to Dropbox
@@ -1075,14 +1081,30 @@ def cmd_recover() -> int:
     st = load_status()
     if st.get("running_since"):
         st.pop("running_since")
+        st.pop("running_manual", None)
         st.update(last_backup_result="failed", last_backup_error="interrupted (the run was killed)",
                   consecutive_failures=st.get("consecutive_failures", 0) + 1, last_backup_failed=time.time())
         save_status(st)
     return 0
 
 
-def cmd_run(only_restore: bool = False) -> int:
+def take_lock(lock, manual: bool, wait_s: int = NIGHT_WAITS_FOR_MANUAL_S, step_s: int = 30) -> bool:
+    """The run's lock. A nightly run (or restore test) that finds a manual run holding it waits for that run, up to
+    wait_s, so a daytime Back up now never takes the night's prune and restore test away; anything else exits."""
     import fcntl
+    deadline = time.time() + wait_s
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if manual or not load_status().get("running_manual") or time.time() >= deadline:
+                return False
+            log("a manual backup is running; the nightly run waits for it")
+            time.sleep(step_s)
+
+
+def cmd_run(only_restore: bool = False, manual: bool = False) -> int:
     if not BUCKET:
         log("BACKUP_REMOTE is not set in config/instance.env; nothing to back up to (docs/modules/backup.md)")
         return 1
@@ -1090,18 +1112,20 @@ def cmd_run(only_restore: bool = False) -> int:
         ensure_dirs()
     os.makedirs(STATE_DIR, exist_ok=True)
     lock = open(LOCK_FILE, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not take_lock(lock, manual):
         log("another backup run holds the lock; exiting")
         return 0
     st = load_status()
     rc = 0
     if not only_restore:
         st["running_since"] = time.time()
+        if manual:
+            st["running_manual"] = True
+        else:
+            st.pop("running_manual", None)
         save_status(st)
         try:
-            stats = do_backup(st, dt.date.today().weekday())
+            stats = do_backup(st, dt.date.today().weekday(), manual)
             failures = st.get("consecutive_failures", 0)
             st.update(last_backup_ok=time.time(), last_backup_result="ok", consecutive_failures=0,
                       last_backup_stats=stats)
@@ -1121,10 +1145,14 @@ def cmd_run(only_restore: bool = False) -> int:
             else:
                 st.pop("plan_error", None)    # a stale mark from an earlier run must not outlive its problem
             st.pop("running_since", None)
+            st.pop("running_manual", None)
             save_status(st)
             return 1
         st.pop("running_since", None)
+        st.pop("running_manual", None)
         save_status(st)
+        if manual:
+            return rc                 # backup-only: the night's run tests the restore
     try:
         res = do_restore_test()
         st["last_restore_test"] = {**res, "at": time.time()}
@@ -1182,7 +1210,7 @@ def main(argv: list[str]) -> int:
         cmd_init()
         return 0
     if cmd == "run":
-        return cmd_run()
+        return cmd_run(manual=argv[1:] == ["--manual"])
     if cmd == "restore-test":
         return cmd_run(only_restore=True)
     if cmd == "recover":

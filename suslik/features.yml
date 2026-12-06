@@ -654,6 +654,12 @@ features:
     ios: done
     ios_notes: "Settings ▸ Secrets, the shared pane (suslik-mac#60)"
     mac_notes: "now Settings ▸ Secrets on /api/v1/secrets (secrets.*); the same Secure Enclave key"
+  - id: settings.backups
+    title: "Settings ▸ Backups: the last backup and restore test, where backups go, Back up now, and the backup key shown once and confirmed"
+    android: done
+    mac: done
+    ios: done
+    notes: "BackupSummary in GET /api/v1/connect, POST /api/v1/connect/backup/now, signed backup.key.export / backup.key.confirm (docs/API.md); the key sheet is protected from capture and copied only as a sensitive, expiring clip"
   - id: secrets.keys
     title: "Secrets: every API key with set / not set, last 4, description, format hint and last change; set, rotate or clear one"
     android: done

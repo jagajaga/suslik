@@ -44,6 +44,7 @@ try:
 except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
     action_outcome = None
 import connectors_registry as registry  # noqa: E402
+import backup_page  # noqa: E402
 import extension_gen  # noqa: E402
 import server_proof  # noqa: E402
 from connectors.engine import definition  # noqa: E402
@@ -93,6 +94,9 @@ class Context:
     job_run: Callable[[str], dict | None] = lambda name: None
     key_labels: dict = dataclasses.field(default_factory=dict)
     log: Callable[[str], None] = lambda text: None
+    # Back up now (scripts/backup_page.py): starts the backup-only run in the background; None where nothing can
+    manual_backup: Callable[[], None] | None = None
+    manual_running: Callable[[], float | None] = lambda: None
 
 
 # why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
@@ -443,14 +447,16 @@ class ExtensionApi:
                 return best
         return None
 
-    def _last_backup(self) -> dict | None:
+    def _last_backup(self, with_result: bool = False) -> dict | None:
         """{at, ok} of the last backup run scripts/backup.py recorded (MYBOT_STATE_DIR/backup-status.json)."""
         st = _read_json(os.path.join(self.ctx.state_dir, "backup-status.json")) if self.ctx.state_dir else None
         if not isinstance(st, dict) or not st.get("last_backup_result"):
             return None
         ok = st["last_backup_result"] in ("ok", "partial")
         at = _int(st.get("last_backup_ok" if ok else "last_backup_failed"))
-        return {"at": at, "ok": st["last_backup_result"] == "ok"} if at is not None else None
+        # result: "partial" is a backup without a fresh graph snapshot (the graph was busy); `ok` stays as older apps read it
+        result = {"result": st["last_backup_result"] if ok else "failed"} if with_result else {}
+        return {"at": at, "ok": st["last_backup_result"] == "ok", **result} if at is not None else None
 
     VERIFIED_FRESH_S = 3 * 86400       # a nightly backup: three nights without a verified one is out of date
 
@@ -459,16 +465,18 @@ class ExtensionApi:
         an off-server copy is set up when BACKUP_REMOTE is, and the last run. `verified` is the newest snapshot a
         restore test proved (scripts/server_proof.py); `problem` is what the apps must say first, null when none;
         `vaultKey` whether the key that opens the saved logins is the one the server had, and is in that backup."""
-        configured = bool(self.ctx.settings().get("BACKUP_REMOTE"))
+        settings = self.ctx.settings()
+        configured = bool(settings.get("BACKUP_REMOTE"))
         base = self.ctx.state_dir
-        st = _read_json(os.path.join(base, "backup-status.json")) if base else None
-        st = st if isinstance(st, dict) else {}
+        st, unreadable = backup_page.read_status(os.path.join(base, "backup-status.json") if base else None)
         ver = server_proof.read(os.path.join(base, server_proof.VERIFIED)) if base else None
         at = _int(ver.get("verifiedAt")) if ver else None
         verified = {"at": at, "snapshotAt": ver.get("snapshotTime") if isinstance(ver.get("snapshotTime"), str)
                     else None} if at is not None else None
         if not configured:
             problem = "not_set_up"
+        elif unreadable:
+            problem = "unknown"           # never "fine" and never "no backups": the server can't tell
         elif st.get("last_backup_result") == "failed":
             problem = "failed"
         elif st.get("last_restore_result") == "failed":
@@ -489,10 +497,25 @@ class ExtensionApi:
         else:
             key = "ok"
         in_backup = {"same": True, "different": False, "absent": False}.get(ver.get("vaultKey")) if ver else None
-        return {"keyExported": False, "offServer": configured, "last": self._last_backup(), "verified": verified,
-                "problem": problem, "vaultKey": {"state": key, "lostAt": _int(lost.get("at")) if lost else None,
-                                                 "inBackup": in_backup,
-                                                 "exported": bool(ident and _int(ident.get("vaultKeyExported")))}}
+        page = backup_page.summary(st, settings, base, self.ctx.manual_running())
+        return {"keyExported": False, "offServer": configured, "last": None if unreadable else self._last_backup(True),
+                "verified": verified, "problem": problem,
+                "vaultKey": {"state": key, "lostAt": _int(lost.get("at")) if lost else None, "inBackup": in_backup,
+                             "exported": bool(ident and _int(ident.get("vaultKeyExported")))},
+                **page}
+
+    # -- the Backups page's two actions (scripts/backup_page.py): the connector routes them, the gateway checked the owner
+    def backup_now(self) -> dict:
+        return backup_page.back_up_now(self.ctx.settings(), self.ctx.state_dir, self.ctx.manual_backup,
+                                       self.ctx.manual_running(), self.ctx.log)
+
+    def backup_key_export(self, body) -> dict:
+        b = body if isinstance(body, dict) else {}
+        return backup_page.export_key(self.ctx.settings(), b.get("request"), self.ctx.log)
+
+    def backup_key_confirm(self, body) -> dict:
+        b = body if isinstance(body, dict) else {}
+        return backup_page.confirm_key(self.ctx.settings(), b.get("typed"), self.ctx.log)
 
     # -- changing
     def put(self, cid: str, body) -> dict:

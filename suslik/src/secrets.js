@@ -30,6 +30,7 @@ export const WINDOW_MS = 5 * 60_000;          // a signed request is good for 5 
 const MAX_PAYLOAD = 24_000;
 const HELD_MS = 10 * 60_000;
 const MAX_SECRET = 4096;
+const TYPED_MAX = 400;                         // the backup key's groups typed back, as JSON (scripts/backup_key.py parse_typed)
 
 /** What each change does, whether it needs the device's signature, and how the tripwire names it (never a value). */
 export const OPS = {
@@ -54,7 +55,26 @@ export const OPS = {
   'connector.approve': { connector: true, say: (a) => `Connector proposal ${proposalName(a.id)} was approved` },
   'connector.on': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was turned on` },
   'connector.delete': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was deleted${a.data === 'forget' ? ' with its memory' : ''}` },
+  // The backup key (Settings ▸ Backups; scripts/backup_page.py): the connector answers the export once per signed id, this
+  // server gives it only to the device that signed, and keeps it nowhere (not in `settled`, not as an Idempotency-Key
+  // answer: idempotency.js). The groups typed to confirm it come beside the signed payload, never in it, so nothing of the
+  // key reaches the host. `asked`: what the notification says while the change waits. No sentence says the key was shown.
+  'backup.key.export': { connector: true, backupKey: true, say: () => 'The backup key was requested', asked: 'The backup key was requested' },
+  'backup.key.confirm': { connector: true, backupKey: true, say: () => 'The backup key was confirmed', asked: 'Backup key confirmation was requested' },
   'selfadmin.unlock': { say: () => 'Self-administration was unlocked' },
+};
+
+/** All that an error about the backup key may say, by the connector's code: nothing of its text, which could hold the key. */
+const KEY_ERRORS = {
+  not_text: 'The backup key isn\'t one line of plain characters, so the apps can\'t show it.',
+  no_key: 'There is no backup key on this server yet.',
+  unreadable: 'The backup key can\'t be read on the server just now.',
+  replayed: 'This request was used already. Confirm a new one.',
+  not_recorded: 'The server couldn\'t record that this request was used, so the key wasn\'t shown. Try again later.',
+  wrong_group: 'Those groups don\'t match the backup key. Check your copy and try again.',
+  not_enabled: 'This server can\'t show its backup key in the app.',
+  connector_unreachable: 'The server could not reach its connector; try again in a minute.',
+  failed: 'The backup key couldn\'t be handled just now. Try again.',
 };
 
 function clean (s) { return String(s ?? '').replace(/[^\p{L}\p{N} .()'_-]/gu, '').slice(0, 40); }
@@ -280,7 +300,8 @@ export class Secrets {
     return r;
   }
 
-  async state (id) {
+  /** device: the signed-in device that asks; only the one that signed a key export gets the key, once. */
+  async state (id, device = null) {
     if (!ID.test(String(id))) throw new SecretsError(400, 'bad_request', 'bad request');
     const raw = await this.get(`/internal/v1/requests/${id}`);
     const out = shapeState(raw);
@@ -292,10 +313,12 @@ export class Secrets {
       // the host said ok to a connector change this server no longer holds (it restarted, or waited over HELD_MS): nothing was applied
       return raw.connector && out.ok ? { ...out, ok: false, message: 'The server restarted before this was applied; confirm it again.', code: 'lost' } : out;
     }
+    if (held.op === 'backup.key.export' && (!device || device.id !== held.device)) return { id: out.id, state: 'waiting' };
     this.held.delete(id);
     const answer = this.settle(id, out, raw.connector, held);
-    this.settled.set(id, { at: this.now(), answer });
-    answer.catch(() => this.settled.delete(id));     // an unexpected failure is not remembered: the next poll says `lost`
+    const kept = answer.then(({ key, ...rest }) => rest);       // the key is never kept: a later poll gets the rest only
+    this.settled.set(id, { at: this.now(), answer: kept });
+    kept.catch(() => this.settled.delete(id));     // an unexpected failure is not remembered: the next poll says `lost`
     return answer;
   }
 
@@ -309,15 +332,26 @@ export class Secrets {
   /** Does a connector change the panel verified, and only when the panel said ok and its instruction is the signed one. */
   async settle (id, out, instruction, { op, args, secret }) {
     if (!out.ok) return out;
-    const want = { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
+    const want = OPS[op].backupKey ? { op }
+      : { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
     const got = instruction && typeof instruction === 'object' ? instruction : {};
     if (Object.keys(want).some((k) => got[k] !== want[k]) || Object.keys(got).some((k) => !(k in want))) {
       this.log(`secrets: ${op} ${id} refused (the panel's instruction is not the signed change)`);
       return { ...out, ok: false, message: 'The panel\'s answer does not match what you signed; nothing was changed.', code: 'mismatch' };
     }
     try {
+      if (op === 'backup.key.export') {
+        const done = await this.applyConnector(op, { request: id });      // the id that was signed and checked, from nowhere else
+        this.log(`secrets: ${op} ${id} answered to its device`);
+        return { ...out, message: String(done.message), key: done.key };
+      }
       return { ...out, message: await this.applyConnector(op, secret ? { ...args, secret } : args) };
     } catch (e) {
+      if (OPS[op].backupKey) {                // nothing of the error itself: its text could hold the key
+        const code = Object.hasOwn(KEY_ERRORS, String(e?.code)) ? String(e.code) : 'failed';
+        this.log(`secrets: ${op} ${id} refused (${code})`);
+        return { ...out, ok: false, message: KEY_ERRORS[code], code };
+      }
       if (typeof e?.code !== 'string' || typeof e?.message !== 'string') throw e;
       this.log(`secrets: ${op} ${id} refused (${e.code})`);
       return { ...out, ok: false, message: e.message, code: /^[a-z_]{1,30}$/.test(e.code) ? e.code : 'refused' };
@@ -363,7 +397,7 @@ export class Secrets {
     // A pasted token (connector.approve) comes beside the signed payload, never in it and never to the host: the payload
     // holds only its sha256 (`secretHash`), which this server checks before it keeps the token in memory.
     let secret = '';
-    if (b.secret !== undefined && (p.op !== 'connector.approve' || typeof b.secret !== 'string' || !b.secret || b.secret.length > MAX_SECRET)) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (b.secret !== undefined && (!['connector.approve', 'backup.key.confirm'].includes(p.op) || typeof b.secret !== 'string' || !b.secret || b.secret.length > MAX_SECRET)) throw new SecretsError(400, 'bad_request', 'bad request');
     if (op.connector && !this.applyConnector) throw new SecretsError(501, 'not_enabled', 'Connectors are not set up on this server');
     if (p.op === 'connector.approve') {
       if (Object.hasOwn(p.args, 'secret')) throw new SecretsError(400, 'bad_request', 'The token goes beside the signed request (secret), not inside it');
@@ -373,6 +407,13 @@ export class Secrets {
         if (!/^[a-f0-9]{64}$/.test(String(p.args.secretHash)) || crypto.createHash('sha256').update(secret, 'utf8').digest('hex') !== p.args.secretHash) {
           throw new SecretsError(400, 'bad_secret', 'The token is not the one you confirmed; nothing was changed');
         }
+      }
+    }
+    if (op.backupKey) {
+      if (Object.keys(p.args).length) throw new SecretsError(400, 'bad_request', 'The backup key\'s changes have no arguments');
+      if (p.op === 'backup.key.confirm') {
+        if (typeof b.secret !== 'string' || b.secret.length > TYPED_MAX) throw new SecretsError(400, 'bad_request', 'Send the groups you typed beside the signed request (secret)');
+        secret = b.secret;
       }
     }
     if (p.device !== device.id) throw new SecretsError(403, 'wrong_device', 'This change was signed for another signed-in device');
@@ -403,7 +444,7 @@ export class Secrets {
     if (op.connector) {
       this.sweep();
       if (!this.held.has(p.id) && !this.settled.has(p.id)) {
-        this.held.set(p.id, { op: p.op, args: p.args, secret, at: t });
+        this.held.set(p.id, { op: p.op, args: p.args, secret, device: device.id, at: t });
         mine = true;
       }
     }
@@ -418,21 +459,23 @@ export class Secrets {
     let out = { id: p.id, state: 'waiting' };
     for (let waited = 0; waited < this.waitMs; waited += this.pollMs) {
       await this.sleep(this.pollMs);
-      out = await this.state(p.id).catch(() => out);
+      out = await this.state(p.id, device).catch(() => out);
       if (out.state === 'done') break;
     }
     this.log(`secrets: ${p.op} ${p.id} ${out.state}${out.state === 'done' ? ` ok=${out.ok}` : ''}`);
     // a proposal that changed after the owner read it: not approved, and the app says so with a code it can act on
     if (out.state === 'done' && !out.ok && out.code === 'stale') throw new SecretsError(409, 'stale', out.message);
     if (out.state !== 'done' || out.ok) {
-      const what = op.say(p.args);
+      const what = out.state !== 'done' && op.asked ? op.asked : op.say(p.args);
       // no clock time in the sentence: the Inbox item carries when it came, for the app to show in his zone
       await this.tell(device, `🔐 ${what}`,
         `${what} from ${device.name} (device ${device.id}, key ${keyId(b.key)})${out.state === 'done' ? '' : ', waiting for the server'}.\n\n` +
         `Not you? Sign that device out in Settings → Devices, then ${this.forget(keyId(b.key))}.`,
         `secrets:${p.id}`);
     }
-    return out;
+    if (p.op === 'backup.key.export') return out;
+    const { key, ...rest } = out;           // only an export's answer may have one
+    return rest;
   }
 
   async tell (device, title, text, dedupeKey) {
@@ -475,5 +518,5 @@ export function registerSecrets (api, secrets) {
     }));
   }
   api.post('/api/v1/secrets/changes', { bodyLimit: 64 * 1024 }, run((req) => secrets.submit(me(req), req.body)));
-  api.get('/api/v1/secrets/changes/:id', run((req) => secrets.state(req.params.id)));
+  api.get('/api/v1/secrets/changes/:id', run((req) => secrets.state(req.params.id, me(req))));
 }

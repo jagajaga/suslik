@@ -163,7 +163,7 @@ def test_a_plan_problem_still_backs_up_what_resolves_and_fails_the_run(tmp_path,
     monkeypatch.setattr(b, "STATUS_FILE", str(tmp_path / "backup-status.json"))
     monkeypatch.setattr(b, "LOCK_FILE", str(tmp_path / "backup.lock"))
     ran = []
-    monkeypatch.setattr(b, "do_backup", lambda st, weekday: ran.append("backup") or {"snapshot_id": "abc"})
+    monkeypatch.setattr(b, "do_backup", lambda st, weekday, manual=False: ran.append("backup") or {"snapshot_id": "abc"})
     monkeypatch.setattr(b, "do_restore_test", lambda: ran.append("restore") or {"problems": []})
     assert b.cmd_run() == 1
     assert ran == ["backup", "restore"]
@@ -385,7 +385,7 @@ def test_a_failed_run_without_a_plan_problem_clears_a_stale_plan_error(tmp_path,
     monkeypatch.setattr(b, "STATUS_FILE", str(tmp_path / "backup-status.json"))
     monkeypatch.setattr(b, "LOCK_FILE", str(tmp_path / "backup.lock"))
 
-    def boom(st, weekday):
+    def boom(st, weekday, manual=False):
         raise RuntimeError("the repository is unreachable")
     monkeypatch.setattr(b, "do_backup", boom)
     assert b.cmd_run() == 1

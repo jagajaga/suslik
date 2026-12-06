@@ -52,7 +52,12 @@ const MODULE = Object.fromEntries(CONNECTIONS.filter((id) => SPEC[id].module).ma
 const NEEDS = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needs]));
 const NEEDS_TEXT = Object.fromEntries(CONNECTIONS.map((id) => [id, SPEC[id].needsText || '']));
 const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting', 'done', 'failed', 'cancelled']);
-const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete']);
+// The backup key's two signed changes (scripts/backup_page.py): no arguments, so nothing of the key or of what the owner
+// types back is in what a host keeps. The export's answer goes only to the device that signed (secrets.js).
+export const KEY_OPS = new Set(['backup.key.export', 'backup.key.confirm']);
+const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', ...KEY_OPS]);
+const BACKUP_KEY = /^[\x20-\x7e]{1,4096}$/;
+const EXPORT_REQUEST = /^[a-f0-9]{16,32}$/;      // a signed change's id (scripts/backup_key.py REQUEST)
 const DIGEST = /^[a-f0-9]{64}$/;
 const KEY = /^[A-Z][A-Z0-9_]{0,99}$/;
 const HTTPS = /^https:\/\/[^\s]+$/;
@@ -113,6 +118,7 @@ function pickExtra (extra) {
   const out = {};
   if (Array.isArray(extra.needs)) out.needs = extra.needs.map(String).filter((k) => KEY.test(k));
   if (Array.isArray(extra.reasons)) out.reasons = extra.reasons.slice(0, 12).map((r) => String(r).slice(0, 300));
+  if (Number.isInteger(extra.retryAfterSec) && extra.retryAfterSec > 0) out.retryAfterSec = Math.min(extra.retryAfterSec, 86_400);
   return out;
 }
 
@@ -596,6 +602,13 @@ export class Connect {
     return c;
   }
 
+  /** Back up now (Settings ▸ Backups): starts a backup-only run; the page shows its result when the run records it. */
+  async backupNow () {
+    const r = await this.client.call('POST', '/v1/backup/now', {});
+    this.log('connect: a backup was started from the app');
+    return { started: r?.started === true, since: Number.isInteger(r?.since) ? r.since : null };
+  }
+
   async removeCustom (id) {
     if (!MORE_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such server');
     this.log(`connect: removing custom MCP server ${id}`);
@@ -830,6 +843,10 @@ export class Connect {
  * digest travels by its first 12 characters (the web panel's redactor hides longer hex), and the token not at all.
  */
 export function connectorInstruction (op, a) {
+  if (KEY_OPS.has(op)) {
+    if (Object.keys(a).length) throw new ConnectError(400, 'bad_request', 'The backup key\'s changes have no arguments');
+    return { op };
+  }
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');
   if (op === 'connector.approve') {
@@ -852,6 +869,17 @@ export function connectorInstruction (op, a) {
  * when the web panel has verified it and said ok (secrets.js applyConnector).
  */
 export async function connectorOp (client, op, a) {
+  if (op === 'backup.key.export') {
+    // the signed change's id, which the connector uses up before it reads the key: one look per signature
+    if (typeof a.request !== 'string' || !EXPORT_REQUEST.test(a.request)) throw new ConnectError(400, 'bad_request', 'No signed request');
+    const r = await client.call('POST', '/v1/backup/key/export', { request: a.request });
+    if (typeof r.key !== 'string' || !BACKUP_KEY.test(r.key)) throw new ConnectError(502, 'connector_error', 'The connector gave no usable answer');
+    return { message: 'This is your backup key. Keep it somewhere safe, off this server.', key: r.key };
+  }
+  if (op === 'backup.key.confirm') {
+    await client.call('POST', '/v1/backup/key/confirm', { typed: String(a.secret ?? '') });
+    return 'Backup key confirmed.';
+  }
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');
   if (op === 'connector.approve') {
@@ -1058,6 +1086,7 @@ export function registerConnect (api, connect) {
       return out;
     } catch (e) {
       if (!(e instanceof ConnectError)) throw e;
+      if (e.extra?.retryAfterSec) reply.header('retry-after', e.extra.retryAfterSec);
       return reply.code(e.status).send({ error: e.message, code: e.code, ...e.extra });
     }
   };
@@ -1077,6 +1106,7 @@ export function registerConnect (api, connect) {
   api.post('/api/v1/connect/more/:id', { bodyLimit: 16 * 1024 }, run((req) => connect.connectMore(req.params.id, req.body)));
   api.delete('/api/v1/connect/more/:id', run((req) => connect.disconnectMore(req.params.id, req.query?.account)));
   api.post('/api/v1/connect/:id/restart', run((req) => connect.restart(req.params.id)));
+  api.post('/api/v1/connect/backup/now', run(async (req, reply) => { reply.code(202); return connect.backupNow(); }));
   api.post('/api/v1/connect/custom', { bodyLimit: 16 * 1024 }, run((req) => connect.addCustom(req.body)));
   api.delete('/api/v1/connect/custom/:id', run((req) => connect.removeCustom(req.params.id)));
 }

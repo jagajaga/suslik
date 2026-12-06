@@ -48,8 +48,22 @@ function holdsSignIn (body) {
   return [v, v?.login, v?.signin?.login].some((x) => x && (typeof x.url === 'string' || typeof x.link === 'string' || x.qr));
 }
 
+// The signed changes (secrets.js). A backup key export's answer has the key (`key`): it is never kept, not in the database
+// and not in memory, for any device. A retry with the same key runs nothing and gets this; a lost answer needs a new export.
+const SECRETS_CHANGES_ROUTE = '/api/v1/secrets/changes';
+const KEY_NOT_KEPT = Buffer.from(JSON.stringify({
+  error: 'This was already sent, so nothing ran again. Its answer is never kept. To see the backup key, confirm a new request.', code: 'answer_not_kept',
+}));
+
+/** An answer of that route with a key in it; also one that cannot be read. */
+function holdsKey (body) {
+  if (body == null) return false;
+  try { return JSON.parse(Buffer.from(body).toString('utf8'))?.key !== undefined; } catch { return true; }
+}
+
 /** What to give instead of a saved answer that must not be given out, by the server's own route; null: give the saved one. */
 function fixedInstead (method, route, status, body) {
+  if (method === 'POST' && route === SECRETS_CHANGES_ROUTE) return holdsKey(body) ? KEY_NOT_KEPT : null;
   if (method === 'POST' && route === PAIR_CODES_ROUTE) return holdsCode(status, body) ? CODE_NOT_KEPT : null;
   if (SIGN_IN_ROUTE.test(route || '')) return holdsSignIn(body) ? LINK_NOT_KEPT : null;
   return null;
@@ -171,7 +185,8 @@ export function registerIdempotency (app, idem, { sweepEveryMs = SWEEP_EVERY_MS 
     else if (typeof body === 'string') body = Buffer.from(body);
     const kept = Buffer.isBuffer(body) ? body : null;
     const route = req.routeOptions?.url || '';
-    if (route === PAIR_CODES_ROUTE && succeeded(status)) idem.finishForDevice(job.userId, job.key, job.deviceId, status, keptHeaders(reply), kept);
+    if (req.method === 'POST' && route === SECRETS_CHANGES_ROUTE && holdsKey(kept)) idem.finish(job.userId, job.key, 409, NOT_KEPT_HEADERS, KEY_NOT_KEPT);
+    else if (route === PAIR_CODES_ROUTE && succeeded(status)) idem.finishForDevice(job.userId, job.key, job.deviceId, status, keptHeaders(reply), kept);
     else if (SIGN_IN_ROUTE.test(route) && holdsSignIn(kept)) idem.finishInMemory(job.userId, job.key, status, keptHeaders(reply), kept);
     else idem.finish(job.userId, job.key, status, keptHeaders(reply), kept);
     return body;

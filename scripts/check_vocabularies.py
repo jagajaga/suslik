@@ -136,6 +136,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/audit/ledger.py", "KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/audit/scan.py", "IMAGE_MAGIC"): "image format names by magic number",
     ("scripts/audit/scan.py", "EXIF_TAGS"): "EXIF tag names",
+    ("scripts/backup_page.py", "MIRROR_STATES"): "field, kind or command ids of this code's own data (the second copy's states, JSON enum)",
+    ("suslik/src/extensions.js", "MIRROR_STATES"): "field, kind or command ids of this code's own data (the second copy's states, JSON enum)",
     ("scripts/backup.py", "COUNT_QUERIES"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("scripts/backup.py", "LEGACY_PARTS"): "service and layout ids with their paths, until each service is described (shrink-only)",
     ("scripts/backup.py", "EXTRA_KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",

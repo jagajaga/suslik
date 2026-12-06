@@ -112,6 +112,25 @@ last backup, its age, the restore test and the restored counts. The health monit
 a failed or stale backup and on a failed restore test. Log:
 `DATA_DIR/home/.local/state/suslik/scheduler/logs/bot-backup.log`.
 
+## The Backups page in the apps
+
+Settings ▸ Backups in the Android, Mac and iPhone apps reads the summary of `GET /api/v1/connect` (`BackupSummary`,
+suslik/docs/API.md): the last backup and restore test, whether a run is under way, the second copy's state in plain
+words (never rclone's text or the place), and whether the backup key is confirmed. Two actions, on this layout only:
+
+- **Back up now** runs `scripts/backup.py run --manual` in the scheduler's container (scripts/connector.py starts it;
+  scripts/backup_page.py checks it): snapshot, upload and the second copy only, no retention, prune or check and no
+  restore test, which stay the nightly run's. It is not a scheduler job, so the night's run is never moved; a nightly
+  run that finds a manual one running waits for it (up to 6 hours). One start an hour (`backup-manual.json` in the state
+  folder). A daytime run waits at most 10 minutes for the graph, then backs up without a fresh graph snapshot:
+  `last_backup_result: partial`, which the page shows as its own state. Log: `scheduler/logs/bot-backup-manual.log`.
+- **The backup key** (scripts/backup_key.py) is shown once per signed request from the owner's device: the request's
+  record is written to `backups/config/backup-key-exports/` and synced before the password file is read, so the same
+  signature never shows it twice. The owner then types three of its 8-character groups back; the confirm record
+  (`backups/config/backup-key-confirmed.json`) names the password file by inode and modification time only, nothing of
+  the key, so a new password file is not confirmed. Both live beside the password, which the backup leaves out. The
+  key is never logged, never in a notification, and never kept by the gateway.
+
 ## Restoring
 
 ```

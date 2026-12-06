@@ -431,3 +431,81 @@ def test_a_restore_test_with_no_problem_records_the_proof_and_a_failed_one_never
     monkeypatch.setattr(h, "do_restore_test", lambda: {**res, "snapshot_id": "cd34", "problems": ["bad"]})
     assert h.cmd_run(only_restore=True) == 1
     assert server_proof.read(os.path.join(h.STATE_DIR, server_proof.VERIFIED))["snapshotId"] == "ab12"
+
+
+def test_a_manual_run_backs_up_only_and_leaves_the_night_its_prune_and_restore_test(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    seen, waited = [], []
+    monkeypatch.setattr(h, "restic", lambda args, **kw: seen.append(args[0]))
+    monkeypatch.setattr(h, "wait_for_quiet", lambda max_wait=0: waited.append(max_wait) or ["invented-feeder"])
+
+    def staged(st, weekday, manual=False):
+        h.wait_for_quiet(h.MANUAL_QUIET_WAIT_S if manual else h.QUIET_WAIT_S)
+        st["graph_dump_skipped"] = "busy"
+        if not manual:
+            h.restic(h.retention_args(weekday))
+            h.restic(h.check_args(weekday))
+        return {"snapshot_id": "ab12"}
+    monkeypatch.setattr(h, "do_backup", staged)
+    monkeypatch.setattr(h, "do_restore_test", lambda: seen.append("restore-test") or {"problems": []})
+    assert h.main(["run", "--manual"]) == 0
+    st = h.load_status()
+    assert seen == [] and waited == [h.MANUAL_QUIET_WAIT_S]
+    assert st["last_backup_result"] == "partial" and "running_since" not in st and "running_manual" not in st
+    assert h.main(["run"]) == 0
+    assert seen == ["forget", "check", "restore-test"] and waited[-1] == h.QUIET_WAIT_S
+
+
+def test_the_real_backup_step_skips_retention_and_check_when_manual(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    os.makedirs(h.STATE_DIR)
+    calls = []
+    monkeypatch.setattr(h, "wait_for_quiet", lambda max_wait=0: ["busy"])
+    monkeypatch.setattr(h, "find_sqlite", lambda roots, ex: [])
+    monkeypatch.setattr(h, "stage_feeder_state", lambda out: None)
+    monkeypatch.setattr(h, "MIRROR", None)
+
+    class R:
+        returncode, stderr = 0, ""
+        stdout = json.dumps({"message_type": "summary", "snapshot_id": "ab12"})
+
+    def fake_restic(args, **kw):
+        calls.append(args[0])
+        r = R()
+        if args[0] == "stats":
+            r.stdout = "{}"
+        return r
+    monkeypatch.setattr(h, "restic", fake_restic)
+    h.do_backup({}, h.PRUNE_WEEKDAY, manual=True)
+    assert calls == ["backup", "stats"]
+    calls.clear()
+    h.do_backup({}, h.PRUNE_WEEKDAY)
+    assert calls == ["backup", "forget", "check", "stats"]
+
+
+def test_the_nightly_run_waits_for_a_manual_one_and_a_manual_one_never_waits(tmp_path, monkeypatch):
+    import fcntl
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    os.makedirs(h.STATE_DIR)
+    slept = []
+    monkeypatch.setattr(h.time, "sleep", lambda s: slept.append(s))
+    held = open(h.LOCK_FILE, "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    h.save_status({"running_since": 1.0, "running_manual": True})
+    assert h.take_lock(open(h.LOCK_FILE, "w"), manual=True, wait_s=1) is False and slept == []   # never waits
+    tries = []
+    real = fcntl.flock
+
+    def flock(f, how):
+        tries.append(1)
+        if len(tries) == 3:
+            held.close()                     # the manual run ends
+        return real(f, how)
+    monkeypatch.setattr(fcntl, "flock", flock)
+    assert h.take_lock(open(h.LOCK_FILE, "w"), manual=False) is True and len(tries) >= 3
+    monkeypatch.setattr(fcntl, "flock", real)
+    other = open(h.LOCK_FILE, "a")
+    real(other, fcntl.LOCK_EX)
+    h.save_status({"running_since": 1.0})    # a nightly run holds it: the second one exits as before
+    assert h.take_lock(open(h.LOCK_FILE, "w"), manual=False, wait_s=0) is False

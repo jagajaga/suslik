@@ -762,6 +762,8 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 | `connector.approve` | `{ id: <proposal id>, digest, secretHash? }` and, **beside the signed payload**, `secret?` (see below) | yes | activates a connector proposal ("Connectors"). `digest` is the proposal's as the owner read it; when the proposal changed since, nothing is activated (`stale`). `secret`: the token a token-auth connector asks for (≤ 4096 chars) |
 | `connector.on` | `{ id: <connector id>, digest }` | yes | turns an installed connector on again; `digest` is the installed definition's (`Connector.digest`), a different one is 409 `stale` |
 | `connector.delete` | `{ id: <connector id>, data: "keep"\|"forget" }` | yes | deletes one of the owner's own connectors; `forget` also removes what it put in memory |
+| `backup.key.export` | `{}` | yes | the backup key (Settings ▸ Backups), once for this signed id: the answer's `key` (see below) |
+| `backup.key.confirm` | `{}` and, **beside the signed payload**, `secret`: the groups the owner typed back as JSON text, `{"2": "abcdefgh", "5": "…", "8": "…"}` (1-based group numbers, three of them, or all when the key has fewer) | yes | records that the owner has the key; `ok: false`, `code: "wrong_group"` when a group is wrong |
 | `selfadmin.lock` | `{}` | **no** | refuse every request until unlocked |
 | `selfadmin.unlock` | `{}` | yes | unlock (refused after 5 wrong codes: only the server's shell can) |
 
@@ -787,6 +789,15 @@ where `secretHash` is the lowercase hex SHA-256 of the token's UTF-8 bytes. This
 and never forwards `secret`; the host and the panel see only the hash. `400 bad_secret`: the token does not match its
 hash, only one of the two came, or `args` holds a `secret` (it must not: the token is not part of the payload).
 `secret` on any other op is 400. Without a token, send neither field.
+
+**The backup key.** `backup.key.export` and `backup.key.confirm` are applied by this server on the connector as the
+`connector.*` ops are (the host sees no argument and no part of the key). A done export with `ok: true` has
+`key` (the backup key as text, to show in groups of 8) in the answer to the device that signed it, and only once: a
+later `GET /api/v1/secrets/changes/:id` answers the change without `key`, and any other device gets
+`state: "waiting"`. The answer is never kept for an `Idempotency-Key` retry (409 `answer_not_kept`): a lost answer
+needs a newly signed export. Refusals carry fixed sentences and codes only: `not_text`, `no_key`, `unreadable`,
+`replayed`, `not_recorded`, `not_enabled`, `connector_unreachable`, `failed` (export), `wrong_group` (confirm). The
+notification says "The backup key was requested" (or "confirmed"), never that it was shown.
 
 What the answer says: within the first 15 s (the wait of `POST`) a change the connector refuses as changed since the
 owner read it answers **HTTP 409** `{ code: "stale" }`: re-read the proposal and ask again. Any later poll of
@@ -1190,10 +1201,18 @@ Login = { kind, state: "open_url" | "input" | "qr" | "done", detail, fields: [Fi
   input?: { name, label, secret } }             // input, device-link: the one thing it asks (send { values: { name: text } }); a form asks its fields
 Account = { id, title, state, accounts: [{ label }], extensions: [id] }      // a shared sign-in (kind account)
 Destination = { id, title, blurb, icon, state }                             // where backups go: all "off" until step 2
-BackupSummary = { keyExported: bool, offServer: bool, last: { at, ok } | null,
+BackupSummary = { keyExported: bool, offServer: bool,   // keyExported: always false (older apps); see keyConfirmed
+  last: { at, ok, result: "ok" | "partial" | "failed" } | null,   // partial: backed up without a fresh graph snapshot (busy)
   verified: { at, snapshotAt } | null,          // the newest snapshot a restore test proved (backup-verified.json)
   problem: null | "not_set_up" | "failed" | "restore_failed" | "not_verified" | "out_of_date" | "unknown",
-  vaultKey: { state: "ok" | "lost" | "unknown", lostAt: epoch | null, inBackup: bool | null, exported: bool } }
+  vaultKey: { state: "ok" | "lost" | "unknown", lostAt: epoch | null, inBackup: bool | null, exported: bool },
+  // the Backups page (scripts/backup_page.py); an older server sends none of these: nothing is offered
+  restore: { at: epoch | null, ok } | null,     // the last restore test; null: none recorded (not "none run")
+  mirror: { state: null | "ok" | "new" | "refused" | "unchecked", lastOk: epoch | null, lastFailed: bool } | null,  // null: no second copy
+  running: { since: epoch | null } | null,      // a backup or its restore test is under way
+  canBackUpNow: bool, backUpNowAfter: epoch | null,   // POST /api/v1/connect/backup/now; one start an hour
+  canConfirmKey: bool, keyProblem: null | "no_key" | "unreadable" | "not_text",
+  keyConfirmed: bool, keyConfirmedAt: epoch | null }   // confirmed for the key in use now; a new key resets it
 // problem is what the apps say first; "unknown" (an older connector) is never shown as "no problem".
 // vaultKey "lost": the key that opens saved logins is gone or was replaced (scripts/server_proof.py)
 ```
@@ -1212,6 +1231,7 @@ every answer against it, and the apps copy it. The enums are the schema's
 | Endpoint | Body | Answer |
 |---|---|---|
 | `GET /api/v1/connect/ext/:id` | | `Extension` with `summary` (an Account's id too). `Cache-Control: no-store`, like every route here |
+| `POST /api/v1/connect/backup/now` | `{}` | 202 `{ started: true, since }`: a backup-only run started (no prune, no restore test: the nightly run does those). 409 `not_set_up` or `running`, 429 `too_soon` with `Retry-After` (one start an hour), 501 `not_enabled` on the old layout. The result shows in `BackupSummary.last` when the run records it; never say it finished |
 | `PUT /api/v1/connect/ext/:id` | one of `{ on }`, `{ memory: { on } }`, `{ settings: { KEY: text } }`, `{ backup: {…} }` | `Extension`. Unsigned: `on: false`; `on: true` for a catalog extension; memory; settings the extension itself declares (400 `not_its_setting` for any other key, 400 `bad_value` when the value is not of its type). `on: true` for one of his own is 400 `signed_required` (the signed `connector.on`). A switch that goes through MODULES answers at once with `state: "connecting"`; poll. One whose on-state is its sign-in or its keys answers 400. `backup` is 501 `not_enabled` until backups are extensions (step 2) |
 | `POST /api/v1/connect/ext/:id/signin` | `{ way: authKind, values?: { name: text }, label? }` | `Extension`, with `signin.login` while it waits (`open_url` for `oauth2`: this server adds the device and its callback; 400 `no_callback` without a public https name). A kind not built yet (`device-link`, `embedded-web`, `oauth2` with the owner's own client) is 501 `not_enabled`; `keys` is 400 (set them in Secrets) |
 | `GET /api/v1/connect/ext/:id/signin` | | `{ ways, login }`. `Cache-Control: no-store` |

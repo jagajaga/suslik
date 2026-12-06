@@ -153,7 +153,8 @@ export function shapeOverview (st) {
     const v = b.verified && typeof b.verified === 'object' && Number.isInteger(b.verified.at) ? b.verified : null;
     const k = b.vaultKey && typeof b.vaultKey === 'object' ? b.vaultKey : {};
     out.backup = {
-      keyExported: b.keyExported === true, offServer: b.offServer === true, last: atOk(b.last),
+      keyExported: b.keyExported === true, offServer: b.offServer === true,
+      last: nullable(b.last, (x) => ({ at: num(x.at), ok: x.ok === true, result: LAST_RESULTS.has(x.result) ? x.result : (x.ok === true ? 'ok' : 'failed') })),
       verified: v ? { at: v.at, snapshotAt: typeof v.snapshotAt === 'string' ? text(v.snapshotAt, 40) : null } : null,
       // an older connector says nothing: "unknown", never "no problem"
       problem: b.problem === null ? null : (BACKUP_PROBLEMS.has(b.problem) ? b.problem : 'unknown'),
@@ -163,6 +164,16 @@ export function shapeOverview (st) {
         inBackup: typeof k.inBackup === 'boolean' ? k.inBackup : null,
         exported: k.exported === true,
       },
+      // the Backups page (scripts/backup_page.py summary); an older connector says none of them: nothing offered
+      restore: nullable(b.restore, (x) => ({ at: intOrNull(x.at), ok: x.ok === true })),
+      mirror: nullable(b.mirror, (x) => ({ state: MIRROR_STATES.has(x.state) ? x.state : null, lastOk: intOrNull(x.lastOk), lastFailed: x.lastFailed === true })),
+      running: nullable(b.running, (x) => ({ since: intOrNull(x.since) })),
+      canBackUpNow: b.canBackUpNow === true,
+      backUpNowAfter: intOrNull(b.backUpNowAfter),
+      canConfirmKey: b.canConfirmKey === true,
+      keyProblem: KEY_PROBLEMS.has(b.keyProblem) ? b.keyProblem : null,
+      keyConfirmed: b.keyConfirmed === true,
+      keyConfirmedAt: b.keyConfirmed === true ? intOrNull(b.keyConfirmedAt) : null,
     };
   }
   return out;
@@ -171,6 +182,10 @@ export function shapeOverview (st) {
 // BackupSummary.problem (scripts/extension_api.py ExtensionApi.backup) and vaultKey.state
 const BACKUP_PROBLEMS = new Set(['not_set_up', 'failed', 'restore_failed', 'not_verified', 'out_of_date', 'unknown']);
 const VAULT_KEY_STATES = new Set(['ok', 'lost', 'unknown']);
+const LAST_RESULTS = new Set(['ok', 'partial', 'failed']);
+const MIRROR_STATES = new Set(['ok', 'new', 'refused', 'unchecked']);
+const KEY_PROBLEMS = new Set(['no_key', 'unreadable', 'not_text']);
+const intOrNull = (v) => (Number.isInteger(v) ? v : null);
 
 const plainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 

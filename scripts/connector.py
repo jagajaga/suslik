@@ -39,6 +39,9 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/<id>/oauth {device, redirect}   the sign-in address to open; POST /v1/connectors/oauth/finish
                                            {state, code, device?} when the service sends the owner back
     POST   /v1/connectors/<id>/token {token}   a pasted token, sealed in the connector vault
+    POST   /v1/backup/now               Back up now: 202 {started, since}; 409 not_set_up | running, 429 too_soon
+    POST   /v1/backup/key/export {request}   the backup key, once per signed request: {key, groups} (never logged)
+    POST   /v1/backup/key/confirm {typed}    the groups the owner typed back: {confirmed, at}; 400 wrong_group
     GET    /v1/ext                      {extensions, accounts, destinations, backup}: every extension in one shape
                                            (scripts/extension_api.py; /v1/state carries the same four fields)
     GET|PUT /v1/ext/<id>  {on} | {settings} | {memory: {on}}   one extension; its unsigned changes (§8.5, step 1)
@@ -751,6 +754,7 @@ class Connector:
         self.google_pending: dict[str, dict] = {}  # state -> {label, verifier, redirect, at}
         self.imports: dict[str, dict] = {}        # telegram / whatsapp -> the first import after the sign-in
         self.job_runs: dict[str, dict] = {}       # job -> the outcome of its last "now" run (action_outcome's shape)
+        self.manual_since: float | None = None    # Back up now: when the run this service started began, until it ends
         self.restart_wait_s, self.restart_every_s = 60, 3   # a Restart is done once its services answer within this
         self.state_dir = state_dir
         # where the secrets panel reads which Google answers to send on (its data folder: ./secrets-panel/data)
@@ -762,8 +766,10 @@ class Connector:
             secrets=self.host.secrets, settings=self.host.settings, set_settings=self.host.set_settings, more=self.more,
             switching=self.switching, state_dir=self.more.base, run_job=self.run_job, key_labels=dict(KEY_LABELS),
             log=lambda text: self.log(text),
-            # an older extension_api (an update half done) has no job_run: its rows stay as they were
-            **({"job_run": self.job_run} if "job_run" in getattr(ext_mod.Context, "__dataclass_fields__", {}) else {})))
+            # an older extension_api (an update half done) has no job_run or manual_backup: as they were before
+            **{k: v for k, v in {"job_run": self.job_run, "manual_backup": self.manual_backup,
+                                 "manual_running": self.manual_running}.items()
+               if k in getattr(ext_mod.Context, "__dataclass_fields__", {})}))
 
     # -- paths and small reads
     def _stack(self) -> str:
@@ -1194,6 +1200,36 @@ class Connector:
                 self.job_runs[job] = out
         threading.Thread(target=run, daemon=True).start()
         return self.job_run(job)
+
+    # -- Back up now (scripts/backup_page.py checks and rate-limits; this only starts it)
+    MANUAL_BACKUP_LOG = "bot-backup-manual.log"
+
+    def manual_running(self) -> float | None:
+        with self.lock:
+            return self.manual_since
+
+    def manual_backup(self) -> None:
+        """Start `scripts/backup.py run --manual` (backup-only: no prune, no restore test) in the scheduler's container,
+        in the background. Not a scheduler job: the nightly bot-backup's last start stays as it is, so a daytime run never
+        stands in for the night's run. Its output goes to the scheduler's log folder; a killed run is recorded as failed
+        by backup-recover, as a nightly one is."""
+        logs = os.path.join(self.more.base, "scheduler", "logs")
+        os.makedirs(logs, exist_ok=True)
+        log_path = os.path.join(logs, self.MANUAL_BACKUP_LOG)
+        with self.lock:
+            self.manual_since = self.host.now()
+
+        def run() -> None:
+            rc = None
+            try:
+                rc, _ = self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "sh", "-c",
+                                       'exec python3 scripts/backup.py run --manual >>"$0" 2>&1', log_path],
+                                      timeout=9 * 3600)
+            finally:
+                self.log(f"backup now: exit {rc}")
+                with self.lock:
+                    self.manual_since = None
+        threading.Thread(target=run, daemon=True).start()
 
     # -- keys
     def set_keys(self, rid: str, changes: dict, by: str = "") -> dict:
@@ -2670,6 +2706,13 @@ def make_handler(conn: Connector, token: callable):
                     return self._send(200, self._connectors(method, parts[2:]))
                 if parts[:2] == ["v1", "ext"]:
                     return self._send(200, self._ext(method, parts[2:]))
+                # the Backups page: Back up now, and the backup key (the gateway checked the owner's signature first)
+                if method == "POST" and parts == ["v1", "backup", "now"]:
+                    return self._send(202, conn.ext.backup_now())
+                if method == "POST" and parts == ["v1", "backup", "key", "export"]:
+                    return self._send(200, conn.ext.backup_key_export(self._body()))
+                if method == "POST" and parts == ["v1", "backup", "key", "confirm"]:
+                    return self._send(200, conn.ext.backup_key_confirm(self._body()))
                 if parts[:2] == ["v1", "custom"]:
                     if method == "POST" and len(parts) == 2:
                         return self._send(200, conn.more.add_custom(self._body()))
