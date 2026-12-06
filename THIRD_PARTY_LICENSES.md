@@ -208,7 +208,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `tomlkit` | 0.15.1, 0.15.3 | MIT | development, embedder |
 | `torch` | 2.15.0+cpu | BSD-3-Clause AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSL-1.0 AND ISC AND Zlib | embedder |
 | `tqdm` | 4.70.1 | MPL-2.0 AND MIT | embedder, whatsapp-importer |
-| `transformers` | 5.25.0 | Apache-2.0 | embedder |
+| `transformers` | 5.25.1 | Apache-2.0 | embedder |
 | `tree-sitter` | 0.27.0 | MIT | development |
 | `tree-sitter-javascript` | 0.25.0 | MIT | development |
 | `truststore` | 0.10.5 | MIT | embedder |
