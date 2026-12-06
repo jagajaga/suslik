@@ -4,7 +4,10 @@
     instead of graphiti-core's stock Neo4jDriver;
   * a Graphiti given no embedder gets the stack's own (voyage-4-nano), and the cross-encoder slot
     a passthrough, instead of OpenAI's two clients, which refuse to start without OPENAI_API_KEY
-    (graphiti_memgraph/clients.py). The graph has no OpenAI dependency left but extraction's.
+    (graphiti_memgraph/clients.py). The graph has no OpenAI dependency left but extraction's;
+  * a Graphiti given no LLM client (no extraction key) gets one that refuses each extraction call
+    instead of OpenAI's, which refuses to start: graphiti-mcp then runs and searches rather than
+    restarting forever.
 
 Both the MCP server and every feeder construct Graphiti that way, so these lines move all of
 them without touching their code. Every assert below fails the image build when an
@@ -33,6 +36,9 @@ PATCHES = [
     ("            self.cross_encoder = OpenAIRerankerClient()\n",
      "            from graphiti_memgraph.clients import PassthroughReranker\n"
      "            self.cross_encoder = PassthroughReranker()\n"),
+    ("            self.llm_client = OpenAIClient()\n",
+     "            from graphiti_memgraph.clients import NoExtractionClient\n"
+     "            self.llm_client = NoExtractionClient()\n"),
 ]
 # Files (relative to graphiti_core/) holding Neo4j-only constructs, and how many lines each.
 # Kuzu/FalkorDB/Neptune code paths are never taken (provider stays NEO4J).

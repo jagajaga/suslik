@@ -15,7 +15,7 @@ from graphiti_core.models.edges import edge_db_queries as eq
 from graphiti_core.models.nodes import node_db_queries as nq
 
 from graphiti_memgraph import default_driver
-from graphiti_memgraph.clients import DIMENSIONS, PassthroughReranker
+from graphiti_memgraph.clients import DIMENSIONS, ExtractionKeyMissing, NoExtractionClient, PassthroughReranker
 from graphiti_memgraph.driver import MemgraphDriver, ddl, existing_index_keys, stale_vector_indexes
 from graphiti_memgraph.rewrite import UnsupportedQuery, translate
 from graphiti_memgraph.search import MemgraphSearchInterface, oversampled_k, tantivy_query
@@ -252,6 +252,41 @@ def the_graph_starts_with_only_an_anthropic_key():
     assert isinstance(g.cross_encoder, PassthroughReranker), type(g.cross_encoder)
     assert g.embedder.config.embedding_model == "voyage-4-nano" and g.embedder.config.embedding_dim == 1024
     assert str(g.embedder.client.base_url).rstrip("/") == "http://embedder:8000/v1", g.embedder.client.base_url
+
+
+@case
+def the_graph_starts_without_any_extraction_key():
+    """No OPENAI_API_KEY and no LLM client (graphiti-mcp's factory found no key: a local model, or a
+    Claude subscription without OpenAI): graphiti-core's default OpenAI client used to raise "The
+    api_key client option must be set", and graphiti-mcp restarted forever. It starts now, and each
+    extraction call fails at once with the fix, not retried."""
+    from graphiti_core import Graphiti
+    from graphiti_core.prompts.models import Message
+
+    saved = {k: os.environ.pop(k) for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL") if k in os.environ}
+    try:
+        async def build():
+            g = Graphiti("bolt://localhost:1", "u", "p")
+            await asyncio.sleep(0)
+            return g
+        g = asyncio.run(build())
+    finally:
+        os.environ.update(saved)
+    assert isinstance(g.llm_client, NoExtractionClient), type(g.llm_client)
+    calls = []
+    real = g.llm_client._generate_response
+
+    async def counted(*a, **k):
+        calls.append(1)
+        return await real(*a, **k)
+    g.llm_client._generate_response = counted
+    try:
+        asyncio.run(g.llm_client.generate_response([Message(role="user", content="Alex met Sam")]))
+        raised = None
+    except ExtractionKeyMissing as e:
+        raised = str(e)
+    assert raised and "OPENAI_API_KEY" in raised and "searching still works" in raised, raised
+    assert calls == [1], calls                                   # refused once, never retried
 
 
 @case
