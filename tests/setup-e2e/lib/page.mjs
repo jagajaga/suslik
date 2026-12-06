@@ -227,25 +227,48 @@ async function gateReady(page) {
 
 // The AI step: the run's AI choice (`a.aiChoice`, bin/run.mjs E2E_AI_PROVIDER; the page's own
 // default, the Anthropic key, when unset) and that choice's one key field. The pre-release token
-// field exists only on the cloud path (src/prerelease.js; the Linux command reads
-// SUSLIK_FETCH_TOKEN from the shell instead).
+// field exists only on the cloud path of a pre-release build (src/prerelease.js; the Linux command
+// reads SUSLIK_FETCH_TOKEN from the shell instead).
 export const AI_KEY_FIELDS = {
   'anthropic-key': {testid: 'ai-anthropic-key', field: 'anthropicKey', secret: 'anthropic-key'},
   'openai-key': {testid: 'ai-openai-key', field: 'openaiKey', secret: 'openai-key'},
 };
-// The page asks in steps (setup/src/steps.js): step 1 the AI and its key, "step-next", step 2 the name,
-// the time zone and the optional keys.
-async function fillYou(page, a, secrets, {cloud}) {
+
+async function chooseAi(page, a, secrets) {
   const choice = a.aiChoice ?? 'anthropic-key';
   const key = AI_KEY_FIELDS[choice];
   if (!key) throw new Error(`unknown AI choice: ${choice}`);
   await tid(page, `ai-choice-${choice}`).click();
   await setField(page, key.testid, a[key.field], secrets, key.secret);
+}
+
+// Whether the page is a pre-release build, the one kind with a download-token field: what its
+// build-info says (setup/build.mjs), or, on a page without one, whether the field is there. A
+// release build (what users download) has neither the field nor the token in its answers.
+export async function isPrerelease(page) {
+  const said = await page.evaluate(() => {
+    try {
+      return JSON.parse(document.getElementById('build-info')?.textContent ?? 'null')?.prerelease;
+    } catch {
+      return undefined;
+    }
+  });
+  if (typeof said === 'boolean') return said;
+  return (await tid(page, 'prerelease-fetch-token').count()) > 0;
+}
+
+// The page asks in steps (setup/src/steps.js): step 1 the AI and its key, "step-next", step 2 the name,
+// the time zone and the optional keys.
+async function fillYou(page, a, secrets, {cloud, log = () => {}}) {
+  await chooseAi(page, a, secrets);
   await setField(page, 'ai-monthly-limit', a.monthlyLimit, secrets);
   await tid(page, 'step-next').click();
   await setField(page, 'owner-name', a.ownerName, secrets);
   await setField(page, 'owner-tz', a.ownerTz, secrets);
-  if (cloud && a.fetchToken) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
+  if (cloud && a.fetchToken) {
+    if (await isPrerelease(page)) await setField(page, 'prerelease-fetch-token', a.fetchToken, secrets, 'fetch-token');
+    else log('a download token was given, but this page is a release build with no token field: not typed');
+  }
   await fillExtraKeys(page, a.extraKeys ?? {}, secrets);
 }
 
@@ -291,10 +314,10 @@ const noShot = async () => {};
 
 // Hetzner: the answers first (steps 1 and 2), then the token is checked, and only then the region
 // and size appear.
-export async function driveCloud(page, a, secrets, {shot = noShot} = {}) {
+export async function driveCloud(page, a, secrets, {shot = noShot, log} = {}) {
   await gateReady(page);
   await tid(page, 'path-cloud').click();
-  await fillYou(page, a, secrets, {cloud: true});
+  await fillYou(page, a, secrets, {cloud: true, log});
   await tid(page, 'step-next').click();
   await tid(page, 'provider-hetzner').click();
   await setField(page, 'cloud-token', a.hcloudToken, secrets, 'hcloud-token');
@@ -340,6 +363,31 @@ export async function deleteFromFailure(page) {
   await page.getByRole('button', {name: /^Delete suslik-[a-z0-9]{4}$/}).click();
 }
 
+// After the delete: "Start again" leads back to the first step, the AI choice (setup/src/main.js
+// onStartAgain), and the failure panel is gone.
+export async function startAgain(page, {timeoutMs = 30_000} = {}) {
+  await tid(page, 'progress-start-again').click({timeout: timeoutMs});
+  await tid(page, 'ai-choice-anthropic-key').waitFor({state: 'visible', timeout: timeoutMs});
+  await tid(page, 'failure').waitFor({state: 'hidden', timeout: timeoutMs});
+}
+
+// A failure that asks for new answers (status `failed.retry` "answers", a key the provider refused) on
+// the Linux path: "Change answers" brings the AI step back, the new key is typed (the AI choice of `a`
+// and its key), "Send the answers" sends them from a fresh gate, and the page posts the retry. Done
+// once the failure panel is gone.
+export async function changeAnswers(page, a, secrets, {shot = noShot} = {}) {
+  await tid(page, 'failure-change').click();
+  await tid(page, 'answers-resend').waitFor({state: 'visible', timeout: 30_000});
+  await chooseAi(page, a, secrets);
+  await shot('answers-again');
+  await tid(page, 'answers-resend').click();
+  await tid(page, 'failure').waitFor({state: 'hidden', timeout: 120_000});
+}
+
+// The failure panel's buttons: "Try again", "Change answers" (a failure that asks for new answers,
+// Linux) and "Delete server" (cloud).
+export const FAILURE_BUTTONS = ['failure-retry', 'failure-change', 'failure-delete-server'];
+
 async function stepStates(page) {
   return page.locator('[data-testid^="progress-step-"]').evaluateAll((els) =>
     els.map((e) => `${e.getAttribute('data-testid').slice('progress-step-'.length)}=${e.getAttribute('data-state') ?? 'pending'}`));
@@ -357,11 +405,16 @@ export async function awaitOutcome(page, {timeoutMs, logEveryMs = 60_000, pollMs
       // page, the step it stalled in and the page's own log (kind "unanswered"); an older page shows
       // only the panel's message (run 45533359144 waited 30 s for a failure-step that was never there).
       const text = async (id) => ((await tid(page, id).count()) ? ((await tid(page, id).first().textContent()) ?? '') : '');
+      const offers = [];
+      for (const id of FAILURE_BUTTONS) if (await tid(page, id).first().isVisible()) offers.push(id);
       return {
         kind: (await tid(page, 'failure').first().getAttribute('data-kind')) ?? '',
         failedStep: (await text('failure-step')).trim(),
         logTail: await text('failure-log'),
         message: (((await tid(page, 'failure').first().locator('p').count()) ? await tid(page, 'failure').first().locator('p').first().textContent() : '') ?? '').trim(),
+        // all the panel shows (the hint under the message included), and the buttons it offers
+        text: ((await tid(page, 'failure').first().innerText()) ?? '').replace(/\s+/g, ' ').trim(),
+        offers,
       };
     }
     if (onChange) {

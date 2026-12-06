@@ -26,7 +26,9 @@ on:
   workflow_dispatch:
     inputs:
       scenarios:
-        description: Scenarios to run, comma separated
+        # linux-key-refused (opt-in, one more machine): the Linux path with a key the provider refuses,
+        # then "Change answers" with the run's own provider and key, through to done
+        description: "Scenarios to run, comma separated (cloud, linux, cloud-failure; opt-in: linux-key-refused)"
         default: cloud,linux,cloud-failure
       source:
         description: Which setup bytes to test (ref = this commit, published as a pre-release)

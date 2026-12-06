@@ -2,7 +2,10 @@
 // The real end-to-end run of the setup page (what .github/workflows/setup-e2e.yml calls):
 //   node bin/run.mjs --scenarios cloud,linux,cloud-failure --source ref|release [--release-tag vX]
 //        [--page-dir DIR | --page-url URL] [--dry] [--summary FILE]
-// --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build.
+// --dry runs all of it against the fakes (fixtures/), with no network, no gh and no build; with
+// --page-dir, against a page built elsewhere (a pre-release or a release build).
+// Scenarios: cloud, linux and cloud-failure by default; linux-key-refused only when named (one more
+// machine: the Linux path with a key the provider refuses, then "Change answers" and the run's own key).
 // Env: E2E_HCLOUD_TOKEN, E2E_AI_PROVIDER (openai, the default, or anthropic), E2E_OPENAI_API_KEY or
 // E2E_ANTHROPIC_API_KEY (only the chosen provider's is required), E2E_FETCH_TOKEN, E2E_RUN_ID,
 // E2E_COST_CAP_EUR (0.50), E2E_HCLOUD_LOCATION (unset: one of ROTATION, by day), E2E_TIMEOUT_MIN (60),
@@ -31,7 +34,7 @@ import {cleanup, RUN_LABEL} from '../lib/cleanup.mjs';
 import {Secrets} from '../lib/redact.mjs';
 import * as checks from '../lib/checks.mjs';
 import * as connect from '../lib/connect.mjs';
-import {openPage, driveCloud, driveLinux, deleteFromFailure, awaitOutcome, readDone} from '../lib/page.mjs';
+import {openPage, driveCloud, driveLinux, deleteFromFailure, startAgain, changeAnswers, awaitOutcome, readDone} from '../lib/page.mjs';
 import {createVm, diagnose, runSetupCommand, sampleVm, ssh, timings, waitForSsh} from '../lib/linux-vm.mjs';
 import {prepareRef, fetchReleasePage, buildPage, dropRef, defaultExec} from '../lib/release.mjs';
 import {BROWSER_WS, BROWSER_WS_FILE, browserEndpoint, startBrowser} from '../lib/browser.mjs';
@@ -42,7 +45,10 @@ import {probeServer} from '../lib/probe.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(HERE, '../../..');
 const FAKE_PAGE_DIR = path.resolve(HERE, '../fixtures/fake-page');
-const ALL = ['cloud', 'linux', 'cloud-failure'];
+// The default; OPT_IN scenarios run only when --scenarios names them (each costs one more machine).
+export const ALL = ['cloud', 'linux', 'cloud-failure'];
+export const OPT_IN = ['linux-key-refused'];
+const KNOWN = [...ALL, ...OPT_IN];
 
 // Where the run's three servers live, one location a day in turn. Hetzner hands a project the
 // addresses it just released again, and Let's Encrypt issues at most 5 certificates a week for one
@@ -99,7 +105,7 @@ function parseArgs(argv) {
       default: throw new Usage(`unknown argument: ${argv[i]}`);
     }
   }
-  if (!o.scenarios.length || o.scenarios.some((s) => !ALL.includes(s))) throw new Usage(`--scenarios takes a subset of ${ALL.join(',')}`);
+  if (!o.scenarios.length || o.scenarios.some((s) => !KNOWN.includes(s))) throw new Usage(`--scenarios takes a subset of ${KNOWN.join(',')}`);
   if (!['ref', 'release'].includes(o.source)) throw new Usage('--source ref|release is required');
   if (o.pageDir && o.pageUrl) throw new Usage('--page-dir and --page-url are exclusive');
   if (o.pageUrl && o.source === 'ref') throw new Usage('the deployed page cannot carry this commit: --page-url needs --source release');
@@ -109,8 +115,9 @@ function parseArgs(argv) {
 // ---------------------------------------------------------------- preflight
 
 // Before anything is created: the project must be the test project, and the worst case the run
-// could cost (three servers, the whole timeout plus an hour of slack) must fit the cap.
-async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4}) {
+// could cost (a server per scenario, three at least, the whole timeout plus an hour of slack) must
+// fit the cap.
+async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4, servers = 3}) {
   await assertTestProject(client);
   const types = await client.listAll('/server_types', 'server_types');
   const gross = (t) => Number(t.prices?.find((p) => p.location === location)?.price_hourly?.gross);
@@ -127,7 +134,7 @@ async function preflight({client, location, timeoutMin, capEur, linuxMinGb = 4})
   const {pricing} = await client.get('/pricing');
   const ipv4 = Number(pricing?.primary_ips?.find((p) => p.type === 'ipv4')?.prices?.find((p) => p.location === location)?.price_hourly?.gross);
   const hours = Math.ceil(timeoutMin / 60) + 1;
-  const estimate = (serverType) => worstCaseEur({serverType, location, ipv4HourlyEur: ipv4, servers: 3, hours});
+  const estimate = (serverType) => worstCaseEur({serverType, location, ipv4HourlyEur: ipv4, servers: Math.max(3, servers), hours});
   const refType = usable[0];
   enforceCap(estimate(refType), capEur);
   return {types, refType, estimate: (t) => enforceCap(estimate(t), capEur)};
@@ -338,9 +345,9 @@ async function fakeLearnsCode(page, server) {
   });
 }
 
-async function startServerFake(X, {graph, failed, asksAnswers = false, misbehave = {}}) {
+async function startServerFake(X, {graph, failed, asksAnswers = false, misbehave = {}, refuseKeys = []}) {
   const {startFakeServer} = await import('../fixtures/fakes.mjs');
-  const s = await startFakeServer({setupCode: 'pending', result: {graph}, misbehave});
+  const s = await startFakeServer({setupCode: 'pending', result: {graph}, misbehave, refuseKeys});
   s.state.failed = failed ?? null;
   // a Linux server asks the page for its answers (scripts/setup_boot.py); a cloud server has them in cloud-init
   if (asksAnswers) s.state.action = {kind: 'answers'};
@@ -446,7 +453,7 @@ async function scenarioCloud(X, {step, log, shot}) {
   await shot(page, 'start');
   const labelled = labelCreated(X, created);
   labelled.catch(() => {});
-  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets, {shot: (l) => shot(page, l)})), labelled);
+  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, X.answers.cloud, X.secrets, {shot: (l) => shot(page, l), log})), labelled);
   const code = await abortable(opened.getCode(), labelled);
   const address = addressFrom(shownAddress, await abortable(opened.getHost(), labelled));
   try {
@@ -472,11 +479,37 @@ async function scenarioCloud(X, {step, log, shot}) {
     new Set([host, host.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)])));
 }
 
-async function scenarioLinux(X, {step, log, shot}) {
+// The page's own POSTs of answers and retries, by host: a recovery sends them to the one server.
+function setupPosts(context) {
+  const posts = {answers: [], retry: []};
+  context.on('request', (req) => {
+    if (req.method() !== 'POST') return;
+    const u = new URL(req.url());
+    const kind = {'/setup/answers': 'answers', '/setup/retry': 'retry'}[u.pathname];
+    if (kind) posts[kind].push(u.hostname);
+  });
+  return posts;
+}
+
+// A failure the server says needs new answers: the refused key (setup_boot.py KeyRefused, the page's
+// failed.retry "answers"). Its panel offers no bare "Try again", which would only wait.
+const KEY_REFUSED = /\b(anthropic|openai) api key was refused\b/i;
+
+const scenarioLinux = (X, ctx) => linuxPath(X, ctx, {refused: false});
+
+// linux-key-refused: the Linux path first with an Anthropic key Anthropic refuses (whatever
+// E2E_AI_PROVIDER is), then the recovery a person makes: "Change answers", the run's own AI choice
+// and key (E2E_AI_PROVIDER's: with openai the person switches to OpenAI there; a dry run types the
+// fake's accepted key), "Send the answers". The page posts the retry once, the new answers go to the
+// same server, and setup ends done, with the checks every finished server passes.
+const scenarioLinuxKeyRefused = (X, ctx) => linuxPath(X, ctx, {refused: true});
+
+async function linuxPath(X, {step, log, shot}, {refused}) {
   // One key, the chat provider's: the graph extracts with that provider (scripts/installer.py
   // graph_defaults), so it is on unless the VM is below the embedder's memory (off-small-machine).
   const expectGraph = X.pre.refType.memory >= 4 ? 'on' : 'off-small-machine';
-  const server = X.dry ? await startServerFake(X, {graph: expectGraph, asksAnswers: true}) : null;
+  const refuseKeys = refused && !X.knobs.acceptRefusedKey ? [INVALID_ANTHROPIC_KEY] : [];
+  const server = X.dry ? await startServerFake(X, {graph: expectGraph, asksAnswers: true, refuseKeys}) : null;
   const keyDir = await mkdtemp(path.join(X.tmp, 'key-'));
   const keyPath = path.join(keyDir, 'id_ed25519');
   let publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE2eDryRunKeyNotUsedAnywhere e2e-dry';
@@ -484,7 +517,7 @@ async function scenarioLinux(X, {step, log, shot}) {
     await promisify(execFile)('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'suslik-e2e'], {env: baseEnv()});
     publicKey = (await readFile(`${keyPath}.pub`, 'utf8')).trim();
   }
-  const vm = await step('create-vm', () => createVm(X.client, {runId: X.runId, sshPublicKey: publicKey, location: X.location, serverType: X.pre.refType.name}));
+  const vm = await step('create-vm', () => createVm(X.client, {runId: X.runId, sshPublicKey: publicKey, location: X.location, serverType: X.pre.refType.name, suffix: refused ? '-refused' : ''}));
   X.vms.push(vm.id);
   hideAddress(X, vm.ipv4);
   let sampler = null;
@@ -495,6 +528,7 @@ async function scenarioLinux(X, {step, log, shot}) {
     const simulatedSha = createHash('sha256').update(simulatedSetup).digest('hex');
     const opened = await step('open-page', () => openFor(X, server, {checksum: simulatedSha}));
     const {page, destinations, statusResult} = opened;
+    const posts = setupPosts(page.context());
     await shot(page, 'start');
     let ranSha = null;
     let printed = null;
@@ -512,19 +546,39 @@ async function scenarioLinux(X, {step, log, shot}) {
       printed = r.address;
       return r.address;
     };
-    const driven = await step('drive-linux', () => driveLinux(page, X.answers.linux, X.secrets, {runCommand, shot: (l) => shot(page, l)}));
+    const {openaiKey, ...noOpenai} = X.answers.linux;
+    const first = refused ? {...noOpenai, aiChoice: 'anthropic-key', anthropicKey: INVALID_ANTHROPIC_KEY} : X.answers.linux;
+    const driven = await step('drive-linux', () => driveLinux(page, first, X.secrets, {runCommand, shot: (l) => shot(page, l)}));
     if (driven.checksum !== ranSha) throw new ScenarioFailed('linux-checksum', 'the checksum on the page is not the SHA-256 of the setup.sh that ran');
     const address = addressFrom(driven.shownAddress, printed ? hostOf(printed) : null);
     const during = duringChecks(X, {page, base: server ? server.url : address, code: driven.setupCode, plain: server ? `${server.url}/plain/setup/status` : null, step});
     during.catch(() => {});
     const onChange = (states) => shot(page, progressLabel(states));
-    const outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})}));
+    let outcome = await step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})}));
+    if (refused) {
+      await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
+      if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
+      log(`failure panel: ${outcome.kind || 'step'} at ${outcome.failedStep || 'no step'}: ${outcome.message}`);
+      if (!/\banthropic api key was refused\b/i.test(outcome.text)) throw new ScenarioFailed('failure-names-key', `the failure panel does not say the Anthropic API key was refused: ${outcome.message}`);
+      if (outcome.offers.includes('failure-retry')) throw new ScenarioFailed('no-bare-retry', 'the refused key\'s panel offers "Try again", which would only wait for answers');
+      if (!outcome.offers.includes('failure-change')) throw new ScenarioFailed('change-answers', `the refused key's panel offers no "Change answers" (it offers ${outcome.offers.join(', ') || 'nothing'})`);
+      await step('change-answers', () => changeAnswers(page, X.answers.linux, X.secrets, {shot: (l) => shot(page, l)}));
+      outcome = await step('await-outcome-again', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})}));
+    }
     if (outcome !== 'done') {
       await shot(page, 'failure');
       throw new ScenarioFailed('setup-failed', `setup failed${outcome.failedStep ? ` at step ${outcome.failedStep}` : ''}: ${outcome.message}`);
     }
+    if (refused) {
+      // one retry, and both answers to the one server the command set up
+      if (posts.retry.length !== 1) throw new ScenarioFailed('one-retry', `the page posted ${posts.retry.length} retries, expected 1`);
+      if (posts.answers.length !== 2) throw new ScenarioFailed('answers-twice', `the page posted its answers ${posts.answers.length} times, expected 2`);
+      const hosts = new Set([...posts.answers, ...posts.retry]);
+      if (hosts.size !== 1 || !hosts.has(hostOf(printed))) throw new ScenarioFailed('same-server', 'the new answers or the retry went to another server than the one set up');
+    }
     await during;
-    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot, connections: 'connector'});
+    // the recovery's checks are the cheap ones: no connector (the linux scenario has it)
+    const d = await finishedChecks(X, {page, statusResult, code: driven.setupCode, expectGraph, log, step, shot, connections: refused ? false : 'connector'});
     if (!X.dry) {
       // where the time went: the setup steps, the install's commands, the assistant's first turns
       const text = await timings({ip: vm.ipv4, keyPath}).catch((t) => `timings failed: ${t?.name ?? 'error'}`);
@@ -532,7 +586,7 @@ async function scenarioLinux(X, {step, log, shot}) {
     }
     const lhost = hostOf(address);
     assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
-    if (!X.dry) {
+    if (!X.dry && !refused) {
       await step('extra-key', () => assertExtraKeys(X, opened.carriers, d.result,
         new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)])));
       await step('extra-key-on-server', () => assertExtraKeysOnVm(X, {ip: vm.ipv4, keyPath}));
@@ -554,8 +608,10 @@ async function scenarioLinux(X, {step, log, shot}) {
 }
 
 async function scenarioCloudFailure(X, {step, log, shot}) {
+  const {refusedKeyFailure} = X.dry ? await import('../fixtures/fakes.mjs') : {};
   const server = X.dry
-    ? await startServerFake(X, {graph: 'on', failed: X.knobs.failureReachesDone ? null : {step: 'assistant', message: 'the Anthropic key was refused', log_tail: 'assistant: key rejected (invalid x-api-key)'}})
+    // what the real server says (scripts/setup_boot.py, stack/setup/status.py): a retry asks for answers
+    ? await startServerFake(X, {graph: 'on', failed: X.knobs.failureReachesDone ? null : {...refusedKeyFailure(`ANTHROPIC_API_KEY=${INVALID_ANTHROPIC_KEY}`, INVALID_ANTHROPIC_KEY), ...X.knobs.cloudFailure}})
     : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations} = opened;
@@ -568,7 +624,7 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   labelled.catch(() => {});
   // whatever E2E_AI_PROVIDER is: an Anthropic key that Anthropic refuses, so the run needs no second real key
   const invalid = {...noOpenai, aiChoice: 'anthropic-key', anthropicKey: INVALID_ANTHROPIC_KEY};
-  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, invalid, X.secrets, {shot: (l) => shot(page, l)})), labelled);
+  const {shownAddress} = await abortable(step('create-server', () => driveCloud(page, invalid, X.secrets, {shot: (l) => shot(page, l), log})), labelled);
   const onChange = (states) => shot(page, progressLabel(states));
   const outcome = await abortable(step('await-outcome', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
   const address = addressFrom(shownAddress, await abortable(opened.getHost(), labelled));
@@ -581,6 +637,14 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   if (!outcome.failedStep || !outcome.logTail.trim()) {
     if (!X.dry) for (const line of await probeServer(address).catch(() => ['probe: failed'])) log(line);
     throw new ScenarioFailed('failure-panel', `the failure panel has no step or no log tail: ${outcome.message}`);
+  }
+  // The refused key: the server took its answers with the create, and a retry would only ask for them
+  // again, so the panel offers no "Try again" and says to delete the server and make it again.
+  if (KEY_REFUSED.test(outcome.text)) {
+    if (outcome.offers.includes('failure-retry')) throw new ScenarioFailed('no-bare-retry', 'the refused key\'s panel offers "Try again", which would only wait for answers');
+    if (!/delete this server, then create it again/i.test(outcome.text)) throw new ScenarioFailed('failure-hint', 'the refused key\'s panel does not say to delete the server and create it again');
+  } else {
+    log(`not the refused key (${outcome.kind || 'step'}): "Try again" is ${outcome.offers.includes('failure-retry') ? '' : 'not '}offered`);
   }
   const id = await labelled;
   await step('delete-server', async () => {
@@ -598,11 +662,14 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
     }
   });
   await shot(page, 'failure-server-deleted');
+  // "Start again": a new server from the first step, the AI choice
+  await step('start-again', () => startAgain(page, X.dry ? {timeoutMs: 5000} : {}));
+  await shot(page, 'start-again');
   const host = hostOf(address);
   assertDestinations(destinations, new Set(['api.hetzner.cloud', host, host.replace(/\.sslip\.io$/, '.nip.io')]));
 }
 
-const SCENARIOS = {cloud: scenarioCloud, linux: scenarioLinux, 'cloud-failure': scenarioCloudFailure};
+const SCENARIOS = {cloud: scenarioCloud, linux: scenarioLinux, 'cloud-failure': scenarioCloudFailure, 'linux-key-refused': scenarioLinuxKeyRefused};
 
 async function runScenario(X, name) {
   const started = Date.now();
@@ -828,7 +895,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
 
   try {
     try {
-      X.pre = await preflight({client, location, timeoutMin, capEur, linuxMinGb: Number(get('E2E_LINUX_MIN_GB', '4'))});
+      X.pre = await preflight({client, location, timeoutMin, capEur, linuxMinGb: Number(get('E2E_LINUX_MIN_GB', '4')), servers: o.scenarios.length});
     } catch (e) {
       err(`preflight: ${e.name}: ${e.message}`);
       aborted ??= phase;

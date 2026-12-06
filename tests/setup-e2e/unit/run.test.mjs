@@ -291,7 +291,7 @@ test('a dry run screenshots every state, and no screenshot shows a registered se
     return add(name, value);
   };
   let shots;
-  const {code, log} = await dry([], {secrets, onDry: (f) => { shots = f.shots; }});
+  const {code, log} = await dry(['--scenarios', 'cloud,linux,cloud-failure,linux-key-refused'], {secrets, onDry: (f) => { shots = f.shots; }});
   assert.equal(code, 0, log);
   // Progress shots are sampled: awaitOutcome shoots a step state it happens to see on a poll. The
   // fake Linux server's first answer (all steps done, asking for the answers) is on screen for one of
@@ -307,9 +307,12 @@ test('a dry run screenshots every state, and no screenshot shows a registered se
   };
   assert.deepEqual(fixed('cloud', 'server-created', 'done'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'done', 'pairing-landing']);
   assert.deepEqual(fixed('linux', 'linux-server', 'done'), ['start', 'ai-and-you', 'linux-command', 'linux-server', 'done', 'pairing-landing']);
-  assert.deepEqual(fixed('cloud-failure', 'server-created', 'failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted']);
+  assert.deepEqual(fixed('cloud-failure', 'server-created', 'failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted', 'start-again']);
+  // the recovery: the panel, the AI step again with the new key typed (masked), then done
+  const refused = labels('linux-key-refused').filter((l) => !l.startsWith('progress-'));
+  assert.deepEqual(refused, ['start', 'ai-and-you', 'linux-command', 'linux-server', 'failure', 'answers-again', 'done', 'pairing-landing']);
   const names = new Set(values.map((v) => v.name));
-  for (const n of ['setup-code', 'pair-code', 'owner-password', 'owner-totp-secret', 'hcloud-token', 'anthropic-key', 'fetch-token']) assert.ok(names.has(n), n);
+  for (const n of ['setup-code', 'pair-code', 'owner-password', 'owner-totp-secret', 'hcloud-token', 'anthropic-key', 'openai-key', 'invalid-anthropic-key', 'fetch-token']) assert.ok(names.has(n), n);
   for (const r of shots.record) {
     for (const {name, value} of values) assert.ok(!r.shown.includes(value), `${r.scenario}/${r.label} shows the ${name}`);
     assert.ok(!/203\.0\.113\.|203-0-113-/.test(r.shown), `${r.scenario}/${r.label} shows the server's address`);
@@ -602,4 +605,72 @@ test('addressFrom: the server is reached by its prefixed name, for the address o
   assert.throws(() => addressFrom('203.0.113.7', 'k7m2qx-203-0-113-8.sslip.io'), fails('server-address'));
   assert.throws(() => addressFrom('203.0.113.7', 'k7m2qx-203-0-113-7.sslip.io.evil.example'), fails('server-name'));
   assert.throws(() => addressFrom('no address', 'k7m2qx-203-0-113-7.sslip.io'), fails('server-address'));
+});
+
+// ---- a release page; the refused key's recovery
+
+// A release build has no download-token field (the dry run always has a token): cloud and
+// cloud-failure pass, and the run says the token was not typed.
+test('a dry run of a release page passes cloud and cloud-failure, and says the token went untyped', {skip, timeout: 120_000}, async () => {
+  const {code, log, summary} = await dry(['--scenarios', 'cloud,cloud-failure'], {dryKnobs: {pageInit: {release: true}}});
+  assert.equal(code, 0, log);
+  for (const s of Object.values(summary.scenarios)) assert.equal(s.status, 'pass');
+  for (const n of ['cloud', 'cloud-failure']) assert.match(log, new RegExp(`\\[${n}\\] a download token was given, but this page is a release build with no token field: not typed`));
+});
+
+test('linux-key-refused is opt-in: a run without --scenarios runs the other three', {skip, timeout: 120_000}, async () => {
+  const {ALL, OPT_IN} = await import('../bin/run.mjs');
+  assert.deepEqual(ALL, ['cloud', 'linux', 'cloud-failure']);
+  assert.deepEqual(OPT_IN, ['linux-key-refused']);
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'run-test-'));
+  try {
+    const code = await main(['--source', 'ref', '--dry', '--summary', path.join(dir, 'summary.json')], {env: {E2E_RUN_ID: 'test-1', E2E_TIMEOUT_MIN: '1'}, stdout: () => {}, stderr: () => {}});
+    assert.equal(code, 0);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(path.join(dir, 'summary.json'), 'utf8')).scenarios), ALL);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+// The Linux path with the refused key, then "Change answers" and the run's own provider and key: the
+// fake server got the invalid key first and the run's key second, one retry between, and setup ended
+// done with the checks of a finished server.
+for (const [name, want] of [['openai', 'OPENAI_API_KEY=sk-e2e-dry-openai-'], ['anthropic', 'ANTHROPIC_API_KEY=sk-ant-e2e-dry-key-']]) {
+  test(`linux-key-refused (E2E_AI_PROVIDER=${name}): the new key goes to the same server after one retry, and setup is done`, {skip, timeout: 120_000}, async () => {
+    const {code, log, summary, fakes} = await dry(['--scenarios', 'linux-key-refused'], {env: {E2E_AI_PROVIDER: name}});
+    assert.equal(code, 0, log);
+    const r = summary.scenarios['linux-key-refused'];
+    assert.equal(r.status, 'pass');
+    for (const n of ['change-answers', 'await-outcome-again', 'pair-devices', 'owner-login']) assert.ok(n in r.steps, n);
+    assert.match(log, /\[linux-key-refused\] failure panel: step at install: the Anthropic API key was refused/);
+    const [server] = fakes.servers;
+    assert.equal(server.state.retries, 1);
+    assert.equal(server.state.answersPosted.length, 2);
+    assert.ok(server.state.answersPosted[0].includes('ANTHROPIC_API_KEY=sk-ant-e2e-invalid-key-'));
+    assert.ok(server.state.answersPosted[1].includes(`AI_PROVIDER=${AI_PROVIDERS[name].choice}\n`));
+    assert.ok(server.state.answersPosted[1].includes(want));
+    assert.ok(!server.state.answersPosted[1].includes('invalid-key'));
+    assert.equal(fakes.hetzner.state.servers.size, 0);
+  });
+}
+
+test('linux-key-refused fails when the refused key reaches done', {skip, timeout: 120_000}, async () => {
+  const {code, summary} = await dry(['--scenarios', 'linux-key-refused'], {dryKnobs: {acceptRefusedKey: true}});
+  assert.equal(code, 1);
+  assert.equal(summary.scenarios['linux-key-refused'].failedCheck, 'reached-done-with-invalid-key');
+});
+
+// cloud-failure: the refused key's panel offers no "Try again" (the server's failure says retry
+// "answers"), and after the delete "Start again" leads back to the AI step.
+test('cloud-failure fails when the refused key\'s panel offers "Try again"', {skip, timeout: 120_000}, async () => {
+  const {code, summary} = await dry(['--scenarios', 'cloud-failure'], {dryKnobs: {cloudFailure: {retry: undefined}}});
+  assert.equal(code, 1);
+  assert.equal(summary.scenarios['cloud-failure'].failedCheck, 'no-bare-retry');
+});
+
+test('cloud-failure fails when "Start again" does not lead back to the AI step', {skip, timeout: 120_000}, async () => {
+  const {code, summary, fakes} = await dry(['--scenarios', 'cloud-failure'], {dryKnobs: {pageInit: {noStartAgain: true}}});
+  assert.equal(code, 1);
+  assert.equal(summary.scenarios['cloud-failure'].failedCheck, 'start-again');
+  assert.equal(fakes.hetzner.state.servers.size, 0);
 });

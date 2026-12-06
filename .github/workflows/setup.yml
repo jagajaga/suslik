@@ -171,7 +171,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
-      - name: The e2e harness drives a pre-release build of this page
+      - name: The e2e harness drives a pre-release and a release build of this page
         timeout-minutes: 8
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
@@ -182,8 +182,16 @@ jobs:
           node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0-harness --prerelease \
             --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
             --setup-url https://api.github.com/repos/jagajaga/suslik/releases/assets/1 --out "$page/index.html"
-          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure \
+          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure,linux-key-refused \
             --page-dir "$page" --summary "$RUNNER_TEMP/harness-summary.json"
+          # a release build (what users download) has no download-token field
+          rel="$RUNNER_TEMP/harness-release-page"
+          mkdir -p "$rel"
+          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0 \
+            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+            --setup-url https://github.com/jagajaga/suslik/releases/download/v0.0.0/setup.sh --out "$rel/index.html"
+          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,cloud-failure,linux-key-refused \
+            --page-dir "$rel" --summary "$RUNNER_TEMP/harness-release-summary.json"
 
   # Playwright against the built page (setup/e2e, with its own package.json), in the three engines. It needs
   # only the gate's module (the page job's checks are its own), so it starts with the page job. One job: the

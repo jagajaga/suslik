@@ -7,8 +7,10 @@
 // rtc (a peer connection with a STUN server), frameRtc (the same, taken from a fresh same-origin
 // document: blank, srcdoc, nested or popup), webTransport (URL), pollMs, silentPanel (the real
 // page's panel for a server that stopped answering, at once: the step it stalled in and the page's
-// own log). The real page replaces this
-// file; the driver stays.
+// own log), release (a release build: build-info says prerelease false and there is no download-token
+// field), noBuildInfo (no build-info at all: the driver goes by the field), noStartAgain ("Start
+// again" after a delete leads nowhere). The real page replaces
+// this file; the driver stays.
 (() => {
   const opts = window.__FAKE_OPTS || {};
   const $ = (id) => document.querySelector(`[data-testid="${id}"]`);
@@ -75,12 +77,17 @@
   let base = '';
 
   if (opts.size) $('cloud-size').value = opts.size;
+  if (opts.release) {
+    $('prerelease-fetch-token').remove();
+    document.getElementById('build-info').textContent = JSON.stringify({release: 'v0.0.0-fake', prerelease: false});
+  }
+  if (opts.noBuildInfo) document.getElementById('build-info').remove();
 
   // ---- paths (the real page marks <html data-gate="ready"> once its gate runs)
   document.documentElement.setAttribute('data-gate', 'ready');
   // The answers come first (the AI, then about you, each step ending in "step-next"), then the server.
   let path = null;
-  $('path-cloud').onclick = () => { path = 'cloud'; show(section('you'), true); show($('prerelease-fetch-token'), true); };
+  $('path-cloud').onclick = () => { path = 'cloud'; show(section('you'), true); if ($('prerelease-fetch-token')) show($('prerelease-fetch-token'), true); };
   $('step-next').onclick = () => { if (path === 'cloud') show(section('cloud'), true); };
   $('cloud-check').onclick = () => { show(section('cloud-ready'), true); };
   $('path-linux').onclick = () => { path = 'linux'; show(section('you'), true); show($('linux-continue'), true); };
@@ -119,6 +126,7 @@
   // ---- cloud
   $('cloud-create').onclick = async () => {
     token = $('cloud-token').value;
+    show(section('you'), false); // the answers are given: the real page shows the progress alone
     const name = 'suslik-' + [...crypto.getRandomValues(new Uint8Array(4))].map((n) => 'abcdefghijklmnopqrstuvwxyz0123456789'[n % 36]).join('');
     const userData = `#cloud-config\nwrite_files:\n- path: /etc/suslik/answers.env\n  permissions: '0600'\n  content: |\n${answersText().split('\n').map((l) => '    ' + l).join('\n')}\nruncmd:\n- sh setup.sh ${setupCode}\n`;
     const res = await fetch('https://api.hetzner.cloud/v1/servers', {
@@ -142,6 +150,19 @@
   };
   document.getElementById('failure-confirm').onclick = async () => {
     await fetch(`https://api.hetzner.cloud/v1/servers/${serverId}`, {method: 'DELETE', headers: {authorization: `Bearer ${token}`}});
+    // the server is gone: no more polls, and "Start again" leads to a new one from the AI step
+    base = null;
+    show($('failure'), false);
+    show(section('deleted'), true);
+  };
+  $('progress-start-again').onclick = () => {
+    if (opts.noStartAgain) return; // a page whose "Start again" leads nowhere
+    show(section('deleted'), false);
+    for (const id of ['cloud', 'cloud-ready', 'linux']) show(section(id), false);
+    show($('server-address'), false);
+    document.getElementById('steps').replaceChildren();
+    serverId = null;
+    show(section('you'), true);
   };
 
   // ---- linux
@@ -163,6 +184,8 @@
   // ---- status
   const post = (path, body, type) => fetch(`${base}${path}`, {method: 'POST', headers: {'x-setup-code': setupCode, 'content-type': type}, body});
   let answered = false;
+  // a status asked before "Send the answers" posted the retry is not drawn (it still says failed)
+  let epoch = 0;
   async function poll() {
     const mine = base;
     if (opts.silentPanel) {
@@ -179,12 +202,14 @@
     }
     while (mine === base) {
       let j = null;
+      const asked = epoch;
       try {
         const r = await fetch(`${base}/setup/status`, {headers: {'x-setup-code': setupCode}});
         if (r.status === 410) return;
         if (r.ok) j = await r.json();
       } catch { /* not answering yet */ }
-      if (j && render(j)) return;
+      if (mine !== base) return;
+      if (j && asked === epoch && render(j)) return;
       await new Promise((r) => setTimeout(r, opts.pollMs ?? 300));
     }
   }
@@ -206,6 +231,13 @@
       $('failure-step').textContent = j.failed.step;
       document.getElementById('failure-message').textContent = j.failed.message ?? '';
       $('failure-log').textContent = j.failed.log_tail;
+      // the server asks for new answers on a retry (setup/src/progress.js): no bare "Try again";
+      // the Linux path changes them, a cloud server is deleted and made again
+      const asks = j.failed.retry === 'answers';
+      show($('failure-retry'), !asks);
+      show($('failure-change'), asks && path === 'linux');
+      show($('failure-delete-server'), path === 'cloud'); // a machine of the user's own is not the page's to delete
+      show(document.getElementById('failure-hint'), asks && path === 'cloud');
     }
     const a = j.action;
     show(section('signin'), a?.kind === 'sign-in');
@@ -226,6 +258,16 @@
 
   $('signin-send').onclick = () => post('/setup/signin', JSON.stringify({code: $('signin-paste').value}), 'application/json');
   $('failure-retry').onclick = () => post('/setup/retry', '', 'text/plain');
+  // "Change answers": the AI step again; "Send the answers" posts the retry once, and the server's next
+  // ask for answers gets the new ones (the real page does it from a fresh gate)
+  $('failure-change').onclick = () => { show(section('you'), true); show(section('again'), true); };
+  $('answers-resend').onclick = async () => {
+    show(section('again'), false);
+    await post('/setup/retry', '', 'text/plain');
+    epoch += 1;
+    answered = false;
+    show($('failure'), false);
+  };
 
   function renderDone(r) {
     show($('done'), true);

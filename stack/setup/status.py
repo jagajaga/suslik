@@ -120,9 +120,12 @@ class SetupDir:
         finally:
             os.close(fd)
 
-    def fail(self, step: str, message: str, log_text: str) -> None:
+    def fail(self, step: str, message: str, log_text: str, asks_answers: bool = False) -> None:
+        """`asks_answers`: a retry discards the answers and asks the page for them again (a key the
+        provider refused, answers the installer rejected), so the page asks the person first."""
         self._write_atomic("fail.message", sentence(message.splitlines()[0]) if message else "")
         self._write_atomic("fail.log", log_text)
+        self._write_atomic("fail.retry", "answers" if asks_answers else "")
         self.mark(step, "failed")
 
     def set_action(self, action: dict | None) -> None:
@@ -276,7 +279,10 @@ class SetupDir:
             return None
         log = (self._read("fail.log", "") or "")[-LOG_BYTES:]
         message = (self._read("fail.message", "") or "").strip()
-        return {"step": bad, "message": message, "log_tail": "\n".join(log.rstrip("\n").split("\n")[-LOG_LINES:]) if log else ""}
+        out = {"step": bad, "message": message, "log_tail": "\n".join(log.rstrip("\n").split("\n")[-LOG_LINES:]) if log else ""}
+        if (self._read("fail.retry", "") or "").strip() == "answers":
+            out["retry"] = "answers"      # a retry asks for the answers again: the page has the person change them
+        return out
 
     def _json(self, name: str):
         text = self._read(name)

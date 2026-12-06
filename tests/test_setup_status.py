@@ -82,6 +82,14 @@ def test_a_failure_carries_the_last_40_lines(setup, url):
     assert {s["id"]: s for s in d["steps"]}["install"]["state"] == "failed"
 
 
+def test_a_failure_whose_retry_asks_for_the_answers_says_so(setup, url):
+    # the page then asks the person for new answers (a refused key) instead of offering a bare retry
+    setup.fail("install", "the Anthropic API key was refused (HTTP 401): check it and enter it again", "log", asks_answers=True)
+    assert json.loads(get(url)[1])["failed"]["retry"] == "answers"
+    setup.fail("install", "getting the images failed (exit 1)", "log")          # the next failure is a plain one
+    assert "retry" not in json.loads(get(url)[1])["failed"]
+
+
 # The page shows the message on its own line, as a sentence: a capital first letter, the rest word for word.
 @pytest.mark.parametrize("given, shown", [
     ("the Anthropic API key was refused (HTTP 401): check it and enter it again",

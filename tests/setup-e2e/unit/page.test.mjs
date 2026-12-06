@@ -8,7 +8,8 @@ import http from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {startFakeServer, startFakeHetzner} from '../fixtures/fakes.mjs';
 import {Secrets} from '../lib/redact.mjs';
-import {PAGE_ORIGIN, PAGE_URL, isOwnRequest, openPage, drawBackground, driveCloud, driveLinux, awaitOutcome, readDone} from '../lib/page.mjs';
+import {PAGE_ORIGIN, PAGE_URL, isOwnRequest, openPage, drawBackground, driveCloud, driveLinux, awaitOutcome, readDone,
+  isPrerelease, deleteFromFailure, startAgain, changeAnswers} from '../lib/page.mjs';
 
 const DIR = fileURLToPath(new URL('../fixtures/fake-page/', import.meta.url));
 const required = process.env.E2E_REQUIRE_BROWSER === '1';
@@ -44,6 +45,7 @@ async function withRun(opts, fn) {
   try {
     server.state.setupCode = await opened.page.evaluate(() => window.__setupCode);
     server.state.failed = opts.failed ?? null;
+    server.state.refuseKeys = opts.refuseKeys ?? [];
     return await fn({...opened, server, hetzner});
   } finally {
     await opened.page.context().close();
@@ -134,7 +136,8 @@ test('a failure without a step (the server stopped answering) is an outcome too,
   });
   const started = Date.now();
   const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
-  assert.deepEqual(out, {kind: '', failedStep: '', logTail: '', message: 'The server has not answered for 20 minutes.'});
+  assert.deepEqual(out, {kind: '', failedStep: '', logTail: '', message: 'The server has not answered for 20 minutes.',
+    text: 'The server has not answered for 20 minutes. Try again Delete server', offers: ['failure-retry', 'failure-delete-server']});
   assert.ok(Date.now() - started < 5000, 'it waited for a step that is not there');
 }));
 
@@ -297,3 +300,86 @@ test('the background holds still while the run drives the page and draws one fra
     assert.equal(await page.evaluate(() => window.__frames), 1, 'and held again after it');
   });
 });
+
+// A release build (what users download) has no pre-release download-token field: a run given a token
+// types it only into a pre-release build, and says when the page has no field for it. The page says
+// which it is in its build-info; a page without build-info is judged by the field itself.
+const FETCH_TOKEN = 'e2e-test-fetch-token-0123456789';
+for (const [name, init, typed] of [
+  ['a pre-release build', {}, true],
+  ['a release build', {release: true}, false],
+  ['a pre-release page without build-info', {noBuildInfo: true}, true],
+  ['a release page without build-info', {noBuildInfo: true, release: true}, false],
+]) {
+  test(`the download token on ${name}: ${typed ? 'typed into its field' : 'not typed, and the run says so'}`, {skip, timeout: 60_000}, () => withRun({init}, async ({page, hetzner}) => {
+    const lines = [];
+    await driveCloud(page, {...answers, fetchToken: FETCH_TOKEN}, new Secrets(), {log: (l) => lines.push(l)});
+    assert.equal(await isPrerelease(page), typed);
+    const field = page.getByTestId('prerelease-fetch-token');
+    if (typed) {
+      assert.equal(await field.inputValue(), FETCH_TOKEN);
+      assert.deepEqual(lines, []);
+    } else {
+      assert.equal(await field.count(), 0);
+      assert.deepEqual(lines, ['a download token was given, but this page is a release build with no token field: not typed']);
+    }
+    assert.equal(await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9}), 'done');
+    assert.equal(hetzner.state.calls.filter((c) => c.method === 'POST' && c.path === '/servers').length, 1);
+  }));
+}
+
+const INVALID = 'sk-ant-test-refused-000000000000000000';
+const refusedMessage = /the Anthropic API key was refused \(HTTP 401\)/;
+
+// The refused key on the Linux path: no "Try again", "Change answers" instead; the new key goes to the
+// same server after one retry, and setup ends done.
+test('a refused key on Linux: Change answers sends the new key to the same server, after one retry', {skip}, () => withRun({refuseKeys: [INVALID]}, async ({page, server}) => {
+  server.state.action = {kind: 'answers'};
+  const secrets = new Secrets();
+  await driveLinux(page, {...answers, anthropicKey: INVALID}, secrets, {runCommand: async () => SERVER_URL});
+  const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
+  assert.equal(out.failedStep, 'install');
+  assert.match(out.message, refusedMessage);
+  assert.deepEqual(out.offers, ['failure-change']);
+  await changeAnswers(page, answers, secrets);
+  assert.equal(await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9}), 'done');
+  assert.equal(server.state.retries, 1);
+  assert.equal(server.state.answersPosted.length, 2);
+  assert.ok(server.state.answersPosted[0].includes(`ANTHROPIC_API_KEY=${INVALID}\n`));
+  assert.ok(server.state.answersPosted[1].includes(`ANTHROPIC_API_KEY=${answers.anthropicKey}\n`));
+  assert.ok(server.state.calls.every((c) => c.headers['x-setup-code'] === server.state.setupCode));
+}));
+
+// The same refused key sent again is refused again: the panel comes back, setup is not done.
+test('a refused key sent again is refused again', {skip}, () => withRun({refuseKeys: [INVALID]}, async ({page, server}) => {
+  server.state.action = {kind: 'answers'};
+  const secrets = new Secrets();
+  const invalid = {...answers, anthropicKey: INVALID};
+  await driveLinux(page, invalid, secrets, {runCommand: async () => SERVER_URL});
+  await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
+  await changeAnswers(page, invalid, secrets);
+  const again = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
+  assert.notEqual(again, 'done');
+  assert.match(again.message, refusedMessage);
+  assert.equal(server.state.retries, 1);
+}));
+
+// The refused key on a cloud server: no "Try again", the hint to delete it and make it again; after the
+// delete, "Start again" leads back to the AI choice. A page whose "Start again" leads nowhere fails.
+for (const [name, init, ok] of [['leads back to the AI step', {}, true], ['leading nowhere fails', {noStartAgain: true}, false]]) {
+  test(`a refused key on a cloud server: delete, then Start again ${name}`, {skip, timeout: 60_000}, () => withRun({init, failed: {step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers'}}, async ({page, hetzner}) => {
+    await driveCloud(page, {...answers, anthropicKey: INVALID}, new Secrets());
+    const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
+    assert.match(out.message, refusedMessage);
+    assert.deepEqual(out.offers, ['failure-delete-server']);
+    assert.match(out.text, /Delete this server, then create it again with the right answers\./);
+    await deleteFromFailure(page);
+    if (ok) {
+      await startAgain(page, {timeoutMs: 5000});
+      assert.ok(await page.getByTestId('ai-choice-anthropic-key').isVisible());
+    } else {
+      await assert.rejects(startAgain(page, {timeoutMs: 2000}), /Timeout/);
+    }
+    assert.equal(hetzner.state.deletes.length, 1);
+  }));
+}

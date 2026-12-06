@@ -869,14 +869,14 @@ class Boot:
 
     # -- the run ----------------------------------------------------------------------------
 
-    def _fail(self, step: str, error: Exception) -> None:
+    def _fail(self, step: str, error: Exception, asks_answers: bool = False) -> None:
         message = redact(str(error).splitlines()[0] if str(error) else type(error).__name__, self.secrets)
         try:
             with open(self._log_path(step), encoding="utf-8", errors="replace") as f:
                 tail = f.read().splitlines()[-TAIL_LINES:]
         except FileNotFoundError:
             tail = []
-        self.setup.fail(step, message, redact("\n".join(tail), self.secrets))
+        self.setup.fail(step, message, redact("\n".join(tail), self.secrets), asks_answers)
         try:
             self._keep_serving()
         except Exception as e:
@@ -893,11 +893,11 @@ class Boot:
                     self._hand_back()
                 getattr(self, name)()
             except Exception as e:      # any step failure becomes a message on the page
-                self._fail(name, e)
                 # Answers the installer rejected, a provider the sign-in refuses outright, or an API key the
                 # provider refuses, fail the same way on every retry: the retry discards them and asks the
-                # page again, from the install (R17).
+                # page again, from the install (R17). The status says so, and the page asks for new ones.
                 ask_again = self.answers_rejected or isinstance(e, (SigninRefused, KeyRefused))
+                self._fail(name, e, ask_again)
                 if not self._wait_for_retry():
                     return
                 if ask_again:

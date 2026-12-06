@@ -9,11 +9,12 @@ import {baseEnv} from './env.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function createVm(client, {runId, sshPublicKey, location, serverType}) {
+// `suffix` tells apart two VMs of one run (names are unique in a project).
+export async function createVm(client, {runId, sshPublicKey, location, serverType, suffix = ''}) {
   const labels = {[RUN_LABEL]: runId};
-  const {ssh_key: key} = await client.post('/ssh_keys', {name: `suslik-e2e-${runId}`, public_key: sshPublicKey, labels});
+  const {ssh_key: key} = await client.post('/ssh_keys', {name: `suslik-e2e-${runId}${suffix}`, public_key: sshPublicKey, labels});
   const {server} = await client.post('/servers', {
-    name: `suslik-e2e-vm-${runId}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+    name: `suslik-e2e-vm-${runId}${suffix}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
     server_type: serverType, location, image: 'ubuntu-24.04', ssh_keys: [key.id], labels, start_after_create: true,
   });
   return {id: server.id, ipv4: server.public_net.ipv4.ip};

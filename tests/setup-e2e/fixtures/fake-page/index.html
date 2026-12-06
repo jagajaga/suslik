@@ -5,6 +5,8 @@
 <meta charset="utf-8">
 <title>Suslik setup (fake page for the harness)</title>
 <meta http-equiv="Content-Security-Policy" content="script-src 'self'; connect-src https://api.hetzner.cloud https://api.digitalocean.com https://*.sslip.io https://*.nip.io">
+<!-- what setup/build.mjs writes; fake.js makes it a release build's (no token field) with the knob `release` -->
+<script type="application/json" id="build-info">{"release":"v0.0.0-fake","prerelease":true}</script>
 </head>
 <body style="background:#fff;color:#000;font-family:sans-serif">
 <h1>Suslik setup</h1>
@@ -61,9 +63,21 @@
   <b data-testid="failure-step"></b>
   <p id="failure-message"></p>
   <pre data-testid="failure-log"></pre>
+  <p id="failure-hint" hidden>Delete this server, then create it again with the right answers.</p>
   <button data-testid="failure-retry">Try again</button>
+  <button data-testid="failure-change" hidden>Change answers</button>
   <button data-testid="failure-delete-server">Delete server</button>
   <button id="failure-confirm" hidden></button>
+</section>
+
+<section id="again" hidden>
+  <p>Your AI and you</p>
+  <button data-testid="answers-resend">Send the answers</button>
+</section>
+
+<section id="deleted" hidden>
+  <p>Deleted. Nothing more is billed for it.</p>
+  <button data-testid="progress-start-again">Start again</button>
 </section>
 
 <section data-testid="done" hidden>

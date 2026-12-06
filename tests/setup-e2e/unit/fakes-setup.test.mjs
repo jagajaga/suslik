@@ -92,3 +92,42 @@ test('the code can change after start (state.setupCode)', () => withFake(async (
   fake.state.setupCode = 'C'.repeat(52);
   assert.equal((await call('GET', '/setup/status', {code: 'C'.repeat(52)})).status, 200);
 }));
+
+// A key the provider refuses (scripts/setup_boot.py KeyRefused): answers carrying it fail the install
+// with retry "answers" (stack/setup/status.py); the retry asks for new answers; the same key is refused
+// again, and only answers with another key go on to done.
+test('a refused key fails the install with retry "answers"; only another key goes on to done', async () => {
+  const REFUSED = 'sk-ant-test-refused-000000000000000000';
+  const fake = await startFakeServer({setupCode: CODE, refuseKeys: [REFUSED]});
+  const call = (method, path, body) => fetch(fake.url + path, {method, headers: {'x-setup-code': CODE, 'content-type': 'text/plain'}, body});
+  const status = async () => (await call('GET', '/setup/status')).json();
+  try {
+    fake.state.action = {kind: 'answers'};
+    for (const round of [1, 2]) {
+      assert.equal((await call('POST', '/setup/answers', `OWNER_NAME=Ada Example\nANTHROPIC_API_KEY=${REFUSED}\n`)).status, 204);
+      const j = await status();
+      assert.equal(j.done, false, `round ${round}`);
+      assert.deepEqual(j.failed, {step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again',
+        log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers'});
+      assert.equal(j.action, null);
+      // the answers it holds are thrown away by the retry, which asks for new ones
+      assert.equal((await call('POST', '/setup/answers', 'OWNER_NAME=x\n')).status, 409);
+      assert.equal((await call('POST', '/setup/retry')).status, 204);
+      assert.equal(fake.state.retries, round);
+      const asked = await status();
+      assert.equal(asked.failed, null);
+      assert.deepEqual(asked.action, {kind: 'answers'});
+    }
+    assert.equal((await call('POST', '/setup/answers', 'OWNER_NAME=Ada Example\nOPENAI_API_KEY=sk-e2e-test-accepted-0000000000\n')).status, 204);
+    const done = await status();
+    assert.equal(done.done, true);
+    assert.equal(fake.state.answersPosted.length, 3);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a refused OpenAI key is named as such', async () => {
+  const {refusedKeyFailure} = await import('../fixtures/fakes.mjs');
+  assert.match(refusedKeyFailure('AI_PROVIDER=openai-key\nOPENAI_API_KEY=sk-x\n', 'sk-x').message, /^the OpenAI API key was refused/);
+});

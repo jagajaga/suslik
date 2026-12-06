@@ -258,6 +258,13 @@ function runPage(gate) {
       subscribe: (cb) => gate.onOutput(cb),
       onDone: (result) => showDone(result, mode === 'cloud' ? provider : null),
       onChangeAnswers,
+      // after "Delete server": the same path from its first step, with a fresh gate
+      onStartAgain: () => {
+        const path = wizardPath ?? 'cloud';
+        if (progress) progress.dispose();
+        progress = null;
+        choose(path);
+      },
       mode,
       provider,
     });

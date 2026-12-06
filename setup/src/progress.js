@@ -18,6 +18,10 @@ const PROGRESS_ANSWERS_RETRY_MAX_MS = 60000;
 // What the page saw, for a failure panel the server could not fill (it stopped answering): at
 // most this many lines, the newest last.
 const PROGRESS_JOURNAL_LINES = 40;
+// After "Try again" (or new answers), the server takes the retry within a few seconds (it looks every
+// 5 s); until then its status still says the step failed. That failure is not shown again for this long,
+// so the panel does not come back with its buttons while the retry is on its way.
+const PROGRESS_RETRY_GRACE_MS = 30000;
 
 export const PROGRESS_LABELS = {
   boot: 'Booting',
@@ -41,6 +45,7 @@ export const PROGRESS_TEXT = {
   unanswered: 'The server has not answered for 20 minutes.',
   slow: 'This is taking longer than usual.',
   deleted: 'Deleted. Nothing more is billed for it.',
+  startAgain: 'Start again',
   waiting: 'Waiting for the server to answer',
   // the failure panel's chip for the same wait: short enough to stay one line on a phone
   waitingStep: 'Waiting for an answer',
@@ -51,6 +56,14 @@ export const PROGRESS_TEXT = {
   answersRetrying: 'Could not reach the server with your answers; trying again…',
   answersRefused: 'The server did not take your answers',
   changeAnswers: 'Change answers',
+  // The failure panel's chip, and the failed row, when setup stopped to ask for new answers (a refused key):
+  // the step is not still running, it waits for the person.
+  needsAnswers: 'Needs your answers',
+  stopped: 'stopped',
+  stoppedForAnswers: 'stopped: needs your answers',
+  // The server asks again for answers this page already sent (it threw them away): the gate sends
+  // them once, so the person sends them again from the AI step.
+  answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
 };
 // The server asks for the "More features" keys (status action `keys`): asked again at most this
@@ -100,6 +113,8 @@ function progressFresh(input, now) {
     server: null,
     startedAt: now,
     serverKnownAt: null,
+    // { step, at } after "Try again": that step's failure is not shown again while the retry is on its way
+    retrying: null,
     answered: false,
     lastAnswerAt: null,
     reconnecting: false,
@@ -173,15 +188,23 @@ function progressSentence(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+// `retry: "answers"`: a retry throws the answers away and asks for them again (a key the provider
+// refused, answers the installer rejected), so "Try again" alone would only wait. On a machine of the
+// user's own the page asks for new answers and sends them; a cloud server, which took its answers
+// at creation, is deleted and made again.
+export const PROGRESS_CLOUD_ANSWERS_HINT = 'Delete this server, then create it again with the right answers.';
+
 function progressStepFailure(m, failed) {
   const cloud = m.mode === 'cloud';
+  const answers = failed.retry === 'answers';
   return {
     kind: 'step',
     step: String(failed.step),
     message: progressSentence(String(failed.message || '')),
     logTail: String(failed.log_tail || ''),
-    actions: cloud ? ['retry', 'delete', 'keep'] : ['retry'],
-    hint: cloud ? null : 'Or fix the machine and run the command again.',
+    answers,
+    actions: answers ? (cloud ? ['delete', 'keep'] : ['answers']) : cloud ? ['retry', 'delete', 'keep'] : ['retry'],
+    hint: answers ? (cloud ? PROGRESS_CLOUD_ANSWERS_HINT : null) : cloud ? null : 'Or fix the machine and run the command again.',
   };
 }
 
@@ -229,7 +252,21 @@ function progressApplyStatus(m, body, now) {
     m.seenStates[id] = state;
   }
   if (body.failed && body.failed.log_tail) m.lastLogTail = String(body.failed.log_tail);
-  m.failure = body.failed ? progressStepFailure(m, body.failed) : null;
+  // The failure a retry is on its way for: shown as running until the server takes the retry. A server
+  // that already redoes an earlier step (the install before the assistant) still lists the old failure:
+  // that step waits again, and only the running one shows.
+  const r = m.retrying;
+  const redoing = Boolean(body.failed) && m.steps.some((s) => s.state === 'running');
+  const stale = redoing || Boolean(r && body.failed && String(body.failed.step) === r.step && now - r.at < PROGRESS_RETRY_GRACE_MS);
+  if (!body.failed || !stale) m.retrying = null;
+  if (redoing) {
+    m.steps = m.steps.map((s) => (s.state === 'failed' ? { ...s, state: 'pending' } : s));
+  } else if (stale) {
+    m.steps = m.steps.map((s) => (s.id === r.step && s.state === 'failed' ? { ...s, state: 'running' } : s));
+    const id = r.step;
+    if (m.runningSince[id] === undefined) m.runningSince[id] = r.at;
+  }
+  m.failure = body.failed && !stale ? progressStepFailure(m, body.failed) : null;
   if (body.done === true && body.result) {
     if (!m.done) m.doneEntered = true;
     m.done = body.result;
@@ -258,7 +295,11 @@ function progressRows(m, now) {
     // A step that finished the second it started (a run of setup.sh again skips what is done) shows no
     // time: "0 s" under three steps read as if nothing had happened.
     else if (typeof s.started === 'number' && typeof s.finished === 'number' && s.finished > s.started) elapsed = s.finished - s.started;
-    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed });
+    // A failed step says so in words, not only with its mark: its label alone ("Installing") reads as
+    // still going.
+    const note = state !== 'failed' ? null
+      : m.failure && m.failure.answers && m.failure.step === id ? PROGRESS_TEXT.stoppedForAnswers : PROGRESS_TEXT.stopped;
+    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed: note ? null : elapsed, note });
   }
   return rows;
 }
@@ -304,6 +345,7 @@ export function progressModel(prev, input, now) {
     // terminal: later answers change nothing
   } else if (input.type === 'retrying') {
     progressJournal(m, now, 'Trying the failed step again');
+    m.retrying = m.failure && m.failure.kind === 'step' ? { step: m.failure.step, at: now } : m.retrying ?? null;
     m.failure = null;
     m.keeping = false;
     if (m.answered) m.lastAnswerAt = now;
@@ -405,6 +447,12 @@ export function renderProgress(model, deps) {
   let doneSent = false;
   let clearedResume = false;
   let answersCalled = false;
+  // The gate sends the answers once (again only after a failed upload, or from a fresh gate).
+  let gateSentAnswers = false;
+  let answersAgain = false;
+  // "Change answers" on a failure that asks for them: once main.js has a fresh gate with the new
+  // answers (it announces the server again) and that gate's first status comes, post the retry.
+  let retryOnFreshGate = 'no';     // 'no' | 'wanted' | 'armed'
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
@@ -416,12 +464,25 @@ export function renderProgress(model, deps) {
     // starts a fresh gate, which announces the server again), any other after a backoff.
     if (input.type === 'answersError') {
       answersCalled = false;
+      gateSentAnswers = false;
       answersRetryAt = progressAnswersRefused(m.answersError) ? Infinity : now() + answersBackoff;
       answersBackoff = Math.min(answersBackoff * 2, PROGRESS_ANSWERS_RETRY_MAX_MS);
     }
     if (input.type === 'server') {
       shownFor = null; // a fresh gate: the address is announced again
       answersRetryAt = 0;
+      answersCalled = false;
+      gateSentAnswers = false;
+      answersAgain = false;
+      if (retryOnFreshGate === 'wanted') {
+        // the new answers are on their way: the failure goes now, not when the server takes the retry
+        retryOnFreshGate = 'armed';
+        m = progressModel(m, { type: 'retrying' }, now());
+      }
+    }
+    if (input.type === 'status' && retryOnFreshGate === 'armed') {
+      retryOnFreshGate = 'no';
+      deps.api.retry();
     }
     draw();
     if (m.done && !doneSent) { doneSent = true; if (deps.onDone) deps.onDone(m.done); }
@@ -430,11 +491,18 @@ export function renderProgress(model, deps) {
       // Only on a status answer: the server asks, and the gate has its address shown.
       if (input.type === 'status' && !answersCalled && m.mode === 'linux' && now() >= answersRetryAt) {
         answersCalled = true;
-        if (m.answersError) { m = progressModel(m, { type: 'answersSending' }, now()); draw(); }
-        deps.sendLinuxAnswers();
+        if (gateSentAnswers) {
+          // this gate will not send them again: ask the person (Change answers makes a fresh one)
+          if (!answersAgain) { answersAgain = true; draw(); }
+        } else {
+          gateSentAnswers = true;
+          if (m.answersError) { m = progressModel(m, { type: 'answersSending' }, now()); draw(); }
+          deps.sendLinuxAnswers();
+        }
       }
     } else {
       answersCalled = false;
+      answersAgain = false;
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
     }
@@ -475,7 +543,8 @@ export function renderProgress(model, deps) {
         const li = progressEl(doc, 'li', null, 'progress-step-' + r.id);
         li.setAttribute('data-state', r.state);
         li.append(progressEl(doc, 'span', r.label));
-        if (r.elapsed !== null) li.append(progressEl(doc, 'small', r.id === 'waiting' ? (r.elapsed < 1 ? '<1 min' : r.elapsed + ' min') : r.elapsed + ' s'));
+        if (r.note) li.append(progressEl(doc, 'small', r.note));
+        else if (r.elapsed !== null) li.append(progressEl(doc, 'small', r.id === 'waiting' ? (r.elapsed < 1 ? '<1 min' : r.elapsed + ' min') : r.elapsed + ' s'));
         ul.append(li);
       }
       return [ul];
@@ -494,6 +563,10 @@ export function renderProgress(model, deps) {
     let change = false;
     if (m.deleted) text = PROGRESS_TEXT.deleted;
     else if (m.deleting) text = PROGRESS_TEXT.deleting;
+    else if (m.action && m.action.kind === 'answers' && m.mode === 'linux' && !m.answersAccepted && answersAgain && !m.failure) {
+      text = PROGRESS_TEXT.answersAgain;
+      change = typeof deps.onChangeAnswers === 'function';
+    }
     else if (m.action && m.action.kind === 'answers' && m.mode === 'linux' && !m.answersAccepted) {
       text = answersNotice();
       change = progressAnswersRefused(m.answersError) && typeof deps.onChangeAnswers === 'function';
@@ -501,9 +574,16 @@ export function renderProgress(model, deps) {
     else if (m.action && m.action.kind === 'keys' && !m.failure) text = PROGRESS_TEXT.sendingKeys;
     else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;
     else if (m.slow) text = m.slow;
-    progressSwap(slots.notice, (text || '') + (change ? '+change' : ''), () => {
+    // A deleted server: a new one from the start (the AI step again), not a reload.
+    const again = Boolean(m.deleted) && typeof deps.onStartAgain === 'function';
+    progressSwap(slots.notice, (text || '') + (change ? '+change' : '') + (again ? '+again' : ''), () => {
       if (!text) return [];
       const kids = [progressEl(doc, 'p', text, null, change ? 'message error' : 'message info')];
+      if (again) {
+        const b = deps.ui.button(PROGRESS_TEXT.startAgain, () => deps.onStartAgain());
+        b.setAttribute('data-testid', 'progress-start-again');
+        kids.push(b);
+      }
       if (change) {
         const b = deps.ui.button(PROGRESS_TEXT.changeAnswers, () => deps.onChangeAnswers());
         b.setAttribute('data-testid', 'answers-change');
@@ -555,7 +635,8 @@ export function renderProgress(model, deps) {
       box.setAttribute('data-kind', f.kind);
       if (f.step) {
         const stepId = f.step;
-        const label = PROGRESS_LABELS[stepId] || (stepId === 'waiting' ? PROGRESS_TEXT.waitingStep : String(stepId));
+        const label = f.answers ? PROGRESS_TEXT.needsAnswers
+          : PROGRESS_LABELS[stepId] || (stepId === 'waiting' ? PROGRESS_TEXT.waitingStep : String(stepId));
         const chip = progressEl(doc, 'strong', label, 'failure-step', 'chip');
         chip.setAttribute('data-step', f.step);
         box.append(chip);
@@ -574,6 +655,11 @@ export function renderProgress(model, deps) {
       if (f.actions.includes('retry')) {
         const b = deps.ui.button('Try again', () => { feed({ type: 'retrying' }); deps.api.retry(); });
         b.setAttribute('data-testid', 'failure-retry');
+        buttons.push(b);
+      }
+      if (f.actions.includes('answers') && typeof deps.onChangeAnswers === 'function') {
+        const b = deps.ui.button(PROGRESS_TEXT.changeAnswers, () => { retryOnFreshGate = 'wanted'; deps.onChangeAnswers(); });
+        b.setAttribute('data-testid', 'failure-change');
         buttons.push(b);
       }
       if (f.actions.includes('delete') && !confirming) {

@@ -241,8 +241,11 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
   in its log. The input `E2E_AI_PROVIDER` picks the assistant's chat provider on the servers it sets
   up: `openai` (the default, scheduled runs included; the key `E2E_OPENAI_API_KEY`) or `anthropic`
   (`E2E_ANTHROPIC_API_KEY`). Only the chosen provider's key is required; the graph's embedder is
-  voyage-4-nano either way. The harness is in `tests/setup-e2e/`. The Mac app's local setup has its
-  own end-to-end run on the Mac builder, with the same provider switch.
+  voyage-4-nano either way. A run takes the scenarios `cloud`, `linux` and `cloud-failure` (a key the
+  provider refuses: no "Try again", delete the server, "Start again"); `linux-key-refused` runs only
+  when named (one more machine): the Linux path with a refused key, then "Change answers" with the
+  run's own provider and key, through to done. The harness is in `tests/setup-e2e/`. The Mac app's
+  local setup has its own end-to-end run on the Mac builder, with the same provider switch.
 - **Dependencies.** Dependabot groups minor and patch updates; a bump's licence file is regenerated
   by `dependabot-licences.yml`. Majors of `neo4j` (the Bolt client) and `mcp` are ignored. The
   images stay on Python 3.12 until onnxruntime ships wheels for 3.15; Node stays on 24.

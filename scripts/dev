@@ -26,7 +26,7 @@
 #                               vectors) and the page (network lint, node tests, build); needs lake, node
 #   scripts/dev setup-e2e unit  the setup end-to-end harness's unit tests (tests/setup-e2e/, node --test,
 #                               no network, no npm install)
-#   scripts/dev setup-e2e dry   the same harness, all three scenarios, against its fakes (no network)
+#   scripts/dev setup-e2e dry   the same harness, all four scenarios, against its fakes (no network)
 #   scripts/dev setup-e2e run ARGS  the real run (tests/setup-e2e/bin/run.mjs ARGS)
 #   scripts/dev ci              lint + test + compose (what a pull request must pass)
 #
@@ -167,7 +167,7 @@ cmd_guard() {
 cmd_setup_e2e() {
   case "${1:-}" in
     unit) step "setup-e2e: unit tests"; node --test "tests/setup-e2e/unit/*.test.mjs" ;;
-    dry) step "setup-e2e: dry run against the fakes"; node tests/setup-e2e/bin/run.mjs --scenarios cloud,linux,cloud-failure --source ref --dry --summary "${TMPDIR:-/tmp}/setup-e2e-dry-summary.json" ;;
+    dry) step "setup-e2e: dry run against the fakes"; node tests/setup-e2e/bin/run.mjs --scenarios cloud,linux,cloud-failure,linux-key-refused --source ref --dry --summary "${TMPDIR:-/tmp}/setup-e2e-dry-summary.json" ;;
     run) shift; node tests/setup-e2e/bin/run.mjs "$@" ;;
     *) echo "dev: setup-e2e unit|dry|run [args]" >&2; exit 2 ;;
   esac

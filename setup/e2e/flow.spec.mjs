@@ -148,6 +148,24 @@ test('failure shows log tail, delete sends DELETE and says nothing more is bille
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
 });
 
+// A key the provider refused on a cloud server (failed.retry "answers"): the server took its answers at
+// creation, so the page offers no bare "Try again" (it would wait forever); delete it and start again.
+test('cloud key refused: delete the server, then start again from the AI step', async ({ page, mocks }) => {
+  const failed = status(['done', 'done', 'done', 'done', 'failed'], {
+    failed: { step: 'install', message: 'The Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key: HTTP 401', retry: 'answers' },
+  });
+  const m = await hetznerCreated(page, mocks, { statuses: [failed] });
+  await expect(page.getByTestId('failure')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('failure-retry')).toHaveCount(0);
+  await expect(page.getByText('Delete this server, then create it again with the right answers.')).toBeVisible();
+  await page.getByTestId('failure-delete-server').click();
+  await page.getByRole('button', { name: 'Delete ' + m.created().name }).click();
+  await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await page.getByTestId('progress-start-again').click();
+  await expect(page.getByTestId('ai-choice-anthropic-key')).toBeVisible();
+  await expect(page.getByTestId('failure')).toHaveCount(0);
+});
+
 test('reload after create offers resume and delete', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: (log, n) => (n < 2 ? status(['running']) : status(['done', 'done', 'running'])) });
   const code = setupCodeOf(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data);
@@ -482,6 +500,40 @@ for (const [why, answersFail] of [['lost', ['abort']], ['refused', [400]]]) {
     expect(posted[1].body).toContain(why === 'refused' ? 'OWNER_NAME="Ada Changed"' : `OWNER_NAME="${NAME}"`);
   });
 }
+
+// The provider refuses the key: setup fails with failed.retry "answers" (a retry only asks for them
+// again). The page asks for a new key, sends it from a fresh gate to the same server with the same
+// code, and posts the retry once; "Try again" alone used to wait on "Sending your answers…" forever.
+test('linux key refused: change the key, and the setup goes on', async ({ page, mocks }) => {
+  const KEY_B = 'sk-ant-api03-' + 'Z9y8X7w6'.repeat(5);
+  const count = (log, path) => log.filter((r) => r.method === 'POST' && r.url.endsWith(path)).length;
+  const refused = { step: 'install', message: 'The Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key: HTTP 401', retry: 'answers' };
+  const m = await mocks({
+    ip: '203.0.113.9',
+    statuses: (log) => {
+      const answers = count(log, '/setup/answers'), retries = count(log, '/setup/retry');
+      if (answers === 0 || (retries === 1 && answers === 1)) return status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } });
+      if (retries === 0) return status(['done', 'done', 'done', 'done', 'failed'], { failed: refused });
+      return doneStatus('https://203-0-113-9.sslip.io');
+    },
+  });
+  await linuxCommandShown(page, m);
+  await fillAi(page, { next: 'linux-continue' });
+  const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
+  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await expect(page.getByText(refused.message)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('failure-retry')).toHaveCount(0);
+  await page.getByTestId('failure-change').click();
+  await page.getByTestId('ai-anthropic-key').fill(KEY_B);
+  await page.getByTestId('answers-resend').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  const posted = m.requests('POST', '/setup/answers');
+  expect(posted).toHaveLength(2);
+  expect(m.requests('POST', '/setup/retry')).toHaveLength(1);
+  for (const p of [...posted, ...m.requests('POST', '/setup/retry'), ...m.requests('GET', '/setup/status')]) expect(p.headers['x-setup-code']).toBe(code);
+  expect(posted[0].body).toContain(`ANTHROPIC_API_KEY="${KEY_A}"`);
+  expect(posted[1].body).toContain(`ANTHROPIC_API_KEY="${KEY_B}"`);
+});
 
 // A background tab runs no animation frames: the address still counts as shown once it is on the
 // page, and the polls start.

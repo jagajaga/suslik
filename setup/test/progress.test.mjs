@@ -508,6 +508,123 @@ test('the silent-server panel carries failure-step and failure-log (fake DOM)', 
   view.dispose();
 });
 
+// A refused key (status failed.retry "answers"): a retry only asks for the answers again, so the page
+// asks the person for new ones instead of offering "Try again" (which waited forever on "Sending your answers…").
+const KEY_REFUSED = { step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key', retry: 'answers' };
+
+test('a failure whose retry asks for the answers: change them on Linux, delete and make again on a cloud', () => {
+  const l = progressModel(progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0),
+    status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED }), T0 + MIN);
+  assert.equal(l.failure.message, 'The Anthropic API key was refused (HTTP 401): check it and enter it again');
+  assert.deepEqual(l.failure.actions, ['answers']);
+  assert.equal(l.failure.hint, null);
+  const c = progressModel(progressModel(start(), server, T0), status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED }), T0 + MIN);
+  assert.deepEqual(c.failure.actions, ['delete', 'keep']);
+  assert.match(c.failure.hint, /^Delete this server, then create it again/);
+  const plain = { ...KEY_REFUSED, retry: undefined };
+  assert.deepEqual(progressModel(l, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: plain }), T0 + 2 * MIN).failure.actions, ['retry']);
+});
+
+function failedView(extra = {}) {
+  const retries = [];
+  const changes = [];
+  const v = fakeView('linux', { api: { tick() {}, retry() { retries.push(1); }, deleteServer() {}, sendSigninCode() {}, serverShown() {} },
+    onChangeAnswers: () => changes.push(1), ...extra });
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  const failedSt = () => v.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED, action: null, done: false, result: null }) });
+  return { ...v, retries, changes, failedSt };
+}
+
+test('a refused key: "Change answers", and the fresh gate\'s answers go to the server after one retry', () => {
+  const v = failedView();
+  v.st({ kind: 'answers' });
+  v.note({ kind: 'answersAccepted' });
+  v.st(null);
+  v.failedSt();
+  assert.equal(v.ids()['failure-retry'], undefined);
+  v.ids()['failure-change'].fn();
+  assert.deepEqual(v.changes, [1]);
+  v.failedSt();
+  assert.deepEqual(v.retries, []);                     // not on the old gate: it would only be asked again
+  v.note({ kind: 'serverKnown', id: '', name: '', host: '203.0.113.7' });   // main.js: a fresh gate, the new answers
+  v.failedSt();
+  assert.deepEqual(v.retries, [1]);
+  v.failedSt();
+  assert.deepEqual(v.retries, [1]);                    // once
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers', 'answers']);   // the fresh gate sends the new answers
+  assert.ok(v.ids().texts.includes('Sending your answers…'));
+});
+
+test('a server that asks again for answers this gate already sent says so and offers to change them', () => {
+  const v = failedView();
+  v.st({ kind: 'answers' });
+  v.note({ kind: 'answersAccepted' });
+  v.st(null);
+  v.st({ kind: 'answers' });                           // asked again (an older server, or answers thrown away)
+  assert.deepEqual(v.calls, ['answers']);              // the gate would ignore a second send
+  assert.ok(v.ids().texts.includes('Your server asks for your answers again. Check them and send them.'));
+  assert.ok(!v.ids().texts.includes('Sending your answers…'));
+  v.ids()['answers-change'].fn();
+  assert.deepEqual(v.changes, [1]);
+  v.note({ kind: 'serverKnown', id: '', name: '', host: '203.0.113.7' });
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers', 'answers']);
+});
+
+test('a deleted server offers to start again', () => {
+  const starts = [];
+  const v = fakeView('cloud', { onStartAgain: () => starts.push(1) });
+  assert.equal(v.ids()['progress-start-again'], undefined);
+  v.note({ kind: 'deleted' });
+  assert.ok(v.ids().texts.includes('Deleted. Nothing more is billed for it.'));
+  v.ids()['progress-start-again'].fn();
+  assert.deepEqual(starts, [1]);
+});
+
+test('after "Try again", the failure the server still reports for a few seconds is not shown again', () => {
+  const failed = { step: 'install', message: 'compose up failed', log_tail: 'x' };
+  const st = (s, extra = {}) => status({ steps: steps(['done', 'done', 'done', 'done', s]), ...extra });
+  let m = progressModel(progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0), st('failed', { failed }), T0 + MIN);
+  assert.ok(m.failure);
+  m = progressModel(m, { type: 'retrying' }, T0 + MIN + 1000);
+  m = progressModel(m, st('failed', { failed }), T0 + MIN + 6000);           // the server has not taken the retry yet
+  assert.equal(m.failure, null);
+  assert.equal(row(m, 'install').state, 'running');
+  m = progressModel(m, st('running'), T0 + MIN + 11000);                    // it has
+  m = progressModel(m, st('failed', { failed }), T0 + 2 * MIN);             // and the step failed again: shown
+  assert.ok(m.failure);
+  m = progressModel(m, { type: 'retrying' }, T0 + 2 * MIN);
+  m = progressModel(m, st('failed', { failed }), T0 + 2 * MIN + 31000);     // a retry that never arrived: shown again
+  assert.ok(m.failure);
+});
+
+test('a retry that redoes an earlier step shows only that one running', () => {
+  const failed = { step: 'assistant', message: 'key refused', log_tail: 'x', retry: 'answers' };
+  let m = progressModel(progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0),
+    status({ steps: steps(['done', 'done', 'done', 'done', 'done', 'done', 'failed']), failed }), T0 + MIN);
+  m = progressModel(m, { type: 'retrying' }, T0 + MIN);
+  m = progressModel(m, status({ steps: steps(['done', 'done', 'done', 'done', 'running', 'done', 'failed']), failed }), T0 + MIN + 3000);
+  assert.deepEqual(m.rows.filter((r) => r.state === 'running').map((r) => r.id), ['install']);
+  assert.equal(m.failure, null);
+});
+
+// The panel and the row say what happened: setup stopped and waits for new answers. "Installing" alone
+// (the step's own label) read as still installing.
+test('a refused key reads as stopped for your answers, not as still installing', () => {
+  const v = failedView();
+  v.failedSt();
+  const ids = v.ids();
+  assert.equal(ids['failure-step'].textContent, 'Needs your answers');
+  assert.equal(ids['failure-step'].attrs['data-step'], 'install');
+  const row = ids['progress-step-install'];
+  assert.equal(row.attrs['data-state'], 'failed');
+  assert.deepEqual(row.children.map((c) => c.textContent), ['Installing', 'stopped: needs your answers']);
+  const m = progressModel(progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0),
+    status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'compose up failed', log_tail: 'x' } }), T0 + MIN);
+  assert.equal(m.rows.find((r) => r.id === 'install').note, 'stopped');           // a plain failure: stopped too
+});
+
 test('a step done the second it started (a run of setup.sh again skips it) shows no time', () => {
   let m = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
   const at = 1_800_000_000;

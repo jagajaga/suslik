@@ -64,6 +64,15 @@ function closer(server) {
   });
 }
 
+// The real server's failure for a key the provider refused (scripts/setup_boot.py check_key, at the
+// install), naming the key by the answer that carried it.
+export function refusedKeyFailure(answers, key) {
+  const line = answers.split('\n').find((l) => l.includes(key)) ?? '';
+  const name = line.startsWith('OPENAI_API_KEY=') ? 'OpenAI' : 'Anthropic';
+  return {step: 'install', message: `the ${name} API key was refused (HTTP 401): check it and enter it again`,
+    log_tail: `checking the ${name} API key: HTTP 401`, retry: 'answers'};
+}
+
 export function defaultResult(url) {
   return {
     server_url: url,
@@ -104,15 +113,22 @@ export function defaultResult(url) {
 //   connectorSourceLate its source answers 404 (the registry has not listed it yet) for the first 150 ms after memory is switched on
 //   telegramNoLink     the Telegram sign-in's QR code comes without its tg://login link
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
-// after start), `state.failed` ({step, message, log_tail}: that step fails, setup is not done),
+// after start), `state.failed` ({step, message, log_tail[, retry]}: that step fails, setup is not done),
 // `state.action` ({kind: 'answers'} or a sign-in action: setup is not done until a POST clears it).
-// POSTs record `state.answers` (text), `state.signins` (codes) and `state.retries` (count).
-export async function startFakeServer({setupCode, result, graphEnabled, pageOrigin = PAGE_ORIGIN, misbehave = {}} = {}) {
+// POSTs record `state.answers` (text), `state.answersPosted` (every answers text, in order),
+// `state.signins` (codes) and `state.retries` (count).
+// `refuseKeys`: API keys the provider refuses, as the real server finds at its install
+// (scripts/setup_boot.py KeyRefused): answers carrying one fail the install with `retry: "answers"`
+// (stack/setup/status.py); the retry then throws those answers away and asks for new ones, and only
+// answers without a refused key go on to done.
+export async function startFakeServer({setupCode, result, graphEnabled, pageOrigin = PAGE_ORIGIN, misbehave = {}, refuseKeys = []} = {}) {
   const state = {
     setupCode,
     failed: null,
     action: null,
     answers: null,
+    answersPosted: [],
+    refuseKeys: [...refuseKeys],
     signins: [],
     retries: 0,
     calls: [],
@@ -175,7 +191,10 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
     if (path === '/setup/answers') {
       if (state.action?.kind !== 'answers' || state.answers !== null) return send(res, 409);
       state.answers = body;
+      state.answersPosted.push(body);
       state.action = null;
+      const refused = state.refuseKeys.find((k) => body.includes(k));
+      if (refused) state.failed = refusedKeyFailure(body, refused);
       return send(res, 204);
     }
     if (path === '/setup/signin') {
@@ -190,6 +209,11 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
     }
     if (!state.failed) return send(res, 409);
     state.retries += 1;
+    if (state.failed.retry === 'answers') {
+      // the answers are thrown away and asked for again, from the install
+      state.answers = null;
+      state.action = {kind: 'answers'};
+    }
     state.failed = null;
     return send(res, 204);
   }
