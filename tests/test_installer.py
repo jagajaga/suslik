@@ -981,3 +981,28 @@ def test_whatsapp_login_takes_a_number_and_its_own_google_account():
     assert ins.whatsapp_email(s) == "a@example.org"                       # the default: unchanged
     assert ins.whatsapp_email(s, "15550100143") == "b@example.org"
     assert ins.whatsapp_email(s, "15550100199") == "a@example.org"        # no own account: the default
+
+
+def test_doctor_treats_the_telegram_bot_as_optional():
+    # an install from the setup page: no bot, no id -> not a fault
+    ok, text, _ = ins.telegram_bot_report({"ANTHROPIC_API_KEY"}, {"OWNER_NAME": "Alex Example"})
+    assert ok and "optional" in text
+    assert ins.telegram_bot_report({"TELEGRAM_BOT_TOKEN"}, {"TELEGRAM_OWNER_ID": "424242"})[0]
+    # half a bot is what ./install itself refuses: still a fault, with the fix
+    half_token = ins.telegram_bot_report({"TELEGRAM_BOT_TOKEN"}, {"TELEGRAM_OWNER_ID": ""})
+    assert not half_token[0] and "telegram-id" in half_token[2]
+    half_id = ins.telegram_bot_report(set(), {"TELEGRAM_OWNER_ID": "424242"})
+    assert not half_id[0] and "TELEGRAM_BOT_TOKEN" in half_id[2]
+
+
+def test_doctor_core_passes_without_telegram(monkeypatch):
+    lines = []
+    monkeypatch.setattr(ins, "say", lines.append)
+    monkeypatch.setattr(ins, "secret_names", lambda: {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"})
+    monkeypatch.setattr(ins, "read_file", lambda path: "")
+    monkeypatch.setattr(ins, "validate_settings", lambda s: [])
+    monkeypatch.setattr(ins, "run", lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "job-a  ok\n"})())
+    states = {svc: ("running", "healthy") for svc in ("openclaw-gateway", "memgraph", "graphiti-mcp", "graphiti-proxy",
+                                                       "graph-tools", "graph-tools-proxy", "scheduler", "docker-proxy")}
+    assert ins.doctor_core({"OWNER_NAME": "Alex Example", "AI_PROVIDER": "anthropic-key"}, states), "\n".join(lines)
+    assert not any("[FAIL]" in l for l in lines), "\n".join(lines)

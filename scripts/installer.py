@@ -1743,13 +1743,29 @@ def _check(ok: bool, text: str, fix: str = "", advice: bool = False) -> bool:
     return ok
 
 
+def telegram_bot_report(have: set[str], settings: dict[str, str]) -> tuple[bool, str, str]:
+    """Doctor's Telegram line (ok, text, fix). Telegram is optional (an install from the setup page has
+    none; the Suslik apps reach the assistant): only half of it is a fault, the same pairs ./install
+    itself refuses: a bot token without the owner's id, or the id without a token."""
+    token, owner = "TELEGRAM_BOT_TOKEN" in have, bool(settings.get("TELEGRAM_OWNER_ID", ""))
+    if token and owner:
+        return True, "Telegram bot: token and your Telegram id are set", ""
+    if not token and not owner:
+        return True, "Telegram bot: none (optional; the Suslik apps reach the assistant)", ""
+    if token:
+        return False, "Telegram bot: the token is set but TELEGRAM_OWNER_ID is not", \
+            "./install telegram-id finds it; put it in config/instance.env"
+    return False, "Telegram bot: TELEGRAM_OWNER_ID is set but the bot token is not", \
+        "./install secret TELEGRAM_BOT_TOKEN (from @BotFather), or empty TELEGRAM_OWNER_ID for no Telegram"
+
+
 def doctor_core(settings: dict[str, str], states: dict) -> bool:
     ok = True
     have = secret_names()
     merged = {**parse_env(read_file(EXAMPLE_ENV)), **settings}
     for problem in validate_settings(merged):
         ok &= _check(False, problem)
-    ok &= _check("TELEGRAM_BOT_TOKEN" in have, "bot token is set", "./install secret TELEGRAM_BOT_TOKEN")
+    ok &= _check(*telegram_bot_report(have, merged))
     plan = llm_plan(have, merged)
     ok &= _check(not plan["errors"], "a model key for the assistant is set", "; ".join(plan["errors"]))
     for key in graph_keys(merged):
