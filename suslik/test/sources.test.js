@@ -11,6 +11,7 @@ import { openDb, Store } from '../src/db.js';
 import { Auth, totpAt, base32Decode } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
+import { Idempotency } from '../src/idempotency.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 import { settles } from './wait.js';
@@ -71,15 +72,15 @@ function dir (status = STATUS) {
   return d;
 }
 
-async function setup (sources) {
+async function setup (sources, { idempotency = null } = {}) {
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex') });
-  const db = openDb(':memory:');
+  const db = idempotency?.db || openDb(':memory:');
   const store = new Store(db);
   const auth = new Auth({ db, config });
   auth.setPassword('owner password 123');
   auth.setTotpSecret(SECRET);
   const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
-  const app = buildServer({ config, auth, bridge, store, sources });
+  const app = buildServer({ config, auth, bridge, store, sources, idempotency });
   const login = async (payload) => {
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload });
     assert.equal(r.statusCode, 200, r.body);
@@ -226,6 +227,108 @@ test('actions are queued for the host; a removal switches feeding off first and 
   r = await post('other', 'remove', { namespaces: ['scratch_1'], episodes: 25 });
   assert.equal(r.statusCode, 200, r.body);
   assert.deepEqual(reqs().find((q) => q.source === 'other').namespaces, ['scratch_1']);
+});
+
+// Retries of the apps' offline queue (the Mac's memory-sources.json): each change goes with an Idempotency-Key, kept
+// with its request, so a lost answer's retry never asks the host twice, past the gateway's own 24 hours too.
+async function keyed ({ clock = () => NOW, failReadBack = null } = {}) {
+  const d = dir();
+  const db = openDb(':memory:');
+  const idem = new Idempotency({ db, clock });
+  const sources = new Sources({ dir: d, graphs: fakeGraphs(), clock });
+  if (failReadBack) {
+    const one = sources.one.bind(sources);
+    sources.one = async (id) => { if (failReadBack.on) throw new Error('status.json half written'); return one(id); };
+  }
+  const t = await setup(sources, { idempotency: idem });
+  const send = (method, url, key, payload = {}) => t.app.inject({ method, url, headers: { ...t.owner, ...(key ? { 'idempotency-key': key } : {}) }, payload });
+  const reqs = () => { try { return fs.readdirSync(path.join(d, 'requests')); } catch { return []; } };
+  const results = () => fs.readdirSync(path.join(d, 'results')).map((f) => JSON.parse(fs.readFileSync(path.join(d, 'results', f), 'utf8')));
+  return { ...t, d, db, idem, sources, send, reqs, results };
+}
+const KEY_A = '11111111-1111-4111-8111-111111111111';
+const KEY_B = '22222222-2222-4222-8222-222222222222';
+
+test('an action asked twice with one Idempotency-Key makes one request; the second answer is the first, replayed', async () => {
+  const { send, reqs, results, d } = await keyed();
+  const first = await send('POST', '/api/v1/memory/sources/gmail/backup-now', KEY_A);
+  assert.equal(first.statusCode, 200, first.body);
+  const again = await send('POST', '/api/v1/memory/sources/gmail/backup-now', KEY_A);
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.headers['idempotent-replayed'], 'true');
+  assert.equal(again.json().request.id, first.json().request.id);
+  assert.equal(reqs().length, 1, 'one request file for one key');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d, 'requests', reqs()[0]), 'utf8')).key, KEY_A, 'the host carries it into every line it writes');
+  assert.equal(results()[0].key, KEY_A, 'the key is kept with its result');
+  assert.equal(first.json().source.actions['backup-now'].key, KEY_A, 'the app that asked knows its own run');
+  const other = await send('POST', '/api/v1/memory/sources/gmail/backup-now', KEY_B);
+  assert.equal(other.statusCode, 200);
+  assert.notEqual(other.json().request.id, first.json().request.id, 'a new key is a new ask');
+  assert.equal(reqs().length, 2);
+});
+
+test('the same key after the gateway forgot it (24 hours, a restart) still runs nothing: the earlier request comes back', async () => {
+  let now = NOW;
+  const { send, reqs, db, d } = await keyed({ clock: () => now });
+  const first = await send('POST', '/api/v1/memory/sources/telegram/feed-now', KEY_A);
+  assert.equal(first.statusCode, 200, first.body);
+  db.prepare('DELETE FROM idempotency_keys').run();
+  const again = await send('POST', '/api/v1/memory/sources/telegram/feed-now', KEY_A);
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.headers['idempotent-replayed'], undefined, 'not the gateway: the sources kept the key');
+  assert.deepEqual(again.json().request, { id: first.json().request.id, state: 'queued' });
+  assert.equal(reqs().length, 1);
+  // the host took the request (requests/ empty) and its line moved on: the key is in the result it wrote
+  for (const f of fs.readdirSync(path.join(d, 'requests'))) fs.unlinkSync(path.join(d, 'requests', f));
+  const line = path.join(d, 'results', `${first.json().request.id}.json`);
+  fs.writeFileSync(line, JSON.stringify({ ...JSON.parse(fs.readFileSync(line, 'utf8')), state: 'running', since: NOW / 1000 }));
+  now += 25 * 3600 * 1000;
+  const late = await send('POST', '/api/v1/memory/sources/telegram/feed-now', KEY_A);
+  assert.equal(late.statusCode, 200, late.body);
+  assert.deepEqual(late.json().request, { id: first.json().request.id, state: 'running' });
+  assert.equal(reqs().length, 0, 'nothing asked of the host again');
+});
+
+test('a removal retried with its key is its own answer again, not "already under way"', async () => {
+  const { send, reqs, db } = await keyed();
+  const first = await send('POST', '/api/v1/memory/sources/telegram/remove', KEY_A, { episodes: 12000 });
+  assert.equal(first.statusCode, 200, first.body);
+  db.prepare('DELETE FROM idempotency_keys').run();    // past the gateway: the sources' own check answers
+  const again = await send('POST', '/api/v1/memory/sources/telegram/remove', KEY_A, { episodes: 12000 });
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal(again.json().request.id, first.json().request.id);
+  assert.equal((await send('POST', '/api/v1/memory/sources/telegram/remove', KEY_B, { episodes: 12000 })).statusCode, 409);
+  assert.equal(reqs().length, 1);
+});
+
+test('a change written but not read back is still a success the gateway keeps for its retry', async () => {
+  const failReadBack = { on: true };
+  const { send, reqs, d } = await keyed({ failReadBack });
+  const act = await send('POST', '/api/v1/memory/sources/gmail/backup-now', KEY_A);
+  assert.equal(act.statusCode, 200, act.body);
+  assert.equal(act.json().source, null);
+  assert.equal(act.json().request.state, 'queued');
+  const actAgain = await send('POST', '/api/v1/memory/sources/gmail/backup-now', KEY_A);
+  assert.equal(actAgain.headers['idempotent-replayed'], 'true', 'kept: a 5xx would not be');
+  assert.equal(reqs().length, 1);
+  const put = await send('PUT', '/api/v1/memory/sources/telegram', KEY_B, { priority: 'low' });
+  assert.equal(put.statusCode, 200, put.body);
+  assert.deepEqual(put.json(), { id: 'telegram' });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d, 'settings.json'), 'utf8')).sources.telegram.priority, 'low');
+  const putAgain = await send('PUT', '/api/v1/memory/sources/telegram', KEY_B, { priority: 'low' });
+  assert.equal(putAgain.headers['idempotent-replayed'], 'true');
+  failReadBack.on = false;
+  const read = await send('PUT', '/api/v1/memory/sources/telegram', null, { priority: 'high' });
+  assert.equal(read.json().memory.priority, 'high', 'read back as before when it can be');
+});
+
+test('another account\'s keyed write is refused before anything is written', async () => {
+  const { app, tester, reqs } = await keyed();
+  const r = await app.inject({ method: 'POST', url: '/api/v1/memory/sources/gmail/backup-now', headers: { ...tester, 'idempotency-key': KEY_A } });
+  assert.equal(r.statusCode, 403);
+  const p = await app.inject({ method: 'PUT', url: '/api/v1/memory/sources/gmail', headers: { ...tester, 'idempotency-key': KEY_B }, payload: { backup: false } });
+  assert.equal(p.statusCode, 403);
+  assert.equal(reqs().length, 0);
 });
 
 test('the graph down: the sources still answer from the host status, at once', async () => {

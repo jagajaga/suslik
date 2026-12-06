@@ -13,6 +13,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { HEADER } from './idempotency.js';
 
 export class SourcesError extends Error {
   constructor (status, message) { super(message); this.status = status; }
@@ -261,10 +262,35 @@ export class Sources {
           ...(r.result === null || (r.result && Number.isInteger(r.result.count) && r.result.count >= 0 && typeof r.result.unit === 'string')
             ? { result: r.result && { count: r.result.count, unit: r.result.unit } } : {}),
           ...(typeof r.reason === 'string' && r.reason ? { reason: r.reason.slice(0, 300) } : {}),
-          ...(Array.isArray(r.namespaces) ? { namespaces: r.namespaces.map(String) } : {}) };
+          ...(Array.isArray(r.namespaces) ? { namespaces: r.namespaces.map(String) } : {}),
+          ...(typeof r.key === 'string' && r.key ? { key: r.key } : {}) };
       }
     }
     return out;
+  }
+
+  /** The request an earlier ask of this action carried `key` in (its Idempotency-Key), or null. Looked for in its
+   *  result (kept a week; the host keeps the key in it) and in a request the host has not taken yet. */
+  askedWith (id, action, key) {
+    if (!key) return null;
+    for (const where of ['results', 'requests']) {
+      let names = [];
+      try { names = fs.readdirSync(this.file(where)).filter((n) => n.endsWith('.json')); } catch { continue; }
+      for (const n of names) {
+        const r = readJson(this.file(where, n), null);
+        if (r && r.key === key && r.source === id && r.action === action) {
+          const state = where === 'results' ? String(r.state) : 'queued';
+          return { id: String(r.id), state };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** The source as it is now, after a change was written; null when it cannot be read back. The change is made, so
+   *  its answer is still a success, kept by the gateway for the change's retries (a 5xx is not kept: idempotency.js). */
+  async readBack (id) {
+    try { return await this.one(id); } catch (e) { this.log(`sources: ${id} read back: ${e.message}`); return null; }
   }
 
   /** A graph view from graphs.js's cache at any age (refreshed behind it); only the first ask after a restart waits. */
@@ -464,17 +490,28 @@ export class Sources {
     raw.by = String(by).slice(0, 80);
     this.write(this.file('settings.json'), raw);
     this.log(`sources: ${id} set ${Object.keys(b).join(',')}`);
-    return this.one(id);
+    return (await this.readBack(id)) || { id };
   }
 
-  /** POST /api/v1/memory/sources/:id/:action — the host does it at its next minute; the result shows on the source. */
-  async act (id, action, body, by = '') {
+  /**
+   * POST /api/v1/memory/sources/:id/:action — the host does it at its next minute; the result shows on the source.
+   * key: the request's Idempotency-Key. It is kept in the request and its result (`actions[action].key`, so the app
+   * that asked knows its own run), and an ask with a key already kept runs nothing: it gets the earlier request. That
+   * holds past the gateway's 24 hours and after a restart frees the keys it was running (idempotency.js).
+   */
+  async act (id, action, body, by = '', key = '') {
     if (!this.enabled) throw new SourcesError(501, 'Source settings are not set up on this server');
     const spec = this.specOf(id);
     if (!spec) throw new SourcesError(404, 'No such source');
     if (!ACTIONS.includes(action)) throw new SourcesError(404, 'No such action');
+    const asked = this.askedWith(id, action, key);
+    if (asked) {
+      this.log(`sources: ${id} ${action} asked again with its key (${asked.id}): nothing new`);
+      return { request: asked, source: await this.readBack(id) };
+    }
     const set = this.settings(id);
-    const req = { id: crypto.randomBytes(12).toString('hex'), source: id, action, at: Math.floor(this.clock() / 1000), by: String(by).slice(0, 80) };
+    const req = { id: crypto.randomBytes(12).toString('hex'), source: id, action, at: Math.floor(this.clock() / 1000), by: String(by).slice(0, 80),
+      ...(key ? { key } : {}) };
     if (action === 'backup-now') {
       if (!spec.backup) throw new SourcesError(400, 'This source has no backup or sync');
       if (!set.backup) throw new SourcesError(409, `The ${spec.backup.word} is paused: resume it first`);
@@ -507,9 +544,10 @@ export class Sources {
       }
     }
     this.write(this.file('requests', `${req.id}.json`), req);
-    this.write(this.file('results', `${req.id}.json`), { id: req.id, source: id, action, state: 'queued', message: '', at: req.at, ...(req.namespaces ? { namespaces: req.namespaces } : {}) });
+    this.write(this.file('results', `${req.id}.json`), { id: req.id, source: id, action, state: 'queued', message: '', at: req.at,
+      ...(req.namespaces ? { namespaces: req.namespaces } : {}), ...(key ? { key } : {}) });
     this.log(`sources: ${id} ${action} asked (${req.id})`);
-    return { request: { id: req.id, state: 'queued' }, source: await this.one(id) };
+    return { request: { id: req.id, state: 'queued' }, source: await this.readBack(id) };
   }
 }
 
@@ -529,5 +567,7 @@ export function registerSources (api, sources) {
   api.get('/api/v1/memory/sources', run(() => sources.list()));
   api.get('/api/v1/memory/sources/:id', run((req) => sources.one(req.params.id)));
   api.put('/api/v1/memory/sources/:id', { bodyLimit: 2048 }, run((req) => sources.update(req.params.id, req.body, by(req))));
-  api.post('/api/v1/memory/sources/:id/:action', { bodyLimit: 8192 }, run((req) => sources.act(req.params.id, req.params.action, req.body, by(req))));
+  // the Idempotency-Key the gateway has already checked (idempotency.js), kept with the request
+  const key = (req) => (req.headers[HEADER] == null ? '' : String(req.headers[HEADER]).trim());
+  api.post('/api/v1/memory/sources/:id/:action', { bodyLimit: 8192 }, run((req) => sources.act(req.params.id, req.params.action, req.body, by(req), key(req))));
 }

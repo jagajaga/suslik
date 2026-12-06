@@ -369,6 +369,27 @@ def test_feed_now_line_follows_the_real_run_queued_running_done_with_what_it_add
     assert not list((d / "following").glob("*.json"))
 
 
+def test_the_requests_idempotency_key_stays_in_its_line_from_queued_to_done(d, monkeypatch):
+    """The app that asked knows its own run by `actions[kind].key` (src/sources.js), so every line the host writes
+    keeps the key the server wrote into the request; a request without one gets none."""
+    progress = {"now": {"garmin": {"done": 4, "sent": 500.0}}}
+    before = {"at": 900, "ok": True, "running": False, "started": 880, "ended": 900, "message": ""}
+    running = {"at": 1060, "ok": True, "running": True, "started": 1060, "ended": 900, "message": ""}
+    ended = {"at": 1200, "ok": True, "running": False, "started": 1060, "ended": 1200, "message": ""}
+    clock = _asked_feed(d, monkeypatch, [before, running, ended], progress)
+    key = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    asked = json.loads((d / "requests" / f"{FEED_ID}.json").read_text())
+    (d / "requests" / f"{FEED_ID}.json").write_text(json.dumps({**asked, "key": key}))
+    seen = []
+    for now in (1000, 1070, 1260):
+        clock["now"] = now
+        sources.tick({}, d)
+        seen.append((_line(d)["state"], _line(d).get("key")))
+    assert seen == [("queued", key), ("running", key), ("done", key)]
+    sources.result(d, {"id": "c" * 16, "source": "garmin", "action": "feed-now"}, "queued", "")
+    assert "key" not in json.loads((d / "results" / f"{'c' * 16}.json").read_text())
+
+
 def test_feed_now_that_sent_nothing_says_so_and_a_failed_run_says_why(d, monkeypatch):
     progress = {"now": {}}
     ended = {"at": 1001, "ok": True, "running": False, "started": 1000, "ended": 1001, "message": ""}

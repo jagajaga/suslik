@@ -586,7 +586,7 @@ Source = {
   "actions": {"backup-now" | "feed-now" | "remove": null | Request},
   "state": State}
 Request = {"id", "state": "queued" | "running" | "done" | "failed", "message", "at", "since"?,
-           "result"?: {"count", "unit"} | null, "reason"?: "<plain sentence>"}
+           "result"?: {"count", "unit"} | null, "reason"?: "<plain sentence>", "key"?: "<the Idempotency-Key it was asked with>"}
           queued: asked, its job has not begun (at: when asked); running: the job runs (since: when it began);
           done: the job ended well (at: when it ended; result: what a feed put into memory, count 0 = nothing new;
           null when its job does not say); failed: reason says why. Every feed, backup and sync ends its run with a
@@ -629,8 +629,11 @@ reader): `status`, `episodes`, `oldest`, `newest`, `memory.schedule`, `backup.sc
 Settings, written to `settings.json` for the host's jobs (only what the source offers; anything else 400):
 
 ```json
-PUT /api/v1/memory/sources/:id {"memory": false} | {"since": "2018-01-01" | null} | {"priority": "low"} | {"backup": false} → Source
+PUT /api/v1/memory/sources/:id {"memory": false} | {"since": "2018-01-01" | null} | {"priority": "low"} | {"backup": false} → Source | {"id"}
 ```
+`{"id"}` alone: the setting was written but the source could not be read back just then; read it again. It is a 200
+(not a 5xx, which the gateway does not keep), so a retry with the same Idempotency-Key gets it replayed and writes
+nothing again.
 `memory: false` pauses feeding (what is in memory stays): every feeder checks it before each pass. `since`: only days
 from then on are fed, and the memory import counts its backlog from then (Telegram, WhatsApp). `priority`: a source
 feeds only while no source of a higher priority has history left to import and sent some in the last 48 h (Telegram,
@@ -643,6 +646,11 @@ POST /api/v1/memory/sources/:id/backup-now            → {"request": {"id", "st
 POST /api/v1/memory/sources/:id/feed-now
 POST /api/v1/memory/sources/:id/remove {"episodes": 12000}                (other: {"namespaces": ["ns"], "episodes": 25})
 ```
+`source` is null when the request was written but the source could not be read back (still a 200, kept for retries).
+An action asked with `Idempotency-Key` keeps the key in its request and its result (`actions[action].key`, so the app
+that asked knows its own run by it). The same key for the same source and action again, even after the gateway's
+24 hours or a restart, asks nothing new: the answer is that earlier request as it is now (`{"id", "state"}`), for as
+long as its result is kept (a week).
 `remove` deletes the source's namespaces from the graph (every node in them: graphiti keeps each namespace's entities
 and facts to itself), after its running feeder finishes; it switches feeding off first, at once, and moves the feeder's
 watermark aside, so turning feeding back on feeds everything again from the backup, which is kept. `other` removes

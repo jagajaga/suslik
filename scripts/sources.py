@@ -936,10 +936,14 @@ def check_request(r) -> str | None:
 def result(d: Path, r: dict, state: str, message: str, at: float | None = None, **extra) -> None:
     """A request's line in the apps (docs/API.md "Memory sources", Request). `at`: when it reached this state (default
     now). extra: `since` when its job really began (running, done), `result` {count, unit} for a finished run (count
-    None: nobody said how much), `reason` why it failed, or why a feed added nothing."""
+    None: nobody said how much), `reason` why it failed, or why a feed added nothing. The request's Idempotency-Key
+    (`key`, written by the server) stays in it: the app that asked knows its own run by it, and the server refuses to
+    queue the same key twice."""
+    key = r.get("key")
     _save_json(d / "results" / f"{r['id']}.json", {"id": r["id"], "source": r.get("source"), "action": r.get("action"),
                                                    "state": state, "message": message[:300],
-                                                   "at": int(time.time() if at is None else at), **extra})
+                                                   "at": int(time.time() if at is None else at),
+                                                   **({"key": key[:255]} if isinstance(key, str) and key else {}), **extra})
 
 
 FOLLOW_MAX_S = 6 * 3600          # a job asked to run that has not begun by then: the request failed
