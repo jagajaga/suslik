@@ -62,6 +62,11 @@ body { margin: 0; background: transparent; min-height: 100vh; }
   /* Wrapped, not cut off: the whole command, checksum or log line stays on screen; copying takes the text as it is. */
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* Pieces with <wbr> between them (ui.js codeBlock breaks): wrap there, never at the hyphen of
+   "suslik-setup.sh". */
+.code-block pre.wraps-at-breaks span.nowrap { white-space: nowrap; }
+/* A phone's card holds 33 of these characters: a quote and half a checksum. */
+@media (max-width: 400px) { .code-block pre.wraps-at-breaks { font-size: 0.8rem; } }
 code { font-family: var(--font-mono); }
 
 /* The path views */

@@ -255,7 +255,9 @@ function progressRows(m, now) {
       const runMs = now - m.runningSince[id];
       elapsed = Math.floor(runMs / 1000);
     }
-    else if (typeof s.started === 'number' && typeof s.finished === 'number') elapsed = Math.max(0, s.finished - s.started);
+    // A step that finished the second it started (a run of setup.sh again skips what is done) shows no
+    // time: "0 s" under three steps read as if nothing had happened.
+    else if (typeof s.started === 'number' && typeof s.finished === 'number' && s.finished > s.started) elapsed = s.finished - s.started;
     rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed });
   }
   return rows;

@@ -158,7 +158,7 @@ on the same done screen:
 | Path | What happens |
 |---|---|
 | Cloud | the page creates a server at Hetzner or DigitalOcean through their APIs, from the browser, with the user's own token. Any other provider: the page shows a cloud-init script to paste |
-| Linux | one command, `curl -fsSL …/setup.sh \| sudo sh -s -- <setup code>`, on a machine the user has |
+| Linux | one command, `curl -fsSLo suslik-setup.sh …/setup.sh && echo '<sha256>  suslik-setup.sh' \| sha256sum -c - && sudo sh suslik-setup.sh <setup code>`, on a machine the user has |
 | Mac | the Mac app runs the server locally in a Colima VM and makes it reachable over HTTPS through Tailscale Funnel |
 
 - **The gate.** The only code on the page that can send anything is a state machine written in

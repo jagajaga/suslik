@@ -507,3 +507,11 @@ test('the silent-server panel carries failure-step and failure-log (fake DOM)', 
   assert.ok(ids()['failure-delete-server']);
   view.dispose();
 });
+
+test('a step done the second it started (a run of setup.sh again skips it) shows no time', () => {
+  let m = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  const at = 1_800_000_000;
+  const s = (id, started, finished) => ({ id, state: 'done', started, finished });
+  m = progressModel(m, status({ steps: [s('boot', at, at), s('docker', at, at), s('fetch', at, at + 37), { id: 'certificate', state: 'running', started: at + 37 }] }), T0 + MIN);
+  assert.deepEqual(m.rows.slice(0, 3).map((r) => [r.id, r.elapsed]), [['boot', null], ['docker', null], ['fetch', 37]]);
+});

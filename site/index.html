@@ -214,8 +214,8 @@
 <ol class="steps">
 {{ANSWER_STEPS}}
 <li><h3>Run one command</h3>
-<p>The page gives you one command to run on the server; it looks like this:</p>
-<pre class="code"><code><span>curl -fsSL https://github.com/jagajaga/suslik/releases/download/…/setup.sh | sudo sh -s -- YOUR-CODE</span></code></pre></li>
+<p>The page gives you one command to run on the server. It downloads setup.sh, checks its checksum and runs it; it looks like this:</p>
+<pre class="code"><code><span>curl -fsSLo suslik-setup.sh https://github.com/jagajaga/suslik/releases/download/…/setup.sh &amp;&amp;</span><span>echo '…  suslik-setup.sh' | sha256sum -c - &amp;&amp;</span><span>sudo sh suslik-setup.sh YOUR-CODE</span></code></pre></li>
 <li><h3>Install</h3>
 <p>About 10 minutes, mostly downloads. The page shows each step. The server gets an HTTPS address of its own: no domain needed.</p></li>
 {{APP_STEP}}

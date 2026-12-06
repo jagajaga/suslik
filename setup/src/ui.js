@@ -97,12 +97,26 @@ export function setOptions(select, options, value) {
   if (value !== undefined && value !== null) select.value = value;
 }
 
-export function codeBlock(text, testid) {
+// opts.breaks: the text in pieces (joined, exactly the text): a line wraps between them (<wbr>), and a
+// piece with a hyphen never at the hyphen (its <span> is nowrap). A piece wider than the card still wraps.
+export function codeBlock(text, testid, opts) {
   const wrap = document.createElement('div');
   wrap.className = 'code-block';
   const pre = document.createElement('pre');
   const code = document.createElement('code');
-  code.textContent = text;
+  const breaks = opts && opts.breaks;
+  if (breaks && breaks.join('') === text) {
+    breaks.forEach((piece, i) => {
+      if (i > 0) code.append(document.createElement('wbr'));
+      const span = document.createElement('span');
+      span.textContent = piece;
+      if (piece.includes('-')) span.className = 'nowrap';
+      code.append(span);
+    });
+    pre.className = 'wraps-at-breaks';
+  } else {
+    code.textContent = text;
+  }
   if (testid) code.setAttribute('data-testid', testid);
   pre.append(code);
   const copy = button('Copy', async () => {
@@ -111,6 +125,13 @@ export function codeBlock(text, testid) {
   }, { kind: 'quiet' });
   wrap.append(pre, copy);
   return wrap;
+}
+
+// A note made of text and links (Nodes from links.js anchor()), e.g. "The install guide has the details."
+export function line(parts, tone) {
+  const p = message('', tone);
+  p.append(...parts);
+  return p;
 }
 
 // tone: 'error' | 'warn' (a caveat to read before choosing) | 'info' | 'ok' (a check passed) | 'note' (plain text, no box)

@@ -525,8 +525,13 @@ handover() {
     {
       echo "setup.sh: this machine's address, $ip, is private: the setup page cannot reach it and it cannot get an HTTPS certificate."
       echo "Use a server with a public IPv4 address. Behind a router or a cloud's NAT: forward TCP ports 80 and 443 to"
-      echo "this machine, add this line to $ANSWERS (with the public address, dashes for dots), and run the command again:"
-      echo "  SUSLIK_PUBLIC_NAME=$prefix-<public IPv4 address with dashes>.sslip.io"
+      echo "this machine, then name its public address: run these two lines, with the public IPv4 address in the first,"
+      echo "and run the setup command again."
+      echo ""
+      echo "  PUBLIC_IP=<public IPv4 address>"
+      echo "  echo \"SUSLIK_PUBLIC_NAME=$prefix-\$(echo \"\$PUBLIC_IP\" | tr . -).sslip.io\" | sudo tee -a $ANSWERS"
+      echo ""
+      echo "More: https://github.com/$REPO/blob/v$VERSION/docs/INSTALL.md#from-the-setup-page-or-one-command"
     } >&2
     exit 1
   fi

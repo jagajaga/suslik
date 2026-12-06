@@ -428,7 +428,8 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
   // said before the command, so that a machine behind NAT is not found out by a failure
   await expect(page.getByText('The machine needs a public IP address, with ports 80 and 443 reachable')).toBeVisible();
   const command = await page.getByTestId('linux-command').innerText();
-  expect(command).toMatch(/^curl -fsSL https:\/\/github\.com\/jagajaga\/suslik\/releases\/download\/v0\.0\.0-test\/setup\.sh \| sudo sh -s -- [A-Z2-7]{52}$/);
+  // downloads, checks against the build's SHA-256 (all zeros in this test build), and only then runs it
+  expect(command).toMatch(/^curl -fsSLo suslik-setup\.sh https:\/\/github\.com\/jagajaga\/suslik\/releases\/download\/v0\.0\.0-test\/setup\.sh && echo '0{64}  suslik-setup\.sh' \| sha256sum -c - && sudo sh suslik-setup\.sh [A-Z2-7]{52}$/);
   const code = command.split(' ').at(-1);
   await expect(page.getByTestId('linux-checksum')).toHaveText('0'.repeat(64));
   // a bare IP address names no prefix: the page asks for the address setup.sh prints

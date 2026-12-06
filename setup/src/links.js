@@ -3,6 +3,8 @@
 const LINK_PREFIXES = [
   'suslik://pair?',
   'https://github.com/jagajaga/',
+  // the iPhone app's public TestFlight beta (done.js)
+  'https://testflight.apple.com/join/',
   'https://console.hetzner.cloud/',
   'https://cloud.digitalocean.com/',
   'https://console.anthropic.com/',

@@ -95,16 +95,17 @@ against a stub.
 ## From the setup page or one command
 
 On a fresh Linux machine the setup page gives you one command that downloads `setup.sh` from
-the project's GitHub release and runs it as root. `setup.sh` is pinned to its release: it
+the project's GitHub release, checks it against the SHA-256 the page shows, and only then runs it
+as root (a failed download or a wrong checksum stops it with a message). `setup.sh` is pinned to its release: it
 carries that release's version and the SHA-256 of the server tarball, downloads only
 `suslik-VERSION.tar.gz` from github.com/jagajaga/suslik (and Docker's packages if Docker is
 missing), and stops if the checksum does not match. `SHA256SUMS` on the release lists both files
 so you can check them yourself (`sha256sum -c SHA256SUMS`).
 
-The command (the setup page fills in your code):
+The command (the setup page fills in the checksum and your code):
 
 ```
-curl -fsSL https://github.com/jagajaga/suslik/releases/download/v<version>/setup.sh | sudo sh -s -- <SETUP_CODE>
+curl -fsSLo suslik-setup.sh https://github.com/jagajaga/suslik/releases/download/v<version>/setup.sh && echo '<setup.sh SHA-256>  suslik-setup.sh' | sha256sum -c - && sudo sh suslik-setup.sh <SETUP_CODE>
 ```
 
 The machine needs a public IPv4 address with ports 80 and 443 reachable from the internet: the

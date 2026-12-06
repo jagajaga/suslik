@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { pairLink, landingLink, doneModel, doneCountdown, DONE_GRAPH_OFF_TEXT, DONE_GRAPH_SMALL_TEXT } from '../src/done.js';
 
 const result = (over = {}) => ({
@@ -150,6 +151,9 @@ test('the done screen offers the iPhone app, as the pair page does', () => {
   else assert.ok(flat.includes(DONE_IPHONE_INVITE_TEXT) && flat.includes('done-iphone'));
   assert.ok(flat.includes('Suslik already installed on this Mac or iPhone? ') && flat.includes('"Open in Suslik"'));
   assert.equal(DONE_IPHONE_URL, pairConst('TESTFLIGHT_URL'));
+  // "ask for an invite" named nobody to ask: the beta is public, the landing page links it
+  assert.ok(DONE_IPHONE_URL.startsWith('https://testflight.apple.com/join/'));
+  assert.ok(readFileSync(new URL('../../site/build.mjs', import.meta.url), 'utf8').includes(`href="${DONE_IPHONE_URL}"`));
   assert.equal(DONE_IPHONE_INVITE_TEXT, pairConst('IPHONE_INVITE_TEXT'));
   dispose();
   doneForgetSaved();

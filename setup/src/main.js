@@ -22,7 +22,7 @@ import { progressModel, renderProgress } from './progress.js';
 import { clearResume, loadResume } from './resume.js';
 import { stepReady, stepHint } from './ai.js';
 import { stepCard, stepper, wizardMemory } from './steps.js';
-import { block, button, card, codeBlock, field, message } from './ui.js';
+import { block, button, card, codeBlock, field, line, message } from './ui.js';
 
 const MAIN_ADDRESS_SETTLE_MS = 600;
 
@@ -396,7 +396,7 @@ function runPage(gate) {
       }
       const trouble = block('address-trouble', []);
       addressTrouble(s, trouble);
-      const linuxCard = renderLinux(model, { card, message, codeBlock, field: () => addressField(s, model.serverLabel), emit: () => {} });
+      const linuxCard = renderLinux(model, { card, message, line, anchor, codeBlock, field: () => addressField(s, model.serverLabel), emit: () => {} });
       linuxCard.prepend(stepper('linux', 3, 'about 2 minutes'));
       linuxCard.classList.add('step');
       linuxCard.append(trouble);

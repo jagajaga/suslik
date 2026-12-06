@@ -33,6 +33,8 @@ const ALLOWED_TAGS = new Set([
   'div', 'span', 'p', 'section', 'header', 'footer', 'main', 'h1', 'h2', 'h3', 'ul', 'ol', 'li',
   'button', 'label', 'select', 'option', 'textarea', 'pre', 'code', 'strong', 'em', 'small',
   'canvas', 'details', 'summary', 'fieldset', 'legend',
+  // a line-break opportunity in a long command (ui.js codeBlock): no attribute, no content, nothing to load
+  'wbr',
 ]);
 const SVG_TAGS = new Set(['svg', 'rect', 'path', 'g']);
 const BAD_ATTRS = new Set(['src', 'href', 'action', 'formaction', 'srcset', 'poster', 'data', 'ping', 'xlink:href']);

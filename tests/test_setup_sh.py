@@ -423,8 +423,21 @@ def test_a_private_address_stops_before_the_handover_and_says_what_to_do(env, tm
     assert r.returncode == 1
     assert "Paste this address" not in r.stdout and "would run: python3" not in r.stdout
     assert f"address, {ip}, is private" in r.stderr
-    assert "SUSLIK_PUBLIC_NAME=k7m2qx-<public IPv4 address with dashes>.sslip.io" in r.stderr
     assert str(env.tmp / "answers.env") in r.stderr
+    assert "/docs/INSTALL.md#from-the-setup-page-or-one-command" in r.stderr
+    # the two lines it prints work as printed (the answers file is root's: with sudo), once the address is filled in
+    lines = [line.strip() for line in r.stderr.splitlines() if line.startswith("  ")]
+    assert lines[0] == "PUBLIC_IP=<public IPv4 address>" and "| sudo tee -a " in lines[1]
+    (tmp_path / "bin" / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
+    (tmp_path / "bin" / "sudo").chmod(0o755)
+    script = "\n".join([lines[0].replace("<public IPv4 address>", "203.0.113.9"), lines[1]])
+    done = subprocess.run(["sh", "-c", script], env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"},
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert (env.tmp / "answers.env").read_text() == "SUSLIK_PUBLIC_NAME=k7m2qx-203-0-113-9.sslip.io\n"
+    again = run(env, CODE)                               # and setup.sh takes that name on the next run
+    assert again.returncode == 0, again.stderr
+    assert "Paste this address into the setup page: https://k7m2qx-203-0-113-9.sslip.io" in again.stdout
 
 
 @pytest.mark.parametrize("ip", ["100.63.255.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "11.0.0.1"])

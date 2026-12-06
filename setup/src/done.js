@@ -8,9 +8,9 @@ import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
-// The iPhone app's TestFlight public link (https://testflight.apple.com/join/…); '' while testers join by invite
+// The iPhone app's TestFlight public link (the landing page's too); '' would show the invite text instead
 // (suslik/src/pair-page.js TESTFLIGHT_URL holds the same).
-export const DONE_IPHONE_URL = '';
+export const DONE_IPHONE_URL = 'https://testflight.apple.com/join/ABY4YEQX';
 export const DONE_IPHONE_INVITE_TEXT = 'Suslik for iPhone is in TestFlight beta: ask for an invite.';
 export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/',

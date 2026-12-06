@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LINUX_REACHABLE, linuxCardModel, linuxCommand, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
+import { LINUX_REACHABLE, linuxCardModel, linuxChecksumBreaks, linuxCommand, linuxCommandBreaks, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
 import '../src/prerelease.js';
 import { macModel, renderMac } from '../src/mac.js';
 
@@ -9,9 +9,33 @@ const CODE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST';
 const rel = { release: 'v1.2.3', prerelease: false, setupUrl: null };
 
 test('linux command embeds version and code and nothing else', () => {
-  assert.match(linuxCommand({ ...rel, release: 'v0.0.0-test' }, CODE), new RegExp('/download/v0\\.0\\.0-test/setup\\.sh \\| sudo sh -s -- ' + CODE + '$'));
-  assert.equal(linuxCode(), 'curl -fsSL https://github.com/jagajaga/suslik/releases/download/v1.2.3/setup.sh | sudo sh -s -- ' + CODE);
-  function linuxCode() { return linuxCommand(rel, CODE); }
+  assert.match(linuxCommand({ ...rel, release: 'v0.0.0-test' }, CODE), new RegExp('/download/v0\\.0\\.0-test/setup\\.sh && sudo sh suslik-setup\\.sh ' + CODE + '$'));
+  assert.equal(linuxCommand(rel, CODE),
+    'curl -fsSLo suslik-setup.sh https://github.com/jagajaga/suslik/releases/download/v1.2.3/setup.sh && sudo sh suslik-setup.sh ' + CODE);
+});
+
+// A pipe into sh ran nothing and said nothing when the download failed (a wrong version: 404), and the
+// checksum the page showed was left to the reader: the command downloads, checks, and runs only then.
+test('a release command checks setup.sh against the page\'s SHA-256 before running it', () => {
+  const sha = 'c1a0a18a'.repeat(8);
+  assert.equal(linuxCommand({ ...rel, setupSha256: sha }, CODE),
+    'curl -fsSLo suslik-setup.sh https://github.com/jagajaga/suslik/releases/download/v1.2.3/setup.sh'
+    + ` && echo '${sha}  suslik-setup.sh' | sha256sum -c - && sudo sh suslik-setup.sh ` + CODE);
+  for (const bad of ['C1A0'.repeat(16), 'c1a0'.repeat(15), "x'; rm -rf / #".padEnd(64, 'a')]) assert.throws(() => linuxCommand({ ...rel, setupSha256: bad }, CODE), /checksum/);
+});
+
+test('the command and the checksum wrap only between whole pieces', () => {
+  const cmd = linuxCommand({ ...rel, setupSha256: 'f'.repeat(64) }, CODE);
+  const pieces = linuxCommandBreaks(cmd);
+  assert.equal(pieces.join(''), cmd);
+  // a break after each space and /, and in the middle of the checksum; none inside a word
+  assert.deepEqual(pieces.slice(0, 4), ['curl ', '-fsSLo ', 'suslik-setup.sh ', 'https://']);
+  assert.ok(pieces.includes('setup.sh ') && pieces.includes('suslik-setup.sh\' '));
+  assert.equal(pieces.at(-1), CODE);
+  assert.ok(pieces.includes('f'.repeat(32) + ' ') && pieces.join('').includes('\'' + 'f'.repeat(64) + '  suslik-setup.sh\''));
+  assert.ok(pieces.slice(0, -1).every((p) => p.trim().length <= 33), 'no piece but the code wider than a phone\'s card');
+  assert.ok(pieces.includes('\'' + 'f'.repeat(32)), 'the checksum in two even halves');
+  assert.deepEqual(linuxChecksumBreaks('a'.repeat(32) + 'b'.repeat(32)), ['a'.repeat(32), 'b'.repeat(32)]);
 });
 
 test('the pre-release command reads the token from the shell variable', () => {
@@ -39,6 +63,7 @@ test('the card shows the build checksum and sends the pasted address', () => {
   };
   const card = renderLinux(model, deps);
   assert.ok(card.body.some((b) => b?.id === 'linux-command' && b.code === model.command));
+  assert.ok(model.command.includes(`echo '${'f'.repeat(64)}  suslik-setup.sh' | sha256sum -c -`));
   assert.ok(card.body.some((b) => b?.code === 'f'.repeat(64) && b.id === 'linux-checksum'));
   assert.equal(kids[0].label, 'Paste the address setup.sh prints');
   assert.equal(kids[0].testid, 'linux-server');
@@ -54,7 +79,20 @@ test('the card says, before the command, that the machine must be reachable on 8
   const body = renderLinux(linuxCardModel(rel, CODE), deps).body.filter(Boolean);
   const said = body.findIndex((b) => b.message === LINUX_REACHABLE);
   assert.ok(said >= 0 && said < body.findIndex((b) => b.id === 'linux-command'));
-  for (const words of ['public IP address', 'ports 80 and 443', 'SUSLIK_PUBLIC_NAME', 'AWS or Google Cloud']) assert.ok(LINUX_REACHABLE.includes(words), words);
+  for (const words of ['public IP address', 'ports 80 and 443', 'SUSLIK_PUBLIC_NAME', 'AWS or Google Cloud', 'with sudo']) assert.ok(LINUX_REACHABLE.includes(words), words);
+});
+
+test('the card links the install guide of its own release, as a link', () => {
+  const made = [];
+  const deps = { card: (title, body) => ({ title, body }), message: (t, tone) => ({ message: t, tone }), codeBlock: (t, id) => ({ code: t, id }),
+    field: (o) => ({ field: o.testid }), emit() {},
+    anchor: (text, url) => { const a = { text, url, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }; made.push(a); return a; },
+    line: (parts, tone) => ({ line: parts, tone }) };
+  const body = renderLinux(linuxCardModel(rel, CODE), deps).body.filter(Boolean);
+  assert.deepEqual(made.map((a) => [a.text, a.url]), [['The install guide', 'https://github.com/jagajaga/suslik/blob/v1.2.3/docs/INSTALL.md#from-the-setup-page-or-one-command']]);
+  const guide = body.findIndex((b) => b.line);
+  assert.ok(guide > body.findIndex((b) => b.message === LINUX_REACHABLE) && guide < body.findIndex((b) => b.id === 'linux-command'));
+  assert.ok(!LINUX_REACHABLE.includes('as the install guide says'));
 });
 
 test('the answers go once, when the server asks for them', () => {
