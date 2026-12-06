@@ -2,7 +2,7 @@
 # The graph's embedder: voyage-4-nano (MongoDB/voyage-4-nano, Apache-2.0) on the CPU behind OpenAI's
 # /v1/embeddings (server.py). The weights are fetched here, at build time, at one pinned revision
 # and checked against their checksums; at run time it needs no internet.
-FROM python:3.12.15-slim-trixie@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # The model: repository revision (a commit, never a branch) and the sha256 of its weights and of the
 # code it runs with trust_remote_code (modeling_qwen3_bidirectional.py).
