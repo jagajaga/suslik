@@ -13,13 +13,15 @@ also the device's signature, docs/API.md Secrets); this side checks every value'
 only the fixed things below. Contract with the server: suslik/src/connect.js; for the apps:
 suslik/docs/API.md "Connections".
 
-    GET    /v1/state                    keys (set, last 4), modules, the running switch, sign-ins, accounts
+    GET    /v1/state                    keys (set, last 4), modules, the running switch, sign-ins, accounts, and the
+                                           connections that cannot be switched on here (`unavailable`)
     GET    /v1/updates                  Settings > Updates: running and newest release, change logs (scripts/updates_view.py)
     POST   /v1/updates/local/<id> {action: drop|rework}   the owner's answer to a declared change that holds an update
                                            back (scripts/patches.py): update without it, or mark it for rework
     PUT    /v1/keys          {id, changes: {KEY: value | null}, by}     secrets.env, then the services that read them
     GET    /v1/keys/<id>                how that change's apply went
-    PUT    /v1/modules/<conn> {on}      switch the module(s) behind a connection (and what they need)
+    PUT    /v1/modules/<conn> {on}      switch the module(s) behind a connection (and what they need); 409
+                                           unavailable when its image is not here and cannot be pulled
     POST   /v1/logins/<conn>  {...}     start a sign-in; GET it; DELETE cancels
     POST   /v1/logins/<conn>/input {...}   what a sign-in waits for: Google's code, the WhatsApp token,
                                            Telegram's two-step password
@@ -690,6 +692,49 @@ class Host:
     def probe_mcp(self, url: str, headers: dict) -> list[str]:
         return more_mod.probe_mcp(url, headers)
 
+    def missing_images(self, modules: list[str]) -> list[str]:
+        """The services of `modules` (their compose profiles, and what they run on demand) built from this tree whose
+        image is neither here nor in the release's images.lock: fetch_images could not get them, since the Docker proxy
+        takes no build. A release whose lock leaves a module's image out (meeting-sync) cannot switch that module on
+        from the apps. [] when it cannot tell (a settings or compose read failed): nothing is hidden on a guess."""
+        try:
+            settings = self.settings()
+            known = installer.pins.compose_services(self.root)
+        except (OSError, ValueError):
+            return []
+        profiles = {"google" if m in ("gmail", "calendar") else m for m in modules}
+        on_demand = {s for m in modules for s in installer.ON_DEMAND.get(m, ())}
+        services = sorted(n for n, s in known.items()
+                          if s.get("build") and (set(s.get("profiles") or ()) & profiles or n in on_demand))
+        if not services:
+            return []
+        if settings.get("IMAGE_SOURCE", "build") == "pull":
+            try:
+                lock = installer.images_lock.read(self.root)
+            except ValueError:
+                return []
+            if not installer.images_lock.applies(lock, settings):
+                return []                         # images by tag from a registry: pulled when switched on
+            mine = installer.images_lock.own_images(self.root)
+            services = [n for n in services if mine.get(n) not in lock.images]
+            if not services:
+                return []
+        names = sorted({p for n in services for p in known[n].get("profiles") or ()})
+        stack = os.path.join(self.root, "scripts", "stack")
+        rc, out = self.run([stack, *[w for p in names for w in ("--profile", p)], "config", "--format", "json"], timeout=120)
+        try:
+            defined = json.loads(out)["services"] if rc == 0 else None
+        except (ValueError, KeyError, TypeError):
+            defined = None
+        if not isinstance(defined, dict):
+            return []
+        missing = []
+        for name in services:
+            image = (defined.get(name) or {}).get("image", "")
+            if image and self.run(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=60)[0] != 0:
+                missing.append(name)
+        return missing
+
     def fetch_images(self, services: list[str]) -> None:
         settings = self.settings()
         if settings.get("IMAGE_SOURCE", "build") != "build":
@@ -746,6 +791,7 @@ class Connector:
         self.lock = threading.RLock()
         self.busy: dict | None = None             # the module switch running now
         self.switched: dict[str, dict] = {}       # conn -> {ok, message, at} of its last switch
+        self._unavailable: tuple | None = None    # (MODULES, IMAGE_SOURCE, at, {conn: why}) of the last look
         self.applies: dict[str, dict] = {}        # change id -> apply state
         self.logins: dict[str, dict] = {}         # conn -> Login
         self.inputs: dict[str, dict] = {}         # conn -> what the running sign-in waits for (never returned)
@@ -934,6 +980,31 @@ class Connector:
             raise Refused(404, "no_phone", "That phone is not one of your WhatsApp numbers")
         return n
 
+    UNAVAILABLE_S = 300
+
+    def unavailable(self, settings: dict[str, str] | None = None) -> dict[str, str]:
+        """{connection: why} for each connection whose modules are off and cannot be switched on from the apps here: an
+        image they run is not on this server and cannot be pulled (Host.missing_images). The apps leave such a
+        connection out (suslik/src/connect.js), and a switch is refused with the reason. Looked at again every
+        UNAVAILABLE_S, and after every switch."""
+        settings = self.host.settings() if settings is None else settings
+        enabled = set(csv(settings.get("MODULES", "")))
+        key = (settings.get("MODULES", ""), settings.get("IMAGE_SOURCE", ""))
+        seen = self._unavailable
+        if seen is not None and seen[:2] == key and self.host.now() - seen[2] < self.UNAVAILABLE_S:
+            return dict(seen[3])
+        out = {}
+        for conn, modules in MODULES.items():
+            off = [m for m in modules if m not in enabled]
+            if not modules or len(off) < len(modules):
+                continue                          # on (or partly on): switching it off must stay possible
+            missing = self.host.missing_images(off)
+            if missing:
+                out[conn] = (f"{TITLES[conn].capitalize()} can't be switched on from the app on this server: it has no "
+                             f"image for {', '.join(missing)}, and the app can't build one")
+        self._unavailable = (*key, self.host.now(), out)
+        return dict(out)
+
     def tailnet_state(self) -> str:
         """The sidecar's BackendState ("Running", "NeedsLogin", ...), or "" when it does not answer; cached 15 s."""
         at, value = self._tailnet
@@ -981,6 +1052,7 @@ class Connector:
             "bot": {"token": bool(have.get("TELEGRAM_BOT_TOKEN")), "owner": bool(settings.get("TELEGRAM_OWNER_ID")),
                     "username": settings.get("TELEGRAM_BOT_USERNAME", "")},
             "tailnet": {"state": self.tailnet_state()},
+            "unavailable": self.unavailable(settings),
             "more": more,
             **ext,
         }
@@ -1497,6 +1569,7 @@ class Connector:
         self.log(f"module {conn} {'on' if on else 'off'}: {'ok' if ok else 'failed'}: {message}")
         with self.lock:
             self.busy = None
+            self._unavailable = None
             self.switched[conn] = {"ok": ok, "message": message, "at": int(self.host.now())}
         if then:
             then(ok, message)
@@ -2682,6 +2755,9 @@ def make_handler(conn: Connector, token: callable):
                     b = self._body()
                     if not isinstance(b.get("on"), bool):
                         raise Refused(400, "bad_request", "on is true or false")
+                    why = conn.unavailable().get(parts[2]) if b["on"] else None
+                    if why:
+                        raise Refused(409, "unavailable", why)
                     return self._send(200, conn.switch(parts[2], b["on"]))
                 if parts[:2] == ["v1", "logins"] and len(parts) in (3, 4):
                     c = parts[2]

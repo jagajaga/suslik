@@ -211,6 +211,27 @@ test('connections() covers every state', () => {
   assert.equal(connections(st)[0].state, 'needs_keys');
 });
 
+test('a connection this server cannot switch on is not offered, and its switch is refused with the reason', async () => {
+  const why = "Meeting notes can't be switched on from the app on this server: it has no image for one of its services, and the app can't build one";
+  const st = baseState();
+  st.unavailable = { meetings: why, nope: 'not a connection', tailnet: 7 };
+  assert.deepEqual(connections(st).map((c) => c.id), ['google', 'whatsapp', 'telegram', 'bot', 'tailnet']);
+  assert.deepEqual(connections({ ...st, modules: [...st.modules, 'meetings'] }).map((c) => c.id), CONNECTIONS, 'on: it stays, to be switched off');
+  assert.ok(connections({ ...st, busy: { id: 'meetings', on: false, at: 3 } }).some((c) => c.id === 'meetings'), 'switching: it stays');
+  for (const older of [undefined, null, [], 'meetings']) {
+    assert.deepEqual(connections({ ...st, unavailable: older }).map((c) => c.id), CONNECTIONS, `an older connector: ${older}`);
+  }
+
+  const { call, fake } = await setup({ st });
+  const list = (await call('GET', '/api/v1/connect')).json().connections;
+  assert.ok(!list.some((c) => c.id === 'meetings'));
+  const r = await call('PUT', '/api/v1/connect/meetings/module', { on: true });
+  assert.equal(r.statusCode, 409);
+  assert.deepEqual([r.json().code, r.json().error], ['unavailable', why]);
+  assert.ok(!fake.calls.some((c) => c.method === 'PUT'), 'nothing reached the connector');
+  assert.equal((await call('PUT', '/api/v1/connect/meetings/module', { on: false })).statusCode, 200, 'off is never refused');
+});
+
 test('a switch refuses missing keys, takes only true or false, and goes to the connector', async () => {
   const { call, fake } = await setup();
   let r = await call('PUT', '/api/v1/connect/meetings/module', { on: true });

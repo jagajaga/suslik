@@ -11,7 +11,9 @@
 //                   the same change unsigned is refused; a signed clear removes it
 //   moduleToggle    meeting notes: refused while its keys are missing (needs_keys); with stand-in keys set by signed
 //                   changes, switched on, on again (answered at once, no new switch), off, off again; the stand-in
-//                   keys are cleared after
+//                   keys are cleared after. A server that cannot switch them on (a release that ships no meetings
+//                   image) leaves the row out and refuses the switch (409 unavailable); `meetingsOffered` (a server
+//                   built from this commit, which builds the image at setup) demands the row
 //   connectorCustom a keyless custom connector (the Open-Meteo example, as `my-weather`) is proposed as the owner, read
 //                   on its approval sheet, approved by a signed change, its memory switched on, and waited for until
 //                   its episodes are in; then it is switched off and deleted with what it put in memory
@@ -219,6 +221,12 @@ export async function moduleToggle(dev, opts = {}) {
     return x.module?.on === on ? x : null;
   };
   const start = conn(await C.must('GET', '/api/v1/connect'), 'meetings');
+  if (!start && !opts.meetingsOffered) {
+    const r = await C.req('PUT', '/api/v1/connect/meetings/module', {on: true});
+    if (r.status !== 409 || r.body?.code !== 'unavailable') C.fail(`meeting notes are not listed, but switching them on answered ${C.said(r)}, expected 409 (unavailable)`);
+    opts.log?.(`moduleToggle: meeting notes are not offered on this server: ${String(r.body.error ?? '').slice(0, 200)}`);
+    return;
+  }
   if (!start?.module) C.fail('GET /api/v1/connect has no meetings module');
   if (start.module.on) C.fail('meeting notes are on before the test switched them');
 

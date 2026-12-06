@@ -360,6 +360,11 @@ def test_every_module_states_what_the_install_test_shows_and_the_docs_agree():
     assert ins.STATES["meetings"][0] == "experimental"
     page = open(os.path.join(ROOT, "docs", "modules", "meetings.md"), encoding="utf-8").read()
     assert "**State: experimental.**" in page and "Not checked" in page and "no public" not in page
+    # added in a terminal only: the install guide's row, the module page and `module list` say the same
+    install = open(os.path.join(ROOT, "docs", "INSTALL.md"), encoding="utf-8").read()
+    row = next(l for l in install.splitlines() if l.startswith("| `meetings` |"))
+    assert "**Experimental**" in row and "not installable" not in row and "apps do not offer" in row
+    assert "Not in a release's images yet" in page and "the apps offer it only where it was built" in ins.STATES["meetings"][1]
     assert "**experimental**" in next(l for l in readme.splitlines() if l.startswith("| [`meetings`]"))
 
 

@@ -136,7 +136,7 @@ test('the "More features" step and the done screen, as built, point to the app',
 
 test('the one-time Inbox notices point to the app', () => {
   const all = Object.keys(FEATURE_NAMES);
-  for (const setup of [{ graphState: 'off-no-openai-key', meetingsOn: false, featuresOff: all }, { graphState: 'off-small-machine' }]) {
+  for (const setup of [{ graphState: 'off-no-openai-key', featuresOff: all }, { graphState: 'off-small-machine' }]) {
     for (const n of setupNotices(setup)) {
       assert.equal(shellCommand(n.title), '', n.title);
       assert.equal(shellCommand(n.body), '', n.body);

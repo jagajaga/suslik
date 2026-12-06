@@ -12,7 +12,6 @@ const LINK_PREFIXES = [
   // where the "More features" keys come from (keys.js)
   'https://elevenlabs.io/app/settings/api-keys',
   'https://console.cloud.google.com/apis/credentials',
-  'https://app.fireflies.ai/settings',
   'https://serpapi.com/manage-api-key',
   'https://app.travelpayouts.com/profile/api-token',
   'https://my.telegram.org/apps',

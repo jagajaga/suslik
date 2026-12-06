@@ -103,6 +103,33 @@ test('moduleToggle fails when meeting notes switch on without their keys', () =>
     await assert.rejects(moduleToggle(dev, {...opts, fetch: lying}), failsWith('moduleToggle', /answered HTTP 400 \(needs_keys\)/));
   }));
 
+// A server that cannot switch meeting notes on (a release without the meetings image): no row, and the switch refused.
+function withoutMeetings(refusal = {status: 409, body: {error: "Meeting notes can't be switched on from the app on this server", code: 'unavailable'}}) {
+  return async (url, init) => {
+    if (String(url).endsWith('/api/v1/connect/meetings/module') && init?.method === 'PUT') {
+      return new Response(JSON.stringify(refusal.body), {status: refusal.status});
+    }
+    const res = await fetch(url, init);
+    if (!String(url).endsWith('/api/v1/connect') || init?.method !== 'GET') return res;
+    const body = await res.json();
+    body.connections = body.connections.filter((c) => c.id !== 'meetings');
+    return new Response(JSON.stringify(body), {status: 200});
+  };
+}
+
+test('moduleToggle passes a server that leaves meeting notes out and refuses them, unless they must be offered', () =>
+  withDevice({}, async ({dev, opts, fake}) => {
+    const said = [];
+    await moduleToggle(dev, {...opts, fetch: withoutMeetings(), log: (l) => said.push(l)});
+    assert.equal(fake.state.connect.switches, 0, 'nothing was switched');
+    assert.match(said.join('\n'), /not offered on this server: Meeting notes can't be switched on/);
+    await assert.rejects(moduleToggle(dev, {...opts, fetch: withoutMeetings(), meetingsOffered: true}),
+      failsWith('moduleToggle', /has no meetings module/));
+    await assert.rejects(moduleToggle(dev, {...opts, fetch: withoutMeetings({status: 200, body: {id: 'meetings', state: 'switching'}})}),
+      failsWith('moduleToggle', /not listed, but switching them on answered HTTP 200, expected 409/));
+    await moduleToggle(dev, {...opts, meetingsOffered: true});           // listed: the whole round as before
+  }));
+
 test('telegramLogin fails when the QR code comes without its tg://login link', () =>
   withDevice({telegramNoLink: true}, async ({dev, opts, fake}) => {
     await assert.rejects(telegramLogin(dev, opts), failsWith('telegramLogin'));

@@ -5,12 +5,13 @@
 export const GRAPH_SMALL_MACHINE = 'This server has too little memory to run Suslik\'s long-term memory: it needs 4 GB of memory or more.';
 export const GRAPH_NO_KEY = 'Long-term memory needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
 
-// The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on.
+// The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on. Meeting notes are not one:
+// a server the page sets up cannot switch them on (docs/modules/meetings.md), so nothing here offers them, and the
+// Fireflies key setup always reports as not given is passed over.
 export const FEATURE_NAMES = {
   ELEVENLABS_API_KEY: 'speaker names in voice notes and read-aloud',
   GOOGLE_OAUTH_CLIENT_ID: 'Gmail and Calendar',
   GOOGLE_OAUTH_CLIENT_SECRET: 'Gmail and Calendar',
-  FIREFLIES_API_KEY: 'meeting notes from Fireflies',
   SERPAPI_KEY: 'live flight prices',
   TRAVELPAYOUTS_TOKEN: 'cheapest-day flight calendars',
   WHATSAPP_DECRYPTION_KEY: 'WhatsApp import',
@@ -20,7 +21,7 @@ export const FEATURE_NAMES = {
 };
 
 /** Inbox items for what is off: { title, body, kind: 'setup', priority, dedupe }. Empty when everything is on. */
-export function setupNotices ({ graphState = 'on', meetingsOn = true, featuresOff = [] } = {}) {
+export function setupNotices ({ graphState = 'on', featuresOff = [] } = {}) {
   const out = [];
   if (graphState !== 'on') {
     out.push({
@@ -31,22 +32,13 @@ export function setupNotices ({ graphState = 'on', meetingsOn = true, featuresOf
       dedupe: 'setup-graph-off',
     });
   }
-  if (!meetingsOn) {
-    out.push({
-      title: 'Meetings are off',
-      body: 'Meetings need an ElevenLabs key to turn speech into text. Add it in the app (Settings ▸ Secrets, ElevenLabs), then switch meeting notes on in Settings ▸ Connections.',
-      kind: 'setup',
-      priority: 'normal',
-      dedupe: 'setup-meetings-off',
-    });
-  }
   const off = featuresOff.filter((k) => Object.hasOwn(FEATURE_NAMES, k));
   if (off.length) {
     const features = [...new Set(off.map((k) => FEATURE_NAMES[k]))];
     out.push({
       title: 'Some features are off',
       body: `Setup was not given their keys, so these stay off: ${features.join('; ')}. ` +
-        'Add a key in the app: Settings ▸ Secrets. Gmail and Calendar, meeting notes, WhatsApp and Telegram are then ' +
+        'Add a key in the app: Settings ▸ Secrets. Gmail and Calendar, WhatsApp and Telegram are then ' +
         'connected in Settings ▸ Connections.',
       kind: 'setup',
       priority: 'normal',

@@ -207,7 +207,7 @@ result in the scheduler, or that it has not run yet.
 | `tailnet` | [modules/tailnet.md](modules/tailnet.md) | `./install module login tailnet` |
 | `backup` | [modules/backup.md](modules/backup.md) | `./install module login backup` (the rclone remote), `BACKUP_REMOTE`, add the module, store the password elsewhere |
 | `suslik` | [modules/suslik.md](modules/suslik.md) | add the module, then `./install module login suslik` prints the pairing links for the apps. **Experimental**: no Google push on a self-built server |
-| `meetings` | [modules/meetings.md](modules/meetings.md) | not installable yet |
+| `meetings` | [modules/meetings.md](modules/meetings.md) | the ElevenLabs and Anthropic keys, then add the module: its server is built on this machine. **Experimental**: never run by the install test. A release does not ship its image yet, so the apps do not offer meeting notes on a server made by the setup page |
 | Maps Timeline | [modules/timeline.md](modules/timeline.md) | three scripts over a Takeout. **Experimental** |
 
 ### Try it with an export first

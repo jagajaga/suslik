@@ -288,8 +288,22 @@ export function googleSetup (st, callback) {
   };
 }
 
-/** The six connections from the connector's state (docs/API.md "Connections"). */
+/** Why each connection that cannot be switched on here is not offered (the connector's `unavailable`; an older
+ *  connector sends none, and then every connection is offered). */
+function unavailableOf (st) {
+  const u = st.unavailable && typeof st.unavailable === 'object' && !Array.isArray(st.unavailable) ? st.unavailable : {};
+  return Object.fromEntries(CONNECTIONS.filter((id) => typeof u[id] === 'string' && u[id]).map((id) => [id, u[id].slice(0, 300)]));
+}
+
+/** The six connections from the connector's state (docs/API.md "Connections"), less those this server cannot switch on
+ *  (an image it has not got and cannot pull, such as meeting notes on a release that does not ship their server): the
+ *  apps draw what this lists, so a switch that can only fail is never shown. One that is on, or switching, stays. */
 export function connections (st) {
+  const unavailable = unavailableOf(st);
+  return allConnections(st).filter((c) => !unavailable[c.id] || c.module?.on || c.state === 'switching');
+}
+
+function allConnections (st) {
   const keys = st.keys || {};
   const modules = new Set((st.modules || []).map(String));
   const busy = st.busy && CONNECTIONS.includes(st.busy.id) ? st.busy : null;
@@ -626,6 +640,8 @@ export class Connect {
     if (typeof on !== 'boolean') throw new ConnectError(400, 'bad_request', 'on is true or false');
     if (on) {
       const st = await this.client.call('GET', '/v1/state');
+      const why = unavailableOf(st)[id];
+      if (why) throw new ConnectError(409, 'unavailable', why);
       const needs = (NEEDS[id] || []).filter((k) => !st.keys?.[k]?.set);
       if (needs.length) throw new ConnectError(400, 'needs_keys', NEEDS_TEXT[id], { needs });
     }

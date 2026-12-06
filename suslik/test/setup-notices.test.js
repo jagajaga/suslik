@@ -9,7 +9,7 @@ import { buildInternalServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 
 test('graph off for want of a key gives one notice that says how to add one', () => {
-  const n = setupNotices({ graphState: 'off-no-openai-key', meetingsOn: true });
+  const n = setupNotices({ graphState: 'off-no-openai-key' });
   assert.equal(n.length, 1);
   assert.equal(n[0].dedupe, 'setup-graph-off');
   assert.equal(n[0].kind, 'setup');
@@ -20,7 +20,7 @@ test('graph off for want of a key gives one notice that says how to add one', ()
 });
 
 test('graph off on a small machine says it is the memory, not a key', () => {
-  const n = setupNotices({ graphState: 'off-small-machine', meetingsOn: true });
+  const n = setupNotices({ graphState: 'off-small-machine' });
   assert.equal(n.length, 1);
   assert.equal(n[0].dedupe, 'setup-graph-off');
   assert.equal(n[0].title, 'Your knowledge graph is off');
@@ -28,17 +28,16 @@ test('graph off on a small machine says it is the memory, not a key', () => {
   assert.ok(!n[0].body.includes('./install secret'));
 });
 
-test('meetings off gives its notice', () => {
-  const n = setupNotices({ graphState: 'on', meetingsOn: false });
-  assert.equal(n.length, 1);
-  assert.equal(n[0].dedupe, 'setup-meetings-off');
-  assert.equal(n[0].title, 'Meetings are off');
-  assert.ok(n[0].body.includes('ElevenLabs'));
-  assert.ok(n[0].body.includes('Settings ▸ Connections'));
+test('meeting notes are never offered: a server setup made cannot switch them on', () => {
+  const all = ['ELEVENLABS_API_KEY', 'FIREFLIES_API_KEY', 'SERPAPI_KEY'];
+  const said = JSON.stringify(setupNotices({ graphState: 'off-no-openai-key', meetingsOn: false, featuresOff: all }));
+  assert.doesNotMatch(said, /meeting|fireflies/i);
+  assert.deepEqual(setupNotices({ graphState: 'on', featuresOff: ['FIREFLIES_API_KEY'] }), [], 'the Fireflies key alone is nothing to say');
+  assert.ok(!('meetingsOn' in loadConfig({ SUSLIK_MEETINGS_URL: '' }).setup));
 });
 
 test('all on gives none', () => {
-  assert.deepEqual(setupNotices({ graphState: 'on', meetingsOn: true }), []);
+  assert.deepEqual(setupNotices({ graphState: 'on' }), []);
 });
 
 test('POST /internal/setup/owner returns the credentials once, then 409', async () => {
@@ -62,14 +61,14 @@ function noticeSetup () {
   const inbox = new Inbox({ db: openDb(':memory:'), clock: () => state.now });
   const sent = [];
   const notify = async (userId, body) => { sent.push(body.dedupeKey); return inbox.create(userId, body); };
-  const run = () => sendSetupNotices({ inbox, notify, setup: { graphState: 'off-no-openai-key', meetingsOn: false } });
+  const run = () => sendSetupNotices({ inbox, notify, setup: { graphState: 'off-no-openai-key', featuresOff: ['SERPAPI_KEY'] } });
   return { state, inbox, sent, run };
 }
 
 test('start-up notices are created once, with their dedupe keys', async () => {
   const { inbox, sent, run } = noticeSetup();
   await run();
-  assert.deepEqual(sent, ['setup-graph-off', 'setup-meetings-off']);
+  assert.deepEqual(sent, ['setup-graph-off', 'setup-features-off']);
   const items = inbox.list(1);
   assert.equal((items.items || items).length, 2);
 });
@@ -95,20 +94,20 @@ test('one failing notice is logged and the other still goes out', async () => {
   const logs = [];
   const sent = [];
   const notify = async (u, b) => { if (b.dedupeKey === 'setup-graph-off') throw new Error('boom'); sent.push(b.dedupeKey); return inbox.create(u, b); };
-  await sendSetupNotices({ inbox, notify, setup: { graphState: 'off', meetingsOn: false }, log: (m) => logs.push(m) });
-  assert.deepEqual(sent, ['setup-meetings-off']);
+  await sendSetupNotices({ inbox, notify, setup: { graphState: 'off', featuresOff: ['SERPAPI_KEY'] }, log: (m) => logs.push(m) });
+  assert.deepEqual(sent, ['setup-features-off']);
   assert.equal(logs.length, 1);
 });
 
 test('keys setup was not given give one notice naming the features and how to add a key', () => {
-  const n = setupNotices({ graphState: 'on', meetingsOn: true, featuresOff: ['FIREFLIES_API_KEY', 'TG_API_ID', 'TG_API_HASH', 'NOT_A_KEY'] });
+  const n = setupNotices({ graphState: 'on', featuresOff: ['SERPAPI_KEY', 'TG_API_ID', 'TG_API_HASH', 'NOT_A_KEY'] });
   assert.equal(n.length, 1);
   assert.equal(n[0].dedupe, 'setup-features-off');
   assert.equal(n[0].title, 'Some features are off');
-  assert.ok(n[0].body.includes('meeting notes from Fireflies; Telegram contacts and media in the backup.'));
+  assert.ok(n[0].body.includes('live flight prices; Telegram contacts and media in the backup.'));
   assert.ok(n[0].body.includes('Add a key in the app: Settings ▸ Secrets.') && n[0].body.includes('Settings ▸ Connections'));
   assert.ok(!n[0].body.includes('NOT_A_KEY'));
-  assert.deepEqual(setupNotices({ graphState: 'on', meetingsOn: true, featuresOff: [] }), []);
+  assert.deepEqual(setupNotices({ graphState: 'on', featuresOff: [] }), []);
 });
 
 test('the server reads the keys setup was not given from its environment', () => {

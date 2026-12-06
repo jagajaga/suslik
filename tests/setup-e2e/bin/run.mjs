@@ -402,7 +402,8 @@ async function finishedChecks(X, {page, statusResult, code, expectGraph, log, st
     ] : [
       ['imports-off', () => connect.importsOff(dev, co)],
       ['connect-secret', () => connect.secretRoundTrip(dev, co)],
-      ['connect-module', () => connect.moduleToggle(dev, co)],
+      // built from this commit, the server builds the meetings image at setup: it must offer them
+      ['connect-module', () => connect.moduleToggle(dev, {...co, meetingsOffered: o.source === 'ref'})],
       ['connect-telegram', () => connect.telegramLogin(dev, co)],
       ['connector-custom', () => connect.connectorCustom(dev, co)],
       ['imports-still-off', () => connect.importsOff(dev, co)],

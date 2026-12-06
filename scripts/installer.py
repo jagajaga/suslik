@@ -782,7 +782,8 @@ STATES: dict[str, tuple[str, str]] = {
     "selfadmin": ("experimental", "exercised on the first host only; off until you enrol and switch it on"),
     "meetings": ("experimental", "never run by the test: transcription needs real ElevenLabs and Anthropic keys and "
                                  "a recorder; the server's own tests run in CI (the suslik workflow). Upload one "
-                                 "recording and read ./install doctor meetings"),
+                                 "recording and read ./install doctor meetings. A release does not ship its image yet: "
+                                 "the apps offer it only where it was built, so add it here"),
     "suslik": ("experimental", "pairing and the gateway are tested; Google push is off on self-built servers "
                                "(no Firebase key)"),
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "

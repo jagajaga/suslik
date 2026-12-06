@@ -10,6 +10,11 @@ graph), `proactive-digest`.
 module: transcription needs real ElevenLabs and Anthropic keys and a recorder app.
 Not checked on a new installation: an upload going all the way into a note.
 
+**Not in a release's images yet.** `./install module add meetings` builds the image on this machine. The apps
+switch a module on through the server's Docker proxy, which builds nothing, so on a server installed from a release
+(the setup page's) they leave meeting notes out of Settings ▸ Connections until the image is here: add the module in
+a terminal once, and the apps can switch it off and on from then on.
+
 ```
 ./install secret UPLOAD_TOKEN          # a long random string the recorder sends as its Bearer token
 ./install secret ELEVENLABS_API_KEY

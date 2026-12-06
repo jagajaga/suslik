@@ -156,7 +156,6 @@ export function loadConfig (env = process.env) {
     },
     setup: {
       graphState: env.SUSLIK_GRAPH_STATE || 'on',
-      meetingsOn: !!meetingsEnv(env, 'URL'),
       /** The setup page's optional keys it was not given (scripts/setup_boot.py SETUP_FEATURES_OFF). */
       featuresOff: String(env.SUSLIK_SETUP_FEATURES_OFF || '').split(',').filter((k) => /^[A-Z][A-Z0-9_]*$/.test(k)),
     },

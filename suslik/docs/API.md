@@ -938,7 +938,7 @@ self-administration are not published there).
 GET /api/v1/connect →
 Connections = { connections: [Connection], busy: { id, message, at } | null }   // busy: a switch is running (one at a time)
 Connection = {
-  id: "google" | "whatsapp" | "telegram" | "bot" | "meetings" | "tailnet",          // always all six, in this order
+  id: "google" | "whatsapp" | "telegram" | "bot" | "meetings" | "tailnet",          // in this order; all six but one this server cannot switch on
   title,                                   // "Gmail and Calendar", "WhatsApp", "Telegram account", "Telegram bot", "Meeting notes", "Tailscale"
   blurb,                                   // one line: what it does
   kind: "signin" | "token" | "toggle",     // google, whatsapp, telegram: signin; bot: token; meetings, tailnet: toggle
@@ -961,7 +961,10 @@ Connection = {
 
 States: `needs_keys` (connect is refused until `needs` are set), `off` (can be connected or switched on),
 `switching` (the module is being switched on or off: poll), `ready` (module on, not signed in yet), `connected`,
-`failed` (`detail` says why; connecting again is allowed). Telegram is `failed` too when Telegram signed the server
+`failed` (`detail` says why; connecting again is allowed). A connection whose module is off and cannot be switched on
+on this server is left out of the list: an image it runs is neither on the server nor in its release (meeting notes on a
+release that does not ship their server). Draw the rows the list has, never a fixed six; switching it on is 409
+`unavailable` with the reason. One that is on, or switching, is always listed. Telegram is `failed` too when Telegram signed the server
 out of the account (the daily backup saw `AUTH_KEY_UNREGISTERED` or the like): `detail` says so and its history is
 `failed`, until a new sign-in; the owner also gets one high Inbox item that opens `suslik://settings/connections`.
 
@@ -1044,6 +1047,7 @@ Errors are `{ error, code, … }`:
 | 404 | `unknown` / `no_login` | no such connection / no sign-in ran |
 | 409 | `busy` | another switch is running: try again when `busy` is null |
 | 409 | `wrong_state` | e.g. a code for a sign-in that is not waiting for one, or a `state` that is old or used |
+| 409 | `unavailable` | this server cannot switch it on (it is left out of the list): `error` says why |
 | 501 | `not_enabled` | no connector on this server: hide Connections |
 | 502 / 503 | `connector_error` / `connector_unreachable` | try again later |
 

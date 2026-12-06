@@ -981,6 +981,134 @@ def test_the_http_side_wants_the_bearer_and_answers_errors_as_json(host, conn):
         srv.shutdown()
 
 
+# -- a connection whose image this server cannot get ------------------------------------------
+
+# An invented stack: two modules whose images are built from the tree, and a release lock that pins only one of them.
+MINI_COMPOSE = """services:
+  meeting-sync:
+    build:
+      context: ./meetings
+    image: ${IMAGE_PREFIX:-mybot}/meeting-sync:${IMAGE_TAG:-latest}
+    profiles: ["meetings"]
+  google-actions:
+    build:
+      context: ./google
+    image: ${IMAGE_PREFIX:-mybot}/google-actions:${IMAGE_TAG:-latest}
+    profiles: ["google"]
+  ts-openclaw:
+    image: tailscale/tailscale:v9.9.9
+    profiles: ["tailnet"]
+"""
+RELEASE = {"IMAGE_SOURCE": "pull", "IMAGE_REGISTRY": "ghcr.io", "IMAGE_NAMESPACE": "example-org/assistant", "IMAGE_TAG": ""}
+
+
+class ImageHost(FakeHost):
+    """A FakeHost on a real (tiny) tree: `here` are the images Docker has; every `stack config` answers both services."""
+
+    def __init__(self, root, here=(), settings=None):
+        super().__init__(settings=settings)
+        self.root, self.here, self.looked = str(root), set(here), 0
+
+    def run(self, argv, input=None, timeout=1800):
+        if argv[-3:] == ["config", "--format", "json"]:
+            self.looked += 1
+            return 0, json.dumps({"services": {n: {"image": f"ghcr.io/example-org/assistant/{n}:v4.5.6"}
+                                               for n in ("meeting-sync", "google-actions")}})
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return (0, "sha256:1") if argv[-1].split("/")[-1].split(":")[0] in self.here else (1, "No such image")
+        return super().run(argv, input, timeout)
+
+
+def mini_tree(tmp_path, lock_names=("google-actions",)):
+    root = tmp_path / "tree"
+    (root / "stack").mkdir(parents=True)
+    (root / "stack" / "compose.yml").write_text(MINI_COMPOSE)
+    (root / "VERSION").write_text("4.5.6\n")
+    if lock_names is not None:
+        (root / "images.lock").write_text("".join(f"{n} ghcr.io/example-org/assistant/{n}@sha256:{c * 64}\n"
+                                                  for n, c in zip(lock_names, "ab")))
+    return root
+
+
+def test_a_release_without_a_modules_image_marks_that_connection_unavailable_and_refuses_it(tmp_path):
+    host = ImageHost(mini_tree(tmp_path), settings=RELEASE)
+    conn = C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append)
+    st = conn.state()
+    assert set(st["unavailable"]) == {"meetings"}        # google-actions is in the lock; tailnet builds nothing
+    assert "meeting-sync" in st["unavailable"]["meetings"] and "can't build" in st["unavailable"]["meetings"]
+    looked = host.looked
+    conn.state()
+    assert host.looked == looked                         # looked at once, not on every poll of the apps
+
+    from http.server import ThreadingHTTPServer
+    import urllib.request
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def put(on):
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/v1/modules/meetings", method="PUT",
+                                     data=json.dumps({"on": on}).encode(),
+                                     headers={"authorization": "Bearer t0ken", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        status, body = put(True)
+        assert status == 409 and body["code"] == "unavailable" and "meeting-sync" in body["error"]
+        assert "meetings" not in host.settings()["MODULES"] and conn.busy is None
+        assert put(False) == (200, {"started": False})    # off is never refused
+    finally:
+        srv.shutdown()
+
+
+@pytest.mark.parametrize("why, here, settings, lock_names", [
+    ("its image was built here (a pre-release, or ./install module add)", {"meeting-sync"}, RELEASE, ("google-actions",)),
+    ("the lock pins it", set(), RELEASE, ("google-actions", "meeting-sync")),
+    ("the images come by tag from a registry, no lock", set(), RELEASE, None),
+])
+def test_a_connection_whose_image_is_here_or_can_be_pulled_is_offered(tmp_path, why, here, settings, lock_names):
+    host = ImageHost(mini_tree(tmp_path, lock_names), here=here, settings=settings)
+    assert C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append).unavailable() == {}, why
+
+
+def test_a_server_that_builds_its_images_offers_only_what_it_built(tmp_path):
+    host = ImageHost(mini_tree(tmp_path), here={"google-actions"}, settings={"IMAGE_SOURCE": "build"})
+    assert set(C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append).unavailable()) == {"meetings"}
+
+
+def test_a_connection_that_is_on_is_never_unavailable_so_it_can_be_switched_off(tmp_path):
+    host = ImageHost(mini_tree(tmp_path), settings={**RELEASE, "MODULES": "suslik,auth,meetings"})
+    assert C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append).unavailable() == {}
+    # one of its two modules on (Gmail without Calendar), the image of the other missing: still offered
+    host = ImageHost(mini_tree(tmp_path / "b", ("meeting-sync",)), settings={**RELEASE, "MODULES": "suslik,gmail"})
+    assert C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append).unavailable() == {}
+    host = ImageHost(mini_tree(tmp_path / "c", ("meeting-sync",)), settings={**RELEASE, "MODULES": "suslik"})
+    assert set(C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append).unavailable()) == {"google"}
+
+
+def test_what_cannot_be_read_hides_nothing(tmp_path):
+    host = ImageHost(tmp_path / "no-tree", settings=RELEASE)             # no compose file
+    assert C.Connector(host, state_dir=str(tmp_path / "s1"), log=[].append).unavailable() == {}
+    root = mini_tree(tmp_path)
+    (root / "images.lock").write_text("not a lock\n")                  # a broken lock
+    assert C.Connector(ImageHost(root, settings=RELEASE), state_dir=str(tmp_path / "s2"), log=[].append).unavailable() == {}
+
+
+def test_a_switch_looks_again(tmp_path):
+    host = ImageHost(mini_tree(tmp_path), settings={"IMAGE_SOURCE": "build"})
+    conn = C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append)
+    assert "meetings" in conn.unavailable()
+    host.here.add("meeting-sync")                        # e.g. ./install module add meetings, then remove
+    assert "meetings" in conn.unavailable()              # still the earlier look
+    conn._switch("tailnet", True, None)
+    assert "meetings" not in conn.unavailable()
+    host.t += C.Connector.UNAVAILABLE_S + 1
+    host.here.clear()
+    assert "meetings" in conn.unavailable()
+
+
 # -- Telegram's login link --------------------------------------------------------------------
 
 QR_CASES = json.load(open(os.path.join(ROOT, "tests", "fixtures", "qr-login-links.json"), encoding="utf-8"))["cases"]

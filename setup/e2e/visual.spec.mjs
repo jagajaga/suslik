@@ -193,7 +193,7 @@ const STATES = {
     await page.getByTestId('path-linux').click();
     await fillAi(page);
     for (const g of await page.locator('[data-testid^="more-group-"] > summary').all()) await g.click();
-    await page.getByTestId('more-key-fireflies-api-key').fill('ff-example-key-0001');
+    await page.getByTestId('more-key-serpapi-key').fill('sp-example-key-0001');
     await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await expect(page.getByText('That is not 64 digits.')).toBeVisible();

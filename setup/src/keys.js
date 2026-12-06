@@ -5,7 +5,7 @@
 // Every key here is one the installed stack reads (scripts/stack-init.py SCOPES, the scheduler's
 // secrets.env); the names are the gate's (Gate/Encode.lean FeatureKey.envName), the server's
 // (stack/setup/status.py FEATURE_KEYS) and the wire's (wire.js FEATURE_KEY_CODES), and
-// test/keys.test.mjs keeps the four lists equal. A key goes only to the new server: the gate sends
+// test/keys.test.mjs keeps the four lists equal, but for KEYS_NOT_ASKED. A key goes only to the new server: the gate sends
 // it in its own request (POST /setup/keys) once the server asks, never in the cloud-init.
 //
 // Features that need a sign-in no key can replace (a phone login, a Google consent screen) are
@@ -61,24 +61,6 @@ export const KEY_GROUPS = [
     ],
     later: [
       `Then connect your Google account in the Suslik app: ${APP_CONNECTIONS} ▸ Gmail and Calendar. Google asks for your consent in the browser; a key cannot replace it.`,
-    ],
-  },
-  {
-    id: 'meetings',
-    title: 'Meeting notes',
-    blurb: 'Import meetings recorded by Fireflies',
-    keys: [
-      {
-        name: 'FIREFLIES_API_KEY',
-        label: 'Fireflies API key',
-        unlocks: 'Meetings recorded by Fireflies show up as notes with their transcript.',
-        link: 'https://app.fireflies.ai/settings',
-        linkText: 'Get one in Fireflies ▸ Settings ▸ Developer settings',
-        skip: 'Skip it and meeting notes from Fireflies won\'t work.',
-      },
-    ],
-    later: [
-      `Switch meeting notes on in the Suslik app: ${APP_CONNECTIONS} ▸ Meeting notes.`,
     ],
   },
   {
@@ -167,6 +149,11 @@ export const KEY_GROUPS = [
 ];
 
 export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
+
+// Keys the gate, the wire and the server still take, but the page does not ask for: the feature they switch on cannot
+// be had on a server this page sets up. FIREFLIES_API_KEY is for meeting notes, whose server a release does not ship
+// yet (docs/modules/meetings.md), so the apps do not offer them there either.
+export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY'];
 
 const KEY_BY_NAME = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.keys.map((k) => [k.name, k])));
 

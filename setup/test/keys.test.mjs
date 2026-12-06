@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { KEY_GROUPS, KEY_NAMES, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
+import { KEY_GROUPS, KEY_NAMES, KEYS_NOT_ASKED, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
 import { FEATURE_KEY_CODES } from '../src/wire.js';
 import { safeLink } from '../src/links.js';
 import { doneAddLater, doneModel } from '../src/done.js';
@@ -23,11 +23,13 @@ test('the page, the wire, the gate and the server list the same keys, in the sam
   const byCtor = Object.fromEntries(ctors.map((c, i) => [c, envNames[i]]));
   const status = readFileSync(join(repo, 'stack/setup/status.py'), 'utf8');
   const server = [...status.slice(status.indexOf('FEATURE_KEYS = (')).split(')')[0].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
-  assert.equal(KEY_NAMES.length, 10);
-  assert.deepEqual([...KEY_NAMES].sort(), [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');
+  const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED].sort();
+  assert.equal(KEY_NAMES.length, 9);
+  assert.ok(!KEYS_NOT_ASKED.some((k) => KEY_NAMES.includes(k)), 'a key is asked or not asked, never both');
+  assert.deepEqual(taken, [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');
   assert.deepEqual(order.map((c) => byCtor[c]), server, 'the gate keys file order is status.py FEATURE_KEYS');
-  assert.deepEqual(Object.keys(FEATURE_KEY_CODES).sort(), [...KEY_NAMES].sort(), 'wire.js');
-  assert.deepEqual([...server].sort(), [...KEY_NAMES].sort(), 'stack/setup/status.py FEATURE_KEYS');
+  assert.deepEqual(Object.keys(FEATURE_KEY_CODES).sort(), taken, 'wire.js');
+  assert.deepEqual([...server].sort(), taken, 'stack/setup/status.py FEATURE_KEYS');
 });
 
 test('every key says what it unlocks, where to get it and what stays off; its link is allowed', () => {
@@ -40,15 +42,20 @@ test('every key says what it unlocks, where to get it and what stays off; its li
       if (k.link) assert.equal(safeLink(k.link), k.link, k.link);
     }
   }
-  const fireflies = KEY_GROUPS.flatMap((g) => g.keys).find((k) => k.name === 'FIREFLIES_API_KEY');
-  assert.equal(fireflies.skip, "Skip it and meeting notes from Fireflies won't work.");
+});
+
+test('meeting notes are not offered: a server the page sets up cannot switch them on (no meetings server in a release)', () => {
+  const said = JSON.stringify(KEY_GROUPS);
+  for (const word of [/meeting/i, /fireflies/i]) assert.doesNotMatch(said, word);
+  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY']);
+  assert.equal(safeLink('https://app.fireflies.ai/settings'), null, 'no link to a key the page does not ask for');
 });
 
 test('sign-ins a key cannot replace are lines that point to the app, not fields', () => {
   const later = KEY_GROUPS.flatMap((g) => g.later).join('\n');
   for (const what of ['Settings ▸ Connections ▸ Gmail and Calendar', 'nothing is imported until you turn one on',
     'one more device on your account', 'nothing is sent to WhatsApp', 'Settings ▸ Connections ▸ Telegram bot', '@BotFather',
-    'Settings ▸ Connections ▸ Tailscale', 'Settings ▸ Connections ▸ Meeting notes']) assert.ok(later.includes(what), what);
+    'Settings ▸ Connections ▸ Tailscale']) assert.ok(later.includes(what), what);
   assert.ok(!KEY_NAMES.includes('TELEGRAM_BOT_TOKEN') && !KEY_NAMES.some((n) => n.startsWith('GOOGLE_REFRESH_TOKEN')));
 });
 
@@ -59,8 +66,8 @@ test('nothing typed is ready and sends nothing, not even SETUP_KEYS', () => {
 });
 
 test('a key goes in as a secret by its server name, then SETUP_KEYS=yes', () => {
-  assert.deepEqual(keyEvents({ FIREFLIES_API_KEY: ' ff_abc.123 ' }), [
-    { kind: 'setSecret', key: 'FIREFLIES_API_KEY', value: 'ff_abc.123' },
+  assert.deepEqual(keyEvents({ SERPAPI_KEY: ' sp_abc.123 ' }), [
+    { kind: 'setSecret', key: 'SERPAPI_KEY', value: 'sp_abc.123' },
     { kind: 'setAnswer', key: 'setupKeys', value: 'yes' },
   ]);
 });
@@ -83,13 +90,12 @@ test('the WhatsApp key may be pasted with its spaces', () => {
 });
 
 test('field test ids are the key names', () => {
-  assert.equal(keyTestId('FIREFLIES_API_KEY'), 'more-key-fireflies-api-key');
+  assert.equal(keyTestId('TRAVELPAYOUTS_TOKEN'), 'more-key-travelpayouts-token');
 });
 
 test('the done screen groups what the server says is off and shows how to add a key', () => {
   assert.deepEqual(featuresOff(undefined), []);
   assert.deepEqual(featuresOff(['FIREFLIES_API_KEY', 'SERPAPI_KEY', 'NOT_A_KEY']), [
-    { title: 'Meeting notes', keys: ['FIREFLIES_API_KEY'] },
     { title: 'Flight search', keys: ['SERPAPI_KEY'] },
   ]);
   const result = { server_url: 'https://x.sslip.io', pair_code: 'ABCDEFGH', pair_expires: 2e9, graph: 'on',
