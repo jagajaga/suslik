@@ -97,6 +97,9 @@ tree="$(mktemp)"
 "$ROOT/scripts/publish-export.sh" --tar > "$tree" || { rm -f "$tree"; say "the public tree could not be built"; exit 1; }
 inside tar -x -o -C "$IN" < "$tree"
 rm -f "$tree"
+# The tree's manifest, as a release tarball carries it (scripts/release-assets.sh): an update replaces the
+# release's files in place and refuses one the server changed, so installing and running must change none.
+sh_in 'python3 -B scripts/update_release.py manifest . > /root/release.manifest'
 # No automatic maintenance: git 2.54 packs the commit's ~1000 loose objects in a detached process
 # after `commit` and deletes .git/objects/??/ while the installer's `chown -R` walks them
 # ("chown: /opt/suslik/.git/objects/0a: No such file or directory", installer exit 1).
@@ -147,6 +150,15 @@ for svc in graphiti-mcp embedder; do
 done
 check "graphiti-mcp has not restarted" \
   inside sh -c '[ "$(docker inspect --format "{{.RestartCount}}" mybot-graphiti-mcp-1)" = 0 ]'
+release_files_unchanged() {
+  local changed
+  if changed="$(sh_in 'python3 -B scripts/update_release.py drift . --manifest /root/release.manifest' 2>&1)"; then
+    ok "$1 changed none of the release's files (an update would find no drift)"
+  else
+    bad "$1 changed release files, which an update would refuse: ${changed//$'\n'/ }"
+  fi
+}
+release_files_unchanged "the install"
 
 say "== 5. what is exposed =="
 published="$(inside docker ps --format '{{.Names}} {{.Ports}}' | grep -E '(0\.0\.0\.0|\[::\]|:::)' || true)"
@@ -356,6 +368,8 @@ if [ "${E2E_FULL:-0}" = 1 ]; then
   if sh_in './install doctor core'; then ok "doctor core in pull mode"; else bad "doctor core in pull mode"; fi
   inside docker rm -f e2e-registry >/dev/null 2>&1 || true
 fi
+
+release_files_unchanged "everything above"
 
 say ""
 say "passed $PASS, failed $FAIL"

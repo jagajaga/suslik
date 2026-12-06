@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """scripts/setup.sh.in rendered with test values and run under sh with stubbed tools."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -49,6 +50,10 @@ esac
     "id": 'echo 0',
     "chown": "",
     "ip": 'echo "1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.7 uid 0"',
+    # `systemctl is-active --quiet UNIT`: active only for the units in $ACTIVE_UNITS
+    "systemctl": 'case "$1" in is-active) for u in ${ACTIVE_UNITS:-}; do [ "$u" = "$3" ] && exit 0; done; exit 3 ;; esac',
+    "pgrep": 'case "$*" in *"${PGREP_MATCH:-no match}"*) exit 0 ;; esac; exit 1',
+    "journalctl": "",
 }
 
 
@@ -562,3 +567,192 @@ def test_a_tool_the_release_does_not_have_is_not_fatal(env):
     assert r.returncode == 0 and "Could not fetch getmedia-linux-amd64" in r.stdout
     assert not (env.tmp / "state" / "fail.message").exists()
     assert not os.path.exists(env.tmp / "opt" / "telegram-backup" / "prebuilt" / "getmedia-linux-amd64")
+
+
+
+# ---- `setup.sh update`: a server made from an older release, updated to this one (scripts/update_release.py)
+
+def _installed(env, version="1.2.0", finished=True, manifest=True):
+    opt = env.tmp / "opt"
+    opt.mkdir(exist_ok=True)
+    (opt / "VERSION").write_text(version + "\n")
+    if manifest:
+        (opt / "MANIFEST.sha256").write_text(f"{'0' * 64}  VERSION\n")
+    env.state.mkdir(exist_ok=True)
+    if finished:
+        (env.state / "result.json").write_text("{}\n")
+    return opt
+
+
+def _untouched(env, r):
+    """Nothing was downloaded, unpacked or handed over, and the setup's own state was not written."""
+    log = env.log.read_text() if env.log.exists() else ""
+    assert "curl" not in log and "would run: tar" not in r.stdout and "update_release.py" not in r.stdout
+    assert not (env.state / "code.sha256").exists() and not (env.state / "progress").exists()
+
+
+@pytest.mark.parametrize("case,said", [
+    ("nothing", "there is no Suslik server in"),
+    ("git", "is a git checkout; update it with: cd"),
+    ("no-manifest", "was not made from a release (it has no MANIFEST.sha256)"),
+    ("unfinished", "setup has not finished on this machine"),
+    ("setup-unit", "setup is still running here"),
+    ("setup-process", "setup is still running here"),
+    ("update-unit", "an update is already running"),
+    ("newer", "this server runs v1.10.0, newer than v1.2.3; an update never goes back"),
+    ("rc-newer", "this server runs v1.2.4-rc1, newer than v1.2.3"),
+])
+def test_update_refuses_what_it_cannot_update_and_touches_nothing(env, case, said):
+    extra = {}
+    if case == "git":
+        _installed(env)
+        (env.tmp / "opt" / ".git").mkdir()
+    elif case == "no-manifest":
+        _installed(env, manifest=False)
+    elif case == "unfinished":
+        _installed(env, finished=False)
+    elif case == "setup-unit":
+        _installed(env)
+        extra["ACTIVE_UNITS"] = "suslik-setup"
+    elif case == "setup-process":
+        _installed(env)
+        extra["PGREP_MATCH"] = "setup_boot"
+    elif case == "update-unit":
+        _installed(env)
+        extra["ACTIVE_UNITS"] = "suslik-update"
+    elif case == "newer":
+        _installed(env, "1.10.0")           # 1.10 > 1.2: numbers, not letters
+    elif case == "rc-newer":
+        _installed(env, "1.2.4-rc1")
+    r = run(env, "update", extra=extra)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert said in r.stderr
+    _untouched(env, r)
+
+
+def test_update_is_root_only(env, tmp_path):
+    _installed(env)
+    (tmp_path / "bin" / "id").write_text("#!/bin/sh\necho 1000\n")
+    r = run(env, "update")
+    assert r.returncode == 2 and "run it with sudo" in r.stderr
+    _untouched(env, r)
+
+
+def test_update_to_the_version_it_runs_is_nothing_to_do(env):
+    _installed(env, "1.2.3")
+    r = run(env, "update")
+    assert r.returncode == 0 and "This server is already at v1.2.3." in r.stdout
+    _untouched(env, r)
+
+
+@pytest.mark.parametrize("installed", ["1.2.2", "1.2.3-rc2", "1.2.3-rc.10", "1.1.99", "0.9"])
+def test_update_from_an_older_release_including_its_release_candidates(env, installed):
+    _installed(env, installed)
+    r = run(env, "update")
+    assert r.returncode == 0, r.stdout + r.stderr
+    staging = f"{env.tmp}/state.private/update/v1.2.3"
+    assert re.search(r"would run: tar -xzf \S+/suslik-1\.2\.3\.tar\.gz -C %s --strip-components=1" % re.escape(staging), r.stdout)
+    assert (f"would run: python3 {staging}/scripts/update_release.py --staged {staging} "
+            f"--checkout {env.tmp}/opt --state {env.state}") in r.stdout
+    assert "https://github.com/owner/repo/releases/download/v1.2.3/suslik-1.2.3.tar.gz" in env.log.read_text()
+    assert not (env.state / "code.sha256").exists() and not (env.state / "progress").exists()
+
+
+def test_update_with_a_download_that_does_not_match_unpacks_nothing(env):
+    _installed(env)
+    r = run(env, "update", extra={"TARBALL_HASH": "0" * 64})
+    assert r.returncode == 1 and "does not match its checksum" in r.stderr
+    assert "would run: tar" not in r.stdout and "update_release.py" not in r.stdout
+
+
+def test_update_never_installs_docker(env):
+    _installed(env)
+    r = run(env, "update", extra={"NO_DOCKER": "1"})
+    assert r.returncode == 1 and "Docker is missing or too old" in r.stderr
+    assert "apt-get" not in env.log.read_text() and "curl" not in env.log.read_text()
+
+
+def test_an_update_that_stopped_after_its_files_were_in_is_finished_by_the_same_command(env):
+    _installed(env, "1.2.3")
+    (env.tmp / "state.private").mkdir()
+    (env.tmp / "state.private" / "update.json").write_text('{"phase": 4}')
+    r = run(env, "update")
+    assert r.returncode == 0, r.stderr
+    assert f"would run: python3 {env.tmp}/opt/scripts/update_release.py --finish --checkout {env.tmp}/opt" in r.stdout
+    assert "curl" not in env.log.read_text()
+
+
+@pytest.mark.parametrize("installed,code", [("1.2.0", 1), ("1.2.3", 0)])
+def test_setup_again_on_a_finished_server_stops_before_unpacking_and_names_the_update(env, installed, code):
+    _installed(env, installed)
+    before = (env.tmp / "opt" / "VERSION").read_text()
+    r = run(env, CODE, extra={"SUSLIK_DRY_RUN": ""})
+    assert r.returncode == code, r.stdout + r.stderr
+    _untouched(env, r)
+    assert "systemd-run" not in env.log.read_text() and "Paste this address" not in r.stdout
+    assert (env.tmp / "opt" / "VERSION").read_text() == before
+    if code:
+        assert "this machine is already set up (Suslik v1.2.0). To update it to v1.2.3, run:" in r.stderr
+        assert ("curl -fsSL https://github.com/owner/repo/releases/download/v1.2.3/setup.sh | sudo sh -s -- update"
+                in r.stderr)
+    else:
+        assert "already set up (Suslik v1.2.3); there is nothing to do" in r.stdout
+
+
+FAKE_UPDATER = """import json, os, sys
+a = sys.argv[1:]
+print("updater says hello", flush=True)
+open(os.environ["HANDOFF_LOG"], "w").write(json.dumps({"argv": a, "script": os.path.abspath(__file__)}))
+state = a[a.index("--state") + 1]
+open(state + ".private/update.result", "w").write(os.environ.get("UPDATE_RC", "0") + "\\n")
+"""
+
+
+def _real_update(env, systemd=True, rc="0"):
+    """A real release (release-assets.sh) whose scripts/update_release.py only records how it was started; the
+    tarball is unpacked for real, and the hand-off runs (systemd-run runs the command here and now)."""
+    tree = env.tmp / "export"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "update_release.py").write_text(FAKE_UPDATER)
+    (tree / "scripts" / "setup.sh.in").write_text(open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read())
+    out = env.tmp / "release"
+    e = {**os.environ, "RELEASE_ASSETS_TEST": "1", "RELEASE_ASSETS_EXPORT_DIR": str(tree), "SOURCE_DATE_EPOCH": "1700000000",
+         "SETUP_PAGE_ORIGIN": ORIGIN, "REPO": "owner/repo"}
+    r = subprocess.run([os.path.join(ROOT, "scripts", "release-assets.sh"), "1.2.3", str(out)], env=e, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    shutil.copy(out / "setup.sh", env.script)
+    os.remove(env.tmp / "bin" / "sha256sum")
+    (env.tmp / "bin" / "systemd-run").write_text('#!/bin/sh\necho "systemd-run $*" >>"$STUB_LOG"\n'
+                                                 'while [ "$#" -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done\n'
+                                                 'exec "$@"\n')
+    (env.tmp / "systemd").mkdir()
+    opt = _installed(env)
+    (opt / "secrets.env").write_text("OWNER_KEY=kept\n")
+    extra = {"SUSLIK_DRY_RUN": "", "TARBALL_SRC": str(out / "suslik-1.2.3.tar.gz"), "HANDOFF_LOG": str(env.tmp / "handoff.json"),
+             "UPDATE_RC": rc, "SUSLIK_SYSTEMD_DIR": str(env.tmp / ("systemd" if systemd else "none"))}
+    return run(env, "update", extra=extra)
+
+
+@pytest.mark.parametrize("systemd", [True, False])
+def test_update_unpacks_into_a_private_staging_directory_and_hands_over_to_its_own_updater(env, systemd):
+    r = _real_update(env, systemd)
+    assert r.returncode == 0, r.stdout + r.stderr
+    staging = env.tmp / "state.private" / "update" / "v1.2.3"
+    assert (staging / "VERSION").read_text() == "1.2.3\n" and (staging / "MANIFEST.sha256").is_file()
+    assert oct((env.tmp / "state.private").stat().st_mode & 0o777) == "0o700"
+    got = json.loads((env.tmp / "handoff.json").read_text())
+    assert got["script"] == str(staging / "scripts" / "update_release.py")       # the NEW release's code
+    assert got["argv"] == ["--staged", str(staging), "--checkout", str(env.tmp / "opt"), "--state", str(env.state)]
+    log = env.log.read_text()
+    assert ("systemd-run --unit=suslik-update --collect" in log) == systemd
+    if not systemd:
+        assert "updater says hello" in r.stdout          # its log followed in the foreground
+    # the checkout itself is the updater's to change: setup.sh unpacked nothing into it
+    assert sorted(p.name for p in (env.tmp / "opt").iterdir()) == ["MANIFEST.sha256", "VERSION", "secrets.env"]
+    assert (env.tmp / "opt" / "VERSION").read_text() == "1.2.0\n"
+    assert not (env.state / "code.sha256").exists()
+
+
+def test_an_update_that_fails_fails_setup_sh_too(env):
+    r = _real_update(env, rc="1")
+    assert r.returncode == 1 and "the update did not finish (its log: journalctl -u suslik-update)" in r.stderr

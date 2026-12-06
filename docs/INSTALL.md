@@ -121,6 +121,49 @@ that name to paste into the page:
 SUSLIK_PUBLIC_NAME=myhome-203-0-113-7.sslip.io
 ```
 
+### Updating a server made by the setup page
+
+Such a server is the release tarball unpacked at `/opt/suslik` (no git), so `git pull` does not
+apply. The newer release's own `setup.sh` updates it, with `update` instead of a setup code:
+
+```
+curl -fsSL https://github.com/jagajaga/suslik/releases/download/v<new version>/setup.sh | sudo sh -s -- update
+```
+
+It downloads that release's tarball (checked against the checksum it carries), unpacks it beside the
+server in `/var/lib/suslik-setup.private/update/`, and hands over to that release's
+`scripts/update_release.py`, which runs as the `suslik-update` unit while `setup.sh` shows its output
+(a dropped SSH connection does not stop it; `journalctl -u suslik-update -f` follows it again):
+
+1. It compares the files on the server with the release's list of its own files (`MANIFEST.sha256`,
+   in every tarball). A release file you changed, or a file of yours where the new release puts one,
+   stops the update before anything changes, and it names them.
+2. It pulls the new release's images by digest; the running ones stay as they are. A pull that fails
+   stops the update, again with nothing changed. The server never builds.
+3. It keeps a copy of every release file it will replace or remove in
+   `/opt/suslik-data/update-backup/v<old version>/`.
+4. It stops the scheduler and the apps' helpers, writes the new release's files in place and removes the
+   ones it dropped. Your settings, keys, data and everything else the server made are not touched;
+   a setting the new release adds is added with its default.
+5. With the new release's code it renders the generated configuration again and recreates every
+   container (the assistant is away for a minute or two), then waits up to ten minutes for every
+   service to be healthy and prints each one.
+
+If the new release does not come up healthy, the update says so and prints the command that goes back
+one step; it never goes back by itself, because the new release may already have changed stored data:
+
+```
+sudo python3 /opt/suslik/scripts/update_release.py --rollback
+```
+
+That puts the previous release's files back and recreates the containers with its images. Data the
+newer release migrated is not changed back (restore a backup for that, [UPDATES.md](UPDATES.md)). An
+update that stopped half way (a reboot, a killed session) finishes when you run the same command
+again. It never goes to an older release, and it refuses a server whose setup has not finished.
+
+Running the setup command with a code again on a server that is set up does nothing and prints
+the update command.
+
 ## 3. Day to day
 
 ```
@@ -258,6 +301,7 @@ else from the host, stand-ins for the Telegram Bot API and the model.
 | The scheduler is confined | through the proxy it can list containers, and is refused: a container mounting `/`, a privileged one, one mounting the Docker socket, one outside the project, copying files out of a container, removing a volume. No container but the proxy mounts the socket |
 | A changed secret restarts only its readers | after `./install secret`, `sync-secrets.sh` run *inside the scheduler* (the web form's path) recreates the gateway and leaves Memgraph, the graph server and the proxy alone |
 | The installer is idempotent | a second run exits 0, leaves generated passwords and the gateway config byte-identical, and recreates no container |
+| Installing and running changes none of the release's files | the tree's `MANIFEST.sha256` (as `scripts/release-assets.sh` writes it) is taken before the install; after the install, and again at the end of the run, `scripts/update_release.py drift` finds no file that differs, so an update would find no drift |
 | `./install doctor` | passes for core and `auth` |
 | A module switched on is picked up | after `./install module add`, the running scheduler starts the module's jobs without a restart |
 | No false alarm at the first start | nothing about "not running" containers is sent to the owner while the installation comes up |

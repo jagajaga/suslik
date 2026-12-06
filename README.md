@@ -110,7 +110,9 @@ suggestions need an Anthropic key.
 The easiest way is the setup page, released with each version as `suslik-setup.html`: it creates a
 cloud server (Hetzner or DigitalOcean) from your browser, gives you one command for a Linux machine
 you have, or hands over to the Mac app, and ends with a QR code that pairs your phone. How it
-works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#setup-flow).
+works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#setup-flow). A server it set up is updated to a newer
+release by that release's `setup.sh update`
+([docs/INSTALL.md](docs/INSTALL.md#updating-a-server-made-by-the-setup-page)).
 
 By hand, on a Linux machine:
 

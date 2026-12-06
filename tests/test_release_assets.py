@@ -219,3 +219,35 @@ def test_without_telegram_tools_the_tarball_has_no_prebuilt_directory(fixture_tr
     assert run(fixture_tree, out, gl_dir).returncode == 0
     with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
         assert not any("/telegram-backup/prebuilt" in n for n in tar.getnames())
+
+
+# ---- MANIFEST.sha256: every file of the tarball with its hash, so an update knows what is the release's
+
+def test_the_manifest_lists_every_file_of_the_tarball_with_its_hash_and_not_itself(fixture_tree, tmp_path, gl_dir):
+    (fixture_tree / "docs" / "with space.md").write_text("s\n")
+    (fixture_tree / "docs" / "link.md").symlink_to("a.md")
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, extra={"TELEGRAM_TOOLS": str(_tools(tmp_path))})
+    assert r.returncode == 0, r.stderr
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        top = f"suslik-{V}/"
+        members = {m.name[len(top):]: m for m in tar.getmembers() if m.name.startswith(top)}
+        lines = tar.extractfile(top + "MANIFEST.sha256").read().decode().splitlines()
+        listed = dict(reversed(re.fullmatch(r"([0-9a-f]{64})  (.+)", line).groups()) for line in lines)
+        files = {n: m for n, m in members.items() if m.isfile() or m.issym()}
+        assert set(listed) == set(files) - {"MANIFEST.sha256"}
+        assert [line.split("  ", 1)[1] for line in lines] == sorted(listed)
+        for name, m in files.items():
+            if name == "MANIFEST.sha256":
+                continue
+            want = (hashlib.sha256(b"symlink\0" + m.linkname.encode()).hexdigest() if m.issym()
+                    else hashlib.sha256(tar.extractfile(m).read()).hexdigest())
+            assert listed[name] == want, name
+    # written last: VERSION and the tools' SHA256SUMS are in it, with what the tarball holds
+    assert {"VERSION", "telegram-backup/prebuilt/SHA256SUMS", "docs/with space.md", "docs/link.md"} <= set(listed)
+
+
+def test_an_export_with_its_own_manifest_is_refused(fixture_tree, tmp_path, gl_dir):
+    (fixture_tree / "MANIFEST.sha256").write_text(f"{'0' * 64}  README.md\n")
+    r = run(fixture_tree, tmp_path / "out", gl_dir)
+    assert r.returncode != 0 and "own MANIFEST.sha256" in r.stderr and not (tmp_path / "out").exists()

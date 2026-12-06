@@ -93,6 +93,18 @@ before the last one. A release's images stay as `mybot/NAME:vX.Y.Z` on the serve
 be tagged `:latest` by hand to return to an older one. A release that migrated stored data may
 need the backup restored as well (`scripts/backup.py`).
 
+## A server made by the setup page
+
+A server set up from the setup page (or by `setup.sh` by hand) has no git checkout and no build machine.
+The newer release's `setup.sh` updates it in place: `curl -fsSL
+https://github.com/jagajaga/suslik/releases/download/v<new version>/setup.sh | sudo sh -s -- update`.
+It replaces only the release's own files (the tarball's `MANIFEST.sha256` lists them with their
+hashes), pulls the new images by digest before anything restarts, refuses a release file changed on
+the server, keeps the replaced files for `sudo python3 /opt/suslik/scripts/update_release.py
+--rollback` (one step back), and recreates every container. Steps and what it keeps:
+[INSTALL.md](INSTALL.md#updating-a-server-made-by-the-setup-page). Update now in the apps (below) is still
+designed, not built.
+
 ## Your own changes
 
 Every installation runs the public code. What it adds of its own lives in its data folder and loads on top:

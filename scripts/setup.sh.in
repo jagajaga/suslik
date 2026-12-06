@@ -4,6 +4,7 @@
 #
 #   sudo sh setup.sh <setup code from the setup page>
 #   printf '%s' "$CODE" | sudo sh setup.sh -
+#   sudo sh setup.sh update       a server set up from an older release: update it to this one
 #
 # It makes sure Docker is there, downloads suslik-@VERSION@.tar.gz from the project's GitHub release
 # (checked against a checksum baked into this file), unpacks it into /opt/suslik and hands over to
@@ -49,22 +50,114 @@ if [ "$#" -ne 1 ]; then
   echo "$USAGE" >&2
   exit 2
 fi
-if [ "$1" = "-" ]; then
+MODE=setup
+if [ "$1" = update ]; then
+  MODE=update
+  CODE=
+elif [ "$1" = "-" ]; then
   CODE=
   read -r CODE || true
 else
   CODE=$1
 fi
-case $CODE in
-  *[!A-Z2-7]* | '') echo "$USAGE" >&2; exit 2 ;;
-esac
-if [ "${#CODE}" -ne 52 ]; then
-  echo "$USAGE" >&2
-  exit 2
+if [ "$MODE" = setup ]; then
+  case $CODE in
+    *[!A-Z2-7]* | '') echo "$USAGE" >&2; exit 2 ;;
+  esac
+  if [ "${#CODE}" -ne 52 ]; then
+    echo "$USAGE" >&2
+    exit 2
+  fi
 fi
 if [ "$(id -u)" != 0 ]; then
   echo "run it with sudo" >&2
   exit 2
+fi
+
+# -- a server that is already set up ----------------------------------------------------------
+
+PRIVATE="$STATE.private"
+UPDATE_COMMAND="curl -fsSL https://github.com/$REPO/releases/download/v$VERSION/setup.sh | sudo sh -s -- update"
+SYSTEMD_DIR=${SUSLIK_SYSTEMD_DIR:-/run/systemd/system}
+
+finished() {
+  [ -e "$STATE/result.json" ] || [ -e "$STATE/consumed" ]
+}
+
+installed_version() {
+  head -n 1 "$CHECKOUT/VERSION" 2>/dev/null | tr -d '\r' || true
+}
+
+# version_order INSTALLED THIS: older (INSTALLED is older than this release), same, newer or bad.
+# Release order: 1.0.0-rc2 < 1.0.0-rc10 < 1.0.0 < 1.0.1 (scripts/update_release.py version_key, the same rule).
+version_order() {
+  python3 -I -c '
+import re, sys
+def key(v):
+    m = re.fullmatch(r"(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", v)
+    nums = [int(x) for x in m.group(1).split(".")]
+    nums += [0] * (3 - len(nums))
+    pre = m.group(2)
+    return (*nums, (1,) if pre is None else (0, *[tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall(r"\d+|\D+", p)) for p in pre.split(".")]))
+a, b = key(sys.argv[1]), key(sys.argv[2])
+print("same" if a == b else "older" if a < b else "newer")
+' "$1" "$2" 2>/dev/null || echo bad
+}
+
+update_refuse() {
+  printf 'setup.sh update: %s\n' "$1" >&2
+  exit 1
+}
+
+# Setup again on a server whose setup finished would unpack this release over the running one and restart
+# nothing (a silent half-update): it stops here, before anything is touched, and says how to update.
+if [ "$MODE" = setup ] && finished; then
+  installed=$(installed_version)
+  if [ "$installed" = "$VERSION" ]; then
+    echo "This machine is already set up (Suslik v$VERSION); there is nothing to do."
+    exit 0
+  fi
+  {
+    echo "setup.sh: this machine is already set up${installed:+ (Suslik v$installed)}. To update it to v$VERSION, run:"
+    echo "  $UPDATE_COMMAND"
+  } >&2
+  exit 1
+fi
+
+# `update`: only a server made from a release, whose setup finished and nothing else is changing.
+RESUME=
+if [ "$MODE" = update ]; then
+  if [ -e "$CHECKOUT/.git" ]; then
+    update_refuse "$CHECKOUT is a git checkout; update it with: cd $CHECKOUT && git pull && ./install"
+  fi
+  if [ ! -f "$CHECKOUT/VERSION" ]; then
+    update_refuse "there is no Suslik server in $CHECKOUT to update; set one up from the setup page"
+  fi
+  if [ ! -f "$CHECKOUT/MANIFEST.sha256" ]; then
+    update_refuse "$CHECKOUT was not made from a release (it has no MANIFEST.sha256); update it as docs/UPDATES.md says"
+  fi
+  if ! finished; then
+    update_refuse "setup has not finished on this machine; finish it from the setup page first"
+  fi
+  if systemctl is-active --quiet suslik-setup 2>/dev/null || pgrep -f 'scripts/setup_boot[.]py' >/dev/null 2>&1; then
+    update_refuse "setup is still running here (journalctl -u suslik-setup -f); wait until it has finished"
+  fi
+  if systemctl is-active --quiet suslik-update 2>/dev/null || pgrep -f 'scripts/update_release[.]py' >/dev/null 2>&1; then
+    update_refuse "an update is already running (journalctl -u suslik-update -f)"
+  fi
+  installed=$(installed_version)
+  case $(version_order "$installed" "$VERSION") in
+    older) ;;
+    same)
+      if [ -e "$PRIVATE/update.json" ]; then
+        RESUME=1       # an update to this release stopped after its files were in: finish it
+      else
+        echo "This server is already at v$VERSION."
+        exit 0
+      fi ;;
+    newer) update_refuse "this server runs v$installed, newer than v$VERSION; an update never goes back (one step back: sudo python3 $CHECKOUT/scripts/update_release.py --rollback)" ;;
+    *) update_refuse "cannot compare this server's version ($installed) with v$VERSION" ;;
+  esac
 fi
 
 # -- state and progress -----------------------------------------------------------------------
@@ -85,12 +178,14 @@ chmod 700 "$STATE"
 own "$STATE"
 # Run again after a failure: the page must see this run's steps, not the last run's failure (it showed that
 # failure at once, while this run was still installing). A finished setup keeps its state.
-if [ ! -e "$STATE/result.json" ] && [ ! -e "$STATE/consumed" ]; then
-  rm -f "$STATE/progress" "$STATE/fail.message" "$STATE/fail.log" "$STATE/retry" "$STATE/action.json"
+if [ "$MODE" = setup ]; then
+  if ! finished; then
+    rm -f "$STATE/progress" "$STATE/fail.message" "$STATE/fail.log" "$STATE/retry" "$STATE/action.json"
+  fi
+  printf '%s\n' "$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)" >"$STATE/code.sha256"
+  chmod 600 "$STATE/code.sha256"
+  own "$STATE/code.sha256"
 fi
-printf '%s\n' "$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)" >"$STATE/code.sha256"
-chmod 600 "$STATE/code.sha256"
-own "$STATE/code.sha256"
 
 SCRATCH=$(mktemp -d)
 trap 'rm -rf "$SCRATCH"' EXIT
@@ -326,7 +421,7 @@ step_fetch() {
 # which the tarball carries (so the checksum baked in here covers them too). Never a failure of setup:
 # one that is missing or does not match is left out, and the image then compiles them (scripts/stack).
 fetch_tools() {
-  dir="$CHECKOUT/telegram-backup/prebuilt"
+  dir="${1:-$CHECKOUT}/telegram-backup/prebuilt"
   case $(uname -m) in
     x86_64 | amd64) arch=amd64 ;;
     aarch64 | arm64) arch=arm64 ;;
@@ -460,6 +555,76 @@ handover() {
   fi
   echo "Setup continues in the background; follow it on the setup page (log: journalctl -u suslik-setup -f)"
 }
+
+# -- update -----------------------------------------------------------------------------------
+
+# The new release unpacked into a root-only staging directory and handed to its own
+# scripts/update_release.py, which updates the checkout in place (it never moves or copies the server's
+# own files). It runs as its own unit, so a dropped SSH connection does not stop it; this script follows
+# its log until it ends.
+update() {
+  if [ -n "$RESUME" ]; then
+    echo "Finishing the update to v$VERSION that stopped after its files were in"
+    set -- "$CHECKOUT/scripts/update_release.py" --finish
+  else
+    echo "Updating this server from v$(installed_version) to v$VERSION"
+    docker_ok || update_refuse "Docker is missing or too old (Engine 24 and Compose 2.20 are needed); the update does not install it"
+    [ ! -L "$PRIVATE" ] || update_refuse "$PRIVATE is a symlink"
+    mkdir -p "$PRIVATE"
+    chmod 700 "$PRIVATE"
+    staging="$PRIVATE/update/v$VERSION"
+    tarball="suslik-$VERSION.tar.gz"
+    file="$SCRATCH/$tarball"
+    fetch_asset "$tarball" "$file" || update_refuse "could not download $tarball"
+    got=$(sha256sum "$file" | cut -d' ' -f1)
+    [ "$got" = "$TARBALL_SHA256" ] || update_refuse "the download does not match its checksum; not using it"
+    act rm -rf "$staging"
+    act mkdir -p "$staging"
+    act tar -xzf "$file" -C "$staging" --strip-components=1
+    if [ -z "$DRY" ] && [ ! -f "$staging/scripts/update_release.py" ]; then
+      update_refuse "the release did not unpack as expected (scripts/update_release.py is missing)"
+    fi
+    fetch_tools "$staging"
+    set -- "$staging/scripts/update_release.py" --staged "$staging"
+  fi
+  set -- "$@" --checkout "$CHECKOUT" --state "$STATE"
+  result="$PRIVATE/update.result"
+  if [ -n "$DRY" ]; then
+    printf 'would run: python3 %s\n' "$*"
+    return 0
+  fi
+  rm -f "$result"
+  if command -v systemd-run >/dev/null 2>&1 && [ -d "$SYSTEMD_DIR" ]; then
+    systemctl reset-failed suslik-update >/dev/null 2>&1 || true
+    journalctl -f -n 0 -o cat -u suslik-update &
+    follow=$!
+    if ! systemd-run --unit=suslik-update --collect --quiet python3 "$@"; then
+      kill "$follow" 2>/dev/null || true
+      update_refuse "could not start the update (systemd-run)"
+    fi
+    while systemctl is-active --quiet suslik-update; do sleep 2; done
+    sleep 1
+    kill "$follow" 2>/dev/null || true
+  else
+    log="$PRIVATE/update.log"
+    : >"$log"
+    nohup python3 "$@" >>"$log" 2>&1 &
+    pid=$!
+    tail -n +1 -f --pid="$pid" "$log" || true
+    wait "$pid" || true
+  fi
+  rc=$(head -n 1 "$result" 2>/dev/null || echo 1)
+  case $rc in '' | *[!0-9]*) rc=1 ;; esac
+  if [ "$rc" -ne 0 ]; then
+    echo "setup.sh: the update did not finish (its log: journalctl -u suslik-update)" >&2
+    exit "$rc"
+  fi
+}
+
+if [ "$MODE" = update ]; then
+  update
+  exit 0
+fi
 
 run_step boot step_boot
 run_step docker step_docker

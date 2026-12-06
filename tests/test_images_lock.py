@@ -171,3 +171,14 @@ def test_make_turns_the_digest_files_into_a_checked_lock(tmp_path):
     (d / NAMES[0]).unlink()                                    # one image did not report its digest
     r = subprocess.run([*cli, "make", str(d)], capture_output=True, text=True)
     assert r.returncode == 1 and f"missing: {NAMES[0]}" in r.stderr
+
+
+def test_without_build_a_failed_pull_raises_and_builds_nothing():
+    # an update (scripts/update_release.py) never builds on the server: it stops with what failed
+    lock, run, log = il.parse(lock_text([n for n in NAMES if n != "scheduler"]), "v1.2.3"), Run(), []
+    run.fail_pull = {"graph-tools"}
+    with pytest.raises(RuntimeError) as e:
+        il.fetch(lock, ROOT, STACK, run, log.append, build=False)
+    assert str(e.value) == "could not download graph-tools, scheduler (denied)"
+    assert not [c for c in run.calls if c[1:2] == ["build"]]
+    assert any("images.lock has no scheduler" in l for l in log) and not [l for l in log if "FALLBACK" in l]

@@ -123,12 +123,13 @@ Run = Callable[[list[str]], tuple[int, str]]
 
 
 def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None],
-          services: tuple[str, ...] = (), clock: Callable[[], float] = time.time) -> list[str]:
+          services: tuple[str, ...] = (), clock: Callable[[], float] = time.time, build: bool = True) -> list[str]:
     """Get the images of `services` (default: every service the stack runs, `stack config
     --services`): an image already here is kept, the others are pulled by digest and tagged with
     the stack's name for them. What cannot be pulled (or is not in the lock) is built from the
     checkout, logged as such. Returns the names that were built; raises RuntimeError when the
-    build fails too."""
+    build fails too. build=False (an update, scripts/update_release.py: a server never builds) raises
+    RuntimeError naming what could not be pulled instead of building it."""
     mine = own_images(root)
     if not services:
         rc, out = run([stack, "config", "--services"])
@@ -159,6 +160,11 @@ def fetch(lock: Lock, root: str, stack: str, run: Run, log: Callable[[str], None
             first_reason = first_reason or tail[0].rsplit(": ", 1)[-1].strip()[:120]
     if not failed:
         return []
+    if not build:
+        for name, why in failed.items():
+            log(f"images: {why}")
+        why = f" ({first_reason})" if first_reason else ""
+        raise RuntimeError(f"could not download {', '.join(sorted(failed))}{why}")
     for name, why in failed.items():
         log(f"images: FALLBACK TO BUILDING {name}: {why}")
     targets = sorted(s for s in services if mine.get(s) in failed)

@@ -51,6 +51,7 @@ if [ -n "$(find "$tree" -iname '*firebase-adminsdk*.json' -print -quit)" ]; then
 fi
 [ -f "$tree/scripts/setup.sh.in" ] || die "scripts/setup.sh.in is not in the export"
 [ ! -e "$tree/images.lock" ] || die "the export has its own images.lock; only IMAGES_LOCK may name the images"
+[ ! -e "$tree/MANIFEST.sha256" ] || die "the export has its own MANIFEST.sha256; this script writes it"
 if [ -n "${IMAGES_LOCK:-}" ]; then
   # exactly the images this tree builds, each by digest, all in one registry and namespace
   python3 "$tree/scripts/images_lock.py" check "$IMAGES_LOCK" --root "$tree" >&2 || die "IMAGES_LOCK is not a lock for this tree"
@@ -76,6 +77,10 @@ fi
 
 # setup.sh: fill the placeholders, then refuse any that is left.
 printf '%s\n' "$VERSION" > "$tree/VERSION"
+# MANIFEST.sha256, written last: every file and link of the tree with its sha256, so an update knows which
+# files are the release's and that none was changed on the server (scripts/update_release.py). Inside the
+# tarball, so the checksum setup.sh carries covers it.
+python3 "$ROOT/scripts/update_release.py" manifest "$tree" > "$tree/MANIFEST.sha256" || die "could not write MANIFEST.sha256"
 find "$tree" -exec touch -h -d "@$epoch" {} +
 tar -C "$tmp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" --format=gnu \
   -cf - "suslik-$VERSION" | gzip -n -9 > "$tmp/out/suslik-$VERSION.tar.gz"
