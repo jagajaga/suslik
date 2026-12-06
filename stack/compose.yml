@@ -602,7 +602,7 @@ services:
   # ── sync: Obsidian LiveSync ────────────────────────────────────────────────────────
   couchdb:
     <<: *hardening
-    image: couchdb:3.5.2.1@sha256:5fc596110eac7f412173a7d9de14f70aa5d3e816790fb6e70642755d4a4cf464
+    image: couchdb:3.5.3@sha256:0ba6b4b8dd823232185fa2c7de04634b925be62f97c9b7cbece7dd9119470e17
     profiles: ["sync"]
     restart: unless-stopped
     environment:

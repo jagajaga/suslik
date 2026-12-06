@@ -45,7 +45,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `bridge` | 95e8ce6d567e | none declared | cloned and patched when the sync module's image is built; see docs/modules/sync.md | https://github.com/vrtmrz/livesync-bridge |
 | `caddy` | 2.11.9 | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
 | `coaurora` | 0.2.0 (00ef89a76960) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
-| `couchdb` | 3.5.2.1 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
+| `couchdb` | 3.5.3 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
 | `denoland/deno` | 2.9.8 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |
 | `docker` | 29.10.0-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
 | `ghcr.io/openclaw/openclaw` | 2026.10.2 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
