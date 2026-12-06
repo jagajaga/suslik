@@ -60,7 +60,7 @@ test('children get a minimal environment: no E2E_ key, gh only its own token', a
     assert.equal('GH_TOKEN' in c.opts.env, c.cmd === 'gh', c.flat);
   }
   const assets = calls.find((c) => c.flat.includes('release-assets.sh'));
-  assert.deepEqual(assets.opts.env, {PATH: '/bin', HOME: '/h', SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: 'o/r', TELEGRAM_TOOLS: '/out-telegram-tools'});
+  assert.deepEqual(assets.opts.env, {PATH: '/bin', HOME: '/h', SETUP_PAGE_URL: 'https://jagajaga.me/suslik/setup', REPO: 'o/r', TELEGRAM_TOOLS: '/out-telegram-tools'});
 });
 
 test('prepareRef uses the public download URL when not private', async () => {

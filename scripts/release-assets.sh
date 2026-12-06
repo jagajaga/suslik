@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build the release assets: the server tarball, setup.sh and SHA256SUMS (contract §6).
 #
-#   SETUP_PAGE_ORIGIN=https://… [REPO=owner/name] [IMAGES_LOCK=FILE] [TELEGRAM_TOOLS=DIR] scripts/release-assets.sh VERSION OUTDIR
+#   SETUP_PAGE_URL=https://…/page (or SETUP_PAGE_ORIGIN=https://host) [REPO=owner/name] [IMAGES_LOCK=FILE] [TELEGRAM_TOOLS=DIR] scripts/release-assets.sh VERSION OUTDIR
 #
 # TELEGRAM_TOOLS (release-draft.yml: telegram-backup/tools/release-build.sh's output) holds the Telegram
 # backup's Go programs, <tool>-linux-<arch> for amd64 and arm64. Each becomes an asset listed in SHA256SUMS,
@@ -22,7 +22,14 @@ die() { echo "release-assets: $*" >&2; exit 1; }
 VERSION="${1:-}"; OUT="${2:-}"
 [ -n "$VERSION" ] && [ -n "$OUT" ] || { sed -n '3,17p' "$0"; exit 2; }
 [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || die "VERSION must look like 1.2.3 (no leading v)"
-ORIGIN="${SETUP_PAGE_ORIGIN:-}"
+# setup.sh lets the page's origin (and no other) read a new server's setup status: SETUP_PAGE_URL's
+# scheme and host, or SETUP_PAGE_ORIGIN as given.
+if [ -n "${SETUP_PAGE_URL:-}" ]; then
+  [[ "$SETUP_PAGE_URL" =~ ^(https://[a-z0-9.-]+(:[0-9]+)?)(/[^[:space:]\'\"]*)?$ ]] || die "SETUP_PAGE_URL must be an https URL (got '${SETUP_PAGE_URL}')"
+  ORIGIN="${BASH_REMATCH[1]}"
+else
+  ORIGIN="${SETUP_PAGE_ORIGIN:-}"
+fi
 [[ "$ORIGIN" =~ ^https://[a-z0-9.-]+(:[0-9]+)?$ ]] || die "SETUP_PAGE_ORIGIN must be https://host[:port] (got '${ORIGIN}')"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "REPO (or GITHUB_REPOSITORY) must be owner/name"

@@ -94,6 +94,11 @@ against a stub.
 
 ## From the setup page or one command
 
+The setup page is <https://jagajaga.me/suslik/setup>. A release's `setup.sh` lets only that page's
+origin follow the install (it is built in; a copy of `suslik-setup.html` opened from disk works too).
+Someone publishing their own releases sets the repository variable `SETUP_PAGE_ORIGIN` to where they
+serve the page.
+
 On a fresh Linux machine the setup page gives you one command that downloads `setup.sh` from
 the project's GitHub release, checks it against the SHA-256 the page shows, and only then runs it
 as root (a failed download or a wrong checksum stops it with a message). `setup.sh` is pinned to its release: it

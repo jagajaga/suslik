@@ -8,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {promisify} from 'node:util';
+import {PAGE_URL} from './page.mjs';
 import {dropRef} from './cleanup.mjs';
 import {baseEnv, ghEnv} from './env.mjs';
 
@@ -38,7 +39,7 @@ export async function prepareRef({version, runId, repo, repoRoot, outDir, exec =
   const tools = `${outDir}-telegram-tools`;
   await exec(path.join(repoRoot, 'telegram-backup/tools/release-build.sh'), [tools], {env: baseEnv(env)});
   await exec(path.join(repoRoot, 'scripts/release-assets.sh'), [full, outDir],
-    {env: baseEnv(env, {SETUP_PAGE_ORIGIN: 'https://jagajaga.github.io', REPO: repo, TELEGRAM_TOOLS: tools})});
+    {env: baseEnv(env, {SETUP_PAGE_URL: PAGE_URL, REPO: repo, TELEGRAM_TOOLS: tools})});
   await exec('gh', ['release', 'create', tag, '--repo', repo, '--prerelease', '--title', tag, '--notes', 'setup-e2e throwaway', '--target', target,
     path.join(outDir, `suslik-${full}.tar.gz`), path.join(outDir, 'setup.sh'), path.join(outDir, 'SHA256SUMS'),
     ...TOOL_ASSETS.map((n) => path.join(outDir, n))], {env: ghEnv(env)});

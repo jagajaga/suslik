@@ -12,7 +12,6 @@ import {CONNECT_SRC, smoke, browserRequests} from '../bin/smoke-live.mjs';
 const TAG = 'v1.2.3';
 const REPO = 'jagajaga/suslik';
 const COMMIT = 'c'.repeat(40);
-const SETUP = '#!/bin/sh\necho setup\n';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 function pageHtml({csp = `default-src 'none'; img-src data:; ${CONNECT_SRC}; base-uri 'none'`, extra = '', info = {}} = {}) {
@@ -29,7 +28,7 @@ async function serve(routes) {
     const body = routes[req.url.split('?')[0]];
     if (req.headers.authorization) { res.writeHead(400); res.end('a token was sent'); return; }
     if (body === undefined) { res.writeHead(404); res.end('not found'); return; }
-    res.writeHead(200, {'content-type': req.url.endsWith('/') ? 'text/html' : 'application/octet-stream'});
+    res.writeHead(200, {'content-type': /(\/|\/setup)$/.test(req.url) ? 'text/html' : 'application/octet-stream'});
     res.end(body);
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -38,17 +37,26 @@ async function serve(routes) {
 }
 after(() => servers.forEach((s) => s.close()));
 
+// One server plays the page's host and GitHub for every run: setup.sh names its origin, as a release
+// built for that page does (release-draft.yml's SETUP_PAGE_ORIGIN).
+const routes = {};
+const BASE = await serve(routes);
+const setupFor = (origin) => `#!/bin/sh\nVERSION='1.2.3'\nSETUP_PAGE_ORIGIN='${origin}'\necho setup\n`;
+const SETUP = setupFor(BASE);
+
 async function run({served, release, sums, setup = SETUP, browser = false} = {}) {
   const page = release ?? pageHtml();
   const dl = `/${REPO}/releases/download/${TAG}`;
-  const base = await serve({
-    '/suslik/': served ?? page,
+  const base = BASE;
+  for (const k of Object.keys(routes)) delete routes[k];
+  Object.assign(routes, {
+    '/suslik/setup': served ?? page,
     [`${dl}/suslik-setup.html`]: page,
     [`${dl}/setup.sh`]: setup,
     [`${dl}/SHA256SUMS`]: sums ?? `${sha(SETUP)}  setup.sh\n${sha(page)}  suslik-setup.html\n`,
     [`/repos/${REPO}/commits/${TAG}`]: JSON.stringify({sha: COMMIT}),
   });
-  const results = await smoke({url: `${base}/suslik/`, tag: TAG, repo: REPO, downloadBase: base, apiUrl: base,
+  const results = await smoke({url: `${base}/suslik/setup`, tag: TAG, repo: REPO, downloadBase: base, apiUrl: base,
     loadRequests: browser ? browserRequests : async () => []});
   return {results, failed: results.filter((r) => !r.ok).map((r) => r.name)};
 }
@@ -56,6 +64,17 @@ async function run({served, release, sums, setup = SETUP, browser = false} = {})
 test('passes on the release file', async () => {
   const {failed, results} = await run();
   assert.deepEqual(failed, [], JSON.stringify(results));
+});
+
+test('fails when setup.sh lets another origin read the status', async () => {
+  for (const other of ['https://jagajaga.github.io', 'https://example.org']) {
+    const setup = setupFor(other);
+    const page = pageHtml({info: {setupSha256: sha(setup)}});
+    const {failed, results} = await run({release: page, setup, sums: `${sha(setup)}  setup.sh\n${sha(page)}  suslik-setup.html\n`});
+    assert.deepEqual(failed, ['page origin'], JSON.stringify(results));
+  }
+  const {failed} = await run({setup: '#!/bin/sh\necho no origin\n'});
+  assert.ok(failed.includes('page origin'), failed);
 });
 
 test('fails on a changed file', async () => {
@@ -96,7 +115,7 @@ test('fails on a pre-release or dirty build, or another commit', async () => {
 
 test('fails when a download needs a token', async () => {
   const base = await serve({'/suslik/': pageHtml()});
-  const results = await smoke({url: `${base}/suslik/`, tag: TAG, repo: REPO, downloadBase: base, apiUrl: base, loadRequests: null});
+  const results = await smoke({url: `${base}/suslik/setup`, tag: TAG, repo: REPO, downloadBase: base, apiUrl: base, loadRequests: null});
   assert.deepEqual(results.map((r) => [r.name, r.ok]), [['download', false]]);
 });
 

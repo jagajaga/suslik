@@ -258,7 +258,7 @@ jobs:
           args=(--scenarios "${IN_SCENARIOS:-cloud,linux,cloud-failure}" --source "${IN_SOURCE:-ref}")
           if [ -n "$IN_RELEASE_TAG" ]; then args+=(--release-tag "$IN_RELEASE_TAG"); fi
           if [ "${IN_PAGE:-built}" = live ]; then
-            args+=(--page-url https://jagajaga.github.io/suslik/)
+            args+=(--page-url https://jagajaga.me/suslik/setup)
           else
             args+=(--page-dir "$RUNNER_TEMP_DIR/setup-page")
           fi

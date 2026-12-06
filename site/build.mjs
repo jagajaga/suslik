@@ -3,15 +3,17 @@
 // Builds the landing page into site/dist/: index.html (the look and the layout inline, no script) and
 // img/ (the app screenshots it shows, AVIF and WebP at 1x and 2x, with a PNG for a browser without either).
 // Serving it is copying the folder.
-//   node site/build.mjs [--out <dir>]
+//   node site/build.mjs [--out <dir>] [--setup-url <url>]
+// --setup-url: where "Start the setup" leads, for a site that serves the setup page somewhere else.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const LOOK = join(here, '../suslik/assets/look.css');
-/** The setup page, which does the cloud and Linux paths (published there on release day). */
-export const SETUP_URL = 'https://jagajaga.github.io/suslik/';
+/** The setup page, which does the cloud and Linux paths: the same server serves the release's own
+ * suslik-setup.html there, the one page origin a release's setup.sh lets follow an install. */
+export const SETUP_URL = 'https://jagajaga.me/suslik/setup';
 
 // The screenshots (demo mode only, invented people and data) are the files in site/img, named
 // <shot>-<width>.{avif,webp} at 1x and 2x and <shot>-<width>.png at 1x: AVIF first, WebP next, the PNG
@@ -84,7 +86,8 @@ function hub(list) {
 }
 
 /** The page as a string. */
-export function build() {
+export function build({ setupUrl = SETUP_URL } = {}) {
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?\/[^\s"'<>]*$/.test(setupUrl)) throw new Error(`--setup-url must be an https URL: ${setupUrl}`);
   const style = readFileSync(LOOK, 'utf8') + readFileSync(join(here, 'style.css'), 'utf8');
   const page = readFileSync(join(here, 'index.html'), 'utf8')
     .replace('{{STYLE}}', () => style)
@@ -92,7 +95,7 @@ export function build() {
     .replaceAll('{{NEED_AI}}', () => NEED_AI)
     .replaceAll('{{ANSWER_STEPS}}', () => ANSWER_STEPS)
     .replaceAll('{{APP_STEP}}', () => APP_STEP)
-    .replaceAll('{{SETUP_URL}}', () => SETUP_URL)
+    .replaceAll('{{SETUP_URL}}', () => setupUrl)
     .replace('{{MASCOT}}', () => `data:image/webp;base64,${readFileSync(MASCOT).toString('base64')}`)
     .replace(/\{\{SHOT ([\w-]+) (.+?)( eager)?\}\}/g, (_, name, alt, eager) => shot(name, alt, Boolean(eager)));
   if (/\{\{[A-Z_]+/.test(page)) throw new Error('site/index.html has a placeholder build.mjs does not fill');
@@ -100,10 +103,10 @@ export function build() {
 }
 
 /** Writes index.html and the images it uses into out. */
-export function write(out) {
+export function write(out, opts = {}) {
   for (const d of ['img', 'js']) rmSync(join(out, d), { recursive: true, force: true });   // only what this script writes
   mkdirSync(join(out, 'img'), { recursive: true });
-  const page = build();
+  const page = build(opts);
   writeFileSync(join(out, 'index.html'), page);
   mkdirSync(join(out, 'js', 'coaurora'), { recursive: true });
   for (const f of ['aurora.js', 'motion.js']) copyFileSync(join(here, f), join(out, 'js', f));
@@ -124,8 +127,8 @@ export function usedImages(page) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const at = process.argv.indexOf('--out');
-  const out = at > 0 ? process.argv[at + 1] : join(here, 'dist');
-  write(out);
+  const arg = (name) => { const at = process.argv.indexOf(name); return at > 0 ? process.argv[at + 1] : undefined; };
+  const out = arg('--out') ?? join(here, 'dist');
+  write(out, { setupUrl: arg('--setup-url') });
   console.log(out);
 }

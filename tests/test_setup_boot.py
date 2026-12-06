@@ -122,6 +122,9 @@ class World:
             self.on_sleep.pop(0)()
 
 
+# The official setup page (https://jagajaga.me/suslik/setup) and the origin a server lets read its status.
+OFFICIAL_PAGE = "https://jagajaga.me/suslik/setup"
+OFFICIAL_ORIGIN = OFFICIAL_PAGE[:OFFICIAL_PAGE.index("/", len("https://"))]
 ANSWERS = f"OWNER_NAME=Sam\nOWNER_TZ=Europe/Berlin\nAI_PROVIDER=anthropic-key\nANTHROPIC_API_KEY={ANTHROPIC}\n"
 # A cloud-init's answers: the page's name prefix with them (contract §1).
 CLOUD_ANSWERS = ANSWERS + "SUSLIK_NAME_PREFIX=k7m2qx\n"
@@ -182,7 +185,7 @@ def test_certificate_serves_status_through_the_boot_edge(tmp_path):
     status_run = next(c for c in w.fake.calls if "suslik-setup-status" in c and "run" in c)
     for want in ("--read-only", "--network", "suslik-setup", "setup-status", "1234:1235"):
         assert want in status_run
-    assert "SETUP_PAGE_ORIGIN=https://jagajaga.github.io" in status_run
+    assert "SETUP_PAGE_ORIGIN=" + OFFICIAL_ORIGIN in status_run
     edge = next(c for c in w.fake.calls if "suslik-setup-edge" in c and "run" in c)
     assert "80:80" in edge and "443:443" in edge
     assert w.boot.server_name == "k7m2qx-203-0-113-7.sslip.io"
@@ -646,7 +649,8 @@ def test_a_failure_after_the_hand_over_is_still_served_and_retry_removes_the_boo
 
 def test_the_page_origin_comes_from_answers_then_setup_sh_then_the_default(tmp_path, monkeypatch):
     monkeypatch.delenv("SETUP_PAGE_ORIGIN", raising=False)
-    assert sb.default_origin() == "https://jagajaga.github.io"
+    assert sb.DEFAULT_PAGE_URL == OFFICIAL_PAGE
+    assert sb.default_origin() == OFFICIAL_ORIGIN == sb.DEFAULT_PAGE_ORIGIN
     monkeypatch.setenv("SETUP_PAGE_ORIGIN", "https://env.example")
     assert sb.default_origin() == "https://env.example"
     w = World(tmp_path / "a", cloud=None) if False else None

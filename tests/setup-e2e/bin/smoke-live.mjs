@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// node bin/smoke-live.mjs --url https://jagajaga.github.io/suslik/ --tag vX [--repo jagajaga/suslik]
+// node bin/smoke-live.mjs --tag vX [--url https://jagajaga.me/suslik/setup] [--repo jagajaga/suslik]
 //
 // Release day, step 7 (the maintainers' private release-day runbook): static checks of the live setup page, everything
 // fetched as a stranger (no token). Exit 0 only when:
-//   - the served page is byte for byte the release's suslik-setup.html (pages.yml deploys it, never
-//     a rebuild), and SHA256SUMS of the release lists it and setup.sh with their true hashes;
+//   - the served page (default: the official one, PAGE_URL) is byte for byte the release's
+//     suslik-setup.html (the server copies the release asset after checking it, never a rebuild), and SHA256SUMS of the release lists it and setup.sh with their true hashes;
 //   - the page is a release build of this tag, and its stamp shows the commit the tag points at;
 //   - it has a Content-Security-Policy <meta> whose connect-src is exactly contract §6's list;
 //   - the setup.sh it names is the release's own download URL, and the hash it shows is setup.sh's;
+//   - setup.sh lets exactly this page's origin read a new server's status (its SETUP_PAGE_ORIGIN): a
+//     page served anywhere else could not follow the install;
 //   - loaded in headless Chromium, the page makes no request off its own origin.
 // Exit 1 on a failed check, 2 on bad usage. --download-base, --api-url and --no-browser exist for the
 // tests (tests/setup-e2e/unit/smoke-live.test.mjs).
@@ -16,6 +18,8 @@ import {fileURLToPath} from 'node:url';
 
 export const CONNECT_SRC = 'connect-src https://api.hetzner.cloud https://api.digitalocean.com https://*.sslip.io https://*.nip.io';
 const PAGE = 'suslik-setup.html';
+/** The official setup page: the owner's server serves the release's own suslik-setup.html here. */
+export const PAGE_URL = 'https://jagajaga.me/suslik/setup';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -104,6 +108,8 @@ export async function smoke({url, tag, repo = 'jagajaga/suslik', downloadBase = 
     facts.cspMetas !== 1 ? `${facts.cspMetas} CSP <meta> tags` : `connect-src: ${directives.join(' | ') || 'none'}`);
   check('setup.sh', info.setupUrl === `https://github.com/${repo}/releases/download/${tag}/setup.sh` && info.setupSha256 === sha256(setup),
     `url ${info.setupUrl}, hash ${info.setupSha256 === sha256(setup) ? 'is' : 'is not'} setup.sh's`);
+  const baked = /^SETUP_PAGE_ORIGIN='([^']*)'$/m.exec(setup.toString('utf8'))?.[1] ?? null;
+  check('page origin', baked === new URL(url).origin, `setup.sh lets ${baked ?? 'no origin'} read the status, the page is on ${new URL(url).origin}`);
 
   if (loadRequests) {
     try {
@@ -126,7 +132,8 @@ function parseArgs(argv) {
     else if (['--url', '--tag', '--repo', '--download-base', '--api-url'].includes(a) && i + 1 < argv.length) o[a.slice(2)] = argv[++i];
     else throw new Error(`unknown or incomplete argument: ${a}`);
   }
-  if (!o.url || !o.tag) throw new Error('--url and --tag are required');
+  if (!o.tag) throw new Error('--tag is required');
+  o.url ??= PAGE_URL;
   return o;
 }
 

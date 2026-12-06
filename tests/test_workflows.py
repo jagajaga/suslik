@@ -40,8 +40,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_twelve_workflows_exist():
-    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "pages.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_eleven_workflows_exist():
+    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -86,8 +86,6 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        # images: what images.yml's build job needs, which it calls for a full release
                        "release-draft.yml": {"assets": {"contents"},
                                              "images": {"packages", "id-token", "attestations"}},
-                       # pages and id-token: write only for the deploy-pages step
-                       "pages.yml": {"deploy": {"pages", "id-token"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
                        "setup-e2e-sweep.yml": {"sweep": {"contents"}},
@@ -590,7 +588,7 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert "^[0-9][0-9A-Za-z.+_-]*$" in check                           # the regex of release-assets.sh
     assert 'grep -qxF "v$VERSION"' in check and "git/ref/tags/v$VERSION" in check and check.count("exit 1") == 5
     build = _step(wf, "Build setup.sh, the tarball and SHA256SUMS")["run"]
-    assert 'SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist' in build.splitlines()
+    assert 'scripts/release-assets.sh "$VERSION" dist' in [line.strip() for line in build.splitlines()]
     with open(os.path.join(ROOT, "scripts", "release-assets.sh"), encoding="utf-8") as f:
         assert "^[0-9][0-9A-Za-z.+_-]*$" in f.read()
     # the page: only when setup/build.mjs exists; a public release refuses without it, a pre-release says so
@@ -765,20 +763,18 @@ def test_no_workflow_caches_into_the_shared_home():
     assert not bad, bad
 
 
-def test_the_pages_deploy_publishes_the_release_s_own_page_and_only_once_public():
-    # contract §6: the page served is the audited release asset, never a rebuild
-    wf, text = _load("pages.yml"), _text("pages.yml")
-    assert set(wf["on"]) == {"release", "workflow_dispatch"} and wf["on"]["release"]["types"] == ["published"]
-    for job in wf["jobs"].values():
-        assert job["if"].endswith(" && github.event.repository.private == false")   # inactive while private
-    uses = [step.get("uses", "") for _, step in _steps(wf)]
-    assert [u.split("@")[0] for u in uses if u] == ["actions/upload-pages-artifact", "actions/deploy-pages"]
-    assert "actions/checkout" not in text and "setup/build.mjs" not in text and "npm" not in text
-    script = wf["jobs"]["page"]["steps"][0]["run"]
-    assert "gh release download \"$TAG\" -p suslik-setup.html -p SHA256SUMS" in script
-    assert script.index("grep -Eq") < script.index("sha256sum -c --ignore-missing --strict SHA256SUMS") < script.index("index.html")
-    assert '[ "$state" = "false false" ]' in script                # no draft, no pre-release
-    assert wf["jobs"]["deploy"]["needs"] == "page" and wf["jobs"]["deploy"]["environment"]["name"] == "github-pages"
+def test_no_workflow_publishes_to_github_pages():
+    # The setup page is served from https://jagajaga.me/suslik/setup (the release's own suslik-setup.html,
+    # checked against its SHA256SUMS there). GitHub Pages of this repository would sit under the user
+    # site's custom domain, which points at that same server: never a working URL.
+    for name in NAMES:
+        text = _text(name)
+        assert "deploy-pages" not in text and "upload-pages-artifact" not in text and "github-pages" not in text, name
+
+
+def test_setup_sh_is_built_for_the_official_page_origin_unless_the_repository_says_otherwise():
+    job = _load("release-draft.yml")["jobs"]["assets"]
+    assert job["env"]["SETUP_PAGE_URL"] == "${{ vars.SETUP_PAGE_URL || 'https://jagajaga.me/suslik/setup' }}"
 
 
 # scripts/ci-containers.sh remove-own retries until REMOVE_DEADLINE (default 180 s) and then says what is left; each

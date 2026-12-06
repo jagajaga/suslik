@@ -107,6 +107,23 @@ def test_refuses_without_an_https_origin(fixture_tree, tmp_path, gl_dir, origin)
     assert not out.exists() or os.listdir(out) == []
 
 
+def test_the_page_url_gives_setup_sh_its_origin(fixture_tree, tmp_path, gl_dir):
+    # release-draft.yml passes the page's URL; setup.sh lets that URL's origin read the status
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, origin=None, extra={"SETUP_PAGE_URL": "https://page.example.test:8443/a/setup"})
+    assert r.returncode == 0, r.stderr
+    assert "SETUP_PAGE_ORIGIN='https://page.example.test:8443'\n" in (out / "setup.sh").read_text()
+
+
+@pytest.mark.parametrize("url", ["http://page.example.test/setup", "page.example.test/setup", "https://Page.example.test/",
+                                 "https://page.example.test/a'b", "https://page.example.test/a b"])
+def test_refuses_a_page_url_that_is_not_https(fixture_tree, tmp_path, gl_dir, url):
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, origin=ORIGIN, extra={"SETUP_PAGE_URL": url})
+    assert r.returncode != 0 and "SETUP_PAGE_URL" in r.stderr
+    assert not out.exists() or os.listdir(out) == []
+
+
 def test_refuses_a_firebase_key_in_the_export(fixture_tree, tmp_path, gl_dir):
     (fixture_tree / "docs" / "my-app-firebase-adminsdk-abc.json").write_text("{}")
     out = tmp_path / "out"

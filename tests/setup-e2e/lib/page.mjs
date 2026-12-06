@@ -5,12 +5,16 @@
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 
-export const PAGE_ORIGIN = 'https://jagajaga.github.io';
-export const PAGE_URL = 'https://jagajaga.github.io/suslik/';
+// The official setup page: the owner's server serves the release's own suslik-setup.html there, one
+// file with everything inline.
+export const PAGE_URL = 'https://jagajaga.me/suslik/setup';
+export const PAGE_ORIGIN = new URL(PAGE_URL).origin;
+const PAGE_PATH = new URL(PAGE_URL).pathname;
 
 // The page's own requests, exempt from the destinations check: https, the page's host, and only its
-// own path (/suslik/) or the browser's own /favicon.ico. Anything else on jagajaga.github.io (another
-// project's pages) is a destination like any other.
+// own path (/suslik/setup, and below it: the harness's fake page keeps its script there) or the
+// browser's own /favicon.ico. Anything else on the page's host (the landing page, the rest of that
+// site) is a destination like any other.
 export function isOwnRequest(url) {
   let u;
   try {
@@ -18,7 +22,7 @@ export function isOwnRequest(url) {
   } catch {
     return false;
   }
-  return u.origin === PAGE_ORIGIN && (u.pathname.startsWith('/suslik/') || u.pathname === '/favicon.ico');
+  return u.origin === PAGE_ORIGIN && (u.pathname === PAGE_PATH || u.pathname.startsWith(PAGE_PATH + '/') || u.pathname === '/favicon.ico');
 }
 
 const TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json'};
@@ -163,8 +167,9 @@ export async function openPage(browser, {dir, liveUrl, reroute, init, relaxCsp =
 
   if (dir) {
     await context.route(`${PAGE_ORIGIN}/favicon.ico`, (route) => settle(() => route.fulfill({status: 404}))); // no network for it
-    await context.route(PAGE_URL + '**', (route) => settle(async () => {
-      const rel = decodeURIComponent(new URL(route.request().url()).pathname.slice('/suslik/'.length)) || 'index.html';
+    // the page at PAGE_URL is dir/index.html; PAGE_URL/<file> is dir/<file>
+    await context.route((u) => u.origin === PAGE_ORIGIN && (u.pathname === PAGE_PATH || u.pathname.startsWith(PAGE_PATH + '/')), (route) => settle(async () => {
+      const rel = decodeURIComponent(new URL(route.request().url()).pathname.slice(PAGE_PATH.length + 1)) || 'index.html';
       const file = path.resolve(dir, rel);
       if (!file.startsWith(path.resolve(dir) + path.sep)) return route.fulfill({status: 403});
       try {

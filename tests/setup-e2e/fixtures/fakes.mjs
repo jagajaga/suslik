@@ -6,12 +6,13 @@ import http from 'node:http';
 import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
 import {MARKER_KEY_NAME} from '../lib/hcloud.mjs';
 import {totp} from '../lib/totp.mjs';
+import {PAGE_ORIGIN} from '../lib/page.mjs';
 
 export const APP_PACKAGE = 'me.jagajaga.suslik';
 const PAIR_ALPHABET = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
 const DEVICE_ID = /^[A-Za-z0-9-]{16,64}$/;
 
-export const PAGE_ORIGIN = 'https://jagajaga.github.io';
+export {PAGE_ORIGIN};
 
 // Contract 3 CORS. `fallback` is what a disallowed origin is told (the server says its own page
 // origin, the Hetzner stand-in says nothing). misbehave.cors: 'wildcard' sends `*`, 'none' sends no CORS headers.

@@ -88,6 +88,9 @@ jobs:
       PRERELEASE: ${{ inputs.prerelease }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      # Where the setup page is served: its origin is baked into setup.sh, the one origin a new server
+      # lets read its setup status. Another install sets the repository variable SETUP_PAGE_URL.
+      SETUP_PAGE_URL: ${{ vars.SETUP_PAGE_URL || 'https://jagajaga.me/suslik/setup' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,7 +154,7 @@ jobs:
           # a full release must pin its images; a pre-release never does
           if [ "$PRERELEASE" != true ]; then [ -s "${IMAGES_LOCK:-}" ] || { echo "a full release needs images.lock" >&2; exit 1; }; fi
           [ -d "${TELEGRAM_TOOLS:-}" ] || { echo "every release carries the Telegram tools" >&2; exit 1; }
-          SETUP_PAGE_ORIGIN=https://jagajaga.github.io scripts/release-assets.sh "$VERSION" dist
+          scripts/release-assets.sh "$VERSION" dist
       # The gate, as setup.yml's gate job builds it: only the toolchains are cached, never .lake, so
       # every run re-checks every proof. Skipped when this commit has no page (see the next step).
       - name: Cache the Lean toolchain

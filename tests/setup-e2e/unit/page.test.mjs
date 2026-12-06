@@ -101,7 +101,7 @@ test('an extra request to a third host is recorded', {skip}, () => withRun({init
   assert.ok(destinations.has('fonts.example.org'), [...destinations].join(','));
   assert.ok(destinations.has('api.hetzner.cloud'));
   assert.ok(destinations.has('203-0-113-7.sslip.io') || [...destinations].some((h) => h.endsWith('.sslip.io')));
-  assert.ok(![...destinations].some((h) => h === 'jagajaga.github.io'));
+  assert.ok(![...destinations].some((h) => h === new URL(PAGE_URL).host));
 }));
 
 test('the linux command matches the published form', {skip}, () => withRun({}, async ({page, server}) => {
@@ -201,18 +201,18 @@ test('a popup to a third host is recorded', {skip}, () =>
   channel({init: {popupHost: 'https://popup.example.org/'}}, 'popup.example.org', (d) => d.has('popup.example.org')));
 
 test('a service worker fetch to a third host is recorded', {skip}, () =>
-  channel({init: {serviceWorker: 'sw.js'}}, 'sw-fetch.example.org', (d) => d.has('sw-fetch.example.org')));
+  channel({init: {serviceWorker: 'setup/sw.js'}}, 'sw-fetch.example.org', (d) => d.has('sw-fetch.example.org')));
 
 // Channels the recording cannot see into fail closed: each one leaves a `forbidden:` entry that no
 // allowed set holds.
 test('a service worker is forbidden', {skip}, () =>
-  channel({init: {serviceWorker: 'sw.js'}}, 'forbidden:serviceworker', (d) => d.has('forbidden:serviceworker')));
+  channel({init: {serviceWorker: 'setup/sw.js'}}, 'forbidden:serviceworker', (d) => d.has('forbidden:serviceworker')));
 
 test('a dedicated worker is forbidden', {skip}, () =>
-  channel({init: {worker: 'sw.js'}}, 'forbidden:worker', (d) => d.has('forbidden:worker')));
+  channel({init: {worker: 'setup/sw.js'}}, 'forbidden:worker', (d) => d.has('forbidden:worker')));
 
 test('a shared worker is forbidden', {skip}, () =>
-  channel({init: {sharedWorker: 'sw.js'}}, 'forbidden:SharedWorker', (d) => d.has('forbidden:SharedWorker')));
+  channel({init: {sharedWorker: 'setup/sw.js'}}, 'forbidden:SharedWorker', (d) => d.has('forbidden:SharedWorker')));
 
 test('an RTCPeerConnection is forbidden and never made', {skip}, () => withRun({init: {rtc: true}}, async ({page, destinations}) => {
   const deadline = Date.now() + 10000;
@@ -258,20 +258,25 @@ test('any child frame is forbidden, even an empty one', {skip}, () =>
   channel({init: {frameRtc: 'blank'}}, 'forbidden:frame', (d) => d.has('forbidden:frame')));
 
 test('only the page\'s own path on its host is exempt', () => {
-  assert.ok(isOwnRequest('https://jagajaga.github.io/suslik/'));
-  assert.ok(isOwnRequest('https://jagajaga.github.io/suslik/gate.wasm'));
-  assert.ok(isOwnRequest('https://jagajaga.github.io/favicon.ico'));
-  for (const u of ['https://jagajaga.github.io/', 'https://jagajaga.github.io/other/x.css', 'https://jagajaga.github.io/suslikother/x',
-    'http://jagajaga.github.io/suslik/', 'wss://jagajaga.github.io/suslik/', 'https://jagajaga.github.io.evil.test/suslik/', 'not a url']) {
+  assert.equal(PAGE_URL, 'https://jagajaga.me/suslik/setup');
+  const host = new URL(PAGE_URL).host;
+  assert.ok(isOwnRequest(PAGE_URL));
+  assert.ok(isOwnRequest(`${PAGE_URL}?x=1`));
+  assert.ok(isOwnRequest(`${PAGE_URL}/fake.js`));
+  assert.ok(isOwnRequest(`${PAGE_ORIGIN}/favicon.ico`));
+  for (const u of [`${PAGE_ORIGIN}/`, `${PAGE_ORIGIN}/suslik/`, `${PAGE_ORIGIN}/suslik/x.css`, `${PAGE_URL}x`, `${PAGE_ORIGIN}/other/x.css`,
+    PAGE_URL.replace('https:', 'http:'), PAGE_URL.replace('https:', 'wss:'), PAGE_URL.replace(host, `${host}.evil.test`),
+    'https://jagajaga.github.io/suslik/', 'not a url']) {
     assert.ok(!isOwnRequest(u), u);
   }
 });
 
 test('another path on the page\'s host is recorded; its favicon is not', {skip}, async () => {
-  await channel({init: {extraHost: 'https://jagajaga.github.io/other/x.css'}}, 'jagajaga.github.io', (d) => d.has('jagajaga.github.io'));
-  await withRun({init: {extraHost: 'https://jagajaga.github.io/favicon.ico'}}, async ({page, destinations}) => {
+  const host = new URL(PAGE_URL).host;
+  await channel({init: {extraHost: `${PAGE_ORIGIN}/suslik/`}}, host, (d) => d.has(host));
+  await withRun({init: {extraHost: `${PAGE_ORIGIN}/favicon.ico`}}, async ({page, destinations}) => {
     await page.waitForLoadState('networkidle');
-    assert.ok(!destinations.has('jagajaga.github.io'), [...destinations].join(','));
+    assert.ok(!destinations.has(host), [...destinations].join(','));
   });
 });
 

@@ -117,7 +117,7 @@ def verify(w, *extra, env=None):
     (w["tmp"] / "gh.json").write_text(json.dumps({"routes": w["gh"]}))
     e = {**os.environ, "GH": FAKE_GH, "FAKE_GH_ROUTES": str(w["tmp"] / "gh.json"), "GITLEAKS": str(w["gitleaks"]), **(env or {})}
     return subprocess.run([sys.executable, VERIFY, "--repos", f"{SITE},{APP}", "--state", str(w["tmp"] / "STATE.json"),
-                           "--pages-repo", SITE, "--page-url", f"{w['base']}/page/", "--api-url", w["base"],
+                           "--page-repo", SITE, "--page-url", f"{w['base']}/page/", "--api-url", w["base"],
                            "--git-url", f"file://{w['remotes']}/{{repo}}.git", *extra], capture_output=True, text=True, env=e)
 
 

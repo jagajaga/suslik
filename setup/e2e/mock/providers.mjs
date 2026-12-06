@@ -9,7 +9,8 @@ import { join } from 'node:path';
 const fixtures = join(import.meta.dirname, '..', '..', 'test', 'fixtures');
 const builtPage = join(import.meta.dirname, '..', '..', 'dist', 'suslik-setup.html');
 // The origin the release's setup.sh bakes in when the answers carry no SETUP_PAGE_ORIGIN (contract §1).
-export const DEFAULT_PAGE_ORIGIN = 'https://jagajaga.github.io';
+// The official page (https://jagajaga.me/suslik/setup) and its origin, a release's default.
+export const DEFAULT_PAGE_ORIGIN = new URL('https://jagajaga.me/suslik/setup').origin;
 const fixture = (name) => readFileSync(join(fixtures, name), 'utf8');
 
 export const PROVIDER_HOSTS = ['api.hetzner.cloud', 'api.digitalocean.com'];
@@ -70,7 +71,7 @@ const json = (route, status, body, headers) => route.fulfill({ status, headers: 
  *    answer, as from a server that is not up); or a
  *    function (log, n) giving the n-th answer from what the page sent so far;
  *  dropletIpAfter: DigitalOcean answers this many getServer polls without an address;
- *  pageOrigin: where open() serves the built page (default DEFAULT_PAGE_ORIGIN, at /suslik/);
+ *  pageOrigin: where open() serves the built page (default DEFAULT_PAGE_ORIGIN, at /suslik/setup, as served);
  *  code: () => the setup code the server accepts (default: the one in the create's cloud-init);
  *  createFails: how the n-th create is answered although the server is made: 'abort' (no answer),
  *    'garbage' (a 201 that is not JSON) or a status (an error body); null or absent: normally;
@@ -101,7 +102,7 @@ export async function mockAll(page, opts = {}) {
     return undefined;
   };
   const pageOrigin = opts.pageOrigin ?? DEFAULT_PAGE_ORIGIN;
-  const pageUrl = pageOrigin + '/suslik/';
+  const pageUrl = pageOrigin + '/suslik/setup';
   // The server's SETUP_PAGE_ORIGIN: from the answers in the cloud-init, else the release default.
   const serverPageOrigin = () => {
     const answers = created ? readCloudConfig(created.user_data).answers ?? '' : '';

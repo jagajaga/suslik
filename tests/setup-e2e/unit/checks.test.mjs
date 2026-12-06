@@ -341,7 +341,7 @@ test('the fake hetzner refuses a call without a token and an unmarked project fa
 
 // --- CORS (contract 3) -----------------------------------------------------------------------
 
-const PAGE = 'https://jagajaga.github.io';
+const PAGE = new URL('https://jagajaga.me/suslik/setup').origin;
 const preflight = (url, origin) => fetch(`${url}/setup/status`, {method: 'OPTIONS', headers: {origin, 'access-control-request-method': 'GET', 'access-control-request-headers': 'x-setup-code'}});
 
 test('the fake server answers CORS for the page origin and null, never *', () =>
@@ -361,7 +361,7 @@ test('the fake server answers CORS for the page origin and null, never *', () =>
 
 test('the fake server never allows another origin (contract: it is told the page origin) and never sends *', () =>
   withFake({}, async (f) => {
-    for (const origin of ['https://evil.example', 'http://jagajaga.github.io']) {
+    for (const origin of ['https://evil.example', PAGE.replace('https:', 'http:'), 'https://jagajaga.github.io']) {
       const r = await fetch(`${f.url}/setup/status`, {headers: {origin, 'x-setup-code': CODE}});
       assert.equal(r.headers.get('access-control-allow-origin'), PAGE);
       assert.notEqual(r.headers.get('access-control-allow-origin'), origin);

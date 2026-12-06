@@ -107,7 +107,8 @@ suggestions need an Anthropic key.
 
 ## Quick start
 
-The easiest way is the setup page, released with each version as `suslik-setup.html`: it creates a
+The easiest way is the setup page, <https://jagajaga.me/suslik/setup>: each version's own
+`suslik-setup.html`, served as released and checked against the release's `SHA256SUMS`. It creates a
 cloud server (Hetzner or DigitalOcean) from your browser, gives you one command for a Linux machine
 you have, or hands over to the Mac app, and ends with a QR code that pairs your phone. How it
 works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#setup-flow). A server it set up is updated to a newer

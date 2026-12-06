@@ -4,7 +4,7 @@
 against the frozen state the five audits read. Standard library, `git`, `gh` ($GH) for the two
 settings only the owner can read, gitleaks (scripts/audit/scan.py finds it).
 
-  verify_public.py --repos R1,R2,R3 --state STATE.json [--release vX] [--pages-repo R] [--page-url URL]
+  verify_public.py --repos R1,R2,R3 --state STATE.json [--release vX] [--page-repo R] [--page-url URL]
 
 Everything a stranger could see is fetched WITHOUT a token (plain HTTPS, a clean git config).
 Per repository:
@@ -19,9 +19,10 @@ Per repository:
                a fork's pull request
   secrets      gitleaks finds nothing at the default branch's head (the repository's own config)
   releases     every release a stranger sees was frozen
-With --release vX: the --pages-repo release vX and every other repository's latest release
+With --release vX: the --page-repo release vX and every other repository's latest release
 download anonymously, asset for asset equal (sha256) to the frozen ones, and --page-url
-(default https://jagajaga.github.io/suslik/) serves exactly the frozen suslik-setup.html of vX.
+(default https://jagajaga.me/suslik/setup, the official setup page) serves exactly the frozen
+suslik-setup.html of vX.
 Exit 0 only when every check passes; each prints PASS or FAIL with what it saw.
 """
 import argparse
@@ -38,6 +39,8 @@ import urllib.request
 
 GH = os.environ.get("GH", "gh")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# The official setup page: the owner's server serves the release's own suslik-setup.html there.
+PAGE_URL = "https://jagajaga.me/suslik/setup"
 CHECK_WORKFLOWS = os.path.join(ROOT, "scripts", "check_workflows.py")
 APPROVAL = "all_external_contributors"
 
@@ -195,8 +198,9 @@ def main(argv=None):
     ap.add_argument("--repos", required=True)
     ap.add_argument("--state", required=True, help="STATE.json of the freeze (scripts/audit/collect.py)")
     ap.add_argument("--release", help="the published tag, e.g. v1.0.0")
-    ap.add_argument("--pages-repo", default="jagajaga/suslik")
-    ap.add_argument("--page-url", default="https://jagajaga.github.io/suslik/")
+    ap.add_argument("--page-repo", "--pages-repo", dest="page_repo", default="jagajaga/suslik",
+                    help="the repository whose release carries the setup page")
+    ap.add_argument("--page-url", default=PAGE_URL, help="where the setup page is served")
     ap.add_argument("--api-url", default="https://api.github.com")
     ap.add_argument("--git-url", default="https://github.com/{repo}.git")
     args = ap.parse_args(argv)
@@ -212,7 +216,7 @@ def main(argv=None):
             check_repo(rep, repo, frozen, args, tmp)
             if not args.release:
                 continue
-            if repo == args.pages_repo:
+            if repo == args.page_repo:
                 _, rel = anon_json(args.api_url, f"repos/{repo}/releases/tags/{args.release}")
                 want = check_release(rep, repo, frozen, rel, args.release)
                 page = (want or {}).get("assets", {}).get("suslik-setup.html")

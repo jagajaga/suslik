@@ -12,7 +12,6 @@ FLIP = os.path.join(ROOT, "scripts", "release", "flip.py")
 FAKE_GH = os.path.join(ROOT, "tests", "fixtures", "fake-gh")
 DIGEST = "sha256:" + "a" * 64
 REPOS = ["example/app", "example/site"]
-PAGES = "example/site"
 
 _spec = importlib.util.spec_from_file_location("ledger_tests", os.path.join(ROOT, "tests", "test_audit_ledger.py"))
 _ledger_tests = importlib.util.module_from_spec(_spec)
@@ -40,7 +39,6 @@ def routes(after=True, **over):
         r[f"GET repos/{repo}/branches/main/protection"] = {"json": {
             "required_status_checks": {"contexts": ["CI verdict"]},
             "allow_force_pushes": {"enabled": False}, "allow_deletions": {"enabled": False}}}
-    r[f"GET repos/{PAGES}/pages"] = {"json": {"build_type": "workflow"}}
     r.update(over)
     return r
 
@@ -53,7 +51,7 @@ def flip(tmp_path, *args, gh_routes=None, ledger_dir=None, env=None):
     e.update(GH=FAKE_GH, FAKE_GH_ROUTES=str(tmp_path / "routes.json"), FAKE_GH_LOG=str(log), **(env or {}))
     ld = ledger_dir if ledger_dir is not None else ledger(tmp_path)
     r = subprocess.run([sys.executable, FLIP, "--repos", ",".join(REPOS), "--ledger", str(ld), "--digest", DIGEST,
-                        "--pages-repo", PAGES, *args], capture_output=True, text=True, env=e)
+                        *args], capture_output=True, text=True, env=e)
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     return r, calls
 
@@ -153,15 +151,14 @@ def test_approval_is_set_before_actions_come_back(tmp_path):
         assert f"{repo}: public, all_external_contributors, read-only, actions on" in r.stdout
 
 
-def test_pages_are_turned_on_for_the_pages_repository_only(tmp_path):
+def test_github_pages_are_never_turned_on(tmp_path):
+    # the setup page is served from https://jagajaga.me/suslik/setup, never from a project site
     audits = ledger(tmp_path)
-    r, calls = flip(tmp_path, "--dry-run", gh_routes=routes(**{f"GET repos/{PAGES}/pages": {"status": 404}}), ledger_dir=audits)
-    assert f"{PAGES}: pages from actions: POST repos/{PAGES}/pages" in r.stdout
-    assert f"{REPOS[0]}: pages" not in r.stdout
+    r, calls = flip(tmp_path, "--dry-run", ledger_dir=audits)
+    assert r.returncode == 0 and "pages" not in r.stdout.lower()
     r, calls = flip(tmp_path, "--yes", ledger_dir=audits)
-    assert index(calls, "PUT", f"repos/{PAGES}/pages", build_type="workflow") < \
-        index(calls, "PUT", f"repos/{PAGES}/actions/permissions", enabled=True)
-    assert not [c for c in calls if c["path"] == f"repos/{REPOS[0]}/pages" and c["method"] != "GET"]
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in calls if "/pages" in c["path"]]
 
 
 def test_a_failed_approval_call_leaves_actions_disabled(tmp_path):

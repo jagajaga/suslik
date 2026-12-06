@@ -3,7 +3,7 @@
 """Release day, step 3 (the maintainers' private release-day runbook): make the repositories public, with fork pull
 requests needing approval from the same moment. Standard library and `gh` ($GH, default `gh`).
 
-  flip.py --repos R1,R2,R3 --ledger AUDITS_DIR --digest sha256:<hex> [--pages-repo R]
+  flip.py --repos R1,R2,R3 --ledger AUDITS_DIR --digest sha256:<hex>
           [--release vX.Y.Z [--images-repo R] [--images-only]] [--yes]
 
 A DRY RUN unless --yes is given (and --dry-run always wins): it reads the current state, checks
@@ -23,22 +23,21 @@ printing what remains:
      (only possible once public; Actions are off in between, so nothing can run in the gap)
   4. PUT  actions/permissions/workflow {"default_workflow_permissions": "read",
           "can_approve_pull_request_reviews": false}
-  5. for --pages-repo only (default jagajaga/suslik): GitHub Pages from Actions
-     (POST, or PUT when a site exists, pages {"build_type": "workflow"}); pages.yml deploys
-     the audited page when the release is published
-  6. GET all of it back and compare
-  7. PUT  actions/permissions {"enabled": true, "allowed_actions": <as it was before>}
+  5. GET all of it back and compare
+  6. PUT  actions/permissions {"enabled": true, "allowed_actions": <as it was before>}
+GitHub Pages stay off: the setup page is served from https://jagajaga.me/suslik/setup (the release's
+own suslik-setup.html), and a project site here would sit under the user site's custom domain.
 
 With --release vX.Y.Z, the images of that full release become what servers pull (--images-repo,
 default jagajaga/suslik; release-draft.yml pushed them by digest into private ghcr packages and
 put the digests in the release's images.lock). Read first: the draft's images.lock and the
 visibility of each package. After every repository above, in this order:
-  8. CHECK every package of images.lock is public. GitHub has no API that changes a package's
+  7. CHECK every package of images.lock is public. GitHub has no API that changes a package's
      visibility: a private one stops the run here with the page to change it on (Package settings
-     > Change visibility); then run again with --images-only, which skips steps 1-7
-  9. PULL  each digest of images.lock anonymously, as a server would: a token from the
+     > Change visibility); then run again with --images-only, which skips steps 1-6
+  8. PULL  each digest of images.lock anonymously, as a server would: a token from the
      registry's /token with no credentials, then HEAD /v2/<image>/manifests/<digest> -> 200
- 10. PATCH (or POST) the repository variable PUBLISH_IMAGES = "true": the release tag's images.yml
+  9. PATCH (or POST) the repository variable PUBLISH_IMAGES = "true": the release tag's images.yml
      run then names the locked digests vX.Y.Z and latest
 """
 import argparse
@@ -130,7 +129,7 @@ def protection_problems(repo, branch):
     return out
 
 
-def preflight(repos, pages_repo):
+def preflight(repos):
     """The current state of every repository and whatever stops the flip."""
     state, problems = {}, []
     for r in repos:
@@ -138,8 +137,6 @@ def preflight(repos, pages_repo):
         actions = get(f"repos/{r}/actions/permissions")
         s = {"visibility": info.get("visibility"), "default_branch": info.get("default_branch"),
              "actions": actions, "workflow": get(f"repos/{r}/actions/permissions/workflow")}
-        if r == pages_repo:
-            s["pages"] = get(f"repos/{r}/pages", missing=True)
         problems += [f"{r}: {p}" for p in protection_problems(r, s["default_branch"])]
         state[r] = s
     return state, problems
@@ -245,7 +242,7 @@ def packages_not_public(img):
 
 # ---------------------------------------------------------------- the flip
 
-def steps_for(repo, s, pages_repo):
+def steps_for(repo, s):
     allowed = (s["actions"] or {}).get("allowed_actions") or "all"
     steps = [
         ("actions off", "PUT", f"repos/{repo}/actions/permissions", {"enabled": False}),
@@ -254,15 +251,12 @@ def steps_for(repo, s, pages_repo):
          {"approval_policy": APPROVAL}),
         ("workflow token read-only", "PUT", f"repos/{repo}/actions/permissions/workflow", dict(WORKFLOW_PERMS)),
     ]
-    if repo == pages_repo:
-        steps.append(("pages from actions", "PUT" if s.get("pages") else "POST", f"repos/{repo}/pages",
-                      {"build_type": "workflow"}))
     steps.append(("read back", "CHECK", repo, None))
     steps.append(("actions on", "PUT", f"repos/{repo}/actions/permissions", {"enabled": True, "allowed_actions": allowed}))
     return steps
 
 
-def read_back(repo, pages_repo):
+def read_back(repo):
     bad = []
     if get(f"repos/{repo}").get("visibility") != "public":
         bad.append("visibility is not public")
@@ -272,8 +266,6 @@ def read_back(repo, pages_repo):
     wf = get(f"repos/{repo}/actions/permissions/workflow")
     if {k: wf.get(k) for k in WORKFLOW_PERMS} != WORKFLOW_PERMS:
         bad.append(f"workflow permissions are {wf}")
-    if repo == pages_repo and (get(f"repos/{repo}/pages", missing=True) or {}).get("build_type") != "workflow":
-        bad.append("pages is not built by actions")
     return bad
 
 
@@ -288,18 +280,18 @@ def show(step):
     return f"{name}: {method} {path} {json.dumps(body)}"
 
 
-def plan_for(repos, state, pages_repo, img, images_only):
-    plan = [] if images_only else [(r, step) for r in repos for step in steps_for(r, state[r], pages_repo)]
+def plan_for(repos, state, img, images_only):
+    plan = [] if images_only else [(r, step) for r in repos for step in steps_for(r, state[r])]
     return plan + [(img["repo"], step) for step in image_steps(img)]
 
 
-def flip(repos, state, pages_repo, img=None, images_only=False):
-    plan = plan_for(repos, state, pages_repo, img, images_only)
+def flip(repos, state, img=None, images_only=False):
+    plan = plan_for(repos, state, img, images_only)
     for i, (repo, step) in enumerate(plan):
         name, method, path, body = step
         try:
             if method == "CHECK":
-                bad = read_back(repo, pages_repo)
+                bad = read_back(repo)
                 if bad:
                     raise RuntimeError("; ".join(bad))
             elif method == "PACKAGES":
@@ -332,10 +324,9 @@ def main(argv=None):
     ap.add_argument("--repos", required=True)
     ap.add_argument("--ledger", required=True, help="a checkout of the audits repository (runs/*/report.md)")
     ap.add_argument("--digest", required=True, help="the freeze digest the five audits ran on")
-    ap.add_argument("--pages-repo", default="jagajaga/suslik", help="the repository whose Pages serve the setup page ('' for none)")
     ap.add_argument("--release", default="", help="the full release (vX.Y.Z) whose images servers will pull")
     ap.add_argument("--images-repo", default="jagajaga/suslik", help="the repository whose release pins the images")
-    ap.add_argument("--images-only", action="store_true", help="only the image steps (8-10), after the flip")
+    ap.add_argument("--images-only", action="store_true", help="only the image steps (7-9), after the flip")
     ap.add_argument("--yes", action="store_true", help="really change the repositories")
     ap.add_argument("--dry-run", action="store_true", help="print only (the default; wins over --yes)")
     args = ap.parse_args(argv)
@@ -358,12 +349,11 @@ def main(argv=None):
     print(f"flip: {'DRY RUN, nothing is changed' if dry else 'LIVE'}: {', '.join(repos)}")
     ok, line = gate(args.ledger, args.digest)
     print(f"gate: {line}")
-    state, problems = preflight(repos, args.pages_repo)
+    state, problems = preflight(repos)
     for r in repos:
         s = state[r]
         print(f"{r}: now {s['visibility']}, default branch {s['default_branch']}, actions "
-              f"{'on' if (s['actions'] or {}).get('enabled') else 'off'}"
-              + (f", pages {'none' if not s.get('pages') else s['pages'].get('build_type')}" if r == args.pages_repo else ""))
+              f"{'on' if (s['actions'] or {}).get('enabled') else 'off'}")
     print("protection: " + ("; ".join(problems) if problems else f"every default branch requires {REQUIRED_CHECK!r}, no force push, no deletion"))
     img = None
     if args.release:
@@ -376,7 +366,7 @@ def main(argv=None):
     else:
         print(f"images: not part of this run (no --release): servers keep building the images, {PUBLISH_VAR} stays as it is")
     print("would run:" if dry else "will run:")
-    for r, step in plan_for(repos, state, args.pages_repo, img, args.images_only):
+    for r, step in plan_for(repos, state, img, args.images_only):
         print(f"  {r}: {show(step)}")
     refusals = ([] if ok else ["the ledger does not show 5 clean independent audit runs on this digest"]) + problems
     if refusals:
@@ -386,7 +376,7 @@ def main(argv=None):
     if dry:
         print("flip: dry run only; read the above, then run again with --yes")
         return 0
-    return flip(repos, state, args.pages_repo, img, args.images_only)
+    return flip(repos, state, img, args.images_only)
 
 
 if __name__ == "__main__":

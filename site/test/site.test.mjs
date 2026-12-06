@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { build, usedImages } from '../build.mjs';
+import { SETUP_URL, build, usedImages } from '../build.mjs';
 
 const page = build();
 // The lens (an SVG filter whose maps are data: images) is checked on its own; the rest of the page without it.
@@ -100,6 +100,23 @@ test('the chooser offers three paths; each needs no script, says what it needs, 
     assert.deepEqual(steps, ['Your AI', 'About you', id === 'cloud' ? 'Your server' : 'Run one command', 'Install', 'Get the app and scan the code'], id);
   }
   assert.match(chooser, /never need a domain/);
+});
+
+test('"Start the setup" leads to the official setup page, or the one --setup-url names', () => {
+  // The release's setup.sh lets only that page's origin follow an install (release-draft.yml).
+  assert.equal(SETUP_URL, 'https://jagajaga.me/suslik/setup');
+  const links = (p) => [...p.matchAll(/<a class="button start-setup" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(links(page), [SETUP_URL, SETUP_URL]);
+  assert.ok(!page.includes('github.io'), 'no GitHub Pages address: it redirects back to this site');
+  assert.deepEqual(links(build({ setupUrl: 'https://setup.example.org/start' })), Array(2).fill('https://setup.example.org/start'));
+  for (const bad of ['http://setup.example.org/', 'javascript:alert(1)', 'https://x.example/"><script>']) assert.throws(() => build({ setupUrl: bad }), /--setup-url/);
+  const out = mkdtempSync(join(tmpdir(), 'site-'));
+  try {
+    execFileSync(process.execPath, [join(import.meta.dirname, '../build.mjs'), '--out', out, '--setup-url', 'https://setup.example.org/start']);
+    assert.deepEqual(links(readFileSync(join(out, 'index.html'), 'utf8')), Array(2).fill('https://setup.example.org/start'));
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test('every screenshot has alt text and its size; those below the first screen load lazily', () => {

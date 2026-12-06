@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +44,10 @@ NAME_PREFIX = re.compile(r"[a-z0-9]{4,16}")
 BOOT_EDGE = "suslik-setup-edge"
 BOOT_STATUS = "suslik-setup-status"
 BOOT_NET = "suslik-setup"
-DEFAULT_PAGE_ORIGIN = "https://jagajaga.github.io"
+# The official setup page; setup.sh carries the origin its release was built for (release-draft.yml),
+# which wins.
+DEFAULT_PAGE_URL = "https://jagajaga.me/suslik/setup"
+DEFAULT_PAGE_ORIGIN = "https://" + urllib.parse.urlsplit(DEFAULT_PAGE_URL).netloc
 STATUS_PORT = 8790
 CERTIFICATE_WAIT = 10 * 60
 ANSWERS_WAIT = 60 * 60
