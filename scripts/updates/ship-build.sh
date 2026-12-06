@@ -9,7 +9,7 @@
 #                                         "IMAGE=ID" for each image built
 #   ship-build.sh clean TREE IMAGE...     remove the scratch copy and the built images' names
 #
-# The build machine is shared (other projects' CI runs there), so the build runs in a BuildKit
+# A build machine may do other work too, so the build runs in a BuildKit
 # builder of its own capped at MEMORY and CPUS, at a lower CPU weight, and the client side runs
 # under `nice` (in a systemd scope with the same caps when systemd-run is there).
 set -euo pipefail

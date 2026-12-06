@@ -248,15 +248,14 @@ def test_one_auditor_spelled_two_ways_counts_once(tmp_path):
     assert "clean-run count 4/5" in status(tmp_path).stdout
 
 
-# The checklist lives in the maintainers' private repository: PRIVATE_NOTES names its checkout, else a checkout
-# beside this one. Without it (CI, a stranger's clone) the template tests skip.
-CHECKLIST = os.path.join(os.environ.get("PRIVATE_NOTES") or os.path.join(os.path.dirname(ROOT), "private-notes"),
-                         "docs", "PUBLISH_CHECKLIST.md")
+# The publish checklist is the maintainers' own document, outside this repository: PUBLISH_CHECKLIST names
+# the file. Without it (CI, a stranger's clone) the template tests skip.
+CHECKLIST = os.environ.get("PUBLISH_CHECKLIST", "")
 
 
 def _templates():
-    if not os.path.exists(CHECKLIST):
-        pytest.skip("the publish checklist (the maintainers' private repository) is not checked out")
+    if not CHECKLIST or not os.path.exists(CHECKLIST):
+        pytest.skip("the publish checklist is not here (PUBLISH_CHECKLIST names it)")
     with open(CHECKLIST, encoding="utf-8") as f:
         section = f.read().split("## 3. Report format", 1)[1].split("\n## 4.", 1)[0]
     return re.findall(r"```markdown\n(.*?)```", section, re.S)

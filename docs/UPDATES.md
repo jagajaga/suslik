@@ -13,7 +13,7 @@ The server runs the hardened layout (`STACK_LAYOUT=hardened`, `stack/compose.yml
 that is a public commit (a release or main) plus its own declared changes, uncommitted (below, "Your own
 changes"); nothing else. The server
 never builds an image: its disk and memory belong to the running assistant. The images are built
-on the build machine and streamed to it. One command does all of it, from the dev box:
+on the build machine and streamed to it. One command does all of it, from the computer you work on:
 
 ```sh
 scripts/ship-release v1.2.0                  # a release
@@ -22,7 +22,7 @@ scripts/ship-release --dry-run v1.2.0        # print the steps and the hosts; co
 scripts/ship-release --rollback              # back to the images and checkout before the last update
 ```
 
-The build machine, the server and the server's checkout have no defaults. Each dev box keeps them
+The build machine, the server and the server's checkout have no defaults. Each computer that runs it keeps them
 in `config/ship.local` (git-ignored; `SHIP_CONFIG` names another file), one `KEY=VALUE` per line:
 
 ```sh
@@ -59,9 +59,9 @@ The steps, in order. Anything that fails stops the run there.
    settings: hardened layout, `IMAGE_PREFIX=mybot`, tag `latest`. These are the services that have a
    build section and a `mybot/NAME:latest` image. The gateway is never rebuilt: its image is the one
    the server names in `OPENCLAW_IMAGE` (`mybot/openclaw-browser:…`), and its own procedure is
-   below. The build machine is shared with other projects' CI, so the build runs in a BuildKit
-   builder of its own, capped at 48 GB of memory and 16 CPUs at a low CPU weight, and the client
-   runs under `nice`.
+   below. The build runs in a BuildKit builder of its own with a memory and CPU cap and a low CPU
+   weight (`scripts/updates/ship-build.sh`), and the client runs under `nice`, so a build machine
+   that does other work too keeps doing it.
 5. **Keep the old images** (server). Each running `mybot/NAME:latest` is tagged
    `mybot/NAME:prev`. An image that is already at the new build keeps its `:prev`, so running the
    command twice does not lose the way back.

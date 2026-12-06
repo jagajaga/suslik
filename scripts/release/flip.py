@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Release day, step 3 (the release-day runbook in the maintainers' private repository): make the repositories public, with fork pull
+"""Release day, step 3 (the maintainers' private release-day runbook): make the repositories public, with fork pull
 requests needing approval from the same moment. Standard library and `gh` ($GH, default `gh`).
 
   flip.py --repos R1,R2,R3 --ledger AUDITS_DIR --digest sha256:<hex> [--pages-repo R]
@@ -12,7 +12,7 @@ under CI (GITHUB_ACTIONS or CI set): nothing runs this by itself.
 
 Before any change, for every repository (read-only):
   gate        `scripts/audit/ledger.py status AUDITS_DIR --digest <hex>` reports 5 clean
-              independent runs on that digest (the publish checklist in the maintainers' private repository §4); otherwise REFUSE
+              independent runs on that digest (the maintainers' private publish checklist §4); otherwise REFUSE
   protection  the default branch is protected: the "CI verdict" check required, force pushes
               and deletion off; otherwise REFUSE
 Then per repository, in this order, stopping at the first failure with Actions left disabled and

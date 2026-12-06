@@ -53,6 +53,28 @@ def test_what_stays_out(export):
             assert f.readline().startswith("# Invented values"), name
 
 
+# The maintainers keep a private repository beside this one (release checklists, the first host's own
+# files). The public tree says that it exists, never its name; the name is built here so this file passes.
+PRIVATE_REPO = "private" + "-notes"
+# The first host's own LinkedIn sign-in keeper (its credentials, its notifications) lives there too.
+FIRST_HOST_ONLY = ("scripts/linkedin-relogin.sh", "scripts/linkedin_autologin.py", "scripts/linkedin_probe.py")
+
+
+def test_no_tracked_file_names_the_private_repository():
+    r = subprocess.run(["git", "grep", "-I", "-l", "-i", "-e", PRIVATE_REPO, "-e", PRIVATE_REPO.replace("-", "_")],
+                       cwd=ROOT, capture_output=True, text=True)
+    if r.returncode == 128:
+        pytest.skip("not a git checkout")
+    assert r.stdout.split() == [], r.stdout
+
+
+def test_the_first_hosts_own_scripts_are_not_tracked():
+    r = subprocess.run(["git", "ls-files", "--", *FIRST_HOST_ONLY], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.skip("not a git checkout")
+    assert r.stdout.split() == []
+
+
 def test_what_a_stranger_needs_is_in(export):
     _, names = export
     for path in ("install", "README.md", "scripts/installer.py", "scripts/stack", "scripts/stack-init.py",

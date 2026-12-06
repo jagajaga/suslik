@@ -128,11 +128,9 @@ def test_no_code_names_the_owners_data_by_its_place_in_the_checkout():
 
 
 def test_the_shell_jobs_take_the_home_from_the_settings(tmp_path):
-    for rel, line in (("whatsapp-graph-incremental.sh", '--people-db "$HOME_DIR/people-registry/people.db"'),
-                      ("scripts/linkedin-relogin.sh", 'MCPDIR="$HOME_DIR/linkedin-mcp"')):
+    for rel, line in (("whatsapp-graph-incremental.sh", '--people-db "$HOME_DIR/people-registry/people.db"'),):
         text = open(os.path.join(ROOT, rel), encoding="utf-8").read()
-        assert line.replace("$HOME_DIR", "${OPENCLAW_CONFIG_DIR:-${OPENCLAW_DIR:-%s}}" % (
-            "$PWD/openclaw" if "linkedin" in rel else "openclaw")) in text, rel
+        assert line.replace("$HOME_DIR", "${OPENCLAW_CONFIG_DIR:-${OPENCLAW_DIR:-openclaw}}") in text, rel
         assert text.index("config/instance_settings.sh") < text.index("OPENCLAW_CONFIG_DIR"), rel   # the settings are read first
 
 

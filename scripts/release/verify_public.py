@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Release day, steps 4 and 6 (the release-day runbook in the maintainers' private repository): check what a stranger sees after the flip,
+"""Release day, steps 4 and 6 (the maintainers' private release-day runbook): check what a stranger sees after the flip,
 against the frozen state the five audits read. Standard library, `git`, `gh` ($GH) for the two
 settings only the owner can read, gitleaks (scripts/audit/scan.py finds it).
 

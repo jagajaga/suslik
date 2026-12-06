@@ -1,4 +1,4 @@
-# What never goes into the public tree (the publish checklist in the maintainers' private repository §1). Read by
+# What never goes into the public tree (the maintainers' private publish checklist §1). Read by
 # scripts/publish-export.sh, which builds that tree from `git ls-files`.
 #
 #   -PATH     leave out this file, or everything under this directory (trailing /)

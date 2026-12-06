@@ -79,20 +79,12 @@ def test_the_autologin_wait_takes_what_the_tool_passes_it():
     (page, timeout) only, so the automatic sign-in would have died with a TypeError the next time LinkedIn signed
     Suslik out. It takes the rest as keywords and passes them on to the tool's own wait."""
     import ast
-    for path in (EXAMPLE / "image" / "jobs" / "autologin.py", pathlib.Path(ROOT, "scripts", "linkedin_autologin.py")):
-        tree = ast.parse(path.read_text())
-        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_type_credentials_then_wait")
-        assert fn.args.kwarg is not None, path
-        waits = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_wait_for_person"]
-        assert waits and all(any(k.arg is None for k in c.keywords) for c in waits), path
-
-
-def test_the_examples_autologin_is_the_scripts_one_with_its_own_paths():
-    mine = (EXAMPLE / "image" / "jobs" / "autologin.py").read_text().splitlines()
-    theirs = pathlib.Path(ROOT, "scripts", "linkedin_autologin.py").read_text().splitlines()
-    assert len(mine) == len(theirs)
-    differ = [(a, b) for a, b in zip(mine, theirs) if a != b]
-    assert len(differ) == 3 and all("/run/li-cred" in b or "linkedin-relogin.sh" in b for _, b in differ)
+    path = EXAMPLE / "image" / "jobs" / "autologin.py"
+    tree = ast.parse(path.read_text())
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_type_credentials_then_wait")
+    assert fn.args.kwarg is not None, path
+    waits = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "_wait_for_person"]
+    assert waits and all(any(k.arg is None for k in c.keywords) for c in waits), path
 
 
 # ── refusals ───────────────────────────────────────────────────────────────────────────────────

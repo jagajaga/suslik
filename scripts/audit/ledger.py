@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The pre-publish audit ledger (the publish checklist in the maintainers' private repository §4). Standard library only.
+"""The pre-publish audit ledger (the maintainers' private publish checklist §4). Standard library only.
 
   ledger.py check REPORT.md
       exit 0 when the report has the front matter, every checklist item C1-C13 ticked with a

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Mechanical scans of an audit corpus (scripts/audit/collect.py), in support of the auditors
-(the publish checklist in the maintainers' private repository). Standard library, `git` and gitleaks; `7z` when present.
+(the maintainers' private publish checklist). Standard library, `git` and gitleaks; `7z` when present.
 
   scan.py CORPUS --out DIR [--signed-off FILE] [--large-mb 5]
 

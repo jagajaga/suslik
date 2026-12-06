@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Collect everything that becomes public with the repositories: the audit corpus
-(the publish checklist in the maintainers' private repository, C1-C13) and its freeze digest. Standard library, `git` and `gh`.
+(the maintainers' private publish checklist, C1-C13) and its freeze digest. Standard library, `git` and `gh`.
 
   collect.py --repos jagajaga/suslik,jagajaga/suslik-mac,jagajaga/suslik-android \\
              [--page-release vX | --page FILE] --out DIR

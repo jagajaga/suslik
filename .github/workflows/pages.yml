@@ -4,7 +4,7 @@
 # On a published release (and by hand: `gh workflow run pages.yml -f tag=vX`), it downloads the
 # release's own `suslik-setup.html` and `SHA256SUMS`, checks the page against them and deploys it as
 # `index.html`: never rebuilt, so the bytes served are the bytes the five audits read
-# (the publish checklist in the maintainers' private repository) and that scripts/release/verify_public.py and
+# (the maintainers' private publish checklist) and that scripts/release/verify_public.py and
 # tests/setup-e2e/bin/smoke-live.mjs compare on release day. It checks out no code.
 #
 # Inactive while the repository is private: the jobs run only when `github.event.repository.private`
