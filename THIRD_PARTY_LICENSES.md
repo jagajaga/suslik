@@ -58,7 +58,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `rclone/rclone` | 1.75.2, 1.76.0 | MIT | binary copied into images | https://github.com/rclone/rclone |
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
 | `tailscale/tailscale` | v1.106.3 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
-| `tdl` | 0.20.3 | AGPL-3.0-only | separate program run by the telegram backup, built from its Go module with telegram-backup/tools/tdl/main.go (AGPL-3.0, its own Telegram application); not linked into the rest of this project's code | https://github.com/iyear/tdl |
+| `tdl` | 0.20.4 | AGPL-3.0-only | separate program run by the telegram backup, built from its Go module with telegram-backup/tools/tdl/main.go (AGPL-3.0, its own Telegram application); not linked into the rest of this project's code | https://github.com/iyear/tdl |
 | `voyage` | 587d8d6dcaec | Apache-2.0 | model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image | https://huggingface.co/MongoDB/voyage-4-nano |
 | `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | base of the graph service and feeder image (graphiti/memgraph) | https://github.com/getzep/graphiti |
 
@@ -251,7 +251,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `github.com/gotd/ige` | v0.3.0 | MIT |
 | `github.com/gotd/log` | v0.1.0 | Apache-2.0 |
 | `github.com/gotd/neo` | v0.1.5 | BSD-3-Clause |
-| `github.com/gotd/td` | v0.166.1 | MIT |
+| `github.com/gotd/td` | v0.167.0 | MIT |
 | `github.com/klauspost/compress` | v1.19.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
 | `github.com/kr/pretty` | v0.3.1 | MIT |
 | `github.com/mattn/go-colorable` | v0.1.15 | MIT |
@@ -265,7 +265,6 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `go.opentelemetry.io/otel` | v1.47.0 | Apache-2.0 |
 | `go.opentelemetry.io/otel/metric` | v1.47.0 | Apache-2.0 |
 | `go.opentelemetry.io/otel/trace` | v1.47.0 | Apache-2.0 |
-| `go.uber.org/atomic` | v1.11.0 | MIT |
 | `go.uber.org/multierr` | v1.11.0 | MIT |
 | `go.uber.org/zap` | v1.28.0 | MIT |
 | `golang.org/x/crypto` | v0.58.0 | BSD-3-Clause |

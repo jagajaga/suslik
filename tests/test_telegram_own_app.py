@@ -81,7 +81,7 @@ def test_tdl_is_built_here_with_the_owners_application_never_downloaded():
     main = (TOOLS / "tdl" / "main.go").read_text(encoding="utf-8")
     assert '"github.com/iyear/tdl/cmd"' in main and "tclient.Apps[name] = tclient.App{AppID: id, AppHash: hash}" in main
     assert not re.search(r"\b[0-9a-f]{32}\b", main) and "2040" not in main.split("package main", 1)[1]
-    assert re.search(r"^\s*github\.com/iyear/tdl v0\.20\.3$", (TOOLS / "tdl" / "go.mod").read_text(), re.M)
+    assert re.search(r"^\s*github\.com/iyear/tdl v0\.20\.4$", (TOOLS / "tdl" / "go.mod").read_text(), re.M)
     # the same check of the pair as the helpers (session.go): one rule for every program that talks to Telegram
     rule = re.compile(r"var apiHash = .*?\n}\n", re.S)
     assert rule.search(main).group(0) == rule.search((TOOLS / "getmedia" / "session.go").read_text()).group(0)
