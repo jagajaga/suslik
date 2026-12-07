@@ -105,7 +105,7 @@ test('the answers go once, when the server asks for them', () => {
 
 test('the mac card links the release download and says to keep the Mac on', () => {
   const m = macModel();
-  assert.equal(m.downloadUrl, 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip');
+  assert.equal(m.downloadUrl, 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg');
   assert.equal(m.note, 'Open Suslik and choose Run Suslik on This Mac. Keep the Mac on so your assistant can answer.');
   const a = { setAttribute() {}, set textContent(v) { this.text = v; } };
   globalThis.document = { createElement: () => a };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
+import { AI_CHAT_MEMORY_WHY, AI_CHAT_MEMORY_WITHOUT, AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_WARNING, aiKeyCheckNote, aiKeyChecker, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
 
 const KEY_A = 'sk-ant-' + 'a'.repeat(30), KEY_O = 'sk-' + 'b'.repeat(30);
 const good = { name: 'Zoe', tz: 'Europe/Berlin' };
@@ -30,10 +30,13 @@ test('no choice is told it needs an OpenAI key for the graph; the retired senten
   }
 });
 
-test('claude subscription offers an optional OpenAI key and says exactly what it is for', () => {
-  assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (optional)');
-  assert.match(AI_OPENAI_OPTIONAL_NOTE, /save what you tell it to your memory as you chat/);
-  assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_OPENAI_OPTIONAL_NOTE, /embed/i);    // embeddings are local
+// Memory is the product's promise: on the subscription the key it needs is asked for with its reason and what
+// happens without it, never as a bare "optional" (a first-time user read that as "memory is optional").
+test('claude subscription asks for the OpenAI key memory needs, says why and what happens without it', () => {
+  assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (for memory)');
+  assert.match(AI_CHAT_MEMORY_WHY, /Remembering what you tell it in a chat needs one more thing: an OpenAI API key/);
+  assert.match(AI_CHAT_MEMORY_WITHOUT, /^Without it, Suslik answers you but does not remember your chats with it\. You can add the key later in the app: Settings ▸ Secrets\.$/);
+  assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_CHAT_MEMORY_WHY + AI_CHAT_MEMORY_WITHOUT, /embed|optional/i);    // embeddings are local
   const m = aiModel('claude-subscription', {});
   assert.equal(m.asksOpenaiOptional, true);
   assert.deepEqual(m.needs, []);
@@ -123,3 +126,14 @@ test('the default time zone is a valid zone name or empty', () => {
 });
 
 test('an unknown choice throws', () => assert.throws(() => aiModel('gemini', {})));
+
+// The page's gate talks only to the server provider and the new server, so it cannot ask Anthropic or OpenAI
+// whether a key works: the step says so, and that the same server asks again for a refused key.
+test('a key choice says who checks the key, and that a refused one is asked for again', () => {
+  assert.equal(aiKeyChecker('anthropic-key'), 'Anthropic');
+  assert.equal(aiKeyChecker('openai-key'), 'OpenAI');
+  assert.equal(aiKeyChecker('claude-subscription'), null);
+  assert.equal(aiKeyCheckNote('Anthropic'), 'This page cannot check the key itself: it talks only to your server provider and your new server. '
+    + 'Your new server checks it with Anthropic in its first minutes. If Anthropic does not accept it, this page asks you for it again, '
+    + 'and the same server tries again: you do not start over.');
+});

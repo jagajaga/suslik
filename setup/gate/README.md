@@ -17,7 +17,7 @@ them rests on an axiom other than `propext`, `Classical.choice` and `Quot.sound`
 - `csp_iff_allowlist`: `connect-src` allows an `https` host exactly when the gate's allowlist does.
 - `csp_https_only`: `connect-src` allows no scheme but `https`.
 - `url_host`: a request's URL has its destination's host, as the browser's URL parser reads it.
-- `step_secrets_placed`: each secret goes only in requests to where it belongs (cloud and fetch tokens to the provider, the sign-in code to the server, the AI keys to the provider or, for a Linux server, to the server, and each "More features" key (`FeatureKey`) only to the server, never to a provider).
+- `step_secrets_placed`: each secret goes only in requests to where it belongs (cloud and fetch tokens to the provider, the sign-in code to the server, the AI keys to the provider or to the server (a Linux server's answers, or a cloud server's asked for again after it refused a key), and each "More features" key (`FeatureKey`) only to the server, never to a provider).
 - `render_noninterference`: a secret a request does not list cannot change a single byte of it.
 - `answers_roundtrip`: the answers file's text reads back, through the model of the installer's reader, as exactly the keys and values written (keys `[A-Z][A-Z0-9_]*`, values `valueOk` accepts).
 - `server_from_provider_or_user`: the server changes only to what the provider's answer to a pending create, get or find describes (`Provider.parseFor`), or in Linux mode on the user's typed address.

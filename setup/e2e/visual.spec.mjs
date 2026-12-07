@@ -23,6 +23,8 @@ const FAILED = status(['done', 'done', 'done', 'done', 'failed'], {
   failed: { step: 'install', message: 'The installer stopped.', log_tail: 'Setting up example (1.0) ...\n' + LONG_LOG_LINE + '\nexample: exit status 1' },
 });
 
+const REFUSED = { step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers' };
+
 test.use({
   // Motion on where the pixels are checked (Chromium); Firefox only checks layout here, and its
   // software GL makes every step seconds slow with the background moving (see playwright.config).
@@ -180,6 +182,42 @@ const STATES = {
   done: async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  },
+  // Claude's subscription, without the OpenAI key memory of the chats needs: step 1 asks for it in the open,
+  // and the done screen says how to add it later (never "memory graph stays off").
+  'step-sub': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await expect(page.getByTestId('ai-chat-memory')).toBeVisible();
+  },
+  'done-sub': async (page) => {
+    await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL)] }));
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await page.getByTestId('cloud-create').click();
+    await expect(page.getByTestId('done-chat-memory')).toBeVisible({ timeout: 60_000 });
+  },
+  // A key the provider refused on a cloud server: the failure, then the key asked for again above the progress.
+  refused: async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'failed'], { failed: REFUSED })]);
+    await expect(page.getByTestId('failure-change')).toBeVisible({ timeout: 30_000 });
+  },
+  'refused-again': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'failed'], { failed: REFUSED })]);
+    await page.getByTestId('failure-change').click({ timeout: 30_000 });
+    await expect(page.getByTestId('answers-again')).toBeVisible();
+  },
+  // A server deleted from the failure panel: nothing spins, Start again.
+  deleted: async (page) => {
+    await created(page, [FAILED]);
+    await page.getByTestId('failure-delete-server').click({ timeout: 30_000 });
+    await page.getByRole('button', { name: /^Delete suslik-/ }).click();
+    await expect(page.getByTestId('progress-start-again')).toBeVisible();
   },
   // More features: closed (the one-click path) and every group open, some keys typed, one wrong.
   keys: async (page) => {

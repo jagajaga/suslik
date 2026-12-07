@@ -108,6 +108,12 @@ KEY_CHECKS = {
                    lambda k: {"Authorization": "Bearer " + k}),
 }
 KEY_TRIES = 6
+
+
+def key_refused(name: str) -> str:
+    """What the page (and the terminal) says for a key the provider refused: in words, with what to do; the HTTP
+    status stays in the log ("checking the ... API key: HTTP 401")."""
+    return f"{name} did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
 KEY_RETRY = 10
 
 
@@ -748,7 +754,8 @@ class Boot:
             return {}
         if listing[:1] in ([401], [403]):
             # the provider already refused the key: say so now, not after the images are built
-            self.no_model = f"the {check[1]} API key was refused (HTTP {listing[0]}): check it and enter it again"
+            self._log(f"the {check[1]} model listing: HTTP {listing[0]}")
+            self.no_model = key_refused(check[1])
         return chosen or {}
 
     def database(self) -> None:
@@ -788,7 +795,7 @@ class Boot:
                     raise KeyRefused(self.no_model)
                 return
             if status in (401, 403):
-                raise KeyRefused(f"the {name} API key was refused (HTTP {status}): check it and enter it again")
+                raise KeyRefused(key_refused(name))
             if attempt + 1 < KEY_TRIES:
                 self.sleep(KEY_RETRY)
         self._log(f"could not check the {name} API key ({f'HTTP {status}' if status else 'no answer'}); going on")

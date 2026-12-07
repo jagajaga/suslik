@@ -7,15 +7,40 @@ import { qrMatrix, qrSvg } from './qr.js';
 import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
-export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
+// The disk image, as the landing page links it (site/build.mjs): open it and drag Suslik to Applications.
+export const DONE_MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg';
 // The iPhone app's TestFlight public link (the landing page's too); '' would show the invite text instead
 // (suslik/src/pair-page.js TESTFLIGHT_URL holds the same).
 export const DONE_IPHONE_URL = 'https://testflight.apple.com/join/ABY4YEQX';
 export const DONE_IPHONE_INVITE_TEXT = 'Suslik for iPhone is in TestFlight beta: ask for an invite.';
+// TestFlight, the App Store app the beta installs through (the iPhone's first step).
+export const DONE_TESTFLIGHT_APP_URL = 'https://apps.apple.com/app/testflight/id899247664';
+export const DONE_IPHONE_STEPS = 'On your iPhone: install TestFlight from the App Store, then open Suslik for iPhone and tap Install.';
+export const DONE_ANDROID_STEPS = 'On Android: open Suslik for Android, download the file and tap it to install (allow your browser to install apps if asked).';
+export const DONE_MAC_STEPS = 'On a Mac (macOS 26 or later): open Suslik for Mac and drag Suslik to Applications.';
+export const DONE_SCAN_TEXT = "Once the app is installed, scan this code with your phone's camera and tap the link: the app opens, connected to your server.";
+// The authenticator code, in one plain sentence, and where to get an app for it.
+export const DONE_TOTP_TEXT = 'An authenticator app on your phone shows a new 6-digit number every 30 seconds; Suslik asks for it, '
+  + 'with your password, when you sign in without the QR code, for example on a new phone.';
+export const DONE_TOTP_APPS = [
+  { label: 'Google Authenticator for iPhone', url: 'https://apps.apple.com/app/google-authenticator/id388497605' },
+  { label: 'for Android', url: 'https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2' },
+];
+export const DONE_TOTP_APPS_TEXT = 'No authenticator app yet? The Passwords app on an iPhone can do it, or get ';
+// The cloud token: Suslik does not need it any more, and it can still create and delete servers. Where to delete it,
+// click by click in the console's own words (cloud.js CLOUD_TOKEN_HOW made it there).
 export const DONE_TOKEN_CONSOLES = {
-  hetzner: 'https://console.hetzner.cloud/',
+  hetzner: 'https://console.hetzner.cloud/projects',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
+export const DONE_TOKEN_STEPS = {
+  hetzner: ['Open the Hetzner Console and the project you made for Suslik.', 'In the menu on the left: Security ▸ API tokens.', 'In the row of the token named Suslik, open the menu (⋯) and choose Delete.'],
+  digitalocean: ['Open DigitalOcean: API ▸ Tokens.', 'In the row of the token named Suslik, open More and choose Delete.', 'Confirm with Delete Token.'],
+};
+export const DONE_TOKEN_TEXT = 'Delete the token you gave this page. Your server does not need it, and it can still create and delete servers in your account. Your server keeps running.';
+// Claude's subscription without an OpenAI key (ai.js AI_CHAT_MEMORY_WHY): the import still runs on the subscription
+// (the server says graph "on"); only what is said in a chat is not remembered until a key is added.
+export const DONE_CHAT_MEMORY_TEXT = 'Suslik remembers the chats and mail you connect. To also remember what you tell it in a chat, add an OpenAI API key in the app: Settings ▸ Secrets.';
 export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
 // The history imports are the owner's choice, made in the app where the sign-ins happen (Settings ▸ Connections).
@@ -42,11 +67,13 @@ export function doneCountdown(secondsLeft) {
 const DONE_SECRET_RE = new RegExp('[?&]secret=([^&]+)');
 
 // `result` is the §3 result object, `nowMs` is Date.now(), `provider` is the cloud provider
-// id ('hetzner', 'digitalocean') or null for a Linux or Mac install.
-export function doneModel(result, nowMs, provider = null) {
+// id ('hetzner', 'digitalocean') or null for a Linux or Mac install, `ai` what this page sent
+// ({ choice, openaiKey: true when one was given }) or null when it does not know (a reload).
+export function doneModel(result, nowMs, provider = null, ai = null) {
   const secondsLeft = Math.max(0, result.pair_expires - Math.floor(nowMs / 1000));
   const expired = secondsLeft <= 0;
   const totpUri = result.owner.totp_uri;
+  const subscription = ai !== null && ai.choice === 'claude-subscription';
   const secretMatch = DONE_SECRET_RE.exec(totpUri);
   return {
     serverUrl: result.server_url,
@@ -62,12 +89,15 @@ export function doneModel(result, nowMs, provider = null) {
       totpUri,
       totpSecret: secretMatch ? decodeURIComponent(secretMatch[1]) : null,
     },
-    graphOff: result.graph !== 'on',
+    // Claude's subscription: the memory runs on it, never "stays off without a key" (an older server said so)
+    graphOff: result.graph !== 'on' && !(subscription && result.graph === 'off-no-openai-key'),
     graphOffText: result.graph === 'off-small-machine' ? DONE_GRAPH_SMALL_TEXT : DONE_GRAPH_OFF_TEXT,
+    chatMemoryOff: subscription && !ai.openaiKey && result.graph !== 'off-small-machine',
     androidUrl: DONE_ANDROID_URL,
     macUrl: DONE_MAC_URL,
     iphoneUrl: DONE_IPHONE_URL,
     tokenConsole: DONE_TOKEN_CONSOLES[provider] || null,
+    tokenSteps: DONE_TOKEN_STEPS[provider] || null,
     // the server's `features_off` (key names it has no value for); absent from an older server
     featuresOff: featuresOff(result.features_off),
   };
@@ -83,6 +113,8 @@ function doneMake(tag) {
   if (tag === 'code') return document.createElement('code');
   if (tag === 'h3') return document.createElement('h3');
   if (tag === 'span') return document.createElement('span');
+  if (tag === 'ol') return document.createElement('ol');
+  if (tag === 'li') return document.createElement('li');
   return document.createElement('p');
 }
 
@@ -95,8 +127,8 @@ function doneEl(tag, text, testid, className) {
 }
 
 // A titled group of the done card.
-function doneSection(title) {
-  const section = doneEl('div', null, null, 'done-section');
+function doneSection(title, testid) {
+  const section = doneEl('div', null, testid, 'done-section');
   section.appendChild(doneEl('h3', title));
   return section;
 }
@@ -117,11 +149,32 @@ export function renderDone(model, deps) {
 
   body.appendChild(doneEl('p', model.serverUrl, 'done-server-url', 'done-url'));
 
+  // In the order she does it: 1. the app, 2. connect it (the QR opens the app, so it comes after the app),
+  // 3. the sign-in to keep.
+  const appsSection = doneSection('1. Get the app', 'done-apps');
+  const apps = doneEl('p', null, null, 'done-links');
+  if (model.iphoneUrl) {
+    apps.appendChild(deps.anchor('Suslik for iPhone', model.iphoneUrl));
+    apps.appendChild(document.createTextNode(' · '));
+  }
+  apps.appendChild(deps.anchor('Suslik for Android', model.androidUrl));
+  apps.appendChild(document.createTextNode(' · '));
+  apps.appendChild(deps.anchor('Suslik for Mac', model.macUrl));
+  appsSection.appendChild(apps);
+  if (model.iphoneUrl) {
+    const iphone = doneEl('p', DONE_IPHONE_STEPS + ' ', 'done-iphone-steps');
+    const testflight = deps.anchor('TestFlight in the App Store', DONE_TESTFLIGHT_APP_URL);
+    if (testflight) iphone.appendChild(testflight);
+    appsSection.appendChild(iphone);
+  } else appsSection.appendChild(doneEl('p', DONE_IPHONE_INVITE_TEXT, 'done-iphone'));
+  appsSection.appendChild(doneEl('p', DONE_ANDROID_STEPS));
+  appsSection.appendChild(doneEl('p', DONE_MAC_STEPS));
+  body.appendChild(appsSection);
+
   // The phone: scan the QR (or, once it expired, sign in by hand).
-  const phoneSection = doneSection('Connect your phone');
+  const phoneSection = doneSection('2. Connect your phone', 'done-connect');
   const phone = doneEl('div');
   phoneSection.appendChild(phone);
-  body.appendChild(phoneSection);
   let timer = null;
   const every = deps.setInterval || globalThis.setInterval;
   const stop = deps.clearInterval || globalThis.clearInterval;
@@ -140,7 +193,7 @@ export function renderDone(model, deps) {
     qr.setAttribute('data-testid', 'done-qr');
     pairRow.appendChild(qr);
     const caption = doneEl('div');
-    caption.appendChild(doneEl('p', "Scan with your phone's camera"));
+    caption.appendChild(doneEl('p', DONE_SCAN_TEXT));
     caption.appendChild(doneEl('p', `Code valid for ${current.countdown}`, 'done-countdown', 'done-countdown'));
     pairRow.appendChild(caption);
     phone.appendChild(pairRow);
@@ -159,30 +212,16 @@ export function renderDone(model, deps) {
       }
     }, 1000);
   }
-
-  // The apps, and the pairing link the Mac and iPhone apps open.
-  const appsSection = doneSection('Get the apps');
-  const apps = doneEl('p');
-  apps.appendChild(deps.anchor('Suslik for Android', model.androidUrl));
-  apps.appendChild(document.createTextNode(' · '));
-  apps.appendChild(deps.anchor('Suslik for Mac', model.macUrl));
-  if (model.iphoneUrl) {
-    apps.appendChild(document.createTextNode(' · '));
-    apps.appendChild(deps.anchor('Suslik for iPhone', model.iphoneUrl));
-  }
-  appsSection.appendChild(apps);
-  if (!model.iphoneUrl) appsSection.appendChild(doneEl('p', DONE_IPHONE_INVITE_TEXT, 'done-iphone'));
   const onMac = doneEl('p', 'Suslik already installed on this Mac or iPhone? ');
   const pair = deps.anchor('Open in Suslik', model.pairLink);
   pair.setAttribute('data-testid', 'done-pair-link');
   onMac.appendChild(pair);
-  appsSection.appendChild(onMac);
-  appsSection.appendChild(doneEl('p', DONE_HISTORY_TEXT, 'done-history'));
-  body.appendChild(appsSection);
+  phoneSection.appendChild(onMac);
+  body.appendChild(phoneSection);
 
   // The owner's sign-in, shown once.
-  const signinSection = doneSection('Your sign-in');
-  signinSection.appendChild(doneEl('p', 'Save these now. They are shown only once.', null, 'message warn'));
+  const signinSection = doneSection('3. Save your sign-in', 'done-signin-section');
+  signinSection.appendChild(doneEl('p', 'Save these now, in your password manager or on paper. This page shows them only once.', null, 'message warn'));
   const rows = doneEl('div', null, null, 'done-signin');
   const field = (label, value, testid) => {
     rows.appendChild(doneEl('span', label));
@@ -197,8 +236,17 @@ export function renderDone(model, deps) {
   } catch {
     totpMatrix = null; // too long for a QR: the text below still works
   }
-  // The authenticator: its own small heading, then its QR beside how to use it, like the phone's above.
-  signinSection.appendChild(doneEl('p', 'Authenticator app', null, 'done-subhead'));
+  // The authenticator: what it is in one sentence, where to get one, then its QR beside how to add it.
+  signinSection.appendChild(doneEl('p', 'Authenticator code', null, 'done-subhead'));
+  signinSection.appendChild(doneEl('p', DONE_TOTP_TEXT, 'done-totp-what'));
+  const where = doneEl('p', DONE_TOTP_APPS_TEXT, 'done-totp-apps');
+  DONE_TOTP_APPS.forEach((app, i) => {
+    if (i > 0) where.appendChild(document.createTextNode(i === DONE_TOTP_APPS.length - 1 ? ' or ' : ', '));
+    const a = deps.anchor(app.label, app.url);
+    if (a) where.appendChild(a);
+  });
+  where.appendChild(document.createTextNode('.'));
+  signinSection.appendChild(where);
   const totpRow = doneEl('div', null, null, 'done-pair');
   if (totpMatrix) {
     const totp = qrSvg(totpMatrix, 6, 'Authenticator setup QR code');
@@ -207,8 +255,8 @@ export function renderDone(model, deps) {
     totpRow.appendChild(totp);
   }
   const totpText = doneEl('div');
-  totpText.appendChild(doneEl('p', totpMatrix ? 'Scan this with your authenticator app, or type the code in it.' : 'Type this code in your authenticator app.'));
-  const secret = doneEl('p', 'Authenticator code: ', 'done-totp-text');
+  totpText.appendChild(doneEl('p', totpMatrix ? 'In the authenticator app, add an account and scan this, or type the code below.' : 'In the authenticator app, add an account and type this code.'));
+  const secret = doneEl('p', 'Code to type: ', 'done-totp-text');
   secret.appendChild(doneEl('code', model.owner.totpSecret || model.owner.totpUri));
   totpText.appendChild(secret);
   totpRow.appendChild(totpText);
@@ -217,16 +265,27 @@ export function renderDone(model, deps) {
 
   const finish = doneEl('div', null, null, 'done-section');
   if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));
+  if (model.chatMemoryOff) finish.appendChild(doneEl('p', DONE_CHAT_MEMORY_TEXT, 'done-chat-memory', 'message info'));
   if (model.featuresOff.length) {
     const off = doneEl('div', null, 'done-features-off', 'message info done-off');
     off.appendChild(doneEl('p', DONE_FEATURES_OFF_TEXT + model.featuresOff.map((g) => g.title).join(', ') + '.'));
     off.appendChild(doneEl('p', doneAddLater(model.featuresOff), 'done-add-later'));
     finish.appendChild(off);
   }
+  finish.appendChild(doneEl('p', DONE_HISTORY_TEXT, 'done-history'));
 
-  if (model.tokenConsole) {
-    const revoke = doneEl('p', 'Revoke the cloud token now; Suslik does not need it any more. ');
-    revoke.appendChild(deps.anchor('Open the provider console', model.tokenConsole));
+  if (model.tokenConsole && model.tokenSteps) {
+    const revoke = doneEl('div', null, 'done-revoke', 'done-revoke');
+    revoke.appendChild(doneEl('p', 'Delete the cloud token', null, 'done-subhead'));
+    revoke.appendChild(doneEl('p', DONE_TOKEN_TEXT));
+    const list = doneEl('ol', null, null, 'click-path');
+    for (const step of model.tokenSteps) list.appendChild(doneEl('li', step));
+    revoke.appendChild(list);
+    const consoleLink = deps.anchor('Open the provider console', model.tokenConsole);
+    if (consoleLink) {
+      consoleLink.setAttribute('class', 'button quiet open-site');
+      revoke.appendChild(consoleLink);
+    }
     finish.appendChild(revoke);
   }
   body.appendChild(finish);

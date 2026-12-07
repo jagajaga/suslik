@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The "AI and you" step: which AI the assistant uses, its key and monthly limit, the memory import's cap, and the
 // owner's name and time zone. The rules are ai.js's (aiModel); this module only draws them.
-import { AI_CHOICE_HINTS, AI_CHOICE_ORDER, AI_CHOICE_TITLES, AI_DEFAULT_CHOICE, AI_KEY_HOW, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
+import { AI_CHAT_MEMORY_TITLE, AI_CHAT_MEMORY_WHY, AI_CHAT_MEMORY_WITHOUT, AI_CHOICE_HINTS, AI_CHOICE_ORDER, AI_CHOICE_TITLES, AI_DEFAULT_CHOICE, AI_KEY_HOW, AI_OPENAI_OPTIONAL_LABEL, AI_WARNING, aiKeyCheckNote, aiKeyChecker, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
 import { choiceList } from './steps.js';
 import { anchor } from './links.js';
 import { block, button, disclosure, field, message, para, selectField } from './ui.js';
@@ -83,18 +83,39 @@ export function renderAiStep(deps = {}) {
     return block('key-how', [para('Get your key (about 2 minutes):', 'field-caption'), list, visit, para('Then come back to this tab and paste it below.', 'note')]);
   }
 
+  // Why nothing checks the key on this page, and what happens if the provider refuses it.
+  function keyChecked(site) {
+    const note = para(aiKeyCheckNote(site), 'note');
+    note.setAttribute('data-testid', 'ai-key-checked');
+    return note;
+  }
+
+  // Claude's subscription: memory of the chats themselves needs an OpenAI key. Asked for in the open, with
+  // the reason and what happens without it, never folded away as "optional".
+  function chatMemory() {
+    const title = document.createElement('h3');
+    title.textContent = AI_CHAT_MEMORY_TITLE;
+    const box = block('chat-memory', [
+      title,
+      para(AI_CHAT_MEMORY_WHY),
+      keyHow('openai-key'),
+      ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
+      para(AI_CHAT_MEMORY_WITHOUT, 'note'),
+    ]);
+    box.setAttribute('data-testid', 'ai-chat-memory');
+    return box;
+  }
+
   function drawKeys() {
     const m = current();
     const items = [];
     items.push(keyHow(form.choice));
     if (form.choice === 'anthropic-key') items.push(...input({ label: 'Anthropic API key', testid: 'ai-anthropic-key', secret: true, placeholder: 'sk-ant-…' }, 'anthropicKey'));
     if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'));
+    if (aiKeyChecker(form.choice)) items.push(keyChecked(aiKeyChecker(form.choice)));
     if (m.asksOpenaiOptional) {
-      items.push(para('Nothing to paste now. Once your server is up, this page shows you how to sign in with your Claude account.'));
-      items.push(disclosure('Optional: an OpenAI key', 'For memory while you chat', [
-        ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
-        para(AI_OPENAI_OPTIONAL_NOTE, 'note'),
-      ], { testid: 'ai-openai-optional', expanded: form.openaiKey !== '' }).element);
+      items.push(para('Nothing to paste for Claude now. Once your server is up, this page shows you how to sign in with your Claude account.'));
+      items.push(chatMemory());
     }
     if (m.asksLimit) {
       items.push(...input({ label: 'Monthly limit in US dollars (optional)', testid: 'ai-monthly-limit', placeholder: '50' }, 'monthlyLimit'));

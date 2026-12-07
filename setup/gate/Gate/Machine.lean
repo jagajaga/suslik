@@ -398,7 +398,8 @@ def onSecretSet (s : State) (k : SecretKind) : Out :=
 older, valid one the user has since replaced) and reported `invalid`; `answersReady` keeps it
 from being sent. -/
 def onSetAnswer (s : State) (k : AnswerKey) (v : Bytes) : Out :=
-  let s' := { s with answers := (k, v) :: dropAnswer k s.answers }
+  -- changed answers may go to the server once more (`sendLinuxAnswers`)
+  let s' := { s with answers := (k, v) :: dropAnswer k s.answers, linuxAnswersSent := false }
   if answerOk k v then (s', [], []) else (s', [], [.invalid k.name])
 
 /-- Stores the release; one `releaseOk` refuses is stored and reported, and blocks a create. -/
@@ -624,9 +625,13 @@ def onResume (s : State) (id name : Bytes) : Out :=
         (.getServer id)
   | _ => ignore s b!"not in cloud mode"
 
+/-- The answers, to the shown server, once (again after a failure or a changed answer): a Linux
+server's, or a cloud server's that asks for them again after refusing the ones its cloud-init
+carried (a refused API key), so the person can fix them without a new server. -/
 def onSendLinuxAnswers (s : State) : Out :=
   match s.mode with
-  | .linux =>
+  | .none => ignore s b!"no mode chosen"
+  | _ =>
     if s.linuxAnswersSent then ignore s b!"answers already sent"
     else if !answersReady s then refuse s b!"answers"
     else
@@ -635,7 +640,6 @@ def onSendLinuxAnswers (s : State) : Out :=
         let (s1, rs) := sendServer s ip (.answers (linuxAnswersFile s.answers (s.has .openaiKey)))
         ({ s1 with linuxAnswersSent := true }, rs, [])
       | none => ignore s b!"server not shown"
-  | _ => ignore s b!"not in linux mode"
 
 def onServerShown (s : State) (ip : IPv4) : Out :=
   match s.server with

@@ -803,7 +803,8 @@ def test_a_refused_key_fails_the_assistant_step_without_showing_it(tmp_path, ref
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "assistant"
-    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert st["failed"]["message"] == "Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
+    assert f"HTTP {refused}" in st["failed"]["log_tail"]
     assert st["failed"]["retry"] == "answers"                       # the page asks for another key
     assert f"checking the Anthropic API key: HTTP {refused}" in st["failed"]["log_tail"]
     assert ANTHROPIC not in json.dumps(st)
@@ -910,7 +911,8 @@ def test_a_key_the_model_listing_refuses_fails_the_install_before_anything_is_bu
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "install"
-    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert st["failed"]["message"] == "Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
+    assert f"HTTP {refused}" in st["failed"]["log_tail"]
     assert st["failed"]["retry"] == "answers"
     assert ANTHROPIC not in json.dumps(st)
     assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1 and w.key_checks == []

@@ -343,8 +343,21 @@ def linuxShown : List Event := linux ++ [.setLinuxServer addr7, .serverShown ipH
 #guard ((reqs (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setLinuxServer addr7, .serverShown ipH,
     .sendLinuxAnswers])).head?.bind body)
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
--- not in cloud mode: there the answers travel in the cloud-init
-#guard (reqs (shown ++ [.sendLinuxAnswers])).length = 1
+-- a cloud server that refused its cloud-init's answers (a refused key) asks for them again: they go to
+-- the shown server, without SETUP_PAGE_ORIGIN or the prefix (the server kept those), once
+#guard ((reqs (shown ++ [.sendLinuxAnswers])).drop 1 |>.map fun r => (r.method, r.url))
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/answers")]
+#guard ((reqs (shown ++ [.sendLinuxAnswers])).getLast?.bind body)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
+#guard (reqs (shown ++ [.sendLinuxAnswers, .sendLinuxAnswers])).length = 2
+-- not before the address is on screen, nor before a server is known
+#guard (reqs (hetznerUp ++ [.sendLinuxAnswers])).length = 1
+#guard (reqs (ready .hetzner ++ [.sendLinuxAnswers])).isEmpty
+-- a changed answer (the new key's choice, typed again) may be sent once more; in Linux mode too
+#guard (reqs (shown ++ [.sendLinuxAnswers, .setAnswer .aiProvider b!"anthropic-key", .sendLinuxAnswers])).length = 3
+#guard (reqs (linuxShown ++ [.sendLinuxAnswers, .setAnswer .ownerName zoe, .sendLinuxAnswers])).length = 2
+-- no mode, nothing
+#guard (reqs [.sendLinuxAnswers]).isEmpty
 
 /-! ## Other provider: the cloud-init, for the page only -/
 
