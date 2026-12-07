@@ -784,6 +784,8 @@ def other_folders(source: str) -> dict[str, str]:
     for f in instance_settings.rules("own_chat").get("vault_dirs") or []:
         if isinstance(f, str) and f.strip("/ "):
             out.setdefault(f.strip("/ "), "assistant")
+    if source != "addons":
+        out.setdefault("Add-ons", "addons")     # what his add-ons write (scripts/addons.py): never his own writing
     return out
 
 

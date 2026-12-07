@@ -593,6 +593,54 @@ function inCheckout (at) {
   return typeof value === 'string' && value.split(':')[0] === 'checkout';
 }
 
+// Fields an add-on does not have beside its addon block (twin of definition.py ADDON_NOT_WITH).
+const ADDON_NOT_WITH = ['fetch', 'episodes', 'facts', 'adapter', 'transform', 'upload', 'tools', 'memory', 'brief'];
+
+// What the schema cannot say about an add-on (twin of definition.py _addon_rules, same reasons).
+function addonRules (d, out) {
+  const a = d.addon;
+  for (const key of ADDON_NOT_WITH) {
+    if (has(d, key)) out.push(`${key} has no place beside addon: an add-on reads through its inputs and writes through its outputs.`);
+  }
+  const s = a.schedule;
+  const given = ['at', 'every', 'after'].filter((k) => has(s, k));
+  if (given.length !== 1) out.push('addon.schedule says exactly one of at, every or after.');
+  if (has(s, 'on') && !has(s, 'at')) out.push('addon.schedule.on needs at: the time of day it runs on those days.');
+  if (has(s, 'on') && new Set(s.on).size !== s.on.length) out.push('addon.schedule.on names a day twice.');
+  if (has(s, 'every')) {
+    const minutes = everyMinutes(s.every);
+    if (minutes === null || minutes < EVERY_MIN_MINUTES || minutes > EVERY_MAX_MINUTES) out.push(`addon.schedule.every is ${s.every}; it must be between 30m and 7d.`);
+  }
+  for (const name of ['inputs', 'outputs']) {
+    (a[name] || []).forEach((e, i) => {
+      if (Object.keys(e).length !== 1) out.push(`addon.${name}[${i}] names exactly one ${name === 'inputs' ? 'source' : 'place'}.`);
+    });
+  }
+  const kinds = (a.outputs || []).flatMap((e) => Object.keys(e));
+  if (kinds.length !== new Set(kinds).size) out.push('addon.outputs names the same kind of place twice.');
+  const read = new Set((a.inputs || []).filter((e) => has(e, 'vault')).map((e) => e.vault.folder.toLowerCase()));
+  for (const e of a.outputs || []) {
+    if (has(e, 'vault') && read.has(e.vault.folder.toLowerCase())) out.push('addon writes into the vault folder it reads: choose another folder for what it writes.');
+  }
+  if (a.recipe) {
+    if (!kinds.includes('backupCopy') || kinds.length !== 1) out.push('addon.recipe backup-copy writes one backupCopy and nothing else.');
+    for (const key of ['inputs', 'params']) {
+      const v = a[key];
+      if (v && (Array.isArray(v) ? v.length : Object.keys(v).length)) out.push(`addon.${key} has no place beside a recipe, which reads what it is made for.`);
+    }
+    if (!has(s, 'after')) out.push('addon.schedule for backup-copy is after: backup.');
+  } else {
+    if (has(a, 'with')) out.push('addon.with belongs to a recipe.');
+    if (has(s, 'after')) out.push('addon.schedule.after is for a recipe; an add-on of its own runs at a time or every so often.');
+    if (kinds.includes('backupCopy')) out.push('addon.outputs backupCopy is the backup-copy recipe\'s.');
+  }
+  if ((a.inputs || []).length && (d.domains || []).length) out.push('domains has no place beside addon.inputs: an add-on that reads your data does not reach the internet, so nothing it reads can leave.');
+  (d.auth || []).forEach((au, i) => {
+    if (au.kind !== 'none' && au.kind !== 'token') out.push(`auth[${i}] is ${au.kind}: an add-on takes no key, or one pasted token.`);
+    if (au.kind === 'token' && !(d.domains && d.domains.length)) out.push(`auth[${i}] is a token, but the add-on names no host to send it to (domains).`);
+  });
+}
+
 function rules (d, custom, place, walker, baseDir, out) {
   const props = walker.root.properties;
   const templates = walker.templates;
@@ -637,6 +685,7 @@ function rules (d, custom, place, walker, baseDir, out) {
   if (group !== undefined && group !== namespaceFor(d.id)) out.push(groupReason(d.id));
 
   extensionRules(d, custom, walker, baseDir, out);
+  if (has(d, 'addon')) addonRules(d, out);
 
   if (kind !== 'fetch') {
     // An engine field means something for another kind only where the schema's x-kinds says so; a platform
@@ -756,7 +805,14 @@ function canonical (v) {
   return JSON.stringify(v);
 }
 
-/** sha256 hex of the definition's canonical JSON, a newline and the transform: the engine's digest. */
-export function definitionDigest (text, transform) {
-  return createHash('sha256').update(`${canonical(JSON.parse(text))}\n${transform || ''}`, 'utf8').digest('hex');
+/** sha256 hex of the definition's canonical JSON, a newline and the transform (and an add-on's files, {name: text}, as one
+ * more newline and their JSON with sorted keys): the engine's digest. */
+function sortedJson (files) {
+  return JSON.stringify(Object.fromEntries(Object.keys(files).sort(byCodePoint).map((k) => [k, files[k]])));
+}
+
+export function definitionDigest (text, transform, files = null) {
+  let bytes = `${canonical(JSON.parse(text))}\n${transform || ''}`;
+  if (files && Object.keys(files).length) bytes += `\n${sortedJson(files)}`;
+  return createHash('sha256').update(bytes, 'utf8').digest('hex');
 }

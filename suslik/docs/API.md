@@ -770,7 +770,8 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 | `approval.deny` | `{ id, digest }` | **no** | deny |
 | `connector.approve` | `{ id: <proposal id>, digest, secretHash? }` and, **beside the signed payload**, `secret?` (see below) | yes | activates a connector proposal ("Connectors"). `digest` is the proposal's as the owner read it; when the proposal changed since, nothing is activated (`stale`). `secret`: the token a token-auth connector asks for (≤ 4096 chars) |
 | `connector.on` | `{ id: <connector id>, digest }` | yes | turns an installed connector on again; `digest` is the installed definition's (`Connector.digest`), a different one is 409 `stale` |
-| `connector.delete` | `{ id: <connector id>, data: "keep"\|"forget" }` | yes | deletes one of the owner's own connectors; `forget` also removes what it put in memory |
+| `connector.delete` | `{ id: <connector id>, data: "keep"\|"forget" }` | yes | deletes one of the owner's own connectors; `forget` also removes what it put in memory. For an add-on: it is off at once, and the notes it wrote stay |
+| `addon.rollback` | `{ id: <add-on id>, digest }` | yes | puts one of the owner's add-ons back to the version before its last approved update; `digest` is that version's (`Connector.addon.previous.digest`), a different one is 409 `stale`; 409 `no_previous` when there is none. A key sealed for the newer version is dropped when the older one reaches other hosts. The notes it wrote stay |
 | `backup.key.export` | `{}` | yes | the backup key (Settings ▸ Backups), once for this signed id: the answer's `key` (see below) |
 | `backup.key.confirm` | `{}` and, **beside the signed payload**, `secret`: the groups the owner typed back as JSON text, `{"2": "abcdefgh", "5": "…", "8": "…"}` (1-based group numbers, three of them, or all when the key has fewer) | yes | records that the owner has the key; `ok: false`, `code: "wrong_group"` when a group is wrong |
 | `selfadmin.lock` | `{}` | **no** | refuse every request until unlocked |
@@ -1134,18 +1135,39 @@ Connector (additions) = {
   restartable: true,                              // one of the owner's own modules that is on: show Restart (absent: none)
   care: Care,                                     // one of the owner's own modules: its page's health, resources, history, fixes waiting (absent: none)
   summary: Summary,                               // built by the server from the definition, never the author's words
-  digest: sha256 hex }                            // of the installed definition + script (the catalog's too, so a switched-off Oura can be turned on again): connector.on's argument
+  digest: sha256 hex,                             // of the installed definition + script (+ an add-on's files) (the catalog's too, so a switched-off Oura can be turned on again): connector.on's argument
+  addon: Addon }                                  // one of the owner's add-ons (below); absent for anything else
 Care = { usage: [{ container, startedAt, pids, pidsLimit, pidsAtStart, memMb, memLimitMb, memMbAtStart, cpuPct, at }],
          history: [{ at, container, event, why, by }],          // newest first, at most 20 (the liveness job, the module doctor)
          pending: [{ id, sentence, tier, expires }] }           // the module doctor's requests waiting for the owner: approve them as every self-admin request (secure view, `module` names the module)
 Summary = { fetches: [text], domains: [host], every: text, stores: [text], needs: [{ kind, label }], script: { lines } | null }
-More.proposals = [{ id, title, state: "new" | "update", at }]     // waiting for the owner; "update": a new version of an installed one
+More.proposals = [{ id, title, state: "new" | "update", at, kind?: "addon" }]     // waiting for the owner; "update": a new version of an installed one
+Addon = { schedule: text,                         // "Every day at 03:00", "Mondays at 08:00", "Every 6 hours", "After the nightly backup"
+  scheduleParts: SchedParts,                      // the same, for the apps to say in the reader's own time format
+SchedParts = { kind: "daily" | "weekly" | "every" | "after",
+  at?: epoch | null,                              // daily, weekly: its next scheduled moment; the apps say its time (and weekday) in their own zone and format
+  days?: ["mon" … "sun"], minutes?: int }         // weekly: its days; every: the interval
+  reads: [text], writes: [text], reach: [text], gets: [text],   // what it reads, writes where, can reach on the internet, holds (plain sentences)
+  recipe: "backup-copy" | null,                   // a reviewed recipe runs it instead of code of its own
+  lastRun: { at, ok, did, why } | null,           // did: what it did ("Saved 1,240 Slack messages from 14 channels."); why: why it failed
+  lastOk: epoch | null, nextRun: epoch | null,    // nextRun: null when off, or for a recipe (it runs after the backup)
+  previous: { digest } | null,                    // the version before its last update: addon.rollback's argument
+  folder: "Add-ons/<folder>" | null,              // where its notes are, in the vault
+  tests: int | null,                              // how many of its own tests passed before it was approved
+  setup?: text }                                  // a recipe's step still to do ("Finish setting up: sign in to Dropbox")
+AddonSheet = { when, whenParts: SchedParts, reads, writes, reach, gets: [text], cant: text, params: [text],
+  changes: [text],                                // an update: what it may now do that the installed version may not, first on the sheet
+  recipe: text | null,
+  proof: { state: "checking" | "passed" | "failed",    // the assistant's own tests and a trial on its samples, run by the server in a sealed sandbox
+           tests: { passed, failed, failure }, dryRun: { ok, did, files: [path], count, messages, why, sample, message } } | null,
+  code: text | null, tests: text | null, previousCode: text | null,   // addon.py and addon_test.py in full; the installed addon.py for an update
+  samples: { "slack.json"?: text, "vault.json"?: text } }             // the invented data the tests and the trial used
 ```
 
 | Endpoint | Body | Answer |
 |---|---|---|
-| `POST /api/v1/connect/proposals` | `{ definition: <connector.json as text or object>, transform?: <script text> }` | `{ id, digest, title }`: the owner's own proposal, validated like the assistant's. `422 invalid` with `reasons: [text]` when the definition is not accepted; nothing is kept |
-| `GET /api/v1/connect/proposals/:id` | | the approval sheet: `{ id, digest, title, summary: Summary, definition, transform }`. 404 once approved, rejected or older than 7 days |
+| `POST /api/v1/connect/proposals` | `{ definition: <connector.json as text or object>, transform?: <script text>, files?: { "addon.py", "addon_test.py", "samples/slack.json", "samples/vault.json" } }` | `{ id, digest, title }`: the owner's own proposal, validated like the assistant's. `422 invalid` with `reasons: [text]` when the definition is not accepted; nothing is kept. `files`: an add-on's (320 KB together; the digest covers them) |
+| `GET /api/v1/connect/proposals/:id` | | the approval sheet: `{ id, digest, title, summary: Summary, definition, transform, addon?: AddonSheet }`. 404 once approved, rejected or older than 7 days. An add-on with code of its own can be approved only once `addon.proof.state` is `passed` for this digest (`connector.approve` answers 409 `not_proven` before) |
 | `DELETE /api/v1/connect/proposals/:id` | | `{ ok: true }` (reject) |
 | `POST /api/v1/connect/more/:id/oauth` | | `{ url }`: open it in the browser; the provider sends the browser to `https://<public host>/api/v1/connect/oauth/callback`. 400 `no_callback` when this server has no public https name |
 | `PUT /api/v1/connect/more/:id` | `{ on: false }` or `{ memory: bool }` | `Connector`. `{ on: true }` is refused (400 `signed_required`): send the signed `connector.on` ("Changing: signed requests") |
@@ -1160,12 +1182,17 @@ unsigned route for them, and the assistant has none at all.
 
 | Endpoint | Body | Answer |
 |---|---|---|
-| `POST /internal/connectors/proposals` | `{ definition, transform?, note? }` | `{ id, state: "waiting" }` and an Inbox item "Approve the <title> connector?" linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted |
-| `GET /internal/connectors/proposals/:id` | | `{ id, state: "waiting" \| "approved" \| "rejected" \| "expired" }` (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
+| `POST /internal/connectors/proposals` | `{ definition, transform?, files?, note? }` | `{ id, state: "waiting" }` (an add-on: `"checking"`) and an Inbox item "Approve the <title> connector?" ("… add-on?") linking `suslik://connector-proposal/<id>` (the note is shown as the assistant's own words, not as the summary); `422 { reasons }` when the definition is not accepted |
+| `GET /internal/connectors/proposals/:id` | | `{ id, state: "checking" \| "failed" \| "waiting" \| "approved" \| "rejected" \| "expired", why?, tests?: { passed, failed } }`; `checking`/`failed` (with the first failure in `why`) are an add-on's tests and trial (a proposal expires after 7 days). `approved` is told from `expired` by this server: it remembers each proposal's connector and digest, and a proposal the connector has forgotten is `approved` when that connector is installed with that digest, `rejected` when the owner rejected it here, else `expired`. At most 10 proposals an hour (429 `rate_limited`) |
 | `GET /internal/connectors` | | `[{ id, title, on, lastRun }]`: never a secret, a summary or what a connector fetched |
 
 There is no approve, turn-on or delete route on that listener (it answers 404): the secret of a token connector is
 given to the app, not to the assistant.
+
+**Add-ons' messages.** An add-on whose outputs include `message` leaves at most 3 a run (12 a day) on the connector
+service; every minute this server takes them (`POST /v1/connectors/addon-messages` on the connector, once each) and puts
+each in the Inbox as "From your add-on <title>" (`kind: "addon"`, target Settings ▸ Connections). Links whose host is
+not one of the add-on's own are replaced by "[link removed]" before they get here. They never go into a chat.
 
 ### Extensions (every service in one shape)
 

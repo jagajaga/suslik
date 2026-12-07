@@ -1,0 +1,130 @@
+---
+name: addons
+description: "Make the owner a personal add-on when he asks for something to happen on its own, on a schedule, with his data: 'back up all the text in my Slack every day', 'save every email from my bank to a folder', 'mirror my data to my Dropbox'. You write a small add-on (its code, its tests, invented sample data) and propose it; Suslik tests it in a sealed sandbox and he approves it in the app. Also for changing, pausing or removing one he has."
+user-invocable: true
+metadata:
+  {
+    "openclaw":
+      {
+        "requires": { "bins": ["python3"] }
+      }
+  }
+---
+
+# addons
+
+An **add-on** is the owner's own small automation. Suslik reads its **inputs** for it (his Slack, a folder of his
+vault), runs its **code** (`addon.py`, yours) in a sealed sandbox, and writes its **outputs** where it says (notes in
+its own vault folder, short messages to his Inbox), on its **schedule**. You write it and propose it; **he approves
+it in the app**, after Suslik has run your tests and a trial on your sample data. Nothing runs before that.
+
+```bash
+A="python3 {baseDir}/addons.py"
+$A propose --dir ./my-addon --note "one sentence: what he asked for"
+$A status <proposal id>       # checking | waiting (tests passed, waiting for him) | failed: why | approved | rejected
+$A list                       # his add-ons and connectors: id, on/off, title
+```
+
+## 1. Understand the wish, in plain words
+
+Turn the request into: **what it reads**, **what it writes where**, **when it runs**. Ask in chat only for what is
+missing and that he can answer in a word ("Which Slack workspace: demo or work?", "Every day at 03:00, or another
+time?"). Never ask in chat for a key, a token or a password (§4).
+
+What an add-on can do (v1):
+
+| He wants | inputs | outputs | schedule |
+|---|---|---|---|
+| keep the text of his Slack | `{"slack": {"workspaces": ["<label>"]}}` (each linked workspace by label: your Slack MCP servers are `slack-<label>`) | `{"vault": {"folder": "Slack"}}` | `{"at": "03:00"}` |
+| gather notes of one kind from a vault folder (bank mail from Gmail/) | `{"vault": {"folder": "Gmail"}}` | `{"vault": {"folder": "Bank"}}` | `{"every": "6h"}` |
+| a summary on a day of the week | an input above | `{"message": {}}` | `{"at": "08:00", "on": ["mon"]}` |
+| read an https JSON API (no input of his data) | none; `domains: [...]` and maybe `auth` token | `vault` or `message` | any |
+| a second copy of his backups in Dropbox / Google Drive | recipe, no code (§5) | `{"backupCopy": {}}` | `{"after": "backup"}` |
+
+Not possible, say so plainly: sending his data to another service from code (only the reviewed backup-copy recipe
+sends data out), posting to Slack or sending email, feeding memory, anything more often than every 30 minutes. An
+add-on that reads his data reaches **nothing** on the internet.
+
+## 2. Write it
+
+A folder with four files. Copy the shapes from the two complete examples in the checkout,
+`connectors/examples/addons/slack-backup/` and `connectors/examples/addons/bank-mail/`.
+
+`definition.json`:
+
+```json
+{
+  "id": "my-slack-backup", "version": 1, "title": "Slack text backup",
+  "blurb": "The text of every Slack channel and conversation you're in, one note per channel per day.",
+  "addon": {
+    "schedule": {"at": "03:00"},
+    "inputs": [{"slack": {"workspaces": ["demo"]}}],
+    "outputs": [{"vault": {"folder": "Slack"}}]
+  }
+}
+```
+
+`id` starts with `my-` (2 to 24 letters, digits, hyphens). The notes go to `Add-ons/<folder>/` of his vault.
+`params` (optional): values the code reads, shown to him (`{"from": "@examplebank.test"}`).
+
+`addon.py`: one function, standard library only, at most 32 KB:
+
+```python
+def run(ctx):
+    for ch in ctx.inputs["slack"]:          # [{workspace, label, channel, id, private, direct, messages: [...]}]
+        ...                                 # message: {ts, day (UTC YYYY-MM-DD), time (HH:MM), user, text, thread_ts?}
+        ctx.write("Demo Team/general/2026-12-06.md", text)   # a path inside its folder: .md or .txt, no "..", no dot-names
+    ctx.did("Saved 1,240 Slack messages from 14 channels.", messages=1240, channels=14)
+```
+
+- `ctx.inputs["vault"]` is `{relative path: note text}` of the folder it reads; `ctx.params`; `ctx.state` (a folder
+  of its own that stays between runs); `ctx.message(text)` (at most 3 a run); `ctx.get_json(url)` only with `domains`;
+  `ctx.secret()` only with an `auth` token; `ctx.fail("a plain sentence")`.
+- **Always `ctx.did(...)`**: one plain sentence of what this run did, with real numbers. The apps show it.
+- The Slack reader hands over **whole days** that have something new: rewrite each day's note whole.
+- Write notes in the vault's message format (`**YYYY-MM-DD HH:MM · Sender**  ` then the text), as the example does.
+- **No lists of words** (no keyword tables, no "if the subject contains one of these"): match by structure
+  (an address, a domain, a field), as bank-mail matches `email:` by `params.from`. The guard refuses word lists.
+
+`addon_test.py`: `test_*` functions, each given a fresh `ctx` over the samples; `import addon` and call
+`addon.run(ctx)`, then check `ctx.written` ({path: text}), `ctx.messages`, `ctx.said`. At least one test; cover
+the main case, an edge (nothing new) and what `did` says.
+
+`samples/slack.json` or `samples/vault.json`: **invented** data in exactly the shape of the input (names such as
+Alex Example and Bella Fictional, `example.com`/`.test` addresses). **Never his real messages, names or
+addresses**: the samples are shown to him and kept with the add-on.
+
+## 3. Propose, then follow the proof
+
+`$A propose --dir <folder> --note "..."`, then `$A status <id>` after a minute:
+
+- `checking`: the tests are running; check again shortly.
+- `failed: <why>`: fix exactly that and propose again (same id: it replaces the open proposal). Do not loosen a
+  test to make it pass.
+- `waiting`: tests and trial passed. Tell him in one or two sentences what it will do, then: **"Open the Inbox item
+  'Approve the <title> add-on?' to see exactly what it reads, writes and can reach, and approve it there."**
+- `approved`: it is on; its first run starts at once. `rejected`/`expired`: say so; ask before proposing again.
+
+## 4. Keys are typed in the app, never in chat
+
+If an add-on needs a key (an API token for an https API it reads), declare `"auth": [{"kind": "token", "label": "…",
+"header": "Authorization", "format": "Bearer {token}", "field": {"label": "…", "pattern": "…"}}]` and its
+`domains`, and tell him: "The approval sheet asks for the key; paste it there." If he pastes a key into the chat
+anyway, do not use or repeat it: tell him to remove the message and paste it on the sheet instead. A Slack
+workspace that is not linked yet: "Link it in Settings ▸ Connections ▸ Slack first"; the add-on reads Slack through
+Suslik and never gets his Slack sign-in.
+
+## 5. The backup copy (recipe)
+
+"Mirror my data to my Dropbox": no code. Propose a definition with
+`"addon": {"recipe": "backup-copy", "with": {"kind": "dropbox", "folder": "Suslik backup copy"},
+"schedule": {"after": "backup"}, "outputs": [{"backupCopy": {}}]}` (`kind`: `dropbox` or `drive`), a folder with
+only `definition.json`. After he approves, he signs in to Dropbox **in the app** and turns the copy on there.
+
+## 6. Changing, pausing, removing
+
+- **Change** ("run it at 06:00", "also save threads"): edit the same folder, raise `version`, propose again with the
+  same `id`. He sees an Update sheet with what changes first, and the code diff.
+- **Pause, resume, roll back, remove**: he does it in Settings ▸ Connections ▸ Your add-ons (one tap; rollback and
+  remove ask his device's confirmation). You cannot; tell him where. Removing keeps the notes it wrote.
+- **It failed**: the row says why in plain words. If the reason is in its code, fix and propose an update.

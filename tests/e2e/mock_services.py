@@ -10,6 +10,13 @@ a Telegram Bot API and an OpenAI-compatible chat endpoint. Stdlib only, one port
                                 answers with JSON that fits the schema, built from the request
     /_inject   POST {"from_id": 1, "text": "ping"}   queue a message "sent to the bot"
     /_calls    GET                                   every Telegram call and model request so far
+    /slack/api/<method>                          Slack's Web API for the add-ons' Slack reader (SLACK_API_ROOT): one
+                                                 invented workspace, two channels and a DM; read methods only
+    /_slack    POST {"channel": "C1", "text": "…"}   a new message in the fake workspace
+
+The model has one script: a user message holding ADDON_CUE ("back up all the text in my Slack") is answered with a
+call of the assistant's exec tool that runs the add-ons skill on the example folder put at ADDON_DIR, and the turn
+after that tool's result with a sentence that names the proposal. Everything else is REPLY.
 
 Nothing here checks tokens or keys: it only records what arrived.
 """
@@ -21,6 +28,16 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLY = "E2E-PONG from the stub model"
+ADDON_CUE = "back up all the text in my Slack"
+ADDON_DIR = "/tmp/e2e-addon-slack"
+ADDON_DONE = "E2E-ADDON: proposed; open the Inbox item to approve it."
+SLACK_TOKEN = "xoxp-e2e-fake-token"
+SLACK_DAY = (int(time.time()) // 86400 - 1) * 86400 + 9 * 3600 + 15 * 60.0   # yesterday 09:15 UTC: inside the reader's first 30 days
+SLACK = {"C1": [{"ts": f"{SLACK_DAY:.6f}", "user": "U1", "text": "Boat inspection moved to 11:00."},
+                {"ts": f"{SLACK_DAY + 2820:.6f}", "user": "U2", "text": "Thanks, noted."}],
+         "C2": [{"ts": f"{SLACK_DAY - 86400:.6f}", "user": "U2", "text": "Lake house keys are with Bella."}],
+         "D1": [{"ts": f"{SLACK_DAY + 60:.6f}", "user": "U1", "text": "Note to self: renew the boat licence."}]}
+SLACK_NAMES = {"U1": "Alex Example", "U2": "Bella Fictional"}
 LOCK = threading.Condition()
 UPDATES: list = []          # queued Telegram updates
 CALLS: list = []            # {"kind": "telegram"|"llm", "method": ..., "params": {...}}
@@ -66,6 +83,49 @@ def inject(from_id: int, text: str) -> int:
             "chat": {"id": from_id, "type": "private", "first_name": "Tester"}}})
         LOCK.notify_all()
         return COUNTER["update"]
+
+
+def slack(method: str, params: dict, auth: str) -> dict:
+    """Slack's Web API, read methods only (a write method is answered not_allowed and recorded)."""
+    if auth != f"Bearer {SLACK_TOKEN}":
+        return {"ok": False, "error": "invalid_auth"}
+    if method == "auth.test":
+        return {"ok": True, "team": "Demo Team", "user": "alex"}
+    if method == "conversations.list":
+        return {"ok": True, "channels": [{"id": "C1", "name": "general", "is_member": True},
+                                         {"id": "C2", "name": "boats", "is_member": True, "is_private": True},
+                                         {"id": "D1", "is_im": True, "user": "U1"}]}
+    if method == "conversations.history":
+        oldest = float(params.get("oldest") or 0)
+        with LOCK:
+            return {"ok": True, "messages": [m for m in SLACK.get(params.get("channel"), []) if float(m["ts"]) >= oldest]}
+    if method == "conversations.replies":
+        return {"ok": True, "messages": []}
+    if method == "users.info":
+        return {"ok": True, "user": {"profile": {"display_name": SLACK_NAMES.get(params.get("user"), "someone")}}}
+    return {"ok": False, "error": "not_allowed"}
+
+
+def addon_turn(params: dict):
+    """The scripted turn of the add-ons e2e: (tool call, None), (None, text) or None for every other request. The call
+    is made once per asking: when anything after the owner's message is the assistant's call or a tool's result, the
+    turn ends with ADDON_DONE."""
+    msgs = [m for m in params.get("messages", []) if isinstance(m, dict)]
+    asked = [i for i, m in enumerate(msgs) if m.get("role") == "user" and ADDON_CUE in json.dumps(m)]
+    if not asked:
+        return None
+    later = msgs[asked[-1] + 1:]
+    if any(m.get("role") == "tool" or m.get("tool_calls") for m in later):
+        return None, ADDON_DONE
+    if any(m.get("role") == "assistant" for m in later):     # answered already: some later turn
+        return None
+    tools = [t.get("function", {}).get("name") for t in params.get("tools") or [] if isinstance(t, dict)]
+    name = next((n for n in tools if n == "exec"), None) or next((n for n in tools if n and "exec" in n), None)
+    if not name:
+        return None
+    cmd = (f"python3 /home/node/.openclaw/skills/addons/addons.py propose --dir {ADDON_DIR} "
+           "--note 'You asked me to back up the text of your Slack every day.'")
+    return {"id": "call_e2e_addon", "type": "function", "function": {"name": name, "arguments": json.dumps({"command": cmd})}}, None
 
 
 def fill(schema: dict, hint=None, ident: str = ""):
@@ -146,6 +206,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(CALLS)
         if path == "/_inject":
             return self._json({"update_id": inject(int(params["from_id"]), str(params["text"]))})
+        if path.startswith("/slack/api/"):
+            method = path.rsplit("/", 1)[-1]
+            CALLS.append({"kind": "slack", "method": method, "params": {k: v for k, v in params.items() if k != "token"}})
+            return self._json(slack(method, params, self.headers.get("Authorization", "")))
+        if path == "/_slack":
+            with LOCK:
+                lst = SLACK.setdefault(str(params.get("channel") or "C1"), [])
+                ts = max([float(m["ts"]) for m in lst] or [SLACK_DAY]) + 60
+                lst.append({"ts": f"{ts:.6f}", "user": "U1", "text": str(params.get("text") or "")})
+            return self._json({"ok": True, "ts": f"{ts:.6f}"})
         if path.startswith("/bot"):
             method = path.rsplit("/", 1)[-1]
             if method != "getUpdates":
@@ -162,21 +232,30 @@ class Handler(BaseHTTPRequestHandler):
                                "model": "stub", "usage": {"prompt_tokens": 1, "total_tokens": 1}})
         if path.endswith("/chat/completions"):
             last = [m for m in params.get("messages", []) if isinstance(m, dict) and m.get("role") == "user"][-1:]
+            turn = addon_turn(params)
             CALLS.append({"kind": "llm", "method": "chat.completions", "params": {
                 "model": params.get("model"), "stream": bool(params.get("stream")),
-                "tools": len(params.get("tools") or []), "last_user": json.dumps(last)[:400]}})
+                "tools": len(params.get("tools") or []), "last_user": json.dumps(last)[:400],
+                "roles": [m.get("role") for m in params.get("messages", []) if isinstance(m, dict)][-6:],
+                "tool_result": next((str(m.get("content"))[:300] for m in reversed(params.get("messages", []))
+                                     if isinstance(m, dict) and m.get("role") == "tool"), ""),
+                **({"addon": "tool" if turn[0] else "done"} if turn else {})}})
             base = {"id": "chatcmpl-e2e", "created": int(time.time()), "model": params.get("model") or "e2e-model"}
             usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            call, text = turn if turn else (None, REPLY)
             if not params.get("stream"):
+                msg = {"role": "assistant", "content": None, "tool_calls": [call]} if call else {"role": "assistant", "content": text}
                 return self._json({**base, "object": "chat.completion", "usage": usage, "choices": [
-                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": REPLY}}]})
+                    {"index": 0, "finish_reason": "tool_calls" if call else "stop", "message": msg}]})
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
             chunk = {**base, "object": "chat.completion.chunk"}
-            for delta, finish in (({"role": "assistant", "content": ""}, None), ({"content": REPLY}, None), ({}, "stop")):
+            steps = ((({"role": "assistant", "content": None, "tool_calls": [dict(call, index=0)]}, None), ({}, "tool_calls"))
+                     if call else (({"role": "assistant", "content": ""}, None), ({"content": text}, None), ({}, "stop")))
+            for delta, finish in steps:
                 event = {**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
             self.wfile.write(b"data: " + json.dumps({**chunk, "choices": [], "usage": usage}).encode() + b"\n\n")

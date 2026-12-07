@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The signed connector changes (connector.approve, connector.on, connector.delete) and the backup key's two
+"""The signed connector changes (connector.approve, connector.on, connector.delete, addon.rollback) and the backup key's two
 (backup.key.export, backup.key.confirm), host side of the web panel.
 
 The host checks the phone's signature and the op's arguments (appops.py), writes down the decision, and answers ok
@@ -50,6 +50,10 @@ def instruction(op: str, a: dict) -> dict:
     if op == "connector.on":
         if not DIGEST_RE.match(digest):
             raise Refused("digest is the installed definition's")
+        return {"op": op, "id": ident, "digestHead": digest[:HEAD]}
+    if op == "addon.rollback":
+        if not DIGEST_RE.match(digest):
+            raise Refused("digest is the earlier version's")
         return {"op": op, "id": ident, "digestHead": digest[:HEAD]}
     if a.get("data") not in ("keep", "forget"):
         raise Refused("data is keep or forget")

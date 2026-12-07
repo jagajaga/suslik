@@ -377,6 +377,7 @@ services:
       STACK_NET: ${STACK_NET:-10.213.7}
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
+      SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:
@@ -866,6 +867,7 @@ services:
       STACK_NET: ${STACK_NET:-10.213.7}
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
+      SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:

@@ -888,9 +888,52 @@ def check_selfadmin(now: float, ctx: dict) -> list[Problem]:
     return selfadmin_problems(settings.get("SELFADMIN", "off") == "on", max(ages) if ages else None, locked)
 
 
+def addon_problems(now: float, addons: list[tuple[str, str, dict, list[dict]]]) -> list[Problem]:
+    """`addon:<id>` for each of the owner's add-ons that is on: its last run failed (the monitor's two-run rule keeps a
+    single blip quiet), or a scheduled one is late, by twice its interval and at least 26 h for one that runs daily or
+    weekly. `addons`: (id, title, schedule, runs newest first) as scripts/addons.py keeps them."""
+    out = []
+    for cid, title, schedule, runs in addons:
+        last = runs[0] if runs else None
+        if last and not last.get("ok"):
+            out.append(Problem(f"addon:{cid}", f"your add-on {title} failed: {str(last.get('why') or 'no reason given')[:200]}"))
+            continue
+        if "after" in schedule or not last:
+            continue
+        if "every" in schedule:
+            n, unit = int(schedule["every"][:-1]), schedule["every"][-1]
+            limit = max(2 * n * {"m": 60, "h": 3600, "d": 86400}[unit], H)
+        else:
+            limit = (26 if not schedule.get("on") or len(schedule["on"]) == 7 else 2 * 7 * 24) * H
+        age = now - float(last.get("at") or 0)
+        if age > limit:
+            out.append(Problem(f"addon:{cid}", f"your add-on {title} has not run for {age / H:.0f} h"))
+    return out
+
+
+def check_addons(now: float, ctx: dict) -> list[Problem]:
+    root = os.path.join(os.environ.get("MYBOT_STATE_DIR") or STATE_DIR, "connectors")
+    found = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    for cid in names:
+        base = os.path.join(root, cid)
+        if not cid.startswith("my-") or not os.path.isfile(os.path.join(base, "on")):
+            continue
+        d = load_json(os.path.join(base, "definition.json"))
+        if not isinstance(d.get("addon"), dict) or d["addon"].get("recipe"):
+            continue
+        runs = load_json(os.path.join(base, "addon-run.json")).get("runs") or []
+        found.append((cid, str(d.get("title") or cid)[:60], d["addon"].get("schedule") or {},
+                      [r for r in runs if isinstance(r, dict)]))
+    return addon_problems(now, found)
+
+
 CHECKS = [check_selfadmin, check_timers, check_failed_units, check_containers, check_telegram, check_freshness,
           check_backup, check_resources, check_google_tokens, check_meeting_sync, check_updates,
-          check_subscription_cap, check_bootstrap, check_memory_import, check_patches]
+          check_subscription_cap, check_bootstrap, check_memory_import, check_patches, check_addons]
 
 
 def collect(state: dict, now: float) -> list[Problem]:

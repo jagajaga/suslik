@@ -114,7 +114,7 @@ def test_committed_digests_match():
     for name, cases in want.items():
         text = (FIX / "valid" / name).read_text()
         for case in cases:
-            assert definition.digest(text, case["transform"]) == case["digest"], name
+            assert definition.digest(text, case["transform"], case.get("files")) == case["digest"], name
 
 
 def test_word_list_reason_is_named():
