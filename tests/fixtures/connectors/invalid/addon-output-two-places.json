@@ -1,0 +1,28 @@
+{
+  "id": "my-slack-backup",
+  "version": 1,
+  "title": "Slack text backup",
+  "blurb": "The text of every Slack channel and conversation you're in, one note per channel per day.",
+  "addon": {
+    "schedule": {
+      "at": "03:00"
+    },
+    "inputs": [
+      {
+        "slack": {
+          "workspaces": [
+            "demo"
+          ]
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "vault": {
+          "folder": "Slack"
+        },
+        "message": {}
+      }
+    ]
+  }
+}

@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI step and the owner fields: what is asked, what is refused. Pure; rendering is elsewhere.
 export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.";
-// Claude's subscription: the import of chats and mail runs on it; graphiti's own extraction (what the assistant
-// saves to memory while you chat) takes an API key only, so that is the one thing the optional OpenAI key is for.
+// Claude's subscription: memory runs on it, both what the assistant saves while you chat and the import of chats and
+// mail, under one share of the week (scripts/installer.py graph_defaults). The optional OpenAI key moves the chat saves
+// to OpenAI, so they take nothing from the week and never wait for its reset; it also draws the chats' pictures.
 export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';
-export const AI_OPENAI_OPTIONAL_NOTE = 'Lets the assistant save what you tell it to your memory as you chat. Without it, your memory still fills from your chats and mail, on your subscription.';
+export const AI_OPENAI_OPTIONAL_SUMMARY = 'Chat memory off your weekly limit';
+export const AI_OPENAI_OPTIONAL_NOTE = 'Not needed: your subscription also remembers what you tell Suslik in chat. With this key, OpenAI does that part instead, for a few cents, so it takes nothing from your weekly limit and never waits for it to reset. It also draws pictures for your chats.';
+// A key is not checked here: the page talks only to your server provider and your new server (its gate, setup/gate).
+// The new server checks it with the AI's provider in its first minutes (scripts/setup_boot.py, before anything is
+// built); a refused key comes back here as a question, and the same server tries again with the new one.
+export function aiKeyChecker(choice) {
+  return AI_KEY_HOW[choice]?.checker ?? null;
+}
+export function aiKeyCheckNote(site) {
+  return `This page cannot check the key itself: it talks only to your server provider and your new server. `
+    + `Your new server checks it with ${site} in its first minutes. If ${site} does not accept it, this page asks you for it again, `
+    + 'and the same server tries again: you do not start over.';
+}
 export const AI_LIMIT_NOTE = "Set the same limit in the provider's console; Suslik warns you before it is reached.";
 export const AI_CHOICES = [
   { id: 'anthropic-key', label: 'Anthropic API key', subscription: false },
@@ -30,9 +43,9 @@ export const AI_CHOICE_HINTS = {
 };
 // Where each key is made, in the words of that site, and the page that opens there (links.js allows it).
 export const AI_KEY_HOW = {
-  'anthropic-key': { site: 'Anthropic Console', url: 'https://console.anthropic.com/settings/keys',
+  'anthropic-key': { site: 'Anthropic Console', checker: 'Anthropic', url: 'https://console.anthropic.com/settings/keys',
     steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open Settings ▸ API keys ▸ Create key.', 'Name it Suslik, create it, and copy the key.'] },
-  'openai-key': { site: 'OpenAI Platform', url: 'https://platform.openai.com/api-keys',
+  'openai-key': { site: 'OpenAI Platform', checker: 'OpenAI', url: 'https://platform.openai.com/api-keys',
     steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open API keys ▸ Create new secret key.', 'Name it Suslik, create it, and copy the key.'] },
 };
 export const AI_LIMIT_LINKS = {

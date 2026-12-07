@@ -232,7 +232,7 @@ def whatsapp(wa: str, number: str, today: dt.date) -> None:
     """A WhatsApp backup in clear, as the phone holds it before encrypting: the full message
     database (two messages, one of them a photo), the contacts database, one daily increment
     newer than the full database (a text and a photo, as protobuf chunks in a ZIP), and the two
-    media files. The install test encrypts the databases into crypt15 with a 64-digit key."""
+    media files. The install test encrypts the databases into crypt15 with a 64-character key."""
     import hashlib
     out = os.path.join(wa, "e2e-plain", number)
     t0 = int(dt.datetime(today.year, today.month, today.day, 8, 0, tzinfo=dt.timezone.utc).timestamp()) - 3 * 86400

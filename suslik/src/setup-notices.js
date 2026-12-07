@@ -3,7 +3,7 @@
 // What a first run leaves off, said once in the Inbox at start-up so nothing is half-working in silence.
 
 export const GRAPH_SMALL_MACHINE = 'This server has too little memory to run Suslik\'s long-term memory: it needs 4 GB of memory or more.';
-export const GRAPH_NO_KEY = 'Long-term memory needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
+export const GRAPH_NO_KEY = 'Long-term memory reads facts out of your notes with an Anthropic or OpenAI API key, or a Claude subscription; a ChatGPT subscription cannot be used for it. Add a key in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
 
 // The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on. Meeting notes are not one:
 // a server the page sets up cannot switch them on (docs/modules/meetings.md), so nothing here offers them, and the

@@ -1,0 +1,12 @@
+{
+  "id": "my-bank-mail",
+  "version": 1,
+  "title": "Bank mail",
+  "blurb": "Every email from your bank, gathered in one folder.",
+  "addon": {
+    "schedule": {"every": "6h"},
+    "inputs": [{"vault": {"folder": "Gmail"}}],
+    "outputs": [{"vault": {"folder": "Bank"}}],
+    "params": {"from": "@examplebank.test"}
+  }
+}

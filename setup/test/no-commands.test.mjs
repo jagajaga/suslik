@@ -96,7 +96,7 @@ test('the detector finds commands by their shape and lets prose through', () => 
     'https://console.cloud.google.com/apis/credentials', 'WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup.',
     'A key has only letters, digits and _ . : / + = -', 'Voice notes transcribed with who said what, and replies read aloud.',
     'Make a bot with @BotFather, then paste its token.', 'Cheapest-day calendars from Aviasales\' price cache.',
-    'That is not 64 digits.', 'Code valid for 14:59', 'read and/or write', 'Re-login with Google', '—  a dash, then words', 'SUSLIK_TLS=external needs SUSLIK_PUBLIC_NAME']) {
+    'That is not a 64-character key (0-9, a-f).', 'Code valid for 14:59', 'read and/or write', 'Re-login with Google', '—  a dash, then words', 'SUSLIK_TLS=external needs SUSLIK_PUBLIC_NAME']) {
     assert.equal(shellCommand(prose), '', prose);
   }
 });

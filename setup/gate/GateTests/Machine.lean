@@ -22,6 +22,8 @@ def final (es : List Event) : State := (run es).1
 
 def urls (es : List Event) : List Bytes := (reqs es).map (·.url)
 def lastUrl (es : List Event) : Option Bytes := (urls es).getLast?
+/-- The status requests' URLs only (a cloud tick also asks the provider, until a status answers). -/
+def statusUrls (es : List Event) : List Bytes := (urls es).filter (b!"/setup/status".isSuffixOf ·)
 
 def body (r : Request) : Option Bytes := Part.renderList secrets r.body
 def headers (r : Request) : Option (List (Bytes × Bytes)) := renderHeaders secrets r.headers
@@ -30,6 +32,7 @@ def Note.isInvalid : Note → Bool | .invalid _ => true | _ => false
 def Note.isIgnored : Note → Bool | .ignored _ => true | _ => false
 def Note.isServerKnown : Note → Bool | .serverKnown _ => true | _ => false
 def Note.isDeleted : Note → Bool | .deleted => true | _ => false
+def Note.isStopped : Note → Bool | .serverStopped => true | _ => false
 def Note.isProviderError : Note → Bool | .providerError _ _ _ => true | _ => false
 def Note.isAccepted : Note → Bool | .answersAccepted => true | _ => false
 def Note.knownIp : Note → Option (Option IPv4) | .serverKnown s => some s.ip | _ => none
@@ -192,9 +195,13 @@ def ipD : IPv4 := ⟨198, 51, 100, 9⟩
 #guard (final hetznerUp).server.map (·.id) = some b!"4711"
 #guard (final hetznerUp).server.map (·.name) = some b!"suslik-ab12"
 #guard (notes hetznerUp).filterMap Note.knownIp = [some ⟨203, 0, 113, 7⟩]
-#guard lastUrl (hetznerUp ++ [.serverShown ipH, .tick]) = some b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"
-#guard ((reqs (hetznerUp ++ [.serverShown ipH, .tick])).getLast?.bind headers)
+-- a tick with the address shown asks the server for its status, and the provider for the server
+#guard (urls (hetznerUp ++ [.serverShown ipH, .tick])).drop 1
+  = [b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://api.hetzner.cloud/v1/servers/4711"]
+#guard ((reqs (hetznerUp ++ [.serverShown ipH, .tick]))[1]?.bind headers)
   = some [(b!"X-Setup-Code", b!"CODE")]
+#guard ((reqs (hetznerUp ++ [.serverShown ipH, .tick]))[2]?.bind headers)
+  = some [(b!"Authorization", b!"Bearer tok")]
 
 -- do droplet without ip polls getServer on tick
 def doCreatedEvs : List Event := ready .digitalocean ++ [doCreate, .response 1 202 doCreated]
@@ -208,33 +215,67 @@ def doCreatedEvs : List Event := ready .digitalocean ++ [doCreate, .response 1 2
 def doUp : List Event := doCreatedEvs ++ [.tick, .response 2 200 doActive]
 #guard (final doUp).server.bind (·.ip) = some ⟨198, 51, 100, 9⟩
 #guard (notes doUp).filterMap Note.knownIp = [none, some ⟨198, 51, 100, 9⟩]
-#guard lastUrl (doUp ++ [.serverShown ipD, .tick]) = some b!"https://k7m2qx-198-51-100-9.sslip.io/setup/status"
+#guard (urls (doUp ++ [.serverShown ipD, .tick])).drop 2
+  = [b!"https://k7m2qx-198-51-100-9.sslip.io/setup/status", b!"https://api.digitalocean.com/v2/droplets/3164494"]
 -- getServer stops once the address is known
 #guard lastUrl (doUp ++ [.tick]) = some b!"https://api.digitalocean.com/v2/droplets/3164494"
 #guard (reqs (doUp ++ [.tick])).length = 2
 
 -- unanswered tick alternates sslip and nip
 def shown : List Event := hetznerUp ++ [.serverShown ipH]
-#guard (urls (shown ++ [.tick, .tick, .tick])).drop 1
+#guard statusUrls (shown ++ [.tick, .tick, .tick])
   = [ b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"
     , b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status" ]
--- request 3 went to nip.io; once it answers 200, nip.io is kept
-#guard (urls (shown ++ [.tick, .tick, .response 3 200 statusRunning, .tick, .tick])).drop 3
+-- request 4 went to nip.io (3 asked the provider); once it answers 200, nip.io is kept
+#guard (statusUrls (shown ++ [.tick, .tick, .response 4 200 statusRunning, .tick, .tick])).drop 2
   = [b!"https://k7m2qx-203-0-113-7.nip.io/setup/status", b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"]
 -- 403 also settles the domain; a 502 or a network error does not
-#guard (urls (shown ++ [.tick, .response 2 403 [], .tick, .tick])).drop 2
+#guard (statusUrls (shown ++ [.tick, .response 2 403 [], .tick, .tick])).drop 1
   = [b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"]
-#guard (urls (shown ++ [.tick, .response 2 502 [], .netError 1, .tick])).drop 2
+#guard (statusUrls (shown ++ [.tick, .response 2 502 [], .netError 1, .tick])).drop 1
   = [b!"https://k7m2qx-203-0-113-7.nip.io/setup/status"]
 #guard (notes (shown ++ [.tick, .response 2 200 statusRunning])).getLast? matches some (.status 200 _)
 #guard (notes (shown ++ [.tick, .netError 2])).getLast? matches some (.status 0 _)
 
 -- no status request before serverShown
 #guard (reqs (hetznerUp ++ [.tick, .tick])).length = 1
-#guard (reqs (hetznerUp ++ [.tick, .tick, .serverShown ipH, .tick])).length = 2
+#guard (reqs (hetznerUp ++ [.tick, .tick, .serverShown ipH, .tick])).length = 3
 -- serverShown counts only for the current server's address
 #guard (reqs (hetznerUp ++ [.serverShown ip8, .tick])).length = 1
 #guard (notes (hetznerUp ++ [.serverShown ip8])).getLast?.any Note.isIgnored
+
+-- Until a status answers, each tick also asks the provider for the server, one request at a time:
+-- a server whose setup stopped before it could report switches itself off (the cloud-init).
+#guard (urls (shown ++ [.tick, .tick])).drop 1
+  = [ b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://api.hetzner.cloud/v1/servers/4711"
+    , b!"https://k7m2qx-203-0-113-7.nip.io/setup/status" ]
+#guard (urls (shown ++ [.tick, .response 3 200 hetznerRunning, .tick])).drop 3
+  = [b!"https://k7m2qx-203-0-113-7.nip.io/setup/status", b!"https://api.hetzner.cloud/v1/servers/4711"]
+-- once a status has answered, the provider is not asked any more
+#guard (urls (shown ++ [.tick, .response 2 200 statusRunning, .response 3 200 hetznerRunning, .tick, .tick])).drop 3
+  = [b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status", b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"]
+#guard (urls (shown ++ [.tick, .response 2 403 [], .response 3 200 hetznerRunning, .tick])).getLast?
+  = some b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"
+-- a 404 or 502 from the status name does not settle it: the provider is still asked
+#guard (urls (shown ++ [.tick, .response 2 502 [], .response 3 200 hetznerRunning, .tick])).getLast?
+  = some b!"https://api.hetzner.cloud/v1/servers/4711"
+-- switched off: the page is told, the server stays the same
+#guard (notes (shown ++ [.tick, .response 3 200 hetznerOff])).getLast?.any Note.isStopped
+#guard ((notes (shown ++ [.tick, .response 3 200 hetznerOff])).filter Note.isStopped).length = 1
+#guard (final (shown ++ [.tick, .response 3 200 hetznerOff])).server.map (·.id) = some b!"4711"
+#guard (final (shown ++ [.tick, .response 3 200 hetznerOff])).serverShown
+#guard !(notes (shown ++ [.tick, .response 3 200 hetznerRunning])).any Note.isStopped
+#guard !(notes hetznerUp).any Note.isStopped
+-- an answer that is not a server, or an error, says nothing about it
+#guard !(notes (shown ++ [.tick, .response 3 200 b!"{\"status\": \"off\"}"])).any Note.isStopped
+#guard !(notes (shown ++ [.tick, .response 3 500 hetznerOff])).any Note.isStopped
+-- a status answer that says off is not the provider's
+#guard !(notes (shown ++ [.tick, .response 2 200 hetznerOff])).any Note.isStopped
+-- DigitalOcean: the droplet's status
+#guard (notes (doUp ++ [.serverShown ipD, .tick, .response 4 200 doOff])).getLast?.any Note.isStopped
+#guard !(notes (doUp ++ [.serverShown ipD, .tick, .response 4 200 doActive])).any Note.isStopped
+-- before the address is shown, the getServer poll that finds the address can say so too
+#guard (notes (doCreatedEvs ++ [.tick, .response 2 200 doOff])).any Note.isStopped
 
 -- create netError looks the server up by name
 def lost : List Event := ready .hetzner ++ [create, .netError 1]
@@ -328,6 +369,9 @@ def linux : List Event :=
   Note.isServerKnown).length = 1
 -- linux answers: once, to the shown server, without SETUP_PAGE_ORIGIN
 def linuxShown : List Event := linux ++ [.setLinuxServer addr7, .serverShown ipH]
+-- a Linux server is never looked up at a provider: its ticks ask only for the status
+#guard (urls (linuxShown ++ [.tick, .tick, .tick])) = [ b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status"
+    , b!"https://k7m2qx-203-0-113-7.nip.io/setup/status", b!"https://k7m2qx-203-0-113-7.sslip.io/setup/status" ]
 #guard (reqs (linuxShown ++ [.sendLinuxAnswers, .sendLinuxAnswers])).length = 1
 #guard (reqs (linux ++ [.setLinuxServer addr7, .sendLinuxAnswers])).isEmpty
 #guard ((reqs (linuxShown ++ [.sendLinuxAnswers])).map fun r => (r.method, r.url))
@@ -343,8 +387,21 @@ def linuxShown : List Event := linux ++ [.setLinuxServer addr7, .serverShown ipH
 #guard ((reqs (linux ++ [.setAnswer .namePrefix b!"k7m2qx", .setLinuxServer addr7, .serverShown ipH,
     .sendLinuxAnswers])).head?.bind body)
   = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
--- not in cloud mode: there the answers travel in the cloud-init
-#guard (reqs (shown ++ [.sendLinuxAnswers])).length = 1
+-- a cloud server that refused its cloud-init's answers (a refused key) asks for them again: they go to
+-- the shown server, without SETUP_PAGE_ORIGIN or the prefix (the server kept those), once
+#guard ((reqs (shown ++ [.sendLinuxAnswers])).drop 1 |>.map fun r => (r.method, r.url))
+  = [(.post, b!"https://k7m2qx-203-0-113-7.sslip.io/setup/answers")]
+#guard ((reqs (shown ++ [.sendLinuxAnswers])).getLast?.bind body)
+  = some (b!"OWNER_NAME=\"" ++ zoe ++ b!"\"\nOWNER_TZ=\"Europe/Berlin\"\nAI_PROVIDER=\"anthropic-key\"\nANTHROPIC_API_KEY=\"sk-ant\"\n")
+#guard (reqs (shown ++ [.sendLinuxAnswers, .sendLinuxAnswers])).length = 2
+-- not before the address is on screen, nor before a server is known
+#guard (reqs (hetznerUp ++ [.sendLinuxAnswers])).length = 1
+#guard (reqs (ready .hetzner ++ [.sendLinuxAnswers])).isEmpty
+-- a changed answer (the new key's choice, typed again) may be sent once more; in Linux mode too
+#guard (reqs (shown ++ [.sendLinuxAnswers, .setAnswer .aiProvider b!"anthropic-key", .sendLinuxAnswers])).length = 3
+#guard (reqs (linuxShown ++ [.sendLinuxAnswers, .setAnswer .ownerName zoe, .sendLinuxAnswers])).length = 2
+-- no mode, nothing
+#guard (reqs [.sendLinuxAnswers]).isEmpty
 
 /-! ## Other provider: the cloud-init, for the page only -/
 

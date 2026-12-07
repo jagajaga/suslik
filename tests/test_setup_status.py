@@ -387,3 +387,18 @@ def test_setup_keys_is_an_answer_and_only_yes(setup, url):
     setup.take_answers()
     st, out = post(url, "/setup/answers", "OWNER_NAME=Ann\nFIREFLIES_API_KEY=k\n")
     assert (st, json.loads(out)) == (400, {"error": "unknown key FIREFLIES_API_KEY"})
+
+
+def test_a_notice_is_one_short_line_while_setup_runs_and_gone_once_it_is_done(tmp_path):
+    d = status.SetupDir(str(tmp_path))
+    assert d.status(0)["notice"] is None
+    d.set_notice("Your server builds its images.\nsecond line")
+    assert d.status(0)["notice"] == "Your server builds its images."
+    d.set_notice("x" * 500)
+    assert d.status(0)["notice"] == "x" * status.NOTICE_CHARS
+    d.set_notice(None)
+    assert d.status(0)["notice"] is None
+    d.set_notice(None)          # twice is fine
+    d.set_notice("building")
+    d.finish({"server_url": "https://a.example"})
+    assert d.status(0)["notice"] is None

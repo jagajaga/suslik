@@ -1,7 +1,7 @@
 # Module `whatsapp`: your WhatsApp history
 
 Imports the end-to-end encrypted backup WhatsApp keeps in Google Drive: downloads it,
-decrypts it with your 64-digit key, merges the daily increments, puts media into the
+decrypts it with your 64-character key, merges the daily increments, puts media into the
 encrypted store (module `media`, switched on with this one) and renders each chat as notes
 under `vault/WhatsApp/`. Daily at 16:30 (`whatsapp-import`), after a phone's usual backup upload.
 
@@ -18,7 +18,7 @@ and the test never ran it.
 
 ```
 ./install module add whatsapp          # asks for the Google account of the backup and your number
-./install secret WHATSAPP_DECRYPTION_KEY     # the 64 digits; typed hidden
+./install secret WHATSAPP_DECRYPTION_KEY     # the 64 characters (0-9, a-f); typed hidden
 ./install module login whatsapp        # the Google sign-in (below)
 ./install doctor whatsapp
 docker exec <project>-scheduler-1 python3 stack/scheduler/scheduler.py --once whatsapp-import
@@ -39,7 +39,7 @@ Each number in `WHATSAPP_NUMBERS` is imported on its own. Per number, all option
 |---|---|---|
 | `WHATSAPP_BACKUP_EMAIL_<number>` | `WHATSAPP_BACKUP_EMAIL` | the Google account this phone backs up to |
 | `WHATSAPP_APP_<number>=business` | the ordinary app | the number is a WhatsApp Business account |
-| `WHATSAPP_DECRYPTION_KEY_<number>` (a secret) | `WHATSAPP_DECRYPTION_KEY` | this phone's 64-digit key |
+| `WHATSAPP_DECRYPTION_KEY_<number>` (a secret) | `WHATSAPP_DECRYPTION_KEY` | this phone's 64-character key |
 | `WHATSAPP_STALE_HOURS_<number>` | `WHATSAPP_STALE_HOURS` | the freshness limit (0: off) |
 
 Adding a phone whose backup is in another Google account:
@@ -68,7 +68,7 @@ WHATSAPP_APP_15550100143=business          # only for a WhatsApp Business number
   that several of your numbers are in is fed once: from the primary's copy when it has one.
 - **One number failing does not stop the others.** The job goes on with the next number and renders
   what it has; its result is written per number to `WHATSAPP_DATA_DIR/.status.<number>.json`, and
-  the health monitor reports a problem per number: no key, a backup without a 64-digit key
+  the health monitor reports a problem per number: no key, a backup without a 64-character key
   (crypt14), a key that does not open the backup, no Google sign-in or a revoked one, a failed
   download, a backup newer than what was imported, or no import for 72 hours. A number you do not
   want imported: take it out of `WHATSAPP_NUMBERS` (or `scripts/healthcheck.py --silence <key>`).
@@ -116,7 +116,7 @@ in docs/VAULT_FORMAT.md. Job `whatsapp-graph` feeds the notes into the knowledge
 
 ## Checked by the install test (`E2E_FULL=1`)
 
-A synthetic backup is encrypted to crypt15 with a random 64-digit key given through
+A synthetic backup is encrypted to crypt15 with a random 64-character key given through
 `./install secret`: a full message database, a contacts database, one daily increment newer
 than it, two photos. The scheduler's job, told to skip the download, then decrypts it in the
 importer container, parses it, merges the increment, uploads the media through the uploader

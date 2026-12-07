@@ -37,7 +37,7 @@ test('expired pair code replaces the QR with sign-in advice', () => {
 test('graph off is stated', () => {
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
   assert.equal(doneModel(result(), 0).graphOff, false);
-  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.');
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOffText, DONE_GRAPH_OFF_TEXT);
 });
 
@@ -54,7 +54,9 @@ test('cloud token console link only for cloud providers', () => {
   assert.equal(doneModel(result(), 0).tokenConsole, null);
 });
 
-import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT } from '../src/done.js';
+import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT } from '../src/done.js';
+import { MAC_DOWNLOAD_URL } from '../src/mac.js';
+import { safeLink } from '../src/links.js';
 import { readFileSync as readPairPage } from 'node:fs';
 
 // The pair page's iPhone values, read from its source: importing it would need the gateway's packages, which this
@@ -157,4 +159,71 @@ test('the done screen offers the iPhone app, as the pair page does', () => {
   assert.equal(DONE_IPHONE_INVITE_TEXT, pairConst('IPHONE_INVITE_TEXT'));
   dispose();
   doneForgetSaved();
+});
+
+// The order a first-time user does it in: the app first (a QR scanned before the app exists opens nothing),
+// then the code that connects it, then the sign-in to keep.
+function sectionsOf(element) {
+  const out = [];
+  const walk = (n) => {
+    if (n && n.attrs && n.attrs.class === 'done-section' && n.children[0] && n.children[0].tag === 'h3') out.push(n.children[0].textContent);
+    for (const c of (n && n.children) || []) walk(c);
+  };
+  walk(element);
+  return out;
+}
+
+test('the done screen goes: get the app, connect your phone, save your sign-in', () => {
+  doneForgetSaved();
+  const h = harness();
+  const { element, dispose } = renderDone(doneModel(result(), 0, 'hetzner'), h.deps);
+  assert.deepEqual(sectionsOf(element), ['1. Get the app', '2. Connect your phone', '3. Save your sign-in']);
+  const flat = JSON.stringify(element);
+  assert.ok(flat.indexOf('Suslik for iPhone') < flat.indexOf('done-qr'));
+  assert.ok(flat.includes(DONE_IPHONE_STEPS) && flat.includes('TestFlight in the App Store'));
+  assert.ok(flat.includes(DONE_SCAN_TEXT));
+  dispose();
+  doneForgetSaved();
+});
+
+test('the Mac app is the disk image the landing page links, and every app link is one a link may go to', () => {
+  const site = readFileSync(new URL('../../site/build.mjs', import.meta.url), 'utf8');
+  assert.ok(site.includes(`href="${DONE_MAC_URL}"`), 'site/build.mjs links ' + DONE_MAC_URL);
+  assert.ok(site.includes(`href="${DONE_ANDROID_URL}"`));
+  assert.equal(MAC_DOWNLOAD_URL, DONE_MAC_URL);
+  assert.equal(pairConst('MAC_URL'), DONE_MAC_URL, 'the pairing page offers the same Mac file');
+  for (const url of [DONE_MAC_URL, DONE_ANDROID_URL, DONE_IPHONE_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, ...Object.values(DONE_TOKEN_CONSOLES)]) {
+    assert.equal(safeLink(url), url, url);
+  }
+});
+
+test('the authenticator code is explained in one sentence, with apps to get', () => {
+  doneForgetSaved();
+  const h = harness();
+  const { element, dispose } = renderDone(doneModel(result(), 0), h.deps);
+  const flat = JSON.stringify(element);
+  assert.equal(DONE_TOTP_TEXT.split('. ').length, 1);
+  assert.ok(flat.includes(DONE_TOTP_TEXT) && flat.includes('done-totp-apps'));
+  for (const label of ['Google Authenticator for iPhone', 'for Android']) assert.ok(flat.includes(JSON.stringify(label)), label);
+  dispose();
+  doneForgetSaved();
+});
+
+test('deleting the cloud token is spelled out click by click, for each provider', () => {
+  for (const provider of ['hetzner', 'digitalocean']) {
+    doneForgetSaved();
+    const h = harness();
+    const m = doneModel(result(), 0, provider);
+    assert.equal(m.tokenSteps, DONE_TOKEN_STEPS[provider]);
+    assert.ok(m.tokenSteps.length >= 3 && m.tokenSteps.some((s) => /Delete/.test(s)));
+    const { element, dispose } = renderDone(m, h.deps);
+    const flat = JSON.stringify(element);
+    assert.ok(flat.includes('done-revoke') && flat.includes(DONE_TOKEN_TEXT));
+    for (const step of m.tokenSteps) assert.ok(flat.includes(JSON.stringify(step)), step);
+    dispose();
+  }
+  doneForgetSaved();
+  assert.equal(doneModel(result(), 0).tokenSteps, null);
+  assert.match(DONE_TOKEN_STEPS.hetzner.join(' '), /Security ▸ API tokens/);
+  assert.match(DONE_TOKEN_STEPS.digitalocean.join(' '), /API ▸ Tokens/);
 });

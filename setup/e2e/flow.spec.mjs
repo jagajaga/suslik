@@ -28,7 +28,7 @@ const test = base.extend({
     });
     for (const m of made) {
       for (const r of m.log) {
-        expect(allowed(r.host, m.label()), r.url).toBe(true);
+        expect(m.labels().some((l) => allowed(r.host, l)), r.url).toBe(true);
         const all = r.url + JSON.stringify(r.headers) + r.body;
         for (const [token, host] of TOKEN_HOSTS) if (all.includes(token)) expect(r.host, `${r.url} carries a token of ${host}`).toBe(host);
       }
@@ -95,7 +95,11 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"', 'MEMORY_IMPORT_CAP="5/day"',
     `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${prefix}"`,
   ].join('\n')));
-  expect(cc.runcmd).toContain("curl -fsSL 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
+  expect(cc.runcmd).toContain("curl -fsSL --retry 3 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
+  // a cloud server: setup.sh hardens it, and a setup that stops before the server can answer switches it off
+  expect(cc.runcmd).toContain('&& SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh ');
+  expect(cc.runcmd).toMatch(/ \|\| \{ echo '[^']+'; poweroff; \}"\]$/);
+  expect(body.user_data).toMatch(/\nssh_pwauth: false\n$/);
   expect(cc.runcmd).toContain(`echo '${'0'.repeat(64)}  /root/suslik-setup.sh' | sha256sum -c -`);
   const code = codeOf(cc.runcmd);
   expect(code).toMatch(CODE_RE);
@@ -146,21 +150,63 @@ test('failure shows log tail, delete sends DELETE and says nothing more is bille
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
+  await expect(page.getByRole('heading', { name: 'Setup stopped' })).toBeVisible();
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · stopped');
 });
 
-// A key the provider refused on a cloud server (failed.retry "answers"): the server took its answers at
-// creation, so the page offers no bare "Try again" (it would wait forever); delete it and start again.
-test('cloud key refused: delete the server, then start again from the AI step', async ({ page, mocks }) => {
-  const failed = status(['done', 'done', 'done', 'done', 'failed'], {
-    failed: { step: 'install', message: 'The Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key: HTTP 401', retry: 'answers' },
+// A key the provider refused on a cloud server (failed.retry "answers"). The server took its first answers in its
+// cloud-init and asks the page for new ones: the person types the key again and the same server goes on. Nothing is
+// deleted, no second server is made, and the new key goes only to that server.
+test('cloud key refused: enter a new key, the same server goes on', async ({ page, mocks }) => {
+  const KEY_B = 'sk-ant-api03-' + 'Z9y8X7w6'.repeat(5);
+  const count = (log, path) => log.filter((r) => r.method === 'POST' && r.url.endsWith(path)).length;
+  const refused = { step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers' };
+  const m = await hetznerCreated(page, mocks, {
+    statuses: (log) => {
+      const answers = count(log, '/setup/answers'), retries = count(log, '/setup/retry');
+      if (retries === 0) return status(['done', 'done', 'done', 'done', 'failed'], { failed: refused });
+      if (answers === 0) return status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } });
+      return doneStatus('https://203-0-113-7.sslip.io');
+    },
   });
-  const m = await hetznerCreated(page, mocks, { statuses: [failed] });
   await expect(page.getByTestId('failure')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(refused.message)).toBeVisible();
+  // the plain sentence is enough: the log line waits under a closed "Details"
+  await expect(page.getByTestId('failure-log')).toBeHidden();
+  await page.getByTestId('failure-details').locator('summary').click();
+  await expect(page.getByTestId('failure-log')).toHaveText(refused.log_tail);
   await expect(page.getByTestId('failure-retry')).toHaveCount(0);
-  await expect(page.getByText('Delete this server, then create it again with the right answers.')).toBeVisible();
+  await expect(page.getByText('This server stays: enter the key again, or another one, and send it. Or delete the server and start over.')).toBeVisible();
+  await expect(page.getByTestId('failure-delete-server')).toBeVisible();
+  await page.getByTestId('failure-change').click();
+  await expect(page.getByTestId('answers-again')).toBeVisible();
+  await page.getByTestId('ai-anthropic-key').fill(KEY_B);
+  await page.getByTestId('answers-resend').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  expect(m.requests('POST', '/setup/retry')).toHaveLength(1);
+  const posted = m.requests('POST', '/setup/answers');
+  expect(posted).toHaveLength(1);
+  expect(posted[0].host).toBe(`${m.label()}.sslip.io`);
+  expect(posted[0].body).toContain(`ANTHROPIC_API_KEY="${KEY_B}"`);
+  expect(posted[0].body).not.toContain('SETUP_PAGE_ORIGIN');
+  for (const r of m.log) if (r !== posted[0]) expect(r.url + JSON.stringify(r.headers) + r.body).not.toContain(KEY_B);
+});
+
+// Deleting a server ends its setup: nothing spins any more, and "Start again" opens the first step.
+test('after Delete server nothing spins and Start again opens the first step', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await hetznerCreated(page, mocks, { statuses: ['abort'] });
+  await page.clock.fastForward('21:00');
+  await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'unanswered', { timeout: 30_000 });
   await page.getByTestId('failure-delete-server').click();
   await page.getByRole('button', { name: 'Delete ' + m.created().name }).click();
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.locator('.progress-steps li[data-state="running"]')).toHaveCount(0);
+  await expect(page.getByTestId('progress-step-waiting')).not.toHaveAttribute('data-state', 'running');
+  const spinning = await page.locator('.progress-steps li').evaluateAll((lis) => lis.filter((li) => getComputedStyle(li, '::before').animationName !== 'none').length);
+  expect(spinning).toBe(0);
   await page.getByTestId('progress-start-again').click();
   await expect(page.getByTestId('ai-choice-anthropic-key')).toBeVisible();
   await expect(page.getByTestId('failure')).toHaveCount(0);
@@ -426,6 +472,79 @@ test('a server that never answers: the failure panel names the wait and shows th
   await expect(page.getByTestId('failure-delete-server')).toBeVisible();
 });
 
+// A server whose setup stopped before it could answer switches itself off (its cloud-init); the page
+// learns it from the provider within a few polls, says so, and Try again deletes it and makes a new
+// one with the same answers (a new name and setup code), whose setup then finishes.
+test('a server that switches itself off: the page says so at once, and Try again makes a new one', async ({ page, mocks }) => {
+  const creates = (log) => log.filter((r) => r.method === 'POST' && new URL(r.url).pathname === '/v1/servers').length;
+  const m = await hetznerCreated(page, mocks, {
+    offAfter: 1,
+    statuses: (log) => (creates(log) < 2 ? 'abort' : doneStatus('https://203-0-113-7.sslip.io')),
+  });
+  const first = m.created();
+  const shownAt = Date.now();
+  await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'stopped', { timeout: 30_000 });
+  // within a minute of the server being off, without any 20-minute wait
+  expect(Date.now() - shownAt).toBeLessThan(60_000);
+  await expect(page.getByTestId('failure-step')).toHaveText('Switched off');
+  // the card says setup stopped: no time, no "keep this tab open"
+  await expect(page.getByRole('heading', { name: 'Setup stopped' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Setting up your server' })).toHaveCount(0);
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · stopped');
+  // the wait is over: a stopped mark and the reason, no spinner, no minutes
+  await expect(page.getByTestId('progress-step-waiting')).toHaveAttribute('data-state', 'failed');
+  await expect(page.getByTestId('progress-step-waiting').locator('small')).toHaveText('switched off');
+  await expect(page.getByTestId('progress-step-waiting')).not.toContainText(/min\b/);
+  expect(await page.getByTestId('progress-step-waiting').evaluate((li) => getComputedStyle(li, '::before').animationName)).toBe('none');
+  await expect(page.getByTestId('failure')).toContainText('Setup stopped on your new server before it could report back');
+  await expect(page.getByTestId('failure')).toContainText('It could not download Suslik, install Docker or get its secure address.');
+  await expect(page.getByTestId('failure')).toContainText(first.name);
+  await expect(page.getByTestId('failure-delete-server')).toBeVisible();
+  await expect(page.getByTestId('failure-retry')).toHaveCount(0);
+  // the provider was asked by id while no status answered
+  expect(m.requests('GET', '/v1/servers/' + m.serverId).length).toBeGreaterThanOrEqual(2);
+  await page.getByTestId('failure-again').click();
+  // the new server's progress promises its minutes again
+  await expect(page.getByRole('heading', { name: 'Setting up your server' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · about 10 minutes, keep this tab open');
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
+  const posts = m.requests('POST', '/v1/servers');
+  expect(posts).toHaveLength(2);
+  const second = JSON.parse(posts[1].body);
+  expect(second.name).toMatch(/^suslik-[a-z0-9]{4}$/);
+  expect(second.name).not.toBe(first.name);
+  expect(codeOf(second.user_data)).toMatch(CODE_RE);
+  expect(codeOf(second.user_data)).not.toBe(codeOf(first.user_data));
+  // the same answers
+  expect(lines(readCloudConfig(second.user_data).answers).filter((l) => !l.startsWith('SUSLIK_NAME_PREFIX=')))
+    .toEqual(lines(readCloudConfig(first.user_data).answers).filter((l) => !l.startsWith('SUSLIK_NAME_PREFIX=')));
+  // the DELETE came before the second create
+  const del = m.log.findIndex((r) => r.method === 'DELETE');
+  expect(del).toBeLessThan(m.log.indexOf(posts[1]));
+  // each server's status requests went to its own name: the first one's before the DELETE, the new one's after
+  const [one, two] = m.labels();
+  expect(one).not.toBe(two);
+  m.log.forEach((r, i) => {
+    if (!r.url.endsWith('/setup/status')) return;
+    expect(r.host.startsWith((i < del ? one : two) + '.'), r.url).toBe(true);
+  });
+});
+
+// No answer for 5 minutes: before the 20-minute failure, the page says it is late and lists the usual causes.
+test('a server that has not answered for 5 minutes: the page says why it may be late', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await hetznerCreated(page, mocks, { statuses: ['abort'] });
+  await page.clock.runFor(6000);
+  await expect.poll(() => m.requests('GET', '/setup/status').length).toBeGreaterThan(0);
+  await expect(page.getByTestId('progress-late')).toHaveCount(0);
+  await page.clock.fastForward('05:10');
+  await expect(page.getByTestId('progress-late')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('progress-late')).toContainText('This is taking longer than usual. Likely causes:');
+  await expect(page.getByTestId('progress-late')).toContainText('The provider is slow to start the server.');
+  await expect(page.getByTestId('failure')).toHaveCount(0);
+});
+
 async function linuxCommandShown(page, m) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
@@ -560,7 +679,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('ai-choice-claude-subscription').click();
   // the optional key says what it is for; the import runs on the subscription: its share is offered
   await page.getByTestId('ai-openai-optional').locator('summary').click();
-  await expect(page.getByText('Lets the assistant save what you tell it to your memory as you chat.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Not needed: your subscription also remembers what you tell Suslik in chat.', { exact: false })).toBeVisible();
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);

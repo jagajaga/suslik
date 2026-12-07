@@ -329,7 +329,7 @@ for (const [name, init, typed] of [
 }
 
 const INVALID = 'sk-ant-test-refused-000000000000000000';
-const refusedMessage = /the Anthropic API key was refused \(HTTP 401\)/;
+const refusedMessage = /Anthropic did not accept this API key/;
 
 // The refused key on the Linux path: no "Try again", "Change answers" instead; the new key goes to the
 // same server after one retry, and setup ends done.
@@ -364,15 +364,15 @@ test('a refused key sent again is refused again', {skip}, () => withRun({refuseK
   assert.equal(server.state.retries, 1);
 }));
 
-// The refused key on a cloud server: no "Try again", the hint to delete it and make it again; after the
+// The refused key on a cloud server: no "Try again"; "Change answers" (the server stays) and Delete; after the
 // delete, "Start again" leads back to the AI choice. A page whose "Start again" leads nowhere fails.
 for (const [name, init, ok] of [['leads back to the AI step', {}, true], ['leading nowhere fails', {noStartAgain: true}, false]]) {
-  test(`a refused key on a cloud server: delete, then Start again ${name}`, {skip, timeout: 60_000}, () => withRun({init, failed: {step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers'}}, async ({page, hetzner}) => {
+  test(`a refused key on a cloud server: delete, then Start again ${name}`, {skip, timeout: 60_000}, () => withRun({init, failed: {step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers'}}, async ({page, hetzner}) => {
     await driveCloud(page, {...answers, anthropicKey: INVALID}, new Secrets());
     const out = await awaitOutcome(page, {timeoutMs: 15000, logEveryMs: 1e9});
     assert.match(out.message, refusedMessage);
-    assert.deepEqual(out.offers, ['failure-delete-server']);
-    assert.match(out.text, /Delete this server, then create it again with the right answers\./);
+    assert.deepEqual(out.offers, ['failure-change', 'failure-delete-server']);
+    assert.match(out.text, /This server stays: enter the key again, or another one, and send it\./);
     await deleteFromFailure(page);
     if (ok) {
       await startAgain(page, {timeoutMs: 5000});

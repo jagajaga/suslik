@@ -58,6 +58,13 @@ HEALTH_WAIT = 20 * 60
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
 STEPS = ("certificate", "install", "database", "assistant", "suslik")
+# What the page says (status `notice`) when this server builds images instead of pulling them: a release
+# pins them (images.lock: pulled in a few minutes); a pre-release or a git build has none, and an image whose
+# pull fails is built too. Building the stack on a 4 GB server took 27 minutes (cloud e2e, 2026-12-07).
+NOTICE_NO_LOCK = ("This release has no prebuilt images, so your server builds them itself: "
+                  "setup takes about 30 minutes instead of 10.")
+NOTICE_FALLBACK = ("Some of this release's prebuilt images could not be downloaded, so your server builds them "
+                   "itself: setup takes longer than usual.")
 # The compose profiles a set-up server runs (scripts/stack: MODULES suslik, its public name, the
 # graph's embedder); services without a profile always run.
 SETUP_PROFILES = ("suslik", "public", "embedder")
@@ -108,6 +115,12 @@ KEY_CHECKS = {
                    lambda k: {"Authorization": "Bearer " + k}),
 }
 KEY_TRIES = 6
+
+
+def key_refused(name: str) -> str:
+    """What the page (and the terminal) says for a key the provider refused: in words, with what to do; the HTTP
+    status stays in the log ("checking the ... API key: HTTP 401")."""
+    return f"{name} did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
 KEY_RETRY = 10
 
 
@@ -330,8 +343,8 @@ def _default_chown(path: str, uid: int, gid: int) -> None:
 class Owned:
     """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
     root; the status container runs as an unprivileged user and must read and replace these files."""
-    WRITERS = ("mark", "fail", "set_action", "finish", "save_answers", "take_answers", "take_keys", "take_retry",
-               "take_signin_code", "consume_if_due")
+    WRITERS = ("mark", "fail", "set_action", "set_notice", "finish", "save_answers", "take_answers", "take_keys",
+               "take_retry", "take_signin_code", "consume_if_due")
 
     def __init__(self, setup, own):
         self._setup, self._own = setup, own
@@ -356,7 +369,7 @@ class Boot:
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
                  prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
-                 spawn=None, model_http=None):
+                 spawn=None, model_http=None, cloud_server: bool | None = None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -391,6 +404,10 @@ class Boot:
         self.keys: dict[str, str] | None = None      # the "More features" keys, once asked for (memory only)
         self.owner: dict | None = None
         self.step = ""
+        # A server the setup page made (setup.sh passes SUSLIK_CLOUD_SERVER=1 from its cloud-init): until its
+        # status server has a certificate, nothing can tell the page that setup stopped, so a failure then
+        # switches it off and the page reads that from the provider (the cloud-init does the same for setup.sh).
+        self.cloud_server = os.environ.get("SUSLIK_CLOUD_SERVER") == "1" if cloud_server is None else cloud_server
         self.stack = os.path.join(root, "scripts", "stack")
         self.own_state()
 
@@ -677,10 +694,14 @@ class Boot:
             if images_lock.applies(lock, settings):
                 self._fetch_locked(lock)
             else:
-                self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
-                             "getting the images")
-                if settings.get("IMAGE_SOURCE", "build") == "build":
+                building = settings.get("IMAGE_SOURCE", "build") == "build"
+                if building:
+                    self._log("images: no images.lock for these settings: building every image on this server")
+                    self.setup.set_notice(NOTICE_NO_LOCK)
+                self.command([self.stack, "pull" if not building else "build"], "getting the images")
+                if building:
                     self._build_app_images()
+            self.setup.set_notice(None)
             self._stop_boot()
             write("yes")
             self.command([install, "--answers", answers_path], "starting the stack")
@@ -718,6 +739,7 @@ class Boot:
             self._log(text)
             if "FALLBACK" in text:
                 print(f"setup: {text}", flush=True)      # the journal too: a server that built is slower
+                self.setup.set_notice(NOTICE_FALLBACK)  # and the page, before the build starts
         try:
             built = images_lock.fetch(lock, self.root, self.stack, self.run, log, clock=self.clock)
         except RuntimeError as e:
@@ -748,7 +770,8 @@ class Boot:
             return {}
         if listing[:1] in ([401], [403]):
             # the provider already refused the key: say so now, not after the images are built
-            self.no_model = f"the {check[1]} API key was refused (HTTP {listing[0]}): check it and enter it again"
+            self._log(f"the {check[1]} model listing: HTTP {listing[0]}")
+            self.no_model = key_refused(check[1])
         return chosen or {}
 
     def database(self) -> None:
@@ -788,7 +811,7 @@ class Boot:
                     raise KeyRefused(self.no_model)
                 return
             if status in (401, 403):
-                raise KeyRefused(f"the {name} API key was refused (HTTP {status}): check it and enter it again")
+                raise KeyRefused(key_refused(name))
             if attempt + 1 < KEY_TRIES:
                 self.sleep(KEY_RETRY)
         self._log(f"could not check the {name} API key ({f'HTTP {status}' if status else 'no answer'}); going on")
@@ -898,6 +921,9 @@ class Boot:
                 # page again, from the install (R17). The status says so, and the page asks for new ones.
                 ask_again = self.answers_rejected or isinstance(e, (SigninRefused, KeyRefused))
                 self._fail(name, e, ask_again)
+                if name == "certificate" and self.cloud_server and not self.external:
+                    self._switch_off()
+                    return
                 if not self._wait_for_retry():
                     return
                 if ask_again:
@@ -908,6 +934,14 @@ class Boot:
                 continue
             self.setup.mark(name, "done")
             i += 1
+
+    def _switch_off(self) -> None:
+        """A cloud server whose certificate step failed: the page cannot reach its status (no certificate), and
+        is told by the provider that the server is off. The failure stays in the state directory and the journal."""
+        print("setup: the secure address failed before the setup page could be told; switching this server off "
+              "(the page shows it). Log: journalctl -u suslik-setup", flush=True)
+        self._log("certificate failed on a cloud server: switching it off so the page can say so")
+        self.run(["systemctl", "poweroff"])
 
     def _wait_for_retry(self) -> bool:
         deadline = self.clock() + RETRY_WAIT

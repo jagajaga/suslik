@@ -84,7 +84,7 @@ function fakeConnector (st = baseState()) {
     if (l) {
       if (opts.method === 'GET') return st.logins[l[1]] ? json(200, st.logins[l[1]]) : json(404, { error: 'no sign-in ran', code: 'no_login' });
       if (l[1] === 'bot' && body.token !== BOT) return json(400, { error: 'A bot token looks like 123456789:AAE…', code: 'bad_request' });
-      if (l[1] === 'whatsapp' && !l[2]) return json(400, { error: 'Add your backup\'s 64-digit key first', code: 'needs_keys', needs: ['WHATSAPP_DECRYPTION_KEY'], secret: 'x' });
+      if (l[1] === 'whatsapp' && !l[2]) return json(400, { error: 'Add your backup\'s 64-character key first', code: 'needs_keys', needs: ['WHATSAPP_DECRYPTION_KEY'], secret: 'x' });
       return json(200, st.logins[l[1]] || { id: l[1], state: 'starting', message: 'Starting…', at: 5 });
     }
     const more = p.match(/^\/v1\/more\/([a-z-]+)$/);
@@ -267,8 +267,8 @@ test('sign-ins carry only their own fields, and answers only documented ones', a
   r = await call('POST', '/api/v1/connect/bot/login', { token: 'nope' });
   assert.equal(r.statusCode, 400);
   assert.match(r.json().error, /bot token/);
-  r = await call('POST', '/api/v1/connect/whatsapp/login', { email: 'ann@gmail.com', numbers: '15550100199' });
-  assert.deepEqual(r.json(), { error: "Add your backup's 64-digit key first", code: 'needs_keys', needs: ['WHATSAPP_DECRYPTION_KEY'] });
+  r = await call('POST', '/api/v1/connect/whatsapp/login', { email: 'ann@example.com', numbers: '15550100199' });
+  assert.deepEqual(r.json(), { error: "Add your backup's 64-character key first", code: 'needs_keys', needs: ['WHATSAPP_DECRYPTION_KEY'] });
   r = await call('POST', '/api/v1/connect/google/login', { label: 'home', redirectUri: 7 });
   assert.equal(r.statusCode, 400);
   assert.equal((await call('POST', '/api/v1/connect/meetings/login', {})).statusCode, 404);

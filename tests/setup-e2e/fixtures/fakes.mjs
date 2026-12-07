@@ -69,7 +69,7 @@ function closer(server) {
 export function refusedKeyFailure(answers, key) {
   const line = answers.split('\n').find((l) => l.includes(key)) ?? '';
   const name = line.startsWith('OPENAI_API_KEY=') ? 'OpenAI' : 'Anthropic';
-  return {step: 'install', message: `the ${name} API key was refused (HTTP 401): check it and enter it again`,
+  return {step: 'install', message: `${name} did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.`,
     log_tail: `checking the ${name} API key: HTTP 401`, retry: 'answers'};
 }
 

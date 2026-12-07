@@ -106,17 +106,21 @@ test('allChecks runs every check and names each failure', async () => {
 const answersOf = (fakes) => {
   // the servers the page made (the Linux VM is the harness's own)
   const cloud = fakes.hetzner.state.created.filter((s) => s.labels?.suslik === 'setup').map((s) => s.user_data ?? '');
-  const linux = fakes.servers.map((s) => s.state.answers).filter((a) => a !== null);
-  return {cloud, linux};
+  // the failure scenario's cloud server gets its answers from the page too, once refused: the invalid key again
+  const posted = fakes.servers.map((s) => s.state.answers).filter((a) => a !== null);
+  const linux = posted.filter((a) => !a.includes('ANTHROPIC_API_KEY=sk-ant-e2e-invalid-key-'));
+  const resent = posted.filter((a) => a.includes('ANTHROPIC_API_KEY=sk-ant-e2e-invalid-key-'));
+  return {cloud, linux, resent};
 };
 for (const [name, want, other] of [['openai', 'OPENAI_API_KEY=sk-e2e-dry-openai-', 'ANTHROPIC_API_KEY='], ['anthropic', 'ANTHROPIC_API_KEY=sk-ant-e2e-dry-key-', 'OPENAI_API_KEY=']]) {
   test(`E2E_AI_PROVIDER=${name}: every server is set up with ${AI_PROVIDERS[name].choice} and only its key`, {skip, timeout: 120_000}, async () => {
     const {code, log, fakes} = await dry([], {env: {E2E_AI_PROVIDER: name}});
     assert.equal(code, 0, log);
     assert.match(log, new RegExp(`AI ${AI_PROVIDERS[name].choice}`));
-    const {cloud, linux} = answersOf(fakes);
+    const {cloud, linux, resent} = answersOf(fakes);
     assert.equal(cloud.length, 2, 'the cloud and the failure scenario each made one server');
     assert.equal(linux.length, 1, 'the Linux server got its answers from the page');
+    assert.equal(resent.length, 1, 'the refused cloud server got the key sent again, on the same server');
     const failure = cloud.filter((u) => u.includes('ANTHROPIC_API_KEY=sk-ant-e2e-invalid-key-'));
     assert.equal(failure.length, 1, 'the failure scenario sets up with the invalid Anthropic key');
     for (const text of [...cloud.filter((u) => !failure.includes(u)), ...linux]) {
@@ -307,7 +311,8 @@ test('a dry run screenshots every state, and no screenshot shows a registered se
   };
   assert.deepEqual(fixed('cloud', 'server-created', 'done'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'done', 'pairing-landing']);
   assert.deepEqual(fixed('linux', 'linux-server', 'done'), ['start', 'ai-and-you', 'linux-command', 'linux-server', 'done', 'pairing-landing']);
-  assert.deepEqual(fixed('cloud-failure', 'server-created', 'failure'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'failure-server-deleted', 'start-again']);
+  // the refused cloud server takes the key again (answers-again), refuses it again, then is deleted
+  assert.deepEqual(fixed('cloud-failure', 'server-created', 'failure-server-deleted'), ['start', 'cloud-token', 'cloud-ready', 'server-created', 'failure', 'answers-again', 'failure-server-deleted', 'start-again']);
   // the recovery: the panel, the AI step again with the new key typed (masked), then done
   const refused = labels('linux-key-refused').filter((l) => !l.startsWith('progress-'));
   assert.deepEqual(refused, ['start', 'ai-and-you', 'linux-command', 'linux-server', 'failure', 'answers-again', 'done', 'pairing-landing']);
@@ -642,7 +647,7 @@ for (const [name, want] of [['openai', 'OPENAI_API_KEY=sk-e2e-dry-openai-'], ['a
     const r = summary.scenarios['linux-key-refused'];
     assert.equal(r.status, 'pass');
     for (const n of ['change-answers', 'await-outcome-again', 'pair-devices', 'owner-login']) assert.ok(n in r.steps, n);
-    assert.match(log, /\[linux-key-refused\] failure panel: step at install: the Anthropic API key was refused/);
+    assert.match(log, /\[linux-key-refused\] failure panel: step at install: Anthropic did not accept this API key/);
     const [server] = fakes.servers;
     assert.equal(server.state.retries, 1);
     assert.equal(server.state.answersPosted.length, 2);

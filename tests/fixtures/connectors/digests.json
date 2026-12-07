@@ -18,5 +18,20 @@
       "transform": "def transform(fetched, ctx):\n    return [{\"name\": \"Météo\", \"body\": \"ok\", \"when\": \"2026-11-26\", \"key\": \"k\"}]\n",
       "digest": "5946c21df4a6f7383a1cf09235c9a0fe13fc24c0392f60eddaa056d4751fcfd2"
     }
+  ],
+  "my-slack-backup.json": [
+    {
+      "transform": null,
+      "digest": "39fa7b91b53a16c3b8ac03bb1f148d743b2e2a3767b7ada278a67e0d76471b9f"
+    },
+    {
+      "transform": null,
+      "files": {
+        "addon.py": "def run(ctx):\n    ctx.did(\"Saved 0 notes, café.\")\n",
+        "addon_test.py": "def test_a(ctx):\n    assert ctx.params == {}  # é ü\n",
+        "samples/slack.json": "[{\"channel\": \"général\", \"messages\": []}]\n"
+      },
+      "digest": "626c343d0ab707ed000eeffd2d35c1af1e7c4d1bf664c4ec4ee22309d6256c59"
+    }
   ]
 }

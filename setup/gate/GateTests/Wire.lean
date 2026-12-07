@@ -78,7 +78,7 @@ def everyItem : List Item :=
   , .serverKnown b!"4711" b!"suslik-ab12" b!"203.0.113.7", .serverKnown [] [] []
   , .providerError 4 0 [], .providerError 11 502 b!"bad", .status 200 statusRunning, .deleted
   , .invalid b!"event", .ignored b!"no server", .answersAccepted, .posted 10 200
-  , .cloudInit b!"#cloud-config\n", .cloudInit [] ]
+  , .cloudInit b!"#cloud-config\n", .cloudInit [], .serverStopped ]
 
 #guard (decodeOutput (encodeOutput everyItem)).map encodeOutput = some (encodeOutput everyItem)
 #guard (decodeOutput (encodeOutput [])).map List.length = some 0
@@ -88,7 +88,9 @@ def everyItem : List Item :=
 #guard decodeOutput (encodeOutput [.tokenOk] ++ [0]) |>.isNone
 #guard decodeOutput [1, 0, 0, 0, 3, 1] |>.isNone
 #guard decodeOutput [1, 0, 0, 0, 12] |>.isNone
-#guard decodeOutput [1, 0, 0, 0, 14] |>.isNone
+#guard decodeOutput [1, 0, 0, 0, 15] |>.isNone
+#guard encodeOutput [.serverStopped] = [1, 0, 0, 0, 14]
+#guard (decodeOutput [1, 0, 0, 0, 14]).map encodeOutput = some [1, 0, 0, 0, 14]
 #guard encodeOutput [.cloudInit b!"ab"] = [1, 0, 0, 0, 12, 2, 0, 0, 0, 97, 98]
 
 /-! ## `stepBytes` -/

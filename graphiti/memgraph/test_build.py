@@ -321,6 +321,99 @@ def graphiti_builds_the_memgraph_driver():
     assert "default_driver(uri, user, password)" in inspect.getsource(Graphiti.__init__)
 
 
+MCP_SRC = "/app/mcp/src"
+
+
+@case
+def the_mcp_server_hands_graphiti_no_client_for_the_claude_subscription():
+    """graphiti-mcp's own factory does not know claude-subscription: it raises, the server logs it and gives Graphiti
+    no LLM client, which is what makes the patched default (the subscription) take over."""
+    sys.path.insert(0, MCP_SRC)
+    from config.schema import LLMConfig as McpLLMConfig
+    from services.factories import LLMClientFactory
+    try:
+        LLMClientFactory.create(McpLLMConfig(provider="claude-subscription", model="claude-haiku-5-5"))
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised
+
+
+@case
+def a_graphiti_without_a_client_extracts_on_the_subscription_when_told():
+    """GRAPH_MCP_LLM_PROVIDER=claude-subscription: Graphiti(uri, user, password) takes its LLM client from the feeders'
+    subscription_llm.graphiti_llm (here a stand-in file in SUBSCRIPTION_LLM_DIR; the real one is mounted at /feeder)."""
+    import tempfile
+    from graphiti_core import Graphiti
+    from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "subscription_cap.py"), "w") as f:
+        f.write("class CapPaused(Exception):\n    pass\n")
+    with open(os.path.join(d, "subscription_llm.py"), "w") as f:
+        f.write("import subscription_cap\n"
+                "from graphiti_core.llm_client.anthropic_client import AnthropicClient\n"
+                "from graphiti_core.llm_client.config import LLMConfig\n"
+                "def graphiti_llm(env, model):\n"
+                "    c = AnthropicClient(config=LLMConfig(api_key='unused', model=model))\n"
+                "    c.on_subscription = True\n"
+                "    cap = type('Cap', (), {'cfg': type('Cfg', (), {'share_cap': 0.2, 'hard_stop': 0.95})()})()\n"
+                "    return c, cap\n")
+    saved = {k: os.environ.get(k) for k in ("GRAPH_MCP_LLM_PROVIDER", "GRAPH_MCP_LLM_MODEL", "SUBSCRIPTION_LLM_DIR")}
+    os.environ.update(GRAPH_MCP_LLM_PROVIDER="claude-subscription", GRAPH_MCP_LLM_MODEL="claude-haiku-5-5",
+                      SUBSCRIPTION_LLM_DIR=d)
+    try:
+        async def build():
+            g = Graphiti("bolt://localhost:1", "u", "p")
+            await asyncio.sleep(0)
+            return g
+        g = asyncio.run(build())
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        sys.modules.pop("subscription_cap", None), sys.modules.pop("subscription_llm", None)
+    assert isinstance(g.llm_client, AnthropicClient) and getattr(g.llm_client, "on_subscription", False)
+    assert g.llm_client.model == "claude-haiku-5-5"
+
+
+@case
+def the_mcp_queue_keeps_each_save_on_disk_until_it_is_in_the_graph():
+    """The server's own QueueService, patched: an episode is in the spool when add_episode returns, the upstream
+    worker hands it to graphiti, and its file goes once saved."""
+    import pathlib
+    import tempfile
+    sys.path.insert(0, MCP_SRC)
+    from graphiti_core.nodes import EpisodeType
+    from services.queue_service import QueueService
+    assert QueueService.__module__ == "graphiti_memgraph.pending", QueueService.__module__
+
+    spool = pathlib.Path(tempfile.mkdtemp()) / "pending"
+    os.environ["GRAPH_MCP_PENDING_DIR"] = str(spool)
+    saved = []
+
+    class Graph:
+        async def add_episode(self, **kw):
+            saved.append(kw)
+
+    async def go():
+        q = QueueService()
+        await q.initialize(Graph())
+        await q.add_episode(group_id="main", name="n", content="Alex moved to Porto", source_description="chat",
+                            episode_type=EpisodeType.message, entity_types=None, uuid=None)
+        on_disk = len(list(spool.glob("*.json")))
+        for _ in range(100):
+            if saved and not list(spool.glob("*.json")):
+                break
+            await asyncio.sleep(0.01)
+        return on_disk
+    try:
+        on_disk = asyncio.run(go())
+    finally:
+        os.environ.pop("GRAPH_MCP_PENDING_DIR", None)
+    assert on_disk == 1 and len(saved) == 1 and saved[0]["source"] is EpisodeType.message, (on_disk, saved)
+    assert not list(spool.glob("*.json"))
+
+
 if __name__ == "__main__":
     if FAILS:
         print("FAILED:", FAILS)

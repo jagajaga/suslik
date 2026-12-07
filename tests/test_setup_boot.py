@@ -234,6 +234,51 @@ def test_no_certificate_in_ten_minutes_fails_the_step(tmp_path):
     assert w.t[0] - 1_000_000 >= 600
 
 
+def test_a_cloud_server_whose_certificate_fails_switches_itself_off(tmp_path):
+    """Without a certificate the page cannot read the status: a server the setup page made switches off,
+    and the page reads that from the provider (the cloud-init does the same when setup.sh fails)."""
+    w = World(tmp_path, cloud=CLOUD_ANSWERS, names=())
+    w.boot.cloud_server = True
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["failed"]["step"] == "certificate"
+    assert w.fake.calls[-1] == ["systemctl", "poweroff"]
+    # it does not sit out the day a retry may take
+    assert w.t[0] - 1_000_000 < 700
+    assert w.setup.status(0)["steps"][4]["state"] == "pending"
+
+
+def test_only_a_cloud_server_and_only_the_certificate_step_switch_off(tmp_path):
+    # a machine of the owner's own waits for "run the command again" / Try again
+    w = World(tmp_path / "own", cloud=CLOUD_ANSWERS, names=())
+    assert w.boot.cloud_server is False
+    w.on_sleep = [lambda: None] * 200 + [lambda: w.setup.request_retry()]
+    w.boot.run_from("certificate")
+    assert ["systemctl", "poweroff"] not in w.fake.calls
+    # a cloud server whose install fails reports it on the page (its status server is up): no switch-off
+    w = World(tmp_path / "cloud", cloud=CLOUD_ANSWERS)
+    w.boot.cloud_server = True
+    w.fake.rules.append((lambda argv: "--answers" in " ".join(argv), (2, "install: bad answer")))
+    real_sleep = w.sleep
+    def bounded(sec):
+        real_sleep(sec)
+        if w.t[0] - 1_000_000 > 3 * 60:
+            raise RuntimeError("stop")
+    w.boot.sleep = bounded
+    with pytest.raises(RuntimeError, match="stop"):
+        w.boot.run_from("certificate")
+    assert w.setup.status(0)["failed"]["step"] == "install"
+    assert ["systemctl", "poweroff"] not in w.fake.calls
+
+
+def test_the_boot_driver_reads_the_cloud_flag_from_its_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "1")
+    assert World(tmp_path / "a", cloud=CLOUD_ANSWERS).boot.cloud_server is True
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "")
+    assert World(tmp_path / "b", cloud=CLOUD_ANSWERS).boot.cloud_server is False
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "yes")
+    assert World(tmp_path / "c", cloud=CLOUD_ANSWERS).boot.cloud_server is False
+
+
 def test_linux_path_waits_for_answers(tmp_path):
     w = World(tmp_path)
     seen = []
@@ -803,7 +848,8 @@ def test_a_refused_key_fails_the_assistant_step_without_showing_it(tmp_path, ref
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "assistant"
-    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert st["failed"]["message"] == "Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
+    assert f"HTTP {refused}" in st["failed"]["log_tail"]
     assert st["failed"]["retry"] == "answers"                       # the page asks for another key
     assert f"checking the Anthropic API key: HTTP {refused}" in st["failed"]["log_tail"]
     assert ANTHROPIC not in json.dumps(st)
@@ -910,7 +956,8 @@ def test_a_key_the_model_listing_refuses_fails_the_install_before_anything_is_bu
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is False and st["failed"]["step"] == "install"
-    assert st["failed"]["message"] == f"The Anthropic API key was refused (HTTP {refused}): check it and enter it again"
+    assert st["failed"]["message"] == "Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again."
+    assert f"HTTP {refused}" in st["failed"]["log_tail"]
     assert st["failed"]["retry"] == "answers"
     assert ANTHROPIC not in json.dumps(st)
     assert w.fake.index("install", "--answers") == -1 and w.fake.index("build") == -1 and w.key_checks == []
@@ -1047,6 +1094,53 @@ def test_without_images_lock_the_stack_is_built_as_before(tmp_path):
     w.boot.install()
     assert "IMAGE_SOURCE" not in w.answers_seen[0]
     assert w.fake.index("stack", "build") >= 0 and not [c for c in w.fake.calls if c[:2] == ["docker", "pull"]]
+
+
+def _notice_at(w, pred):
+    """The page's notice (status `notice`) at each call `pred` picks, in order."""
+    seen = []
+    def look(argv):
+        if pred(argv):
+            seen.append(w.setup.status(0)["notice"])
+        return None
+    w.fake.rules.insert(0, (lambda a: True, look))
+    return seen
+
+
+def test_a_release_that_pulls_its_images_says_nothing_about_building(tmp_path):
+    w, root = _release_world(tmp_path)
+    seen = _notice_at(w, lambda a: a[:2] == ["docker", "pull"] or "--answers" in a)
+    w.boot.install()
+    assert seen and set(seen) == {None}
+    assert w.setup.status(0)["notice"] is None
+
+
+def test_without_images_lock_the_page_is_told_before_the_build_that_it_takes_longer(tmp_path):
+    w, root = _release_world(tmp_path, lock=False)
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
+    w.boot.install()
+    assert seen and set(seen) == {sb.NOTICE_NO_LOCK}
+    assert "about 30 minutes" in sb.NOTICE_NO_LOCK
+    # gone once the images are there: the stack starts
+    assert w.setup.status(0)["notice"] is None
+    assert "images: no images.lock for these settings: building every image on this server" in (w.private / "logs" / "install.log").read_text()
+
+
+def test_a_pull_that_falls_back_to_building_tells_the_page_before_the_build(tmp_path):
+    w, root = _release_world(tmp_path)
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
+                            (1, "Error response from daemon: unauthorized")))
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
+    w.boot.install()
+    assert seen == [sb.NOTICE_FALLBACK]
+    assert w.setup.status(0)["notice"] is None
+
+
+def test_the_answers_that_pull_by_tag_build_nothing_and_say_nothing(tmp_path):
+    w, root = _release_world(tmp_path, lock=False, answers=ANSWERS + "IMAGE_SOURCE=pull\n")
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and a[1:2] == ["pull"])
+    w.boot.install()
+    assert seen == [None]
 
 
 def test_a_server_that_builds_also_builds_what_the_apps_switch_on(tmp_path):

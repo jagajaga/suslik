@@ -190,6 +190,10 @@
         "help": {"$ref": "#/$defs/text"}
       }
     },
+    "addon": {"x-hosted": true, "x-custom": true,
+      "description": "The owner's own add-on (docs/modules/connectors.md \"Add-ons\"): Suslik's readers fetch its inputs, its addon.py runs in the sandbox (or a reviewed recipe of the checkout runs instead), Suslik's writers put its outputs where it says, on its schedule.",
+      "$ref": "#/$defs/addon"
+    },
     "backup": {"x-catalog": true, "x-platform": true,
       "description": "Catalog only (the owner's own are always backed up: state/ and out/): what of the extension's data is backed up and how to make it consistent (§9.2). A description that keeps nothing says why in none.",
       "type": "object", "additionalProperties": false,
@@ -324,7 +328,7 @@
   },
   "$defs": {
     "facet": {"description": "The things an extension can do (§3); each is a top-level field of the same name, except destination (kind destination) and the facets x-facets maps an older kind to.",
-              "type": "string", "enum": ["fetch", "adapter", "runs", "service", "tools", "upload", "memory", "backup", "channel", "skill", "network", "destination"]},
+              "type": "string", "enum": ["fetch", "adapter", "runs", "service", "tools", "upload", "memory", "backup", "channel", "skill", "network", "destination", "addon"]},
     "authKind": {"description": "Sign-in kinds (§4.3): auth[].kind.",
                  "type": "string", "enum": ["none", "keys", "token", "form", "oauth2", "device-link", "embedded-web"]},
     "state": {"description": "The states every extension's row is in (§4.7).",
@@ -549,6 +553,52 @@
         "when": {"$ref": "#/$defs/template"},
         "key": {"$ref": "#/$defs/template"},
         "body": {"$ref": "#/$defs/template"}
+      }
+    },
+    "addonFolder": {"type": "string", "x-form": "a folder name: letters, digits, spaces, _ or -, up to 40, starting with a letter or digit",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$"},
+    "addon": {
+      "type": "object", "additionalProperties": false, "required": ["schedule", "outputs"],
+      "properties": {
+        "schedule": {"description": "Exactly one of at (every day at HH:MM in the owner's time zone; with on, only on those weekdays), every (30m to 7d) or after (a recipe only: after the nightly backup).",
+                     "type": "object", "additionalProperties": false,
+                     "properties": {
+                       "at": {"type": "string", "x-form": "a time of day such as 03:00", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+                       "on": {"type": "array", "minItems": 1, "maxItems": 7, "x-identifiers": true,
+                              "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}},
+                       "every": {"type": "string", "x-form": "an interval such as 30m, 6h or 1d", "pattern": "^[0-9]{1,4}[mhd]$"},
+                       "after": {"type": "string", "enum": ["backup"]}
+                     }},
+        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only).",
+                   "type": "array", "maxItems": 4,
+                   "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
+                             "properties": {
+                               "slack": {"type": "object", "additionalProperties": false, "required": ["workspaces"],
+                                         "properties": {
+                                           "workspaces": {"type": "array", "minItems": 1, "maxItems": 8, "x-identifiers": true,
+                                                          "items": {"type": "string", "x-form": "a linked workspace's label", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"}},
+                                           "days": {"type": "integer", "minimum": 1, "maximum": 365}
+                                         }},
+                               "vault": {"type": "object", "additionalProperties": false, "required": ["folder"],
+                                         "properties": {"folder": {"$ref": "#/$defs/addonFolder"}}}
+                             }}},
+        "outputs": {"description": "Where Suslik writes what it made, each by a writer of the checkout: vault (notes in its own folder under Add-ons/ in the vault; nothing the owner edited is replaced, nothing deleted), message (up to 3 short messages a run to the owner), backupCopy (the backup-copy recipe only).",
+                    "type": "array", "minItems": 1, "maxItems": 2,
+                    "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
+                              "properties": {
+                                "vault": {"type": "object", "additionalProperties": false, "required": ["folder"],
+                                          "properties": {"folder": {"$ref": "#/$defs/addonFolder"}}},
+                                "message": {"type": "object", "additionalProperties": false, "properties": {}},
+                                "backupCopy": {"type": "object", "additionalProperties": false, "properties": {}}
+                              }}},
+        "params": {"description": "Values its code reads (ctx.params), shown on the approval sheet.",
+                   "type": "object", "maxProperties": 12, "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+                   "additionalProperties": {"oneOf": [{"type": "string", "maxLength": 200}, {"type": "integer"}]}},
+        "recipe": {"description": "A reviewed recipe of the checkout (connectors/recipes/) runs this add-on, instead of code of its own.",
+                   "type": "string", "enum": ["backup-copy"]},
+        "with": {"description": "The recipe's values.", "type": "object", "maxProperties": 8,
+                 "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+                 "additionalProperties": {"type": "string", "maxLength": 200}}
       }
     },
     "fact": {

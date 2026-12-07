@@ -493,7 +493,8 @@ function setupPosts(context) {
 
 // A failure the server says needs new answers: the refused key (setup_boot.py KeyRefused, the page's
 // failed.retry "answers"). Its panel offers no bare "Try again", which would only wait.
-const KEY_REFUSED = /\b(anthropic|openai) api key was refused\b/i;
+// scripts/setup_boot.py key_refused (an older server said "the … API key was refused (HTTP 401)")
+const KEY_REFUSED = /\b(anthropic|openai) (api key was refused|did not accept this api key)\b/i;
 
 const scenarioLinux = (X, ctx) => linuxPath(X, ctx, {refused: false});
 
@@ -559,7 +560,7 @@ async function linuxPath(X, {step, log, shot}, {refused}) {
       await shot(page, outcome === 'done' ? 'done-with-invalid-key' : 'failure');
       if (outcome === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished with an invalid Anthropic key: it half-works silently');
       log(`failure panel: ${outcome.kind || 'step'} at ${outcome.failedStep || 'no step'}: ${outcome.message}`);
-      if (!/\banthropic api key was refused\b/i.test(outcome.text)) throw new ScenarioFailed('failure-names-key', `the failure panel does not say the Anthropic API key was refused: ${outcome.message}`);
+      if (!/\banthropic (api key was refused|did not accept this api key)\b/i.test(outcome.text)) throw new ScenarioFailed('failure-names-key', `the failure panel does not say the Anthropic API key was refused: ${outcome.message}`);
       if (outcome.offers.includes('failure-retry')) throw new ScenarioFailed('no-bare-retry', 'the refused key\'s panel offers "Try again", which would only wait for answers');
       if (!outcome.offers.includes('failure-change')) throw new ScenarioFailed('change-answers', `the refused key's panel offers no "Change answers" (it offers ${outcome.offers.join(', ') || 'nothing'})`);
       await step('change-answers', () => changeAnswers(page, X.answers.linux, X.secrets, {shot: (l) => shot(page, l)}));
@@ -611,7 +612,7 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
   const {refusedKeyFailure} = X.dry ? await import('../fixtures/fakes.mjs') : {};
   const server = X.dry
     // what the real server says (scripts/setup_boot.py, stack/setup/status.py): a retry asks for answers
-    ? await startServerFake(X, {graph: 'on', failed: X.knobs.failureReachesDone ? null : {...refusedKeyFailure(`ANTHROPIC_API_KEY=${INVALID_ANTHROPIC_KEY}`, INVALID_ANTHROPIC_KEY), ...X.knobs.cloudFailure}})
+    ? await startServerFake(X, {graph: 'on', refuseKeys: [INVALID_ANTHROPIC_KEY], failed: X.knobs.failureReachesDone ? null : {...refusedKeyFailure(`ANTHROPIC_API_KEY=${INVALID_ANTHROPIC_KEY}`, INVALID_ANTHROPIC_KEY), ...X.knobs.cloudFailure}})
     : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations} = opened;
@@ -638,11 +639,18 @@ async function scenarioCloudFailure(X, {step, log, shot}) {
     if (!X.dry) for (const line of await probeServer(address).catch(() => ['probe: failed'])) log(line);
     throw new ScenarioFailed('failure-panel', `the failure panel has no step or no log tail: ${outcome.message}`);
   }
-  // The refused key: the server took its answers with the create, and a retry would only ask for them
-  // again, so the panel offers no "Try again" and says to delete the server and make it again.
+  // The refused key: a bare retry would only ask for the answers again, so the panel offers no "Try again";
+  // it offers "Change answers", whose new answers go to the same server (no new server), and Delete.
+  // Sent again with the same invalid key, the same server refuses it again: one create, no second server.
   if (KEY_REFUSED.test(outcome.text)) {
     if (outcome.offers.includes('failure-retry')) throw new ScenarioFailed('no-bare-retry', 'the refused key\'s panel offers "Try again", which would only wait for answers');
-    if (!/delete this server, then create it again/i.test(outcome.text)) throw new ScenarioFailed('failure-hint', 'the refused key\'s panel does not say to delete the server and create it again');
+    if (!outcome.offers.includes('failure-change')) throw new ScenarioFailed('change-answers', `the refused key's panel offers no "Change answers" (it offers ${outcome.offers.join(', ') || 'nothing'})`);
+    if (!/this server stays/i.test(outcome.text)) throw new ScenarioFailed('failure-hint', 'the refused key\'s panel does not say the server stays and takes a new key');
+    await abortable(step('change-answers', () => changeAnswers(page, invalid, X.secrets, {shot: (l) => shot(page, l)})), labelled);
+    const again = await abortable(step('await-outcome-again', () => awaitOutcome(page, {timeoutMs: X.timeoutMs, log, onChange, ...(X.dry ? {pollMs: 50} : {})})), labelled);
+    if (again === 'done') throw new ScenarioFailed('reached-done-with-invalid-key', 'setup finished after the invalid key was sent again');
+    if (!KEY_REFUSED.test(again.text)) throw new ScenarioFailed('refused-again', `the same server did not refuse the key sent again: ${again.message}`);
+    log(`sent again to the same server, refused again: ${again.message}`);
   } else {
     log(`not the refused key (${outcome.kind || 'step'}): "Try again" is ${outcome.offers.includes('failure-retry') ? '' : 'not '}offered`);
   }

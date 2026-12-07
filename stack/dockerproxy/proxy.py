@@ -76,7 +76,9 @@ SANDBOX_NANO_CPUS_MAX = 500_000_000
 SANDBOX_PIDS_MAX = 64
 # What a connector's own directory may put in the sandbox: leaf name -> (path in the container, read-only?).
 SANDBOX_OWN_BINDS = {"definition.json": ("/def/connector.json", True), "transform.py": ("/def/transform.py", True),
-                     "state": ("/state", False), "out": ("/out", False)}
+                     "state": ("/state", False), "out": ("/out", False),
+                     # an add-on's inputs: written only by the trusted side, fresh for each run (scripts/addons.py)
+                     "in": ("/in", True)}
 SANDBOX_ENGINE_TARGET = "/app/connectors/"
 # A catalog connector's Python modules (its adapter and what that imports), copied by the orchestrator beside the
 # definition: any `<name>.py` of its own directory, read-only, at /def/<name>.py.

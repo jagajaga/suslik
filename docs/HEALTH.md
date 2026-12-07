@@ -55,6 +55,7 @@ when the module is in `MODULES`.
 | `update:stale` | the update check has not refreshed its status in 3 days | warn |
 | `patches:drift` | the checkout is not a public commit plus its declared changes: a tracked file edited, a local commit, or an untracked file no change declares (`scripts/patches.py check`; docs/UPDATES.md "Your own changes") | critical |
 | `patches:waiting` | a declared change does not fit the next release (it conflicts, or its tests fail there): the update waits until the owner chooses in Settings ▸ Updates | warn |
+| `addon:<id>` | one of your add-ons that is on failed its last run (with its reason), or has not run for twice its interval (26 h for a daily one, two weeks for a weekly one) | warn |
 | `selfadmin:stuck`, `selfadmin:locked` | a self-administration request has waited more than 5 min unread (the service is not running); it is locked (summary only). Only when `SELFADMIN=on` ([SELF_ADMIN.md](SELF_ADMIN.md)) | warn / summary only |
 
 ## Silencing

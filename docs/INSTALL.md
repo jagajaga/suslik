@@ -13,7 +13,7 @@ Risks: [SECURITY.md](SECURITY.md).
 | Software | Docker 24+ with the Compose v2.20+ plugin, Python 3.9+, git, bash |
 | User | the user with id 1000 (the first user on most systems) in the `docker` group, or root. The assistant's container works as user 1000 and must own its files; as root the installer hands the checkout and the data directories to that user |
 | Telegram (optional) | a bot token: message @BotFather, `/newbot`, copy the token. Without one you use the Suslik apps only |
-| Model | one of: a paid API key from Anthropic or OpenAI (billed by use), or a Claude Pro or Max subscription (sign in from the setup page). On the subscription the assistant and the memory import run on it; a few extras need an API key: what the assistant saves to memory while you chat (an optional OpenAI key), and, with an Anthropic key, the proactive jobs' written briefs (without it they send plain facts) and the people panel's nickname suggestions. The knowledge graph needs about 3.8 GB of memory (a 4 GB machine) for its embedder, which runs on this machine (the README says which key does what) |
+| Model | one of: a paid API key from Anthropic or OpenAI (billed by use), or a Claude Pro or Max subscription (sign in from the setup page). On the subscription the assistant and graph memory run on it: what the assistant saves while you chat and the memory import, under one share of the week. An optional OpenAI key moves those chat saves to OpenAI (a few cents; they then take nothing from the week and never wait for its reset) and adds chat pictures. With an Anthropic key you also get the proactive jobs' written briefs (without it they send plain facts) and the people panel's nickname suggestions. The knowledge graph needs about 3.8 GB of memory (a 4 GB machine) for its embedder, which runs on this machine (the README says which key does what) |
 
 ```
 git clone <repository> suslik && cd suslik
@@ -126,6 +126,41 @@ that name to paste into the page:
 ```
 SUSLIK_PUBLIC_NAME=myhome-203-0-113-7.sslip.io
 ```
+
+### A server the setup page creates at Hetzner or DigitalOcean
+
+The page creates the server with a cloud-init that writes your answers to `/etc/suslik/answers.env`
+and runs the release's `setup.sh` (checked against its SHA-256) with `SUSLIK_CLOUD_SERVER=1`. On such a
+server, and only there, `setup.sh` also:
+
+- turns ssh password logins off (`ssh_pwauth: false` in the cloud-init, and
+  `/etc/ssh/sshd_config.d/00-suslik.conf`: `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+  `PermitRootLogin prohibit-password`), then checks with `sshd -T` that sshd reads them so. Hetzner sets a
+  root password for a server made without an ssh key; it no longer opens ssh;
+- switches on a firewall (`ufw`): nothing comes in but ssh (22) and HTTPS (80 and 443, the only ports the
+  stack publishes).
+
+Until the setup status server has its HTTPS certificate, nothing on the server can tell the page how setup
+is going. When something fails before that (downloading `setup.sh` or its check, installing Docker,
+fetching Suslik, the hardening above, or getting the certificate), the server switches itself off. The page
+asks the provider about the server while it waits, sees that it is off, and says so within about a minute,
+with **Try again** (delete this server and create a new one with the same answers) and **Delete server**.
+After five minutes without an answer it lists the usual causes. A setup that fails later (the install, the
+assistant) is reported by the server itself, with its log.
+
+#### Getting into a cloud server
+
+There is no ssh key on a server the page creates, so the way in is the provider's web console:
+
+- **Hetzner**: Cloud Console ▸ your project ▸ the server ▸ **Rescue** ▸ **Reset root password** (it shows a
+  new password once), then **Console** (the `>_` button at the top) and log in as `root` with it.
+- **DigitalOcean**: the droplet ▸ **Access** ▸ **Reset root password** (sent by email), then
+  **Launch Recovery Console** and log in as `root` with it.
+
+A server that switched itself off must be switched on first (**Power** in either console); its cloud-init
+does not run again. The setup log is `/var/log/cloud-init-output.log`, then `journalctl -u suslik-setup`,
+and what failed is in `/var/lib/suslik-setup/fail.message`. To use ssh, add your public key to
+`/root/.ssh/authorized_keys` from the console: key logins stay on.
 
 ### Updating a server made by the setup page
 
@@ -251,7 +286,7 @@ result in the scheduler, or that it has not run yet.
 | `media` | [modules/media.md](modules/media.md) | add the module, move `KEY-BACKUP.txt` off the server, `./install doctor media` |
 | `gmail`, `calendar` | [modules/google.md](modules/google.md) | create a Google OAuth client (published, redirect `http://localhost:8765/`), then `./install module login calendar --account personal` |
 | `telegram` | [modules/telegram.md](modules/telegram.md) | `./install module login telegram` (QR code), media module comes with it. **Experimental**: the sign-in and the export need a real account |
-| `whatsapp` | [modules/whatsapp.md](modules/whatsapp.md) | 64-digit-key backup, `./install secret WHATSAPP_DECRYPTION_KEY`, `./install module login whatsapp`. **Experimental**: the download needs a real backup |
+| `whatsapp` | [modules/whatsapp.md](modules/whatsapp.md) | 64-character-key backup, `./install secret WHATSAPP_DECRYPTION_KEY`, `./install module login whatsapp`. **Experimental**: the download needs a real backup |
 | `people`, `proactive` | [modules/people.md](modules/people.md), [modules/proactive.md](modules/proactive.md) | nothing to set up; useful once data is imported |
 | `tailnet` | [modules/tailnet.md](modules/tailnet.md) | `./install module login tailnet` |
 | `backup` | [modules/backup.md](modules/backup.md) | `./install module login backup` (the rclone remote), `BACKUP_REMOTE`, add the module, store the password elsewhere |
@@ -332,7 +367,7 @@ And, each from synthetic data, run by the scheduler through the socket proxy:
 |---|---|---|
 | `backup` | the nightly job with a directory as the target: the graph snapshotted online without a restart, SQLite online copies, an encrypted repository, the restore test finding the live graph counts in the restored snapshot, a second night, a killed run recorded as failed by `backup-recover` | [modules/backup.md](modules/backup.md) |
 | `telegram` | from an export in the export tool's format: the note, the photo through its signed link, ciphertext in the store, nothing but notes in the vault. The job without a session fails and says why | [modules/telegram.md](modules/telegram.md) |
-| `whatsapp` | from a backup encrypted with a 64-digit key given through `./install secret`: decryption, the daily increment merged, media through signed links, the vault. The job without a Google sign-in fails and says why | [modules/whatsapp.md](modules/whatsapp.md) |
+| `whatsapp` | from a backup encrypted with a 64-character key given through `./install secret`: decryption, the daily increment merged, media through signed links, the vault. The job without a Google sign-in fails and says why | [modules/whatsapp.md](modules/whatsapp.md) |
 
 **Not proven by it:**
 

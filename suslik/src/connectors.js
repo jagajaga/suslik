@@ -12,15 +12,19 @@
 //   - the assistant (bot-only listener): propose, read a proposal's state, list ids and titles. It has no route to
 //     approve, turn on or delete, and never sees a secret or what a connector fetched.
 // A pasted token goes through once to the connector's vault: not logged, kept or answered back.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConnectError, MORE_ID, PROPOSAL_ID, shapeConnector, shapeSummary, text } from './connect.js';
+import { ConnectError, MORE_ID, PROPOSAL_ID, shapeAddonSheet, shapeConnector, shapeSummary, text } from './connect.js';
 import { InvalidDefinition, loadDefinition } from './connector-def.js';
 import { messagePage } from './pair-page.js';
 import { Limiter } from './secrets.js';
 
 const DEFINITION_MAX = 64 * 1024;       // the connector service's own limits (connectors_registry.py)
 const TRANSFORM_MAX = 16 * 1024;
+const FILES_MAX = 320 * 1024;           // an add-on's files together: addon.py and its tests (32 KB each), its samples (256 KB)
+const FILE_NAME = /^(addon\.py|addon_test\.py|samples\/(slack|vault)\.json)$/;
+export const PROPOSAL_BODY = 512 * 1024;
 const TOKEN_MAX = 4096;
 const SLOW_MS = 120_000;                // the connector checks a new definition from both sides
 const KEEP_RECORDS = 100;
@@ -46,6 +50,18 @@ export function checkProposal (body) {
   const transform = b.transform === undefined || b.transform === null || b.transform === '' ? null : b.transform;
   if (transform !== null && typeof transform !== 'string') throw new ConnectError(400, 'bad_request', 'transform is the script\'s text');
   if (transform !== null && Buffer.byteLength(transform) > TRANSFORM_MAX) throw new ConnectError(413, 'too_large', `The script is over ${TRANSFORM_MAX / 1024} KB.`);
+  // an add-on's own files (docs/modules/connectors.md "Add-ons"): names and sizes here, everything else by the connector
+  let files = null;
+  if (b.files !== undefined && b.files !== null) {
+    if (typeof b.files !== 'object' || Array.isArray(b.files)) throw new ConnectError(400, 'bad_request', 'files is an object of file names and their text');
+    let size = 0;
+    for (const [k, v] of Object.entries(b.files)) {
+      if (!FILE_NAME.test(k) || typeof v !== 'string') throw new ConnectError(400, 'bad_request', `${text(k, 60)} is not a file an add-on has`);
+      size += Buffer.byteLength(v);
+    }
+    if (size > FILES_MAX) throw new ConnectError(413, 'too_large', `The add-on's files are over ${FILES_MAX / 1024} KB together.`);
+    if (Object.keys(b.files).length) files = b.files;
+  }
   let defn;
   try {
     defn = loadDefinition(textDef, { custom: true });
@@ -56,8 +72,9 @@ export function checkProposal (body) {
   const reasons = [];
   if (defn.transform && !transform) reasons.push('transform is true, but no script came with the definition.');
   if (transform && !defn.transform) reasons.push('A script came with the definition, which does not say transform: true.');
+  if (files && !defn.addon) reasons.push('Only an add-on comes with files.');
   if (reasons.length) throw invalid(reasons);
-  return { text: textDef, transform, defn };
+  return { text: textDef, transform, defn, files };
 }
 
 const CLOSE = 'You can close this page and go back to Suslik.';
@@ -110,17 +127,17 @@ export class Connectors {
 
   /** Validate and keep a proposal; { id, digest }. `by`: "assistant" or "owner". */
   async propose (body, by) {
-    const { text: definition, transform, defn } = checkProposal(body);
+    const { text: definition, transform, defn, files } = checkProposal(body);
     if (by === 'assistant') {
       const [n, w] = ASSISTANT_LIMIT;
       const wait = this.limiter.take('propose:assistant', n, w);
       if (wait) throw new ConnectError(429, 'rate_limited', 'Too many proposals this hour; ask the owner before sending more', { retryAfterSec: Math.ceil(wait / 1000) });
     }
-    const r = await this.client.call('POST', '/v1/connectors/proposals', { definition, transform, by }, { timeoutMs: SLOW_MS });
+    const r = await this.client.call('POST', '/v1/connectors/proposals', { definition, transform, by, ...(files ? { files } : {}) }, { timeoutMs: SLOW_MS });
     if (!PROPOSAL_ID.test(String(r.id)) || !/^[a-f0-9]{64}$/.test(String(r.digest))) throw new ConnectError(502, 'connector_error', 'The connector gave no usable answer');
     this.remember({ id: r.id, connector: defn.id, digest: r.digest, at: Math.floor(this.now() / 1000), by });
     this.log(`connectors: proposal ${r.id} from ${by}`);
-    return { id: String(r.id), digest: String(r.digest), title: text(defn.title, 80), connector: defn.id };
+    return { id: String(r.id), digest: String(r.digest), title: text(defn.title, 80), connector: defn.id, addon: !!defn.addon };
   }
 
   /** The approval sheet's detail: the summary is the connector service's, built from the definition. */
@@ -129,7 +146,28 @@ export class Connectors {
     return {
       id: String(r.id), digest: String(r.digest), title: text(r.title, 80), summary: shapeSummary(r.summary),
       definition: r.definition ?? null, transform: typeof r.transform === 'string' ? r.transform : null,
+      ...(r.addon ? { addon: shapeAddonSheet(r.addon) } : {}),
     };
+  }
+
+  /** The add-ons' messages waiting on the connector service, handed over once: each becomes an Inbox item of its own. */
+  async addonMessages () {
+    const r = await this.client.call('POST', '/v1/connectors/addon-messages', {});
+    return (Array.isArray(r.messages) ? r.messages : []).filter((m) => m && MORE_ID.test(String(m.id)) && typeof m.body === 'string')
+      .map((m) => ({ id: String(m.id), title: text(m.title, 60), body: text(m.body, 4000), at: Number(m.at) || 0 }));
+  }
+
+  /** Every minute: each add-on message as an Inbox item "From your add-on <title>" (never into a chat the assistant reads). */
+  async deliverAddonMessages () {
+    if (!this.enabled || !this.notify) return 0;
+    const got = await this.addonMessages();
+    for (const m of got) {
+      await this.notify(1, {
+        title: `From your add-on ${m.title}`, body: m.body, kind: 'addon', priority: 'normal',
+        target: 'suslik://settings/connections', dedupeKey: `addon-message:${m.id}:${m.at}:${crypto.createHash('sha256').update(m.body).digest('hex').slice(0, 12)}`,
+      }).catch((e) => this.log(`connectors: an add-on message could not be shown: ${e.message}`));
+    }
+    return got.length;
   }
 
   async reject (id) {
@@ -145,7 +183,16 @@ export class Connectors {
   async proposalState (id) {
     const pid = Connectors.pid(id);
     try {
-      await this.client.call('GET', `/v1/connectors/proposals/${pid}`);
+      const r = await this.client.call('GET', `/v1/connectors/proposals/${pid}`);
+      const proof = r?.addon?.proof;
+      if (proof && typeof proof === 'object') {
+        // the assistant's own tests and trial: whether they passed and, if not, the first failure, so it can fix it
+        const t = proof.tests || {};
+        const d = proof.dryRun || {};
+        const state = proof.state === 'passed' ? 'waiting' : proof.state === 'failed' ? 'failed' : 'checking';
+        return { id: pid, state, ...(state === 'failed' ? { why: text(t.failure || d.why || 'The trial on the samples failed.', 400) } : {}),
+          tests: { passed: Number(t.passed) || 0, failed: Number(t.failed) || 0 } };
+      }
       return { id: pid, state: 'waiting' };
     } catch (e) {
       if (!(e instanceof ConnectError) || e.status !== 404) throw e;
@@ -258,7 +305,7 @@ export function registerConnectors (api, connectors) {
   api.put('/api/v1/connect/more/:id', { bodyLimit: 4 * 1024 }, run((req) => connectors.set(req.params.id, req.body)));
   api.post('/api/v1/connect/more/:id/token', { bodyLimit: 16 * 1024 }, run((req) => connectors.token(req.params.id, req.body)));
   api.get('/api/v1/connect/proposals/:id', run((req) => connectors.proposal(req.params.id)));
-  api.post('/api/v1/connect/proposals', { bodyLimit: 256 * 1024 }, run(async (req) => {
+  api.post('/api/v1/connect/proposals', { bodyLimit: PROPOSAL_BODY }, run(async (req) => {
     const { id, digest, title } = await connectors.propose(req.body, 'owner');
     return { id, digest, title };
   }));
@@ -303,14 +350,17 @@ export function registerBotConnectors (app, connectors, post) {
     if (!connectors?.enabled) throw new ConnectError(501, 'not_enabled', 'Connectors are not set up on this server');
     return fn();
   };
-  app.post('/internal/connectors/proposals', { bodyLimit: 256 * 1024 }, (req) => gate(async () => {
-    const { id, title } = await connectors.propose(req.body, 'assistant');
+  app.post('/internal/connectors/proposals', { bodyLimit: PROPOSAL_BODY }, (req) => gate(async () => {
+    const { id, title, addon } = await connectors.propose(req.body, 'assistant');
     const note = typeof req.body?.note === 'string' ? text(req.body.note, 300) : '';
     // the Inbox text is this server's own words plus the title; the assistant's note is shown as a note, never as the summary
+    const what = addon
+      ? 'The assistant made an add-on for you. Open it to see exactly what it reads, what it writes where, when it runs, what it can reach, and how its trial went.'
+      : 'The assistant proposed a connector. Open it to see exactly what it would fetch, from where, and what it would need from you.';
     try {
       await post({
-        title: `Approve the ${title} connector?`, kind: 'security', priority: 'normal',
-        body: `The assistant proposed a connector. Open it to see exactly what it would fetch, from where, and what it would need from you.${note ? `\n\nThe assistant says: ${note}` : ''}`,
+        title: `Approve the ${title} ${addon ? 'add-on' : 'connector'}?`, kind: 'security', priority: 'normal',
+        body: `${what}${note ? `\n\nThe assistant says: ${note}` : ''}`,
         target: `suslik://connector-proposal/${id}`, dedupeKey: `connector-proposal:${id}`,
       });
     } catch (e) {
@@ -318,7 +368,7 @@ export function registerBotConnectors (app, connectors, post) {
       await connectors.reject(id).catch(() => {});
       throw e;
     }
-    return { id, state: 'waiting' };
+    return { id, state: addon ? 'checking' : 'waiting' };
   }));
   app.get('/internal/connectors/proposals/:id', (req) => gate(() => connectors.proposalState(req.params.id)));
   app.get('/internal/connectors', (req) => gate(() => connectors.brief()));

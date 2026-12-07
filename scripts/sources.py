@@ -656,7 +656,7 @@ def whatsapp_home(s) -> Path:
 
 
 def whatsapp_backup(s, cache: dict) -> dict:
-    """The phone backups the last import saw (their date; whether one needs its 64-digit key) and the newest message."""
+    """The phone backups the last import saw (their date; whether one needs its 64-character key) and the newest message."""
     home = whatsapp_home(s)
     out: dict = {"phones": [], "newest": ""}
     logs = sorted(glob.glob(str(home / "daily-*.log")))
@@ -668,7 +668,7 @@ def whatsapp_backup(s, cache: dict) -> dict:
         block = text                      # one file per day: that day's run
         dates = {m.group(1): m.group(2)[:10] for m in re.finditer(r"Backup: (\d{6,15}) \((\d{4}-\d{2}-\d{2})", block)}
         need = set()
-        for m in re.finditer(r"64-digit backup key for: ([\d ]+)", block):
+        for m in re.finditer(r"64-(?:digit|character) backup key for: ([\d ]+)", block):
             need |= set(m.group(1).split())
         for num in sorted(set(dates) | need):
             out["phones"].append({"phone": "…" + num[-4:], "backupDate": dates.get(num, ""), "needsKey": num in need})
@@ -784,6 +784,8 @@ def other_folders(source: str) -> dict[str, str]:
     for f in instance_settings.rules("own_chat").get("vault_dirs") or []:
         if isinstance(f, str) and f.strip("/ "):
             out.setdefault(f.strip("/ "), "assistant")
+    if source != "addons":
+        out.setdefault("Add-ons", "addons")     # what his add-ons write (scripts/addons.py): never his own writing
     return out
 
 

@@ -228,7 +228,7 @@ modules_whatsapp() {
   setting WHATSAPP_NUMBERS "$n"
   add_module whatsapp
   key="$(inside sh -c 'head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n"')"
-  if sh_in "printf '%s\n' '$key' | ./install secret WHATSAPP_DECRYPTION_KEY" >/dev/null 2>&1; then ok "the 64-digit key through ./install secret"; else bad "./install secret WHATSAPP_DECRYPTION_KEY"; fi
+  if sh_in "printf '%s\n' '$key' | ./install secret WHATSAPP_DECRYPTION_KEY" >/dev/null 2>&1; then ok "the 64-character key through ./install secret"; else bad "./install secret WHATSAPP_DECRYPTION_KEY"; fi
   check "the key is in the importer's own secrets file and in no other service's" \
     sh_in "grep -q '^WHATSAPP_DECRYPTION_KEY=' state/secrets/whatsapp.env && [ \"\$(grep -l WHATSAPP state/secrets/*.env)\" = state/secrets/whatsapp.env ] && [ \"\$(stat -c %a state/secrets/whatsapp.env)\" = 600 ]"
   seed "whatsapp --wa $wa --number $n --today $today"
@@ -250,4 +250,94 @@ modules_whatsapp() {
   check "its log says what is missing" sh_in "grep -q 'no master token' $wa/daily-*.log"
   # doctor exits 1 here (that is the point); read its output, not its status (pipefail)
   if grep -q 'install module login whatsapp' <<<"$(sh_in "./install doctor whatsapp" 2>&1 || true)"; then ok "doctor whatsapp says the Google sign-in is missing"; else bad "doctor whatsapp did not point at the sign-in"; fi
+}
+
+# cx METHOD PATH [JSON]: the connector service's answer, asked from inside its own container with its bearer (the way the
+# Suslik server asks it). Prints the JSON; never the bearer.
+cx() { sh_in "docker exec -i mybot-suslik-connect-1 python3 -c '
+import json, os, sys, urllib.request
+sys.path.insert(0, \"scripts\")
+import connector
+tok = open(connector.token_file()).read().strip()
+body = sys.argv[3].encode() if len(sys.argv) > 3 else None
+req = urllib.request.Request(\"http://127.0.0.1:8001\" + sys.argv[2], data=body, method=sys.argv[1],
+                             headers={\"authorization\": \"Bearer \" + tok, \"content-type\": \"application/json\"})
+try:
+    print(urllib.request.urlopen(req, timeout=180).read().decode())
+except urllib.error.HTTPError as e:
+    print(e.read().decode()); sys.exit(1)
+' $1 '$2' ${3:+'$3'}"; }
+
+modules_addons() {
+  local pid digest got run note
+  say "== 16. add-ons: a chat message becomes a Slack backup in the vault (the model stub, a fake Slack) =="
+  setting SLACK_API_ROOT "http://$NET.1:8099/slack/api"
+  setting EXEC_MODE full                       # the stub's exec call runs without a person to approve it in Telegram
+  add_module suslik
+  for _ in $(seq 1 60); do sh_in "scripts/stack ps --format '{{.Service}} {{.Health}}' | grep -qx 'suslik-connect healthy'" && break; sleep 5; done
+  check "the connector service is up" sh_in "scripts/stack ps --format '{{.Service}} {{.Health}}' | grep -qx 'suslik-connect healthy'"
+  # what Connections ▸ Slack leaves behind for a linked workspace, and the folder the assistant writes the add-on in
+  sh_in "d=$DATA/home/.local/state/suslik/slack && mkdir -p \$d && printf 'xoxp-e2e-fake-token\n' > \$d/demo.token && chmod 600 \$d/demo.token && chown -R 1000:1000 \$d"
+  sh_in "docker exec mybot-openclaw-gateway-1 rm -rf /tmp/e2e-addon-slack && docker cp connectors/examples/addons/slack-backup mybot-openclaw-gateway-1:/tmp/e2e-addon-slack && docker exec -u 0 mybot-openclaw-gateway-1 chown -R node /tmp/e2e-addon-slack" >/dev/null
+
+  # the owner asks in chat; the model (stub) answers with the skill's command, the assistant runs it
+  inside curl -fsS -X POST -H 'Content-Type: application/json' \
+    -d "{\"from_id\": $OWNER_ID, \"text\": \"Please back up all the text in my Slack every day\"}" "$MOCK/_inject" >/dev/null
+  pid=""
+  for _ in $(seq 1 60); do
+    pid="$(cx GET /v1/connectors 2>/dev/null | python3 -c 'import json,sys; print(next((p["id"] for p in json.load(sys.stdin).get("proposals", []) if p.get("kind") == "addon"), ""))' 2>/dev/null || true)"
+    [ -n "$pid" ] && break; sleep 5
+  done
+  if [ -n "$pid" ]; then ok "a chat message made an add-on proposal (the assistant ran the add-ons skill)"; else
+    bad "no proposal came from the chat message"
+    calls | python3 -c 'import json,sys; [print("        llm:", c["params"]) for c in json.load(sys.stdin) if c["kind"] == "llm"][-3:]' || true
+    # go on with the same skill run by hand, so the rest of the path is still checked
+    sh_in "docker exec mybot-openclaw-gateway-1 python3 /home/node/.openclaw/skills/addons/addons.py propose --dir /tmp/e2e-addon-slack" || true
+    pid="$(cx GET /v1/connectors | python3 -c 'import json,sys; print(next((p["id"] for p in json.load(sys.stdin).get("proposals", []) if p.get("kind") == "addon"), ""))')"
+  fi
+  check "the owner's Inbox got the approval item (the server's log names a new security item)" \
+    sh_in "docker logs mybot-suslik-gateway-1 2>&1 | grep -q 'inbox: new .* kind=security .*with target'"
+
+  # the proof: its own tests and a trial on the samples, in a real sandbox with no network
+  got=""
+  for _ in $(seq 1 60); do
+    got="$(cx GET "/v1/connectors/proposals/$pid" | python3 -c 'import json,sys; p=(json.load(sys.stdin).get("addon") or {}).get("proof") or {}; print(p.get("state",""), (p.get("tests") or {}).get("passed",0), (p.get("dryRun") or {}).get("count",0))')"
+    case "$got" in checking*|"") sleep 5 ;; *) break ;; esac
+  done
+  [ "${got%% *}" = passed ] && ok "its tests and the trial passed in the sandbox ($got)" || bad "proof: $got"
+  digest="$(cx GET "/v1/connectors/proposals/$pid" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
+  # approval: the connector's route that the signed connector.approve ends in (the device signature is the apps' tests')
+  if cx POST "/v1/connectors/$pid/approve" "{\"digest\": \"$digest\"}" >/dev/null; then ok "approved"; else bad "approve"; fi
+  run=""
+  for _ in $(seq 1 60); do
+    run="$(sh_in "cat $DATA/home/.local/state/suslik/connectors/my-slack-backup/addon-run.json 2>/dev/null" || true)"
+    [ -n "$run" ] && break; sleep 5
+  done
+  local day before; day="$(inside date -u -d @$(( $(inside date -u +%s) - 86400 )) +%F)"; before="$(inside date -u -d @$(( $(inside date -u +%s) - 172800 )) +%F)"
+  note="$VAULT/Add-ons/Slack/Demo Team/general/$day.md"
+  check "the first run wrote one note per channel per day into Add-ons/Slack" \
+    sh_in "grep -q '\*\*$day 09:15 · Alex Example\*\*' '$note' && test -f '$VAULT/Add-ons/Slack/Demo Team/boats/$before.md'"
+  echo "$run" | grep -q 'Saved 4 Slack messages from 3 channels' && ok "its row says what it did: Saved 4 Slack messages from 3 channels." \
+    || bad "first run: $(echo "$run" | head -c 300)"
+  check "the reader called Slack's read methods only" sh_in "curl -fsS $MOCK/_calls | python3 -c '
+import json,sys
+m={c[\"method\"] for c in json.load(sys.stdin) if c[\"kind\"]==\"slack\"}
+sys.exit(0 if m and m <= {\"auth.test\",\"conversations.list\",\"conversations.history\",\"conversations.replies\",\"users.info\"} else 1)'"
+  check "the add-on's code never had the Slack token (not in its folder, its inputs or its notes)" \
+    sh_in "! grep -rq 'xoxp-e2e-fake-token' $DATA/home/.local/state/suslik/connectors/my-slack-backup $VAULT/Add-ons"
+  cx GET /v1/connectors | python3 -c '
+import json,sys
+row=next(c for c in json.load(sys.stdin)["connectors"] if c["id"]=="my-slack-backup")
+a=row["addon"]; assert a["lastRun"]["ok"] and a["nextRun"] and a["schedule"]=="Every day at 03:00", a
+print("        row:", row["state"], "|", row["detail"], "| next", a["nextRun"])' && ok "the row shows what it did, its last and its next run" || bad "the row has no add-on block"
+
+  # incremental: one more message, one more run, only that day's note changes
+  inside curl -fsS -X POST -H 'Content-Type: application/json' -d '{"channel": "C1", "text": "One more thing."}' "$MOCK/_slack" >/dev/null
+  if sched "python3 scripts/connectors_run.py run my-slack-backup" >/dev/null; then ok "a second run"; else bad "second run"; fi
+  check "the second run added the new message to that day's note" sh_in "grep -q 'One more thing.' '$note'"
+  check "and said so: one channel" sh_in "grep -q 'from 1 channel' $DATA/home/.local/state/suslik/connectors/my-slack-backup/addon-run.json"
+
+  # paused: nothing runs, and it is still listed
+  cx PUT /v1/connectors/my-slack-backup '{"on": false}' >/dev/null && ok "paused" || bad "pause"
+  check "a paused add-on is not run by the scheduler's tick" sh_in "docker exec mybot-scheduler-1 python3 scripts/connectors_run.py tick | grep -qv 'my-slack-backup: ok'"
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { PROGRESS_KEYS_RETRY_MS, progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
+import { PROGRESS_KEYS_RETRY_MS, PROGRESS_LATE_CAUSES, progressStopped, PROGRESS_LATE_MS, PROGRESS_TEXT, progressInputFromNote, progressModel, renderProgress, PROGRESS_SIGNIN } from '../src/progress.js';
 
 const MIN = 60000;
 const T0 = 1_800_000_000_000;
@@ -48,7 +48,7 @@ test('unreachable for 20 minutes fails with delete offer', () => {
   assert.equal(m.failure.message, 'The server has not answered for 20 minutes.');
   assert.equal(m.failure.serverName, 'suslik-203-0-113-7');
   assert.equal(m.failure.consoleUrl, 'https://console.hetzner.cloud/');
-  assert.deepEqual(m.failure.actions, ['delete', 'keep']);
+  assert.deepEqual(m.failure.actions, ['again', 'delete', 'keep']);
   assert.equal(m.pollEveryMs, 0);
   const d = progressModel(progressModel(null, { type: 'start', mode: 'cloud', provider: 'digitalocean' }, T0), server, T0);
   assert.equal(progressModel(d, { type: 'tick' }, T0 + 21 * MIN).failure.consoleUrl, 'https://cloud.digitalocean.com/droplets');
@@ -337,6 +337,25 @@ test('an unsafe sign-in url is dropped; user_code shows with a copy button', () 
   assert.equal(v.ids()['signin-user-code'], undefined);
 });
 
+// The Claude sign-in sat under the progress as a bare link and a box: it now has a heading, says setup waits
+// for it, and says what opens, what to click and what to paste, in three steps.
+test('the Claude sign-in is a titled box with three plain steps around the link and the paste box', () => {
+  const v = fakeView('cloud');
+  v.st({ kind: 'sign-in', url: 'https://claude.ai/oauth/authorize?code=true', user_code: null, needs_code: true });
+  const ids = v.ids();
+  const box = ids['signin-box'];
+  assert.ok(box);
+  assert.equal(box.children[0].textContent, 'Sign in with your Claude account');
+  assert.deepEqual(ids['signin-steps'].children.map((li) => li.textContent), PROGRESS_SIGNIN.pasteSteps);
+  assert.equal(PROGRESS_SIGNIN.pasteSteps.length, 3);
+  const order = box.children.map((c) => c.attrs['data-testid'] ?? c.tag);
+  assert.ok(order.indexOf('signin-steps') < order.indexOf('signin-url'));
+  assert.ok(ids['signin-paste'] && ids['signin-send']);
+  assert.match(PROGRESS_SIGNIN.pasteSteps.join(' '), /new tab.*Authorize.*Copy all of it.*Come back to this tab, paste/);
+  v.st({ kind: 'sign-in', url: 'https://claude.ai/x', user_code: 'WXYZ-1234', needs_code: false });
+  assert.deepEqual(v.ids()['signin-steps'].children.map((li) => li.textContent), PROGRESS_SIGNIN.codeSteps);
+});
+
 test('the linux answers action sends once per appearance, shows progress and an error', () => {
   const v = fakeView('linux');
   v.st({ kind: 'answers' });
@@ -512,23 +531,24 @@ test('the silent-server panel carries failure-step and failure-log (fake DOM)', 
 // asks the person for new ones instead of offering "Try again" (which waited forever on "Sending your answers…").
 const KEY_REFUSED = { step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key', retry: 'answers' };
 
-test('a failure whose retry asks for the answers: change them on Linux, delete and make again on a cloud', () => {
+test('a failure whose retry asks for the answers: change them, on Linux and on a cloud server', () => {
   const l = progressModel(progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0),
     status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED }), T0 + MIN);
   assert.equal(l.failure.message, 'The Anthropic API key was refused (HTTP 401): check it and enter it again');
   assert.deepEqual(l.failure.actions, ['answers']);
   assert.equal(l.failure.hint, null);
+  // a cloud server keeps going too: new answers go to it (no new server); deleting it stays possible
   const c = progressModel(progressModel(start(), server, T0), status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED }), T0 + MIN);
-  assert.deepEqual(c.failure.actions, ['delete', 'keep']);
-  assert.match(c.failure.hint, /^Delete this server, then create it again/);
+  assert.deepEqual(c.failure.actions, ['answers', 'delete']);
+  assert.equal(c.failure.hint, 'This server stays: enter the key again, or another one, and send it. Or delete the server and start over.');
   const plain = { ...KEY_REFUSED, retry: undefined };
   assert.deepEqual(progressModel(l, status({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: plain }), T0 + 2 * MIN).failure.actions, ['retry']);
 });
 
-function failedView(extra = {}) {
+function failedView({ mode = 'linux', ...extra } = {}) {
   const retries = [];
   const changes = [];
-  const v = fakeView('linux', { api: { tick() {}, retry() { retries.push(1); }, deleteServer() {}, sendSigninCode() {}, serverShown() {} },
+  const v = fakeView(mode, { api: { tick() {}, retry() { retries.push(1); }, deleteServer() {}, sendSigninCode() {}, serverShown() {} },
     onChangeAnswers: () => changes.push(1), ...extra });
   const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
   const failedSt = () => v.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: KEY_REFUSED, action: null, done: false, result: null }) });
@@ -556,6 +576,68 @@ test('a refused key: "Change answers", and the fresh gate\'s answers go to the s
   assert.ok(v.ids().texts.includes('Sending your answers…'));
 });
 
+// Cloud: the server took its first answers in its cloud-init. After a refused key the person types a new one,
+// main.js puts it in the same gate (no fresh gate: it holds the provider, for Delete) and calls answersChanged:
+// the retry goes at once, and when the server asks for the answers this gate sends them.
+test('a refused key on a cloud server: new answers go to the same server, after one retry', () => {
+  const v = failedView({ mode: 'cloud' });
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, []);                       // a cloud server's own ask is not answered from its first answers
+  v.failedSt();
+  assert.equal(v.ids()['failure-retry'], undefined);
+  assert.ok(v.ids()['failure-delete-server']);
+  v.ids()['failure-change'].fn();
+  assert.deepEqual(v.changes, [1]);
+  v.failedSt();
+  assert.deepEqual(v.retries, []);                     // nothing until the new answers are in the gate
+  v.view.answersChanged();
+  assert.deepEqual(v.retries, [1]);
+  assert.equal(v.ids().failure, undefined);            // the failure goes at once
+  v.failedSt();                                        // the server has not taken the retry yet
+  assert.equal(v.ids().failure, undefined);
+  v.st({ kind: 'answers' });
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.calls, ['answers']);              // sent once
+  assert.ok(v.ids().texts.includes('Sending your answers…'));
+  v.note({ kind: 'answersAccepted' });
+  v.st(null);
+  v.failedSt();                                        // refused again: change them again
+  v.ids()['failure-change'].fn();
+  v.view.answersChanged();
+  v.st({ kind: 'answers' });
+  assert.deepEqual(v.retries, [1, 1]);
+  assert.deepEqual(v.calls, ['answers', 'answers']);
+});
+
+// The refused key's panel says it in a plain sentence; its log line ("checking the Anthropic API key: HTTP 401")
+// waits under a closed "Details". Any other failure shows its log tail at once.
+test('a refused key keeps its log line under a closed Details; other failures show the log', () => {
+  const v = failedView({ mode: 'cloud' });
+  v.failedSt();
+  const ids = v.ids();
+  const details = ids['failure-details'];
+  assert.ok(details);
+  assert.equal(details.tag, 'details');
+  assert.equal(details.attrs.open, undefined);
+  assert.equal(details.children[0].tag, 'summary');
+  assert.equal(details.children[0].children[0].textContent, 'Details');
+  let inside = false;
+  details.walk((e) => { if (e.attrs['data-testid'] === 'failure-log') inside = true; });
+  assert.ok(inside);
+  const plain = fakeView('cloud');
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  plain.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'compose up failed', log_tail: 'x' }, action: null, done: false, result: null }) });
+  assert.equal(plain.ids()['failure-details'], undefined);
+  assert.ok(plain.ids()['failure-log']);
+});
+
+test('answersChanged does nothing on Linux, where a fresh gate carries the new answers', () => {
+  const v = failedView();
+  v.failedSt();
+  v.view.answersChanged();
+  assert.deepEqual(v.retries, []);
+});
+
 test('a server that asks again for answers this gate already sent says so and offers to change them', () => {
   const v = failedView();
   v.st({ kind: 'answers' });
@@ -572,11 +654,15 @@ test('a server that asks again for answers this gate already sent says so and of
   assert.deepEqual(v.calls, ['answers', 'answers']);
 });
 
-test('a deleted server offers to start again', () => {
+test('a deleted server offers to start again, and nothing spins any more', () => {
   const starts = [];
   const v = fakeView('cloud', { onStartAgain: () => starts.push(1) });
   assert.equal(v.ids()['progress-start-again'], undefined);
+  assert.equal(v.ids()['progress-step-waiting'].attrs['data-state'], 'running');
   v.note({ kind: 'deleted' });
+  const waiting = v.ids()['progress-step-waiting'];
+  assert.notEqual(waiting.attrs['data-state'], 'running');
+  assert.deepEqual(waiting.children.map((c) => c.textContent), ['Waiting for the server to answer', 'stopped']);
   assert.ok(v.ids().texts.includes('Deleted. Nothing more is billed for it.'));
   v.ids()['progress-start-again'].fn();
   assert.deepEqual(starts, [1]);
@@ -631,4 +717,181 @@ test('a step done the second it started (a run of setup.sh again skips it) shows
   const s = (id, started, finished) => ({ id, state: 'done', started, finished });
   m = progressModel(m, status({ steps: [s('boot', at, at), s('docker', at, at), s('fetch', at, at + 37), { id: 'certificate', state: 'running', started: at + 37 }] }), T0 + MIN);
   assert.deepEqual(m.rows.slice(0, 3).map((r) => [r.id, r.elapsed]), [['boot', null], ['docker', null], ['fetch', 37]]);
+});
+
+// ---- a server whose setup stopped before it could answer (the provider says it is off) ----------
+
+test('the provider saying the server is off stops at once, with Try again and Delete server', () => {
+  assert.deepEqual(progressInputFromNote({ kind: 'serverStopped' }), { type: 'stopped' });
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'netError' }, T0 + 40000);
+  m = progressModel(m, { type: 'stopped' }, T0 + 55000);
+  assert.equal(m.failure.kind, 'stopped');
+  assert.equal(m.failure.step, 'stopped');
+  assert.equal(m.failure.message, PROGRESS_TEXT.stoppedEarly);
+  assert.equal(m.failure.hint, PROGRESS_TEXT.stoppedEarlyHint);
+  assert.deepEqual(m.failure.actions, ['again', 'delete']);
+  assert.equal(m.failure.serverName, 'suslik-203-0-113-7');
+  assert.equal(m.failure.consoleUrl, 'https://console.hetzner.cloud/');
+  assert.equal(m.pollEveryMs, 0);
+  assert.match(m.journal.at(-1).text, /switched off/);
+  // frozen: later ticks and statuses change nothing; nor does a second note
+  const again = progressModel(m, { type: 'stopped' }, T0 + 60000);
+  assert.equal(again.journal.length, m.journal.length);
+  assert.equal(progressModel(m, { type: 'tick' }, T0 + 30 * MIN).failure.kind, 'stopped');
+  assert.equal(progressModel(m, status({ steps: steps(['done']) }), T0 + MIN).failure.kind, 'stopped');
+});
+
+test('switched off wins over an earlier silence or refusal, never over done or deleted', () => {
+  let m = progressModel(progressModel(start(), server, T0), { type: 'tick' }, T0 + 20 * MIN);
+  assert.equal(m.failure.kind, 'unanswered');
+  assert.equal(progressModel(m, { type: 'stopped' }, T0 + 21 * MIN).failure.kind, 'stopped');
+  const refused = progressModel(progressModel(start(), server, T0), { type: 'status', http: 403, body: null }, T0 + MIN);
+  assert.equal(progressModel(refused, { type: 'stopped' }, T0 + 2 * MIN).failure.kind, 'stopped');
+  const deleted = progressModel(progressModel(start(), server, T0), { type: 'deleted' }, T0 + MIN);
+  assert.equal(progressModel(deleted, { type: 'stopped' }, T0 + 2 * MIN).failure, null);
+  const done = progressModel(progressModel(start(), server, T0), status({ steps: steps(STEP_IDS.map(() => 'done')), done: true, result: { server_url: 'https://x' } }), T0 + MIN);
+  assert.equal(progressModel(done, { type: 'stopped' }, T0 + 2 * MIN).failure, null);
+  // a Linux server is never looked up at a provider
+  const l = progressModel(progressModel(start('linux'), server, T0), { type: 'stopped' }, T0 + MIN);
+  assert.equal(l.failure, null);
+});
+
+test('after 5 minutes without an answer the page says it is late and why; never before, never once answered', () => {
+  assert.equal(PROGRESS_LATE_MS, 5 * MIN);
+  let m = progressModel(start(), server, T0);
+  m = progressModel(m, { type: 'tick' }, T0 + PROGRESS_LATE_MS - 1);
+  assert.equal(m.late, false);
+  m = progressModel(m, { type: 'tick' }, T0 + PROGRESS_LATE_MS);
+  assert.equal(m.late, true);
+  assert.equal(m.failure, null);
+  m = progressModel(m, status({ steps: steps(['done', 'running']) }), T0 + PROGRESS_LATE_MS + 1000);
+  assert.equal(m.late, false);
+  // a failure replaces it
+  const f = progressModel(progressModel(start(), server, T0), { type: 'tick' }, T0 + 20 * MIN);
+  assert.equal(f.late, false);
+  // "Keep it" waits on quietly
+  const k = progressModel(f, { type: 'keep' }, T0 + 21 * MIN);
+  assert.equal(progressModel(k, { type: 'tick' }, T0 + 40 * MIN).late, false);
+});
+
+test('the late notice lists the causes for the path; the cloud one and the linux one differ', () => {
+  for (const mode of ['cloud', 'linux']) {
+    let t = T0;
+    const v = fakeView(mode, { now: () => t });
+    v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+    assert.equal(v.ids()['progress-late'], undefined);
+    t = T0 + PROGRESS_LATE_MS;
+    v.note({ kind: 'status', status: 0, body: new Uint8Array() });
+    const late = v.ids()['progress-late'];
+    assert.ok(late, mode);
+    const texts = [];
+    late.walk((e) => { if (e.textContent) texts.push(e.textContent); });
+    assert.equal(texts[0], PROGRESS_TEXT.late);
+    assert.deepEqual(texts.slice(1), PROGRESS_LATE_CAUSES[mode]);
+  }
+  assert.notDeepEqual(PROGRESS_LATE_CAUSES.cloud, PROGRESS_LATE_CAUSES.linux);
+});
+
+test('Try again on a switched-off server asks the page to delete and recreate it, and shows the delete', () => {
+  const tries = [];
+  const v = fakeView('cloud', { onTryAgain: () => { tries.push('again'); return true; } });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  v.note({ kind: 'serverStopped' });
+  const ids = v.ids();
+  assert.equal(ids.failure.attrs['data-kind'], 'stopped');
+  assert.equal(ids['failure-step'].textContent, PROGRESS_TEXT.switchedOff);
+  assert.ok(ids.texts.includes(PROGRESS_TEXT.stoppedEarly));
+  assert.ok(ids.texts.includes(PROGRESS_TEXT.stoppedEarlyHint + ' ' + PROGRESS_TEXT.tryAgainHint));
+  assert.ok(ids['failure-delete-server']);
+  assert.equal(ids['failure-retry'], undefined);
+  assert.ok(!ids.texts.includes('Keep it'));
+  ids['failure-again'].fn();
+  assert.deepEqual(tries, ['again']);
+  assert.ok(v.ids().texts.includes(PROGRESS_TEXT.deleting));
+  // nothing was posted to the server, which cannot answer
+  assert.deepEqual(v.calls, []);
+});
+
+test('without a way to recreate (no onTryAgain) the panel offers no Try again and does not promise one', () => {
+  const v = fakeView('cloud');
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  v.note({ kind: 'serverStopped' });
+  assert.equal(v.ids()['failure-again'], undefined);
+  assert.ok(v.ids().texts.includes(PROGRESS_TEXT.stoppedEarlyHint));
+  assert.ok(!v.ids().texts.some((t) => t.includes(PROGRESS_TEXT.tryAgainHint)));
+  assert.ok(v.ids()['failure-delete-server']);
+});
+
+test('a Try again the page refuses (a delete already on its way) does not show a delete', () => {
+  const v = fakeView('cloud', { onTryAgain: () => false });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  v.note({ kind: 'serverStopped' });
+  v.ids()['failure-again'].fn();
+  assert.ok(!v.ids().texts.includes(PROGRESS_TEXT.deleting));
+});
+
+test('the server\'s notice (it builds its images itself) shows while setup runs, and goes with it', () => {
+  const v = fakeView('cloud');
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  const say = (extra) => v.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'running']), failed: null, action: null, done: false, result: null, ...extra }) });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  const NOTE = 'This release has no prebuilt images, so your server builds them itself: setup takes about 30 minutes instead of 10.';
+  say({ notice: NOTE });
+  assert.ok(v.ids().texts.includes(NOTE));
+  say({ notice: null });
+  assert.ok(!v.ids().texts.includes(NOTE));
+  say({ notice: 7 });
+  assert.ok(!v.ids().texts.some((t) => t === '7'));
+  say({ notice: 'x'.repeat(400) });
+  assert.ok(v.ids().texts.includes('x'.repeat(300)));
+  // a failure replaces it
+  say({ notice: NOTE, steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'boom', log_tail: '' } });
+  assert.ok(!v.ids().texts.includes(NOTE));
+});
+
+test('the waiting row stops spinning once the page gave up on the wait, and spins again on Keep it', () => {
+  let m = progressModel(start(), server, T0);
+  assert.equal(row(m, 'waiting').state, 'running');
+  const off = progressModel(m, { type: 'stopped' }, T0 + MIN);
+  assert.deepEqual([row(off, 'waiting').state, row(off, 'waiting').note, row(off, 'waiting').elapsed], ['failed', 'switched off', null]);
+  m = progressModel(m, { type: 'tick' }, T0 + 20 * MIN);
+  assert.deepEqual([row(m, 'waiting').state, row(m, 'waiting').note], ['failed', 'no answer']);
+  m = progressModel(m, { type: 'keep' }, T0 + 21 * MIN);
+  assert.equal(row(m, 'waiting').state, 'running');
+  const refused = progressModel(progressModel(start(), server, T0), { type: 'status', http: 403, body: null }, T0 + MIN);
+  assert.deepEqual([row(refused, 'waiting').state, row(refused, 'waiting').note], ['failed', 'refused the code']);
+  const gone = progressModel(progressModel(start(), server, T0), { type: 'deleted' }, T0 + MIN);
+  assert.deepEqual([row(gone, 'waiting').state, row(gone, 'waiting').note], ['pending', 'stopped']);
+});
+
+test('on a switched-off server the reason and what Try again does come before the server and the console', () => {
+  const v = fakeView('cloud', { onTryAgain: () => true });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  v.note({ kind: 'serverStopped' });
+  const t = v.ids().texts;
+  const why = t.indexOf(PROGRESS_TEXT.stoppedEarlyHint + ' ' + PROGRESS_TEXT.tryAgainHint);
+  assert.ok(t.indexOf(PROGRESS_TEXT.stoppedEarly) < why && why < t.indexOf('Server: suslik-203-0-113-7'));
+});
+
+test('the view says when setup stops and when it goes on again (deps.onStopped)', () => {
+  const seen = [];
+  const v = fakeView('cloud', { onStopped: (x) => seen.push(x), onTryAgain: () => true });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  assert.deepEqual(seen, []);
+  v.note({ kind: 'serverStopped' });
+  assert.deepEqual(seen, [true]);
+  v.note({ kind: 'serverStopped' });
+  assert.deepEqual(seen, [true]);
+  v.note({ kind: 'deleted' });
+  assert.deepEqual(seen, [true]);
+  // a failed step stops setup until Try again
+  const steps2 = [];
+  const w = fakeView('cloud', { onStopped: (x) => steps2.push(x) });
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  w.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: 'x', log_tail: '' }, action: null, done: false, result: null }) });
+  w.ids()['failure-retry'].fn();
+  assert.deepEqual(steps2, [true, false]);
+  assert.equal(progressStopped(null), false);
+  assert.equal(progressStopped({ done: { x: 1 }, failure: { kind: 'step' } }), false);
 });

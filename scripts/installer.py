@@ -293,8 +293,9 @@ def validate_settings(s: dict[str, str]) -> list[str]:
     if s.get("SETUP_PAGE_ORIGIN", "") and not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", s["SETUP_PAGE_ORIGIN"]):
         errors.append("SETUP_PAGE_ORIGIN must be an origin such as https://host (no path)")
     errors += embedding_errors(s)
-    if s.get("GRAPH_MCP_LLM_PROVIDER", "") not in ("", "openai", "anthropic"):
-        errors.append("GRAPH_MCP_LLM_PROVIDER must be openai or anthropic (the graph server's extraction model)")
+    if s.get("GRAPH_MCP_LLM_PROVIDER", "") not in ("", "openai", "anthropic", "claude-subscription"):
+        errors.append("GRAPH_MCP_LLM_PROVIDER must be openai, anthropic or claude-subscription (the graph server's "
+                      "extraction model)")
     tls = s.get("SUSLIK_TLS", "")
     if tls not in ("", "acme", "external"):
         errors.append("SUSLIK_TLS must be acme or external")
@@ -447,9 +448,10 @@ def no_key_note(key: str) -> str:
 
 
 NO_OPENAI_NOTE = no_key_note("OPENAI_API_KEY")
-SUBSCRIPTION_GRAPH_NOTE = ("the memory import reads your chats and mail into the graph on your Claude subscription; "
-                           "what the assistant saves to memory while you chat needs an API key ({key}), and waits "
-                           "for one: ./install secret {key}")
+SUBSCRIPTION_GRAPH_NOTE = ("the memory import reads your chats and mail into the graph on your Claude subscription, "
+                           "but GRAPH_MCP_LLM_PROVIDER has the assistant's own saves to memory extract with {key}, "
+                           "which is not set: they wait for it. ./install secret {key}, or let them run on the "
+                           "subscription too: GRAPH_MCP_LLM_PROVIDER=claude-subscription in config/instance.env")
 # The graph embeds only with the stack's own embedder (embedder/: voyage-4-nano, 1024 dimensions, on the
 # CPU). These settings chose another embedder once; a value left in config/instance.env is refused.
 EMBEDDING_SETTINGS = ("EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS", "EMBEDDING_BASE_URL")
@@ -473,13 +475,14 @@ def embedding_errors(s: dict[str, str]) -> list[str]:
 
 
 # The graph's extraction LLM: graphiti-mcp (GRAPH_MCP_LLM_PROVIDER, graphiti/config.yaml) and the importers
-# (GRAPH_LLM_*). graphiti's Anthropic client takes an API key only: it sends no OAuth beta header and none of
-# the Claude Code system block a subscription token needs, so graphiti-mcp cannot extract on a Claude subscription.
-# The importers can (SUBSCRIPTION_IMPORT, graphiti-feeder/subscription_cap.py).
+# (GRAPH_LLM_*). Both can extract on a Claude subscription (SUBSCRIPTION_IMPORT, SUBSCRIPTION_SERVER): the importers
+# through graphiti-feeder/subscription_llm.py, graphiti-mcp (what the assistant saves while you chat) through the same
+# module (graphiti/memgraph/graphiti_memgraph/subscription.py), all under the one share of the week
+# (graphiti-feeder/subscription_cap.py). Neither needs an API key then.
 GRAPH_ANTHROPIC_MODEL = "claude-haiku-5-5"          # the cheap Claude model, in the pinned OpenClaw catalogue
 GRAPH_OPENAI_MODEL = "gpt-4o-mini"
 GRAPH_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-EXTRACTION_KEY = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+EXTRACTION_KEY = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "claude-subscription": ""}
 EXTRACTION_SETTINGS = {
     "openai": {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": GRAPH_OPENAI_MODEL,
                "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
@@ -493,6 +496,8 @@ EXTRACTION_SETTINGS = {
 # The importers' extraction on a Claude subscription (graphiti-feeder/subscription_llm.py).
 SUBSCRIPTION_IMPORT = {"GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_LLM_MODEL": GRAPH_ANTHROPIC_MODEL,
                        "GRAPH_LLM_BASE_URL": "https://api.anthropic.com"}
+# graphiti-mcp's extraction on a Claude subscription (graphiti/memgraph/graphiti_memgraph/subscription.py).
+SUBSCRIPTION_SERVER = {"GRAPH_MCP_LLM_PROVIDER": "claude-subscription", "GRAPH_MCP_LLM_MODEL": GRAPH_ANTHROPIC_MODEL}
 
 
 def imports_on_subscription(settings: dict[str, str]) -> bool:
@@ -500,14 +505,17 @@ def imports_on_subscription(settings: dict[str, str]) -> bool:
 
 
 def extraction_provider(settings: dict[str, str]) -> str:
-    """Who extracts for graphiti-mcp: anthropic when the settings say so, else OpenAI (the server's default)."""
-    return "anthropic" if settings.get("GRAPH_MCP_LLM_PROVIDER") == "anthropic" else "openai"
+    """Who extracts for graphiti-mcp: anthropic or claude-subscription when the settings say so, else OpenAI (the
+    server's default)."""
+    p = settings.get("GRAPH_MCP_LLM_PROVIDER", "")
+    return p if p in ("anthropic", "claude-subscription") else "openai"
 
 
 def graph_keys(settings: dict[str, str]) -> list[str]:
-    """The secret the graph needs: its extraction LLM's (OpenAI's unless GRAPH_MCP_LLM_PROVIDER=anthropic).
-    The embedder runs on this machine and needs none."""
-    return [EXTRACTION_KEY[extraction_provider(settings)]]
+    """The secret the graph needs: its extraction LLM's (OpenAI's unless GRAPH_MCP_LLM_PROVIDER says otherwise),
+    none on a Claude subscription. The embedder runs on this machine and needs none."""
+    key = EXTRACTION_KEY[extraction_provider(settings)]
+    return [key] if key else []
 
 
 def graph_notes(secrets_set: set[str], settings: dict[str, str], copy: bool) -> list[str]:
@@ -526,9 +534,11 @@ def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str]) 
     has_openai, has_claude = "OPENAI_API_KEY" in secrets_set, "ANTHROPIC_API_KEY" in secrets_set
     if provider == "claude-subscription" and not has_claude:
         # The memory import runs on the subscription, under its share of the week (MEMORY_IMPORT_CAP,
-        # graphiti-feeder/subscription_cap.py). graphiti-mcp (what the assistant saves while chatting) takes an
-        # API key only: OpenAI's when there is one.
-        out = {**EXTRACTION_SETTINGS["openai"], **SUBSCRIPTION_IMPORT}
+        # graphiti-feeder/subscription_cap.py), and so does graphiti-mcp (what the assistant saves while chatting),
+        # unless the owner gave the optional OpenAI key: then those saves use it, never wait for the weekly cap
+        # and take nothing from the week.
+        out = {**EXTRACTION_SETTINGS["openai"], **SUBSCRIPTION_IMPORT,
+               **({} if has_openai else SUBSCRIPTION_SERVER)}
         return {k: v for k, v in out.items() if k not in given}
     if provider == "openai-key" or provider == "chatgpt-subscription":
         who = "openai" if has_openai else ""
@@ -537,6 +547,17 @@ def graph_defaults(provider: str, secrets_set: set[str], given: dict[str, str]) 
     else:
         who = "openai" if has_openai else ("anthropic" if has_claude else "")
     return {k: v for k, v in EXTRACTION_SETTINGS[who or "openai"].items() if k not in given}
+
+
+def graph_server_upgrade(secrets_set: set[str], settings: dict[str, str]) -> dict[str, str]:
+    """For an install from before graphiti-mcp could extract on the subscription: its import runs on the Claude
+    subscription while the server waits for an API key it was never given. Then the server moves to the
+    subscription too; anything else is left as it is."""
+    if not imports_on_subscription(settings) or extraction_provider(settings) == "claude-subscription":
+        return {}
+    if all(k in secrets_set for k in graph_keys(settings)):
+        return {}
+    return dict(SUBSCRIPTION_SERVER)
 
 
 def graph_state(secrets_set: set[str], settings: dict[str, str] | None = None, ram_mb: int | None = None) -> str:
@@ -661,7 +682,7 @@ MODULES: dict[str, dict] = {
     "whatsapp": {
         "what": "daily import of your WhatsApp backup from Google Drive",
         "secrets": ["WHATSAPP_DECRYPTION_KEY"], "requires": ["media"],
-        "next": "In WhatsApp switch the chat backup to a 64-digit key and back up once. Then: "
+        "next": "In WhatsApp switch the chat backup to a 64-character key and back up once. Then: "
                 "./install secret WHATSAPP_DECRYPTION_KEY (the key), ./install module login whatsapp (the Google "
                 "account of the backup), ./install doctor whatsapp (docs/modules/whatsapp.md)",
     },
@@ -772,7 +793,7 @@ STATES: dict[str, tuple[str, str]] = {
                                  "run by the test; rendering, encrypted media and the vault are proven from a "
                                  "synthetic export. After ./install module login telegram run the job once by hand"),
     "whatsapp": ("experimental", "the download from Google Drive needs a real backup and a Google sign-in and was "
-                                 "never run by the test; decrypting with the 64-digit key, daily increments, "
+                                 "never run by the test; decrypting with the 64-character key, daily increments, "
                                  "encrypted media and the vault are proven from a synthetic backup"),
     "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
@@ -1097,9 +1118,10 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     for key, question, text in (
             ("ANTHROPIC_API_KEY", "Anthropic API key (the assistant; empty to skip)",
              "  The assistant needs ONE of: an Anthropic key, an OpenAI key, or your own OpenAI-compatible endpoint.\n"
-             "  The knowledge graph needs an Anthropic or OpenAI key to read facts out of your notes;\n"
-             "  its search runs on this machine (about 2 GB of memory)."),
-            ("OPENAI_API_KEY", "OpenAI API key (voice notes, graph memory without Claude; empty to skip)", "")):
+             "  The knowledge graph reads facts out of your notes with an Anthropic or OpenAI key, or with a\n"
+             "  Claude subscription; its search runs on this machine (about 2 GB of memory)."),
+            ("OPENAI_API_KEY", "OpenAI API key (voice notes, chat pictures, graph memory off the subscription; "
+             "empty to skip)", "")):
         value = asker.ask(key, question, "kept" if key in have else "", secret=True, help_text=text)
         if value and value != "kept":
             secrets[key] = value
@@ -1135,6 +1157,9 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     settings["MODULES"] = ",".join(with_requirements(wanted))
     if first_run:                                         # an install that has settings keeps its extraction LLM
         settings.update(graph_defaults(provider, have | set(secrets), given_settings))
+    else:                                                 # unless its chat saves wait for a key it never got
+        settings.update({k: v for k, v in graph_server_upgrade(
+            have | set(secrets), {**current, **settings}).items() if k not in given_settings})
     for line in licence_notices([m for m in csv(settings["MODULES"]) if m not in csv(current.get("MODULES", ""))]):
         say(line)
 
@@ -1760,6 +1785,32 @@ def telegram_bot_report(have: set[str], settings: dict[str, str]) -> tuple[bool,
         "./install secret TELEGRAM_BOT_TOKEN (from @BotFather), or empty TELEGRAM_OWNER_ID for no Telegram"
 
 
+def subscription_memory_report(settings: dict[str, str], state_path: str | None = None,
+                               now: float | None = None) -> tuple[bool, str, str]:
+    """Doctor's line for memory on a Claude subscription (ok, text, fix): what reads facts on it, and whether the
+    memory jobs' cap holds them now (graphiti-feeder/subscription_cap.py; standard library, read without the lock)."""
+    import importlib.util
+    path = os.path.join(ROOT, "graphiti-feeder", "subscription_cap.py")
+    spec = importlib.util.spec_from_file_location("subscription_cap_doctor", path)
+    cap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cap)
+    env = {**settings, "SUBSCRIPTION_CAP_STATE": state_path or os.path.join(ROOT, "data", "graph-subcap", "state.json")}
+    cfg = cap.Config(env)
+    what = " and ".join(w for w, on in (
+        ("what the assistant saves while you chat", extraction_provider(settings) == "claude-subscription"),
+        ("the import of your chats and mail", imports_on_subscription(settings))) if on)
+    head = f"graph memory reads facts on your Claude subscription, no API key needed ({what})"
+    st = cap.read_state(cfg.state)
+    paused = cap.pause_of(st, cfg, time.time() if now is None else now)
+    if paused is None:
+        share = f"; {float(st.get('share') or 0):.0%} of the week used of its {cfg.share_cap:.0%}" if st else ""
+        return True, head + share, ""
+    reason, until = paused
+    return False, f"{head}; paused until {cap.fmt_time(until)}: {reason}", \
+        "it goes on by itself then, and what you saved meanwhile is kept and goes in; to go on sooner, raise the " \
+        "memory cap in the app (Memory ▸ Your cap)"
+
+
 def doctor_core(settings: dict[str, str], states: dict) -> bool:
     ok = True
     have = secret_names()
@@ -1773,6 +1824,8 @@ def doctor_core(settings: dict[str, str], states: dict) -> bool:
         _check(key in have, {"OPENAI_API_KEY": "OpenAI", "ANTHROPIC_API_KEY": "Anthropic"}.get(key, key)
                + " key for graph memory is set",
                f"the graph cannot store or search without it: ./install secret {key}", advice=True)
+    if extraction_provider(merged) == "claude-subscription" or imports_on_subscription(merged):
+        _check(*subscription_memory_report(merged), advice=True)
     for svc in ("openclaw-gateway", "memgraph", "graphiti-mcp", "graphiti-proxy", "graph-tools",
                 "graph-tools-proxy", "scheduler", "docker-proxy"):
         state, health = states.get(svc, ("missing", ""))
@@ -1952,7 +2005,7 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
                      "WHATSAPP_NUMBERS lists the phone number(s), digits only", "./install module add whatsapp")
         keys = read_file(os.path.join(state_dir, "secrets", "whatsapp.env"))
         ok &= _check(all(re.fullmatch(r"[A-Z0-9_]+=[0-9a-fA-F\s]{64,}", l) for l in keys.splitlines()) and bool(keys.strip()),
-                     "the 64-digit key reached the importer's own secrets file and looks like one",
+                     "the 64-character key reached the importer's own secrets file and looks like one",
                      "./install secret WHATSAPP_DECRYPTION_KEY  (64 hexadecimal digits; a password-protected backup cannot be read)")
         ok &= _check(os.path.islink(os.path.join(ROOT, "whatsapp-importer", "data")) and os.path.isdir(wa),
                      "the importer's data directory exists", "./install")
@@ -1960,7 +2013,7 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
                      "the importer is signed in to that Google account", "./install module login whatsapp")
         names = {l.split("=", 1)[0] for l in keys.splitlines() if "=" in l}
         for n in settings.get("WHATSAPP_NUMBERS", "").split()[1:]:     # the other numbers: their own key and account
-            ok &= _check(f"WHATSAPP_DECRYPTION_KEY_{n}" in names, f"+{n} has its own 64-digit key",
+            ok &= _check(f"WHATSAPP_DECRYPTION_KEY_{n}" in names, f"+{n} has its own 64-character key",
                          f"./install secret WHATSAPP_DECRYPTION_KEY_{n}")
             acct = whatsapp_email(settings, n)
             ok &= _check(os.path.exists(os.path.join(wa, "tokens", f"{acct}_master.txt")),

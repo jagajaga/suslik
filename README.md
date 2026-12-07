@@ -66,7 +66,7 @@ been proven on a new install is in the last column and on the module's page.
 | [`media`](docs/modules/media.md) | encrypted store for attachments, signed links | back up two keys | experimental | the store; not serving |
 | [`gmail`, `calendar`](docs/modules/google.md) | mail, calendar and contacts into the vault; the assistant reads and triages mail and creates drafts and events through a service that keeps the credentials away from it | a Google OAuth client, one consent per account | experimental | the service; no real account |
 | [`telegram`](docs/modules/telegram.md) | your full Telegram history, daily | sign in as a linked device; your own Telegram application id (my.telegram.org) | **experimental**: the sign-in and the export need a real account and are untested; rendering, encrypted media and the vault are proven from a synthetic export |
-| [`whatsapp`](docs/modules/whatsapp.md) | your WhatsApp history from its Drive backup | the 64-digit backup key, a Google sign-in | **experimental**: the download from Google Drive needs a real backup and is untested; decrypting with the key, daily increments, encrypted media and the vault are proven from a synthetic backup |
+| [`whatsapp`](docs/modules/whatsapp.md) | your WhatsApp history from its Drive backup | the 64-character backup key, a Google sign-in | **experimental**: the download from Google Drive needs a real backup and is untested; decrypting with the key, daily increments, encrypted media and the vault are proven from a synthetic backup |
 | [`connectors`](docs/modules/connectors.md) | bring a source of your own (Oura, Garmin, a weather service) in as notes the assistant can learn from, from a sandbox with enforced egress and sealed secrets | an OAuth app or a token for the source | experimental | the engine, the sandbox and the vault against stand-ins; no real account |
 | [`people`](docs/modules/people.md) | People notes and "same person?" questions | — | **proven** on synthetic sources |
 | [`proactive`](docs/modules/proactive.md) | morning brief, promises, nudges | — | **proven** on synthetic sources with a stand-in for the model |
@@ -92,7 +92,7 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 | Key | Needed for |
 |---|---|
 | `ANTHROPIC_API_KEY` | the assistant (default model), proactive jobs, the people panel |
-| `OPENAI_API_KEY` | optional: the graph's fact extraction when OpenAI is the AI provider; voice-note transcription. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
+| `OPENAI_API_KEY` | optional: the graph's fact extraction when OpenAI is the AI provider, or on a Claude subscription what the assistant saves while you chat (off the weekly share); voice-note transcription; chat pictures. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
 | `BOT_LLM_BASE_URL` + `BOT_LLM_API_KEY` | the assistant on any OpenAI-compatible endpoint (a local model) instead |
 | `DEEPSEEK_API_KEY` | optional cheaper extraction for the bulk importers (`GRAPH_LLM_*`) |
 | `ELEVENLABS_API_KEY` | optional: voice notes with speaker separation |
@@ -100,10 +100,11 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 With only an Anthropic key everything works, graph memory included: Claude extracts the facts
 and the graph's embedder (voyage-4-nano) runs on this machine, about 2 GB of memory. Below about
 3.8 GB of memory (a 4 GB machine is enough) the graph is off and the rest works. On a Claude
-Pro or Max subscription the assistant and the memory import (chats and mail into the graph) run on the
-subscription, under a weekly share; what the assistant saves to memory while you chat needs an API key
-(an optional OpenAI key), and the proactive jobs' written briefs and the people panel's nickname
-suggestions need an Anthropic key.
+Pro or Max subscription the assistant and graph memory run on the subscription: what the assistant saves
+while you chat and the memory import (chats and mail into the graph), together under one weekly share. An
+OpenAI key is optional there: with it, chat saves are read on OpenAI instead (a few cents), so they take
+nothing from the week and never wait for its reset, and chats get drawn pictures. The proactive jobs'
+written briefs and the people panel's nickname suggestions need an Anthropic key.
 
 ## Quick start
 
@@ -141,7 +142,7 @@ receives nothing: there is no telemetry and no call home.
 | core: chat in the apps | nobody: the apps talk to your own server | — | — | — |
 | core: chat on Telegram | **Telegram** | everything you and the assistant say to each other there, files and voice notes you send it. Bot chats are not end-to-end encrypted | when Telegram is connected | use the apps only |
 | core: assistant | **the model provider** — Anthropic by default | your message plus whatever the assistant pulls in to answer: excerpts of notes, chats and mail, graph facts, web pages, tool output | every turn | `BOT_MODEL=openai/<model>`, or a local model: `BOT_LLM_BASE_URL` (any OpenAI-compatible endpoint with tool calls) |
-| core: graph memory | **the extraction provider** — Anthropic or OpenAI, as your AI provider. Embeddings are made on this machine (voyage-4-nano) and go nowhere | text sent for fact extraction | when the assistant stores a memory; when importers run | point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. The graph needs one extraction key: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, as `GRAPH_MCP_LLM_PROVIDER` says (the installer sets it from the AI provider); without it, or below about 3.8 GB of memory, there is no graph memory and the rest works |
+| core: graph memory | **the extraction provider** — Anthropic or OpenAI, as your AI provider, or Anthropic through your Claude subscription. Embeddings are made on this machine (voyage-4-nano) and go nowhere | text sent for fact extraction | when the assistant stores a memory; when importers run | point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. The graph needs one extraction key, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, as `GRAPH_MCP_LLM_PROVIDER` says (the installer sets it from the AI provider), or none with `claude-subscription`; without one, or below about 3.8 GB of memory, there is no graph memory and the rest works |
 | core: voice notes | **OpenAI**, or **ElevenLabs** if its key is set | the audio | when you send one | send text |
 | core: web tools | **the search provider and the sites the browser opens** | queries and page requests, which can contain details of what you asked | when the assistant searches or browses | `BROWSER_ENABLED=off`, search off |
 | core: update check | **GitHub, Docker Hub, osv.dev** | which software versions you run | daily | remove the `update-check` job |

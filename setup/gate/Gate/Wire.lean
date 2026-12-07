@@ -57,6 +57,7 @@ Output: `u32` count, then the items, each `u8 kind` and its fields.
 | 11 | answersAccepted | |
 | 12 | cloudInit | `bytes` text (UTF-8) |
 | 13 | posted | `u8` op, `u16` status |
+| 14 | serverStopped | |
 
 Op codes follow `Op`: 1 checkToken, 2 catalogA, 3 catalogB, 4 create, 5 getServer,
 6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys. Requests come first, in `step`'s order, then notes;
@@ -377,6 +378,7 @@ inductive Item
   | answersAccepted
   | posted (op : UInt8) (http : UInt16)
   | cloudInit (text : Bytes)
+  | serverStopped
 
 def encodeHeaders : List (Bytes × Bytes) → Bytes
   | [] => []
@@ -400,6 +402,7 @@ def encodeItem : Item → Bytes
   | .answersAccepted => [11]
   | .cloudInit text => 12 :: putBytes text
   | .posted op st => 13 :: op :: u16le st
+  | .serverStopped => [14]
 
 def encodeItems : List Item → Bytes
   | [] => []
@@ -488,6 +491,7 @@ def itemFields (kind : UInt8) (b : Bytes) : Option (Item × Bytes) :=
   else if kind = 11 then withRest .answersAccepted b
   else if kind = 12 then cloudInitFields b
   else if kind = 13 then postedFields b
+  else if kind = 14 then withRest .serverStopped b
   else none
 
 def decodeItem : Bytes → Option (Item × Bytes)
@@ -573,6 +577,7 @@ def noteItem (σ : Secrets) : Note → Item
     match Part.renderList σ ps with
     | some text => .cloudInit text
     | none => .invalid b!"secret"
+  | .serverStopped => .serverStopped
 
 def requestItem (σ : Secrets) (r : Request) : Item :=
   match render σ r with
@@ -863,6 +868,9 @@ theorem decodeRendered_eq (r : Rendered) (rest : Bytes) (hu : Fits r.url) (hb : 
 @[simp] theorem decodeItem_13 (b : Bytes) : decodeItem (13 :: b) = postedFields b := by
   simp [decodeItem, itemFields]
 
+@[simp] theorem decodeItem_14 (b : Bytes) : decodeItem (14 :: b) = withRest .serverStopped b := by
+  simp [decodeItem, itemFields]
+
 theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
     decodeItem (encodeItem x ++ rest) = some (x, rest) := by
   cases x with
@@ -903,6 +911,8 @@ theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
   | posted op st =>
     simp only [encodeItem, List.cons_append, decodeItem_13, postedFields, getU8_cons,
       getU16_u16le, bindOpt_some]
+  | serverStopped =>
+    simp only [encodeItem, List.cons_append, List.nil_append, decodeItem_14, withRest]
 
 theorem decodeItems_eq (xs : List Item) (rest : Bytes) (h : ∀ x ∈ xs, x.Fits) :
     decodeItems xs.length (encodeItems xs ++ rest) = some (xs, rest) := by

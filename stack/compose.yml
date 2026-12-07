@@ -62,9 +62,10 @@ x-graph-env: &graph-env
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?run scripts/stack-init.py (it writes .env)}
   GRAPHITI_GROUP_ID: ${GRAPHITI_GROUP_ID:-main}
 
-# The feeders on the owner's Claude subscription (GRAPH_LLM_PROVIDER=claude-subscription): the shared module that
-# reads OpenClaw's token (suslik/meetings/server/app/claude_subscription.py), OpenClaw's state read-only, and the
-# cap every feeder shares (graphiti-feeder/subscription_cap.py; the host's healthcheck reads it too).
+# The feeders on the owner's Claude subscription (GRAPH_LLM_PROVIDER=claude-subscription), and graphiti-mcp
+# (GRAPH_MCP_LLM_PROVIDER=claude-subscription): the shared module that reads OpenClaw's token
+# (suslik/meetings/server/app/claude_subscription.py), OpenClaw's state read-only, and the cap they all share
+# (graphiti-feeder/subscription_cap.py; the host's healthcheck reads it too).
 x-subscription-env: &subscription-env
   SUBSCRIPTION_FEEDER_SHARE_7D: ${SUBSCRIPTION_FEEDER_SHARE_7D:-0.20}
   SUBSCRIPTION_HARD_STOP: ${SUBSCRIPTION_HARD_STOP:-0.95}
@@ -233,14 +234,24 @@ services:
       - path: ${STATE_DIR:-./state}/secrets/graph.env
         required: false
     environment:
-      <<: *graph-env
-      # the extraction LLM (graphiti/config.yaml): OpenAI's gpt-4o-mini until config/instance.env says otherwise
+      <<: [*graph-env, *subscription-env]
+      # the extraction LLM (graphiti/config.yaml): OpenAI's gpt-4o-mini until config/instance.env says otherwise;
+      # claude-subscription extracts on the owner's Claude subscription under the memory jobs' cap, with the
+      # feeders' modules and OpenClaw's token mounted below (graphiti/memgraph/graphiti_memgraph/subscription.py)
       GRAPH_MCP_LLM_PROVIDER: ${GRAPH_MCP_LLM_PROVIDER:-openai}
       GRAPH_MCP_LLM_MODEL: ${GRAPH_MCP_LLM_MODEL:-gpt-4o-mini}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      # what the assistant saves stays here until it is in the graph (graphiti_memgraph/pending.py)
+      GRAPH_MCP_PENDING_DIR: /pending
       CONFIG_PATH: /app/mcp/config/config.yaml
       SEMAPHORE_LIMIT: "10"
     volumes:
       - ./graphiti/config.yaml:/app/mcp/config/config.yaml:ro
+      - graphiti_mcp_pending:/pending
+      - ./graphiti-feeder:/feeder:ro
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
     depends_on:
       memgraph:
         condition: service_healthy
@@ -377,6 +388,7 @@ services:
       STACK_NET: ${STACK_NET:-10.213.7}
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
+      SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:
@@ -866,6 +878,7 @@ services:
       STACK_NET: ${STACK_NET:-10.213.7}
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
+      SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:
@@ -1115,7 +1128,7 @@ services:
       - contacts      # google-actions' contacts operations only (contacts.py)
 
   # ── run-on-demand: the WhatsApp importer (module whatsapp; scripts/whatsapp-import.sh) ──
-  # Downloads the backup from Google Drive, decrypts it with the owner's 64-digit key and
+  # Downloads the backup from Google Drive, decrypts it with the owner's 64-character key and
   # parses it. The key reaches this container only (its own secrets file); the decrypted
   # database stays in WHATSAPP_DATA_DIR, which no other service mounts. No vault, no Docker.
   whatsapp-importer:
@@ -1494,6 +1507,7 @@ networks:
 
 volumes:
   graphiti_feeder_state:
+  graphiti_mcp_pending:
   graph_tools_rawindex:
   couchdb_data:
   bridge_state:

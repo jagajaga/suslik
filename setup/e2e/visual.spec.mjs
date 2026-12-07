@@ -23,6 +23,8 @@ const FAILED = status(['done', 'done', 'done', 'done', 'failed'], {
   failed: { step: 'install', message: 'The installer stopped.', log_tail: 'Setting up example (1.0) ...\n' + LONG_LOG_LINE + '\nexample: exit status 1' },
 });
 
+const REFUSED = { step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers' };
+
 test.use({
   // Motion on where the pixels are checked (Chromium); Firefox only checks layout here, and its
   // software GL makes every step seconds slow with the background moving (see playwright.config).
@@ -177,9 +179,68 @@ const STATES = {
     await page.clock.fastForward('21:00');
     await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });
   },
+  // A server whose setup stopped before it could answer: the provider says it is off.
+  'switched-off': async (page) => {
+    // one still frame of the background, as for silent: the provider polls keep the page busy until it stops
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await ready(page, await mockAll(page, { ip: IP, statuses: ['abort'], offAfter: 0 }));
+    await page.getByTestId('path-cloud').click();
+    await answered(page);
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await page.getByTestId('cloud-create').click();
+    await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'stopped', { timeout: 30_000 });
+  },
+  // No answer yet after 5 minutes: the likely causes, before any failure.
+  late: async (page) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.install();
+    await created(page, ['abort']);
+    await expect(page.getByTestId('progress-step-waiting')).toBeVisible();
+    await page.waitForTimeout(6000);
+    await page.clock.fastForward('05:10');
+    await expect(page.getByTestId('progress-late')).toBeVisible({ timeout: 30_000 });
+  },
   done: async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  },
+  // Claude's subscription: step 1 with its optional OpenAI key open, and the done screen of that path.
+  'step-sub': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('ai-openai-optional').locator('summary').click();
+    await expect(page.getByTestId('ai-openai-key')).toBeVisible();
+  },
+  'done-sub': async (page) => {
+    await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL)] }));
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await page.getByTestId('cloud-create').click();
+    await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  },
+  // A key the provider refused on a cloud server: the failure, then the key asked for again above the progress.
+  refused: async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'failed'], { failed: REFUSED })]);
+    await expect(page.getByTestId('failure-change')).toBeVisible({ timeout: 30_000 });
+  },
+  'refused-again': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'failed'], { failed: REFUSED })]);
+    await page.getByTestId('failure-change').click({ timeout: 30_000 });
+    await expect(page.getByTestId('answers-again')).toBeVisible();
+  },
+  // A server deleted from the failure panel: nothing spins, Start again.
+  deleted: async (page) => {
+    await created(page, [FAILED]);
+    await page.getByTestId('failure-delete-server').click({ timeout: 30_000 });
+    await page.getByRole('button', { name: /^Delete suslik-/ }).click();
+    await expect(page.getByTestId('progress-start-again')).toBeVisible();
   },
   // More features: closed (the one-click path) and every group open, some keys typed, one wrong.
   keys: async (page) => {
@@ -196,7 +257,7 @@ const STATES = {
     await page.getByTestId('more-key-serpapi-key').fill('sp-example-key-0001');
     await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
-    await expect(page.getByText('That is not 64 digits.')).toBeVisible();
+    await expect(page.getByText('That is not a 64-character key (0-9, a-f).')).toBeVisible();
   },
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
@@ -451,6 +512,53 @@ for (const [state, reach] of Object.entries(STATES)) {
       expect.soft(await page.evaluate(handmadeCards), 'every card-like box is a .card').toEqual([]);
       expect.soft(await page.evaluate(mascotProblems), 'the mascot is shown and clear of the card').toEqual([]);
       expect.soft(await page.evaluate(contrastProblems), 'text meets WCAG AA contrast').toEqual([]);
+    });
+  }
+}
+
+// The step list on a phone: no label or status breaks inside a word, and each status sits on its own line
+// under its label (at 360 the card's overflow-wrap: anywhere once cut "Installing" to "Installin / g" beside
+// "stopped: needs your answers"). Every state that shows the list, at 320 and 360.
+function stepRowProblems() {
+  const problems = [];
+  const lines = (node, start, end) => {
+    const r = document.createRange();
+    r.setStart(node, start);
+    r.setEnd(node, end);
+    return new Set([...r.getClientRects()].filter((q) => q.width > 0).map((q) => Math.round(q.top))).size;
+  };
+  for (const li of document.querySelectorAll('.progress-steps li')) {
+    const label = li.querySelector(':scope > span');
+    const status = li.querySelector(':scope > small');
+    for (const el of [label, status]) {
+      if (!el) continue;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        for (const m of t.data.matchAll(/\S+/g)) {
+          if (lines(t, m.index, m.index + m[0].length) > 1) problems.push(`"${m[0]}" breaks inside the word in ${li.dataset.testid}`);
+        }
+      }
+    }
+    if (label && status) {
+      const l = label.getBoundingClientRect(), s = status.getBoundingClientRect();
+      if (s.top < l.bottom - 1) problems.push(`${li.dataset.testid}: the status "${status.textContent}" is beside its label, not under it`);
+      if (s.left < l.left - 1) problems.push(`${li.dataset.testid}: the status starts left of its label`);
+    }
+  }
+  return problems;
+}
+
+for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
+  for (const width of [320, 360]) {
+    test(`${state} at ${width}: no step label or status breaks inside a word; the status is under its label`, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height: 780 });
+      await holdMotion(page);
+      await STATES[state](page);
+      await releaseMotion(page);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator('.progress-steps li').first()).toBeVisible();
+      if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
+      expect(await page.evaluate(stepRowProblems)).toEqual([]);
     });
   }
 }

@@ -179,12 +179,12 @@ def answers : List Part := [.lit b!"A=\"1\"\n", .secret .anthropicKey]
 #guard Part.renderList σ (cloudConfig answers rel false) = some (
   b!"#cloud-config\nwrite_files:\n  - path: /etc/suslik/answers.env\n    permissions: \"0600\"\n    encoding: b64\n    content: "
   ++ base64 b!"A=\"1\"\nsk-ant"
-  ++ b!"\nruncmd:\n  - [sh, -c, \"curl -fsSL 'https://github.com/jagajaga/suslik/releases/download/v1.2.0/setup.sh' -o /root/suslik-setup.sh && echo '"
-  ++ sha ++ b!"  /root/suslik-setup.sh' | sha256sum -c - && sh /root/suslik-setup.sh CODE\"]\n")
+  ++ b!"\nruncmd:\n  - [sh, -c, \"curl -fsSL --retry 3 'https://github.com/jagajaga/suslik/releases/download/v1.2.0/setup.sh' -o /root/suslik-setup.sh && echo '"
+  ++ sha ++ b!"  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh CODE || { echo 'Suslik setup stopped before it could report to the setup page; switching this server off. Its log: /var/log/cloud-init-output.log'; poweroff; }\"]\nssh_pwauth: false\n")
 #guard Part.renderList σ (cloudConfig answers rel true) = some (
   b!"#cloud-config\nwrite_files:\n  - path: /etc/suslik/answers.env\n    permissions: \"0600\"\n    encoding: b64\n    content: "
   ++ base64 b!"A=\"1\"\nsk-ant"
-  ++ b!"\nruncmd:\n  - [sh, -c, \"curl -fsSL -H 'Authorization: Bearer ghp' -H 'Accept: application/octet-stream' 'https://github.com/jagajaga/suslik/releases/download/v1.2.0/setup.sh' -o /root/suslik-setup.sh && echo '"
-  ++ sha ++ b!"  /root/suslik-setup.sh' | sha256sum -c - && sh /root/suslik-setup.sh CODE\"]\n")
+  ++ b!"\nruncmd:\n  - [sh, -c, \"curl -fsSL --retry 3 -H 'Authorization: Bearer ghp' -H 'Accept: application/octet-stream' 'https://github.com/jagajaga/suslik/releases/download/v1.2.0/setup.sh' -o /root/suslik-setup.sh && echo '"
+  ++ sha ++ b!"  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh CODE || { echo 'Suslik setup stopped before it could report to the setup page; switching this server off. Its log: /var/log/cloud-init-output.log'; poweroff; }\"]\nssh_pwauth: false\n")
 #guard Part.secretsList (cloudConfig answers rel true) == [.anthropicKey, .fetchToken, .setupCode]
 #guard Part.secretsList (cloudConfig answers rel false) == [.anthropicKey, .setupCode]

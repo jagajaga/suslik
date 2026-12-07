@@ -1,5 +1,5 @@
-# Graphiti MCP config for suslik (Phase 4) — Memgraph, the local embedder, and OpenAI or Anthropic
-# for extraction.
+# Graphiti MCP config for suslik (Phase 4) — Memgraph, the local embedder, and OpenAI, Anthropic or the
+# owner's Claude subscription for extraction.
 # Mounted into the graphiti-mcp container at $CONFIG_PATH (/app/mcp/config/config.yaml).
 # All credentials come from the container env (.env + secrets.env) via ${VAR} expansion.
 
@@ -10,7 +10,10 @@ server:
 
 # The extraction LLM follows config/instance.env GRAPH_MCP_LLM_PROVIDER / GRAPH_MCP_LLM_MODEL (compose
 # passes them in; ./install sets them from the AI provider). Unset: OpenAI with gpt-4o-mini. An unset
-# key of the provider that is not used is not an error.
+# key of the provider that is not used is not an error. claude-subscription is not one of the server's own
+# providers: its factory hands graphiti no client, and the image's patched graphiti-core then extracts on the
+# owner's Claude subscription, under the memory jobs' share of the week
+# (graphiti/memgraph/graphiti_memgraph/subscription.py); no key is read for it.
 llm:
   provider: ${GRAPH_MCP_LLM_PROVIDER:openai}
   model: ${GRAPH_MCP_LLM_MODEL:gpt-4o-mini}   # cheap extraction model

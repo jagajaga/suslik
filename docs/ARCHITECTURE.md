@@ -32,7 +32,7 @@ flowchart LR
   gt --> mg
   gm --> emb["embedder<br/>(voyage-4-nano)"]
   gt --> emb
-  gm --> llm["extraction model<br/>(Anthropic or OpenAI)"]
+  gm --> llm["extraction model<br/>(Anthropic or OpenAI,<br/>or the Claude subscription)"]
   sched["scheduler"] -->|starts| feed["importers and feeders"]
   sched --> dp["docker-proxy"]
   feed --> vault[("vault<br/>(Markdown)")]
@@ -111,9 +111,11 @@ for containers the scheduler starts).
 - **State.** `GRAPH_STATE` (`config/instance.env`, set by the installer, passed to the gateway as
   `graph_state`) is `on`, `off-no-openai-key` (no key the extraction model can use) or
   `off-small-machine` (below about 3.8 GB of memory: the embedder is left out and the graph is off;
-  the rest runs). graphiti-mcp (what the assistant saves while chatting) extracts with an Anthropic or an
-  OpenAI API key only; the importers' feeders also extract on a Claude subscription, under its weekly share
-  (`graphiti-feeder/subscription_cap.py`), so a subscription install has the graph on.
+  the rest runs). graphiti-mcp (what the assistant saves while chatting) and the importers' feeders extract
+  with an Anthropic or OpenAI API key, or on a Claude subscription under one weekly share
+  (`graphiti-feeder/subscription_cap.py`), so a subscription install has the graph on with no key. On the
+  subscription graphiti-mcp keeps each save on disk (`graphiti_memgraph/pending.py`) until it is in the graph,
+  and holds it while the share or the 0.95 hard stop does, until the weekly reset.
 - **The memory import.** Connecting Telegram, WhatsApp or mail starts reading their whole history into the
   graph, under the owner's cap (`MEMORY_IMPORT_CAP`: dollars a day or a month, or a share of the week;
   `scripts/memory_import.py`). The `memory-import` job counts, with the feeders' dry runs, what is left and

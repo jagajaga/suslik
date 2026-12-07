@@ -57,6 +57,14 @@ esac
     # `df -Pk /`: the free space the swap file needs, never the test machine's own disk ($DF_FREE_KB, default 50 GB)
     "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; '
           'echo "/dev/sda1 100000000 1 ${DF_FREE_KB:-52428800} 1% /"',
+    # sshd -t checks the settings (SSHD_T_FAIL: refuses them); sshd -T prints them as sshd reads them
+    "sshd": '''
+case "$1" in
+  -t) [ -n "${SSHD_T_FAIL:-}" ] && exit 1; exit 0 ;;
+  -T) printf '%s\\n' "${SSHD_EFFECTIVE:-port 22}" ;;
+esac
+''',
+    "ufw": '[ -n "${UFW_FAIL:-}" ] && [ "$1" = "${UFW_FAIL}" ] && exit 1; exit 0',
 }
 
 
@@ -200,12 +208,15 @@ def test_missing_docker_on_a_supported_system_installs_it_with_the_key_check(env
     r = run(env, CODE, extra={"NO_DOCKER": "1"})
     assert r.returncode == 0, r.stderr
     assert "9DC858229FC7DD38854AE2D88D81803C0EBFCD88" in r.stdout
-    assert "apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin" in r.stdout
+    # apt waits for a first boot's own package runs instead of failing at once
+    assert "apt-get -o DPkg::Lock::Timeout=300 install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin" in r.stdout
+    assert "would run: apt-get update" not in r.stdout
 
 
 def test_the_page_origin_reaches_the_boot_driver_and_only_the_environment_is_used():
     src = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
-    assert "--setenv=SETUP_PAGE_ORIGIN=" in src and "SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN nohup" in src
+    assert "--setenv=SETUP_PAGE_ORIGIN=" in src and "SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup" in src
+    assert '--setenv=SUSLIK_CLOUD_SERVER="$CLOUD_SERVER"' in src
     import importlib.util
     spec = importlib.util.spec_from_file_location("sb", os.path.join(ROOT, "scripts", "setup_boot.py"))
     sb = importlib.util.module_from_spec(spec)
@@ -779,3 +790,103 @@ def test_update_unpacks_into_a_private_staging_directory_and_hands_over_to_its_o
 def test_an_update_that_fails_fails_setup_sh_too(env):
     r = _real_update(env, rc="1")
     assert r.returncode == 1 and "the update did not finish (its log: journalctl -u suslik-update)" in r.stderr
+
+
+# -- a new cloud server's own defences (SUSLIK_CLOUD_SERVER=1, the setup page's cloud-init) -----------
+
+KEYS_ONLY = "port 22\npasswordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin without-password"
+UFW_ORDER = ["ufw default deny incoming", "ufw default allow outgoing", "ufw allow 22/tcp", "ufw allow 80/tcp",
+             "ufw allow 443/tcp", "ufw --force enable"]
+
+
+def cloud(env, **extra):
+    """A real (not dry) run on a new cloud server; the fetch step fails on the stub tarball, which is fine:
+    the boot step is what is looked at."""
+    dropin = env.tmp / "ssh" / "sshd_config.d" / "00-suslik.conf"
+    e = {"SUSLIK_DRY_RUN": "", "SUSLIK_CLOUD_SERVER": "1", "SUSLIK_SSHD_DROPIN": str(dropin), "SSHD_EFFECTIVE": KEYS_ONLY}
+    e.update(extra)
+    return run(env, CODE, extra=e), dropin
+
+
+def stub_calls(env, name):
+    return [l for l in env.log.read_text().splitlines() if l.split(" ", 1)[0] == name]
+
+
+def test_a_machine_of_the_owners_own_keeps_its_ssh_and_firewall(env):
+    r = run(env, CODE)
+    assert r.returncode == 0, r.stderr
+    assert not stub_calls(env, "ufw") and not stub_calls(env, "sshd")
+    assert "sshd_config.d" not in r.stdout and "ufw" not in r.stdout
+    r = run(env, CODE, extra={"SUSLIK_DRY_RUN": "", "SUSLIK_SSHD_DROPIN": str(env.tmp / "dropin.conf")})
+    assert not stub_calls(env, "ufw") and not stub_calls(env, "sshd")
+    assert not (env.tmp / "dropin.conf").exists()
+    # anything but exactly 1 is not a cloud server
+    r = run(env, CODE, extra={"SUSLIK_CLOUD_SERVER": "yes"})
+    assert r.returncode == 0, r.stderr
+    assert "ufw" not in r.stdout and "sshd_config.d" not in r.stdout
+
+
+def test_a_cloud_server_takes_ssh_keys_only_and_lets_in_only_ssh_and_https(env):
+    r, dropin = cloud(env)
+    assert progress(env)[:2] == ["boot running", "boot done"], r.stdout + r.stderr
+    text = dropin.read_text()
+    lines = [l for l in text.splitlines() if not l.startswith("#")]
+    assert lines == ["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]
+    assert "provider's console" in text
+    assert oct(dropin.stat().st_mode & 0o777) == "0o644"
+    # checked, then checked as sshd reads it, then ssh reloaded
+    assert stub_calls(env, "sshd") == ["sshd -t", "sshd -T"]
+    assert "systemctl try-reload-or-restart ssh.service" in env.log.read_text()
+    # nothing comes in but 22, 80 and 443, and the firewall is switched on last
+    assert stub_calls(env, "ufw") == UFW_ORDER
+    assert "firewall: only ssh (22) and HTTPS (80, 443) come in" in r.stdout
+    assert "ssh: keys only (password logins off)" in r.stdout
+
+
+def test_a_dry_cloud_run_says_what_it_would_do(env):
+    r = run(env, CODE, extra={"SUSLIK_CLOUD_SERVER": "1"})
+    assert r.returncode == 0, r.stderr
+    assert "PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin prohibit-password" in r.stdout
+    assert [l.removeprefix("would run: ") for l in r.stdout.splitlines() if l.startswith("would run: ufw")] == UFW_ORDER
+    assert not stub_calls(env, "ufw")
+
+
+def test_ssh_settings_sshd_refuses_are_taken_back_and_stop_setup(env):
+    r, dropin = cloud(env, SSHD_T_FAIL="1")
+    assert r.returncode == 1
+    assert progress(env) == ["boot running", "boot failed"]
+    assert not dropin.exists()
+    assert (env.state / "fail.message").read_text().strip() == "could not turn off ssh password logins: sshd refused the settings"
+    assert not stub_calls(env, "ufw")
+
+
+def test_an_earlier_setting_that_keeps_passwords_on_stops_setup(env):
+    # an image's own drop-in read before ours (or a Match block) wins: setup does not pretend
+    r, _ = cloud(env, SSHD_EFFECTIVE=KEYS_ONLY.replace("passwordauthentication no", "passwordauthentication yes"))
+    assert r.returncode == 1
+    assert progress(env) == ["boot running", "boot failed"]
+    assert 'sshd -T does not show "passwordauthentication no"' in (env.state / "fail.message").read_text()
+    r, _ = cloud(env, SSHD_EFFECTIVE=KEYS_ONLY.replace("without-password", "yes"))
+    assert r.returncode == 1 and "permitrootlogin without-password" in (env.state / "fail.message").read_text()
+
+
+def test_a_firewall_that_will_not_switch_on_stops_setup(env):
+    r, _ = cloud(env, UFW_FAIL="--force")
+    assert r.returncode == 1
+    assert progress(env) == ["boot running", "boot failed"]
+    assert (env.state / "fail.message").read_text().strip() == "could not switch on the firewall (ufw)"
+
+
+def test_a_server_without_ufw_installs_it_waiting_for_apt(env):
+    os.remove(env.tmp / "bin" / "ufw")
+    if shutil.which("ufw", path="/usr/sbin:/sbin:/usr/bin:/bin"):
+        pytest.skip("this machine has its own ufw on the path setup.sh uses")
+    r = run(env, CODE, extra={"SUSLIK_CLOUD_SERVER": "1"})
+    assert "would run: apt-get -o DPkg::Lock::Timeout=300 install -y ufw" in r.stdout
+
+
+def test_the_boot_driver_learns_it_runs_on_a_cloud_server(env):
+    tpl = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
+    handover = tpl[tpl.index("handover() {"):]
+    assert '--setenv=SUSLIK_CLOUD_SERVER="$CLOUD_SERVER"' in handover
+    assert "SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup" in handover

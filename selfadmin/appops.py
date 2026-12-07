@@ -52,8 +52,9 @@ UNSIGNED = {"pay.off", "approval.deny", "selfadmin.lock"}
 OPS = {"device.enroll", "secret.set", "secret.clear", "google.unlink", "slack.unlink", "grant.revoke", "card.save",
        "card.delete", "pay.save", "pay.limits", "pay.on", "pay.off", "approval.approve", "approval.always",
        "approval.deny", "selfadmin.lock", "selfadmin.unlock", "device.forget", "connector.approve", "connector.on",
-       "connector.delete", "backup.key.export", "backup.key.confirm"}
-CONNECTOR_OPS = {"connector.approve", "connector.on", "connector.delete", "backup.key.export", "backup.key.confirm"}
+       "connector.delete", "addon.rollback", "backup.key.export", "backup.key.confirm"}
+CONNECTOR_OPS = {"connector.approve", "connector.on", "connector.delete", "addon.rollback", "backup.key.export",
+                 "backup.key.confirm"}
 SECRET_OPS = {"secret.set", "secret.clear", "google.unlink", "slack.unlink"}
 # A Slack workspace's fields exist before the workspace does: the first paste makes it.
 SLACK_KEY_RE = re.compile(r"^SLACK_(USER_TOKEN|CLIENT_ID|CLIENT_SECRET)_[A-Z][A-Z0-9_]{0,15}$")

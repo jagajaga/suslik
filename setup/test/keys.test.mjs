@@ -76,11 +76,19 @@ test('bad values and half pairs are refused before anything is sent', () => {
   assert.equal(keysModel({ SERPAPI_KEY: 'a b' }).errors.SERPAPI_KEY, 'A key has only letters, digits and _ . : / + = -');
   assert.ok(keysModel({ SERPAPI_KEY: 'a$b' }).errors.SERPAPI_KEY);
   assert.ok(keysModel({ SERPAPI_KEY: 'x'.repeat(513) }).errors.SERPAPI_KEY);
-  assert.equal(keysModel({ WHATSAPP_DECRYPTION_KEY: '1234' }).errors.WHATSAPP_DECRYPTION_KEY, 'That is not 64 digits.');
+  assert.equal(keysModel({ WHATSAPP_DECRYPTION_KEY: '1234' }).errors.WHATSAPP_DECRYPTION_KEY, 'That is not a 64-character key (0-9, a-f).');
+  assert.ok(keysModel({ WHATSAPP_DECRYPTION_KEY: 'g'.repeat(64) }).errors.WHATSAPP_DECRYPTION_KEY);
   assert.equal(keysModel({ TG_API_ID: 'abc', TG_API_HASH: 'f00' }).errors.TG_API_ID, 'The api_id is a number.');
   assert.equal(keysModel({ GOOGLE_OAUTH_CLIENT_ID: 'id.apps.googleusercontent.com' }).errors.GOOGLE_OAUTH_CLIENT_SECRET,
     'Needed with the Google OAuth client ID.');
   assert.throws(() => keyEvents({ WHATSAPP_DECRYPTION_KEY: '1' }), /not ready/);
+});
+
+test('the WhatsApp key is 64 hex characters, kept lower-case with its letters, in groups or not', () => {
+  const hex = '9E1F-04ab 7c3d-5E6F 8a9b 0c1d 2e3f 4a5b\n6c7d 8e9f 0a1b 2c3d 4e5f 6a7b 8c9d 0e1f';
+  assert.equal(keyValue('WHATSAPP_DECRYPTION_KEY', hex), '9e1f04ab7c3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f');
+  assert.ok(keysModel({ WHATSAPP_DECRYPTION_KEY: hex }).ready);
+  assert.ok(!keysModel({ WHATSAPP_DECRYPTION_KEY: hex.slice(1) }).ready);
 });
 
 test('the WhatsApp key may be pasted with its spaces', () => {

@@ -15,7 +15,7 @@ test('graph off for want of a key gives one notice that says how to add one', ()
   assert.equal(n[0].kind, 'setup');
   assert.equal(n[0].priority, 'normal');
   assert.equal(n[0].title, 'Your knowledge graph is off');
-  assert.equal(n[0].body, 'Long-term memory needs an API key to read facts out of your notes (Anthropic or OpenAI); a subscription has none it can use. Add one in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).');
+  assert.equal(n[0].body, 'Long-term memory reads facts out of your notes with an Anthropic or OpenAI API key, or a Claude subscription; a ChatGPT subscription cannot be used for it. Add a key in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).');
   assert.ok(!/searchable|embed/i.test(n[0].body));
 });
 

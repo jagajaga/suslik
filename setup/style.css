@@ -51,6 +51,10 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 .card .message { margin: 0; padding: 0.65rem 0.85rem; border-radius: var(--radius-small); border: 1px solid var(--info-edge); background: var(--info-fill); color: var(--ink); line-height: 1.45; }
 .card .message.warn { border-color: var(--warn-edge); background: var(--warn-soft-fill); }
 .card .message.info { border-color: transparent; }
+/* A notice with a list under its lead line (progress.js: why a server is late): one ink, even spacing. */
+.card .message > p { color: inherit; }
+.card .message .causes { margin: 0.35rem 0 0; padding-left: 1.25rem; }
+.card .message .causes li + li { margin-top: 0.2rem; }
 .card .message.error { border-color: var(--warn-edge); background: var(--warn-fill); color: var(--warn-ink); }
 
 /* Code */
@@ -134,8 +138,21 @@ code { font-family: var(--font-mono); }
 .progress-steps li[data-state="failed"] { color: var(--warn-ink); font-weight: 600; }
 .progress-steps li[data-state="failed"]::before { content: "!"; background: var(--warn-ink); border-color: var(--warn-ink); color: var(--accent-ink); }
 .progress-steps small { margin-left: auto; font-size: 0.85rem; font-weight: 400; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+/* A step's label and its status never break inside a word (the card's overflow-wrap: anywhere squeezed
+   "Installing" to "Installin / g" beside "stopped: needs your answers" at 360). The row wraps instead, and
+   on a narrow card the status always takes its own line under the label, past the mark. */
+.progress-steps { container-type: inline-size; }
+.progress-steps li { flex-wrap: wrap; row-gap: 0.1rem; }
+.progress-steps li > span, .progress-steps small { overflow-wrap: normal; word-break: normal; }
+.progress-steps li > span { flex: 0 1 auto; }
+@container (max-width: 26rem) {
+  .progress-steps small { flex: 1 0 calc(100% - 1.75rem); margin-left: 1.75rem; }
+}
 .failure { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border: 1px solid var(--warn-edge); border-radius: var(--radius-small); background: var(--warn-soft-fill); }
 .failure > p:first-of-type { color: var(--ink); }
+/* The refused key's log, closed under "Details" (progress.js): the panel's own edge ends it, no second rule. */
+.failure > .disclosure:last-child { border-bottom: 0; }
+.failure > .disclosure > .disclosure-body { padding-bottom: 0.25rem; }
 .chip { align-self: flex-start; font-size: 0.85rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: var(--radius-chip); color: var(--warn-ink); background: var(--warn-fill); }
 .log { max-height: 14rem; }
 /* A log scrolled away from its top fades out at the top edge: the cut line reads as "more above". */
@@ -156,6 +173,11 @@ code { font-family: var(--font-mono); }
 .qr.small { width: min(100%, 10.5rem); }
 .done-body { display: flex; flex-direction: column; gap: 1.25rem; }
 .done-off { display: flex; flex-direction: column; gap: 0.5rem; }
+/* Deleting the cloud token, click by click (done.js): the same click path and console button as step 1's key-how. */
+.done-revoke { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; }
+.done-revoke > p { margin: 0; }
+.done-revoke .open-site { align-self: flex-start; text-decoration: none; }
+@media (max-width: 30rem) { .done-revoke .open-site { align-self: stretch; text-align: center; } }
 .done-off p { color: var(--ink); }
 .done-off code { font-size: 0.9rem; overflow-wrap: anywhere; }
 

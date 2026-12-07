@@ -31,7 +31,7 @@ import re
 import sys
 from pathlib import Path
 
-from connectors.engine import definition, facts, out, store, template
+from connectors.engine import addon, definition, facts, out, store, template
 from connectors.engine.fetch import Client, Failed, NeedsSignin, fetch_all, proxy_hostport
 
 EXIT_OK, EXIT_FAILED, EXIT_SIGNIN = 0, 1, 3
@@ -328,6 +328,10 @@ def _run(args, counts: Counts) -> tuple[int, str]:
         raise Failed("the definition is not valid JSON.") from None
     except definition.Invalid as e:
         raise Failed(f"the definition is refused: {e.reasons[0]}") from None
+    if "addon" in defn or args.addon:
+        if "addon" not in defn or not args.addon or defn["addon"].get("recipe"):
+            raise Failed("the definition and the run disagree about its add-on code.")
+        return addon.main(args, defn, counts)
     if "fetch" not in defn and not defn.get("adapter"):
         raise Failed("this connector has nothing the engine fetches.")
     if bool(defn.get("adapter")) != bool(args.adapter):
@@ -448,6 +452,9 @@ def parse_args(argv):
     ap.add_argument("--out", required=True, help="where episodes, the brief and the status go")
     ap.add_argument("--transform", help="the owner's transform.py, for a definition that has one")
     ap.add_argument("--adapter", help="the catalog connector's adapter module, for a definition that names one")
+    ap.add_argument("--addon", help="an add-on's addon.py, for a definition with an addon block")
+    ap.add_argument("--proof", help="the add-on's addon_test.py: run its tests and a dry run on the samples instead")
+    ap.add_argument("--in", dest="inputs", default="/in", help="the add-on's inputs (or, with --proof, its samples)")
     return ap.parse_args(argv)
 
 

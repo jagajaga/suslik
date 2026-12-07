@@ -44,6 +44,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import ssl
 import stat
@@ -252,7 +253,7 @@ def modules(cid: str, defn: dict) -> list[str]:
     return [f"{defn['adapter']}.py", *(f"{m}.py" for m in defn.get("adapterModules", []))]
 
 
-def spec(cid: str, defn: dict, run_no: int, paths: Paths, *, token: str = "") -> dict:
+def spec(cid: str, defn: dict, run_no: int, paths: Paths, *, token: str = "", proof: bool = False) -> dict:
     """The Docker create body of one run (spec §6). `token` is the run's cx-egress credential: it names no
     secret of the connector, and dies with the run. The connector's own secret is never in here."""
     base = os.path.join(paths.root, cid)
@@ -266,6 +267,15 @@ def spec(cid: str, defn: dict, run_no: int, paths: Paths, *, token: str = "") ->
     if defn.get("transform"):
         binds.append(f"{base}/transform.py:/def/transform.py:ro")
         cmd += ["--transform", "/def/transform.py"]
+    if defn.get("addon"):
+        # an add-on's own code (and, for a proof, its tests), read-only; its inputs, which only the trusted side
+        # writes, read-only at /in (connectors/engine/addon.py)
+        binds.append(f"{base}/addon.py:/def/addon.py:ro")
+        cmd += ["--addon", "/def/addon.py", "--in", "/in"]
+        if proof:
+            binds.append(f"{base}/addon_test.py:/def/addon_test.py:ro")
+            cmd += ["--proof", "/def/addon_test.py"]
+        binds.append(f"{base}/in:/in:ro")
     if defn.get("adapter"):
         # the catalog connector's own modules (load_definition copied them beside the definition): the adapter
         # and what it imports, each read-only under /def/; the engine imports the adapter from there
@@ -542,6 +552,7 @@ class Env:
     paused: object = None                       # source id -> paused in the apps?; None: scripts/sources.py's settings
     said: set = dataclasses.field(default_factory=set, repr=False)      # pauses already printed
     clock: object = dataclasses.field(default=time.time)
+    slack: object = None                        # add-ons' Slack reader (scripts/addons.py Slack); None: Slack over HTTPS
 
     def exchange(self, url: str, form: dict) -> tuple[int, dict]:
         if self.post_form is not None:
@@ -682,7 +693,10 @@ class NotEngine(ValueError):
 
 
 def runs_in_engine(defn: dict) -> bool:
-    """A connector the engine runs: kind fetch, with its fetch or its adapter (run in the sandbox)."""
+    """A connector the engine runs: kind fetch, with its fetch or its adapter, or an add-on with code of its own (run
+    in the sandbox). An add-on made by a recipe runs where its recipe runs (the backup), never here."""
+    if isinstance(defn.get("addon"), dict):
+        return not defn["addon"].get("recipe")
     return defn.get("kind", "fetch") == "fetch" and ("fetch" in defn or "adapter" in defn)
 
 
@@ -801,7 +815,7 @@ def write_status(base: str, result: str, requests: list, *, kept: dict | None = 
 # ── one run ──────────────────────────────────────────────────────────────────────────────────────
 def secret_line(cid: str, defn: dict, env: Env) -> bytes:
     """The connector's one secret as the JSON line the engine reads on stdin; an empty line when it has none."""
-    kinds = {a["kind"] for a in defn["auth"]}
+    kinds = {a["kind"] for a in defn.get("auth", [])}
     if "oauth2" in kinds and not cid.startswith(definition.CUSTOM_PREFIX) and env.get_vault().open(cid, "access_token") is not None:
         return json.dumps({"access_token": access_token(cid, env=env)}).encode() + b"\n"
     if "token" in kinds:
@@ -814,7 +828,7 @@ def secret_line(cid: str, defn: dict, env: Env) -> bytes:
 def login_line(cid: str, defn: dict, env: Env) -> bytes | None:
     """The sealed form login as the JSON line a connector signs in with, or None when the vault holds none. Opened
     only after a run found its saved session rejected (spec §7)."""
-    names = [f["name"] for a in defn["auth"] if a["kind"] == "form" for f in a["fields"]]
+    names = [f["name"] for a in defn.get("auth", []) if a["kind"] == "form" for f in a["fields"]]
     vault = env.get_vault()
     values = {n: vault.open(cid, n) for n in names}
     if not names or any(v is None for v in values.values()):
@@ -852,7 +866,8 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
     name = f"cx-run-{cid}-{run_no}"
     container, timed_out, code, requests, state_info = None, False, None, [], {}
     try:
-        control.grant(token, defn["domains"], GRANT_TTL_S)
+        if defn.get("domains"):                 # an add-on that names no host gets no grant at all: it reaches nothing
+            control.grant(token, defn["domains"], GRANT_TTL_S)
         container = docker.create(name, body)
         timed_out, code = docker.run_to_end(container, line, time.monotonic() + TIMEOUT_S)
     except (RuntimeError, OSError) as e:
@@ -877,6 +892,8 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
 def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
     paths = env.paths
     defn = load_definition(cid, paths)
+    if isinstance(defn.get("addon"), dict):
+        return _addon_locked(cid, defn, reason, env)
     base = os.path.join(paths.root, cid)
     status_path = os.path.join(base, "out", "status.json")
     docker = env.get_docker()
@@ -929,6 +946,148 @@ def _run_locked(cid: str, reason: str, env: Env) -> RunResult:
     if published:
         publish_store(paths, base, result.state, read_status(status_path), seen, defn)
     return result
+
+
+def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
+    """One run of an add-on (scripts/addons.py): its inputs read here, its step in the sandbox with nothing but those
+    (and, only when it names hosts, a grant and its key), then, if it is still on, its notes and messages written here
+    from a walk of what it left that follows no link. Its record of runs is ours (addon-run.json), not the sandbox's."""
+    import addons
+    paths = env.paths
+    base = os.path.join(paths.root, cid)
+    started = env.clock()
+    rec = {"at": int(started), "ok": False, "did": "", "why": "", "reason": str(reason)[:20]}
+    status_path = os.path.join(base, "out", "status.json")
+    docker = env.get_docker()
+    for leftover in docker.leftovers():
+        docker.remove(leftover)
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(base, "out", "addon.json"))
+        note = addons.build_inputs(cid, defn, base, vault=paths.setting("VAULT_HOST_DIR"),
+                                   slack_dir=os.path.join(os.path.dirname(paths.root), "slack"), slack=env.slack)
+        if not os.path.isfile(os.path.join(base, "addon.py")):
+            raise addons.Refused("The add-on's code is missing.")
+        line = secret_line(cid, defn, env) if defn.get("domains") else b"\n"
+        timed_out, code, requests, state_info, created = _sandbox_run(cid, defn, env, line, status_path)
+        line = b""
+        if timed_out or code != 0:
+            kept = read_status(status_path) or {}
+            said = str(kept.get("result") or "")
+            why = said.split(":", 1)[1].strip() if said.startswith("failed:") and not timed_out else \
+                _stopped_result(timed_out, created, state_info).split(":", 1)[1].strip()
+            raise addons.Refused(why[:1].upper() + why[1:] + ("" if why.endswith(".") else "."))
+        report = out.read_json(Path(base) / "out" / "addon.json", {})
+        if not os.path.isfile(os.path.join(base, "on")):
+            raise addons.Refused("It was paused while it ran, so nothing was written.")
+        notes = addons.walk_out(os.path.join(base, "out", "addon"))
+        wrote = addons.write_notes(cid, defn, base, paths.setting("VAULT_HOST_DIR") or "", notes) if notes else \
+            {"wrote": 0, "kept": 0, "unchanged": 0}
+        sent = addons.queue_messages(cid, defn, base, report.get("messages") if isinstance(report.get("messages"), list) else [],
+                                     env.clock())
+        addons.commit_cursors(base)
+        did = str(report.get("did") or "")[:200] or f"Wrote {wrote['wrote']} notes."
+        if wrote["kept"]:
+            did += f" {wrote['kept']} note{'s' if wrote['kept'] != 1 else ''} you changed were left as you made them."
+        if note:
+            did += " " + note
+        rec.update(ok=True, did=did, wrote=wrote["wrote"], sent=sent,
+                   counts={k: v for k, v in (report.get("counts") or {}).items() if isinstance(v, int)})
+        result = RunResult("ok", 0, requests, counted=True)
+    except addons.Refused as e:
+        addons.drop_cursors(base)
+        rec["why"] = e.sentence
+        result = RunResult("failed")
+    except (OSError, ValueError, RuntimeError) as e:
+        addons.drop_cursors(base)
+        rec["why"] = f"The run stopped on an unexpected {e.__class__.__name__}."
+        result = RunResult("failed")
+    rec["seconds"] = int(env.clock() - started)
+    addons.record_run(base, rec)
+    write_status(base, "ok" if rec["ok"] else f"failed: {rec['why'].rstrip('.')}", result.requests,
+                 at=out.iso(dt.datetime.fromtimestamp(started, dt.timezone.utc)))
+    return result
+
+
+def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
+    """The proof of a proposed add-on (scripts/addons.py): its tests and a trial on its samples, in a sandbox of its own
+    (connectors/proof-<proposal>/: its files, the samples as /in, an empty state), with no grant and no key, under the
+    run lock. The trial's notes are listed here from a walk of what it left, never from what it says it wrote."""
+    import addons
+    env = env or default_env()
+    paths = env.paths
+    cid = check_id(addons.PROOF_PREFIX + pid)
+    result = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [], "failure": ""},
+              "dryRun": {"ok": False, "did": "", "files": [], "count": 0, "messages": 0, "why": ""}, "at": int(env.clock())}
+    with flocked(os.path.join(paths.root, ".run.lock"), wait=True, timeout=TIMEOUT_S + 120):
+        base = prepare(cid, paths)
+        try:
+            out.write_text(Path(base) / "definition.json", json.dumps(defn))
+            addons.write_files(base, files)
+            addons.fresh_dir(os.path.join(base, "in"))
+            for name, text in files.items():
+                if name.startswith("samples/"):
+                    out.write_text(Path(base) / "in" / os.path.basename(name), text)
+            os.chmod(os.path.join(base, "in"), 0o755)
+            body_defn = dict(defn, domains=[])            # a proof reaches nothing
+            status_path = os.path.join(base, "out", "status.json")
+            docker, control = env.get_docker(), env.get_control()
+            token = secrets.token_urlsafe(32)
+            body = spec(cid, body_defn, int(time.time() * 1000), paths, token=token, proof=True)
+            container, timed_out, code = None, False, None
+            try:
+                container = docker.create(f"cx-run-{cid}-{int(time.time() * 1000)}", body)
+                timed_out, code = docker.run_to_end(container, b"\n", time.monotonic() + TIMEOUT_S)
+            finally:
+                with contextlib.suppress(OSError, RuntimeError):
+                    docker.remove(container) if container else None
+            got = out.read_json(Path(base) / "out" / "proof.json", {})
+            if timed_out or code != 0 or not got:
+                result["tests"]["failure"] = "The tests did not finish (they took longer than ten minutes, or stopped)."
+            else:
+                t, d = got.get("tests") or {}, got.get("dryRun") or {}
+                result["tests"] = {"passed": int(t.get("passed") or 0), "failed": int(t.get("failed") or 0),
+                                   "names": [str(n)[:80] for n in (t.get("names") or [])][:50],
+                                   "failure": str(t.get("failure") or "")[:400]}
+                result["dryRun"].update(ok=bool(d.get("ok")), did=str(d.get("did") or "")[:200],
+                                        messages=int(d.get("messages") or 0), why=str(d.get("why") or "")[:300],
+                                        message=str(d.get("message") or "")[:400])
+                try:
+                    notes = addons.walk_out(os.path.join(base, "out", "addon"))
+                    folder = addons.vault_folder(defn)
+                    result["dryRun"]["files"] = [f"{addons.ADDONS_FOLDER}/{folder}/{p}" for p in sorted(notes)[:5]]
+                    result["dryRun"]["count"] = len(notes)
+                    result["dryRun"]["sample"] = addons.defuse(next(iter(sorted(notes.items())))[1].decode("utf-8", "replace"))[:1500] \
+                        if notes else ""
+                except addons.Refused as e:
+                    result["dryRun"].update(ok=False, why=e.sentence)
+                passed = result["tests"]["passed"] > 0 and not result["tests"]["failed"] and not result["tests"]["failure"]
+                result["state"] = "passed" if passed and result["dryRun"]["ok"] else "failed"
+        finally:
+            try:
+                _clean_dir_in_sandbox(cid, env)
+            finally:
+                shutil.rmtree(base, ignore_errors=True)
+    return result
+
+
+def _clean_dir_in_sandbox(cid: str, env: Env) -> None:
+    """What a sandbox wrote under state/ and out/ belongs to nobody we are: a tiny container like a run's empties them."""
+    base = os.path.join(env.paths.root, cid)
+    if not any(os.path.isdir(os.path.join(base, d)) and os.listdir(os.path.join(base, d)) for d in ("state", "out")):
+        return
+    body = spec(cid, {"domains": []}, 0, env.paths)
+    body["Cmd"] = ["sh", "-c", "rm -rf /state/* /state/.[!.]* /out/* /out/.[!.]*"]
+    body["HostConfig"]["Binds"] = [f"{base}/state:/state:rw", f"{base}/out:/out:rw"]
+    body["Env"] = ["HOME=/tmp"]
+    body["Labels"] = {**body["Labels"], CLEANUP_LABEL: cid}
+    docker = env.get_docker()
+    container = docker.create(f"cx-clean-{cid}-{int(time.time() * 1000)}", body)
+    try:
+        docker.run_to_end(container, b"", time.monotonic() + 60)
+    finally:
+        with contextlib.suppress(OSError, RuntimeError):
+            docker.remove(container)
 
 
 BLOCK = "needs-signin"
@@ -1082,7 +1241,10 @@ def shortest_every_minutes(defn: dict) -> int:
 
 def due(cid: str, defn: dict, paths: Paths, now: dt.datetime) -> bool:
     """Has the shortest `every` passed since the last run started? An `at` that cannot be read (or is naive: UTC)
-    counts as never run."""
+    counts as never run. An add-on is due by its own schedule (scripts/addons.py), from its own record of runs."""
+    if isinstance(defn.get("addon"), dict):
+        import addons
+        return addons.due(defn, addons.last_started(os.path.join(paths.root, cid)), now)
     status = read_status(os.path.join(paths.root, cid, "out", "status.json"))
     try:
         last = dt.datetime.fromisoformat(str((status or {}).get("at", "")).replace("Z", "+00:00"))
@@ -1113,7 +1275,7 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
                                                 or cid in legacy):
                 continue
             defn = load_definition(cid, env.paths)
-            if not due(cid, defn, env.paths, now) or env.is_paused(cid):
+            if not due(cid, defn, env.paths, now) or (not defn.get("addon") and env.is_paused(cid)):
                 continue
             result = run_published(env, cid) if defn.get("publish") else run(cid, reason="schedule", env=env, wait=False)
             if result is None:

@@ -138,7 +138,7 @@ def with_whatsapp_phones(schema: dict, numbers: str) -> dict:
         if sf.is_whatsapp_key(k):
             meta["label"] = sf.whatsapp_label(k)
             if sf.WA_NUMBER_KEY.match(k):
-                meta["description"] = (f"The 64 digits that unlock the WhatsApp backup of the phone ending in "
+                meta["description"] = (f"The 64-character key that unlocks the WhatsApp backup of the phone ending in "
                                        f"{k[-4:]}")
     return out
 

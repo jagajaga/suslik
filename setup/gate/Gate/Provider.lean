@@ -243,6 +243,18 @@ def Provider.parseServer (p : Provider) (body : Bytes) : Option ServerRef :=
     | none => none
   | none => none
 
+/-- Whether the server a create or get response describes is switched off: Hetzner
+`server.status` and DigitalOcean `droplet.status` are both `"off"` then. A new server is never
+off on its own (Hetzner: initializing, starting, running; DigitalOcean: new, active): its
+cloud-init switches it off when setup stops before the server can report (`cloudConfig`). -/
+def Provider.serverOff (p : Provider) (body : Bytes) : Bool :=
+  match Json.parse body with
+  | some j =>
+    match j.path [p.one, b!"status"] with
+    | some (.str s) => Bytes.beq s b!"off"
+    | _ => false
+  | none => false
+
 /-- The first listed server named `name`. -/
 def findNamed (p : Provider) (name : Bytes) : List JValue → Option ServerRef
   | [] => none
