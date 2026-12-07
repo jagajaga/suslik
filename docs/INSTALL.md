@@ -251,7 +251,7 @@ result in the scheduler, or that it has not run yet.
 | `media` | [modules/media.md](modules/media.md) | add the module, move `KEY-BACKUP.txt` off the server, `./install doctor media` |
 | `gmail`, `calendar` | [modules/google.md](modules/google.md) | create a Google OAuth client (published, redirect `http://localhost:8765/`), then `./install module login calendar --account personal` |
 | `telegram` | [modules/telegram.md](modules/telegram.md) | `./install module login telegram` (QR code), media module comes with it. **Experimental**: the sign-in and the export need a real account |
-| `whatsapp` | [modules/whatsapp.md](modules/whatsapp.md) | 64-digit-key backup, `./install secret WHATSAPP_DECRYPTION_KEY`, `./install module login whatsapp`. **Experimental**: the download needs a real backup |
+| `whatsapp` | [modules/whatsapp.md](modules/whatsapp.md) | 64-character-key backup, `./install secret WHATSAPP_DECRYPTION_KEY`, `./install module login whatsapp`. **Experimental**: the download needs a real backup |
 | `people`, `proactive` | [modules/people.md](modules/people.md), [modules/proactive.md](modules/proactive.md) | nothing to set up; useful once data is imported |
 | `tailnet` | [modules/tailnet.md](modules/tailnet.md) | `./install module login tailnet` |
 | `backup` | [modules/backup.md](modules/backup.md) | `./install module login backup` (the rclone remote), `BACKUP_REMOTE`, add the module, store the password elsewhere |
@@ -332,7 +332,7 @@ And, each from synthetic data, run by the scheduler through the socket proxy:
 |---|---|---|
 | `backup` | the nightly job with a directory as the target: the graph snapshotted online without a restart, SQLite online copies, an encrypted repository, the restore test finding the live graph counts in the restored snapshot, a second night, a killed run recorded as failed by `backup-recover` | [modules/backup.md](modules/backup.md) |
 | `telegram` | from an export in the export tool's format: the note, the photo through its signed link, ciphertext in the store, nothing but notes in the vault. The job without a session fails and says why | [modules/telegram.md](modules/telegram.md) |
-| `whatsapp` | from a backup encrypted with a 64-digit key given through `./install secret`: decryption, the daily increment merged, media through signed links, the vault. The job without a Google sign-in fails and says why | [modules/whatsapp.md](modules/whatsapp.md) |
+| `whatsapp` | from a backup encrypted with a 64-character key given through `./install secret`: decryption, the daily increment merged, media through signed links, the vault. The job without a Google sign-in fails and says why | [modules/whatsapp.md](modules/whatsapp.md) |
 
 **Not proven by it:**
 

@@ -28,7 +28,7 @@ EMAIL="${!EMAILVAR:-${WHATSAPP_BACKUP_EMAIL:-}}"
 APPVAR="WHATSAPP_APP_$N"
 APP="${!APPVAR:-}"
 case "$APP" in ""|business) ;; *) echo "[$N] $APPVAR must be empty or business"; because bad_setting; exit 1 ;; esac
-# Each phone has its OWN 64-digit key: WHATSAPP_DECRYPTION_KEY_<number> wins, else the shared one.
+# Each phone has its OWN 64-character key: WHATSAPP_DECRYPTION_KEY_<number> wins, else the shared one.
 KEYVAR="WHATSAPP_DECRYPTION_KEY_$N"
 OWN_KEY=0; [ -n "${!KEYVAR:-}" ] && OWN_KEY=1
 KEY="${!KEYVAR:-${WHATSAPP_DECRYPTION_KEY:-}}"
@@ -103,7 +103,7 @@ fi
 if ! find "$OUT/Databases" -name 'msgstore*.crypt15' 2>/dev/null | grep -q . \
    && find "$OUT/Databases" -name 'msgstore*.crypt14' 2>/dev/null | grep -q .; then
   echo "[$N] NEEDS KEY: backup is CRYPT14 (encrypted with a key held by WhatsApp's servers, not a"
-  echo "      64-digit key). On THAT phone: WhatsApp > Settings > Chats > Chat backup > End-to-end"
+  echo "      64-character key). On THAT phone: WhatsApp > Settings > Chats > Chat backup > End-to-end"
   echo "      encrypted backup > Turn on > 'Use 64-digit encryption key instead', save the key, tap"
   echo "      Back up; then: ./install secret $KEYVAR"
   because crypt14
@@ -113,7 +113,7 @@ fi
 not_opened() {   # the key did not open the database: a number on the default key needs its own
   if [ "$OWN_KEY" = 0 ]; then
     echo "[$N] the default key (WHATSAPP_DECRYPTION_KEY) does not open this phone's backup: it needs its"
-    echo "     own 64-digit key: ./install secret $KEYVAR"
+    echo "     own 64-character key: ./install secret $KEYVAR"
     because wrong_key
     exit 4
   fi
@@ -137,8 +137,8 @@ if [ ! -f "$DB" ]; then
   if find "$OUT/Databases" -name 'msgstore*.crypt14' 2>/dev/null | grep -q .; then
     echo "[$N] backup is CRYPT14 (older, Google-account-key encrypted) — the 64-hex key only"
     echo "      decrypts CRYPT15 (E2E) backups. To import this number: enable 'End-to-end"
-    echo "      encrypted backup' with a 64-digit key in WhatsApp on that phone, let one backup"
-    echo "      run, then add ITS 64-digit key. Skipping $N."
+    echo "      encrypted backup' with a 64-character key in WhatsApp on that phone, let one backup"
+    echo "      run, then add ITS 64-character key. Skipping $N."
     because crypt14
     exit 4
   fi

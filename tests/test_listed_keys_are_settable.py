@@ -39,9 +39,13 @@ GOOGLE = ["work", "home"]
 SLACK = ["acme", "side_gig"]
 SETTINGS = {"MODULES": ",".join(installer.MODULES), "WHATSAPP_NUMBERS": " ".join(PHONES)}
 
+WA_REAL = "9E1F 04ab 7c3d-5e6f 8a9b 0c1d 2e3f 4a5b\n6c7d 8e9f 0a1b 2c3d 4e5f 6a7b 8c9d 0e1f"
+WA_SAVED = "9e1f04ab7c3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f"
+
 # A value of each key's format (secret_formats.problem / connector.PATTERNS); anything else takes "a-key-…".
 SAMPLES = [
-    (re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$"), "1234 " * 16),
+    # as WhatsApp shows it: 64 hex characters in groups (2026-12-07: a key with letters was refused everywhere)
+    (re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$"), WA_REAL),
     (re.compile(r"^SLACK_USER_TOKEN_"), "xoxp-" + "1234567890-" * 3 + "abcdef"),
     (re.compile(r"^SLACK_CLIENT_ID_"), "1234567890.1234567890"),
     (re.compile(r"^SLACK_CLIENT_SECRET_"), "0123456789abcdef" * 2),
@@ -200,3 +204,29 @@ def test_every_key_the_connector_lists_is_set_and_cleared_by_its_set_keys(tmp_pa
         with pytest.raises(C.Refused) as e:
             conn.set_keys("f" * 16, {key: sample(key)})
         assert e.value.code == "unknown_key", key
+
+
+def test_a_real_format_value_passes_every_check_of_each_listed_key(app, rich):
+    """Each listed key's sample, in the format its service really gives it (a WhatsApp key with letters, grouped), passes
+    every check the server and the apps make: the pattern the apps get (the panel's list and the connector's catalog),
+    the panel's and the connector's own checks; and is saved as the server keeps it."""
+    patterns = {s["key"]: s["format"]["pattern"] for s in rich["secrets"]}
+    catalog = {k["key"]: k["pattern"] for k in C.catalog(SETTINGS)}
+    wrong = {}
+    for key in sorted(listed_by_the_panel(rich) | listed_by_the_connector()):
+        if key.startswith("GOOGLE_REFRESH_TOKEN_"):          # made by signing in, never pasted
+            continue
+        value = sample(key)
+        for where, pattern in (("panel list", patterns.get(key)), ("hint", secret_formats.hint(key).get("pattern")),
+                               ("connector catalog", catalog.get(key))):
+            if pattern and not re.search(pattern, value):
+                wrong.setdefault(key, []).append(f"{where} pattern")
+        if secret_formats.problem(key, secret_formats.normalise(key, value)):
+            wrong.setdefault(key, []).append("secret_formats.problem")
+        if key in C.KEY_NAMES or C.WA_NUMBER_KEY_RE.match(key):
+            kept = re.sub(r"[\s-]", "", value).lower() if key.startswith("WHATSAPP_DECRYPTION_KEY") else value
+            if C.problem(key, kept):
+                wrong.setdefault(key, []).append("connector.problem")
+    assert not wrong, wrong
+    for phone in PHONES[1:]:
+        assert secret_formats.normalise(f"WHATSAPP_DECRYPTION_KEY_{phone}", WA_REAL) == WA_SAVED

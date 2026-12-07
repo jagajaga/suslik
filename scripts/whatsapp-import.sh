@@ -89,7 +89,7 @@ for N in $WHATSAPP_NUMBERS; do
   rc=0; "${IMPORTER[@]}" -e "WHATSAPP_BACKUP_EMAIL_$N" -e "WHATSAPP_APP_$N" "$IMPORTER_SERVICE" \
     bash /work/whatsapp-importer/import.sh "$N" || rc=$?
   if [ "$rc" = 4 ]; then
-    echo "[$N] SKIPPED — needs its own 64-digit backup key (see message above)" >&2
+    echo "[$N] SKIPPED — needs its own 64-character backup key (see message above)" >&2
     NEEDS_KEY="$NEEDS_KEY $N"; status "$N" needs_key
     continue
   elif [ "$rc" = 5 ]; then
@@ -176,7 +176,7 @@ fi
 # Surface download/parse failures: render whatever we have (cached result.json), but EXIT NON-ZERO
 # so systemd's OnFailure -> Telegram alert fires. (Previously a failed download still exited 0 ->
 # "complete" was misleading and you weren't alerted — e.g. an expired wabdd token.)
-[ -z "$NEEDS_KEY" ] || echo "ℹ️ WhatsApp import: not imported, owner must provide a 64-digit backup key for:$NEEDS_KEY" >&2
+[ -z "$NEEDS_KEY" ] || echo "ℹ️ WhatsApp import: not imported, owner must provide a 64-character backup key for:$NEEDS_KEY" >&2
 [ -z "$SIGNIN" ] || echo "ℹ️ WhatsApp import: not imported, the Google account needs a sign-in (./install module login whatsapp --number <n>) for:$SIGNIN" >&2
 if [ -n "$FAILED" ] || [ -n "$STALE" ] || [ -n "$SIGNIN" ]; then
   [ -z "$FAILED" ] || echo "⚠️ WhatsApp import: download/parse FAILED for:$FAILED (vault re-rendered from cached data, NOT refreshed)" >&2

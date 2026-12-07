@@ -228,7 +228,7 @@ modules_whatsapp() {
   setting WHATSAPP_NUMBERS "$n"
   add_module whatsapp
   key="$(inside sh -c 'head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n"')"
-  if sh_in "printf '%s\n' '$key' | ./install secret WHATSAPP_DECRYPTION_KEY" >/dev/null 2>&1; then ok "the 64-digit key through ./install secret"; else bad "./install secret WHATSAPP_DECRYPTION_KEY"; fi
+  if sh_in "printf '%s\n' '$key' | ./install secret WHATSAPP_DECRYPTION_KEY" >/dev/null 2>&1; then ok "the 64-character key through ./install secret"; else bad "./install secret WHATSAPP_DECRYPTION_KEY"; fi
   check "the key is in the importer's own secrets file and in no other service's" \
     sh_in "grep -q '^WHATSAPP_DECRYPTION_KEY=' state/secrets/whatsapp.env && [ \"\$(grep -l WHATSAPP state/secrets/*.env)\" = state/secrets/whatsapp.env ] && [ \"\$(stat -c %a state/secrets/whatsapp.env)\" = 600 ]"
   seed "whatsapp --wa $wa --number $n --today $today"

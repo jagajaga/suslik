@@ -94,13 +94,13 @@ export const KEY_GROUPS = [
     keys: [
       {
         name: 'WHATSAPP_DECRYPTION_KEY',
-        label: 'WhatsApp backup key (64 digits)',
+        label: 'WhatsApp backup key (64 characters)',
         unlocks: 'Decrypts your WhatsApp backup so your chats become notes.',
         link: null,
         linkText: null,
         where: 'On your phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup.',
         skip: 'Skip it and WhatsApp chats are not imported.',
-        digits: 64,
+        hexChars: 64,
       },
       {
         name: 'TG_API_ID',
@@ -133,7 +133,7 @@ export const KEY_GROUPS = [
     later: [
       `Both imports are optional; nothing is imported until you turn one on in the Suslik app (${APP_CONNECTIONS}).`,
       "Telegram: import your Telegram chats into Suslik's memory. Suslik signs in as one more device on your account; you can remove it anytime in Telegram ▸ Settings ▸ Devices.",
-      "WhatsApp: import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-digit key and a Google sign-in; nothing is sent to WhatsApp.",
+      "WhatsApp: import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-character key and a Google sign-in; nothing is sent to WhatsApp.",
     ],
   },
   {
@@ -162,10 +162,11 @@ const KEYS_VALUE_RE = new RegExp('^[A-Za-z0-9_.:/+=-]{1,512}$');
 const KEYS_SPACES_RE = new RegExp('[\\s-]+', 'g');
 const KEYS_NUMBER_RE = new RegExp('^[0-9]{1,12}$');
 
-/** What the user typed, as it is sent: surrounding space dropped; the WhatsApp key's spaces too. */
+/** What the user typed, as it is sent: surrounding space dropped; the WhatsApp key's spaces and dashes too, and its
+ * letters (0-9, a-f, as WhatsApp shows them) lower-case, as the server keeps it (selfadmin/secret_formats.py). */
 export function keyValue(name, text) {
   const t = typeof text === 'string' ? text.trim() : '';
-  return KEY_BY_NAME[name]?.digits ? t.replace(KEYS_SPACES_RE, '') : t;
+  return KEY_BY_NAME[name]?.hexChars ? t.replace(KEYS_SPACES_RE, '').toLowerCase() : t;
 }
 
 // values: { NAME: text }. given: the names with a value, in KEY_NAMES order; errors: a message per
@@ -178,7 +179,7 @@ export function keysModel(values = {}) {
     const v = keyValue(name, values[name]);
     if (v === '') continue;
     given.push(name);
-    if (k.digits && !new RegExp(`^[0-9]{${k.digits}}$`).test(v)) errors[name] = `That is not ${k.digits} digits.`;
+    if (k.hexChars && !new RegExp(`^[0-9a-f]{${k.hexChars}}$`).test(v)) errors[name] = `That is not a ${k.hexChars}-character key (0-9, a-f).`;
     else if (k.numeric && !KEYS_NUMBER_RE.test(v)) errors[name] = 'The api_id is a number.';
     else if (!KEYS_VALUE_RE.test(v)) errors[name] = 'A key has only letters, digits and _ . : / + = -';
   }

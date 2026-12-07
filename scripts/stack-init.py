@@ -80,7 +80,7 @@ SCOPE_SERVICES = {"gateway": ["openclaw-gateway"], "graph": ["graphiti-mcp"], "g
 GOOGLE_KEYS = re.compile(r"^(GOOGLE_OAUTH_CLIENT_ID|GOOGLE_OAUTH_CLIENT_SECRET|GOOGLE_REFRESH_TOKEN_[A-Z0-9_]+)$")
 # the app's gate for Drive per account (Settings ▸ Connections ▸ Google Drive)
 GOOGLE_DRIVE_GATE = re.compile(r"^GOOGLE_DRIVE_READ_[A-Z0-9_]+$")
-# The 64-digit keys of the WhatsApp backups (one shared, or one per phone number). They decrypt
+# The 64-character keys of the WhatsApp backups (one shared, or one per phone number). They decrypt
 # the owner's whole WhatsApp history and go to the importer's container only.
 WHATSAPP_KEYS = re.compile(r"^WHATSAPP_DECRYPTION_KEY(_[0-9]+)?$")
 # Generated once into .env when missing.

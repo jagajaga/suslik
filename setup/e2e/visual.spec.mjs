@@ -196,7 +196,7 @@ const STATES = {
     await page.getByTestId('more-key-serpapi-key').fill('sp-example-key-0001');
     await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
-    await expect(page.getByText('That is not 64 digits.')).toBeVisible();
+    await expect(page.getByText('That is not a 64-character key (0-9, a-f).')).toBeVisible();
   },
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {

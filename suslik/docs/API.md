@@ -753,7 +753,7 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 |---|---|---|---|
 | `device.enroll` | `{ name, code }` (6 digits from his authenticator) | by the new key itself | sets this device's key up (`result.message` "This phone is set up."); the host allows 5 wrong codes in a row, then blocks approvals until `scripts/selfadmin unlock` on the server |
 | `device.forget` | `{ device: <id> }` | yes | removes a device key (this one or another) |
-| `secret.set` | `{ key, value }` | yes | sets/rotates a key of `secrets[]`, or `SLACK_USER_TOKEN_<LABEL>` / `SLACK_CLIENT_ID_<LABEL>` / `SLACK_CLIENT_SECRET_<LABEL>` of a new workspace (label = `slack.labelPattern`). Also `WHATSAPP_DECRYPTION_KEY_<number>` of each phone after the first in `WHATSAPP_NUMBERS` as the server's settings say now (64 digits), even before `secrets[]` lists it. Not `GOOGLE_REFRESH_TOKEN_*` (sign in instead). Value ≤ 8192 chars, no control characters |
+| `secret.set` | `{ key, value }` | yes | sets/rotates a key of `secrets[]`, or `SLACK_USER_TOKEN_<LABEL>` / `SLACK_CLIENT_ID_<LABEL>` / `SLACK_CLIENT_SECRET_<LABEL>` of a new workspace (label = `slack.labelPattern`). Also `WHATSAPP_DECRYPTION_KEY_<number>` of each phone after the first in `WHATSAPP_NUMBERS` as the server's settings say now (64 characters, 0-9 and a-f), even before `secrets[]` lists it. Not `GOOGLE_REFRESH_TOKEN_*` (sign in instead). Value ≤ 8192 chars, no control characters |
 | `secret.clear` | `{ key }` | yes | removes a key (`GOOGLE_REFRESH_TOKEN_<L>` = unlink that account) |
 | `google.unlink` | `{ label }` | yes | revokes the account's token at Google and removes it |
 | `slack.unlink` | `{ label }` | yes | unlinks the workspace (the token is dropped) |

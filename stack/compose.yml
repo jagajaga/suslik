@@ -1115,7 +1115,7 @@ services:
       - contacts      # google-actions' contacts operations only (contacts.py)
 
   # ── run-on-demand: the WhatsApp importer (module whatsapp; scripts/whatsapp-import.sh) ──
-  # Downloads the backup from Google Drive, decrypts it with the owner's 64-digit key and
+  # Downloads the backup from Google Drive, decrypts it with the owner's 64-character key and
   # parses it. The key reaches this container only (its own secrets file); the decrypted
   # database stays in WHATSAPP_DATA_DIR, which no other service mounts. No vault, no Docker.
   whatsapp-importer:
