@@ -791,6 +791,12 @@ class Registry:
         if addons.is_addon(defn):
             # an add-on's row says what it did last, or why it failed, in its own words (scripts/addons.py)
             entry["state"], entry["detail"] = addons.state_of(defn, self.base(cid), bool(x.get("on")))
+            got = x.get("addon") if isinstance(x.get("addon"), dict) else {}
+            if addons.recipe_of(defn) and isinstance(got.get("rowState"), str):     # the gateway keeps the known states
+                # a recipe's runs are its own (the backup's): its row says what the recipe knows
+                entry["state"], entry["detail"] = got.pop("rowState"), str(got.pop("rowDetail", ""))[:300]
+            got.pop("rowState", None)
+            got.pop("rowDetail", None)
             if not signed:
                 entry["state"], entry["detail"] = "waiting", "It needs its key: open it to paste the key."
         return entry
@@ -1457,7 +1463,10 @@ class Registry:
         if recipe:
             if on is not False:
                 raise Refused(400, "bad_request", "Turn it on from its own page, where it is set up.")
-            addon_recipes.pause(recipe, cid)
+            try:
+                addon_recipes.pause(recipe, cid)
+            except addon_recipes.Refused as e:
+                raise Refused(400, "signed_required", e.sentence) from None
             with self.lock:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(os.path.join(self.base(cid), ON))

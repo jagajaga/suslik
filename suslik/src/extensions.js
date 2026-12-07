@@ -179,8 +179,56 @@ export function shapeOverview (st) {
       destination: shapeDestination(b.destination),
       canChangeDestination: b.canChangeDestination === true,
     };
+    // the copies, the owner's own add-ons (scripts/copies_page.py); an older connector sends none: none are offered
+    if (Array.isArray(b.copies)) {
+      out.backup.copies = b.copies.map(shapeCopy).filter(Boolean).slice(0, 8);
+      out.backup.canAddCopy = b.canAddCopy === true;
+      out.backup.copyKinds = list(b.copyKinds).filter((k) => COPY_KINDS.has(k?.kind)).map((k) => ({ kind: k.kind, title: text(k.title, 40) }));
+    }
   }
   return out;
+}
+
+const COPY_KINDS = new Set(['dropbox', 'drive']);
+const COPY_STATES = new Set(['needs_signin', 'signing_in', 'checking', 'ready', 'refused', 'on', 'failed', 'paused']);
+const COPY_ACTIONS = new Set(['signin', 'on', 'now', 'pause', 'resume', 'remove']);
+const COPY_ID = /^my-copy-[a-z]+(-[2-9])?$/;
+// rclone's own redirect addresses: the only ones an app catches (scripts/copies_page.py CATCH)
+const COPY_CATCH = new Set(['http://localhost:53682/', 'http://127.0.0.1:53682/']);
+const COPY_LOGIN_HOSTS = new Set(['www.dropbox.com', 'accounts.google.com']);
+
+/** One copy as the apps get it: documented fields only, the sign-in's address only to the provider's own page. */
+export function shapeCopy (c) {
+  if (!c || typeof c !== 'object' || !COPY_ID.test(String(c.id))) return null;
+  let login = null;
+  const l = c.signin?.login;
+  if (l && typeof l === 'object' && l.state === 'open_url') {
+    let host = '';
+    try { const u = new URL(String(l.url)); host = u.protocol === 'https:' ? u.hostname : ''; } catch { host = ''; }
+    if (COPY_LOGIN_HOSTS.has(host)) {
+      login = {
+        kind: 'oauth2', state: 'open_url', detail: text(l.detail, 300), url: String(l.url).slice(0, 4096),
+        catch: list(l.catch).filter((x) => COPY_CATCH.has(x)),
+        input: { name: 'redirect', label: text(l.input?.label, 120), secret: true },
+      };
+    }
+  }
+  const actions = list(c.actions).filter((a) => COPY_ACTIONS.has(a));
+  return {
+    id: String(c.id), kind: text(c.kind, 20), title: text(c.title, 60), label: text(c.label, 80), place: text(c.place, 200),
+    account: typeof c.account === 'string' ? text(c.account, 254) : null,
+    madeBy: ['assistant', 'app', 'adopted'].includes(c.madeBy) ? c.madeBy : 'app',
+    state: COPY_STATES.has(c.state) ? c.state : 'failed', detail: text(c.detail, 400),
+    lastRun: nullable(c.lastRun, (x) => (Number.isInteger(x.at) ? { at: x.at, ok: x.ok === true } : null)),
+    lastOk: intOrNull(c.lastOk),
+    running: nullable(c.running, (x) => ({ since: intOrNull(x.since) })),
+    copyNowAfter: intOrNull(c.copyNowAfter),
+    signin: c.signin && typeof c.signin === 'object' ? { login } : null,
+    head: typeof c.head === 'string' && /^[a-f0-9]{12}$/.test(c.head) ? c.head : null,
+    grant: typeof c.grant === 'string' ? text(c.grant, 300) : null,
+    actions,
+    signed: list(c.signed).filter((a) => actions.includes(a) && ['on', 'pause', 'remove'].includes(a)),
+  };
 }
 
 // BackupSummary.problem (scripts/extension_api.py ExtensionApi.backup) and vaultKey.state

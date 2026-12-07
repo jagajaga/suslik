@@ -68,6 +68,10 @@ def view(recipe: str, cid: str) -> dict | None:
 
 
 def pause(recipe: str, cid: str) -> None:
+    """His unsigned pause of an add-on. A backup copy is the exception: pausing it lowers protection, so it is the
+    signed backup.copy.pause (its setup's own, scripts/copies_page.py), and the unsigned pause is refused."""
+    if recipe == "backup-copy":
+        raise Refused("Pausing a copy of your backup is confirmed on your device: use Pause on the copy's page.")
     mod = _copies()
     if mod is not None and hasattr(mod, "pause"):
         mod.pause(cid)

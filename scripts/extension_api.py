@@ -99,6 +99,8 @@ class Context:
     manual_running: Callable[[], float | None] = lambda: None
     # Change where backups go: starts the new place's backup (module, repository, first full run) in the background
     backup_destination: Callable[[str, str | None], None] | None = None
+    # the copies of the backup (scripts/copies_page.py): {copies, canAddCopy, copyKinds}, {} where not offered
+    copies_summary: Callable[[], dict] = dict
 
 
 # why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
@@ -504,7 +506,14 @@ class ExtensionApi:
                 "verified": verified, "problem": problem,
                 "vaultKey": {"state": key, "lostAt": _int(lost.get("at")) if lost else None, "inBackup": in_backup,
                              "exported": bool(ident and _int(ident.get("vaultKeyExported")))},
-                **page}
+                **page, **self._copies()}
+
+    def _copies(self) -> dict:
+        try:
+            return self.ctx.copies_summary()
+        except Exception as e:  # noqa: BLE001 - the copies never take the page down
+            self.ctx.log(f"copies: the summary failed ({type(e).__name__})")
+            return {}
 
     # -- the Backups page's two actions (scripts/backup_page.py): the connector routes them, the gateway checked the owner
     def backup_now(self) -> dict:

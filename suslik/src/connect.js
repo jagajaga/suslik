@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { keyId, destHead } from './secrets.js';
 import { messagePage } from './pair-page.js';
-import { shapeOverview } from './extensions.js';
+import { shapeOverview, shapeCopy } from './extensions.js';
 import { runEndFields } from './action-outcome.js';
 import { outcomeFields, shapeOutcome } from './action-outcome.js';
 
@@ -60,12 +60,18 @@ export const KEY_OPS = new Set(['backup.key.export', 'backup.key.confirm']);
 // endpoint, name and access key id, signed; the secret key travels beside the signed request (its sha256 inside), as a
 // pasted connector token does, and only to the connector, which checks the bucket from the server before it changes anything.
 export const DEST_OP = 'backup.destination';
-const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', 'addon.rollback', ...KEY_OPS, DEST_OP]);
 const DEST_HOST = /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DEST_BUCKET = /^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const DEST_ACCESS = /^[A-Za-z0-9_.:/+=-]{4,256}$/;
 const DEST_SECRET = /^[A-Za-z0-9_.:/+=-]{8,512}$/;
 const DEST_TIMEOUT_MS = 120_000;      // the connector writes, reads back and deletes a test object first
+// A copy of the backup, the backup-copy recipe's setup (scripts/copies_page.py): on {id, head}, the connector's signed
+// route (/v1/backup/copies/:id/signed/on), which no route of this server reaches without the owner's signature. Pausing
+// is signed too (backup.copy.pause: it lowers protection, the recipe's one exception); removing is connector.delete.
+export const COPY_OPS = new Set(['backup.copy.on', 'backup.copy.pause']);
+const COPY_ID = /^my-copy-[a-z]+(-[2-9])?$/;
+const COPY_HEAD = /^[a-f0-9]{12}$/;
+const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', 'addon.rollback', ...KEY_OPS, DEST_OP, ...COPY_OPS]);
 const BACKUP_KEY = /^[\x20-\x7e]{1,4096}$/;
 const EXPORT_REQUEST = /^[a-f0-9]{16,32}$/;      // a signed change's id (scripts/backup_key.py REQUEST)
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -686,6 +692,38 @@ export class Connect {
     return c;
   }
 
+  /**
+   * The copies of the backup (Settings ▸ Backups; scripts/copies_page.py): unsigned changes only. Turning one on, pausing
+   * and removing it are the add-on's own (more/:id, connector.delete). A redirect address passes through once.
+   */
+  async copies (method, id, tail, body) {
+    if (id !== null && !COPY_ID.test(String(id))) throw new ConnectError(404, 'unknown', 'No such copy');
+    const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+    let out;
+    if (id === null) {
+      throw new ConnectError(404, 'not_found', 'A copy is added as an add-on (POST /api/v1/connect/proposals)');
+    } else if (tail === 'signin/input') {
+      const v = b.values && typeof b.values === 'object' ? b.values : {};
+      if (typeof v.redirect !== 'string' || v.redirect.length > 4096 || Object.keys(v).length !== 1) throw new ConnectError(400, 'bad_redirect', 'That isn\'t the address your browser showed after you allowed it.');
+      out = await this.client.call('POST', `/v1/backup/copies/${id}/signin/input`, { values: { redirect: v.redirect } }, { timeoutMs: 30_000 });
+    } else if (tail === 'signin') {
+      out = await this.client.call(method, `/v1/backup/copies/${id}/signin`, method === 'POST' ? {} : undefined, { timeoutMs: 60_000 });
+    } else if (tail === 'now') {
+      const r = await this.client.call('POST', `/v1/backup/copies/${id}/now`, {});
+      return { started: r?.started === true, since: Number.isInteger(r?.since) ? r.since : null };
+    } else if (tail === '' && method === 'PUT') {
+      if (!(Object.keys(b).length === 1 && (b.on === true || typeof b.folder === 'string'))) throw new ConnectError(400, 'bad_request', 'Send folder, or on: true to resume a paused copy.');
+      out = await this.client.call('PUT', `/v1/backup/copies/${id}`, b);
+    } else if (tail === '' && method === 'GET') {
+      out = await this.client.call('GET', `/v1/backup/copies/${id}`);
+    } else {
+      throw new ConnectError(404, 'not_found', 'not found');
+    }
+    const c = shapeCopy(out);
+    if (!c) throw new ConnectError(502, 'connector_error', 'The connector gave no usable answer');
+    return c;
+  }
+
   /** Back up now (Settings ▸ Backups): starts a backup-only run; the page shows its result when the run records it. */
   async backupNow () {
     const r = await this.client.call('POST', '/v1/backup/now', {});
@@ -934,6 +972,7 @@ export function connectorInstruction (op, a) {
     return { op };
   }
   if (op === DEST_OP) return destInstruction(a);
+  if (COPY_OPS.has(op)) return copyInstruction(op, a);
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');
   if (op === 'connector.approve') {
@@ -952,6 +991,18 @@ export function connectorInstruction (op, a) {
   }
   if (a.data !== 'keep' && a.data !== 'forget') throw new ConnectError(400, 'bad_request', 'data is keep or forget');
   return { op, id, data: a.data };
+}
+
+/** backup.copy.*'s instruction: {op, id, head} for on, {op, id} for pause and delete (selfadmin/connectapi.py the same). */
+export function copyInstruction (op, a) {
+  if (typeof a.id !== 'string' || !COPY_ID.test(a.id)) throw new ConnectError(404, 'unknown', 'No such copy');
+  const keys = Object.keys(a).sort().join(',');
+  if (op === 'backup.copy.pause') {
+    if (keys !== 'id') throw new ConnectError(400, 'bad_request', 'Pausing a copy names the copy only');
+    return { op, id: a.id };
+  }
+  if (keys !== 'head,id' || typeof a.head !== 'string' || !COPY_HEAD.test(a.head)) throw new ConnectError(400, 'bad_request', 'Turning a copy on names the copy and what you saw of it');
+  return { op, id: a.id, head: a.head };
 }
 
 /**
@@ -992,6 +1043,16 @@ export async function connectorOp (client, op, a) {
     if (typeof a.secret !== 'string' || !DEST_SECRET.test(a.secret)) throw new ConnectError(400, 'bad_keys', 'The access key and the secret key have only letters, digits and _ . : / + = -');
     const r = await client.call('POST', '/v1/backup/destination', { endpoint, bucket, accessKey, secretKey: a.secret }, { timeoutMs: DEST_TIMEOUT_MS });
     return text(r.message, 300) || 'Saved.';
+  }
+  if (COPY_OPS.has(op)) {
+    if (op === 'backup.copy.pause') {
+      const { id } = copyInstruction(op, { id: a.id });
+      const r = await client.call('POST', `/v1/backup/copies/${id}/signed/pause`, {});
+      return text(r.message, 300) || 'Paused.';
+    }
+    const { id, head } = copyInstruction(op, { id: a.id, head: a.head });
+    const r = await client.call('POST', `/v1/backup/copies/${id}/signed/on`, { head });
+    return text(r.message, 300) || 'Done.';
   }
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');
@@ -1225,6 +1286,13 @@ export function registerConnect (api, connect) {
   api.delete('/api/v1/connect/more/:id', run((req) => connect.disconnectMore(req.params.id, req.query?.account)));
   api.post('/api/v1/connect/:id/restart', run((req) => connect.restart(req.params.id)));
   api.post('/api/v1/connect/backup/now', run(async (req, reply) => { reply.code(202); return connect.backupNow(); }));
+  // a copy's setup (the backup-copy add-on): its sign-in, Copy now, Resume; turning it on is signed (secrets.js)
+  api.get('/api/v1/connect/backup/copies/:id', run((req) => connect.copies('GET', req.params.id, '', null)));
+  api.put('/api/v1/connect/backup/copies/:id', { bodyLimit: 4 * 1024 }, run((req) => connect.copies('PUT', req.params.id, '', req.body)));
+  api.post('/api/v1/connect/backup/copies/:id/signin', run((req) => connect.copies('POST', req.params.id, 'signin', null)));
+  api.delete('/api/v1/connect/backup/copies/:id/signin', run((req) => connect.copies('DELETE', req.params.id, 'signin', null)));
+  api.post('/api/v1/connect/backup/copies/:id/signin/input', { bodyLimit: 8 * 1024 }, run((req) => connect.copies('POST', req.params.id, 'signin/input', req.body)));
+  api.post('/api/v1/connect/backup/copies/:id/now', run(async (req, reply) => { reply.code(202); return connect.copies('POST', req.params.id, 'now', null); }));
   api.post('/api/v1/connect/custom', { bodyLimit: 16 * 1024 }, run((req) => connect.addCustom(req.body)));
   api.delete('/api/v1/connect/custom/:id', run((req) => connect.removeCustom(req.params.id)));
 }

@@ -43,7 +43,7 @@ when the module is in `MODULES`.
 | `link-people:failed` | the last `link-people` run exited non-zero | warn |
 | `backup:age` | the last good backup is older than 26 h or the last run failed (warn). **Critical** after 2 failed nights or 50 h without a good backup, and when no backup has ever succeeded | warn / **critical** |
 | `backup:restore` | the restore test failed, or no good restore test in 26 h | warn |
-| `backup:graph`, `backup:mirror`, `backup:stuck` | the graph dump was skipped (writers busy), the mirror (`BACKUP_MIRROR`) failed, the backup has been running for more than 8 h | warn |
+| `backup:graph`, `backup:mirror`, `backup:copy:<id>`, `backup:copies`, `backup:stuck` | the graph dump was skipped (writers busy), the mirror (`BACKUP_MIRROR`) failed, a copy that is on was not made (docs/modules/backup.md "Copies of your backup"), the list of copies could not be read, the backup has been running for more than 8 h | warn |
 | `disk:<mount>` | `/` or the data volume at 92 % or more (warn; `HEALTH_DISK_WARN_PCT`), **95 % or more (critical)** | warn / **critical** |
 | `memory` | less than 1.5 GB of memory available | warn |
 | `gtoken:<label>` | a Google refresh token expired. `check-google-tokens.py` already messages you on its own, so this appears only in `--list` and the weekly summary | summary only |

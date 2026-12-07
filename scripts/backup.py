@@ -11,6 +11,7 @@
     backup.py restic ARGS..  run restic against the repository (snapshots, ls, restore, ...)
     backup.py recover        record a backup that was killed mid-run as failed (hardened layout)
     backup.py plan           print what is backed up, left out, read back and waited for, as JSON
+    backup.py copy ID        Copy now (the apps' Backups page): one copy that is on (scripts/backup_copies.py)
 
 Where it goes: one restic repository (client-side AES-256 + Poly1305, content-defined dedup,
 zstd) in a PRIVATE object storage bucket (BACKUP_REMOTE in config/instance.env), mirrored nightly
@@ -60,6 +61,10 @@ sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.di
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import backup_copies  # noqa: E402  (the copies, the owner's add-ons; a half-done update without it backs up as before)
+except ImportError:
+    backup_copies = None
 import connectors_registry  # noqa: E402
 import extension_gen  # noqa: E402
 import server_proof  # noqa: E402
@@ -438,26 +443,29 @@ def restic_env() -> dict:
     return env
 
 
-def in_stack(service: str, *argv: str, detach_as: str = "") -> list[str]:
+def in_stack(service: str, *argv: str, detach_as: str = "", conf: str | None = None) -> list[str]:
     """The command that runs `argv` in one of this stack's run-on-demand containers. From the
     scheduler it goes through the socket proxy, which accepts it because compose gives the
-    container this project's label, the service's mounts and no extra privilege."""
+    container this project's label, the service's mounts and no extra privilege. `conf`: another
+    rclone config for this one call (a copy's run config, scripts/backup_copies.py), under DATA_DIR/backups."""
     flags = ["-d", "--name", detach_as] if detach_as else ["--rm", "-T"]
     if service == "backup":     # from the loader this script uses, not from compose's reading of the file
         flags += ["-e", f"RESTIC_REPOSITORY={REPOSITORY}"]
+        if conf:
+            flags += ["-e", f"RCLONE_CONFIG={conf}"]
     return [*STACK, "run", *flags, service, *argv]
 
 
 def restic(args: list[str], *, capture: bool = False, timeout: int | None = None,
-           check: bool = True) -> subprocess.CompletedProcess:
+           check: bool = True, conf: str | None = None) -> subprocess.CompletedProcess:
     if HARDENED:        # repository, password file and cache are the backup service's environment
-        return run(in_stack("backup", "restic", *args), capture=capture, timeout=timeout, check=check)
+        return run(in_stack("backup", "restic", *args, conf=conf), capture=capture, timeout=timeout, check=check)
     cmd = [RESTIC, "-o", f"rclone.program={RCLONE}", *args]
     return run(cmd, capture=capture, timeout=timeout, env=restic_env(), check=check)
 
 
-def rclone(args: list[str], **kw) -> subprocess.CompletedProcess:
-    return run(in_stack("backup", "rclone", *args) if HARDENED else [RCLONE, *args], **kw)
+def rclone(args: list[str], conf: str | None = None, **kw) -> subprocess.CompletedProcess:
+    return run(in_stack("backup", "rclone", *args, conf=conf) if HARDENED else [RCLONE, *args], **kw)
 
 
 MIRROR_DELETE_FLOOR = 500       # files the mirror may lose in one sync, whatever its size
@@ -472,10 +480,10 @@ def max_delete_for(mirror_files: int) -> int:
     return max(MIRROR_DELETE_FLOOR, int(mirror_files * MIRROR_DELETE_SHARE))
 
 
-def mirror_max_delete() -> int:
+def mirror_max_delete(target: str | None = None, conf: str | None = None) -> int:
     """--max-delete for this run, from the mirror's own file count (one listing, no transfer).
     If the mirror cannot be counted (absent, unreachable), the floor applies."""
-    r = rclone(["size", "--json", MIRROR], check=False, timeout=1800, capture=True)
+    r = rclone(["size", "--json", target or MIRROR], conf=conf, check=False, timeout=1800, capture=True)
     try:
         count = int(json.loads(r.stdout)["count"]) if r.returncode == 0 else 0
     except (ValueError, KeyError, TypeError):
@@ -491,6 +499,7 @@ RESTIC_NAME = re.compile(rf"^(config|{RESTIC_DIRS[0]}/[0-9a-f]{{2}}/{_HEX64}|({'
 RESTIC_TOP = {"config", *(f"{d}/" for d in RESTIC_DIRS)}
 MIRROR_CHECK_TIMEOUT = 600
 MIRROR_WAY_OUT = "Nothing was copied or deleted there. Empty that folder or point BACKUP_MIRROR elsewhere."
+COPY_WAY_OUT = "Nothing was copied or deleted there. Empty that folder, or remove this copy and add it with another folder."
 
 
 def tolerated(name: str) -> bool:
@@ -508,16 +517,16 @@ def mirror_is_local(mirror: str) -> bool:
     return mirror.startswith("/") or ":" not in mirror.split("/", 1)[0]
 
 
-def _lsf(path: str, *extra: str) -> tuple[int, list[str]]:
-    r = rclone(["lsf", path, *extra], check=False, timeout=MIRROR_CHECK_TIMEOUT, capture=True)
+def _lsf_with(path: str, *extra: str, conf: str | None = None) -> tuple[int, list[str]]:
+    r = rclone(["lsf", path, *extra], conf=conf, check=False, timeout=MIRROR_CHECK_TIMEOUT, capture=True)
     return r.returncode, [n for n in (r.stdout or "").splitlines() if n.strip()]
 
 
-def _repo_id(repository: str | None) -> tuple[int, str | None]:
+def _repo_id(repository: str | None, conf: str | None = None) -> tuple[int, str | None]:
     """restic's own id of a repository (kept through format upgrades), read with this backup's password and no lock.
     None: the source (this backup's repository)."""
     args = (["-r", f"rclone:{repository}"] if repository else []) + ["--no-lock", "--no-cache", "cat", "config"]
-    r = restic(args, check=False, capture=True, timeout=MIRROR_CHECK_TIMEOUT)
+    r = restic(args, check=False, capture=True, timeout=MIRROR_CHECK_TIMEOUT, conf=conf if repository else None)
     if r.returncode != 0:
         return r.returncode, None
     try:
@@ -526,21 +535,25 @@ def _repo_id(repository: str | None) -> tuple[int, str | None]:
         return 1, None
 
 
-def check_mirror() -> tuple[str, str]:
+def check_mirror(target: str | None = None, conf: str | None = None, way_out: str = MIRROR_WAY_OUT) -> tuple[str, str]:
     """(state, reason) before the nightly sync: "ok" (this repository), "new" (empty, missing, or this repository's
     unfinished first copy): sync; "refused" (another backup or other files) or "unchecked" (couldn't tell): no sync.
-    Any failure or timeout is "unchecked", never a sync."""
+    Any failure or timeout is "unchecked", never a sync. `target`: BACKUP_MIRROR unless a copy's place is given
+    (scripts/backup_copies.py), read through its run config `conf`."""
     try:
-        return _check_mirror()
+        return _check_mirror(target or MIRROR, conf, way_out)
     except Exception as e:  # noqa: BLE001 - a hung or broken check must never fail the backup or allow a sync
         return "unchecked", f"Couldn't check the second copy ({type(e).__name__}); it is tried again next night."
 
 
-def _check_mirror() -> tuple[str, str]:
-    if HARDENED and mirror_is_local(MIRROR) and not os.path.abspath(MIRROR).startswith(BASE.rstrip("/") + "/"):
+def _check_mirror(target: str, conf: str | None, way_out: str) -> tuple[str, str]:
+    def _lsf(path: str, *extra: str) -> tuple[int, list[str]]:
+        return _lsf_with(path, *extra, conf=conf)
+
+    if HARDENED and mirror_is_local(target) and not os.path.abspath(target).startswith(BASE.rstrip("/") + "/"):
         return "refused", (f"A folder outside {BASE} isn't reachable from the backup container, so nothing was really "
                            "copied there. Use an rclone remote for BACKUP_MIRROR (docs/modules/backup.md).")
-    rc, top = _lsf(MIRROR, "--max-depth", "1")
+    rc, top = _lsf(target, "--max-depth", "1")
     if rc == 3:
         return "new", "A new second copy: it is made now."
     if rc != 0:
@@ -550,50 +563,281 @@ def _check_mirror() -> tuple[str, str]:
         return "new", "A new second copy: it is made now."
     other = [n for n in top if n not in RESTIC_TOP]
     if other:
-        return "refused", f"The second copy's folder holds other files ({', '.join(sorted(other)[:3])}). {MIRROR_WAY_OUT}"
-    rc, keys = _lsf(f"{MIRROR}/keys", "--files-only") if "keys/" in top else (0, [])
+        return "refused", f"The second copy's folder holds other files ({', '.join(sorted(other)[:3])}). {way_out}"
+    rc, keys = _lsf(f"{target}/keys", "--files-only") if "keys/" in top else (0, [])
     if rc not in (0, 3):
         return "unchecked", f"Couldn't list the second copy's keys (rclone exit {rc}); it is tried again next night."
     if keys and "config" in top:
-        rc_m, mirror_id = _repo_id(MIRROR)
+        rc_m, mirror_id = _repo_id(target, conf)
         if rc_m in (10, 12) or (rc_m == 0 and mirror_id is None):
-            return "refused", f"The second copy is a different backup, which this backup's password doesn't open. {MIRROR_WAY_OUT}"
+            return "refused", f"The second copy is a different backup, which this backup's password doesn't open. {way_out}"
         if rc_m != 0:
             return "unchecked", f"Couldn't open the second copy (restic exit {rc_m}); it is tried again next night."
         rc_s, source_id = _repo_id(None)
         if rc_s != 0 or not source_id:
             return "unchecked", f"Couldn't read this backup's own id (restic exit {rc_s}); it is tried again next night."
         if mirror_id != source_id:
-            return "refused", f"The second copy is a different backup (another repository id). {MIRROR_WAY_OUT}"
+            return "refused", f"The second copy is a different backup (another repository id). {way_out}"
         return "ok", "The second copy is this backup."
     # No keys yet (an interrupted first copy: rclone copies config and data/ before keys/), or keys without config.
-    rc, files = _lsf(MIRROR, "--files-only", "-R", *[a for d in RESTIC_DIRS for a in ("--include", f"/{d}/**")], "--include", "/config")
+    rc, files = _lsf(target, "--files-only", "-R", *[a for d in RESTIC_DIRS for a in ("--include", f"/{d}/**")], "--include", "/config")
     if rc != 0:
         return "unchecked", f"Couldn't list the second copy (rclone exit {rc}); it is tried again next night."
     odd = [n for n in files if not RESTIC_NAME.match(n) and not tolerated(n)]
     if odd:
-        return "refused", f"The second copy's folder holds files that aren't this backup's ({', '.join(sorted(odd)[:3])}). {MIRROR_WAY_OUT}"
+        return "refused", f"The second copy's folder holds files that aren't this backup's ({', '.join(sorted(odd)[:3])}). {way_out}"
     if keys:
         rc, source_keys = _lsf(f"{BUCKET}/restic/keys", "--files-only")
         if rc != 0:
             return "unchecked", f"Couldn't list this backup's keys (rclone exit {rc}); it is tried again next night."
         if not set(keys) <= set(source_keys):
-            return "refused", f"The second copy holds keys of a different backup. {MIRROR_WAY_OUT}"
+            return "refused", f"The second copy holds keys of a different backup. {way_out}"
     return "new", "The second copy's first run didn't finish: it is completed now."
 
 
-def _config_hash(root: str) -> str | None:
+def _config_hash(root: str, conf: str | None = None) -> str | None:
     """SHA-1 of a repository's config as downloaded (config is binary, and not every backend keeps the same hash)."""
-    r = rclone(["hashsum", "sha1", "--download", f"{root}/config"], check=False, timeout=MIRROR_CHECK_TIMEOUT, capture=True)
+    r = rclone(["hashsum", "sha1", "--download", f"{root}/config"], conf=conf, check=False, timeout=MIRROR_CHECK_TIMEOUT,
+               capture=True)
     return (r.stdout or "").split()[0] if r.returncode == 0 and (r.stdout or "").strip() else None
 
 
-def mirror_config_in_step() -> None:
+def mirror_config_in_step(target: str | None = None, conf: str | None = None) -> None:
     """After an id match: a format upgrade rewrites config at the same size, which --size-only never copies; the
     mirror then doesn't open. Copy it when it differs."""
-    src = _config_hash(f"{BUCKET}/restic")
-    if src and _config_hash(MIRROR) != src:
-        rclone(["copyto", f"{BUCKET}/restic/config", f"{MIRROR}/config"], check=False, timeout=MIRROR_CHECK_TIMEOUT)
+    target = target or MIRROR
+    src = _config_hash(f"{BUCKET}/restic", conf)
+    if src and _config_hash(target, conf) != src:
+        rclone(["copyto", f"{BUCKET}/restic/config", f"{target}/config"], conf=conf, check=False,
+               timeout=MIRROR_CHECK_TIMEOUT)
+
+
+# ── copies: the owner's own add-ons (scripts/backup_copies.py, docs/modules/backup.md "Copies of your backup") ──
+COPIES_LOCK = "copies.lock"      # its own: a copy never holds the backup's lock, so a long first copy never costs a night
+
+
+def copy_records(st: dict) -> list[dict]:
+    """The copies' records (hardened layout only). One that can't be read is said in the status and alerted on, and
+    no copy runs this time: never a guess at which are on."""
+    if not HARDENED or backup_copies is None:
+        return []
+    try:
+        copies = backup_copies.load(DATA_DIR)["copies"]
+    except (OSError, ValueError) as e:
+        st["copies_error"] = f"The list of copies couldn't be read ({type(e).__name__}); no copy was made this time."
+        log(st["copies_error"])
+        return []
+    st.pop("copies_error", None)
+    return copies
+
+
+def legacy_mirror_off(copies: list[dict]) -> bool:
+    """BACKUP_MIRROR is not synced: unset on the standard layout, or adopted as a copy (an instance.env read before
+    adopt cleared it), which then syncs it once, as that copy."""
+    if MIRROR and any(c.get("adoptedFrom") == MIRROR for c in copies):
+        log("BACKUP_MIRROR is one of the copies now (adopted); it is copied there once, as that copy")
+        return True
+    return HARDENED and not MIRROR
+
+
+def copies_lock(wait: bool = False):
+    """The copies' lock file, held; None when another run holds it (and `wait` is False)."""
+    import fcntl
+    os.makedirs(STATE_DIR, exist_ok=True)
+    f = open(os.path.join(STATE_DIR, COPIES_LOCK), "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
+class CopyProblem(Exception):
+    def __init__(self, state: str, why: str):
+        super().__init__(why)
+        self.state = state
+
+
+def copy_place(rec: dict) -> tuple[str, "backup_copies.RunConf | None"]:
+    """(where rclone copies to, the run config it reads or None for a folder). Raises CopyProblem."""
+    rc, repo_id = _repo_id(None)
+    if rc != 0 or not repo_id:
+        raise CopyProblem("unchecked", "This backup's own id couldn't be read; the copy is tried again next night.")
+    dest = backup_copies.target(rec, DATA_DIR, repo_id)
+    if backup_copies.is_local(rec):
+        return dest, None
+    if backup_copies.read_conf(DATA_DIR, rec["id"]) is None:
+        raise CopyProblem("unchecked", "Its sign-in is missing on the server: remove this copy and add it again.")
+    return dest, backup_copies.run_config(DATA_DIR, RCLONE_CONF, rec["id"])
+
+
+def run_copy(st: dict, rec: dict) -> dict:
+    """One copy: the mirror guard on its place, then the same byte mirror as BACKUP_MIRROR's. Its result goes to
+    st["copies"][id]; a failure never raises (it never fails the backup or another copy)."""
+    t0 = time.time()
+    prev = st.setdefault("copies", {}).get(rec["id"]) or {}
+    out = {k: prev[k] for k in ("lastOk",) if k in prev}
+    conf = None
+    try:
+        dest, conf = copy_place(rec)
+        state, why = check_mirror(dest, conf, COPY_WAY_OUT)
+        if state == "refused" and rec.get("adoptedFrom") and "another repository id" in why:
+            why = ("Backups now go to a new place, so this copy holds the old backup. Remove it and add a copy again "
+                   "to copy the new one.")
+        m = subprocess.CompletedProcess([], 1, "", "")
+        if state in ("ok", "new"):
+            if state == "ok":
+                try:
+                    mirror_config_in_step(dest, conf)
+                except Exception:  # noqa: BLE001 - the sync below still runs
+                    pass
+            m = rclone(["sync", f"{BUCKET}/restic", dest, "--size-only", "--transfers", "4", "--tpslimit", "10",
+                        "--max-delete", str(mirror_max_delete(dest, conf)), "--stats-one-line", "-q"],
+                       conf=conf, check=False, timeout=4 * 3600, capture=True)
+            if m.returncode != 0:
+                why = "The copy didn't finish; it is tried again next night."
+        ok = state in ("ok", "new") and m.returncode == 0
+        out.update(state=state, why=why, lastRun={"at": int(time.time()), "ok": ok})
+        if ok:
+            out["lastOk"] = int(time.time())
+        elif m.stderr:
+            out["error"] = (m.stderr or "")[-600:]
+    except CopyProblem as e:
+        out.update(state=e.state, why=str(e), lastRun={"at": int(time.time()), "ok": False})
+    except Exception as e:  # noqa: BLE001 - one copy never fails the backup
+        out.update(state="unchecked", why=f"The copy couldn't run ({type(e).__name__}); it is tried again next night.",
+                   lastRun={"at": int(time.time()), "ok": False})
+    finally:
+        if conf:
+            try:
+                backup_copies.writeback(DATA_DIR, conf)
+            except OSError as e:
+                log(f"copy {rec['id']}: its refreshed sign-in couldn't be kept ({type(e).__name__})")
+    out["seconds"] = round(time.time() - t0)
+    st["copies"][rec["id"]] = out
+    COPIES_RUN_HERE.add(rec["id"])
+    log(f"copy {rec['id']}: {out['state']}, {'copied' if out['lastRun']['ok'] else 'not copied'}")
+    return out
+
+
+def run_copies(st: dict, copies: list[dict], stats: dict) -> None:
+    """Step 5's copies, each one that is on, in the order they were made. When a Copy now holds the copies' lock,
+    tonight's copies are left to it (the next night copies as usual): the backup never waits for a copy."""
+    on = [c for c in copies if c.get("state") == "on"]
+    if not on:
+        return
+    lock = copies_lock()
+    if lock is None:
+        log("a Copy now is running; tonight's copies are left to it")
+        stats["copies"] = "left to a Copy now"
+        return
+    try:
+        for rec in on:
+            stats.setdefault("copies", {})[rec["id"]] = run_copy(st, rec)["state"]
+    finally:
+        lock.close()
+
+
+def cmd_copy(cid: str) -> int:
+    """Copy now (the Backups page), also the first copy after a copy is turned on: one copy that is on, the same steps
+    as the night's, under the copies' lock only (never the backup's: the night's backup runs as usual beside it)."""
+    if not (HARDENED and BUCKET):
+        log("copies need the standard layout and BACKUP_REMOTE")
+        return 1
+    ensure_dirs()
+    lock = copies_lock()
+    if lock is None:
+        log("another copy is running; Copy now exits")
+        return 75
+    try:
+        st = load_status()
+        rec = next((c for c in copy_records(st) if c["id"] == cid), None)
+        if rec is None or rec.get("state") != "on":
+            log(f"no copy {cid} that is on")
+            return 1
+        mark_copy(cid, running=True)
+        out = run_copy({"copies": {cid: (load_status().get("copies") or {}).get(cid) or {}}}, rec)
+        save_copy(cid, out)
+        return 0 if out["lastRun"]["ok"] else 1
+    finally:
+        lock.close()
+
+
+def mark_copy(cid: str, running: bool) -> None:
+    st = load_status()
+    c = st.setdefault("copies", {}).setdefault(cid, {})
+    COPIES_RUN_HERE.add(cid)
+    if running:
+        c["runningSince"] = int(time.time())
+    else:
+        c.pop("runningSince", None)
+    save_status(st)
+
+
+def save_copy(cid: str, out: dict) -> None:
+    """A Copy now's result into the status, read again first: the night's backup may have written it meanwhile."""
+    COPIES_RUN_HERE.add(cid)
+    st = load_status()
+    st.setdefault("copies", {})[cid] = out
+    save_status(st)
+
+
+def cmd_copy_signin(cid: str) -> int:
+    """Start a copy's sign-in container (stack/backup/copy-signin.sh), detached: the connector service follows it
+    through its mailbox. Prints nothing of the sign-in."""
+    v = backup_copies.load(DATA_DIR)
+    rec = backup_copies.find(v, cid)
+    kind = backup_copies.KINDS.get(rec["kind"]) if rec else None
+    if not kind or kind["signin"] != "rclone" or rec.get("state") != "new":
+        log("no copy that is waiting for a sign-in")
+        return 1
+    box = os.path.join(backup_copies.config_dir(DATA_DIR), backup_copies.CONF_DIR, f"{cid}.signin")
+    name = f"{PROJECT}-copy-signin-{cid}"
+    run(["docker", "rm", "-f", name], check=False, capture=True, timeout=60)
+    script = backup_copies.signin_script(REPO_DIR)
+    argv = in_stack("backup", "sh", script, box, kind["backend"], *kind["flags"], detach_as=name)
+    argv.insert(argv.index("-d") + 1, "--rm")
+    r = run(argv, check=False, capture=True, timeout=120)
+    return 0 if r.returncode == 0 else 1
+
+
+def cmd_copy_check(cid: str) -> int:
+    """Before a copy is turned on: which account it signed in to, and what the mirror guard says of its place. One
+    line `COPYCHECK {json}` for the connector service: verdict, why (ours), account (full: it is shown to the owner
+    only), never rclone's own text."""
+    rec = backup_copies.find(backup_copies.load(DATA_DIR), cid)
+    if rec is None:
+        return 1
+    out: dict = {}
+    conf = None
+    try:
+        dest, conf = copy_place(rec)
+        if conf:
+            r = rclone(["config", "userinfo", "--json", f"{cid}:"], conf=conf, check=False, capture=True, timeout=120)
+            try:
+                info = json.loads(r.stdout) if r.returncode == 0 else {}
+            except ValueError:
+                info = {}
+            email = info.get("Email") or info.get("email") if isinstance(info, dict) else None
+            if r.returncode != 0:
+                out = {"verdict": "unchecked", "why": "The place didn't accept the sign-in. Sign in again."}
+                return 0
+            out["account"] = email if isinstance(email, str) and "@" in email and len(email) < 255 else None
+        state, why = check_mirror(dest, conf, COPY_WAY_OUT)
+        out.update(verdict=state, why=why)
+    except CopyProblem as e:
+        out = {"verdict": e.state, "why": str(e)}
+    except Exception as e:  # noqa: BLE001
+        out = {"verdict": "unchecked", "why": f"The place couldn't be checked ({type(e).__name__}). Try again later."}
+    finally:
+        if conf:
+            try:
+                backup_copies.writeback(DATA_DIR, conf)
+            except OSError:
+                pass
+        print("COPYCHECK " + json.dumps(out), flush=True)
+    return 0
 
 
 def own(path: str) -> None:
@@ -801,7 +1045,17 @@ def load_status() -> dict:
         return {}
 
 
+COPIES_RUN_HERE: set[str] = set()     # the copies this process ran: their results are its own to save
+
+
 def save_status(st: dict) -> None:
+    """Write the status. Each copy's entry this process did not run is taken from the file as it is now: a Copy now
+    runs beside the night's backup and writes its own result meanwhile."""
+    if isinstance(st.get("copies"), dict) or os.path.exists(STATUS_FILE):
+        disk = load_status().get("copies")
+        if isinstance(disk, dict):
+            mine = {k: v for k, v in (st.get("copies") or {}).items() if k in COPIES_RUN_HERE}
+            st["copies"] = {**disk, **mine}
     os.makedirs(STATE_DIR, exist_ok=True)
     tmp = STATUS_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -925,9 +1179,11 @@ def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
         restic(check_args(weekday), timeout=3 * 3600)
     stats["retention_check_s"] = round(time.time() - t)
 
-    # 5) second provider: mirror the (already encrypted) repository to Dropbox
+    # 5) second provider: mirror the (already encrypted) repository to BACKUP_MIRROR, then to each copy that is on
     t = time.time()
-    if HARDENED and not MIRROR:                      # a second copy is optional on a new install
+    copies = copy_records(st)
+    mirror_off = legacy_mirror_off(copies)
+    if mirror_off:                                   # a second copy is optional on a new install
         m = subprocess.CompletedProcess([], 0, "", "")
         st.pop("last_mirror_ok", None)
     else:
@@ -948,7 +1204,7 @@ def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
         else:
             m = subprocess.CompletedProcess([], 1, "", why)
     stats["mirror_s"] = round(time.time() - t)
-    if HARDENED and not MIRROR:
+    if mirror_off:
         st.pop("mirror_error", None)
         st.pop("mirror_state", None)
     elif m.returncode != 0:
@@ -956,6 +1212,10 @@ def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
     else:
         st.pop("mirror_error", None)
         st["last_mirror_ok"] = time.time()
+
+    t = time.time()
+    run_copies(st, copies, stats)
+    stats["copies_s"] = round(time.time() - t)
 
     stats["repo_stats"] = json.loads(restic(["stats", "--mode", "raw-data", "--json"],
                                             capture=True, timeout=1800).stdout)
@@ -1079,6 +1339,15 @@ def cmd_recover() -> int:
     except BlockingIOError:
         return 0                                     # a backup is running: nothing to recover
     st = load_status()
+    if HARDENED and any(isinstance(c, dict) and c.get("runningSince") for c in (st.get("copies") or {}).values()):
+        clock = copies_lock()
+        if clock is not None:                        # a Copy now that was killed: no longer shown as running
+            for k, c in st["copies"].items():
+                if isinstance(c, dict):
+                    c.pop("runningSince", None)
+                    COPIES_RUN_HERE.add(k)
+            save_status(st)
+            clock.close()
     if st.get("running_since"):
         st.pop("running_since")
         st.pop("running_manual", None)
@@ -1215,6 +1484,12 @@ def main(argv: list[str]) -> int:
         return cmd_run(only_restore=True)
     if cmd == "recover":
         return cmd_recover()
+    if cmd == "copy" and len(argv) == 2:
+        return cmd_copy(argv[1])
+    if cmd == "copy-signin" and len(argv) == 2:
+        return cmd_copy_signin(argv[1])
+    if cmd == "copy-check" and len(argv) == 2:
+        return cmd_copy_check(argv[1])
     if cmd == "restic":
         return restic(argv[1:], check=False).returncode
     print(__doc__)
