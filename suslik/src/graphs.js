@@ -28,6 +28,10 @@ export const MAX_NETWORK_NODES = 250;
 const MIN = 60_000;
 /** How old a cached answer may be and still be shown (stale) while a fresh one loads. */
 export const MAX_STALE_MS = 24 * 60 * MIN;
+/** What the owner can do with a fact from the review of dates (graph-tools graphs_api.fact_action). */
+export const FACT_ACTIONS = ['date', 'remove', 'fine'];
+/** A fact's id as the graph keeps it (a UUID); never a path or a query of its own. */
+const FACT_ID = /^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$/;
 const ISSUE_KINDS = ['stale_source', 'junk_person', 'duplicate', 'unnamed_group', 'stray_namespace', 'bad_date'];
 
 /** view → upstream parameters (name → [min, max] for numbers, 'id' for a person id or name), cache lifetime, and
@@ -214,6 +218,44 @@ export class Graphs {
     return p;
   }
 
+  /**
+   * The owner's fix of one fact from the review of dates: `date` ({date: YYYY-MM-DD}), `remove` or `fine`, sent to
+   * graph-tools; every cached view is dropped after (its count and list changed).
+   */
+  async factAction (uuid, action, body = {}) {
+    if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
+    if (!FACT_ID.test(String(uuid || ''))) throw new GraphsError(400, 'Not a fact id');
+    if (!FACT_ACTIONS.includes(action)) throw new GraphsError(400, `Unknown action '${action}'`, { actions: FACT_ACTIONS });
+    const out = {};
+    if (action === 'date') {
+      const d = body?.date;
+      if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new GraphsError(400, 'date must be YYYY-MM-DD');
+      out.date = d;
+    }
+    let r;
+    try {
+      r = await this.fetch(`${this.url}/graphs/facts/${encodeURIComponent(uuid)}/${action}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(out),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (e) {
+      this.log(`graphs: fact ${action}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
+      throw new GraphsError(503, 'Memory is not reachable right now. Try again in a minute.');
+    }
+    const res = await r.json().catch(() => null);
+    this.log(`graphs: fact ${action} ${r.status}`);
+    if (r.ok && res && typeof res === 'object') {
+      this.forget();
+      return res;
+    }
+    if (r.status >= 400 && r.status < 500 && res?.error) {
+      const { error, ...extra } = res;
+      throw new GraphsError(r.status, String(error), extra);
+    }
+    if (res?.error) this.log(`graphs: fact ${action}: ${String(res.error).slice(0, 300)}`);
+    throw new GraphsError(502, 'Memory could not make the change right now. Try again in a minute.');
+  }
+
   async fetchView (view, q) {
     const qs = new URLSearchParams(q).toString();
     const t0 = this.now();
@@ -269,6 +311,17 @@ export function registerGraphs (api, graphs, { graphState = 'on' } = {}) {
     const out = graphs.circles.rename(key, name || null);
     if (!out) return fail(404, 'No such circle');
     return out;
+  });
+  // The owner's fix of one fact from the apps' review of dates: { date } for `date`, nothing for `remove` and `fine`.
+  api.post('/api/v1/graphs/facts/:uuid/:action', { bodyLimit: 1024 }, async (req, reply) => {
+    try {
+      if (!graphs?.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
+      if (req.device.user_id !== 1) throw new GraphsError(403, 'Graphs are only available to the owner');
+      return await graphs.factAction(req.params.uuid, req.params.action, req.body || {});
+    } catch (e) {
+      if (!(e instanceof GraphsError)) throw e;
+      return reply.code(e.status).header('cache-control', 'no-store').send({ error: e.message, ...e.extra });
+    }
   });
   api.get('/api/v1/graphs/network', run('network', q));
   api.get('/api/v1/graphs/person/:id', run('person', (req) => ({ ...q(req), id: req.params.id })));

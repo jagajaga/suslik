@@ -217,3 +217,42 @@ test('without GRAPH_TOOLS_URL the section says it is off', async () => {
   assert.equal((await app.inject({ url: '/api/v1/graphs/network', headers: owner })).statusCode, 501);
   assert.equal((await app.inject({ url: '/api/v1/graphs', headers: owner })).json().enabled, false);
 });
+
+test('a fact fixed from the review of dates: owner only, checked before graph-tools, every view asked again after', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    calls.push(`${init.method || 'GET'} ${u.pathname} ${init.body || ''}`.trim());
+    if (u.pathname.startsWith('/graphs/facts/')) {
+      const [, , , uuid, action] = u.pathname.split('/');
+      if (uuid === 'gone-fact-0001') return new Response(JSON.stringify({ error: 'this fact is not in memory any more' }), { status: 404 });
+      return new Response(JSON.stringify({ ok: true, uuid, action }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ view: 'issues', items: [] }), { status: 200 });
+  };
+  const graphs = new Graphs({ url: 'http://g', fetchImpl });
+  const { app, owner, tester } = await setup({ graphs });
+  const post = (url, payload, headers = owner) => app.inject({ method: 'POST', url, payload, headers });
+  const id = '0b3e7a52-55f1-4b7e-9d1c-3f0a2d9c1e77';
+
+  await app.inject({ url: '/api/v1/graphs/issues', headers: owner });
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/date`, { date: '2021-03-04' })).statusCode, 200);
+  assert.ok(calls.includes(`POST /graphs/facts/${id}/date {"date":"2021-03-04"}`), calls.join('\n'));
+  // forget(): the issues are asked again, not served from the cache
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.filter((c) => c === 'GET /graphs/issues').length, 2, calls.join('\n'));
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/remove`, {})).json().action, 'remove');
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/fine`, {})).json().action, 'fine');
+
+  const before = calls.length;
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/date`, { date: '4 March' })).statusCode, 400);
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/date`, {})).statusCode, 400);
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/delete-everything`, {})).statusCode, 400);
+  assert.equal((await post('/api/v1/graphs/facts/..%2F..%2Fx/remove', {})).statusCode, 400);
+  assert.equal((await post(`/api/v1/graphs/facts/${id}/remove`, {}, tester)).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/v1/graphs/facts/${id}/remove`, payload: {} })).statusCode, 401);
+  assert.equal(calls.length, before, 'nothing refused reaches graph-tools');
+  const gone = await post('/api/v1/graphs/facts/gone-fact-0001/remove', {});
+  assert.equal(gone.statusCode, 404);
+  assert.match(gone.json().error, /not in memory/);
+});

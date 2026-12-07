@@ -362,5 +362,25 @@ async def graphs(request):
         return JSONResponse({"error": "the graph query failed"}, status_code=502)
 
 
+@mcp.custom_route("/graphs/facts/{uuid}/{action}", methods=["POST"])
+async def graphs_fact(request):
+    """The owner's fix of one fact from the apps' review of dates (date, remove, fine): graphs_api.fact_action."""
+    import anyio
+    from starlette.responses import JSONResponse
+    uuid, action = request.path_params.get("uuid", ""), request.path_params.get("action", "")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        out = await anyio.to_thread.run_sync(_GRAPHS.fact_action, uuid, action, body if isinstance(body, dict) else {})
+        return JSONResponse(out)
+    except _graphs_api.ApiError as e:
+        return JSONResponse({"error": e.message, **e.extra}, status_code=e.status)
+    except Exception as e:
+        print(f"graphs fact {action}: {type(e).__name__}: {e}", file=sys.stderr)
+        return JSONResponse({"error": "the fact could not be changed"}, status_code=502)
+
+
 if __name__ == "__main__":
     mcp.run(transport="streamable-http")
