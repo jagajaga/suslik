@@ -456,15 +456,15 @@ function shapeRun (r) {
 }
 
 const DIGEST64 = /^[a-f0-9]{64}$/;
-const WEEKDAYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
-
-/** An add-on's schedule as parts the apps say in the reader's own time format (scripts/addons.py schedule_parts). */
+/** An add-on's schedule as parts the apps say in the reader's own time format (scripts/addons.py schedule_parts): its
+ * kind, and whichever of its next scheduled moment (at), its weekdays (days, as the schema spells them) and its interval
+ * (minutes) the connector sent. */
 export function shapeScheduleParts (p) {
-  if (!p || typeof p !== 'object' || !['daily', 'weekly', 'every', 'after'].includes(p.kind)) return null;
-  const out = { kind: p.kind };
-  if (p.kind === 'every') out.minutes = num(p.minutes);
-  if (p.kind === 'daily' || p.kind === 'weekly') out.at = p.at == null ? null : num(p.at);
-  if (p.kind === 'weekly') out.days = (Array.isArray(p.days) ? p.days : []).filter((d) => WEEKDAYS.has(d));
+  if (!p || typeof p !== 'object' || !/^[a-z]{1,16}$/.test(String(p.kind))) return null;
+  const out = { kind: String(p.kind) };
+  if (p.minutes !== undefined) out.minutes = num(p.minutes);
+  if (p.at !== undefined) out.at = p.at == null ? null : num(p.at);
+  if (Array.isArray(p.days)) out.days = p.days.map(String).filter((d) => /^[a-z]{3}$/.test(d)).slice(0, 7);
   return out;
 }
 
