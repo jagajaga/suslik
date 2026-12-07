@@ -451,7 +451,7 @@ def test_whatsapp_numbers_report_each_their_own_problem():
     got = {p.key: p.msg for p in hc.whatsapp_number_problems(numbers, st, now)}
     assert set(got) == {"whatsapp:15550100143:needs_key", "whatsapp:15550100144:needs_key",
                         "whatsapp:15550100145:signin", "whatsapp:15550100146:old", "whatsapp:15550100147:never"}
-    assert "64-digit key" in got["whatsapp:15550100143:needs_key"] and "end-to-end" in got["whatsapp:15550100143:needs_key"]
+    assert "64-character key" in got["whatsapp:15550100143:needs_key"] and "end-to-end" in got["whatsapp:15550100143:needs_key"]
     assert "./install secret WHATSAPP_DECRYPTION_KEY_15550100144" in got["whatsapp:15550100144:needs_key"]
     assert all("add it in the app: Settings ▸ Secrets" in got[f"whatsapp:{n}:needs_key"] for n in ("15550100143", "15550100144"))
     assert "--number 15550100145" in got["whatsapp:15550100145:signin"]

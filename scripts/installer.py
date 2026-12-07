@@ -661,7 +661,7 @@ MODULES: dict[str, dict] = {
     "whatsapp": {
         "what": "daily import of your WhatsApp backup from Google Drive",
         "secrets": ["WHATSAPP_DECRYPTION_KEY"], "requires": ["media"],
-        "next": "In WhatsApp switch the chat backup to a 64-digit key and back up once. Then: "
+        "next": "In WhatsApp switch the chat backup to a 64-character key and back up once. Then: "
                 "./install secret WHATSAPP_DECRYPTION_KEY (the key), ./install module login whatsapp (the Google "
                 "account of the backup), ./install doctor whatsapp (docs/modules/whatsapp.md)",
     },
@@ -772,7 +772,7 @@ STATES: dict[str, tuple[str, str]] = {
                                  "run by the test; rendering, encrypted media and the vault are proven from a "
                                  "synthetic export. After ./install module login telegram run the job once by hand"),
     "whatsapp": ("experimental", "the download from Google Drive needs a real backup and a Google sign-in and was "
-                                 "never run by the test; decrypting with the 64-digit key, daily increments, "
+                                 "never run by the test; decrypting with the 64-character key, daily increments, "
                                  "encrypted media and the vault are proven from a synthetic backup"),
     "gmail": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
     "calendar": ("experimental", "the service is proven; linking a real Google account is not part of the test"),
@@ -1952,7 +1952,7 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
                      "WHATSAPP_NUMBERS lists the phone number(s), digits only", "./install module add whatsapp")
         keys = read_file(os.path.join(state_dir, "secrets", "whatsapp.env"))
         ok &= _check(all(re.fullmatch(r"[A-Z0-9_]+=[0-9a-fA-F\s]{64,}", l) for l in keys.splitlines()) and bool(keys.strip()),
-                     "the 64-digit key reached the importer's own secrets file and looks like one",
+                     "the 64-character key reached the importer's own secrets file and looks like one",
                      "./install secret WHATSAPP_DECRYPTION_KEY  (64 hexadecimal digits; a password-protected backup cannot be read)")
         ok &= _check(os.path.islink(os.path.join(ROOT, "whatsapp-importer", "data")) and os.path.isdir(wa),
                      "the importer's data directory exists", "./install")
@@ -1960,7 +1960,7 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
                      "the importer is signed in to that Google account", "./install module login whatsapp")
         names = {l.split("=", 1)[0] for l in keys.splitlines() if "=" in l}
         for n in settings.get("WHATSAPP_NUMBERS", "").split()[1:]:     # the other numbers: their own key and account
-            ok &= _check(f"WHATSAPP_DECRYPTION_KEY_{n}" in names, f"+{n} has its own 64-digit key",
+            ok &= _check(f"WHATSAPP_DECRYPTION_KEY_{n}" in names, f"+{n} has its own 64-character key",
                          f"./install secret WHATSAPP_DECRYPTION_KEY_{n}")
             acct = whatsapp_email(settings, n)
             ok &= _check(os.path.exists(os.path.join(wa, "tokens", f"{acct}_master.txt")),

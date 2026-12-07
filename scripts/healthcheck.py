@@ -623,9 +623,9 @@ def whatsapp_newest(state: dict) -> float | None:
 
 # What a number's last import result means for the owner (scripts/whatsapp-import.sh writes .status.<number>.json).
 WA_PROBLEM = {
-    "needs_key": "not imported: it needs its own 64-digit backup key (add it in the app: Settings ▸ Secrets; "
+    "needs_key": "not imported: it needs its own 64-character backup key (add it in the app: Settings ▸ Secrets; "
                  "or ./install secret WHATSAPP_DECRYPTION_KEY_{n})",
-    "crypt14": "not imported: its backup is not end-to-end encrypted with a 64-digit key (turn that on in WhatsApp "
+    "crypt14": "not imported: its backup is not end-to-end encrypted with a 64-character key (turn that on in WhatsApp "
                "on that phone, back up once, then add it in the app: Settings ▸ Secrets; "
                "or ./install secret WHATSAPP_DECRYPTION_KEY_{n})",
     "wrong_key": "not imported: the default key does not open its backup; it needs its own "

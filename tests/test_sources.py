@@ -445,3 +445,19 @@ def test_a_feeder_run_prints_what_all_its_passes_sent_and_nothing_when_one_did_n
 
     assert run("done: 12 episode(s) ingested (0 skipped)\n").splitlines()[-1] == "RESULT 12 day"
     assert "RESULT" not in run("it crashed\n")                    # a pass that did not say: the run's count is unknown
+
+
+@pytest.mark.parametrize("wording", ["64-character", "64-digit"])     # today's import says the first; older logs the second
+def test_a_phone_that_needs_its_own_key_is_read_from_the_import_log_in_either_wording(tmp_path, wording):
+    (tmp_path / "daily-2026-12-07.log").write_text(
+        "Backup: 15550100142 (2026-12-06 03:10)\n"
+        f"ℹ️ WhatsApp import: not imported, owner must provide a {wording} backup key for: 15550100143\n")
+    got = sources.whatsapp_backup({"WHATSAPP_DATA_DIR": str(tmp_path)}, {})
+    assert got["phones"] == [{"phone": "…0142", "backupDate": "2026-12-06", "needsKey": False},
+                             {"phone": "…0143", "backupDate": "", "needsKey": True}]
+
+
+def test_the_import_says_what_the_log_reader_reads():
+    text = open(os.path.join(ROOT, "scripts", "whatsapp-import.sh"), encoding="utf-8").read()
+    line = next(x for x in text.splitlines() if "backup key for:" in x)
+    assert "64-character backup key for:" in line
