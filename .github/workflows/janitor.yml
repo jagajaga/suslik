@@ -23,11 +23,11 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 30
     steps:
+      # The whole tree: a sparse checkout stays in the runner's workspace, which the next job of any workflow
+      # reuses, and that job's checkout then lacked every other file (7 Dec, suslik-linux-10).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-janitor.sh
-          sparse-checkout-cone-mode: false
       - name: scripts/ci-janitor.sh
         timeout-minutes: 25
         run: scripts/ci-janitor.sh
