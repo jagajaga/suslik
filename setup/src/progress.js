@@ -362,7 +362,8 @@ export function progressModel(prev, input, now) {
   if (!prev || input.type === 'start') return progressModelFinish(progressFresh(input, now), now);
   const m = structuredClone(prev);
   m.doneEntered = false;
-  const frozen = m.deleted || m.done || (m.failure && ['refused', 'finished', 'unanswered', 'stopped'].includes(m.failure.kind));
+  // Every failure but a step's is final (refused, finished, unanswered, stopped): only a step is retried.
+  const frozen = m.deleted || m.done || (m.failure && m.failure.kind !== 'step');
   if (input.type === 'keep') {
     if (m.failure && m.failure.kind === 'unanswered') {
       m.failure = null;
