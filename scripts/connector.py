@@ -161,14 +161,14 @@ KEY_NAMES = [k for k, _, _ in KEYS]
 KEY_LABELS = {k: label for k, label, _ in KEYS}
 # What the apps may check as the owner types; problem() below has the last word.
 PATTERNS = {
-    "WHATSAPP_DECRYPTION_KEY": (r"^[0-9]{64}$", "64 digits"),
+    "WHATSAPP_DECRYPTION_KEY": (r"^[0-9a-fA-F]{64}$", "64 characters, 0-9 and a-f"),
     "TG_API_ID": (r"^[0-9]{1,12}$", "a number"),
     "TG_API_HASH": (r"^[0-9a-f]{32}$", "32 characters 0-9 a-f"),
     "TELEGRAM_BOT_TOKEN": (r"^[0-9]{5,12}:[A-Za-z0-9_-]{30,}$", "like 123456789:AAE…, from @BotFather"),
 }
 BOT_TOKEN = re.compile(PATTERNS["TELEGRAM_BOT_TOKEN"][0])
 # The apps check a WhatsApp key as he types it: 64 digits, maybe in WhatsApp's groups of four (set_keys keeps the digits).
-APP_PATTERNS = {"WHATSAPP_DECRYPTION_KEY": (r"^ *(?:[0-9] *){64}$", "64 digits")}
+APP_PATTERNS = {"WHATSAPP_DECRYPTION_KEY": (r"^[\s-]*(?:[0-9A-Fa-f][\s-]*){64}$", "64 characters, 0-9 and a-f")}
 # Each further phone in WHATSAPP_NUMBERS has its own backup key (whatsapp-importer/import.sh reads it by this name;
 # scripts/stack-init.py hands it to the importer only). The first phone uses WHATSAPP_DECRYPTION_KEY.
 WA_KEY = "WHATSAPP_DECRYPTION_KEY"
@@ -1317,8 +1317,8 @@ class Connector:
     def set_keys(self, rid: str, changes: dict, by: str = "") -> dict:
         if not ID_RE.match(str(rid)) or not isinstance(changes, dict) or not changes or len(changes) > 4:
             raise Refused(400, "bad_request", "bad request")
-        changes = {k: (re.sub(r"\D", "", v) if isinstance(v, str) and k.startswith("WHATSAPP_DECRYPTION_KEY") else v)
-                   for k, v in changes.items()}    # the 64 digits as WhatsApp shows them: in groups, maybe on lines
+        changes = {k: (re.sub(r"[\s-]", "", v).lower() if isinstance(v, str) and k.startswith("WHATSAPP_DECRYPTION_KEY") else v)
+                   for k, v in changes.items()}    # the 64 characters as WhatsApp shows them: in groups, maybe on lines
         phones = wa_number_keys(self.host.settings()) if any(WA_NUMBER_KEY_RE.match(str(k)) for k in changes) else {}
         for key, value in changes.items():
             if key not in KEY_NAMES and key not in phones and not re.fullmatch(r"GOOGLE_REFRESH_TOKEN_[A-Z][A-Z0-9_]{0,15}", key):

@@ -29,7 +29,7 @@ def _slack_token_kind(value: str) -> str:
 
 
 # WhatsApp: the first phone's backup key, and each further phone's in WHATSAPP_NUMBERS by its number
-# (whatsapp-importer/import.sh reads WHATSAPP_DECRYPTION_KEY_<number>). 64 digits, which WhatsApp shows in
+# (whatsapp-importer/import.sh reads WHATSAPP_DECRYPTION_KEY_<number>). 64 hex characters (0-9, a-f), which WhatsApp shows in
 # groups of four: the spaces are dropped where the key is saved (normalise).
 WA_KEY = "WHATSAPP_DECRYPTION_KEY"
 WA_NUMBER_KEY = re.compile(r"^WHATSAPP_DECRYPTION_KEY_([0-9]{7,15})$")
@@ -56,8 +56,8 @@ def whatsapp_label(key: str) -> str:
 
 def normalise(key: str, value):
     """The value as it is saved: a WhatsApp key without the spaces of WhatsApp's groups of four."""
-    if isinstance(value, str) and is_whatsapp_key(key) and re.fullmatch(r"[0-9 ]+", value.strip()):
-        return value.replace(" ", "")
+    if isinstance(value, str) and is_whatsapp_key(key) and re.fullmatch(r"[0-9A-Fa-f\s-]+", value.strip()):
+        return re.sub(r"[\s-]", "", value).lower()
     return value
 
 
@@ -65,8 +65,8 @@ def problem(key: str, value: str) -> str:
     """'' when the value may go in; otherwise why not, without the value."""
     v = value.strip()
     if is_whatsapp_key(key):
-        return "" if re.fullmatch(r"[0-9]{64}", v.replace(" ", "")) else \
-            f"the {whatsapp_label(key)} is 64 digits (WhatsApp ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup)"
+        return "" if re.fullmatch(r"[0-9a-fA-F]{64}", re.sub(r"[\s-]", "", v)) else \
+            f"the {whatsapp_label(key)} is 64 characters, 0-9 and a-f (WhatsApp ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup)"
     if key.startswith("SLACK_USER_TOKEN_"):
         where = "a User OAuth Token starts with xoxp- (Slack app → OAuth & Permissions)"
         if re.match(r"^xoxp-[A-Za-z0-9-]{20,250}$", v):
@@ -108,7 +108,7 @@ _HINTS = (
      "the OAuth client's Client ID: ends with .apps.googleusercontent.com"),
     ("GOOGLE_OAUTH_CLIENT_SECRET", False, "",
      "the OAuth client's Client secret (not the Client ID, not an access or refresh token)"),
-    (WA_KEY, True, r"^ *(?:[0-9] *){64}$", "64 digits"),
+    (WA_KEY, True, r"^[\s-]*(?:[0-9A-Fa-f][\s-]*){64}$", "64 characters, 0-9 and a-f"),
 )
 
 

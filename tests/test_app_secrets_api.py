@@ -479,7 +479,7 @@ def test_a_further_phones_key_is_set_from_the_app_in_whatsapps_groups_of_four(ap
     key = "WHATSAPP_DECRYPTION_KEY_4915100000042"
     (tmp_path / "panel" / "schema.json").write_text(json.dumps({key: {"label": "WhatsApp backup key (+0042)"}}))
     rid, res = panel_send(app, "secret.set", {"key": key, "value": "1234 5678"})
-    assert not res["ok"] and "64 digits" in res["message"] and "(+0042)" in res["message"], res
+    assert not res["ok"] and "64 characters" in res["message"] and "(+0042)" in res["message"], res
     rid, res = panel_send(app, "secret.set", {"key": key, "value": WA_KEY})
     assert res["ok"], res
     applier.main()
@@ -499,7 +499,7 @@ def test_a_phone_added_since_the_last_refresh_has_its_key_set_from_the_app(app, 
     with open(tmp_path / "instance.env", "a") as f:                             # added after the server started
         f.write(f"\nWHATSAPP_NUMBERS={WA_NUMBERS}\n")
     rid, res = panel_send(app, "secret.set", {"key": key, "value": "12345678"})
-    assert not res["ok"] and "64 digits" in res["message"], res                 # its format, not "no such secret"
+    assert not res["ok"] and "64 characters" in res["message"], res                 # its format, not "no such secret"
     rid, res = panel_send(app, "secret.set", {"key": key, "value": WA_KEY})
     assert res["ok"] and "restarts" in res["message"], res                      # like the first phone's key
     applier.main()
@@ -513,11 +513,15 @@ def test_a_phone_added_since_the_last_refresh_has_its_key_set_from_the_app(app, 
         assert not res["ok"] and "no such secret" in res["message"], (other, res)
 
 
-def test_whatsapp_keys_are_64_digits():
+def test_whatsapp_keys_are_64_hex_characters():
     assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 64) == ""
     assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", WA_KEY) == ""
-    assert "64 digits" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 63)
-    assert "64 digits" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", "a" * 64)
+    assert "64 characters" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 63)
+    assert "64 characters" in secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", "g" * 64)
+    hexkey = "fab7 06ee 8a00 6054 " * 4                                   # WhatsApp's key is hex: 0-9 and a-f (2026-12-07)
+    assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", hexkey.upper()) == ""
+    assert secret_formats.normalise("WHATSAPP_DECRYPTION_KEY_4915100000042", hexkey.upper() + "\n") == \
+        "fab706ee8a006054" * 4
     assert secret_formats.normalise("WHATSAPP_DECRYPTION_KEY_4915100000042", WA_KEY) == "1234" * 16
     assert secret_formats.normalise("OPENAI_API_KEY", "a b") == "a b"
     assert secret_formats.whatsapp_number_keys("4915100000001 4915100000001 12 4915100000042") == {
