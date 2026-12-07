@@ -54,6 +54,9 @@ esac
     "systemctl": 'case "$1" in is-active) for u in ${ACTIVE_UNITS:-}; do [ "$u" = "$3" ] && exit 0; done; exit 3 ;; esac',
     "pgrep": 'case "$*" in *"${PGREP_MATCH:-no match}"*) exit 0 ;; esac; exit 1',
     "journalctl": "",
+    # `df -Pk /`: the free space the swap file needs, never the test machine's own disk ($DF_FREE_KB, default 50 GB)
+    "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"; '
+          'echo "/dev/sda1 100000000 1 ${DF_FREE_KB:-52428800} 1% /"',
 }
 
 
@@ -360,6 +363,13 @@ def test_a_machine_without_swap_gets_a_swap_file(env):
         assert f"would run: {cmd}" in lines, cmd
     assert f"would add to {env.tmp / 'fstab'}: /suslik.swap none swap sw 0 0" in lines
     assert progress(env)[:2] == ["boot running", "boot done"]
+
+
+def test_no_swap_file_without_12_gb_free(env):
+    _meminfo(env, 3905000, 0)
+    r = run(env, CODE, extra={"DF_FREE_KB": str(11 * 1024 * 1024)})
+    assert r.returncode == 0, r.stderr
+    assert "No swap file: under 12 GB free on /" in r.stdout and "would run: fallocate" not in r.stdout
 
 
 @pytest.mark.parametrize("mem_kb,swap_kb", [(3905000, 1048572), (8000000, 0)])
