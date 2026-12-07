@@ -96,7 +96,7 @@ Three parts, and only one of them is the add-on's own code:
   of one top-level vault folder: plain `.md`/`.txt` notes, nothing reached through a link, no hidden files, at most
   2,000 notes and 50 MB). They are written fresh for each run into `connectors/<id>/in/`, which only this side writes;
   the sandbox sees it read-only at `/in`. **The add-on never gets your Slack sign-in.**
-- **The step** is its `addon.py` (`def run(ctx)`, standard library, at most 32 KB), run by the engine
+- **The step** is its `addon.py`, one function `run` of standard library Python of at most 32 KB, run by the engine
   (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
   root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
   your data may not name any, so nothing it reads can leave. Its only key is one you paste on the approval sheet
@@ -124,13 +124,15 @@ days) from the `connectors` job. Settings ▸ Connections ▸ Your add-ons shows
 warns on `addon:<id>` (docs/HEALTH.md).
 
 **Recipes.** A copy of your backups in Dropbox needs trusted machinery (rclone, your Dropbox sign-in) that no sandbox
-may hold. Such an add-on names a reviewed recipe of the checkout instead of code (`"recipe": "backup-copy", "with":
-{"kind": "dropbox"}`, `"schedule": {"after": "backup"}`, output `backupCopy`; `scripts/addon_recipes.py`). It is
+may hold. Such an add-on names a reviewed recipe of the checkout instead of code: `"recipe": "backup-copy"`, with
+`"with": {"kind": "dropbox"}`, the schedule `{"after": "backup"}` and the output `backupCopy`, run by
+`scripts/addon_recipes.py`. It is
 proposed, shown, approved, listed, paused and removed like every other add-on; its sign-in and its signed turn-on stay
 its own step after approval, because they bind an account the approval cannot know.
 
 Complete examples, with their tests and samples: `connectors/examples/addons/slack-backup/` and
-`connectors/examples/addons/bank-mail/`.
+`connectors/examples/addons/bank-mail/`, which keeps every email from your bank that the Gmail import put in
+your vault.
 
 ## The sandbox, in plain words
 

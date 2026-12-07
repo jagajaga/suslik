@@ -23,7 +23,9 @@ def _strings(o, path=""):
 
 
 def test_no_description_or_source_view_breaks_a_sentence_with_a_newline():
-    files = sorted(glob.glob(os.path.join(ROOT, "connectors", "**", "*.json"), recursive=True))
+    # an add-on's samples/ are invented input data (chat messages, notes), not sentences the apps show
+    files = sorted(f for f in glob.glob(os.path.join(ROOT, "connectors", "**", "*.json"), recursive=True)
+                   if f"{os.sep}samples{os.sep}" not in f)
     files.append(os.path.join(ROOT, "suslik", "connectors", "source-views.json"))
     assert len(files) > 5
     bad = [f"{os.path.relpath(f, ROOT)}{p}" for f in files for p, s in _strings(json.load(open(f, encoding="utf-8")))
