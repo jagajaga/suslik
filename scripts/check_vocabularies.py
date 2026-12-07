@@ -58,6 +58,12 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
+    ("connectors/engine/addon.py", "proof.result"): "the add-on proof report's JSON field names",
+    ("connectors/engine/definition.py", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",
+    ("suslik/src/connector-def.js", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",
+    ("scripts/connectors_registry.py", "Registry.prove.got"): "the add-on proof report's JSON field names",
+    ("scripts/connectors_run.py", "proof.result"): "the add-on proof report's JSON field names",
+    ("suslik/src/connectors.js", "FILE_NAME"): "the file names an add-on's proposal may carry (format identifiers)",
     ("scripts/backup.py", "RESTIC_DIRS"): "restic's repository layout: the format's own fixed folder names",
     ("scripts/check_vocabularies.py", "_PY_CONSUMERS"): "Python function names a table may be handed to",
     ("scripts/check_vocabularies.py", "_PY_RE_FUNCS"): "the names of Python's re functions",

@@ -657,6 +657,67 @@ LEGACY_DEFAULT_CARRY = ("memory.default must be carry with legacy.module: a serv
                         "its memory.")
 
 
+# Fields an add-on does not have beside its `addon` block: it does one thing, and Suslik's readers and writers
+# are its only way to data (docs/modules/connectors.md "Add-ons").
+ADDON_NOT_WITH = ("fetch", "episodes", "facts", "adapter", "transform", "upload", "tools", "memory", "brief")
+
+
+def _addon_rules(d: dict, out: list[str]) -> None:
+    """What the schema cannot say about an add-on: one schedule, one source or place per entry, a recipe's shape,
+    and that only an add-on that names its hosts may hold a key (the key goes nowhere else)."""
+    a = d["addon"]
+    for key in ADDON_NOT_WITH:
+        if key in d:
+            out.append(f"{key} has no place beside addon: an add-on reads through its inputs and writes through its outputs.")
+    s = a["schedule"]
+    given = [k for k in ("at", "every", "after") if k in s]
+    if len(given) != 1:
+        out.append("addon.schedule says exactly one of at, every or after.")
+    if "on" in s and "at" not in s:
+        out.append("addon.schedule.on needs at: the time of day it runs on those days.")
+    if "on" in s and len(set(s["on"])) != len(s["on"]):
+        out.append("addon.schedule.on names a day twice.")
+    if "every" in s:
+        minutes = _every_minutes(s["every"])
+        if minutes is None or not EVERY_MIN_MINUTES <= minutes <= EVERY_MAX_MINUTES:
+            out.append(f"addon.schedule.every is {s['every']}; it must be between 30m and 7d.")
+    for name in ("inputs", "outputs"):
+        for i, e in enumerate(a.get(name, [])):
+            if len(e) != 1:
+                out.append(f"addon.{name}[{i}] names exactly one {'source' if name == 'inputs' else 'place'}.")
+    kinds = [k for e in a.get("outputs", []) for k in e]
+    if len(kinds) != len(set(kinds)):
+        out.append("addon.outputs names the same kind of place twice.")
+    read = {e["vault"]["folder"].lower() for e in a.get("inputs", []) if "vault" in e}
+    for e in a.get("outputs", []):
+        if "vault" in e and e["vault"]["folder"].lower() in read:
+            out.append("addon writes into the vault folder it reads: choose another folder for what it writes.")
+    recipe = a.get("recipe")
+    if recipe:
+        if "backupCopy" not in kinds or len(kinds) != 1:
+            out.append("addon.recipe backup-copy writes one backupCopy and nothing else.")
+        for key in ("inputs", "params"):
+            if a.get(key):
+                out.append(f"addon.{key} has no place beside a recipe, which reads what it is made for.")
+        if "after" not in s:
+            out.append("addon.schedule for backup-copy is after: backup.")
+    else:
+        if "with" in a:
+            out.append("addon.with belongs to a recipe.")
+        if "after" in s:
+            out.append("addon.schedule.after is for a recipe; an add-on of its own runs at a time or every so often.")
+        if "backupCopy" in kinds:
+            out.append("addon.outputs backupCopy is the backup-copy recipe's.")
+    if a.get("inputs") and d.get("domains"):
+        out.append("domains has no place beside addon.inputs: an add-on that reads your data does not reach the "
+                   "internet, so nothing it reads can leave.")
+    for i, au in enumerate(d.get("auth", [])):
+        if au["kind"] not in ("none", "token"):
+            out.append(f"auth[{i}] is {au['kind']}: an add-on takes no key, or one pasted token.")
+        if au["kind"] == "token" and not d.get("domains"):
+            out.append(f"auth[{i}] is a token, but the add-on names no host to send it to (domains).")
+
+
 def _locations(d: dict) -> list[tuple[str, object]]:
     """(path, location) of every store's `at` and every publish's `to`."""
     return [(f"stores[{i}].at", s.get("at")) for i, s in enumerate(d.get("stores", [])) if isinstance(s, dict)] + \
@@ -719,6 +780,8 @@ def _rules(d: dict, custom: bool, place: str, walker: "_Walker", base_dir: Path 
         out.append(group_reason(d["id"]))
 
     _extension_rules(d, custom, walker, base_dir, out)
+    if "addon" in d:
+        _addon_rules(d, out)
 
     if kind != "fetch":
         # An engine field means something for another kind only where the schema's x-kinds says so; a platform
@@ -848,9 +911,14 @@ def _canonical(v):
     return v
 
 
-def digest(defn_text: str, transform: str | None) -> str:
+def digest(defn_text: str, transform: str | None, files: dict[str, str] | None = None) -> str:
     """What the owner approved: sha256 of the definition's canonical JSON (keys sorted, no spaces,
     non-ASCII kept), a newline, and the transform's source. Layout and key order do not change it;
-    any change of meaning does. The gateway computes the same bytes (definitionDigest)."""
+    any change of meaning does. An add-on's files (addon.py, its tests, its samples: {name: text}) follow as one more
+    newline and their canonical JSON, so the code, the tests and the samples he read are what he approves; without
+    files the bytes are what they always were. The gateway computes the same bytes (definitionDigest)."""
     canon = json.dumps(_canonical(_parse(defn_text)), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256((canon + "\n" + (transform or "")).encode("utf-8")).hexdigest()
+    text = canon + "\n" + (transform or "")
+    if files:
+        text += "\n" + json.dumps(files, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

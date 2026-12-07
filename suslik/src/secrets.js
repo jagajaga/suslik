@@ -55,6 +55,8 @@ export const OPS = {
   'connector.approve': { connector: true, say: (a) => `Connector proposal ${proposalName(a.id)} was approved` },
   'connector.on': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was turned on` },
   'connector.delete': { connector: true, say: (a) => `Connector ${connectorName(a.id)} was deleted${a.data === 'forget' ? ' with its memory' : ''}` },
+  // An add-on of the owner's back to the version before its last update (scripts/addons.py): the digest is that version's.
+  'addon.rollback': { connector: true, say: (a) => `Add-on ${connectorName(a.id)} was rolled back to its earlier version` },
   // The backup key (Settings ▸ Backups; scripts/backup_page.py): the connector answers the export once per signed id, this
   // server gives it only to the device that signed, and keeps it nowhere (not in `settled`, not as an Idempotency-Key
   // answer: idempotency.js). The groups typed to confirm it come beside the signed payload, never in it, so nothing of the

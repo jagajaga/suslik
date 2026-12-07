@@ -33,7 +33,10 @@ suslik/docs/API.md "Connections".
     POST   /v1/connectors/proposals {definition, transform?, by}   keep a proposal (validated; {id, digest})
     GET    /v1/connectors/proposals/<id>   the approval sheet's detail: summary built from the definition, digest
     DELETE /v1/connectors/proposals/<id>   reject it
-    POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it
+    POST   /v1/connectors/<id>/approve {id: proposal, digest, secret?}   409 stale when the proposal changed since he read it;
+                                        409 not_proven for an add-on whose tests and trial have not passed
+    POST   /v1/connectors/<id>/rollback {digest}   an add-on back to the version before its last update (signed addon.rollback)
+    POST   /v1/connectors/addon-messages   the add-ons' queued messages, handed over once (the gateway's Inbox items)
     PUT    /v1/connectors/<id> {on, digest?} | {memory}   off (unsigned) / on (with the installed digest) / memory switch
     DELETE /v1/connectors/<id> ?data=keep|forget   delete one of his own connectors
     GET    /v1/liveness                 the services the liveness job gave up on (scripts/liveness.py), for the Inbox
@@ -2653,12 +2656,23 @@ def make_handler(conn: Connector, token: callable):
                     b = self._body()
                     if not isinstance(b.get("definition"), str):
                         raise Refused(400, "bad_request", "The connector's definition is sent as text")
-                    return reg.propose(b["definition"], b.get("transform"), str(b.get("by") or "assistant"))
+                    files = b.get("files")
+                    if files is not None and not isinstance(files, dict):
+                        raise Refused(400, "bad_request", "files is an object of file names and their text")
+                    return reg.propose(b["definition"], b.get("transform"), str(b.get("by") or "assistant"), files)
                 if method == "GET" and len(rest) == 2:
                     return reg.proposal(rest[1])
                 if method == "DELETE" and len(rest) == 2:
                     reg.reject(rest[1])
                     return {"ok": True}
+            elif rest == ["addon-messages"] and method == "POST":
+                return {"messages": reg.addon_messages()}          # handed over once: POST, not GET
+            elif len(rest) == 2 and method == "POST" and rest[1] == "rollback":
+                b = self._body()
+                if not isinstance(b.get("digest"), str):
+                    raise Refused(400, "bad_request", "digest is text")
+                reg.rollback(rest[0], b["digest"])
+                return next(c for c in conn.more.state()["connectors"] if c["id"] == rest[0])
             elif rest == ["oauth", "finish"] and method == "POST":
                 b = self._body()
                 device = b.get("device")

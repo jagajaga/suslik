@@ -20,7 +20,8 @@
     "channel",
     "skill",
     "network",
-    "destination"
+    "destination",
+    "addon"
   ],
   "role": [
     "signin",

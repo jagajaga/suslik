@@ -40,7 +40,7 @@ test('digests are byte-identical to the engine\'s', () => {
   const want = JSON.parse(read(FIX, 'digests.json'));
   for (const [name, cases] of Object.entries(want)) {
     const text = read(FIX, 'valid', name);
-    for (const c of cases) assert.equal(definitionDigest(text, c.transform), c.digest, name);
+    for (const c of cases) assert.equal(definitionDigest(text, c.transform, c.files ?? null), c.digest, name);
   }
 });
 

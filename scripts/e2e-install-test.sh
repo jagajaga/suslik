@@ -23,6 +23,8 @@
 #                                          image; only unchanged build steps come from the cache. Not a proof
 #                                          that a first build works: the nightly full run goes without it.
 #   E2E_NETWORK=NAME                       a Docker network the nested daemon joins as well (the BuildKit's)
+#   E2E_ADDONS=1                           also: the suslik module and an add-on made from a chat message (the model
+#                                          stub calls the add-ons skill), proven, approved and run on a fake Slack
 #
 # Needs on the host: docker (able to run --privileged), git. Publishes no ports.
 # What a pass proves and what it does not: docs/INSTALL.md, "What the install test proves".
@@ -281,6 +283,8 @@ if sh_in './install doctor auth'; then ok "doctor auth"; else bad "doctor auth";
 modules_people_proactive
 modules_timeline
 modules_states
+# the owner's add-ons, from a chat message to notes in the vault (E2E_ADDONS=1, and in the full run)
+if [ "${E2E_ADDONS:-0}" = 1 ] || [ "${E2E_FULL:-0}" = 1 ]; then modules_addons; fi
 
 if [ "${E2E_FULL:-0}" = 1 ]; then
   say "== 20. modules: media =="

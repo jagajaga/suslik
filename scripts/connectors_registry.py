@@ -66,6 +66,8 @@ try:
     import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
 except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
     action_outcome = None
+import addon_recipes  # noqa: E402  (reviewed code that runs an add-on instead of code of its own)
+import addons  # noqa: E402  (the trusted side of the owner's add-ons)
 import check_vocabularies  # noqa: E402  (the same guard the tree is held to: a proposed script is scanned by it)
 import connectors_run as orch  # noqa: E402
 import extension_gen  # noqa: E402
@@ -526,8 +528,9 @@ class Registry:
                  modules: "Callable[[], set[str] | None] | None" = None,
                  switch: "Callable[[str, bool, Callable[[bool], None]], None] | None" = None,
                  fragments_file: str | None = None, owner: "Callable[[], list[dict]] | None" = None,
-                 containers: "Callable[[], dict | None] | None" = None):
+                 containers: "Callable[[], dict | None] | None" = None, prover=None):
         self.root = Path(root)
+        self.prover = prover or self._prove     # an add-on proposal's proof (tests, a trial), in the background
         self.owner = owner
         self.containers = containers or (lambda: None)
         self.fragments_file = fragments_file
@@ -581,7 +584,13 @@ class Registry:
 
     def digest_of(self, cid: str) -> str:
         text, script = self._installed_text(cid)
-        return definition.digest(text, script)
+        return definition.digest(text, script, self._installed_files(cid, text))
+
+    def _installed_files(self, cid: str, text: str) -> dict | None:
+        """An add-on's files as its digest covers them (None for anything else)."""
+        if not cid.startswith(definition.CUSTOM_PREFIX) or '"addon"' not in text:
+            return None
+        return addons.read_files(self.base(cid)) or None
 
     # -- state of one connector
     def is_on(self, cid: str) -> bool:
@@ -664,6 +673,8 @@ class Registry:
         return os.path.isfile(os.path.join(self.base(cid), "sealed", f"{name}.bin"))
 
     def signed_in(self, cid: str, defn: dict) -> bool:
+        if not defn.get("auth"):
+            return True                  # an add-on that takes no key (the only description without auth that runs)
         for a in defn.get("auth", []):
             kind = a["kind"]
             if kind == "none":
@@ -732,12 +743,22 @@ class Registry:
         e = {"source": "custom" if custom else "catalog", "auth": auth_view(defn) if runs_in_engine(defn) else [],
              "needsSignin": False,
              "lastRun": None, "memory": None}
+        if addons.recipe_of(defn):
+            text, _ = self._installed_text(cid)
+            on = self.is_on(cid)
+            view = addons.view(defn, self.base(cid), on=on)
+            view.update(addon_recipes.view(addons.recipe_of(defn), cid) or {})
+            e.update(on=on, digest=definition.digest(text, None), addon=view, summary=summary(defn, None))
+            return e
         if not runs_in_engine(defn):
             return e
         text, script = self._installed_text(cid)
         marker = self.is_on(cid)
         e.update(on=marker, memory=self.memory(cid), lastRun=self.last_run(cid), needsSignin=self.needs_signin(cid),
-                 summary=summary(defn, script), digest=definition.digest(text, script), started=self.started_run(cid))
+                 summary=summary(defn, script), digest=definition.digest(text, script, self._installed_files(cid, text)),
+                 started=self.started_run(cid))
+        if addons.is_addon(defn):
+            e.update(memory=None, addon=addons.view(defn, self.base(cid), on=marker))
         return e
 
     def _entry(self, defn: dict, custom: bool, have: dict[str, str]) -> dict:
@@ -767,6 +788,11 @@ class Registry:
                  "state": state, "detail": detail, "accounts": [], "multiple": bool(defn.get("multiple", False)), "fields": [],
                  "steps": list(steps), "link": dict(link) if link else None, "needsKeys": keys}
         entry.update(x)
+        if addons.is_addon(defn):
+            # an add-on's row says what it did last, or why it failed, in its own words (scripts/addons.py)
+            entry["state"], entry["detail"] = addons.state_of(defn, self.base(cid), bool(x.get("on")))
+            if not signed:
+                entry["state"], entry["detail"] = "waiting", "It needs its key: open it to paste the key."
         return entry
 
     def view(self, have: dict[str, str] | None = None) -> dict:
@@ -1126,10 +1152,36 @@ class Registry:
             raise Refused(422, "invalid", "The definition is not accepted: " + " ".join(reasons), reasons=reasons)
         return defn
 
-    def propose(self, defn_text: str, transform: str | None, by: str) -> dict:
-        """Validate and keep a proposal; {id, digest}. Nothing is stored when it is refused."""
+    def _check_files(self, defn: dict, files) -> dict:
+        """An add-on's files, checked as its definition is (the no-vocabularies guard included), and its vault folder
+        one no other add-on of his writes (compared as a case-insensitive file system would)."""
+        try:
+            files = addons.check_files(defn, files)
+        except addons.Refused as e:
+            raise Refused(422, "invalid", f"The add-on is not accepted: {e.sentence}", reasons=[e.sentence]) from None
+        reasons = []
+        for name in addons.FILES:
+            if name in files:
+                reasons += [str(f) for f in check_vocabularies.scan_python(name, files[name])]
+        if addons.recipe_of(defn):
+            reasons += addon_recipes.check(addons.recipe_of(defn), defn["addon"].get("with") or {})
+        mine = addons.vault_folder(defn) if addons.is_addon(defn) else None
+        if mine:
+            for d in self.custom():
+                other = addons.vault_folder(d) if addons.is_addon(d) and d["id"] != defn["id"] else None
+                if other and addons.fold(other) == addons.fold(mine):
+                    reasons.append(f"The vault folder {addons.ADDONS_FOLDER}/{mine} is {d['title']}'s: choose another.")
+        if reasons:
+            raise Refused(422, "invalid", "The add-on is not accepted: " + " ".join(reasons[:3]), reasons=reasons)
+        return files
+
+    def propose(self, defn_text: str, transform: str | None, by: str, files: dict | None = None) -> dict:
+        """Validate and keep a proposal; {id, digest}. Nothing is stored when it is refused. An add-on with code of its
+        own is then proven in the background (its tests and a trial on its samples): it can be approved only once that
+        passed, for exactly these files."""
         transform = transform or None
         defn = self._check_text(defn_text, transform)
+        files = self._check_files(defn, files)
         cid = defn["id"]
         with self.lock:
             installed = {d["id"] for d in self.custom()}
@@ -1140,11 +1192,46 @@ class Registry:
             if mine is None and len(open_) >= MAX_PROPOSALS:
                 raise Refused(409, "busy", f"{MAX_PROPOSALS} proposals are waiting already: answer one first.")
             pid = mine["id"] if mine else "p" + secrets.token_hex(8)
-            digest = definition.digest(defn_text, transform)
-            self._write_private(os.path.join(self._pdir(), f"{pid}.json"), json.dumps(
-                {"id": pid, "connector": cid, "definition": defn_text, "transform": transform, "by": str(by)[:80],
-                 "at": int(self.clock()), "digest": digest}, ensure_ascii=False))
-            return {"id": pid, "digest": digest}
+            digest = definition.digest(defn_text, transform, files or None)
+            proving = addons.is_addon(defn) and not addons.recipe_of(defn)
+            rec = {"id": pid, "connector": cid, "definition": defn_text, "transform": transform, "by": str(by)[:80],
+                   "at": int(self.clock()), "digest": digest}
+            if files:
+                rec["files"] = files
+            if proving:
+                rec["proof"] = {"state": "checking", "digest": digest, "at": int(self.clock())}
+            self._write_private(os.path.join(self._pdir(), f"{pid}.json"), json.dumps(rec, ensure_ascii=False))
+        if proving:
+            self.prover(pid)
+        return {"id": pid, "digest": digest, **({"proof": "checking"} if proving else {})}
+
+    def _prove(self, pid: str) -> None:
+        threading.Thread(target=self.prove, args=(pid,), daemon=True).start()
+
+    def prove(self, pid: str) -> dict:
+        """Run the proof of an add-on proposal and keep it beside the proposal, for the digest it was made for (a
+        proposal changed meanwhile keeps waiting for its own proof)."""
+        with self.lock:
+            p = self._get(pid)
+        defn = definition.load(p["definition"], custom=True)
+        try:
+            got = orch.proof(pid, defn, p.get("files") or {}, env=self.env)
+        except Exception as e:                                      # noqa: BLE001 - the class only
+            print(f"connectors: proof of {pid} stopped on {e.__class__.__name__}", file=sys.stderr)
+            got = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [],
+                                                "failure": "The tests could not be run here just now."},
+                   "dryRun": {"ok": False, "why": ""}, "at": int(self.clock())}
+        got["digest"] = p["digest"]
+        with self.lock:
+            try:
+                now = self._get(pid)
+            except Refused:
+                return got
+            if now["digest"] == p["digest"]:
+                now["proof"] = got
+                self._write_private(os.path.join(self._pdir(), f"{pid}.json"), json.dumps(now, ensure_ascii=False))
+        self.refresh()
+        return got
 
     def proposals(self) -> list[dict]:
         """`more.proposals[]`: {id, title, state new|update, at}."""
@@ -1156,7 +1243,8 @@ class Registry:
                     title = definition.load(p["definition"], custom=True)["title"]
                 except (ValueError, definition.Invalid, KeyError):
                     continue
-                out.append({"id": p["id"], "title": title, "state": "update" if p["connector"] in installed else "new", "at": p["at"]})
+                out.append({"id": p["id"], "title": title, "state": "update" if p["connector"] in installed else "new", "at": p["at"],
+                            **({"kind": "addon"} if '"addon"' in p["definition"] else {})})
             return out
 
     def _get(self, pid: str) -> dict:
@@ -1175,8 +1263,29 @@ class Registry:
                 defn = definition.load(p["definition"], custom=True)
             except (ValueError, definition.Invalid):
                 raise _unknown("This proposal was approved, rejected or has expired.") from None
-            return {"id": p["id"], "digest": p["digest"], "title": defn["title"], "summary": summary(defn, p.get("transform")),
-                    "definition": json.loads(p["definition"]), "transform": p.get("transform")}
+            got = {"id": p["id"], "digest": p["digest"], "title": defn["title"], "summary": summary(defn, p.get("transform")),
+                   "definition": json.loads(p["definition"]), "transform": p.get("transform")}
+            if addons.is_addon(defn):
+                got["addon"] = self._addon_sheet(defn, p)
+            return got
+
+    def _addon_sheet(self, defn: dict, p: dict) -> dict:
+        """The approval sheet's add-on part: what it reads, writes, when, what it can reach and gets, what an update
+        adds, the assistant's own tests and the trial on its samples, the code in full and the samples it used."""
+        files = p.get("files") or {}
+        old = None
+        if defn["id"] in {d["id"] for d in self.custom()}:
+            with contextlib.suppress(Exception):
+                old = self.find(defn["id"])[0]
+        proof = p.get("proof") or None
+        if proof and proof.get("digest") != p["digest"]:
+            proof = {"state": "checking"}
+        old_code = None
+        if old is not None:
+            old_code = addons.read_files(self.base(defn["id"])).get("addon.py")
+        return {**addons.card(defn), "changes": addons.changes(old, defn), "proof": proof,
+                "code": files.get("addon.py"), "tests": files.get("addon_test.py"), "previousCode": old_code,
+                "samples": {k[len("samples/"):]: v for k, v in files.items() if k.startswith("samples/")}}
 
     def reject(self, pid: str) -> None:
         with self.lock:
@@ -1197,10 +1306,16 @@ class Registry:
         if not isinstance(digest, str) or digest != p["digest"]:
             raise Stale()
         defn = self._check_text(p["definition"], p.get("transform"))
-        if definition.digest(p["definition"], p.get("transform")) != p["digest"]:
+        files = self._check_files(defn, p.get("files"))
+        if definition.digest(p["definition"], p.get("transform"), files or None) != p["digest"]:
             raise Stale()                           # the file was edited under us: not what anyone read
+        if addons.is_addon(defn) and not addons.recipe_of(defn):
+            proof = p.get("proof") or {}
+            if proof.get("digest") != p["digest"] or proof.get("state") != "passed":
+                raise Refused(409, "not_proven", "Its tests and trial have not passed yet: wait for them, or ask the "
+                              "assistant to fix what failed.")
         cid = defn["id"]
-        token = next((a for a in defn["auth"] if a["kind"] == "token"), None)
+        token = next((a for a in defn.get("auth", []) if a["kind"] == "token"), None)
         value = None
         if token is not None:
             if secret is not None and not isinstance(secret, str):
@@ -1215,7 +1330,13 @@ class Registry:
             if token is not None and not value and not self._sealed(cid, "token"):
                 raise Refused(400, "needs_secret", f"{defn['title']} needs its token: paste it on the approval sheet.")
             base = orch.prepare(cid, self.env.paths)
+            if addons.is_addon(defn) and known:
+                addons.keep_previous(base)           # the version it replaces can be put back (rollback)
             engine_out.write_text(Path(base) / "definition.json", p["definition"])
+            if addons.is_addon(defn):
+                addons.write_files(base, files)
+                if p.get("proof"):
+                    engine_out.write_json(Path(base) / "proof.json", p["proof"])
             if p.get("transform"):
                 engine_out.write_text(Path(base) / "transform.py", p["transform"])
             else:
@@ -1228,10 +1349,45 @@ class Registry:
             self._enable(cid)
             if not known:
                 self.sources.set_memory(source_of(defn), False, "connector.approve")
+            recipe = addons.recipe_of(defn)
+            if recipe:
+                try:
+                    addon_recipes.install(recipe, cid, defn["addon"].get("with") or {}, p.get("by", "assistant"))
+                except addon_recipes.Refused as e:
+                    shutil.rmtree(base, ignore_errors=True)
+                    raise Refused(501, "not_enabled", e.sentence) from None
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(self._pdir(), f"{pid}.json"))
             self.refresh()
-        self.launch(cid)
+        if not addons.recipe_of(defn):
+            self.launch(cid)                         # a recipe's runs are its own (the backup's)
+
+    def rollback(self, cid: str, digest: str) -> None:
+        """Put back the version of an add-on before its last approved update (signed `addon.rollback`, which carries the
+        digest of that version: what he saw on the sheet). A key sealed for the newer version is dropped when the older
+        one reaches other hosts. The notes it wrote stay."""
+        defn, custom = self.find(cid)
+        if not custom or not addons.is_addon(defn):
+            raise Refused(400, "bad_request", "Only an add-on of yours can be rolled back.")
+        base = self.base(cid)
+        with self.lock:
+            prev = addons.previous_digest(base)
+            if prev is None:
+                raise Refused(409, "no_previous", "There is no earlier version of it to go back to.")
+            if not isinstance(digest, str) or digest != prev:
+                raise Stale("The earlier version changed since you read it: open it again.")
+            try:
+                old = addons.roll_back(base)
+            except (OSError, ValueError, definition.Invalid):
+                raise Refused(500, "connector_error", "The earlier version could not be put back.") from None
+            if not addons.same_reach(old, defn):
+                with contextlib.suppress(Exception):
+                    self.env.get_vault().forget(cid, "token")
+            self.refresh()
+
+    def addon_messages(self) -> list[dict]:
+        """The add-ons' queued messages, handed over once (the gateway shows them as Inbox items)."""
+        return addons.take_messages(str(self.root))
 
     @staticmethod
     def _check_token(auth: dict, value: str) -> None:
@@ -1295,7 +1451,18 @@ class Registry:
 
     def set_on(self, cid: str, on: bool, digest: str | None = None) -> None:
         """Off takes power away and needs nothing. On needs the digest of the installed definition: the signed
-        `connector.on` carries it, so a definition changed since he read it is not switched on by that signature."""
+        `connector.on` carries it, so a definition changed since he read it is not switched on by that signature.
+        A recipe add-on is paused through its recipe; it is turned on in its own setup (a backup copy's signed on)."""
+        recipe = addons.recipe_of(self.find(cid)[0])
+        if recipe:
+            if on is not False:
+                raise Refused(400, "bad_request", "Turn it on from its own page, where it is set up.")
+            addon_recipes.pause(recipe, cid)
+            with self.lock:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(self.base(cid), ON))
+                self.refresh()
+            return
         self._fetching(cid)
         if not isinstance(on, bool):
             raise Refused(400, "bad_request", "on is true or false.")
@@ -1328,6 +1495,11 @@ class Registry:
         defn, custom = self.find(cid)
         if not custom:
             raise Refused(400, "bad_request", "A catalog connector is disconnected, not deleted.")
+        if addons.recipe_of(defn):
+            addon_recipes.remove(addons.recipe_of(defn), cid)
+        if addons.is_addon(defn):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(self.base(cid), ON))     # off at once: a run under way writes nothing more
         # The run lock first (a run can hold it for minutes), the registry lock only for the short work after it.
         try:
             with orch.flocked(os.path.join(self.root, ".run.lock"), wait=True, timeout=RUN_WAIT_S):
@@ -1340,6 +1512,9 @@ class Registry:
                                                     [f"connectors-feeder-state-{cid}.json"])
                     self.refresh()
         except orch.Busy:
+            if addons.is_addon(defn):
+                raise Refused(409, "busy", "It is off now and nothing more it does is written; it is finishing a run, "
+                              "so remove it again in a minute.") from None
             raise Refused(409, "busy", "It is running right now: try again in a minute.") from None
 
     def _remove_files(self, cid: str) -> None:

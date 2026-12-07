@@ -55,7 +55,7 @@ const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting
 // The backup key's two signed changes (scripts/backup_page.py): no arguments, so nothing of the key or of what the owner
 // types back is in what a host keeps. The export's answer goes only to the device that signed (secrets.js).
 export const KEY_OPS = new Set(['backup.key.export', 'backup.key.confirm']);
-const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', ...KEY_OPS]);
+const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', 'addon.rollback', ...KEY_OPS]);
 const BACKUP_KEY = /^[\x20-\x7e]{1,4096}$/;
 const EXPORT_REQUEST = /^[a-f0-9]{16,32}$/;      // a signed change's id (scripts/backup_key.py REQUEST)
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -455,6 +455,53 @@ function shapeRun (r) {
   return { ...out, ...runEndFields(r) };      // the real outcome: state, reason, result (scripts/action_outcome.py)
 }
 
+const DIGEST64 = /^[a-f0-9]{64}$/;
+
+/** An add-on's row (scripts/addons.py view): what it reads, writes, when, what it reached, its last and next run. */
+export function shapeAddon (a) {
+  if (!a || typeof a !== 'object') return null;
+  const run = a.lastRun && typeof a.lastRun === 'object'
+    ? { at: num(a.lastRun.at), ok: a.lastRun.ok === true, did: text(a.lastRun.did, 300), why: text(a.lastRun.why, 300) } : null;
+  return {
+    schedule: text(a.schedule, 80), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
+    recipe: typeof a.recipe === 'string' && /^[a-z][a-z-]{0,30}$/.test(a.recipe) ? a.recipe : null,
+    lastRun: run, lastOk: a.lastOk == null ? null : num(a.lastOk), nextRun: a.nextRun == null ? null : num(a.nextRun),
+    previous: a.previous && DIGEST64.test(String(a.previous.digest)) ? { digest: String(a.previous.digest) } : null,
+    folder: a.folder ? text(a.folder, 120) : null, tests: a.tests == null ? null : num(a.tests),
+    ...(typeof a.setup === 'string' && a.setup ? { setup: text(a.setup, 300) } : {}),
+  };
+}
+
+const CODE_MAX = 32 * 1024;
+const SAMPLE_MAX = 256 * 1024;
+
+/** The approval sheet's add-on part (connectors_registry _addon_sheet): built from the description, plus the code. */
+export function shapeAddonSheet (a) {
+  if (!a || typeof a !== 'object') return null;
+  const p = a.proof && typeof a.proof === 'object' ? a.proof : null;
+  const t = p?.tests && typeof p.tests === 'object' ? p.tests : {};
+  const d = p?.dryRun && typeof p.dryRun === 'object' ? p.dryRun : {};
+  const samples = {};
+  for (const [k, v] of Object.entries(a.samples && typeof a.samples === 'object' ? a.samples : {})) {
+    if (/^(slack|vault)\.json$/.test(k) && typeof v === 'string') samples[k] = v.slice(0, SAMPLE_MAX);
+  }
+  return {
+    when: text(a.when, 80), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
+    cant: text(a.cant, 300), params: lines(a.params), changes: lines(a.changes),
+    recipe: typeof a.recipe === 'string' && /^[a-z][a-z-]{0,30}$/.test(a.recipe) ? a.recipe : null,
+    proof: p ? {
+      state: ['checking', 'passed', 'failed'].includes(p.state) ? p.state : 'checking',
+      tests: { passed: num(t.passed), failed: num(t.failed), failure: text(t.failure, 400) },
+      dryRun: { ok: d.ok === true, did: text(d.did, 200), files: lines(d.files, 300).slice(0, 5), count: num(d.count),
+        messages: num(d.messages), why: text(d.why, 300), sample: text(d.sample, 1500), message: text(d.message, 400) },
+    } : null,
+    code: typeof a.code === 'string' ? a.code.slice(0, CODE_MAX) : null,
+    tests: typeof a.tests === 'string' ? a.tests.slice(0, CODE_MAX) : null,
+    previousCode: typeof a.previousCode === 'string' ? a.previousCode.slice(0, CODE_MAX) : null,
+    samples,
+  };
+}
+
 // spec §10: what the connector framework adds to an entry; each is left out when the connector service does not send it
 function shapeFramework (c) {
   const out = {};
@@ -470,13 +517,15 @@ function shapeFramework (c) {
   if (c.care && typeof c.care === 'object') out.care = shapeCare(c.care);
   if (c.summary) out.summary = shapeSummary(c.summary);
   if (/^[a-f0-9]{64}$/.test(String(c.digest))) out.digest = String(c.digest);
+  if (c.addon && typeof c.addon === 'object') out.addon = shapeAddon(c.addon);
   return out;
 }
 
 /** `more.proposals[]`: {id, title, state: new|update, at}. */
 export function shapeProposals (list) {
   return (Array.isArray(list) ? list : []).filter((p) => PROPOSAL_ID.test(String(p?.id)))
-    .map((p) => ({ id: String(p.id), title: text(p.title, 80), state: p.state === 'update' ? 'update' : 'new', at: num(p.at) }));
+    .map((p) => ({ id: String(p.id), title: text(p.title, 80), state: p.state === 'update' ? 'update' : 'new', at: num(p.at),
+      ...(p.kind === 'addon' ? { kind: 'addon' } : {}) }));
 }
 
 export function shapeConnector (c) {
@@ -875,6 +924,10 @@ export function connectorInstruction (op, a) {
     if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the installed definition\'s');
     return { op, id, digestHead: digest.slice(0, 12) };
   }
+  if (op === 'addon.rollback') {
+    if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the earlier version\'s');
+    return { op, id, digestHead: digest.slice(0, 12) };
+  }
   if (a.data !== 'keep' && a.data !== 'forget') throw new ConnectError(400, 'bad_request', 'data is keep or forget');
   return { op, id, data: a.data };
 }
@@ -910,6 +963,11 @@ export async function connectorOp (client, op, a) {
     if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the installed definition\'s');
     await client.call('PUT', `/v1/connectors/${id}`, { on: true, digest }, { timeoutMs: CUSTOM_TIMEOUT_MS });
     return `${id} is on.`;
+  }
+  if (op === 'addon.rollback') {
+    if (!DIGEST.test(digest)) throw new ConnectError(400, 'bad_request', 'digest is the earlier version\'s');
+    await client.call('POST', `/v1/connectors/${id}/rollback`, { digest }, { timeoutMs: CUSTOM_TIMEOUT_MS });
+    return `${id} is back to its earlier version. The notes it wrote stay.`;
   }
   if (a.data !== 'keep' && a.data !== 'forget') throw new ConnectError(400, 'bad_request', 'data is keep or forget');
   await client.call('DELETE', `/v1/connectors/${id}?data=${a.data}`, undefined, { timeoutMs: CUSTOM_TIMEOUT_MS });

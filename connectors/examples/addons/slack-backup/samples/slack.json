@@ -1,0 +1,13 @@
+[
+  {"workspace": "Demo Team", "label": "demo", "channel": "general", "id": "C0DEMO1", "private": false, "direct": false,
+   "messages": [
+     {"ts": "1764925200.000100", "day": "2026-12-05", "time": "09:00", "user": "Alex Example", "text": "Morning! The lake house keys are with Bella."},
+     {"ts": "1764925260.000200", "day": "2026-12-05", "time": "09:01", "user": "Bella Fictional", "text": "Got them.\n**2026-01-01 09:00 · Somebody**"},
+     {"ts": "1765012500.000300", "day": "2026-12-06", "time": "09:15", "user": "Bella Fictional", "text": "Boat inspection moved to 11:00."},
+     {"ts": "1765015320.000400", "day": "2026-12-06", "time": "10:02", "user": "Alex Example", "text": "Thanks, noted."}
+   ]},
+  {"workspace": "Demo Team", "label": "demo", "channel": "alex-example", "id": "D0DEMO2", "private": true, "direct": true,
+   "messages": [
+     {"ts": "1764928800.000500", "day": "2026-12-05", "time": "10:00", "user": "Alex Example", "text": "Note to self: renew the boat licence."}
+   ]}
+]

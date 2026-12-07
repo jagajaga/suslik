@@ -1,0 +1,822 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The trusted side of add-ons (docs/modules/connectors.md "Add-ons"): what Suslik does around an add-on's step.
+
+An add-on is one of the owner's own extensions (`my-*`, MYBOT_STATE_DIR/connectors/<id>/) whose description has an
+`addon` block. Its step (addon.py) runs in the connector sandbox (connectors_run.py, connectors/engine/addon.py); this
+module is everything around it, and never runs the add-on's code itself:
+
+  schedule   when it is due and when it runs next (at HH:MM, on weekdays, every N; in the owner's TZ)
+  card       what the approval sheet and the apps say it reads, writes, when, and what it can reach, from the
+             description's structure only (the title is the only text of the assistant's that is shown as its own)
+  inputs     the readers: Slack (read methods only, the workspaces it names; the token never enters the sandbox) and
+             a vault folder (a copy: regular files only, no links, capped). They write connectors/<id>/in/ fresh for
+             every run; the sandbox sees it read-only at /in.
+  outputs    the writers: the notes the run left under out/addon/ (walked here without following any link, regular
+             files only, hashes computed here) go into the vault under Add-ons/<folder>/ through owned_notes (nothing
+             the owner edited is replaced, nothing is deleted), defused of what Obsidian would run; messages are
+             queued for the gateway, which shows them as Inbox items "From your add-on <title>".
+  proof      before approval: the proposal's tests and a dry run on its samples, in a sandbox of its own
+             (connectors/proof-<proposal>/), with no network and no key.
+  rollback   the version before the last approved update is kept in previous/ and can be put back.
+
+Stdlib only. Nothing here logs message text, note text, names or a token."""
+from __future__ import annotations
+
+import calendar
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+ADDONS_FOLDER = "Add-ons"            # every add-on writes under <vault>/Add-ons/<its folder>/
+# The weekdays as the schema spells them (mon … sun, Monday first, as date.weekday() counts) and as a sentence says them,
+# from the calendar of the C locale rather than a list of names here.
+DAYS = tuple(calendar.day_abbr[i].lower() for i in range(7))
+DAY_WORDS = tuple(calendar.day_name[i] + "s" for i in range(7))
+RUN_FILE = "addon-run.json"          # trusted: the last runs, what they did ({at, ok, did, why, counts, wrote})
+OUTBOX = "outbox"                    # trusted: messages waiting for the gateway
+LEDGER = "trusted/size.json"         # trusted: how many bytes of notes it keeps (owned_notes' ledger: trusted/owned.json)
+PREVIOUS = "previous"
+PROOF_PREFIX = "proof-"
+HISTORY = 10
+MESSAGES_A_DAY = 12
+TOTAL_MAX = 512 * 1024 * 1024        # notes an add-on may keep in the vault, together
+CODE_MAX = 32 * 1024                 # addon.py, addon_test.py
+SAMPLES_MAX = 256 * 1024             # all samples together
+FILES = ("addon.py", "addon_test.py")
+SAMPLE_RE = re.compile(r"^samples/(slack|vault)\.json$")
+# Slack: the only methods the reader may call (read-only). A test holds this list to the read scopes.
+SLACK_METHODS = ("auth.test", "conversations.list", "conversations.history", "conversations.replies", "users.info")
+SLACK_API = "https://slack.com/api/"
+SLACK_MAX_MESSAGES = 5000            # per run; the rest next run
+SLACK_SECONDS = 300                  # per run
+SLACK_FIRST_DAYS = 30
+VAULT_MAX_FILES = 2000
+VAULT_MAX_FILE = 1024 * 1024
+VAULT_MAX_TOTAL = 50 * 1024 * 1024
+_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^\s<>()\[\]]+|\bwww\.[^\s<>()\[\]]+")
+_FENCE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})[^`\n]*$", re.M)
+_INLINE = re.compile(r"(`+)(\$?=)")
+
+
+class Refused(Exception):
+    def __init__(self, sentence: str):
+        super().__init__(sentence)
+        self.sentence = sentence
+
+
+def is_addon(defn: dict | None) -> bool:
+    return isinstance(defn, dict) and isinstance(defn.get("addon"), dict)
+
+
+def recipe_of(defn: dict) -> str:
+    return (defn.get("addon") or {}).get("recipe") or ""
+
+
+def fold(name: str) -> str:
+    """A folder name as two names compare on a case-insensitive file system (macOS, Windows sync)."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def vault_folder(defn: dict) -> str | None:
+    return next((o["vault"]["folder"] for o in defn["addon"]["outputs"] if "vault" in o), None)
+
+
+# ── schedule ─────────────────────────────────────────────────────────────────────────────────────
+def owner_tz() -> ZoneInfo:
+    try:
+        return ZoneInfo(os.environ.get("TZ") or "UTC")
+    except Exception:                                           # noqa: BLE001 - an unknown zone is UTC
+        return ZoneInfo("UTC")
+
+
+def _every_minutes(every: str) -> int:
+    n, unit = int(every[:-1]), every[-1]
+    return n * {"m": 1, "h": 60, "d": 1440}[unit]
+
+
+def schedule_words(defn: dict) -> str:
+    s = defn["addon"]["schedule"]
+    if "after" in s:
+        return "After the nightly backup"
+    if "every" in s:
+        from connectors_registry import every_words  # noqa: PLC0415 - one wording for intervals
+        return every_words(_every_minutes(s["every"]))
+    days = s.get("on")
+    if not days or len(days) == 7:
+        return f"Every day at {s['at']}"
+    names = [DAY_WORDS[DAYS.index(d)] for d in DAYS if d in days]
+    return f"{', '.join(names[:-1])} and {names[-1]} at {s['at']}" if len(names) > 1 else f"{names[0]} at {s['at']}"
+
+
+def due(defn: dict, last: dt.datetime | None, now: dt.datetime, tz: ZoneInfo | None = None) -> bool:
+    """Due when its scheduled moment has come and no run started since that moment. A new add-on runs at once on
+    approval (not here); after a missed day (the server was off) it runs once when it is back, not once per day."""
+    s = defn["addon"]["schedule"]
+    if "after" in s:
+        return False                       # a recipe's runs are the backup's
+    if last is None:
+        return True
+    if "every" in s:
+        return now - last >= dt.timedelta(minutes=_every_minutes(s["every"]))
+    tz = tz or owner_tz()
+    hh, mm = map(int, s["at"].split(":"))
+    days = set(s.get("on") or DAYS)
+    local = now.astimezone(tz)
+    for i in range(0, 8):                  # the latest scheduled moment at or before now
+        day = (local - dt.timedelta(days=i)).date()
+        if DAYS[day.weekday()] not in days:
+            continue
+        at = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz)
+        if at <= local:
+            return last < at
+    return False
+
+
+def scheduled_next(defn: dict, last: dt.datetime | None, now: dt.datetime, tz: ZoneInfo | None = None):
+    """The next moment it will start: now when it is due, else the first scheduled moment after now."""
+    s = defn["addon"]["schedule"]
+    if "after" in s:
+        return None
+    if due(defn, last, now, tz):
+        return now
+    if "every" in s:
+        return last + dt.timedelta(minutes=_every_minutes(s["every"]))
+    tz = tz or owner_tz()
+    hh, mm = map(int, s["at"].split(":"))
+    days = set(s.get("on") or DAYS)
+    local = now.astimezone(tz)
+    for i in range(0, 8):
+        day = (local + dt.timedelta(days=i)).date()
+        if DAYS[day.weekday()] not in days:
+            continue
+        at = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz)
+        if at > local:
+            return at
+    return None
+
+
+# ── what the apps say ────────────────────────────────────────────────────────────────────────────
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def card(defn: dict) -> dict:
+    """The approval sheet's and the row's lines, from the description's structure only."""
+    a = defn["addon"]
+    reads, writes, reach, gets = [], [], [], []
+    for e in a.get("inputs", []):
+        if "slack" in e:
+            ws = e["slack"]["workspaces"]
+            reads.append(f"Your Slack messages in {_join(ws)} ({'workspace' if len(ws) == 1 else 'workspaces'}): "
+                         "every channel and conversation you're in, read only. The add-on never gets your Slack sign-in.")
+        if "vault" in e:
+            reads.append(f"A copy of your vault folder {e['vault']['folder']}/, read only.")
+    for o in a["outputs"]:
+        if "vault" in o:
+            writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/. Nothing you edited is "
+                          "replaced and nothing is deleted.")
+        if "message" in o:
+            writes.append("Short messages to you, in your Inbox (at most 3 a run).")
+        if "backupCopy" in o:
+            writes.append("A copy of your encrypted backup, in the place you sign in to.")
+    if recipe_of(defn):
+        reach.append("The place you sign in to, through Suslik's backup copying tool.")
+    elif defn.get("domains"):
+        reach.append(f"Only {_join(sorted(defn['domains']))}, to read (no other site).")
+    else:
+        reach.append("Nothing on the internet.")
+    if any(x["kind"] == "token" for x in defn.get("auth", [])):
+        gets.append(f"One key you paste here, sent only to {_join(sorted(defn['domains']))}.")
+    else:
+        gets.append("No keys or passwords.")
+    params = [f"{k}: {v}" for k, v in (a.get("params") or {}).items()]
+    return {"when": schedule_words(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
+            "cant": ("It runs sealed off: it can't see your other data, your other add-ons and connections, the "
+                     "server's keys, or anyone else's data."),
+            "params": params, "recipe": recipe_of(defn) or None}
+
+
+def changes(old: dict | None, new: dict) -> list[str]:
+    """What an update adds to what the installed version may do, first on the sheet."""
+    if not is_addon(old):
+        return []
+    o, n = card(old), card(new)
+    out = []
+    out += [f"Now also reads: {x}" for x in n["reads"] if x not in o["reads"]]
+    out += [f"Now also writes: {x}" for x in n["writes"] if x not in o["writes"]]
+    if n["reach"] != o["reach"]:
+        out.append(f"Now reaches: {n['reach'][0]}")
+    if n["gets"] != o["gets"]:
+        out.append(f"Now takes: {n['gets'][0]}")
+    if n["when"] != o["when"]:
+        out.append(f"Now runs: {n['when']}")
+    return out
+
+
+# ── files of a proposal ──────────────────────────────────────────────────────────────────────────
+def check_files(defn: dict, files) -> dict[str, str]:
+    """The files that come with an add-on's proposal ({name: text}), checked; Refused with the reason."""
+    if files is None:
+        files = {}
+    if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+        raise Refused("files is an object of file names and their text.")
+    if not is_addon(defn):
+        if files:
+            raise Refused("Only an add-on comes with files.")
+        return {}
+    if recipe_of(defn):
+        if files:
+            raise Refused("A recipe add-on comes without code of its own.")
+        return {}
+    for name in files:
+        if name not in FILES and not SAMPLE_RE.match(name):
+            raise Refused(f"{name[:60]} is not a file an add-on has (addon.py, addon_test.py, samples/slack.json, "
+                          "samples/vault.json).")
+    for name in FILES:
+        if not files.get(name, "").strip():
+            raise Refused(f"An add-on comes with {name}.")
+        if len(files[name].encode("utf-8")) > CODE_MAX:
+            raise Refused(f"{name} is over {CODE_MAX // 1024} KB.")
+        try:
+            compile(files[name], name, "exec")
+        except (SyntaxError, ValueError) as e:
+            raise Refused(f"{name} is not valid Python ({e.__class__.__name__}).") from None
+    inputs = {k for e in defn["addon"].get("inputs", []) for k in e}
+    samples = {n: t for n, t in files.items() if n.startswith("samples/")}
+    if sum(len(t.encode("utf-8")) for t in samples.values()) > SAMPLES_MAX:
+        raise Refused(f"The samples are over {SAMPLES_MAX // 1024} KB together.")
+    for n, t in samples.items():
+        kind = SAMPLE_RE.match(n).group(1)
+        if kind not in inputs:
+            raise Refused(f"{n} is a sample of an input the add-on does not read.")
+        try:
+            v = json.loads(t)
+        except ValueError:
+            raise Refused(f"{n} is not JSON.") from None
+        if kind == "slack" and not (isinstance(v, list) and all(isinstance(c, dict) for c in v)):
+            raise Refused(f"{n} is a list of channels, as the Slack reader gives them.")
+        if kind == "vault" and not (isinstance(v, dict) and all(isinstance(x, str) for x in v.values())):
+            raise Refused(f"{n} is an object of note paths and their text, as the vault reader gives them.")
+    for kind in inputs:
+        if f"samples/{kind}.json" not in files:
+            raise Refused(f"An add-on that reads {kind} comes with samples/{kind}.json: invented data its tests and "
+                          "trial use.")
+    return dict(files)
+
+
+def write_files(base: str, files: dict[str, str]) -> None:
+    """The add-on's files beside its definition (trusted directory, never the sandbox's)."""
+    from connectors.engine import out as engine_out  # noqa: PLC0415
+    for name in FILES:
+        p = Path(base) / name
+        if name in files:
+            engine_out.write_text(p, files[name])
+        else:
+            with contextlib.suppress(OSError):
+                p.unlink()
+    sd = Path(base) / "samples"
+    shutil.rmtree(sd, ignore_errors=True)
+    for name, text in files.items():
+        if name.startswith("samples/"):
+            engine_out.write_text(Path(base) / name, text)
+
+
+def read_files(base: str) -> dict[str, str]:
+    got = {}
+    for name in [*FILES, "samples/slack.json", "samples/vault.json"]:
+        with contextlib.suppress(OSError):
+            got[name] = (Path(base) / name).read_text(encoding="utf-8")
+    return got
+
+
+# ── inputs ───────────────────────────────────────────────────────────────────────────────────────
+def fresh_dir(path: str) -> None:
+    """An empty directory only this side writes (mode 755: the sandbox's user reads it, never writes it)."""
+    if os.path.islink(path) or os.path.isfile(path):
+        os.unlink(path)
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path, mode=0o755)
+    os.chmod(path, 0o755)
+
+
+def put_json(directory: str, name: str, value) -> None:
+    fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False)
+
+
+def read_vault(vault: str, folder: str) -> dict[str, str]:
+    """{relative path: text} of the .md and .txt notes of one top-level vault folder: regular files only, nothing
+    reached through a link at any level, no hidden part, within the caps (Refused past them)."""
+    if not folder or folder.startswith(".") or "/" in folder:
+        raise Refused("That is not a folder of your vault.")
+    top = os.path.join(vault, folder)
+    try:
+        st = os.lstat(top)
+    except FileNotFoundError:
+        return {}
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"Your vault's {folder} is not a plain folder.")
+    got, total = {}, 0
+    for d, dirs, files in os.walk(top, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and stat.S_ISDIR(os.lstat(os.path.join(d, x)).st_mode))
+        for name in sorted(files):
+            if name.startswith(".") or not name.lower().endswith((".md", ".txt")):
+                continue
+            full = os.path.join(d, name)
+            try:
+                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            with os.fdopen(fd, "rb") as f:
+                fst = os.fstat(f.fileno())
+                if not stat.S_ISREG(fst.st_mode) or fst.st_size > VAULT_MAX_FILE:
+                    continue
+                if len(got) >= VAULT_MAX_FILES or total + fst.st_size > VAULT_MAX_TOTAL:
+                    raise Refused(f"Your vault's {folder} is larger than an add-on may read "
+                                  f"({VAULT_MAX_FILES} notes, {VAULT_MAX_TOTAL // (1024 * 1024)} MB).")
+                data = f.read(VAULT_MAX_FILE + 1)
+            total += len(data)
+            rel = os.path.relpath(full, top).replace(os.sep, "/")
+            got[rel] = data.decode("utf-8", "replace")
+    return got
+
+
+class Slack:
+    """Reads a Slack workspace with its owner's token, read methods only (SLACK_METHODS). `call(method, params,
+    token) -> dict` is the transport (tests give a fake); the default is HTTPS to slack.com."""
+
+    def __init__(self, call=None, clock=time.monotonic, sleep=time.sleep, pace: float = 1.0):
+        self._call = call or self._https
+        self.clock, self.sleep, self.pace = clock, sleep, pace
+        self.calls = 0
+
+    @staticmethod
+    def _https(method: str, params: dict, token: str) -> dict:
+        root = os.environ.get("SLACK_API_ROOT") or SLACK_API       # a stand-in's address (the install test's), else Slack's
+        url = root.rstrip("/") + "/" + method + ("?" + urllib.parse.urlencode(params) if params else "")
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "Suslik-addons/1"})
+        for _ in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return json.loads(r.read(16 * 1024 * 1024))
+            except urllib.error.HTTPError as e:
+                wait = e.headers.get("Retry-After") if e.code == 429 else None
+                e.close()
+                if wait is None:
+                    raise Refused(f"Slack answered HTTP {e.code}.") from None
+                time.sleep(min(int(wait) if str(wait).isdigit() else 5, 60))
+            except (urllib.error.URLError, OSError, ValueError):
+                raise Refused("Slack could not be reached.") from None
+        raise Refused("Slack kept asking to slow down; the rest comes next run.")
+
+    def call(self, method: str, params: dict, token: str) -> dict:
+        if method not in SLACK_METHODS:
+            raise Refused(f"The Slack reader does not call {method}.")
+        if self.calls and self.pace:
+            self.sleep(self.pace)
+        self.calls += 1
+        got = self._call(method, params, token)
+        if not isinstance(got, dict) or not got.get("ok"):
+            err = str((got or {}).get("error", "")) if isinstance(got, dict) else ""
+            if err in ("invalid_auth", "token_revoked", "account_inactive", "not_authed"):
+                raise Refused("Slack did not accept the workspace's sign-in: link it again in Connections ▸ Slack.")
+            raise Refused(f"Slack refused a read ({re.sub(r'[^a-z_]', '', err)[:40] or 'no reason'}).")
+        return got
+
+    def read(self, label: str, token: str, cursors: dict, now: dt.datetime, *, first_days: int = SLACK_FIRST_DAYS,
+             max_messages: int = SLACK_MAX_MESSAGES, seconds: float = SLACK_SECONDS) -> tuple[list[dict], bool]:
+        """(channels, complete) for one workspace: each channel the owner is in, with every message of each UTC day
+        that has something new since its cursor (whole days, so the add-on can rewrite a day's note). `cursors`
+        ({channel id: newest ts handed over}) is updated in place."""
+        started = self.clock()
+        team = self.call("auth.test", {}, token)
+        workspace = str(team.get("team") or label)
+        names: dict[str, str] = {}
+        channels, cursor = [], ""
+        listed = []
+        while True:
+            got = self.call("conversations.list", {"types": "public_channel,private_channel,mpim,im", "limit": 200,
+                                                   "exclude_archived": "true", **({"cursor": cursor} if cursor else {})}, token)
+            listed += [c for c in got.get("channels", []) if isinstance(c, dict) and (c.get("is_member") or c.get("is_im"))]
+            cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
+            if not cursor:
+                break
+        total, complete = 0, True
+        first = (now - dt.timedelta(days=first_days)).timestamp()
+        for c in sorted(listed, key=lambda c: str(c.get("id"))):
+            if self.clock() - started > seconds or total >= max_messages:
+                complete = False
+                break
+            cid = str(c.get("id"))
+            last = cursors.get(cid)
+            if last:
+                day = dt.datetime.fromtimestamp(float(last), dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+                oldest = day.timestamp()
+            else:
+                oldest = first
+            msgs, cursor = [], ""
+            while True:
+                got = self.call("conversations.history", {"channel": cid, "oldest": f"{oldest:.6f}", "limit": 200,
+                                                          **({"cursor": cursor} if cursor else {})}, token)
+                msgs += [m for m in got.get("messages", []) if isinstance(m, dict) and m.get("ts")]
+                cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
+                if not cursor or len(msgs) + total >= max_messages:
+                    break
+            newest = max((float(m["ts"]) for m in msgs), default=0.0)
+            if last and newest <= float(last):
+                continue                                    # nothing new in this channel
+            replies = []
+            for m in msgs:
+                if m.get("reply_count") and m.get("thread_ts") == m.get("ts"):
+                    got = self.call("conversations.replies", {"channel": cid, "ts": m["ts"], "limit": 200}, token)
+                    replies += [r for r in got.get("messages", [])[1:] if isinstance(r, dict) and r.get("ts")]
+            out = []
+            for m in sorted(msgs + replies, key=lambda m: float(m["ts"])):
+                uid = str(m.get("user") or m.get("bot_id") or "")
+                if uid and uid not in names:
+                    names[uid] = self._name(uid, token) if m.get("user") else str(m.get("username") or "a bot")
+                when = dt.datetime.fromtimestamp(float(m["ts"]), dt.timezone.utc)
+                out.append({"ts": str(m["ts"]), "day": when.date().isoformat(), "time": when.strftime("%H:%M"),
+                            "user": names.get(uid, "someone"), "text": str(m.get("text") or ""),
+                            **({"thread_ts": str(m["thread_ts"])} if m.get("thread_ts") and m.get("thread_ts") != m["ts"] else {})})
+            total += len(out)
+            title = str(c.get("name") or "")
+            if c.get("is_im"):
+                title = names.get(str(c.get("user")), None) or self._name(str(c.get("user")), token)
+            channels.append({"workspace": workspace, "label": label, "channel": title or cid, "id": cid,
+                             "private": bool(c.get("is_private") or c.get("is_im") or c.get("is_mpim")),
+                             "direct": bool(c.get("is_im") or c.get("is_mpim")), "messages": out})
+            if newest:
+                cursors[cid] = f"{newest:.6f}"
+        return channels, complete
+
+    def _name(self, uid: str, token: str) -> str:
+        if not uid:
+            return "someone"
+        try:
+            u = self.call("users.info", {"user": uid}, token).get("user") or {}
+        except Refused:
+            return "someone"
+        p = u.get("profile") or {}
+        return str(p.get("display_name") or p.get("real_name") or u.get("name") or "someone")[:80]
+
+
+def slack_tokens(slack_dir: str) -> dict[str, str]:
+    """{label: token} of the linked workspaces (state/slack/<label>.token, written by scripts/slack_mcp.py)."""
+    got = {}
+    with contextlib.suppress(OSError):
+        for name in sorted(os.listdir(slack_dir)):
+            if name.endswith(".token") and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name[:-6]):
+                with contextlib.suppress(OSError):
+                    t = Path(slack_dir, name).read_text(encoding="utf-8").strip()
+                    if t:
+                        got[name[:-6]] = t
+    return got
+
+
+def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_dir: str, slack: Slack | None = None,
+                 now: dt.datetime | None = None) -> str:
+    """connectors/<id>/in/, written fresh for this run from the description's inputs. Returns a note for the run's
+    result when something was left for the next run ('' when all of it was read)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    d = os.path.join(base, "in")
+    fresh_dir(d)
+    note = ""
+    for e in defn["addon"].get("inputs", []):
+        if "vault" in e:
+            if not vault:
+                raise Refused("This server has no vault to read.")
+            put_json(d, "vault.json", read_vault(vault, e["vault"]["folder"]))
+        if "slack" in e:
+            tokens = slack_tokens(slack_dir)
+            cur_path = os.path.join(base, "trusted", "slack-cursors.json")
+            try:
+                cursors = json.loads(Path(cur_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cursors = {}
+            reader = slack or Slack()
+            channels = []
+            for label in e["slack"]["workspaces"]:
+                if label not in tokens:
+                    raise Refused(f"Slack workspace {label} isn't linked: link it in Connections ▸ Slack.")
+                mine = cursors.setdefault(label, {})
+                got, complete = reader.read(label, tokens[label], mine, now,
+                                            first_days=e["slack"].get("days", SLACK_FIRST_DAYS))
+                channels += got
+                if not complete:
+                    note = "More Slack messages are waiting; they come in the next runs."
+            put_json(d, "slack.json", channels)
+            pending_cursors(base, cursors)
+    return note
+
+
+def pending_cursors(base: str, cursors: dict) -> None:
+    """The Slack cursors this run would move to: kept aside and made current only when the run's notes were written
+    (commit_cursors), so a failed run reads the same days again."""
+    from connectors.engine import out as engine_out  # noqa: PLC0415
+    engine_out.write_json(Path(base) / "trusted" / "slack-cursors.next.json", cursors)
+
+
+def commit_cursors(base: str) -> None:
+    nxt = Path(base) / "trusted" / "slack-cursors.next.json"
+    if nxt.exists():
+        os.replace(nxt, Path(base) / "trusted" / "slack-cursors.json")
+
+
+def drop_cursors(base: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(Path(base) / "trusted" / "slack-cursors.next.json")
+
+
+# ── outputs ──────────────────────────────────────────────────────────────────────────────────────
+def walk_out(directory: str, *, max_files: int = 2000, max_file: int = 1024 * 1024,
+             max_total: int = 64 * 1024 * 1024) -> dict[str, bytes]:
+    """{relative path: bytes} of what a run left under out/addon/, read without following any link at any level:
+    directories opened with O_NOFOLLOW|O_DIRECTORY relative to their parent, regular files with one link only, sizes
+    checked before reading. Anything else (a link, a device, a hard link to elsewhere) fails the whole read."""
+    from connectors.engine.addon import clean_path  # noqa: PLC0415
+    got: dict[str, bytes] = {}
+    total = 0
+    try:
+        top = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return got
+    except OSError:
+        raise Refused("The run's notes could not be read safely.") from None
+
+    def walk(fd: int, prefix: str, depth: int) -> None:
+        nonlocal total
+        if depth > 6:
+            raise Refused("The run left folders nested too deep.")
+        for name in sorted(os.listdir(fd)):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            rel = f"{prefix}{name}"
+            if stat.S_ISDIR(st.st_mode):
+                sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    walk(sub, rel + "/", depth + 1)
+                finally:
+                    os.close(sub)
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or clean_path(rel) is None:
+                raise Refused("The run left something that is not a plain note.")
+            if st.st_size > max_file or len(got) >= max_files or total + st.st_size > max_total:
+                raise Refused("The run left more than an add-on may write.")
+            ffd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(ffd, "rb") as f:
+                if os.fstat(f.fileno()).st_nlink != 1:
+                    raise Refused("The run left something that is not a plain note.")
+                data = f.read(max_file + 1)
+            if len(data) > max_file:
+                raise Refused("The run left more than an add-on may write.")
+            total += len(data)
+            got[rel] = data
+
+    try:
+        walk(top, "", 1)
+    except OSError:
+        raise Refused("The run's notes could not be read safely.") from None
+    finally:
+        os.close(top)
+    return got
+
+
+def defuse(text: str) -> str:
+    """A note as Obsidian shows it but never runs: no info string on a fenced block (dataviewjs, templater…), no
+    inline code that starts with = or $= (Dataview's inline queries), no Templater tag."""
+    text = _FENCE.sub(lambda m: m.group(1) + m.group(2), text)
+    text = _INLINE.sub(lambda m: m.group(1) + " " + m.group(2), text)
+    return text.replace("<%", "<\\%")
+
+
+def link_free(text: str, domains: list[str]) -> str:
+    """A message with every address whose host is not one of the add-on's own replaced by "[link removed]"."""
+    from connectors.engine.definition import host_allowed  # noqa: PLC0415
+
+    def one(m):
+        url = m.group(0)
+        host = urllib.parse.urlsplit(url if "://" in url else "https://" + url).hostname or ""
+        return url if domains and host_allowed(host, domains) else "[link removed]"
+    return _URL.sub(one, text)
+
+
+def _ledger_total(ledger_path: str) -> int:
+    try:
+        return int(json.loads(Path(ledger_path).read_text(encoding="utf-8")).get("bytes", 0))
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def write_notes(cid: str, defn: dict, base: str, vault: str, notes: dict[str, bytes]) -> dict:
+    """The run's notes into <vault>/Add-ons/<folder>/ through owned_notes: {wrote, kept, unchanged}."""
+    import owned_notes  # noqa: PLC0415
+    folder = vault_folder(defn)
+    if not folder or not notes:
+        return {"wrote": 0, "kept": 0, "unchanged": 0}
+    addons = os.path.join(vault, ADDONS_FOLDER)
+    for p in (addons, os.path.join(addons, folder)):
+        if os.path.islink(p) or (os.path.exists(p) and not os.path.isdir(p)):
+            raise Refused(f"{os.path.relpath(p, vault)} in your vault is not a plain folder, so nothing was written.")
+    os.makedirs(os.path.join(addons, folder), exist_ok=True)
+    target = os.path.join(addons, folder)
+    ledger_path = os.path.join(base, LEDGER)
+    os.makedirs(os.path.dirname(ledger_path), mode=0o700, exist_ok=True)
+    size = _ledger_total(ledger_path) + sum(len(b) for b in notes.values())
+    if size > TOTAL_MAX:
+        raise Refused(f"The add-on's notes would pass {TOTAL_MAX // (1024 * 1024)} MB, so nothing was written.")
+    notes_ = owned_notes.OwnedNotes(target, os.path.join(base, "trusted", "owned.json"))
+    wrote = kept = same = 0
+    for rel, data in sorted(notes.items()):
+        full = os.path.join(target, rel)
+        if not notes_.makedirs(os.path.dirname(full)):
+            kept += 1
+            continue
+        r = notes_.write(full, defuse(data.decode("utf-8", "replace")).encode("utf-8"))
+        wrote += r == "written"
+        kept += r == "kept"
+        same += r == "same"
+    notes_.save()
+    with contextlib.suppress(OSError):
+        Path(ledger_path).write_text(json.dumps({"bytes": size}), encoding="utf-8")
+    return {"wrote": wrote, "kept": kept, "unchanged": same}
+
+
+def queue_messages(cid: str, defn: dict, base: str, messages: list, now: float) -> int:
+    """The run's messages, links defused, into connectors/<id>/outbox/ for the gateway (at most MESSAGES_A_DAY a day)."""
+    box = os.path.join(base, OUTBOX)
+    os.makedirs(box, mode=0o700, exist_ok=True)
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    count_path = os.path.join(base, "trusted", "messages-today.json")
+    try:
+        c = json.loads(Path(count_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        c = {}
+    sent = int(c.get(day, 0)) if isinstance(c, dict) else 0
+    n = 0
+    for text in messages[:3]:
+        if not isinstance(text, str) or not text.strip() or sent >= MESSAGES_A_DAY:
+            continue
+        body = link_free(text.strip()[:4000], defn.get("domains") or [])
+        rec = {"id": cid, "title": defn["title"][:60], "body": body, "at": int(now)}
+        name = f"{int(now * 1000)}-{secrets.token_hex(4)}.json"
+        fd = os.open(os.path.join(box, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        sent += 1
+        n += 1
+    os.makedirs(os.path.dirname(count_path), mode=0o700, exist_ok=True)
+    Path(count_path).write_text(json.dumps({day: sent}), encoding="utf-8")
+    return n
+
+
+def take_messages(root: str, limit: int = 20) -> list[dict]:
+    """The queued messages of every add-on, oldest first, removed as they are handed over (the gateway's pull)."""
+    got = []
+    with contextlib.suppress(OSError):
+        for cid in sorted(os.listdir(root)):
+            box = os.path.join(root, cid, OUTBOX)
+            if not cid.startswith("my-") or not os.path.isdir(box):
+                continue
+            for name in sorted(os.listdir(box)):
+                if len(got) >= limit:
+                    return got
+                p = os.path.join(box, name)
+                try:
+                    rec = json.loads(Path(p).read_text(encoding="utf-8"))
+                    os.unlink(p)
+                except (OSError, ValueError):
+                    with contextlib.suppress(OSError):
+                        os.unlink(p)
+                    continue
+                if isinstance(rec, dict) and isinstance(rec.get("body"), str):
+                    got.append({"id": str(rec.get("id")), "title": str(rec.get("title", ""))[:60],
+                                "body": rec["body"][:4000], "at": int(rec.get("at") or 0)})
+    return got
+
+
+# ── runs, as the apps show them ──────────────────────────────────────────────────────────────────
+def runs(base: str) -> list[dict]:
+    try:
+        v = json.loads(Path(base, RUN_FILE).read_text(encoding="utf-8"))
+        return [r for r in v.get("runs", []) if isinstance(r, dict)] if isinstance(v, dict) else []
+    except (OSError, ValueError):
+        return []
+
+
+def record_run(base: str, rec: dict) -> None:
+    from connectors.engine import out as engine_out  # noqa: PLC0415
+    engine_out.write_json(Path(base) / RUN_FILE, {"runs": ([rec] + runs(base))[:HISTORY]})
+
+
+def last_started(base: str) -> dt.datetime | None:
+    r = runs(base)
+    if not r:
+        return None
+    with contextlib.suppress(ValueError, TypeError, KeyError):
+        return dt.datetime.fromtimestamp(int(r[0]["at"]), dt.timezone.utc)
+    return None
+
+
+def view(defn: dict, base: str, *, on: bool, now: dt.datetime | None = None) -> dict:
+    """The row's `addon` block (API.md "Add-ons")."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    history = runs(base)
+    last = history[0] if history else None
+    nxt = scheduled_next(defn, last_started(base), now) if on and not recipe_of(defn) else None
+    c = card(defn)
+    prev = previous_digest(base)
+    proof = None
+    with contextlib.suppress(OSError, ValueError):
+        proof = json.loads(Path(base, "proof.json").read_text(encoding="utf-8"))
+    return {
+        "schedule": c["when"], "reads": c["reads"], "writes": c["writes"], "reach": c["reach"], "gets": c["gets"],
+        "recipe": c["recipe"],
+        "lastRun": ({"at": int(last.get("at") or 0), "ok": bool(last.get("ok")), "did": str(last.get("did") or ""),
+                     "why": str(last.get("why") or "")} if last else None),
+        "lastOk": next((int(r.get("at") or 0) for r in history if r.get("ok")), None),
+        "nextRun": int(nxt.timestamp()) if nxt else None,
+        "previous": {"digest": prev} if prev else None,
+        "folder": f"{ADDONS_FOLDER}/{vault_folder(defn)}" if vault_folder(defn) else None,
+        "tests": (proof or {}).get("tests", {}).get("passed") if isinstance(proof, dict) else None,
+    }
+
+
+def state_of(defn: dict, base: str, on: bool) -> tuple[str, str]:
+    """(state, detail) in the apps' one set of states."""
+    if not on:
+        return "off", "Paused."
+    r = runs(base)
+    if not r:
+        return "connected", "Waiting for its first run."
+    if r[0].get("ok"):
+        return "connected", str(r[0].get("did") or "Ran.")
+    return "failed", str(r[0].get("why") or "The last run failed.")
+
+
+# ── rollback ─────────────────────────────────────────────────────────────────────────────────────
+def keep_previous(base: str) -> None:
+    """Before an update is installed: the installed version's definition and files go to previous/ (one kept)."""
+    p = os.path.join(base, PREVIOUS)
+    shutil.rmtree(p, ignore_errors=True)
+    if not os.path.isfile(os.path.join(base, "definition.json")):
+        return
+    os.makedirs(p, mode=0o700)
+    for name in ("definition.json", *FILES, "proof.json"):
+        src = os.path.join(base, name)
+        if os.path.isfile(src) and not os.path.islink(src):
+            shutil.copyfile(src, os.path.join(p, name))
+    if os.path.isdir(os.path.join(base, "samples")):
+        shutil.copytree(os.path.join(base, "samples"), os.path.join(p, "samples"), symlinks=False)
+
+
+def previous_digest(base: str) -> str | None:
+    from connectors.engine import definition  # noqa: PLC0415
+    p = os.path.join(base, PREVIOUS)
+    try:
+        text = Path(p, "definition.json").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    files = read_files(p)
+    try:
+        return definition.digest(text, None, files or None)
+    except ValueError:
+        return None
+
+
+def roll_back(base: str) -> dict:
+    """Put previous/ back; the version it replaces is dropped (a rollback is not a new update). Returns the
+    definition put back."""
+    from connectors.engine import definition  # noqa: PLC0415
+    p = os.path.join(base, PREVIOUS)
+    text = Path(p, "definition.json").read_text(encoding="utf-8")
+    defn = definition.load(text, custom=True)
+    files = read_files(p)
+    for name in ("definition.json", "proof.json"):
+        with contextlib.suppress(OSError):
+            shutil.copyfile(os.path.join(p, name), os.path.join(base, name))
+    write_files(base, files)
+    shutil.rmtree(p, ignore_errors=True)
+    return defn
+
+
+def same_reach(a: dict, b: dict) -> bool:
+    return sorted(a.get("domains") or []) == sorted(b.get("domains") or []) and \
+        [x["kind"] for x in a.get("auth", [])] == [x["kind"] for x in b.get("auth", [])]

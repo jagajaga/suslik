@@ -1,4 +1,13 @@
 {
+  "addon-inputs-with-domains.json": [
+    "domains has no place beside addon.inputs: an add-on that reads your data does not reach the internet, so nothing it reads can leave."
+  ],
+  "addon-output-two-places.json": [
+    "addon.outputs[0] may hold at most 1 entries."
+  ],
+  "addon-two-schedules.json": [
+    "addon.schedule says exactly one of at, every or after."
+  ],
   "backfill-too-long.json": [
     "fetch[0].backfillDays must be at most 730."
   ],

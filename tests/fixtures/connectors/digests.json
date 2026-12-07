@@ -18,5 +18,20 @@
       "transform": "def transform(fetched, ctx):\n    return [{\"name\": \"Météo\", \"body\": \"ok\", \"when\": \"2026-11-26\", \"key\": \"k\"}]\n",
       "digest": "5946c21df4a6f7383a1cf09235c9a0fe13fc24c0392f60eddaa056d4751fcfd2"
     }
+  ],
+  "my-slack-backup.json": [
+    {
+      "transform": null,
+      "digest": "39fa7b91b53a16c3b8ac03bb1f148d743b2e2a3767b7ada278a67e0d76471b9f"
+    },
+    {
+      "transform": null,
+      "files": {
+        "addon.py": "# SPDX-License-Identifier: AGPL-3.0-only\n\"\"\"Slack text backup: one note per channel per day, <workspace>/<channel>/<YYYY-MM-DD>.md, in the vault's message\nformat (docs/VAULT_FORMAT.md \"The message block\"). The Slack reader hands over whole days, so a day's note is\nrewritten whole each time it has something new.\"\"\"\nimport re\n\nHEADER = re.compile(r\"^\\*\\*\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} · .+\\*\\* *$\")\n\n\ndef safe(name):\n    \"\"\"A channel or workspace name as one folder name.\"\"\"\n    name = re.sub(r\"[\\x00-\\x1f/\\\\:*?\\\"<>|]+\", \" \", str(name)).strip(\" .\") or \"unnamed\"\n    return name[:80]\n\n\ndef note(channel, day, messages):\n    lines = [f\"# {channel['channel']} · {day}\", \"\",\n             f\"> Slack · {channel['workspace']} · {len(messages)} message{'' if len(messages) == 1 else 's'}\", \"\"]\n    for m in messages:\n        lines.append(f\"**{m['day']} {m['time']} · {m['user']}**  \")\n        for line in (m[\"text\"] or \"\").splitlines() or [\"\"]:\n            lines.append(\"\\\\\" + line if HEADER.match(line) else line)\n        lines.append(\"\")\n    return \"\\n\".join(lines)\n\n\ndef run(ctx):\n    channels = ctx.inputs.get(\"slack\", [])\n    saved, touched = 0, set()\n    for ch in channels:\n        days = {}\n        for m in ch.get(\"messages\", []):\n            days.setdefault(m[\"day\"], []).append(m)\n        for day, msgs in sorted(days.items()):\n            msgs.sort(key=lambda m: float(m[\"ts\"]))\n            ctx.write(f\"{safe(ch['workspace'])}/{safe(ch['channel'])}/{day}.md\", note(ch, day, msgs))\n            saved += len(msgs)\n            touched.add((ch[\"workspace\"], ch[\"id\"]))\n    n = len(touched)\n    ctx.did(f\"Saved {saved:,} Slack message{'' if saved == 1 else 's'} from {n} channel{'' if n == 1 else 's'}.\",\n            messages=saved, channels=n)\n",
+        "addon_test.py": "def test_a(ctx):\n    assert ctx.params == {}  # é ü\n",
+        "samples/slack.json": "[{\"channel\": \"général\", \"messages\": []}]\n"
+      },
+      "digest": "f6f011e75dd85dbbe762de4ef227201c35d40be17b2307e39fe61499f876abd8"
+    }
   ]
 }

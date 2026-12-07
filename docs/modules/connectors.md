@@ -73,6 +73,65 @@ week, or dollars a day or a month): the import stops at the cap and goes on afte
 a year of history cannot run up a bill. Each note's name and body are limited in length, and a note that is
 unchanged is not sent twice.
 
+## Add-ons
+
+An **add-on** is a small automation of your own that you ask for in plain words: "back up all the text in my Slack
+every day", "save every email from my bank to a folder", "mirror my data to my Dropbox". The assistant writes it
+(openclaw/skills/addons), Suslik checks it, and you approve it in the app. It is one of your own connectors (a `my-` id,
+in `MYBOT_STATE_DIR/connectors/<id>/`, your data folder, never the checkout) whose description has an `addon` block:
+
+```json
+"addon": {
+  "schedule": {"at": "03:00"},
+  "inputs":  [{"slack": {"workspaces": ["demo"]}}],
+  "outputs": [{"vault": {"folder": "Slack"}}]
+}
+```
+
+Three parts, and only one of them is the add-on's own code:
+
+- **Inputs** are read by Suslik (`scripts/addons.py`), never by the add-on: `slack` (the workspaces it names, with read
+  methods only: `auth.test`, `conversations.list`, `conversations.history`, `conversations.replies`, `users.info`; whole
+  UTC days that have something new, at most 5,000 messages and 5 minutes a run, the rest next run) and `vault` (a copy
+  of one top-level vault folder: plain `.md`/`.txt` notes, nothing reached through a link, no hidden files, at most
+  2,000 notes and 50 MB). They are written fresh for each run into `connectors/<id>/in/`, which only this side writes;
+  the sandbox sees it read-only at `/in`. **The add-on never gets your Slack sign-in.**
+- **The step** is its `addon.py` (`def run(ctx)`, standard library, at most 32 KB), run by the engine
+  (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
+  root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
+  your data may not name any, so nothing it reads can leave. Its only key is one you paste on the approval sheet
+  (`auth` token), sent only to those hosts.
+- **Outputs** are written by Suslik: `vault` notes go under `Add-ons/<folder>/` of your vault through `owned_notes`
+  (a note you edited is never replaced, nothing is ever deleted; what Obsidian would run is defused: a fenced block's
+  language, `=`/`$=` inline queries, Templater tags), read from what the run left without following any link; at most
+  512 MB an add-on. `message` puts up to 3 messages a run (12 a day) in your Inbox as "From your add-on <title>",
+  links to other hosts removed. The notes feeder never feeds `Add-ons/` (memory stays off).
+
+**Before you approve.** The proposal brings `addon_test.py` and invented `samples/`. Suslik runs the tests and a trial
+of `run(ctx)` on the samples in a sandbox of its own (`connectors/proof-<proposal>/`, no network, no key, under the
+same one-at-a-time lock), and lists the trial's notes itself. The sheet shows, built from the description and never
+from the assistant's words: what it reads, what it writes where, when, what it can reach, what it holds, that it runs
+sealed off, the assistant's own tests and the trial ("A trial on sample data would save 3 notes: …"), the code in
+full, the samples, and for an update what it may now do that it could not before, then the code's diff. Approve is the
+signed `connector.approve` for the digest of the definition, the code, the tests and the samples; it is refused until
+the proof passed for exactly that digest.
+
+**After.** It runs on its schedule (`at` in your time zone, optionally `on` some weekdays; or `every` 30 minutes to 7
+days) from the `connectors` job. Settings ▸ Connections ▸ Your add-ons shows each one: what its last run did ("Saved
+1,240 Slack messages from 14 channels") or why it failed, its next run, Run now, Pause, Change in chat, Roll back
+(signed `addon.rollback`: the version before its last update, kept in `previous/`) and Remove (signed
+`connector.delete`; the notes it wrote stay). A pause during a run writes nothing of that run. The health monitor
+warns on `addon:<id>` (docs/HEALTH.md).
+
+**Recipes.** A copy of your backups in Dropbox needs trusted machinery (rclone, your Dropbox sign-in) that no sandbox
+may hold. Such an add-on names a reviewed recipe of the checkout instead of code (`"recipe": "backup-copy", "with":
+{"kind": "dropbox"}`, `"schedule": {"after": "backup"}`, output `backupCopy`; `scripts/addon_recipes.py`). It is
+proposed, shown, approved, listed, paused and removed like every other add-on; its sign-in and its signed turn-on stay
+its own step after approval, because they bind an account the approval cannot know.
+
+Complete examples, with their tests and samples: `connectors/examples/addons/slack-backup/` and
+`connectors/examples/addons/bank-mail/`.
+
 ## The sandbox, in plain words
 
 Every run is a fresh, short-lived container, thrown away afterwards:
