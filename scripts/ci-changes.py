@@ -58,7 +58,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHONS = ["3.11", "3.12"]
-SHARDS = 3
+SHARDS = 6
 SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD values
 
 # CI's own plumbing: a change runs every cheap job, so the change is tested by the jobs it moves.
