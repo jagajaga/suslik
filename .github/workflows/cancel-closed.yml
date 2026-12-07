@@ -13,8 +13,10 @@ on:
 permissions:
   contents: read
 
+# By the pull request's number: on a merged pull request's `closed` event github.ref is the base branch, not
+# refs/pull/N/merge, and a group of github.ref cancelled main's run at each merge (7 Dec).
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-refs/pull/${{ github.event.pull_request.number }}/merge
   cancel-in-progress: true
 
 jobs:

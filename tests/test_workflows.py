@@ -810,6 +810,9 @@ def test_pull_requests_restore_caches_and_only_main_saves_them():
 def test_a_closed_pull_request_cancels_its_runs():
     wf, test = _load("cancel-closed.yml"), _load("test.yml")
     assert (wf.get("on") or wf.get(True))["pull_request"]["types"] == ["closed"]
-    assert wf["concurrency"] == {"group": test["concurrency"]["group"], "cancel-in-progress": True}
+    # test.yml's group for a pull request is test-refs/pull/N/merge; github.ref names the base branch on a merged pull
+    # request's `closed` event, so the group is spelled with the number (a group of github.ref cancelled main's runs)
+    assert test["concurrency"]["group"] == "test-${{ github.ref }}"
+    assert wf["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge", "cancel-in-progress": True}
     for job in wf["jobs"].values():
         assert job["if"].endswith("&& github.event_name != 'pull_request'")
