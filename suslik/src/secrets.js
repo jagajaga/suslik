@@ -65,8 +65,17 @@ export const OPS = {
   'backup.key.confirm': { connector: true, backupKey: true, say: () => 'The backup key was confirmed', asked: 'Backup key confirmation was requested' },
   // Where backups go (connect.js destInstruction): the secret key beside the signed request, its sha256 inside
   'backup.destination': { connector: true, say: () => 'Where backups go was changed', asked: 'A change of where backups go was requested' },
+  // A copy of the backup, the owner's own add-on (scripts/copies_page.py): on binds the place's sign-in he saw (head),
+  // pausing it (lowers protection) is signed here too; removing is connector.delete. Only the id and the 12-hex head are signed; nothing of the sign-in.
+  'backup.copy.on': { connector: true, copy: true, say: (a) => `The copy ${copyName(a.id)} was turned on` },
+  'backup.copy.pause': { connector: true, copy: true, say: (a) => `The copy ${copyName(a.id)} was paused` },
   'selfadmin.unlock': { say: () => 'Self-administration was unlocked' },
 };
+
+/** A copy's id in a sentence: its id itself (my-copy-dropbox), never more. */
+function copyName (id) {
+  return /^my-copy-[a-z]+(-[2-9])?$/.test(String(id ?? '')) ? String(id) : '';
+}
 
 /** backup.destination's instruction head: the first 12 hex of sha256 over the signed endpoint, bucket, access key id and
  * secret key hash (connect.js destInstruction; selfadmin/connectapi.py dest_head computes the same). */
@@ -344,6 +353,7 @@ export class Secrets {
     if (!out.ok) return out;
     const want = OPS[op].backupKey ? { op }
       : op === 'backup.destination' ? { op, destHead: destHead(String(args.endpoint), String(args.bucket), String(args.accessKey), String(args.secretHash)) }
+      : OPS[op].copy ? { op, id: String(args.id), ...(op === 'backup.copy.on' ? { head: String(args.head) } : {}) }
         : { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
     const got = instruction && typeof instruction === 'object' ? instruction : {};
     if (Object.keys(want).some((k) => got[k] !== want[k]) || Object.keys(got).some((k) => !(k in want))) {

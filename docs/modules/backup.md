@@ -52,7 +52,7 @@ nothing yet: files already stored stay where they are, because the links in note
 
 ```
 ./install module login backup      # rclone's own setup: create a remote for a PRIVATE bucket or folder
-# config/instance.env:  BACKUP_REMOTE=<remote>:<bucket>      (optional second copy: BACKUP_MIRROR=<remote>:<path>)
+# config/instance.env:  BACKUP_REMOTE=<remote>:<bucket>      (copies to other places: "Copies of your backup" below)
 ./install module add backup        # builds the tools image, creates the repository and its password
 ./install doctor backup
 ```
@@ -144,6 +144,54 @@ relationship counts must equal the counts taken from the live graph just before 
 
 If the scheduler container is restarted in the middle of a run (an update in the middle of the
 night), the `backup-recover` job marks the run as failed within ten minutes.
+
+## Copies of your backup (your own add-ons)
+
+A **copy** sends the backup, after each night's run, to another place of yours, so losing one provider loses nothing.
+It is not a setting: it is one of your add-ons ([connectors.md](connectors.md) "Add-ons"), the `backup-copy` recipe.
+You ask for it ("mirror my data to my Dropbox"; the assistant proposes `my-copy-dropbox` with
+`"addon": {"recipe": "backup-copy", "with": {"kind": "dropbox", "folder": "…"}}`) or add it in the app, and approve it
+on the add-on sheet. It then waits for its setup: you sign in to the place in the app and turn the copy on there, with
+your device's confirmation. Places: Dropbox and Google Drive (Google: only the files Suslik makes). Up to four copies.
+Pausing is confirmed on your device (`backup.copy.pause`; unlike other add-ons, because it lowers protection);
+removing is the add-on's own (Settings ▸ Connections ▸ Your add-ons) and never deletes what is already in the place. The Backups page lists the same copies with their setup and Copy now.
+
+- **Signing in** uses rclone's own sign-in (Suslik keeps no client of its own): the app opens the provider's page,
+  you allow **rclone** (the copying tool Suslik uses), and the provider sends the browser back to
+  `http://localhost:53682/`, which the app catches on the device itself (loopback only) and passes to the server.
+  Elsewhere you paste that address. The server runs `rclone authorize` in a short-lived `backup` container
+  (`stack/backup/copy-signin.sh`), hands it the answer, and keeps the token in the copy's own file. The token, the code
+  and rclone's output are never logged or answered back.
+- **Before it can be turned on** the server checks the place: the account you signed in to (shown in full, to you
+  only) and the mirror guard above on its folder (empty: the first copy uploads everything; this backup: only what
+  changed; anything else: refused). Turning it on is the signed `backup.copy.on`, naming exactly that copy, folder,
+  account and sign-in; a new sign-in needs a new confirmation, and a copy that is or was on can't be signed in again.
+  Resume (only from paused) and Copy now are not signed.
+- **Every night**, after the backup and `BACKUP_MIRROR`, each copy that is on gets the repository with the same
+  `rclone sync` and the same guard. A copy made here keeps it in `<folder>/<the repository's id>`, so after "Change
+  where backups go" a new copy starts beside the old one. A copy never fails the backup or another copy; its own
+  result is in `backup-status.json` (`copies.<id>`), on the page and in the health report (`backup:copy:<id>`).
+- **Copy now** runs one copy (`backup.py copy <id>`, one start an hour). Copies hold their own lock
+  (`copies.lock`), never the backup's: a long first copy never costs a night's backup. A night that finds a Copy now
+  running leaves its copies to it.
+- **Where it is kept:** `DATA_DIR/backups/config/copies.json` (the list; no secret) and
+  `DATA_DIR/backups/config/copies/<id>.conf` (the sign-in, one rclone section, mode 600), beside the backup's password
+  and left out of the backup like it. A run reads a config made of `rclone.conf` plus the copy's section; a token
+  rclone renews during the run goes back into a file only while that file is unchanged since the run began.
+
+**Turning `BACKUP_MIRROR` into a copy.** An installation set up with `BACKUP_MIRROR` keeps working as it is. To make
+it a copy you can see and change in the apps, run on the server, as the installation's user:
+
+```
+python3 scripts/backup_copies.py adopt --dry-run     # what it would do, without values
+python3 scripts/backup_copies.py adopt
+```
+
+It makes the copy `on` with the same remote (its section copied, renamed) and the same folder, lists it among your
+add-ons (`connectors/my-copy-dropbox/definition.json`, as if you had asked for it), carries the mirror's last result
+over, copies `config/instance.env` aside (`instance.env.pre-adopt-<time>`) and then clears
+`BACKUP_MIRROR`. The next night's guard finds the same backup there and copies only what changed. `rclone.conf` is
+not changed. To undo it: `python3 scripts/backup_copies.py unadopt <id>` (puts `BACKUP_MIRROR` back).
 
 ## Results
 

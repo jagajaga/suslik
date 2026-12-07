@@ -203,6 +203,12 @@ def test_backup_problems():
               "last_backup_result": "partial", "running_since": now - 9 * 3600}
     assert sorted(p.key for p in hc.backup_problems(extras, now)) == [
         "backup:graph", "backup:mirror", "backup:stuck"]
+    copies = {**good, "copies": {"my-copy-dropbox": {"lastRun": {"at": now, "ok": False}, "why": "It didn't finish."},
+                                 "my-copy-drive": {"lastRun": {"at": now, "ok": False}, "why": "paused one"},
+                                 "my-copy-drive-2": {"lastRun": {"at": now, "ok": True}}}}
+    got = hc.backup_problems(copies, now, copies_on_ids={"my-copy-dropbox", "my-copy-drive-2"})
+    assert [(p.key, p.msg) for p in got] == [("backup:copy:my-copy-dropbox",
+                                              "Copy of the backup my-copy-dropbox was not made: It didn't finish.")]
 
 
 def test_disk_and_age_thresholds():

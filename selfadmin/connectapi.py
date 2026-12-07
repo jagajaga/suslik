@@ -48,6 +48,27 @@ def dest_instruction(a: dict) -> dict:
     return {"op": DEST_OP, "destHead": dest_head(endpoint, bucket, access, a["secretHash"])}
 
 
+# A copy of the backup (scripts/copies_page.py, the owner's own add-on): turning it on binds the place's sign-in he saw
+# (`head`, 12 hex over the copy, its folder, the account and the sign-in); pausing it lowers protection (backup.copy.pause); removing it is the add-on's connector.delete.
+COPY_OPS = {"backup.copy.on", "backup.copy.pause"}
+COPY_RE = re.compile(r"^my-copy-[a-z]+(-[2-9])?$")
+HEAD_RE = re.compile(r"^[a-f0-9]{12}$")
+
+
+def copy_instruction(op: str, a: dict) -> dict:
+    """backup.copy.on {id, head} -> {op, id, head}; backup.copy.pause {id} -> {op, id}."""
+    ident = a.get("id")
+    if not isinstance(ident, str) or not COPY_RE.match(ident):
+        raise Refused("No such copy", "unknown")
+    if op == "backup.copy.pause":
+        if sorted(a) != ["id"]:
+            raise Refused("Pausing a copy names the copy only")
+        return {"op": op, "id": ident}
+    if sorted(a) != ["head", "id"] or not isinstance(a["head"], str) or not HEAD_RE.match(a["head"]):
+        raise Refused("Turning a copy on names the copy and what you saw of it")
+    return {"op": op, "id": ident, "head": a["head"]}
+
+
 class Refused(ValueError):
     """A sentence for the owner, with a code the apps act on."""
 
@@ -65,6 +86,8 @@ def instruction(op: str, a: dict) -> dict:
         return {"op": op}
     if op == DEST_OP:
         return dest_instruction(a)
+    if op in COPY_OPS:
+        return copy_instruction(op, a)
     ident, digest = str(a.get("id") or ""), str(a.get("digest") or "")
     if op == "connector.approve":
         if not PROPOSAL_RE.match(ident) or not DIGEST_RE.match(digest):

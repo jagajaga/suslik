@@ -108,6 +108,10 @@ try:
 except ImportError:        # a tree mixed with older files (an update half done): no change of place from the apps yet
     backup_page = None
 try:
+    import copies_page  # noqa: E402  (the copies of the backup: the backup-copy add-on's setup)
+except ImportError:        # a tree mixed with older files (an update half done): no copies until it is whole
+    copies_page = None
+try:
     import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
 except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
     action_outcome = None
@@ -825,6 +829,8 @@ class Connector:
         self._tailnet: tuple[float, str] = (0.0, "")
         self.settle_s = 1.5                       # after restarting a proxy, before the first request through it
         self.more = more_mod.More(self, base=more_dir)
+        self.copies = copies_page.Copies(self.more.base, self.host.settings, self.exec_backup,
+                                         lambda text: self.log(text), now=self.host.now) if copies_page else None
         self.ext = ext_mod.ExtensionApi(self.more.registry, ext_mod.Context(
             secrets=self.host.secrets, settings=self.host.settings, set_settings=self.host.set_settings, more=self.more,
             switching=self.switching, state_dir=self.more.base, run_job=self.run_job, key_labels=dict(KEY_LABELS),
@@ -832,7 +838,8 @@ class Connector:
             # an older extension_api (an update half done) has no job_run or manual_backup: as they were before
             **{k: v for k, v in {"job_run": self.job_run, "manual_backup": self.manual_backup,
                                  "manual_running": self.manual_running,
-                                 "backup_destination": self.backup_destination}.items()
+                                 "backup_destination": self.backup_destination,
+                                 **({"copies_summary": self.copies.summary} if self.copies else {})}.items()
                if k in getattr(ext_mod.Context, "__dataclass_fields__", {})}))
 
     # -- paths and small reads
@@ -1297,6 +1304,11 @@ class Connector:
     def manual_running(self) -> float | None:
         with self.lock:
             return self.manual_since
+
+    def exec_backup(self, argv: list[str], timeout: int) -> tuple[int, str]:
+        """`python3 scripts/backup.py <argv>` in the scheduler's container (the copies: sign-in, check, Copy now)."""
+        return self.host.run(["docker", "exec", f"{self._project()}-scheduler-1", "python3", "scripts/backup.py",
+                              *argv], timeout=timeout)
 
     def manual_backup(self) -> None:
         """Start `scripts/backup.py run --manual` (backup-only: no prune, no restore test) in the scheduler's container,
@@ -2865,6 +2877,9 @@ def make_handler(conn: Connector, token: callable):
                     return self._send(200, conn.ext.backup_key_export(self._body()))
                 if method == "POST" and parts == ["v1", "backup", "key", "confirm"]:
                     return self._send(200, conn.ext.backup_key_confirm(self._body()))
+                if parts[:3] == ["v1", "backup", "copies"] and conn.copies is not None:
+                    status, answer = conn.copies.route(method, parts[3:], self._body() if method in ("POST", "PUT") else {})
+                    return self._send(status, answer)
                 if parts[:2] == ["v1", "custom"]:
                     if method == "POST" and len(parts) == 2:
                         return self._send(200, conn.more.add_custom(self._body()))

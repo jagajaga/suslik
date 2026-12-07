@@ -334,7 +334,18 @@ def maps_graph_problems(uploads: list[dict], ledger: dict, lines: list[str], now
     return out
 
 
-def backup_problems(st: dict, now: float) -> list[Problem]:
+def copies_on() -> set:
+    """The ids of the copies that are on (scripts/backup_copies.py), on the standard layout; none elsewhere."""
+    data = settings.get("DATA_DIR")
+    try:
+        with open(os.path.join(data, "backups", "config", "copies.json"), encoding="utf-8") as f:
+            v = json.load(f)
+        return {c["id"] for c in v.get("copies", []) if isinstance(c, dict) and c.get("state") == "on"}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return set()
+
+
+def backup_problems(st: dict, now: float, copies_on_ids: set | None = None) -> list[Problem]:
     out = []
     ok = st.get("last_backup_ok")
     running = st.get("running_since")
@@ -359,6 +370,14 @@ def backup_problems(st: dict, now: float) -> list[Problem]:
     if st.get("mirror_error"):
         out.append(Problem("backup:mirror", "Second copy of the backup (BACKUP_MIRROR): "
                            + st["mirror_error"][-300:]))
+    if st.get("copies_error"):
+        out.append(Problem("backup:copies", str(st["copies_error"])[:300]))
+    on = copies_on() if copies_on_ids is None else copies_on_ids
+    for cid, c in sorted((st.get("copies") or {}).items()) if isinstance(st.get("copies"), dict) else ():
+        last = c.get("lastRun") if isinstance(c, dict) and isinstance(c.get("lastRun"), dict) else None
+        if last and last.get("ok") is False and cid in on:     # a paused or removed copy is not alerted on     # its own words (scripts/backup.py run_copy), never rclone's text
+            out.append(Problem(f"backup:copy:{cid}", f"Copy of the backup {cid} was not made: "
+                               + str(c.get("why") or "")[:300]))
     rok = st.get("last_restore_ok")
     if st.get("last_restore_result") == "failed":
         lt = st.get("last_restore_test", {})

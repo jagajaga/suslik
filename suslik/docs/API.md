@@ -775,6 +775,8 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 | `backup.key.export` | `{}` | yes | the backup key (Settings ▸ Backups), once for this signed id: the answer's `key` (see below) |
 | `backup.key.confirm` | `{}` and, **beside the signed payload**, `secret`: the groups the owner typed back as JSON text, `{"2": "abcdefgh", "5": "…", "8": "…"}` (1-based group numbers, three of them, or all when the key has fewer) | yes | records that the owner has the key; `ok: false`, `code: "wrong_group"` when a group is wrong |
 | `backup.destination` | `{ endpoint, bucket, accessKey, secretHash }` (endpoint: a bare host such as `fsn1.your-objectstorage.com`; bucket: a name, or `""` for the server to make `suslik-backup-<10 random>`; secretHash: the sha256 hex of the secret key) and, **beside the signed payload**, `secret`: the secret key | yes | Change where backups go (Settings ▸ Backups). The server checks the bucket from itself first (makes it when none is named; refuses one that already holds another backup; writes, reads back and deletes a test object) and only then writes the remote, switches the backup module on when it was off, makes the repository with the same backup key and starts a full first run there; backups already made stay where they were. `ok: false` with `code`: `bad_endpoint`, `bad_bucket`, `bad_keys`, `bad_secret` (not the hash's), `refused` (the storage refused the keys), `no_bucket`, `unreachable`, `check_failed`, `other_backup`, `running` (a backup runs now), `not_enabled`; show `message` |
+| `backup.copy.on` | `{ id, head }`: a copy that is `ready`, and its `head` as shown | yes | the copy is on; its first copy starts now. `stale` when it changed since (another sign-in, folder or account), `not_ready` when it isn't checked or was refused |
+| `backup.copy.pause` | `{ id }` | yes | the copy is paused (no copy until Resume, unsigned). For a copy this replaces the add-on's unsigned pause, which answers 400 `signed_required`: pausing a backup copy lowers protection |
 | `selfadmin.lock` | `{}` | **no** | refuse every request until unlocked |
 | `selfadmin.unlock` | `{}` | yes | unlock (refused after 5 wrong codes: only the server's shell can) |
 
@@ -1259,7 +1261,23 @@ BackupSummary = { keyExported: bool, offServer: bool,   // keyExported: always f
              // others -> remote with a label ("Dropbox", "An SFTP server (host)"), or no label when nothing is known
              | { kind: "s3", provider: "hetzner" | "digitalocean" | "aws" | "other", host, bucket }    // remote: set up by hand
              | { kind: "storagebox", host },                // a Hetzner Storage Box the setup page made (sftp)
-  canChangeDestination: bool }                         // the signed change backup.destination is taken (an older server: neither field)
+  canChangeDestination: bool,                         // the signed change backup.destination is taken (an older server: neither field)
+  // the copies, the owner's own add-ons (scripts/copies_page.py); an older server or the old layout sends none of these
+  copies?: [Copy], canAddCopy?: bool, copyKinds?: [{ kind: "dropbox" | "drive", title }] }
+Copy = { id: "my-copy-<kind>[-n]", kind, title, label,  // label: "Second copy: Dropbox", by its place in the list
+  place, account: text | null,                  // place in words ("Dropbox ▸ Suslik backup copy"); account in full (his own)
+  madeBy: "assistant" | "app" | "adopted",      // adopted: it was BACKUP_MIRROR (scripts/backup_copies.py adopt)
+  state: "needs_signin" | "signing_in" | "checking" | "ready" | "refused" | "on" | "failed" | "paused",
+  detail,                                       // one plain sentence for the state; show it whole
+  lastRun: { at, ok } | null, lastOk: epoch | null, running: { since } | null, copyNowAfter: epoch | null,
+  signin: { login: CopyLogin | null } | null,   // null: nothing to sign in to
+  head: text | null,                            // ready: what backup.copy.on signs
+  grant: text | null,                           // what rclone gets at the place: say it before the sign-in starts
+  actions: ["signin" | "on" | "now" | "pause" | "resume" | "remove"],   // remove: the add-on's connector.delete
+  signed: ["on" | "pause"] }
+CopyLogin = { kind: "oauth2", state: "open_url", detail, url,   // the provider's consent page
+  catch: ["http://localhost:53682/", "http://127.0.0.1:53682/"], // listen there (loopback, both addresses) while it waits
+  input: { name: "redirect", label, secret: true } }             // else he pastes the address the browser shows
 // problem is what the apps say first; "unknown" (an older connector) is never shown as "no problem".
 // vaultKey "lost": the key that opens saved logins is gone or was replaced (scripts/server_proof.py)
 ```
@@ -1279,6 +1297,13 @@ every answer against it, and the apps copy it. The enums are the schema's
 |---|---|---|
 | `GET /api/v1/connect/ext/:id` | | `Extension` with `summary` (an Account's id too). `Cache-Control: no-store`, like every route here |
 | `POST /api/v1/connect/backup/now` | `{}` | 202 `{ started: true, since }`: a backup-only run started (no prune, no restore test: the nightly run does those). 409 `not_set_up` or `running`, 429 `too_soon` with `Retry-After` (one start an hour), 501 `not_enabled` on the old layout. The result shows in `BackupSummary.last` when the run records it; never say it finished |
+| (adding a copy) | | a copy is an add-on: `POST /api/v1/connect/proposals` with the `backup-copy` recipe's description (docs: connectors.md "Recipes"), approved on the add-on sheet; pausing is the signed `backup.copy.pause` (not the add-on's unsigned off: it lowers protection), removing the add-on's signed `connector.delete`. The routes below are the copy's setup |
+| `POST /api/v1/connect/backup/copies/:id/signin` | `{}` | `Copy` with `signin.login`. Open `url`; before that bind 53682 on 127.0.0.1 and ::1 (when it can't: don't start, say another app holds the port). The request that arrives there (`GET /?state=…&code=…`) is answered with a short "Go back to Suslik" page and sent as `…/signin/input`. 409 `wrong_state` for a copy that is or was on |
+| `POST /api/v1/connect/backup/copies/:id/signin/input` | `{ values: { redirect: "<the full address>" } }` | `Copy` (`checking`; poll `GET …/copies/:id` until `ready`, `refused` or `needs_signin` with why). 400 `bad_redirect`, `stale` (another sign-in's), `denied` (he didn't allow it), 409 `wrong_state` |
+| `DELETE /api/v1/connect/backup/copies/:id/signin` | | `Copy`: the waiting sign-in stops |
+| `GET /api/v1/connect/backup/copies/:id` | | `Copy` |
+| `PUT /api/v1/connect/backup/copies/:id` | `{ folder }` (before it is on) or `{ on: true }` (resume a paused one) | `Copy`. `on: true` for one that is not paused is 400 `signed_required` (the signed `backup.copy.on`) |
+| `POST /api/v1/connect/backup/copies/:id/now` | `{}` | 202 `{ started, since }`. 409 `off`, `running` (a backup or another copy), 429 `too_soon` with `Retry-After` |
 | `PUT /api/v1/connect/ext/:id` | one of `{ on }`, `{ memory: { on } }`, `{ settings: { KEY: text } }`, `{ backup: {…} }` | `Extension`. Unsigned: `on: false`; `on: true` for a catalog extension; memory; settings the extension itself declares (400 `not_its_setting` for any other key, 400 `bad_value` when the value is not of its type). `on: true` for one of his own is 400 `signed_required` (the signed `connector.on`). A switch that goes through MODULES answers at once with `state: "connecting"`; poll. One whose on-state is its sign-in or its keys answers 400. `backup` is 501 `not_enabled` until backups are extensions (step 2) |
 | `POST /api/v1/connect/ext/:id/signin` | `{ way: authKind, values?: { name: text }, label? }` | `Extension`, with `signin.login` while it waits (`open_url` for `oauth2`: this server adds the device and its callback; 400 `no_callback` without a public https name). A kind not built yet (`device-link`, `embedded-web`, `oauth2` with the owner's own client) is 501 `not_enabled`; `keys` is 400 (set them in Secrets) |
 | `GET /api/v1/connect/ext/:id/signin` | | `{ ways, login }`. `Cache-Control: no-store` |
