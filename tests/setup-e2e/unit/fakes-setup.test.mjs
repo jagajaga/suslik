@@ -107,7 +107,7 @@ test('a refused key fails the install with retry "answers"; only another key goe
       assert.equal((await call('POST', '/setup/answers', `OWNER_NAME=Ada Example\nANTHROPIC_API_KEY=${REFUSED}\n`)).status, 204);
       const j = await status();
       assert.equal(j.done, false, `round ${round}`);
-      assert.deepEqual(j.failed, {step: 'install', message: 'the Anthropic API key was refused (HTTP 401): check it and enter it again',
+      assert.deepEqual(j.failed, {step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.',
         log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers'});
       assert.equal(j.action, null);
       // the answers it holds are thrown away by the retry, which asks for new ones
@@ -129,5 +129,5 @@ test('a refused key fails the install with retry "answers"; only another key goe
 
 test('a refused OpenAI key is named as such', async () => {
   const {refusedKeyFailure} = await import('../fixtures/fakes.mjs');
-  assert.match(refusedKeyFailure('AI_PROVIDER=openai-key\nOPENAI_API_KEY=sk-x\n', 'sk-x').message, /^the OpenAI API key was refused/);
+  assert.match(refusedKeyFailure('AI_PROVIDER=openai-key\nOPENAI_API_KEY=sk-x\n', 'sk-x').message, /^OpenAI did not accept this API key\./);
 });
