@@ -687,3 +687,15 @@ def test_the_skill_sends_the_folder_and_says_how_the_tests_went(tmp_path, monkey
         assert skill.main(["status", "nope"]) == 2
     finally:
         srv.shutdown()
+
+
+def test_the_schedule_parts_let_the_apps_say_it_in_their_own_time_format():
+    tz = ZoneInfo("Europe/Berlin")
+    now = dt.datetime(2026, 12, 7, 10, 0, tzinfo=tz)              # a Monday
+    daily = addons.schedule_parts(plain(), now, tz)
+    assert daily == {"kind": "daily", "at": int(dt.datetime(2026, 12, 8, 3, 0, tzinfo=tz).timestamp())}
+    weekly = addons.schedule_parts(plain(schedule={"at": "08:00", "on": ["fri", "mon"]}), now, tz)
+    assert weekly == {"kind": "weekly", "days": ["mon", "fri"], "at": int(dt.datetime(2026, 12, 11, 8, 0, tzinfo=tz).timestamp())}
+    assert addons.schedule_parts(plain(schedule={"every": "6h"}), now, tz) == {"kind": "every", "minutes": 360}
+    r = plain(recipe="backup-copy", schedule={"after": "backup"}, outputs=[{"backupCopy": {}}])
+    assert addons.schedule_parts(r, now, tz) == {"kind": "after"}

@@ -1142,6 +1142,10 @@ Care = { usage: [{ container, startedAt, pids, pidsLimit, pidsAtStart, memMb, me
 Summary = { fetches: [text], domains: [host], every: text, stores: [text], needs: [{ kind, label }], script: { lines } | null }
 More.proposals = [{ id, title, state: "new" | "update", at, kind?: "addon" }]     // waiting for the owner; "update": a new version of an installed one
 Addon = { schedule: text,                         // "Every day at 03:00", "Mondays at 08:00", "Every 6 hours", "After the nightly backup"
+  scheduleParts: SchedParts,                      // the same, for the apps to say in the reader's own time format
+SchedParts = { kind: "daily" | "weekly" | "every" | "after",
+  at?: epoch | null,                              // daily, weekly: its next scheduled moment; the apps say its time (and weekday) in their own zone and format
+  days?: ["mon" … "sun"], minutes?: int }         // weekly: its days; every: the interval
   reads: [text], writes: [text], reach: [text], gets: [text],   // what it reads, writes where, can reach on the internet, holds (plain sentences)
   recipe: "backup-copy" | null,                   // a reviewed recipe runs it instead of code of its own
   lastRun: { at, ok, did, why } | null,           // did: what it did ("Saved 1,240 Slack messages from 14 channels."); why: why it failed
@@ -1150,7 +1154,7 @@ Addon = { schedule: text,                         // "Every day at 03:00", "Mond
   folder: "Add-ons/<folder>" | null,              // where its notes are, in the vault
   tests: int | null,                              // how many of its own tests passed before it was approved
   setup?: text }                                  // a recipe's step still to do ("Finish setting up: sign in to Dropbox")
-AddonSheet = { when, reads, writes, reach, gets: [text], cant: text, params: [text],
+AddonSheet = { when, whenParts: SchedParts, reads, writes, reach, gets: [text], cant: text, params: [text],
   changes: [text],                                // an update: what it may now do that the installed version may not, first on the sheet
   recipe: text | null,
   proof: { state: "checking" | "passed" | "failed",    // the assistant's own tests and a trial on its samples, run by the server in a sealed sandbox

@@ -115,3 +115,11 @@ test('an add-on\'s messages become Inbox items "From your add-on …", once each
   assert.equal(told[0][1].kind, 'addon');
   assert.equal(told[0][1].body, 'You ran 21 km.');
 });
+
+test('the schedule reaches the apps as parts they say in their own time format', async () => {
+  const { shapeScheduleParts } = await import('../src/connect.js');
+  assert.deepEqual(shapeScheduleParts({ kind: 'weekly', at: 5, days: ['mon', 'xx'], extra: 1 }), { kind: 'weekly', at: 5, days: ['mon'] });
+  assert.deepEqual(shapeScheduleParts({ kind: 'every', minutes: 360 }), { kind: 'every', minutes: 360 });
+  assert.equal(shapeScheduleParts({ kind: 'hourly' }), null);
+  assert.deepEqual(shapeAddon({ schedule: 'Every day at 03:00', scheduleParts: { kind: 'daily', at: 9 } }).scheduleParts, { kind: 'daily', at: 9 });
+});

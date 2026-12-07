@@ -456,6 +456,17 @@ function shapeRun (r) {
 }
 
 const DIGEST64 = /^[a-f0-9]{64}$/;
+const WEEKDAYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+
+/** An add-on's schedule as parts the apps say in the reader's own time format (scripts/addons.py schedule_parts). */
+export function shapeScheduleParts (p) {
+  if (!p || typeof p !== 'object' || !['daily', 'weekly', 'every', 'after'].includes(p.kind)) return null;
+  const out = { kind: p.kind };
+  if (p.kind === 'every') out.minutes = num(p.minutes);
+  if (p.kind === 'daily' || p.kind === 'weekly') out.at = p.at == null ? null : num(p.at);
+  if (p.kind === 'weekly') out.days = (Array.isArray(p.days) ? p.days : []).filter((d) => WEEKDAYS.has(d));
+  return out;
+}
 
 /** An add-on's row (scripts/addons.py view): what it reads, writes, when, what it reached, its last and next run. */
 export function shapeAddon (a) {
@@ -463,7 +474,7 @@ export function shapeAddon (a) {
   const run = a.lastRun && typeof a.lastRun === 'object'
     ? { at: num(a.lastRun.at), ok: a.lastRun.ok === true, did: text(a.lastRun.did, 300), why: text(a.lastRun.why, 300) } : null;
   return {
-    schedule: text(a.schedule, 80), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
+    schedule: text(a.schedule, 80), scheduleParts: shapeScheduleParts(a.scheduleParts), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
     recipe: typeof a.recipe === 'string' && /^[a-z][a-z-]{0,30}$/.test(a.recipe) ? a.recipe : null,
     lastRun: run, lastOk: a.lastOk == null ? null : num(a.lastOk), nextRun: a.nextRun == null ? null : num(a.nextRun),
     previous: a.previous && DIGEST64.test(String(a.previous.digest)) ? { digest: String(a.previous.digest) } : null,
@@ -486,7 +497,7 @@ export function shapeAddonSheet (a) {
     if (/^(slack|vault)\.json$/.test(k) && typeof v === 'string') samples[k] = v.slice(0, SAMPLE_MAX);
   }
   return {
-    when: text(a.when, 80), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
+    when: text(a.when, 80), whenParts: shapeScheduleParts(a.whenParts), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),
     cant: text(a.cant, 300), params: lines(a.params), changes: lines(a.changes),
     recipe: typeof a.recipe === 'string' && /^[a-z][a-z-]{0,30}$/.test(a.recipe) ? a.recipe : null,
     proof: p ? {

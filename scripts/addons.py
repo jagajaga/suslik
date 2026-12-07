@@ -172,6 +172,34 @@ def scheduled_next(defn: dict, last: dt.datetime | None, now: dt.datetime, tz: Z
     return None
 
 
+def schedule_parts(defn: dict, now: dt.datetime | None = None, tz: ZoneInfo | None = None) -> dict:
+    """The schedule as the apps say it in the reader's own time format (`schedule` is the server's words, for an app
+    that does not read this): {kind: daily|weekly|every|after, at: epoch of its next scheduled moment (daily, weekly:
+    the apps take its time of day, and for weekly its weekday, in their own zone), days: [mon…], minutes: n (every)}."""
+    s = defn["addon"]["schedule"]
+    if "after" in s:
+        return {"kind": "after"}
+    if "every" in s:
+        return {"kind": "every", "minutes": _every_minutes(s["every"])}
+    now = now or dt.datetime.now(dt.timezone.utc)
+    tz = tz or owner_tz()
+    hh, mm = map(int, s["at"].split(":"))
+    days = [d for d in DAYS if d in (s.get("on") or DAYS)]
+    local = now.astimezone(tz)
+    at = None
+    for i in range(0, 8):
+        day = (local + dt.timedelta(days=i)).date()
+        if DAYS[day.weekday()] in days:
+            cand = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=tz)
+            if cand > local:
+                at = cand
+                break
+    out = {"kind": "daily" if len(days) == 7 else "weekly", "at": int(at.timestamp()) if at else None}
+    if len(days) != 7:
+        out["days"] = days
+    return out
+
+
 # ── what the apps say ────────────────────────────────────────────────────────────────────────────
 def _join(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
@@ -207,7 +235,7 @@ def card(defn: dict) -> dict:
     else:
         gets.append("No keys or passwords.")
     params = [f"{k}: {v}" for k, v in (a.get("params") or {}).items()]
-    return {"when": schedule_words(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
+    return {"when": schedule_words(defn), "whenParts": schedule_parts(defn), "reads": reads, "writes": writes, "reach": reach, "gets": gets,
             "cant": ("It runs sealed off: it can't see your other data, your other add-ons and connections, the "
                      "server's keys, or anyone else's data."),
             "params": params, "recipe": recipe_of(defn) or None}
@@ -747,7 +775,7 @@ def view(defn: dict, base: str, *, on: bool, now: dt.datetime | None = None) -> 
     with contextlib.suppress(OSError, ValueError):
         proof = json.loads(Path(base, "proof.json").read_text(encoding="utf-8"))
     return {
-        "schedule": c["when"], "reads": c["reads"], "writes": c["writes"], "reach": c["reach"], "gets": c["gets"],
+        "schedule": c["when"], "scheduleParts": schedule_parts(defn, now), "reads": c["reads"], "writes": c["writes"], "reach": c["reach"], "gets": c["gets"],
         "recipe": c["recipe"],
         "lastRun": ({"at": int(last.get("at") or 0), "ok": bool(last.get("ok")), "did": str(last.get("did") or ""),
                      "why": str(last.get("why") or "")} if last else None),
