@@ -54,7 +54,7 @@ test('cloud token console link only for cloud providers', () => {
   assert.equal(doneModel(result(), 0).tokenConsole, null);
 });
 
-import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_APPS, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT, DONE_CHAT_MEMORY_TEXT } from '../src/done.js';
+import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT, DONE_CHAT_MEMORY_TEXT } from '../src/done.js';
 import { MAC_DOWNLOAD_URL } from '../src/mac.js';
 import { safeLink } from '../src/links.js';
 import { readFileSync as readPairPage } from 'node:fs';
@@ -191,7 +191,7 @@ test('the Mac app is the disk image the landing page links, and every app link i
   assert.ok(site.includes(`href="${DONE_MAC_URL}"`), 'site/build.mjs links ' + DONE_MAC_URL);
   assert.ok(site.includes(`href="${DONE_ANDROID_URL}"`));
   assert.equal(MAC_DOWNLOAD_URL, DONE_MAC_URL);
-  for (const url of [DONE_MAC_URL, DONE_ANDROID_URL, DONE_IPHONE_URL, DONE_TESTFLIGHT_APP_URL, ...DONE_TOTP_APPS.map((a) => a.url), ...Object.values(DONE_TOKEN_CONSOLES)]) {
+  for (const url of [DONE_MAC_URL, DONE_ANDROID_URL, DONE_IPHONE_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, ...Object.values(DONE_TOKEN_CONSOLES)]) {
     assert.equal(safeLink(url), url, url);
   }
 });
@@ -203,7 +203,7 @@ test('the authenticator code is explained in one sentence, with apps to get', ()
   const flat = JSON.stringify(element);
   assert.equal(DONE_TOTP_TEXT.split('. ').length, 1);
   assert.ok(flat.includes(DONE_TOTP_TEXT) && flat.includes('done-totp-apps'));
-  for (const app of DONE_TOTP_APPS) assert.ok(flat.includes(JSON.stringify(app.label)), app.label);
+  for (const label of ['Google Authenticator for iPhone', 'for Android']) assert.ok(flat.includes(JSON.stringify(label)), label);
   dispose();
   doneForgetSaved();
 });

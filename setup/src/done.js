@@ -22,10 +22,8 @@ export const DONE_SCAN_TEXT = "Once the app is installed, scan this code with yo
 // The authenticator code, in one plain sentence, and where to get an app for it.
 export const DONE_TOTP_TEXT = 'An authenticator app on your phone shows a new 6-digit number every 30 seconds; Suslik asks for it, '
   + 'with your password, when you sign in without the QR code, for example on a new phone.';
-export const DONE_TOTP_APPS = [
-  { label: 'Google Authenticator for iPhone', url: 'https://apps.apple.com/app/google-authenticator/id388497605' },
-  { label: 'for Android', url: 'https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2' },
-];
+export const DONE_TOTP_IPHONE_URL = 'https://apps.apple.com/app/google-authenticator/id388497605';
+export const DONE_TOTP_ANDROID_URL = 'https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2';
 export const DONE_TOTP_APPS_TEXT = 'No authenticator app yet? The Passwords app on an iPhone can do it, or get ';
 // The cloud token: Suslik does not need it any more, and it can still create and delete servers. Where to delete it,
 // click by click in the console's own words (cloud.js CLOUD_TOKEN_HOW made it there).
@@ -240,11 +238,11 @@ export function renderDone(model, deps) {
   signinSection.appendChild(doneEl('p', 'Authenticator code', null, 'done-subhead'));
   signinSection.appendChild(doneEl('p', DONE_TOTP_TEXT, 'done-totp-what'));
   const where = doneEl('p', DONE_TOTP_APPS_TEXT, 'done-totp-apps');
-  DONE_TOTP_APPS.forEach((app, i) => {
-    if (i > 0) where.appendChild(document.createTextNode(i === DONE_TOTP_APPS.length - 1 ? ' or ' : ', '));
-    const a = deps.anchor(app.label, app.url);
-    if (a) where.appendChild(a);
-  });
+  const forIphone = deps.anchor('Google Authenticator for iPhone', DONE_TOTP_IPHONE_URL);
+  const forAndroid = deps.anchor('for Android', DONE_TOTP_ANDROID_URL);
+  if (forIphone) where.appendChild(forIphone);
+  where.appendChild(document.createTextNode(' or '));
+  if (forAndroid) where.appendChild(forAndroid);
   where.appendChild(document.createTextNode('.'));
   signinSection.appendChild(where);
   const totpRow = doneEl('div', null, null, 'done-pair');
