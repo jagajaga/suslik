@@ -598,11 +598,9 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('ai-choice-claude-subscription').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
   await page.getByTestId('ai-choice-claude-subscription').click();
-  // the key memory of the chats needs is asked for in the open, with its reason; the import runs on the
-  // subscription: its share is offered
-  await expect(page.getByTestId('ai-chat-memory')).toBeVisible();
-  await expect(page.getByTestId('ai-chat-memory')).toContainText('Remembering what you tell it in a chat needs one more thing: an OpenAI API key.');
-  await expect(page.getByTestId('ai-openai-key')).toBeVisible();
+  // the optional key says what it is for; the import runs on the subscription: its share is offered
+  await page.getByTestId('ai-openai-optional').locator('summary').click();
+  await expect(page.getByText('Not needed: your subscription also remembers what you tell Suslik in chat.', { exact: false })).toBeVisible();
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);
@@ -612,9 +610,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('signin-paste').fill('example#Code_123');
   await page.getByTestId('signin-send').click();
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
-  // the subscription's memory runs: never "stays off"; without the OpenAI key, how to add it
-  await expect(page.getByTestId('done-graph-off')).toHaveCount(0);
-  await expect(page.getByTestId('done-chat-memory')).toBeVisible();
+  await expect(page.getByTestId('done-graph-off')).toBeVisible();
   const signin = m.requests('POST', '/setup/signin');
   expect(signin).toHaveLength(1);
   expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);

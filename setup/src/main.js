@@ -132,13 +132,9 @@ function runPage(gate) {
   }
 
   let downloadToken = '';
-  // What the AI answers last sent said, for the done screen (which AI, and whether an OpenAI key came with it).
-  let sentAi = null;
-  const noteSentAi = (f) => { sentAi = { choice: f.choice, openaiKey: f.openaiKey !== '' }; };
   // The "More features" keys go in as secrets with SETUP_KEYS; the gate sends them to the server
   // only, when it asks (progress.js), never in the cloud-init.
   function sendAnswers(ai, keys, cloud) {
-    noteSentAi(ai.form());
     for (const ev of answerEvents({ ...ai.form(), cloud, prerelease: info.prerelease && cloud, downloadToken })) gate.send(ev);
     for (const ev of keyEvents(keys.values())) gate.send(ev);
   }
@@ -295,7 +291,7 @@ function runPage(gate) {
     if (current) current.dispose();
     current = null;
     progress.dispose();
-    done = renderDone(doneModel(result, Date.now(), provider, sentAi), { card, button, anchor, clearResume });
+    done = renderDone(doneModel(result, Date.now(), provider), { card, button, anchor, clearResume });
     if (wizardPath !== null) {
       done.element.prepend(stepper(wizardPath, 5));
       done.element.classList.add('step');
@@ -356,7 +352,6 @@ function runPage(gate) {
       again.remove();
       again = null;
       for (const ev of answerEvents({ ...ai.form(), cloud: false })) gate.send(ev);
-      noteSentAi(ai.form());
       if (progress && progress.answersChanged) progress.answersChanged();
     }
     // Under step 3: back a step, not to the start, so the answers stay.

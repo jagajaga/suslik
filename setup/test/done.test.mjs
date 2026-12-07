@@ -37,7 +37,7 @@ test('expired pair code replaces the QR with sign-in advice', () => {
 test('graph off is stated', () => {
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
   assert.equal(doneModel(result(), 0).graphOff, false);
-  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.');
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOffText, DONE_GRAPH_OFF_TEXT);
 });
 
@@ -54,7 +54,7 @@ test('cloud token console link only for cloud providers', () => {
   assert.equal(doneModel(result(), 0).tokenConsole, null);
 });
 
-import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT, DONE_CHAT_MEMORY_TEXT } from '../src/done.js';
+import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT } from '../src/done.js';
 import { MAC_DOWNLOAD_URL } from '../src/mac.js';
 import { safeLink } from '../src/links.js';
 import { readFileSync as readPairPage } from 'node:fs';
@@ -226,27 +226,4 @@ test('deleting the cloud token is spelled out click by click, for each provider'
   assert.equal(doneModel(result(), 0).tokenSteps, null);
   assert.match(DONE_TOKEN_STEPS.hetzner.join(' '), /Security ▸ API tokens/);
   assert.match(DONE_TOKEN_STEPS.digitalocean.join(' '), /API ▸ Tokens/);
-});
-
-// On Claude's subscription the memory runs: never "Memory graph stays off". Without an OpenAI key, what is said in
-// a chat is not remembered: the screen says so and where to add the key.
-test('the subscription path never says the memory graph stays off; without an OpenAI key it says how to add one', () => {
-  const sub = { choice: 'claude-subscription', openaiKey: false };
-  for (const graph of ['on', 'off-no-openai-key']) {
-    const m = doneModel(result({ graph }), 0, 'hetzner', sub);
-    assert.equal(m.graphOff, false, graph);
-    assert.equal(m.chatMemoryOff, true, graph);
-  }
-  assert.equal(doneModel(result(), 0, 'hetzner', { ...sub, openaiKey: true }).chatMemoryOff, false);
-  assert.equal(doneModel(result({ graph: 'off-small-machine' }), 0, 'hetzner', sub).graphOff, true);
-  assert.equal(doneModel(result(), 0, 'hetzner', { choice: 'anthropic-key', openaiKey: false }).chatMemoryOff, false);
-  assert.equal(doneModel(result(), 0, 'hetzner').chatMemoryOff, false);                  // a reload: the page does not know
-  assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
-  doneForgetSaved();
-  const h = harness();
-  const { element, dispose } = renderDone(doneModel(result(), 0, 'hetzner', sub), h.deps);
-  const flat = JSON.stringify(element);
-  assert.ok(flat.includes(DONE_CHAT_MEMORY_TEXT) && !flat.includes(DONE_GRAPH_OFF_TEXT));
-  dispose();
-  doneForgetSaved();
 });

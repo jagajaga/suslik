@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AI_CHAT_MEMORY_WHY, AI_CHAT_MEMORY_WITHOUT, AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_WARNING, aiKeyCheckNote, aiKeyChecker, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
+import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiKeyCheckNote, aiKeyChecker, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
 
 const KEY_A = 'sk-ant-' + 'a'.repeat(30), KEY_O = 'sk-' + 'b'.repeat(30);
 const good = { name: 'Zoe', tz: 'Europe/Berlin' };
@@ -30,13 +30,12 @@ test('no choice is told it needs an OpenAI key for the graph; the retired senten
   }
 });
 
-// Memory is the product's promise: on the subscription the key it needs is asked for with its reason and what
-// happens without it, never as a bare "optional" (a first-time user read that as "memory is optional").
-test('claude subscription asks for the OpenAI key memory needs, says why and what happens without it', () => {
-  assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (for memory)');
-  assert.match(AI_CHAT_MEMORY_WHY, /Remembering what you tell it in a chat needs one more thing: an OpenAI API key/);
-  assert.match(AI_CHAT_MEMORY_WITHOUT, /^Without it, Suslik answers you but does not remember your chats with it\. You can add the key later in the app: Settings ▸ Secrets\.$/);
-  assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_CHAT_MEMORY_WHY + AI_CHAT_MEMORY_WITHOUT, /embed|optional/i);    // embeddings are local
+// Memory runs on the subscription (chat saves and the import): the OpenAI key is optional, and says it is not needed.
+test('claude subscription offers an optional OpenAI key and says it is not needed for memory', () => {
+  assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (optional)');
+  assert.equal(AI_OPENAI_OPTIONAL_SUMMARY, 'Chat memory off your weekly limit');
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /^Not needed: your subscription also remembers what you tell Suslik in chat\./);
+  assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_OPENAI_OPTIONAL_NOTE, /embed/i);    // embeddings are local
   const m = aiModel('claude-subscription', {});
   assert.equal(m.asksOpenaiOptional, true);
   assert.deepEqual(m.needs, []);

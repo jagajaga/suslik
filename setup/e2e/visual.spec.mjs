@@ -183,12 +183,12 @@ const STATES = {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
-  // Claude's subscription, without the OpenAI key memory of the chats needs: step 1 asks for it in the open,
-  // and the done screen says how to add it later (never "memory graph stays off").
+  // Claude's subscription: step 1 with its optional OpenAI key open, and the done screen of that path.
   'step-sub': async (page) => {
     await ready(page);
     await page.getByTestId('path-cloud').click();
-    await expect(page.getByTestId('ai-chat-memory')).toBeVisible();
+    await page.getByTestId('ai-openai-optional').locator('summary').click();
+    await expect(page.getByTestId('ai-openai-key')).toBeVisible();
   },
   'done-sub': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL)] }));
@@ -200,7 +200,7 @@ const STATES = {
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await page.getByTestId('cloud-check').click();
     await page.getByTestId('cloud-create').click();
-    await expect(page.getByTestId('done-chat-memory')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
   // A key the provider refused on a cloud server: the failure, then the key asked for again above the progress.
   refused: async (page) => {

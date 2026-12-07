@@ -31,15 +31,12 @@ export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/projects',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
+export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.';
 export const DONE_TOKEN_STEPS = {
   hetzner: ['Open the Hetzner Console and the project you made for Suslik.', 'In the menu on the left: Security ▸ API tokens.', 'In the row of the token named Suslik, open the menu (⋯) and choose Delete.'],
   digitalocean: ['Open DigitalOcean: API ▸ Tokens.', 'In the row of the token named Suslik, open More and choose Delete.', 'Confirm with Delete Token.'],
 };
 export const DONE_TOKEN_TEXT = 'Delete the token you gave this page. Your server does not need it, and it can still create and delete servers in your account. Your server keeps running.';
-// Claude's subscription without an OpenAI key (ai.js AI_CHAT_MEMORY_WHY): the import still runs on the subscription
-// (the server says graph "on"); only what is said in a chat is not remembered until a key is added.
-export const DONE_CHAT_MEMORY_TEXT = 'Suslik remembers the chats and mail you connect. To also remember what you tell it in a chat, add an OpenAI API key in the app: Settings ▸ Secrets.';
-export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
 // The history imports are the owner's choice, made in the app where the sign-ins happen (Settings ▸ Connections).
 export const DONE_HISTORY_TEXT = `Want your Telegram or WhatsApp chats in Suslik's memory? Turn the import on in the app: ${APP_CONNECTIONS}. Nothing is imported until you do.`;
@@ -65,13 +62,11 @@ export function doneCountdown(secondsLeft) {
 const DONE_SECRET_RE = new RegExp('[?&]secret=([^&]+)');
 
 // `result` is the §3 result object, `nowMs` is Date.now(), `provider` is the cloud provider
-// id ('hetzner', 'digitalocean') or null for a Linux or Mac install, `ai` what this page sent
-// ({ choice, openaiKey: true when one was given }) or null when it does not know (a reload).
-export function doneModel(result, nowMs, provider = null, ai = null) {
+// id ('hetzner', 'digitalocean') or null for a Linux or Mac install.
+export function doneModel(result, nowMs, provider = null) {
   const secondsLeft = Math.max(0, result.pair_expires - Math.floor(nowMs / 1000));
   const expired = secondsLeft <= 0;
   const totpUri = result.owner.totp_uri;
-  const subscription = ai !== null && ai.choice === 'claude-subscription';
   const secretMatch = DONE_SECRET_RE.exec(totpUri);
   return {
     serverUrl: result.server_url,
@@ -87,10 +82,8 @@ export function doneModel(result, nowMs, provider = null, ai = null) {
       totpUri,
       totpSecret: secretMatch ? decodeURIComponent(secretMatch[1]) : null,
     },
-    // Claude's subscription: the memory runs on it, never "stays off without a key" (an older server said so)
-    graphOff: result.graph !== 'on' && !(subscription && result.graph === 'off-no-openai-key'),
+    graphOff: result.graph !== 'on',
     graphOffText: result.graph === 'off-small-machine' ? DONE_GRAPH_SMALL_TEXT : DONE_GRAPH_OFF_TEXT,
-    chatMemoryOff: subscription && !ai.openaiKey && result.graph !== 'off-small-machine',
     androidUrl: DONE_ANDROID_URL,
     macUrl: DONE_MAC_URL,
     iphoneUrl: DONE_IPHONE_URL,
@@ -263,7 +256,6 @@ export function renderDone(model, deps) {
 
   const finish = doneEl('div', null, null, 'done-section');
   if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));
-  if (model.chatMemoryOff) finish.appendChild(doneEl('p', DONE_CHAT_MEMORY_TEXT, 'done-chat-memory', 'message info'));
   if (model.featuresOff.length) {
     const off = doneEl('div', null, 'done-features-off', 'message info done-off');
     off.appendChild(doneEl('p', DONE_FEATURES_OFF_TEXT + model.featuresOff.map((g) => g.title).join(', ') + '.'));

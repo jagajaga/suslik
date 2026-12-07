@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI step and the owner fields: what is asked, what is refused. Pure; rendering is elsewhere.
 export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.";
-// Claude's subscription: the import of chats and mail runs on it; graphiti's own extraction (what the assistant
-// saves to memory while you chat) takes an API key only (scripts/installer.py graph_defaults), so the step asks for
-// an OpenAI key on that path, says plainly what it is for and what happens without it, and lets it be added later.
-export const AI_CHAT_MEMORY_TITLE = 'So Suslik remembers what you tell it';
-export const AI_CHAT_MEMORY_WHY = 'Your Claude subscription runs the assistant, and reads the chats and mail you connect into its memory. '
-  + 'Remembering what you tell it in a chat needs one more thing: an OpenAI API key. It costs little: you pay OpenAI only for what it uses.';
-export const AI_CHAT_MEMORY_WITHOUT = 'Without it, Suslik answers you but does not remember your chats with it. You can add the key later in the app: Settings ▸ Secrets.';
-export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (for memory)';
+// Claude's subscription: memory runs on it, both what the assistant saves while you chat and the import of chats and
+// mail, under one share of the week (scripts/installer.py graph_defaults). The optional OpenAI key moves the chat saves
+// to OpenAI, so they take nothing from the week and never wait for its reset; it also draws the chats' pictures.
+export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';
+export const AI_OPENAI_OPTIONAL_SUMMARY = 'Chat memory off your weekly limit';
+export const AI_OPENAI_OPTIONAL_NOTE = 'Not needed: your subscription also remembers what you tell Suslik in chat. With this key, OpenAI does that part instead, for a few cents, so it takes nothing from your weekly limit and never waits for it to reset. It also draws pictures for your chats.';
 // A key is not checked here: the page talks only to your server provider and your new server (its gate, setup/gate).
 // The new server checks it with the AI's provider in its first minutes (scripts/setup_boot.py, before anything is
 // built); a refused key comes back here as a question, and the same server tries again with the new one.
@@ -140,7 +138,7 @@ export function aiModel(choice, fields = {}) {
   const keyChoice = !info.subscription;
   const needs = choice === 'anthropic-key' ? ['anthropicKey'] : choice === 'openai-key' ? ['openaiKey'] : [];
   // The memory graph's model runs on the server: only Claude's subscription has no key of its own, so it may take an optional OpenAI key.
-  // (it is for what the assistant saves while chatting: AI_CHAT_MEMORY_WHY)
+  // (it is for what the assistant saves while chatting: AI_OPENAI_OPTIONAL_NOTE)
   const askOpenaiOptional = choice === 'claude-subscription';
   const name = str(fields.name), tz = str(fields.tz);
   const anthropicKey = str(fields.anthropicKey), openaiKey = str(fields.openaiKey), monthlyLimit = str(fields.monthlyLimit);
