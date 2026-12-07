@@ -28,4 +28,6 @@ registerPrerelease({
   linuxNote: 'Set SUSLIK_FETCH_TOKEN in this shell first.',
   answerEvents: prereleaseAnswerEvents,
   renderToken: renderPrereleaseToken,
+  // what step 2's line under Continue says while the token is missing: the field, by its name and place
+  tokenHint: 'This is a test build: paste a GitHub token in the last field of this step, "GitHub token (testing only)", to go on.',
 });

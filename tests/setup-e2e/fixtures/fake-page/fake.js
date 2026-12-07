@@ -232,10 +232,10 @@
       document.getElementById('failure-message').textContent = j.failed.message ?? '';
       $('failure-log').textContent = j.failed.log_tail;
       // the server asks for new answers on a retry (setup/src/progress.js): no bare "Try again";
-      // the Linux path changes them, a cloud server is deleted and made again
+      // "Change answers" on both paths (a cloud server takes the new ones too), Delete on a cloud one
       const asks = j.failed.retry === 'answers';
       show($('failure-retry'), !asks);
-      show($('failure-change'), asks && path === 'linux');
+      show($('failure-change'), asks);
       show($('failure-delete-server'), path === 'cloud'); // a machine of the user's own is not the page's to delete
       show(document.getElementById('failure-hint'), asks && path === 'cloud');
     }
@@ -260,9 +260,12 @@
   $('failure-retry').onclick = () => post('/setup/retry', '', 'text/plain');
   // "Change answers": the AI step again; "Send the answers" posts the retry once, and the server's next
   // ask for answers gets the new ones (the real page does it from a fresh gate)
-  $('failure-change').onclick = () => { show(section('you'), true); show(section('again'), true); };
+  // the AI step goes again with the send, as it came (the real page moves it into its own card)
+  let youShown = false;
+  $('failure-change').onclick = () => { youShown = !section('you').hidden; show(section('you'), true); show(section('again'), true); };
   $('answers-resend').onclick = async () => {
     show(section('again'), false);
+    show(section('you'), youShown);
     await post('/setup/retry', '', 'text/plain');
     epoch += 1;
     answered = false;

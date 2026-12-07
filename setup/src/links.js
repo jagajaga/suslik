@@ -5,6 +5,10 @@ const LINK_PREFIXES = [
   'https://github.com/jagajaga/',
   // the iPhone app's public TestFlight beta (done.js)
   'https://testflight.apple.com/join/',
+  // TestFlight itself, and the authenticator apps the done screen names (done.js)
+  'https://apps.apple.com/app/testflight/id899247664',
+  'https://apps.apple.com/app/google-authenticator/id388497605',
+  'https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2',
   'https://console.hetzner.cloud/',
   'https://cloud.digitalocean.com/',
   'https://console.anthropic.com/',

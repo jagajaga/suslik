@@ -22,9 +22,10 @@ import { progressModel, renderProgress } from './progress.js';
 import { clearResume, loadResume } from './resume.js';
 import { stepReady, stepHint } from './ai.js';
 import { stepCard, stepper, wizardMemory } from './steps.js';
-import { block, button, card, codeBlock, field, line, message } from './ui.js';
+import { block, button, card, codeBlock, field, line, message, para } from './ui.js';
 
 const MAIN_ADDRESS_SETTLE_MS = 600;
+
 
 const info = JSON.parse(document.getElementById('build-info').textContent);
 const root = document.documentElement;
@@ -180,12 +181,19 @@ function runPage(gate) {
       memory.save({ path, step: at, choice: f.choice, name: f.name, tz: f.tz });
     };
     const youReady = () => stepReady(ai.model(), 'you') && keys.model().ready && (extra.ready ? extra.ready() : true);
+    // What still holds step 2 back once name and time zone are fine: a "More features" key marked above,
+    // or the field the path adds below them (a test build's token), named where it is.
+    const youHint = (ok) => {
+      if (ok) return null;
+      if (!keys.model().ready) return 'Fix the key marked above to go on.';
+      return extra.hint ?? 'Check the lines above to go on.';
+    };
     function refresh() {
       if (shown === null) return;
       const m = ai.model();
       const ok = shown.at === 1 ? stepReady(m, 'think') : youReady();
       shown.next.disabled = !ok;
-      const why = shown.at === 1 ? stepHint(m, 'think') : stepHint(m, 'you') ?? (ok ? null : 'Check the lines marked above to go on.');
+      const why = shown.at === 1 ? stepHint(m, 'think') : stepHint(m, 'you') ?? youHint(ok);
       shown.hint.textContent = why ?? '';
       shown.hint.hidden = ok || why === null;
       remember(shown.at);
@@ -268,7 +276,7 @@ function runPage(gate) {
       mode,
       provider,
     });
-    progress = { dispose: view.dispose, mode };
+    progress = { dispose: view.dispose, mode, answersChanged: view.answersChanged };
     for (const c of before) c.querySelector('.step-head')?.remove();
     const box = card('Setting up your server', view.element);
     if (wizardPath !== null) {
@@ -324,9 +332,28 @@ function runPage(gate) {
       ready = now;
       for (const cb of onAnswers) cb();
     };
-    const ai = renderAiStep({ cloud: true, onChange: recheck, initial: remembered });
+    const ai = renderAiStep({ cloud: true, onChange: () => { recheck(); resend.disabled = !ai.model().ready; }, initial: remembered });
     const keys = renderKeysStep({ onChange: recheck });
     const token = tokenField(recheck);
+    // The server refused a key (or other answers): the AI step comes back above the progress, and the
+    // new answers go to the same server, through the same gate (no new server, nothing deleted).
+    const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
+    let again = null;
+    function changeAnswers() {
+      if (again !== null) return;
+      resend.disabled = !ai.model().ready;
+      again = card('Your AI and you', [para('Your server stays as it is: what you send here goes to it, and it tries again.', 'note'), ai.parts.think, ai.parts.you, resend]);
+      again.setAttribute('data-testid', 'answers-again');
+      page.prepend(again);
+      window.scrollTo(0, 0);
+    }
+    function sendAgain() {
+      if (!ai.model().ready || again === null) return;
+      again.remove();
+      again = null;
+      for (const ev of answerEvents({ ...ai.form(), cloud: false })) gate.send(ev);
+      if (progress && progress.answersChanged) progress.answersChanged();
+    }
     // Under step 3: back a step, not to the start, so the answers stay.
     const back = button('Back to About you', () => steps.step(2), { kind: 'link', testid: 'path-back' });
     const trouble = block('address-trouble', []);
@@ -351,7 +378,7 @@ function runPage(gate) {
           onAnswersChange: (cb) => onAnswers.push(cb),
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
-          onCreated: (srv) => startProgress('cloud', srv.provider, srv, []),
+          onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers),
           isDone: () => finished,
         });
         cardEl.prepend(stepper('cloud', 3, 'about 5 minutes'));
@@ -362,7 +389,7 @@ function runPage(gate) {
       steps.remember(3);
       showStep(cardEl, back);
     }
-    steps = answerSteps('cloud', ai, keys, { element: token, ready: () => !(info.prerelease) || downloadToken !== '' }, serverStep, 'step-next');
+    steps = answerSteps('cloud', ai, keys, { element: token, ready: () => !(info.prerelease) || downloadToken !== '', hint: info.prerelease ? prereleaseHooks()?.tokenHint : undefined }, serverStep, 'step-next');
     // Another provider: the server the user made shows its address here, then the progress.
     s.api.on('serverKnown', (note) => {
       if (note.id === '' && !progress) startProgress('linux', null, note, [cardEl]);

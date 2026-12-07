@@ -35,13 +35,13 @@ def MayContact (s : State) : Dest → Prop
   | .provider p => s.mode = .cloud p
   | .server _ ip _ => ∃ srv, s.server = some srv ∧ srv.ip = some ip
 
-/-- Property 2: where each secret may go, in mode `m`. -/
-def SecretKind.AllowedTo (m : Mode) : SecretKind → Dest → Prop
+/-- Property 2: where each secret may go (in either mode: a cloud server may ask for its answers again). -/
+def SecretKind.AllowedTo : SecretKind → Dest → Prop
   | .cloudToken,   d => ∃ p, d = .provider p
   | .fetchToken,   d => ∃ p, d = .provider p
   | .signinCode,   d => ∃ pre ip dom, d = .server pre ip dom
-  | .anthropicKey, d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ pre ip dom, d = .server pre ip dom)
-  | .openaiKey,    d => (∃ p, d = .provider p) ∨ (m = .linux ∧ ∃ pre ip dom, d = .server pre ip dom)
+  | .anthropicKey, d => (∃ p, d = .provider p) ∨ (∃ pre ip dom, d = .server pre ip dom)
+  | .openaiKey,    d => (∃ p, d = .provider p) ∨ (∃ pre ip dom, d = .server pre ip dom)
   | .setupCode,    _ => True
   | .feature _,    d => ∃ pre ip dom, d = .server pre ip dom
 
@@ -153,8 +153,7 @@ inductive Sent (s s' : State) : Request → Prop
   | server (pre : Bytes) (ip : IPv4) (d : ServerDomain) (id : UInt32) (c : ServerCall) (srv : ServerRef)
       (hshown : s.serverShown = true) (hsrv : s.server = some srv) (hip : srv.ip = some ip)
       (hsame : s'.server = s.server)
-      (hans : ∀ f, c = .answers f →
-        s'.mode = .linux ∧ ∀ k ∈ Part.secretsList f, k = .anthropicKey ∨ k = .openaiKey)
+      (hans : ∀ f, c = .answers f → ∀ k ∈ Part.secretsList f, k = .anthropicKey ∨ k = .openaiKey)
       (hkeys : ∀ f, c = .keys f → ∀ k ∈ Part.secretsList f, ∃ x, k = .feature x) :
       Sent s s' (serverRequest pre ip d id c)
 
@@ -168,7 +167,7 @@ theorem Sent.mono {s t u : State} {r : Request} (h : Sent s t r) (hm : u.mode = 
       (fun a ha => ⟨(hcreate a ha).1, hc.trans (hcreate a ha).2⟩)
   | server pre ip d id c srv hshown hsrv hip hsame hans hkeys =>
     exact .server pre ip d id c srv hshown hsrv hip (hs.trans hsame)
-      (fun f hf => ⟨hm.trans (hans f hf).1, (hans f hf).2⟩) hkeys
+      hans hkeys
 
 theorem allSent_nil (s t : State) (ns : List Note) : AllSent s (t, [], ns) := by
   intro r hr; cases hr
@@ -212,8 +211,7 @@ theorem shownIp_some {s : State} {ip : IPv4} (h : shownIp s = some ip) :
 
 theorem sendServer_sent (s : State) (ip : IPv4) (c : ServerCall) (u : State)
     (hip : shownIp s = some ip) (hu : u.server = s.server)
-    (hans : ∀ f, c = .answers f →
-      u.mode = .linux ∧ ∀ k ∈ Part.secretsList f, k = .anthropicKey ∨ k = .openaiKey)
+    (hans : ∀ f, c = .answers f → ∀ k ∈ Part.secretsList f, k = .anthropicKey ∨ k = .openaiKey)
     (hkeys : ∀ f, c = .keys f → ∀ k ∈ Part.secretsList f, ∃ x, k = .feature x) :
     ∀ r ∈ (sendServer s ip c).2, Sent s u r := by
   obtain ⟨hshown, srv, hsrv, hsip⟩ := shownIp_some hip
@@ -316,8 +314,8 @@ theorem onResume_sent (s : State) (id name : Bytes) : AllSent s (onResume s id n
 theorem onSendLinuxAnswers_sent (s : State) : AllSent s (onSendLinuxAnswers s) := by
   unfold onSendLinuxAnswers
   split
-  · rename_i hm
-    split
+  · exact allSent_nil _ _ _
+  · split
     · exact allSent_nil _ _ _
     · split
       · exact allSent_nil _ _ _
@@ -327,9 +325,8 @@ theorem onSendLinuxAnswers_sent (s : State) : AllSent s (onSendLinuxAnswers s) :
           exact sendServer_sent s ip _ _ hip (by rfl)
             (fun f hf => by
               cases hf
-              exact ⟨hm, fun k hk => linuxAnswers_secrets _ _ hk⟩) (by intro f h; cases h) r hr
+              exact fun k hk => linuxAnswers_secrets _ _ hk) (by intro f h; cases h) r hr
         · exact allSent_nil _ _ _
-  · exact allSent_nil _ _ _
 
 theorem onSendSigninCode_sent (s : State) : AllSent s (onSendSigninCode s) := by
   unfold onSendSigninCode
@@ -472,12 +469,12 @@ theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = tr
 
 /-! ## Property 2 -/
 
-theorem allowed_provider (m : Mode) (k : SecretKind) (p : Provider)
-    (hk : k ≠ .signinCode ∧ ∀ x, k ≠ .feature x) : k.AllowedTo m (.provider p) := by
+theorem allowed_provider (k : SecretKind) (p : Provider)
+    (hk : k ≠ .signinCode ∧ ∀ x, k ≠ .feature x) : k.AllowedTo (.provider p) := by
   cases k <;> simp_all [SecretKind.AllowedTo]
 
 theorem step_secrets_placed (h : step s e = (s', rs, ns)) :
-    ∀ r ∈ rs, ∀ k ∈ r.secrets, k.AllowedTo s'.mode r.dest := by
+    ∀ r ∈ rs, ∀ k ∈ r.secrets, k.AllowedTo r.dest := by
   intro r hr k hk
   cases sent_of_step h r hr with
   | provider p id c _ _ _ hsec =>
@@ -491,10 +488,9 @@ theorem step_secrets_placed (h : step s e = (s', rs, ns)) :
     rcases serverRequest_secrets pre ip d id c hk with rfl | rfl | ⟨f, rfl, hf⟩ | ⟨f, rfl, hf⟩
     · trivial
     · exact ⟨pre, ip, d, rfl⟩
-    · obtain ⟨hl, hks⟩ := hans f rfl
-      rcases hks k hf with rfl | rfl
-      · exact .inr ⟨hl, pre, ip, d, rfl⟩
-      · exact .inr ⟨hl, pre, ip, d, rfl⟩
+    · rcases hans f rfl k hf with rfl | rfl
+      · exact .inr ⟨pre, ip, d, rfl⟩
+      · exact .inr ⟨pre, ip, d, rfl⟩
     · obtain ⟨x, rfl⟩ := hkeys f rfl k hf
       exact ⟨pre, ip, d, rfl⟩
 

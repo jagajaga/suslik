@@ -66,6 +66,24 @@ export const PROGRESS_TEXT = {
   answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
 };
+// Signing in with the Claude subscription (status action `sign-in`), in plain words: what opens, what to click,
+// what to bring back. `pasteSteps` when the server needs the code Claude shows (needs_code), `codeSteps` when
+// the person types a code shown here into the provider's page instead (user_code).
+export const PROGRESS_SIGNIN = {
+  title: 'Sign in with your Claude account',
+  waits: 'Setup waits here until you do. It takes about a minute.',
+  pasteSteps: [
+    'Click Open the sign-in page. A Claude page opens in a new tab: sign in with the account you pay for, and click Authorize.',
+    'Claude then shows a code. Copy all of it: it has a # in the middle.',
+    'Come back to this tab, paste the code in the box below and click Send.',
+  ],
+  codeSteps: [
+    'Click Open the sign-in page. A page opens in a new tab: sign in with the account you pay for.',
+    'When it asks for a code, type the code below (or copy it).',
+    'Come back to this tab: setup goes on by itself.',
+  ],
+};
+
 // The server asks for the "More features" keys (status action `keys`): asked again at most this
 // often while it still asks (the gate sends them once, and again only after a failed upload).
 export const PROGRESS_KEYS_RETRY_MS = 5000;
@@ -189,10 +207,10 @@ function progressSentence(text) {
 }
 
 // `retry: "answers"`: a retry throws the answers away and asks for them again (a key the provider
-// refused, answers the installer rejected), so "Try again" alone would only wait. On a machine of the
-// user's own the page asks for new answers and sends them; a cloud server, which took its answers
-// at creation, is deleted and made again.
-export const PROGRESS_CLOUD_ANSWERS_HINT = 'Delete this server, then create it again with the right answers.';
+// refused, answers the installer rejected), so "Try again" alone would only wait. The page asks for
+// new answers and sends them to the same server: a machine of the user's own, or a cloud server,
+// which took its first answers in its cloud-init and asks the page for the new ones (no new server).
+export const PROGRESS_CLOUD_ANSWERS_HINT = 'This server stays: enter the key again, or another one, and send it. Or delete the server and start over.';
 
 function progressStepFailure(m, failed) {
   const cloud = m.mode === 'cloud';
@@ -203,7 +221,7 @@ function progressStepFailure(m, failed) {
     message: progressSentence(String(failed.message || '')),
     logTail: String(failed.log_tail || ''),
     answers,
-    actions: answers ? (cloud ? ['delete', 'keep'] : ['answers']) : cloud ? ['retry', 'delete', 'keep'] : ['retry'],
+    actions: answers ? (cloud ? ['answers', 'delete'] : ['answers']) : cloud ? ['retry', 'delete', 'keep'] : ['retry'],
     hint: answers ? (cloud ? PROGRESS_CLOUD_ANSWERS_HINT : null) : cloud ? null : 'Or fix the machine and run the command again.',
   };
 }
@@ -304,6 +322,11 @@ function progressRows(m, now) {
   return rows;
 }
 
+// A deleted server runs nothing any more: no row spins (the wait for its first answer included).
+function progressRowsAfterDelete(rows) {
+  return rows.map((r) => (r.state === 'running' ? { ...r, state: 'stopped', elapsed: null, note: PROGRESS_TEXT.stopped } : r));
+}
+
 // prev: null or the previous model. input: {type:'start', mode, provider} | {type:'server', id, name, host}
 // | {type:'status', http, body} | {type:'netError'} | {type:'tick'} | {type:'retrying'} | {type:'deleted'}
 // | {type:'deleteError'}. now: ms. Never mutates prev.
@@ -372,7 +395,7 @@ function progressModelFinish(m, now) {
   if (unfrozen && !m.keeping && silentSince !== null && now - silentSince >= PROGRESS_UNANSWERED_MS) {
     progressStop(m, 'unanswered', PROGRESS_TEXT.unanswered);
   }
-  m.rows = progressRows(m, now);
+  m.rows = m.deleted ? progressRowsAfterDelete(progressRows(m, now)) : progressRows(m, now);
   m.slow = null;
   for (const id of Object.keys(m.runningSince)) {
     if (now - m.runningSince[id] > PROGRESS_SLOW_MS) m.slow = PROGRESS_TEXT.slow;
@@ -402,6 +425,9 @@ function progressTag(doc, tag) {
     case 'li': return doc.createElement('li');
     case 'label': return doc.createElement('label');
     case 'textarea': return doc.createElement('textarea');
+    case 'ol': return doc.createElement('ol');
+    case 'details': return doc.createElement('details');
+    case 'summary': return doc.createElement('summary');
     default: return doc.createElement('div');
   }
 }
@@ -453,9 +479,15 @@ export function renderProgress(model, deps) {
   // "Change answers" on a failure that asks for them: once main.js has a fresh gate with the new
   // answers (it announces the server again) and that gate's first status comes, post the retry.
   let retryOnFreshGate = 'no';     // 'no' | 'wanted' | 'armed'
+  // A cloud server asks again for answers only after the person sent new ones (answersChanged): its
+  // first ones were in its cloud-init, and the same gate sends the new ones.
+  let cloudResend = false;
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
+
+  // Whether a server's `answers` action is the page's to answer.
+  const asksPage = () => m.mode === 'linux' || cloudResend;
 
   function feed(input) {
     if (disposed || !input) return;
@@ -489,7 +521,7 @@ export function renderProgress(model, deps) {
     if (m.deleted && !clearedResume) { clearedResume = true; deps.clearResume(); }
     if (m.action && m.action.kind === 'answers') {
       // Only on a status answer: the server asks, and the gate has its address shown.
-      if (input.type === 'status' && !answersCalled && m.mode === 'linux' && now() >= answersRetryAt) {
+      if (input.type === 'status' && !answersCalled && asksPage() && now() >= answersRetryAt) {
         answersCalled = true;
         if (gateSentAnswers) {
           // this gate will not send them again: ask the person (Change answers makes a fresh one)
@@ -563,11 +595,11 @@ export function renderProgress(model, deps) {
     let change = false;
     if (m.deleted) text = PROGRESS_TEXT.deleted;
     else if (m.deleting) text = PROGRESS_TEXT.deleting;
-    else if (m.action && m.action.kind === 'answers' && m.mode === 'linux' && !m.answersAccepted && answersAgain && !m.failure) {
+    else if (m.action && m.action.kind === 'answers' && asksPage() && !m.answersAccepted && answersAgain && !m.failure) {
       text = PROGRESS_TEXT.answersAgain;
       change = typeof deps.onChangeAnswers === 'function';
     }
-    else if (m.action && m.action.kind === 'answers' && m.mode === 'linux' && !m.answersAccepted) {
+    else if (m.action && m.action.kind === 'answers' && asksPage() && !m.answersAccepted) {
       text = answersNotice();
       change = progressAnswersRefused(m.answersError) && typeof deps.onChangeAnswers === 'function';
     }
@@ -600,24 +632,33 @@ export function renderProgress(model, deps) {
     slots.action.sig = sig;
     const kids = [];
     if (a && a.kind === 'sign-in') {
+      // Its own box with a heading, and what happens in plain words, step by step: the setup waits here.
+      const box = progressEl(doc, 'div', null, 'signin-box', 'needs-box');
+      box.append(progressEl(doc, 'strong', PROGRESS_SIGNIN.title));
+      box.append(progressEl(doc, 'p', PROGRESS_SIGNIN.waits));
+      const list = progressEl(doc, 'ol', null, 'signin-steps', 'click-path');
+      for (const step of a.needs_code ? PROGRESS_SIGNIN.pasteSteps : PROGRESS_SIGNIN.codeSteps) list.append(progressEl(doc, 'li', step));
+      box.append(list);
       const safe = deps.links.safeLink(a.url);
       if (safe) {
         const link = deps.links.anchor('Open the sign-in page', safe);
         link.setAttribute('data-testid', 'signin-url');
-        kids.push(link);
+        link.setAttribute('class', 'button open-site');
+        box.append(link);
       }
       if (a.user_code) {
-        kids.push(progressEl(doc, 'strong', a.user_code, 'signin-user-code'));
-        kids.push(deps.ui.button('Copy code', () => { if (globalThis.navigator && navigator.clipboard) navigator.clipboard.writeText(a.user_code); }));
+        box.append(progressEl(doc, 'strong', a.user_code, 'signin-user-code'));
+        box.append(deps.ui.button('Copy code', () => { if (globalThis.navigator && navigator.clipboard) navigator.clipboard.writeText(a.user_code); }));
       }
       if (a.needs_code) {
         const label = progressEl(doc, 'label', 'Paste the code Claude shows', null, 'field');
-        const box = progressEl(doc, 'textarea', null, 'signin-paste');
-        label.append(box);
-        const send = deps.ui.button('Send', () => { const v = box.value.trim(); if (v) deps.api.sendSigninCode(v); });
+        const field = progressEl(doc, 'textarea', null, 'signin-paste');
+        label.append(field);
+        const send = deps.ui.button('Send', () => { const v = field.value.trim(); if (v) deps.api.sendSigninCode(v); });
         send.setAttribute('data-testid', 'signin-send');
-        kids.push(label, send);
+        box.append(label, send);
       }
+      kids.push(box);
     }
     slots.action.el.replaceChildren(...kids);
   }
@@ -642,7 +683,18 @@ export function renderProgress(model, deps) {
         box.append(chip);
       }
       box.append(progressEl(doc, 'p', f.message));
-      if (f.logTail) box.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
+      // A failure the person fixes with new answers (a refused key) says it in its sentence: the log line
+      // ("checking the Anthropic API key: HTTP 401") adds nothing for her, so it waits under a closed
+      // "Details" (ui.js disclosure's look), under the buttons. Any other failure shows its log tail at once.
+      let details = null;
+      if (f.logTail && f.answers) {
+        details = progressEl(doc, 'details', null, 'failure-details', 'disclosure');
+        const summary = progressEl(doc, 'summary');
+        summary.append(progressEl(doc, 'span', 'Details', null, 'disclosure-title'));
+        const inner = progressEl(doc, 'div', null, null, 'disclosure-body');
+        inner.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
+        details.append(summary, inner);
+      } else if (f.logTail) box.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
       if (f.serverName) box.append(progressEl(doc, 'p', 'Server: ' + f.serverName));
       const link = consoleLink(f.consoleUrl);
       if (link) {
@@ -658,7 +710,9 @@ export function renderProgress(model, deps) {
         buttons.push(b);
       }
       if (f.actions.includes('answers') && typeof deps.onChangeAnswers === 'function') {
-        const b = deps.ui.button(PROGRESS_TEXT.changeAnswers, () => { retryOnFreshGate = 'wanted'; deps.onChangeAnswers(); });
+        // Linux: main.js makes a fresh gate, which announces the server again (then the retry goes); cloud:
+        // the same gate, and main.js calls answersChanged once the new answers are in it.
+        const b = deps.ui.button(PROGRESS_TEXT.changeAnswers, () => { if (m.mode === 'linux') retryOnFreshGate = 'wanted'; deps.onChangeAnswers(); });
         b.setAttribute('data-testid', 'failure-change');
         buttons.push(b);
       }
@@ -671,6 +725,7 @@ export function renderProgress(model, deps) {
         buttons.push(deps.ui.button('Keep it', () => { confirming = false; feed({ type: 'keep' }); }, { kind: 'quiet' }));
       }
       if (buttons.length) box.append(progressActions(doc, buttons));
+      if (details) box.append(details);           // last: what to do comes first
       kids.push(box);
     }
     if (e) {
@@ -716,6 +771,22 @@ export function renderProgress(model, deps) {
 
   return {
     element: root,
+    // Cloud: the person put new answers in the gate (main.js). The failure goes, the retry is posted now,
+    // and when the server asks for the answers this gate sends the new ones.
+    answersChanged() {
+      if (disposed || m.mode === 'linux') return;
+      cloudResend = true;
+      answersCalled = false;
+      gateSentAnswers = false;
+      answersAgain = false;
+      answersRetryAt = 0;
+      answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
+      // only a failed step waits for a retry (a server that refused an upload still asks, and gets them)
+      if (m.failure && m.failure.kind === 'step') {
+        feed({ type: 'retrying' });
+        deps.api.retry();
+      } else draw();
+    },
     dispose() {
       disposed = true;
       if (timer !== null) clearTimeout(timer);

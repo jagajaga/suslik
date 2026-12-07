@@ -148,19 +148,59 @@ test('failure shows log tail, delete sends DELETE and says nothing more is bille
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
 });
 
-// A key the provider refused on a cloud server (failed.retry "answers"): the server took its answers at
-// creation, so the page offers no bare "Try again" (it would wait forever); delete it and start again.
-test('cloud key refused: delete the server, then start again from the AI step', async ({ page, mocks }) => {
-  const failed = status(['done', 'done', 'done', 'done', 'failed'], {
-    failed: { step: 'install', message: 'The Anthropic API key was refused (HTTP 401): check it and enter it again', log_tail: 'checking the key: HTTP 401', retry: 'answers' },
+// A key the provider refused on a cloud server (failed.retry "answers"). The server took its first answers in its
+// cloud-init and asks the page for new ones: the person types the key again and the same server goes on. Nothing is
+// deleted, no second server is made, and the new key goes only to that server.
+test('cloud key refused: enter a new key, the same server goes on', async ({ page, mocks }) => {
+  const KEY_B = 'sk-ant-api03-' + 'Z9y8X7w6'.repeat(5);
+  const count = (log, path) => log.filter((r) => r.method === 'POST' && r.url.endsWith(path)).length;
+  const refused = { step: 'install', message: 'Anthropic did not accept this API key. Copy it again, all of it, or make a new one, and enter it again.', log_tail: 'checking the Anthropic API key: HTTP 401', retry: 'answers' };
+  const m = await hetznerCreated(page, mocks, {
+    statuses: (log) => {
+      const answers = count(log, '/setup/answers'), retries = count(log, '/setup/retry');
+      if (retries === 0) return status(['done', 'done', 'done', 'done', 'failed'], { failed: refused });
+      if (answers === 0) return status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } });
+      return doneStatus('https://203-0-113-7.sslip.io');
+    },
   });
-  const m = await hetznerCreated(page, mocks, { statuses: [failed] });
   await expect(page.getByTestId('failure')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(refused.message)).toBeVisible();
+  // the plain sentence is enough: the log line waits under a closed "Details"
+  await expect(page.getByTestId('failure-log')).toBeHidden();
+  await page.getByTestId('failure-details').locator('summary').click();
+  await expect(page.getByTestId('failure-log')).toHaveText(refused.log_tail);
   await expect(page.getByTestId('failure-retry')).toHaveCount(0);
-  await expect(page.getByText('Delete this server, then create it again with the right answers.')).toBeVisible();
+  await expect(page.getByText('This server stays: enter the key again, or another one, and send it. Or delete the server and start over.')).toBeVisible();
+  await expect(page.getByTestId('failure-delete-server')).toBeVisible();
+  await page.getByTestId('failure-change').click();
+  await expect(page.getByTestId('answers-again')).toBeVisible();
+  await page.getByTestId('ai-anthropic-key').fill(KEY_B);
+  await page.getByTestId('answers-resend').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(0);
+  expect(m.requests('POST', '/setup/retry')).toHaveLength(1);
+  const posted = m.requests('POST', '/setup/answers');
+  expect(posted).toHaveLength(1);
+  expect(posted[0].host).toBe(`${m.label()}.sslip.io`);
+  expect(posted[0].body).toContain(`ANTHROPIC_API_KEY="${KEY_B}"`);
+  expect(posted[0].body).not.toContain('SETUP_PAGE_ORIGIN');
+  for (const r of m.log) if (r !== posted[0]) expect(r.url + JSON.stringify(r.headers) + r.body).not.toContain(KEY_B);
+});
+
+// Deleting a server ends its setup: nothing spins any more, and "Start again" opens the first step.
+test('after Delete server nothing spins and Start again opens the first step', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await hetznerCreated(page, mocks, { statuses: ['abort'] });
+  await page.clock.fastForward('21:00');
+  await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'unanswered', { timeout: 30_000 });
   await page.getByTestId('failure-delete-server').click();
   await page.getByRole('button', { name: 'Delete ' + m.created().name }).click();
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
+  await expect(page.locator('.progress-steps li[data-state="running"]')).toHaveCount(0);
+  await expect(page.getByTestId('progress-step-waiting')).toHaveAttribute('data-state', 'stopped');
+  const spinning = await page.locator('.progress-steps li').evaluateAll((lis) => lis.filter((li) => getComputedStyle(li, '::before').animationName !== 'none').length);
+  expect(spinning).toBe(0);
   await page.getByTestId('progress-start-again').click();
   await expect(page.getByTestId('ai-choice-anthropic-key')).toBeVisible();
   await expect(page.getByTestId('failure')).toHaveCount(0);
@@ -560,7 +600,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('ai-choice-claude-subscription').click();
   // the optional key says what it is for; the import runs on the subscription: its share is offered
   await page.getByTestId('ai-openai-optional').locator('summary').click();
-  await expect(page.getByText('Lets the assistant save what you tell it to your memory as you chat.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Not needed: your subscription also remembers what you tell Suslik in chat.', { exact: false })).toBeVisible();
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);
