@@ -866,7 +866,8 @@ def _sandbox_run(cid: str, defn: dict, env: Env, line: bytes, status_path: str) 
     name = f"cx-run-{cid}-{run_no}"
     container, timed_out, code, requests, state_info = None, False, None, [], {}
     try:
-        control.grant(token, defn.get("domains", []), GRANT_TTL_S)
+        if defn.get("domains"):                 # an add-on that names no host gets no grant at all: it reaches nothing
+            control.grant(token, defn["domains"], GRANT_TTL_S)
         container = docker.create(name, body)
         timed_out, code = docker.run_to_end(container, line, time.monotonic() + TIMEOUT_S)
     except (RuntimeError, OSError) as e:
@@ -1035,14 +1036,11 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
             body = spec(cid, body_defn, int(time.time() * 1000), paths, token=token, proof=True)
             container, timed_out, code = None, False, None
             try:
-                control.grant(token, [], GRANT_TTL_S)
                 container = docker.create(f"cx-run-{cid}-{int(time.time() * 1000)}", body)
                 timed_out, code = docker.run_to_end(container, b"\n", time.monotonic() + TIMEOUT_S)
             finally:
                 with contextlib.suppress(OSError, RuntimeError):
                     docker.remove(container) if container else None
-                with contextlib.suppress(OSError, RuntimeError):
-                    control.revoke(token)
             got = out.read_json(Path(base) / "out" / "proof.json", {})
             if timed_out or code != 0 or not got:
                 result["tests"]["failure"] = "The tests did not finish (they took longer than ten minutes, or stopped)."

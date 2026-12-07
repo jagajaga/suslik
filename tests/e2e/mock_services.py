@@ -107,17 +107,21 @@ def slack(method: str, params: dict, auth: str) -> dict:
 
 
 def addon_turn(params: dict):
-    """The scripted turn of the add-ons e2e: (tool call, None), (None, text) or None for every other request."""
+    """The scripted turn of the add-ons e2e: (tool call, None), (None, text) or None for every other request. The call
+    is made once per asking: when anything after the owner's message is the assistant's call or a tool's result, the
+    turn ends with ADDON_DONE."""
     msgs = [m for m in params.get("messages", []) if isinstance(m, dict)]
-    users = [m for m in msgs if m.get("role") == "user"]
-    said = json.dumps(users[-1:])
-    if not any(ADDON_CUE in json.dumps(m) for m in users[-3:]):
+    asked = [i for i, m in enumerate(msgs) if m.get("role") == "user" and ADDON_CUE in json.dumps(m)]
+    if not asked:
         return None
-    if msgs and msgs[-1].get("role") == "tool":
+    later = msgs[asked[-1] + 1:]
+    if any(m.get("role") == "tool" or m.get("tool_calls") for m in later):
         return None, ADDON_DONE
+    if later:                        # the owner's message is not the newest one: some other turn
+        return None
     tools = [t.get("function", {}).get("name") for t in params.get("tools") or [] if isinstance(t, dict)]
     name = next((n for n in tools if n == "exec"), None) or next((n for n in tools if n and "exec" in n), None)
-    if not name or ADDON_CUE not in said:
+    if not name:
         return None
     cmd = (f"python3 /home/node/.openclaw/skills/addons/addons.py propose --dir {ADDON_DIR} "
            "--note 'You asked me to back up the text of your Slack every day.'")
@@ -232,6 +236,9 @@ class Handler(BaseHTTPRequestHandler):
             CALLS.append({"kind": "llm", "method": "chat.completions", "params": {
                 "model": params.get("model"), "stream": bool(params.get("stream")),
                 "tools": len(params.get("tools") or []), "last_user": json.dumps(last)[:400],
+                "roles": [m.get("role") for m in params.get("messages", []) if isinstance(m, dict)][-6:],
+                "tool_result": next((str(m.get("content"))[:300] for m in reversed(params.get("messages", []))
+                                     if isinstance(m, dict) and m.get("role") == "tool"), ""),
                 **({"addon": "tool" if turn[0] else "done"} if turn else {})}})
             base = {"id": "chatcmpl-e2e", "created": int(time.time()), "model": params.get("model") or "e2e-model"}
             usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}

@@ -673,8 +673,8 @@ class Registry:
         return os.path.isfile(os.path.join(self.base(cid), "sealed", f"{name}.bin"))
 
     def signed_in(self, cid: str, defn: dict) -> bool:
-        if not defn.get("auth"):
-            return True                  # an add-on that takes no key (the only description without auth that runs)
+        if addons.is_addon(defn) and not defn.get("auth"):
+            return True                  # an add-on that takes no key
         for a in defn.get("auth", []):
             kind = a["kind"]
             if kind == "none":

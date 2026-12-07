@@ -242,7 +242,7 @@ def test_a_proposal_is_proven_in_its_own_sandbox_with_no_network(parts):
     name, body = parts.docker.created[0]
     assert body["Labels"][orch.CONNECTOR_LABEL] == "proof-" + got["id"]
     assert "--proof" in body["Cmd"] and parts.docker.secrets[0] == b"\n"
-    assert parts.control.calls[0] == ("grant", [])
+    assert not any(c[0] == "grant" for c in parts.control.calls)     # no grant at all: it reaches nothing
     assert not (parts.root / ("proof-" + got["id"])).exists()           # its place is gone afterwards
     assert not (parts.root / "my-slack-backup").exists()               # nothing installed by a proof
 
@@ -337,6 +337,7 @@ def test_slack_backup_runs_end_to_end_and_is_incremental(parts):
     assert set(parts.slack.called) <= set(addons.SLACK_METHODS)
     body = parts.docker.created[-1][1]
     assert any(b.endswith(":/in:ro") for b in body["HostConfig"]["Binds"]) and parts.docker.secrets[-1] == b"\n"
+    assert not any(c[0] == "grant" for c in parts.control.calls)     # it names no host: no egress grant at all
     # nothing new: the next run hands over only the days with something new
     parts.slack.history["C1"].append({"ts": f"{float(parts.slack.history['C1'][-1]['ts']) + 60:.6f}", "user": "U1",
                                       "text": "One more."})
