@@ -77,7 +77,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,7 +281,7 @@ jobs:
           # The CI box's daemon is shared: a name of this job, a free port of the host's choosing.
           name="scratch-memgraph-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}"
           echo "MEMGRAPH=$name" >> "$GITHUB_ENV"
-          docker run -d --name "$name" -p 127.0.0.1::7687 \
+          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name" -p 127.0.0.1::7687 \
             -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
             "$IMAGE" --telemetry-enabled=false --storage-properties-on-edges=true
           echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp | head -1)" >> "$GITHUB_ENV"
@@ -464,7 +464,8 @@ jobs:
           build-args: ${{ matrix.image.build_args }}
           platforms: linux/amd64
           load: true
-          tags: scan/${{ matrix.image.name }}:ci
+          tags: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: suslik.ci=${{ github.run_id }}
           provenance: false
           # read the cache images.yml writes on main; a pull request writes none (it would only
           # push main's layers out of the repository's cache)
@@ -472,7 +473,12 @@ jobs:
       - name: Scan with Trivy
         env:
           BASE: ${{ matrix.image.base }}
+          SCAN_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      - name: Remove this run's scan image
+        if: always()
+        timeout-minutes: 2
+        run: scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
   verdict:

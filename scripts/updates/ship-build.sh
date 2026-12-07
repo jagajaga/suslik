@@ -17,7 +17,13 @@ set -euo pipefail
 MEMORY=48g
 CPUS=16
 CPU_SHARES=256
-BUILDER="suslik-ship-$(printf '%s\n' "$MEMORY" "$CPUS" "$CPU_SHARES" | sha256sum | cut -c1-8)"
+# The builder's layer cache is what makes the next ship fast; BuildKit's garbage collection keeps it under
+# KEEP_MB (it grew without bound before: 10 GB and more on the build server, whose disk filled on 7 Dec).
+KEEP_MB=20000
+BUILDKITD_CONFIG="[worker.oci]
+  gc = true
+  gckeepstorage = $KEEP_MB"
+BUILDER="suslik-ship-$(printf '%s\n' "$MEMORY" "$CPUS" "$CPU_SHARES" "$BUILDKITD_CONFIG" | sha256sum | cut -c1-8)"
 
 die() { echo "ship-build: $*" >&2; exit "${2:-1}"; }
 
@@ -75,8 +81,10 @@ for name, svc in sorted(json.load(sys.stdin).get("services", {}).items()):
   [ -n "$services" ] || die "no service to build"
   echo "build: $(printf '%s\n' "$services" | awk '{print $1}' | tr '\n' ' ')" >&2
 
+  local config="$scratch/buildkitd.toml"
+  printf '%s\n' "$BUILDKITD_CONFIG" > "$config"
   docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" \
-    --driver docker-container --bootstrap \
+    --driver docker-container --bootstrap --buildkitd-config "$config" \
     --driver-opt "memory=$MEMORY,memory-swap=$MEMORY,cpu-period=100000,cpu-quota=$((CPUS * 100000)),cpu-shares=$CPU_SHARES,default-load=true" \
     >/dev/null
   capped "$tree/scripts/stack" --profile jobs build --builder "$BUILDER" $(printf '%s\n' "$services" | awk '{print $1}') >&2

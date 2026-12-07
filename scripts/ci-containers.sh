@@ -67,7 +67,7 @@ remove_until_gone() {   # kind name deadline(epoch seconds)
       return 1
     fi
     if [ "$kind" = container ]; then
-      out="$(dk rm -f "$name")" || echo "docker rm -f $name: $out (trying again)"
+      out="$(dk rm -f -v "$name")" || echo "docker rm -f -v $name: $out (trying again)"
     else
       out="$(dk volume rm "$name")" || echo "docker volume rm $name: $out (trying again)"
     fi

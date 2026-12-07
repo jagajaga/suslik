@@ -216,7 +216,7 @@ jobs:
           ( umask 077; rm -f "$wsfile"; node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex') + '\n')" > "$wsfile" )
           chmod 600 "$wsfile"
           [ "$(stat -c %a "$wsfile")" = 600 ] && [ "$(wc -c < "$wsfile")" -ge 65 ] || { echo "::error::the server's secret path file is not 0600 or too short"; exit 1; }
-          docker run -d --rm --init --ipc=host --memory=4g --name "$name" \
+          docker run -d --rm --init --ipc=host --memory=4g --label "suslik.ci=$GITHUB_RUN_ID" --name "$name" \
             --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/node_modules:/pw/node_modules:ro" \
             -v "$PWD/bin/browser-server.mjs:/pw/browser-server.mjs:ro" -v "$wsfile:/run/ws-path:ro" -p 127.0.0.1::3000 \
             "$PLAYWRIGHT_IMAGE" node /pw/browser-server.mjs >/dev/null

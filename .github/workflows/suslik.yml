@@ -56,14 +56,20 @@ jobs:
       - name: Remove the scratch files
         if: always()
         run: scripts/ci-tmpfs.sh remove
+      # Tagged by this run and labelled (suslik.ci), and removed at the end, however the job ends: a fixed tag left
+      # every earlier build's image behind, nameless, on the build server's disk.
       - name: Container image builds
-        run: docker build -t suslik-gateway:ci suslik
+        run: docker build --label "suslik.ci=$GITHUB_RUN_ID" -t "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" suslik
       - name: The image has the OS's keyboard layouts (keyboard.js, wrong-layout search)
         run: |
-          docker run --rm suslik-gateway:ci node --input-type=module -e "
+          docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" node --input-type=module -e "
             import { keyboardSwap, compileKeymap } from '/app/src/keyboard.js';
             const got = keyboardSwap(['us', 'ru'], { compile: compileKeymap, log: (m) => { throw new Error(m); } })('ghbdtn');
             if (got[0] !== '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442') throw new Error('ghbdtn read as ' + JSON.stringify(got));"
+      - name: Remove this run's gateway image
+        if: always()
+        timeout-minutes: 2
+        run: scripts/ci-images.sh remove "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   meetings:
     name: meetings service (python 3.12, its own requirements)
