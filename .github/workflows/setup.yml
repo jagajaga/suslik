@@ -105,8 +105,9 @@ jobs:
     needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28)
-    timeout-minutes: 45
+    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28); plus up to
+    # 90 min waiting for the box's browsers slot (the harness below)
+    timeout-minutes: 140
     steps:
       # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
       # workspace, which actions/checkout cannot delete; every job of this repository on the box
@@ -171,6 +172,12 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
+      # The harness draws the same page in Chromium on software GL, four scenarios at once: it takes the browsers
+      # job's slot (scripts/ci-slot.sh), so the box draws one such workload at a time. Beside three browser suites
+      # its screenshots ran out of their 30 s and its clicks out of their 5 s (2026-12-07).
+      - name: Wait for the box's browsers slot (one suite at a time)
+        timeout-minutes: 92
+        run: scripts/ci-slot.sh take setup-browsers 1 5400 900 >> "$GITHUB_ENV"
       - name: The e2e harness drives a pre-release and a release build of this page
         timeout-minutes: 8
         env:
@@ -192,18 +199,28 @@ jobs:
             --setup-url https://github.com/jagajaga/suslik/releases/download/v0.0.0/setup.sh --out "$rel/index.html"
           node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,cloud-failure,linux-key-refused \
             --page-dir "$rel" --summary "$RUNNER_TEMP/harness-release-summary.json"
+      - name: Give the browsers slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
   # Playwright against the built page (setup/e2e, with its own package.json), in the three engines. It needs
   # only the gate's module (the page job's checks are its own), so it starts with the page job. One job: the
   # motion screenshots take the box's CPU (software GL), and split across jobs they starved each other into
   # timeouts (scripts/ci-browsers.sh runs them alone first, then the other browsers).
+  # One such job at a time on the box, whichever run it belongs to (scripts/ci-slot.sh): on 2026-12-07 three ran at
+  # once (main and two pull requests), 5 to 6 cores each, most of the box's load of 130 to 145, and every one of
+  # them timed out its 1920 px screenshots. Alone, on the 8 cores it was first given here, the 1920 px pictures of
+  # the longest screens still took their full 2 minutes (#20); on 4 idle cores of a laptop half the tests did. Its
+  # container runs in the runners' own slice (ghr-browsers.slice, inside ghr.slice, so the box's other tenants keep
+  # their priority over it), on at most 12 cores.
   browsers:
     name: browsers (chromium, firefox, webkit; screenshots)
     needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28)
-    timeout-minutes: 45
+    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28), over 40 on
+    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot
+    timeout-minutes: 160
     defaults:
       run:
         working-directory: setup/e2e
@@ -233,10 +250,18 @@ jobs:
       # official image of the same Playwright version, pinned by digest. The box's Docker daemon is
       # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
       - run: npm ci
+      # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
+      # ended by the runner, and with them the hold); at most 70 min, past which the suite has timed out.
+      - name: Wait for the box's browsers slot (one suite at a time)
+        working-directory: .
+        timeout-minutes: 92
+        run: scripts/ci-slot.sh take setup-browsers 1 5400 4200 >> "$GITHUB_ENV"
       - name: npx playwright test (in the Playwright image)
         working-directory: .
+        timeout-minutes: 60
         run: |
           docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --cgroup-parent ghr-browsers.slice --cpus 12 \
             -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
             "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
       # A cancelled or timed-out run kills the docker client, not the container: --rm removes it
@@ -246,6 +271,10 @@ jobs:
         working-directory: .
         timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Give the browsers slot back
+        if: always()
+        working-directory: .
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
       - name: Upload the screenshots (and their contrast-stretched copies)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
