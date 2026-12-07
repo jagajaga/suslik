@@ -46,6 +46,10 @@ class _Session:
 
     def run(self, q, **p):
         self.db.queries.append((q, p))
+        if "count(DISTINCT e) AS n" in q:
+            return _Result([{"n": self.db.plans}])
+        if "count(e) AS n" in q and "invalid_at <= $now" in q:
+            return _Result([{"n": self.db.ended}])
         if "count(e) AS n" in q:
             return _Result([{"n": self.db.total}])
         if "RETURN e.uuid AS uuid" in q:
@@ -68,6 +72,7 @@ class _Session:
 class _Db:
     def __init__(self, rows=(), total=0, edges=None):
         self.rows, self.total, self.edges, self.queries = list(rows), total, dict(edges or {}), []
+        self.ended, self.plans = 39, 7
 
     def session(self):
         return _Session(self)
@@ -99,23 +104,32 @@ def _row(uuid, valid, invalid=None, fact="Blake rents the boat"):
 
 
 def test_a_wrong_date_says_which_problem_and_offers_fix_remove_keep(graphs):
-    g, db = graphs([_row(FACT, "2026-12-01T00:00:00Z", "2026-03-01T00:00:00Z"),
-                    _row("1c2d3e4f-0000-4000-8000-000000000001", "2029-03-15T00:00:00Z")], total=34)
-    a, b = g._dates()
-    assert a["subject"]["problem"] == "ends_before_start" and b["subject"]["problem"] == "far_future"
-    assert (a["subject"]["validAt"], a["subject"]["invalidAt"]) == ("2026-12-01", "2026-03-01")
+    g, db = graphs([_row(FACT, "2026-12-01T00:00:00Z", "2026-11-03T00:00:00Z")], total=3)
+    [a] = g._dates()
+    assert a["subject"]["problem"] == "ends_before_start"
+    assert (a["subject"]["validAt"], a["subject"]["invalidAt"]) == ("2026-12-01", "2026-11-03")
     assert [x["kind"] for x in a["actions"]] == ["fix_date", "remove", "fine", "ask"]
     fix = a["actions"][0]
     assert fix == {"kind": "fix_date", "label": "Fix date", "available": True, "method": "POST",
                    "path": f"/api/v1/graphs/facts/{FACT}/date", "body": {"date": "2026-12-01"}, "input": "date"}
     assert a["actions"][2]["label"] == "Keep as is"
-    # facts he kept are never asked about again, and the count is exact (not the list's length)
-    assert all("coalesce(e.date_ok, false) = false" in q for q, _ in db.queries)
-    assert g._totals["bad_date"] == 34
+    assert g._totals["bad_date"] == 3
+
+
+def test_only_a_recent_contradiction_is_asked_about(graphs):
+    """A plan dated ahead is not an error, and an old fact that ends before it starts is history already (it has an
+    end): only a contradiction of the last 60 days, not kept as it is, is listed and counted."""
+    g, db = graphs([], total=0)
+    g._dates()
+    for q, p in db.queries:
+        assert "e.invalid_at < e.valid_at" in q and "e.valid_at >= $recent" in q, q
+        assert "$far" not in q and "coalesce(e.date_ok, false) = false" in q
+        assert p["recent"] == NOW - GA.timedelta(days=60)
+    assert GA.REVIEW_DAYS == 60
 
 
 def test_issues_report_the_exact_count_past_the_list(graphs, monkeypatch):
-    g, _ = graphs([_row(FACT, "2029-03-15T00:00:00Z")], total=180)
+    g, _ = graphs([_row(FACT, "2026-12-01T00:00:00Z", "2026-11-03T00:00:00Z")], total=180)
     monkeypatch.setattr(GA.Graphs, "_issues", lambda self: self._dates())
     monkeypatch.setattr(GA.Graphs, "_not_people", lambda self: frozenset())
     out = g.issues("bad_date")
@@ -123,7 +137,7 @@ def test_issues_report_the_exact_count_past_the_list(graphs, monkeypatch):
 
 
 def test_a_fact_without_an_id_can_only_be_asked_about(graphs):
-    g, _ = graphs([_row(None, "2029-03-15T00:00:00Z")], total=1)
+    g, _ = graphs([_row(None, "2026-12-01T00:00:00Z", "2026-11-03T00:00:00Z")], total=1)
     [a] = g._dates()
     assert [x["kind"] for x in a["actions"]] == ["ask"]
 
@@ -179,3 +193,15 @@ def test_bad_requests_change_nothing(graphs, uuid, action, body, status):
 
 def test_parse_fact_day_allows_a_plan_two_years_ahead():
     assert GA.parse_fact_day("2028-12-01", date(2026, 12, 7)) == date(2028, 12, 1)
+
+
+def test_history_counts_what_ended_and_the_plans_whose_day_passed(graphs):
+    g, db = graphs()
+    with db.session() as s:
+        h = g._history(s, NOW)
+    assert h == {"ended": 39, "pastPlans": 7}
+    plans = next(q for q, _ in db.queries if "count(DISTINCT e)" in q)
+    # still current, dated more than a day after it was first said, its day gone: never one he kept as it is
+    for part in ("e.invalid_at IS NULL", "e.valid_at < $now", "x.valid_at", "said + duration({day: 1})",
+                 "coalesce(e.date_ok, false) = false"):
+        assert part in plans, part
