@@ -609,6 +609,28 @@ test('a refused key on a cloud server: new answers go to the same server, after 
   assert.deepEqual(v.calls, ['answers', 'answers']);
 });
 
+// The refused key's panel says it in a plain sentence; its log line ("checking the Anthropic API key: HTTP 401")
+// waits under a closed "Details". Any other failure shows its log tail at once.
+test('a refused key keeps its log line under a closed Details; other failures show the log', () => {
+  const v = failedView({ mode: 'cloud' });
+  v.failedSt();
+  const ids = v.ids();
+  const details = ids['failure-details'];
+  assert.ok(details);
+  assert.equal(details.tag, 'details');
+  assert.equal(details.attrs.open, undefined);
+  assert.equal(details.children[0].tag, 'summary');
+  assert.equal(details.children[0].children[0].textContent, 'Details');
+  let inside = false;
+  details.walk((e) => { if (e.attrs['data-testid'] === 'failure-log') inside = true; });
+  assert.ok(inside);
+  const plain = fakeView('cloud');
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  plain.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'compose up failed', log_tail: 'x' }, action: null, done: false, result: null }) });
+  assert.equal(plain.ids()['failure-details'], undefined);
+  assert.ok(plain.ids()['failure-log']);
+});
+
 test('answersChanged does nothing on Linux, where a fresh gate carries the new answers', () => {
   const v = failedView();
   v.failedSt();

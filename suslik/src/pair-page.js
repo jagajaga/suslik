@@ -15,7 +15,7 @@ export const ANDROID_PACKAGE = 'me.jagajaga.suslik';
 /** The release certificate's SHA-256, a public value: jagajaga/suslik-android `.github/release-cert.sha256`. */
 export const ANDROID_CERT_SHA256 = '91:D0:30:23:2D:27:CF:CB:7F:C0:9A:59:CF:5A:2A:6E:9C:5C:5D:77:17:52:79:C7:1E:D5:F0:4E:C2:10:BD:E6';
 export const APK_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
-export const MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.zip';
+export const MAC_URL = 'https://github.com/jagajaga/suslik-mac/releases/latest/download/Suslik.dmg';
 /** The iPhone app's TestFlight public link (setup/src/done.js and the landing page hold the same); '' shows the invite text. */
 export const TESTFLIGHT_URL = 'https://testflight.apple.com/join/ABY4YEQX';
 /** Shown instead of the TestFlight button while there is no public link. */

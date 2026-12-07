@@ -165,6 +165,10 @@ test('cloud key refused: enter a new key, the same server goes on', async ({ pag
   });
   await expect(page.getByTestId('failure')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(refused.message)).toBeVisible();
+  // the plain sentence is enough: the log line waits under a closed "Details"
+  await expect(page.getByTestId('failure-log')).toBeHidden();
+  await page.getByTestId('failure-details').locator('summary').click();
+  await expect(page.getByTestId('failure-log')).toHaveText(refused.log_tail);
   await expect(page.getByTestId('failure-retry')).toHaveCount(0);
   await expect(page.getByText('This server stays: enter the key again, or another one, and send it. Or delete the server and start over.')).toBeVisible();
   await expect(page.getByTestId('failure-delete-server')).toBeVisible();

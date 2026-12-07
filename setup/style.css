@@ -136,6 +136,9 @@ code { font-family: var(--font-mono); }
 .progress-steps small { margin-left: auto; font-size: 0.85rem; font-weight: 400; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .failure { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border: 1px solid var(--warn-edge); border-radius: var(--radius-small); background: var(--warn-soft-fill); }
 .failure > p:first-of-type { color: var(--ink); }
+/* The refused key's log, closed under "Details" (progress.js): the panel's own edge ends it, no second rule. */
+.failure > .disclosure:last-child { border-bottom: 0; }
+.failure > .disclosure > .disclosure-body { padding-bottom: 0.25rem; }
 .chip { align-self: flex-start; font-size: 0.85rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: var(--radius-chip); color: var(--warn-ink); background: var(--warn-fill); }
 .log { max-height: 14rem; }
 /* A log scrolled away from its top fades out at the top edge: the cut line reads as "more above". */

@@ -191,6 +191,7 @@ test('the Mac app is the disk image the landing page links, and every app link i
   assert.ok(site.includes(`href="${DONE_MAC_URL}"`), 'site/build.mjs links ' + DONE_MAC_URL);
   assert.ok(site.includes(`href="${DONE_ANDROID_URL}"`));
   assert.equal(MAC_DOWNLOAD_URL, DONE_MAC_URL);
+  assert.equal(pairConst('MAC_URL'), DONE_MAC_URL, 'the pairing page offers the same Mac file');
   for (const url of [DONE_MAC_URL, DONE_ANDROID_URL, DONE_IPHONE_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, ...Object.values(DONE_TOKEN_CONSOLES)]) {
     assert.equal(safeLink(url), url, url);
   }

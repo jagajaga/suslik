@@ -426,6 +426,8 @@ function progressTag(doc, tag) {
     case 'label': return doc.createElement('label');
     case 'textarea': return doc.createElement('textarea');
     case 'ol': return doc.createElement('ol');
+    case 'details': return doc.createElement('details');
+    case 'summary': return doc.createElement('summary');
     default: return doc.createElement('div');
   }
 }
@@ -681,7 +683,18 @@ export function renderProgress(model, deps) {
         box.append(chip);
       }
       box.append(progressEl(doc, 'p', f.message));
-      if (f.logTail) box.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
+      // A failure the person fixes with new answers (a refused key) says it in its sentence: the log line
+      // ("checking the Anthropic API key: HTTP 401") adds nothing for her, so it waits under a closed
+      // "Details" (ui.js disclosure's look), under the buttons. Any other failure shows its log tail at once.
+      let details = null;
+      if (f.logTail && f.answers) {
+        details = progressEl(doc, 'details', null, 'failure-details', 'disclosure');
+        const summary = progressEl(doc, 'summary');
+        summary.append(progressEl(doc, 'span', 'Details', null, 'disclosure-title'));
+        const inner = progressEl(doc, 'div', null, null, 'disclosure-body');
+        inner.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
+        details.append(summary, inner);
+      } else if (f.logTail) box.append(log = progressEl(doc, 'pre', f.logTail, 'failure-log', 'log'));
       if (f.serverName) box.append(progressEl(doc, 'p', 'Server: ' + f.serverName));
       const link = consoleLink(f.consoleUrl);
       if (link) {
@@ -712,6 +725,7 @@ export function renderProgress(model, deps) {
         buttons.push(deps.ui.button('Keep it', () => { confirming = false; feed({ type: 'keep' }); }, { kind: 'quiet' }));
       }
       if (buttons.length) box.append(progressActions(doc, buttons));
+      if (details) box.append(details);           // last: what to do comes first
       kids.push(box);
     }
     if (e) {
