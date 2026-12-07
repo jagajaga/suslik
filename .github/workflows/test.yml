@@ -192,7 +192,8 @@ jobs:
         working-directory: tests/setup-e2e
         run: npm ci
       - name: Restore the Playwright browser cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-restore-the-playwright-browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
@@ -208,6 +209,12 @@ jobs:
           E2E_REQUIRE_BROWSER: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: scripts/dev setup-e2e unit
+      - name: Save the Playwright browser cache (main only; pull requests read main's)
+        if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
 
   # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); both Pythons when code
   # changed, the newest only when the change is docs, suslik/ or the Go tools.
