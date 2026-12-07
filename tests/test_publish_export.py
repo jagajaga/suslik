@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The public tree: what scripts/publish-export.sh keeps, drops and refuses
 (config/publish-exclude.txt, docs/PUBLISH_CHECKLIST.md), and its gitleaks scan (.gitleaks.toml)."""
+import hashlib
 import io
 import os
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -53,19 +55,46 @@ def test_what_stays_out(export):
             assert f.readline().startswith("# Invented values"), name
 
 
-# The maintainers keep a private repository beside this one (release checklists, the first host's own
-# files). The public tree says that it exists, never its name; the name is built here so this file passes.
-PRIVATE_REPO = "private" + "-notes"
-# The first host's own LinkedIn sign-in keeper (its credentials, its notifications) lives there too.
+# The maintainers' private repositories are never named in the public tree. The test keeps only the SHA-256 of
+# each name (lower case, with "-" or "_" between its words), so this file does not name them either.
+PRIVATE_REPO_SHA256 = {"e8b409425537b0601c938c11744b5d8c5bd55b5888a07413b462906569b2a8d2"}
+# Scripts that only the first host uses are kept out of the public tree.
 FIRST_HOST_ONLY = ("scripts/linkedin-relogin.sh", "scripts/linkedin_autologin.py", "scripts/linkedin_probe.py")
+NAME = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)+")
+
+
+def _names_a_private_repository(text):
+    for m in NAME.finditer(text.lower()):
+        words = re.split(r"[-_]", m.group(0))
+        for i in range(len(words)):
+            for j in range(i + 2, len(words) + 1):
+                if hashlib.sha256("-".join(words[i:j]).encode()).hexdigest() in PRIVATE_REPO_SHA256:
+                    return True
+    return False
+
+
+def test_the_private_repository_check_finds_a_name_by_its_hash():
+    assert not _names_a_private_repository("suslik-mac and suslik_android are public")
+    word = "".join(chr(c) for c in (112, 114, 105, 118, 97, 116, 101))
+    assert _names_a_private_repository(f"see Jagajaga/Suslik_{word.upper()}#3")
 
 
 def test_no_tracked_file_names_the_private_repository():
-    r = subprocess.run(["git", "grep", "-I", "-l", "-i", "-e", PRIVATE_REPO, "-e", PRIVATE_REPO.replace("-", "_")],
-                       cwd=ROOT, capture_output=True, text=True)
-    if r.returncode == 128:
+    r = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
         pytest.skip("not a git checkout")
-    assert r.stdout.split() == [], r.stdout
+    bad = []
+    for name in r.stdout.decode().split("\0"):
+        path = os.path.join(ROOT, name)
+        if not name or not os.path.isfile(path) or os.path.islink(path):
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        if b"\0" in data[:8192]:
+            continue
+        if _names_a_private_repository(name + "\n" + data.decode("utf-8", "replace")):
+            bad.append(name)
+    assert bad == []
 
 
 def test_the_first_hosts_own_scripts_are_not_tracked():
