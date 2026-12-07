@@ -31,6 +31,10 @@ theorems=(
   mode_fixed
   at_most_one_create
   create_sets_flag
+  post_is_create
+  backup_targets_own
+  backup_ids_from_provider
+  ssh_key_json_safe
   stepBytes_requests
   cloud_init_note_local
   output_roundtrip

@@ -1097,6 +1097,97 @@
               "type": "null"
             }
           ]
+        },
+        "destination": {
+          "description": "Where backups go (scripts/backup_dest.py describe): null when nowhere (backups are off), disk: a folder on the server's own disk, remote: a place set up on the command line, storagebox: a Hetzner Storage Box the setup page made (sftp), s3: a bucket (host is a bare host name).",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "disk"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "remote"
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "description": "What the server can tell of a place made by hand, e.g. Dropbox or An SFTP server (host); absent when nothing."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "host"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "storagebox"
+                },
+                "host": {
+                  "type": "string",
+                  "pattern": "^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "provider",
+                "host",
+                "bucket"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "s3"
+                },
+                "provider": {
+                  "enum": [
+                    "hetzner",
+                    "digitalocean",
+                    "aws",
+                    "other"
+                  ]
+                },
+                "host": {
+                  "type": "string",
+                  "pattern": "^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+                },
+                "bucket": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+                }
+              }
+            }
+          ]
+        },
+        "canChangeDestination": {
+          "type": "boolean",
+          "description": "The server takes the signed change backup.destination (Change where backups go)."
         }
       }
     },

@@ -89,3 +89,21 @@ description = "a connector definition fixture whose URL names a refused port (te
 condition = "AND"
 paths = ['''(^|/)tests/fixtures/connectors/invalid/port\.json$''']
 regexes = ['''^8443/v1/forecast$''']
+
+[[allowlists]]
+description = "invented S3 secret key in the backup-destination tests"
+condition = "AND"
+paths = ['''(^|/)(setup/e2e/(visual|flow)\.spec\.mjs|setup/test/backups\.test\.mjs|suslik/test/backup-page\.test\.js|tests/test_backup_(dest|page)\.py)$''']
+regexes = ['''^invented/secret\+0123456789abcdef$''']
+
+[[allowlists]]
+description = "invented Spaces secret key in setup/test/backup-auto.test.mjs"
+condition = "AND"
+paths = ['''(^|/)setup/test/backup-auto\.test\.mjs$''']
+regexes = ['''^invented/secret\+0123456789$''']
+
+[[allowlists]]
+description = "invented Storage Box password in setup/test/api.test.mjs"
+condition = "AND"
+paths = ['''(^|/)setup/test/api\.test\.mjs$''']
+regexes = ['''^Abcdefghij1-Abcdefghij1-$''']

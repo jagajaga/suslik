@@ -1954,3 +1954,43 @@ def test_another_phones_google_sign_in_from_the_apps_mints_that_accounts_token(h
     with pytest.raises(C.Refused) as e:
         conn.start_login("whatsapp", {"number": "15550100100"})
     assert e.value.code == "no_phone"
+
+
+# ── Change where backups go: after the place passed its check (scripts/backup_page.py), in the background ─────────
+
+def place_world(tmp_path, modules="suslik"):
+    host = FakeHost(settings={"DATA_DIR": str(tmp_path / "data"), "MODULES": modules})
+    conn = C.Connector(host, state_dir=str(tmp_path / "state"), log=[].append)
+    os.makedirs(conn.more.base, exist_ok=True)
+    return conn, host
+
+
+def test_a_new_place_switches_backups_on_makes_the_repository_and_runs_the_first_backup(tmp_path):
+    conn, host = place_world(tmp_path)
+    conn.backup_destination("suslik-s3:b-1")
+    assert host.settings()["BACKUP_REMOTE"] == "suslik-s3:b-1"
+    wait_for(lambda: conn.manual_running() is None)
+    assert "backup" in host.settings()["MODULES"].split(",") and ["backup"] in host.fetched
+    execs = [a for a in host.ran if a[:3] == ["docker", "exec", "bot-scheduler-1"]]
+    tail = [a[a.index("sh") + 4:] for a in execs if "sh" in a]
+    assert tail == [["python3", "scripts/backup.py", "init"],
+                    ["python3", "stack/scheduler/scheduler.py", "--once", "bot-backup"]]
+    restart = next(i for i, a in enumerate(host.ran) if a[:2] == ["docker", "restart"])
+    assert restart < host.ran.index(execs[0])        # the scheduler knows the module before its job runs
+
+
+def test_a_new_place_on_a_server_with_backups_on_only_makes_the_repository_and_runs(tmp_path):
+    conn, host = place_world(tmp_path, "suslik,backup")
+    conn.backup_destination("suslik-s3:b-2")
+    wait_for(lambda: conn.manual_running() is None)
+    assert not host.fetched and not any(a[:2] == ["docker", "restart"] for a in host.ran)
+
+
+def test_a_repository_that_cannot_be_made_is_recorded_as_a_failed_backup(tmp_path):
+    conn, host = place_world(tmp_path, "suslik,backup")
+    host.answers["exec"] = (1, "")
+    conn.backup_destination("suslik-s3:b-3")
+    wait_for(lambda: conn.manual_running() is None)
+    st = json.load(open(os.path.join(conn.more.base, "backup-status.json")))
+    assert st["last_backup_result"] == "failed" and "could not create the repository" in st["last_backup_error"]
+    assert not any("--once" in a for a in host.ran)

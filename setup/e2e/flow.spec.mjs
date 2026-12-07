@@ -3,7 +3,7 @@
 // Every test also checks that each request the page made went to an allowed host.
 import { execFileSync } from 'node:child_process';
 import { expect, test as base } from '@playwright/test';
-import { DEFAULT_PAGE_ORIGIN, PROVIDER_HOSTS, doneStatus, mockAll, namePrefixOf, readCloudConfig, setupCodeOf, status } from './mock/providers.mjs';
+import { BACKUP_SSH_KEY, DEFAULT_PAGE_ORIGIN, PROVIDER_HOSTS, doneStatus, mockAll, namePrefixOf, readCloudConfig, setupCodeOf, status } from './mock/providers.mjs';
 
 const HZ_TOKEN = 'hz-example-token-0001';
 const DO_TOKEN = 'dop_v1_example0001';
@@ -16,7 +16,8 @@ const CODE_RE = /^[A-Z2-7]{52}$/;
 // The new server only under its own name, <prefix>-<dashed ip>, the prefix its cloud-init or setup.sh gave it.
 const allowed = (host, label) => PROVIDER_HOSTS.includes(host) || host === `${label}.sslip.io` || host === `${label}.nip.io`;
 // Each provider's token goes to that provider's API and nowhere else.
-const TOKEN_HOSTS = [[HZ_TOKEN, 'api.hetzner.cloud'], [DO_TOKEN, 'api.digitalocean.com']];
+// (Hetzner's two: its Cloud API and its Storage Box API, where the page makes a box for backups)
+const TOKEN_HOSTS = [[HZ_TOKEN, ['api.hetzner.cloud', 'api.hetzner.com']], [DO_TOKEN, ['api.digitalocean.com']]];
 
 const test = base.extend({
   mocks: async ({ page }, use) => {
@@ -30,7 +31,7 @@ const test = base.extend({
       for (const r of m.log) {
         expect(m.labels().some((l) => allowed(r.host, l)), r.url).toBe(true);
         const all = r.url + JSON.stringify(r.headers) + r.body;
-        for (const [token, host] of TOKEN_HOSTS) if (all.includes(token)) expect(r.host, `${r.url} carries a token of ${host}`).toBe(host);
+        for (const [token, hosts] of TOKEN_HOSTS) if (all.includes(token)) expect(hosts, `${r.url} carries a token of ${hosts[0]}`).toContain(r.host);
       }
     }
   },
@@ -45,6 +46,7 @@ async function fillAi(page, { limit, next = 'step-next' } = {}) {
   await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
   await expect(page.getByTestId('owner-tz')).toHaveValue(TZ);
+  if (next === 'linux-continue') await page.getByTestId('backup-choice-none').click();
   await page.getByTestId(next).click();
 }
 
@@ -57,6 +59,7 @@ async function cloudReady(page, m, provider, token, ai = {}) {
   await page.getByTestId('cloud-token').fill(token);
   await page.getByTestId('cloud-check').click();
   await expect(page.getByTestId('cloud-region')).toBeVisible();
+  if (!ai.backups) await page.getByTestId('backup-choice-none').click();
 }
 
 async function hetznerCreated(page, mocks, opts = {}) {
@@ -373,6 +376,7 @@ test('another provider after a pick still shows the cloud-init', async ({ page, 
   await page.getByTestId('provider-hetzner').click();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByTestId('provider-other').click();
+  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-init-show').click();
   await expect(page.getByTestId('cloud-init')).toContainText('#cloud-config');
   expect(m.log).toHaveLength(0);
@@ -408,6 +412,7 @@ test('delete after a reload, then a new server can be created', async ({ page, m
   await page.getByTestId('path-back').click();
   await page.getByTestId('step-back').click();
   await fillAi(page);
+  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-create').click();
   await expect.poll(() => m.requests('POST', '/v1/servers').length).toBe(2);
 });
@@ -427,6 +432,7 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-check').click();
+  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-create').click();
   await expect(page.getByText('This size is not available in this region right now.')).toBeVisible();
   const first = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
@@ -683,6 +689,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);
+  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-10.sslip.io');
   await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
@@ -703,6 +710,7 @@ test('other provider shows a cloud-init text with the answers', async ({ page, m
   await page.getByTestId('path-cloud').click();
   await fillAi(page);
   await page.getByTestId('provider-other').click();
+  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-init-show').click();
   const text = await page.getByTestId('cloud-init').innerText();
   expect(text.startsWith('#cloud-config\n')).toBe(true);
@@ -772,4 +780,121 @@ test('a reload keeps the step and the answers, never a key', async ({ page, mock
   await page.reload();
   await expect(page.getByTestId('path-cloud')).toBeVisible();
   expect(m.log).toHaveLength(0);
+});
+
+
+// Where backups go: the bucket's keys go only to the new server (POST /setup/keys, when it asks), never to the
+// provider; the done screen says where backups went and how the first one did.
+const S3_ACCESS = 'INVENTEDACCESS01';
+const S3_SECRET = 'invented/secret+0123456789abcdef';
+
+test('hetzner: another S3 bucket\'s keys go only to the new server, and the done screen says backups are on', async ({ page, mocks }) => {
+  const keysSent = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/keys'));
+  const backup = { state: 'on', where: 'Hetzner Object Storage, bucket suslik-backup-abcdefghij', first: 'ok', message: null };
+  const m = await mocks({
+    statuses: (log) => (!keysSent(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
+      : doneStatus('https://203-0-113-7.sslip.io', { backup }, { backup })),
+  });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN, { limit: '50', backups: true });
+  await expect(page.getByTestId('backup-choice-storagebox')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('backup-choice-s3').click();
+  await expect(page.getByTestId('cloud-create')).toBeDisabled();
+  await expect(page.getByTestId('cloud-answers-hint')).toContainText('Choose where backups go');
+  await page.getByTestId('backup-endpoint').fill('https://nbg1.your-objectstorage.com/');
+  await page.getByTestId('backup-bucket').fill('my-backups');
+  await page.getByTestId('backup-access-key').fill(S3_ACCESS);
+  await page.getByTestId('backup-secret-key').fill(S3_SECRET);
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId('done-backup')).toHaveText(/^Backups: on, to Hetzner Object Storage, bucket suslik-backup-abcdefghij\. The first backup worked/);
+  const keys = m.requests('POST', '/setup/keys');
+  expect(keys).toHaveLength(1);
+  expect(keys[0].body).toContain('BACKUP_S3_ENDPOINT="nbg1.your-objectstorage.com"');
+  expect(keys[0].body).toContain('BACKUP_S3_BUCKET="my-backups"');
+  expect(keys[0].body).toContain(`BACKUP_S3_SECRET_KEY="${S3_SECRET}"`);
+  for (const r of m.log) if (r !== keys[0]) expect(r.body ?? '').not.toContain(S3_SECRET);
+  const answers = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
+  expect(answers).toContain('SETUP_KEYS="yes"');
+  expect(answers).not.toContain(S3_SECRET);
+  expect(m.requests('POST', '/v1/storage_boxes')).toHaveLength(0);
+});
+
+test('hetzner: the page makes a Storage Box with the server\'s own key; its password never reaches the server', async ({ page, mocks }) => {
+  const keysSent = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/keys'));
+  const backup = { state: 'on', where: 'a Hetzner Storage Box', first: 'ok', message: null,
+    media: 'Photos and files from your chats are kept in the same Storage Box, encrypted.' };
+  const m = await mocks({
+    statuses: (log) => (!keysSent(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
+      : doneStatus('https://203-0-113-7.sslip.io', { backup }, { backup })),
+  });
+  await cloudReady(page, m, 'hetzner', HZ_TOKEN, { limit: '50', backups: true });
+  await expect(page.getByTestId('backup-choice-storagebox')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('About €3.20 a month', { exact: false })).toBeVisible();
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('done-backup')).toHaveText(/^Backups: on, to a Hetzner Storage Box\. The first backup worked/);
+  await expect(page.getByTestId('done-media')).toHaveText(/same Storage Box/);
+  const made = m.requests('POST', '/v1/storage_boxes');
+  expect(made).toHaveLength(1);
+  const body = JSON.parse(made[0].body);
+  expect(body).toMatchObject({ storage_box_type: 'bx11', location: 'fsn1', ssh_keys: [BACKUP_SSH_KEY],
+    access_settings: { ssh_enabled: true, reachable_externally: true, samba_enabled: false, webdav_enabled: false } });
+  expect(body.password).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])(?=.*[-]).{12,128}$/);
+  expect(made[0].host).toBe('api.hetzner.com');
+  // the box's password goes to Hetzner's box API alone; the server gets the box's address, user and nothing else
+  for (const r of m.log) if (r !== made[0]) expect(r.body ?? '').not.toContain(body.password);
+  const keys = m.requests('POST', '/setup/keys');
+  expect(keys).toHaveLength(1);
+  expect(keys[0].body).toContain('BACKUP_KIND="storagebox"');
+  expect(keys[0].body).toContain('BACKUP_SFTP_HOST="u123456.your-storagebox.de"');
+  expect(keys[0].body).toContain('BACKUP_SFTP_USER="u123456"');
+  expect(m.requests('GET', '/v1/storage_boxes/9001').length).toBeGreaterThanOrEqual(3);
+  const answers = readCloudConfig(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data).answers;
+  expect(answers).not.toContain(body.password);
+});
+
+test('digitalocean: the page makes a Spaces key and gives its halves to the server only', async ({ page, mocks }) => {
+  const keysSent = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/keys'));
+  const m = await mocks({
+    statuses: (log) => (!keysSent(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
+      : doneStatus('https://203-0-113-7.sslip.io')),
+  });
+  await cloudReady(page, m, 'digitalocean', DO_TOKEN, { backups: true });
+  await expect(page.getByTestId('backup-choice-spaces')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cloud-create').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  const made = m.requests('POST', '/v2/spaces/keys');
+  expect(made).toHaveLength(1);
+  expect(JSON.parse(made[0].body).grants).toEqual([{ bucket: '', permission: 'fullaccess' }]);
+  const keys = m.requests('POST', '/setup/keys');
+  expect(keys).toHaveLength(1);
+  expect(keys[0].body).toContain('BACKUP_KIND="s3"');
+  expect(keys[0].body).toContain('BACKUP_S3_ACCESS_KEY="DO00EXAMPLEACCESS"');
+  expect(keys[0].body).toContain('BACKUP_S3_SECRET_KEY="example/spaces+secret=0001"');
+  expect(keys[0].body).toMatch(/BACKUP_S3_ENDPOINT="[a-z]+[0-9]\.digitaloceanspaces\.com"/);
+  for (const r of m.log) if (r !== keys[0] && r.host !== 'api.digitalocean.com') expect(r.body ?? '').not.toContain('example/spaces+secret=0001');
+});
+
+test('linux: no backups is a choice the person makes, with a warning, and the done screen says backups are off', async ({ page, mocks }) => {
+  const answered = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/answers'));
+  const backup = { state: 'off', where: null, first: null, message: 'No place for backups was given, so backups are off. Backups are off until you set them up in the Suslik app: Settings ▸ Backups.' };
+  const m = await mocks({
+    ip: '203.0.113.9',
+    statuses: (log) => (!answered(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } })
+      : doneStatus('https://203-0-113-9.sslip.io', { backup }, { backup })),
+  });
+  await linuxCommandShown(page, m);
+  await page.getByTestId('ai-choice-anthropic-key').click();
+  await page.getByTestId('ai-anthropic-key').fill(KEY_A);
+  await page.getByTestId('step-next').click();
+  await page.getByTestId('owner-name').fill(NAME);
+  await expect(page.getByTestId('linux-continue')).toBeDisabled();
+  await expect(page.getByTestId('step-hint')).toContainText('Choose where backups go');
+  await page.getByTestId('backup-choice-none').click();
+  await expect(page.getByText('Without backups, losing this server loses', { exact: false })).toBeVisible();
+  await page.getByTestId('linux-continue').click();
+  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId('done-backup')).toHaveText(/^Backups: off\. No place for backups was given/);
+  expect(m.requests('POST', '/setup/keys')).toHaveLength(0);
 });

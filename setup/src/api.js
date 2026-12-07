@@ -29,6 +29,17 @@ export function createApi(gate) {
       send({ kind: 'sendSigninCode' });
     },
     retry: () => send({ kind: 'retry' }),
+    // Backups. Hetzner: the Storage Box (place 'fsn1' | 'hel1'), made once with the secret
+    // 'boxPassword' and the answer 'backupSshKey' (the server's ssh key) set first; read or deleted
+    // only by the id from its create's answer (an empty id after a lost or failed answer looks it up
+    // by name). DigitalOcean: a full-access Spaces key, made once, deleted by the gate's own id.
+    // Each answer comes back as a note: on('storageBox' | 'spacesKey', ({ op, status, body }) => …),
+    // status 0 for no answer, body the provider's JSON text.
+    createStorageBox: ({ name, place }) => send({ kind: 'createStorageBox', name, place }),
+    getStorageBox: (id) => send({ kind: 'getStorageBox', id: String(id ?? '') }),
+    deleteStorageBox: (id) => send({ kind: 'deleteStorageBox', id: String(id) }),
+    createSpacesKey: (name) => send({ kind: 'createSpacesKey', name }),
+    deleteSpacesKey: () => send({ kind: 'deleteSpacesKey' }),
     /** Call `cb(note)` for every gate note of this kind; returns the unsubscribe function. */
     on: (kind, cb) => gate.onOutput((note) => { if (note.kind === kind) cb(note); }),
   };

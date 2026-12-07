@@ -16,7 +16,7 @@
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 
-export const CONNECT_SRC = 'connect-src https://api.hetzner.cloud https://api.digitalocean.com https://*.sslip.io https://*.nip.io';
+export const CONNECT_SRC = 'connect-src https://api.hetzner.cloud https://api.hetzner.com https://api.digitalocean.com https://*.sslip.io https://*.nip.io';
 const PAGE = 'suslik-setup.html';
 /** The official setup page: the owner's server serves the release's own suslik-setup.html here. */
 export const PAGE_URL = 'https://jagajaga.me/suslik/setup';

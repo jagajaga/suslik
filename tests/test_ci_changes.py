@@ -295,7 +295,7 @@ def test_every_page_module_is_mapped_to_screens_or_has_no_pixels():
 
 
 def test_a_pull_request_pictures_the_screens_it_draws_and_the_smoke_screens():
-    assert plan("setup/src/cloud.js")["visual"] == "cloud done hero other progress step-server token"
+    assert plan("setup/src/cloud.js")["visual"] == "backups-hetzner cloud done hero other progress step-server token"
     assert plan("setup/src/mac.js")["visual"] == "done hero mac"
     assert plan("setup/gate/Gate/Rules.lean")["visual"] == "done hero"
     assert plan("site/index.html", "tests/setup-e2e/lib/page.mjs")["visual"] == "done hero"

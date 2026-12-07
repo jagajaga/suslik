@@ -85,6 +85,7 @@ async function fillAi(page) {
 }
 async function answered(page, next = 'step-next') {
   await fillAi(page);
+  if (next === 'linux-continue') await page.getByTestId('backup-choice-none').click();
   await page.getByTestId(next).click();
 }
 
@@ -97,6 +98,9 @@ async function cloudCard(page) {
   await page.getByTestId('cloud-check').click();
   await expect(page.getByTestId('cloud-region')).toBeVisible();
 }
+
+const BACKUP_ON = { state: 'on', where: 'a Hetzner Storage Box', first: 'ok', message: null,
+  media: 'Photos and files from your chats are kept in the same Storage Box, encrypted.' };
 
 async function created(page, statuses) {
   await ready(page, await mockAll(page, { ip: IP, statuses }));
@@ -268,8 +272,29 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await page.getByTestId('cloud-check').click();
+    await page.getByTestId('backup-choice-none').click();
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done-features-off')).toBeVisible({ timeout: 60_000 });
+  },
+  // Where backups go: the Hetzner card's Storage Box, the Linux step's choices with another S3 service and a mistake,
+  // and the done screen's line (three states: the job runs near its time limit on the shared CI machine).
+  'backups-hetzner': async (page) => {
+    await cloudCard(page);
+    await expect(page.getByTestId('backup-choice-storagebox')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('cloud-create')).toBeEnabled();
+  },
+  'backups-other': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    await page.getByTestId('backup-choice-s3').click();
+    await page.getByTestId('backup-endpoint').fill('http://s3.example.net');
+    await page.getByTestId('backup-access-key').click();
+    await expect(page.getByText('That is not an S3 address')).toBeVisible();
+  },
+  'done-backup': async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL, { backup: BACKUP_ON }, { backup: BACKUP_ON })]);
+    await expect(page.getByTestId('done-backup')).toBeVisible({ timeout: 60_000 });
   },
   // Every other screen, so the whole page is looked at, not five pictures of it.
   token: async (page) => {
@@ -284,6 +309,7 @@ const STATES = {
     await page.getByTestId('path-cloud').click();
     await answered(page);
     await page.getByTestId('provider-other').click();
+    await page.getByTestId('backup-choice-none').click();
     await page.getByTestId('cloud-init-show').click();
     await expect(page.getByTestId('cloud-init')).toBeVisible();
   },
@@ -313,6 +339,7 @@ const STATES = {
     await page.getByTestId('ai-choice-claude-subscription').click();
     await page.getByTestId('step-next').click();
     await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('backup-choice-none').click();
     await page.getByTestId('linux-continue').click();
     await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
     await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });

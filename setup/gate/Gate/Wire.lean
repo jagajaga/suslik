@@ -17,8 +17,8 @@ Event: `u8 tag`, then its fields.
 |---|---|---|
 | 1 | chooseCloud | `u8` provider: 1 hetzner, 2 digitalocean |
 | 2 | chooseLinux | |
-| 3 | setSecret | `u8` kind: 1 cloudToken, 2 anthropicKey, 3 openaiKey, 4 setupCode, 5 fetchToken, 6 signinCode, 16–25 the "More features" keys (`FeatureKey.code`); `bytes` value |
-| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin, 6 importCap, 7 setupKeys, 8 namePrefix; `bytes` value |
+| 3 | setSecret | `u8` kind: 1 cloudToken, 2 anthropicKey, 3 openaiKey, 4 setupCode, 5 fetchToken, 6 signinCode, 7 boxPassword, 16–32 the "More features" keys (`FeatureKey.code`); `bytes` value |
+| 4 | setAnswer | `u8` key: 1 ownerName, 2 ownerTz, 3 aiProvider, 4 monthlyLimit, 5 setupPageOrigin, 6 importCap, 7 setupKeys, 8 namePrefix, 9 the server's ssh key for its Storage Box (`setBoxSshKey`, not an answer); `bytes` value |
 | 5 | setRelease | `bytes` version, `bytes` sha256, `bytes` url, `u8` prerelease (0 or 1) |
 | 6 | checkToken | |
 | 7 | loadCatalog | |
@@ -33,6 +33,11 @@ Event: `u8 tag`, then its fields.
 | 16 | sendSigninCode | |
 | 17 | retry | |
 | 18 | sendKeys | |
+| 19 | createStorageBox | `bytes` name, `bytes` location |
+| 20 | getStorageBox | `bytes` id |
+| 21 | deleteStorageBox | `bytes` id |
+| 22 | createSpacesKey | `bytes` name |
+| 23 | deleteSpacesKey | |
 | 200 | response | `u32` request id, `u16` HTTP status, `bytes` body |
 | 201 | netError | `u32` request id |
 
@@ -58,9 +63,13 @@ Output: `u32` count, then the items, each `u8 kind` and its fields.
 | 12 | cloudInit | `bytes` text (UTF-8) |
 | 13 | posted | `u8` op, `u16` status |
 | 14 | serverStopped | |
+| 15 | storageBox | `u8` op, `u16` status, `bytes` body |
+| 16 | spacesKey | `u8` op, `u16` status, `bytes` body |
 
 Op codes follow `Op`: 1 checkToken, 2 catalogA, 3 catalogB, 4 create, 5 getServer,
-6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys. Requests come first, in `step`'s order, then notes;
+6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys,
+13 createBox, 14 getBox, 15 findBox, 16 deleteBox, 17 createSpacesKey, 18 deleteSpacesKey.
+Requests come first, in `step`'s order, then notes;
 a request whose secrets are not all set becomes `invalid "secret"`.
 
 `cloudInit` is the one item other than a request that carries secret values: the cloud-init for
@@ -129,7 +138,7 @@ def Provider.code : Provider → UInt8
 def providerOf (c : UInt8) : Option Provider :=
   if c = 1 then some .hetzner else if c = 2 then some .digitalocean else none
 
-/-- The "More features" keys are secrets 16–25. -/
+/-- The "More features" keys are secrets 16–25, where backups go 26–32. -/
 def FeatureKey.code : FeatureKey → UInt8
   | .elevenlabs => 16
   | .deepseek => 17
@@ -141,13 +150,24 @@ def FeatureKey.code : FeatureKey → UInt8
   | .fireflies => 23
   | .serpapi => 24
   | .travelpayouts => 25
+  | .backupEndpoint => 26
+  | .backupBucket => 27
+  | .backupAccessKey => 28
+  | .backupSecretKey => 29
+  | .backupKind => 30
+  | .backupSftpHost => 31
+  | .backupSftpUser => 32
 
 def featureKeyOf (c : UInt8) : Option FeatureKey :=
   if c = 16 then some .elevenlabs else if c = 17 then some .deepseek
   else if c = 18 then some .googleClientId else if c = 19 then some .googleClientSecret
   else if c = 20 then some .whatsappKey else if c = 21 then some .telegramApiId
   else if c = 22 then some .telegramApiHash else if c = 23 then some .fireflies
-  else if c = 24 then some .serpapi else if c = 25 then some .travelpayouts else none
+  else if c = 24 then some .serpapi else if c = 25 then some .travelpayouts
+  else if c = 26 then some .backupEndpoint else if c = 27 then some .backupBucket
+  else if c = 28 then some .backupAccessKey else if c = 29 then some .backupSecretKey
+  else if c = 30 then some .backupKind else if c = 31 then some .backupSftpHost
+  else if c = 32 then some .backupSftpUser else none
 
 def SecretKind.code : SecretKind → UInt8
   | .cloudToken => 1
@@ -156,12 +176,14 @@ def SecretKind.code : SecretKind → UInt8
   | .setupCode => 4
   | .fetchToken => 5
   | .signinCode => 6
+  | .boxPassword => 7
   | .feature f => f.code
 
 def secretKindOf (c : UInt8) : Option SecretKind :=
   if c = 1 then some .cloudToken else if c = 2 then some .anthropicKey
   else if c = 3 then some .openaiKey else if c = 4 then some .setupCode
   else if c = 5 then some .fetchToken else if c = 6 then some .signinCode
+  else if c = 7 then some .boxPassword
   else
     match featureKeyOf c with
     | some f => some (.feature f)
@@ -204,6 +226,16 @@ def Op.code : Op → UInt8
   | .signinCode => 10
   | .retry => 11
   | .keys => 12
+  | .createBox => 13
+  | .getBox => 14
+  | .findBox => 15
+  | .deleteBox => 16
+  | .createSpacesKey => 17
+  | .deleteSpacesKey => 18
+
+/-- Answer code 9 is the server's ssh key for its Storage Box: sent like an answer, but stored
+apart (`State.boxSshKey`) and never in an answers file. -/
+def boxSshKeyCode : UInt8 := 9
 
 /-! ## Events -/
 
@@ -241,6 +273,12 @@ def encodeEvent : Event → Bytes
   | .sendSigninCode => [16]
   | .retry => [17]
   | .sendKeys => [18]
+  | .setBoxSshKey v => 4 :: boxSshKeyCode :: putBytes v
+  | .createStorageBox name location => 19 :: Lst.append (putBytes name) (putBytes location)
+  | .getStorageBox id => 20 :: putBytes id
+  | .deleteStorageBox id => 21 :: putBytes id
+  | .createSpacesKey name => 22 :: putBytes name
+  | .deleteSpacesKey => [23]
   | .response id st body => 200 :: Lst.append (u32le id) (Lst.append (u16le st) (putBytes body))
   | .netError id => 201 :: u32le id
 
@@ -298,9 +336,11 @@ def decodeFields (tag : UInt8) (b : Bytes) : Option (Input × Bytes) :=
   else if tag = 4 then
     match getCodeBytes b with
     | some (c, v, rest) =>
-      match answerKeyOf c with
-      | some k => some (.event (.setAnswer k v), rest)
-      | none => none
+      if c = boxSshKeyCode then some (.event (.setBoxSshKey v), rest)
+      else
+        match answerKeyOf c with
+        | some k => some (.event (.setAnswer k v), rest)
+        | none => none
     | none => none
   else if tag = 5 then
     match getThreeBytes b with
@@ -337,6 +377,23 @@ def decodeFields (tag : UInt8) (b : Bytes) : Option (Input × Bytes) :=
   else if tag = 16 then bare .sendSigninCode b
   else if tag = 17 then bare .retry b
   else if tag = 18 then bare .sendKeys b
+  else if tag = 19 then
+    match getTwoBytes b with
+    | some (name, location, rest) => some (.event (.createStorageBox name location), rest)
+    | none => none
+  else if tag = 20 then
+    match getBytes b with
+    | some (id, rest) => some (.event (.getStorageBox id), rest)
+    | none => none
+  else if tag = 21 then
+    match getBytes b with
+    | some (id, rest) => some (.event (.deleteStorageBox id), rest)
+    | none => none
+  else if tag = 22 then
+    match getBytes b with
+    | some (name, rest) => some (.event (.createSpacesKey name), rest)
+    | none => none
+  else if tag = 23 then bare .deleteSpacesKey b
   else if tag = 200 then
     match getU32 b with
     | some (id, r1) =>
@@ -379,6 +436,8 @@ inductive Item
   | posted (op : UInt8) (http : UInt16)
   | cloudInit (text : Bytes)
   | serverStopped
+  | storageBox (op : UInt8) (http : UInt16) (body : Bytes)
+  | spacesKey (op : UInt8) (http : UInt16) (body : Bytes)
 
 def encodeHeaders : List (Bytes × Bytes) → Bytes
   | [] => []
@@ -403,6 +462,8 @@ def encodeItem : Item → Bytes
   | .cloudInit text => 12 :: putBytes text
   | .posted op st => 13 :: op :: u16le st
   | .serverStopped => [14]
+  | .storageBox op st body => 15 :: op :: Lst.append (u16le st) (putBytes body)
+  | .spacesKey op st body => 16 :: op :: Lst.append (u16le st) (putBytes body)
 
 def encodeItems : List Item → Bytes
   | [] => []
@@ -476,6 +537,14 @@ def cloudInitFields (b : Bytes) : Option (Item × Bytes) :=
 def postedFields (b : Bytes) : Option (Item × Bytes) :=
   bindOpt (getU8 b) fun op => bindOpt (getU16 op.2) fun st => some (.posted op.1 st.1, st.2)
 
+def storageBoxFields (b : Bytes) : Option (Item × Bytes) :=
+  bindOpt (getU8 b) fun op => bindOpt (getU16 op.2) fun st =>
+  bindOpt (getBytes st.2) fun body => some (.storageBox op.1 st.1 body.1, body.2)
+
+def spacesKeyFields (b : Bytes) : Option (Item × Bytes) :=
+  bindOpt (getU8 b) fun op => bindOpt (getU16 op.2) fun st =>
+  bindOpt (getBytes st.2) fun body => some (.spacesKey op.1 st.1 body.1, body.2)
+
 /-- The fields after kind `kind`. -/
 def itemFields (kind : UInt8) (b : Bytes) : Option (Item × Bytes) :=
   if kind = 1 then requestFields b
@@ -492,6 +561,8 @@ def itemFields (kind : UInt8) (b : Bytes) : Option (Item × Bytes) :=
   else if kind = 12 then cloudInitFields b
   else if kind = 13 then postedFields b
   else if kind = 14 then withRest .serverStopped b
+  else if kind = 15 then storageBoxFields b
+  else if kind = 16 then spacesKeyFields b
   else none
 
 def decodeItem : Bytes → Option (Item × Bytes)
@@ -518,18 +589,32 @@ def base32Byte (c : UInt8) : Bool := isUpper c || (50 ≤ c && c ≤ 55)
 /-- A "More features" key's bytes: `tokenByte`, and `/`, `+`, `=` (base64-style keys). -/
 def featureByte (c : UInt8) : Bool := tokenByte c || c = 47 || c = 43 || c = 61
 
+/-- The special characters of Hetzner's Storage Box password policy, less `$` (`valueOk` refuses
+it): `^ ! % / ( ) = ? + # - . , ; : ~ * @ { } _ &`. None needs escaping in JSON. -/
+def boxSpecial (c : UInt8) : Bool :=
+  c = 94 || c = 33 || c = 37 || c = 47 || c = 40 || c = 41 || c = 61 || c = 63 || c = 43
+    || c = 35 || c = 45 || c = 46 || c = 44 || c = 59 || c = 58 || c = 126 || c = 42 || c = 64
+    || c = 123 || c = 125 || c = 95 || c = 38
+
+/-- A Storage Box password (Hetzner's policy, ASCII only): 12–128 bytes of letters, digits and
+`boxSpecial`, with at least one upper case letter, lower case letter, digit and special. -/
+def boxPasswordOk (v : Bytes) : Bool :=
+  !lenLe 11 v && lenLe 128 v && allBytes (fun c => isUpper c || isLower c || isDigit c || boxSpecial c) v
+    && Lst.any isUpper v && Lst.any isLower v && Lst.any isDigit v && Lst.any boxSpecial v
+
 def signinByte (c : UInt8) : Bool :=
   isUpper c || isLower c || isDigit c || c = 95 || c = 35 || c = 46 || c = 45
 
 /-- Whether a secret value may be stored (R13): `valueOk`, and per kind the cloud, fetch and AI
 tokens `[A-Za-z0-9_.:-]+`, the setup code 52 × `[A-Z2-7]` (contract §2), the sign-in code
-`[A-Za-z0-9_#.-]{1,512}`. -/
+`[A-Za-z0-9_#.-]{1,512}`, the Storage Box password `boxPasswordOk`. -/
 def secretOk (k : SecretKind) (v : Bytes) : Bool :=
   valueOk v &&
     match k with
     | .setupCode => lenEq 52 v && allBytes base32Byte v
     | .signinCode => !(Bytes.beq v []) && lenLe 512 v && allBytes signinByte v
     | .feature _ => !(Bytes.beq v []) && lenLe 512 v && allBytes featureByte v
+    | .boxPassword => boxPasswordOk v
     | _ => !(Bytes.beq v []) && allBytes tokenByte v
 
 def SecretKind.what : SecretKind → Bytes
@@ -540,6 +625,7 @@ def SecretKind.what : SecretKind → Bytes
   | .fetchToken => b!"fetch token"
   | .signinCode => b!"sign-in code"
   | .feature f => f.envName
+  | .boxPassword => b!"box password"
 
 def Secrets.set (σ : Secrets) (k : SecretKind) (v : Bytes) : Secrets :=
   ⟨fun k' => if k' = k then some v else σ.get k'⟩
@@ -573,6 +659,8 @@ def noteItem (σ : Secrets) : Note → Item
   | .ignored why => .ignored why
   | .answersAccepted => .answersAccepted
   | .posted op st => .posted op.code st
+  | .storageBox op st body => .storageBox op.code st body
+  | .spacesKey op st body => .spacesKey op.code st body
   | .cloudInit ps =>
     match Part.renderList σ ps with
     | some text => .cloudInit text
@@ -724,6 +812,8 @@ def Item.Fits : Item → Prop
   | .invalid what => _root_.Fits what
   | .ignored why => _root_.Fits why
   | .cloudInit text => _root_.Fits text
+  | .storageBox _ _ body => _root_.Fits body
+  | .spacesKey _ _ body => _root_.Fits body
   | _ => True
 
 theorem le16_u16 (n : UInt16) : le16 n.toUInt8 (n >>> 8).toUInt8 = n := by
@@ -871,6 +961,12 @@ theorem decodeRendered_eq (r : Rendered) (rest : Bytes) (hu : Fits r.url) (hb : 
 @[simp] theorem decodeItem_14 (b : Bytes) : decodeItem (14 :: b) = withRest .serverStopped b := by
   simp [decodeItem, itemFields]
 
+@[simp] theorem decodeItem_15 (b : Bytes) : decodeItem (15 :: b) = storageBoxFields b := by
+  simp [decodeItem, itemFields]
+
+@[simp] theorem decodeItem_16 (b : Bytes) : decodeItem (16 :: b) = spacesKeyFields b := by
+  simp [decodeItem, itemFields]
+
 theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
     decodeItem (encodeItem x ++ rest) = some (x, rest) := by
   cases x with
@@ -913,6 +1009,12 @@ theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
       getU16_u16le, bindOpt_some]
   | serverStopped =>
     simp only [encodeItem, List.cons_append, List.nil_append, decodeItem_14, withRest]
+  | storageBox op st body =>
+    simp only [encodeItem, Lst.append_eq, List.cons_append, List.append_assoc, decodeItem_15,
+      storageBoxFields, getU8_cons, getU16_u16le, getBytes_put _ _ h, bindOpt_some]
+  | spacesKey op st body =>
+    simp only [encodeItem, Lst.append_eq, List.cons_append, List.append_assoc, decodeItem_16,
+      spacesKeyFields, getU8_cons, getU16_u16le, getBytes_put _ _ h, bindOpt_some]
 
 theorem decodeItems_eq (xs : List Item) (rest : Bytes) (h : ∀ x ∈ xs, x.Fits) :
     decodeItems xs.length (encodeItems xs ++ rest) = some (xs, rest) := by

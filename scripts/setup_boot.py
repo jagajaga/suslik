@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The unattended boot driver: certificate -> install -> database -> assistant -> suslik.
+"""The unattended boot driver: certificate -> install -> database -> assistant -> backups -> suslik.
 
     setup_boot.py --state DIR --code-file F
 
@@ -37,6 +37,10 @@ ROOT = os.path.dirname(HERE)
 CHECKOUT = "/opt/suslik"
 DATA_ROOT = "/opt/suslik-data"
 CLOUD_ANSWERS = "/etc/suslik/answers.env"
+# The server's own key for a Storage Box the setup page makes (scripts/backup_dest.py Box): made at the first step, its
+# public half shown in the status (backup_ssh_key) for the page to put in the box; the private half never leaves.
+BACKUP_KEY_DIR = "/etc/suslik/backup-ssh"
+BOX_WAIT = 15 * 60                 # a new box's name takes a minute or two to resolve, and may refuse the key at first
 # The install's name prefix (contract §1 SUSLIK_NAME_PREFIX), kept across runs of setup on this machine:
 # setup.sh writes it before it prints the address.
 NAME_PREFIX_FILE = "/etc/suslik/name-prefix"
@@ -57,7 +61,9 @@ KEYS_WAIT = 15 * 60
 HEALTH_WAIT = 20 * 60
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
-STEPS = ("certificate", "install", "database", "assistant", "suslik")
+STEPS = ("certificate", "install", "database", "assistant", "backups", "suslik")
+# The first backup and its restore test, at the end of setup (a new server's data is small: minutes).
+FIRST_BACKUP_WAIT = 45 * 60
 # What the page says (status `notice`) when this server builds images instead of pulling them: a release
 # pins them (images.lock: pulled in a few minutes); a pre-release or a git build has none, and an image whose
 # pull fails is built too. Building the stack on a 4 GB server took 27 minutes (cloud e2e, 2026-12-07).
@@ -91,6 +97,7 @@ stack_init = _load("suslik_stack_init", "scripts/stack-init.py")
 signin_mod = _load("suslik_subscription_signin", "scripts/subscription_signin.py")
 status_mod = _load("suslik_setup_status", "stack/setup/status.py")
 pins = _load("suslik_pins", "scripts/pins.py")
+backup_dest = _load("suslik_backup_dest", "scripts/backup_dest.py")
 images_lock = installer.images_lock
 SetupDir = status_mod.SetupDir
 run_signin = signin_mod.run_signin
@@ -184,6 +191,22 @@ def public_ipv4(run) -> str:
     return str(ip)
 
 
+# What the page and the done screen say when backups are off, and where to change that later (no command line).
+BACKUP_LATER = "Backups are off until you set them up in the Suslik app: Settings ▸ Backups."
+# Where photos and files from chats go without a bucket (stack-init.py: the encrypted store on this server's disk).
+MEDIA_LOCAL = ("Photos and files from your chats are kept on this server's disk, encrypted, once you turn an import on; "
+               "a long chat history can fill it. Choose a bucket in the Suslik app (Settings ▸ Backups) before you turn "
+               "an import on, and they are kept there instead.")
+BACKUP_OFF = {"state": "off", "where": None, "first": None, "media": MEDIA_LOCAL,
+              "message": "No place for backups was given, so backups are off. " + BACKUP_LATER}
+BACKUP_RETRY = "Try again in the Suslik app: Settings ▸ Backups ▸ Back up now."
+
+
+def sentence_of(text: str) -> str:
+    t = text.strip().rstrip(".")
+    return (t[:1].upper() + t[1:] + ".") if t else ""
+
+
 def merge_answers(given: dict[str, str], public_name: str, page_origin: str) -> dict[str, str]:
     # SUSLIK_NAME_PREFIX is already in the public name; it is not a setting of its own.
     out = {k: v for k, v in given.items()
@@ -274,7 +297,8 @@ def app_build_targets(root: str = ROOT) -> tuple[list[str], list[str]]:
     switch on (scripts/connector.py MODULES, with what each requires and what each runs on demand), and the compose
     profiles that name them."""
     connector = _load("suslik_connector", "scripts/connector.py")
-    modules = installer.with_requirements(sorted({m for ms in connector.MODULES.values() for m in ms}))
+    # and the backup module, which setup and Settings ▸ Backups switch on (scripts/backup_dest.py)
+    modules = installer.with_requirements(sorted({m for ms in connector.MODULES.values() for m in ms} | {"backup"}))
     profiles = {"google" if m in ("gmail", "calendar") else m for m in modules}
     on_demand = {s for m in modules for s in installer.ON_DEMAND.get(m, ())}
     services, used = [], set()
@@ -344,7 +368,7 @@ class Owned:
     """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
     root; the status container runs as an unprivileged user and must read and replace these files."""
     WRITERS = ("mark", "fail", "set_action", "set_notice", "finish", "save_answers", "take_answers", "take_keys",
-               "take_retry", "take_signin_code", "consume_if_due")
+               "take_retry", "take_signin_code", "consume_if_due", "note_backup", "publish_backup_key")
 
     def __init__(self, setup, own):
         self._setup, self._own = setup, own
@@ -369,7 +393,8 @@ class Boot:
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
                  prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
-                 spawn=None, model_http=None, cloud_server: bool | None = None):
+                 spawn=None, model_http=None, cloud_server: bool | None = None, s3=None, resolve=None,
+                 backup_key_dir: str = BACKUP_KEY_DIR):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -403,6 +428,11 @@ class Boot:
         self.kept: dict[str, str] = {}                # then what the page cannot resend is kept (memory only)
         self.keys: dict[str, str] | None = None      # the "More features" keys, once asked for (memory only)
         self.owner: dict | None = None
+        # Where backups go: decided once at the install (backup_plan), the first backup at the end (backups)
+        self.s3, self.resolve = s3, resolve           # the S3 calls and the name lookup (tests fake them)
+        self.backup_key_dir = backup_key_dir
+        self.backup: dict | None = None               # the page's note: {state, where, first, message}
+        self.backup_dest = None                       # a checked backup_dest.Dest, when backups go somewhere
         self.step = ""
         # A server the setup page made (setup.sh passes SUSLIK_CLOUD_SERVER=1 from its cloud-init): until its
         # status server has a certificate, nothing can tell the page that setup stopped, so a failure then
@@ -488,6 +518,7 @@ class Boot:
     # -- steps ------------------------------------------------------------------------------
 
     def certificate(self) -> None:
+        self.backup_key()
         cloud = self.cloud()
         origin = cloud.get("SETUP_PAGE_ORIGIN") or default_origin()
         self.external = cloud.get("SUSLIK_TLS") == "external"
@@ -646,7 +677,7 @@ class Boot:
         finally:
             self.setup.set_action(None)
         self.keys = {k: v for k, v in (box[0] or {}).items() if k in status_mod.FEATURE_KEYS and v}
-        self.secrets += [v for v in self.keys.values() if v]
+        self.secrets += [v for k, v in self.keys.items() if v and k not in ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")]
         self._log("extra keys: " + (", ".join(sorted(self.keys)) or "none"))
         return self.keys
 
@@ -655,6 +686,7 @@ class Boot:
         try:
             given = {**self._answers()}
             given.update(self._keys(given))
+            self.backup_plan(given)
             if not self.public_name:
                 self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
             merged = merge_answers(given, self.public_name,
@@ -675,7 +707,19 @@ class Boot:
             if lock and not given.get("IMAGE_SOURCE"):
                 merged.update(images_lock.settings(lock))     # the release's own images, by digest
             # what setup leaves off, for the app's one-time Inbox notice (suslik/src/setup-notices.js)
-            merged["SETUP_FEATURES_OFF"] = ",".join(k for k in status_mod.FEATURE_KEYS if not merged.get(k))
+            merged["SETUP_FEATURES_OFF"] = ",".join(k for k in status_mod.FEATURE_KEYS
+                                                    if not merged.get(k) and k not in status_mod.BACKUP_KEYS)
+            # where backups go is the backup's own remote (written below), never a setting or a secret
+            for k in (*backup_dest.KEYS, *backup_dest.BOX_KEYS, backup_dest.SKIP):
+                merged.pop(k, None)
+            box = isinstance(self.backup_dest, backup_dest.Box)
+            if self.backup_dest is not None:
+                merged["MODULES"] = ",".join(installer.with_requirements(installer.csv(merged.get("MODULES", "")) + ["backup"]))
+                merged["BACKUP_REMOTE"] = (f"{backup_dest.BOX_REMOTE}:{backup_dest.BOX_DIR}" if box
+                                           else f"{backup_dest.REMOTE}:{self.backup_dest.bucket}")
+                # the encrypted media store (chat photos and files) goes to the same place, under media/
+                merged["MEDIA_STORE_REMOTE"] = (backup_dest.box_media_place(self.backup_dest) if box
+                                                else backup_dest.media_place(self.backup_dest))
             install = os.path.join(self.root, "install")
             def write(start: str) -> None:
                 _write_private(answers_path, "".join(f"{k}={v}\n" for k, v in {**merged, "START": start}.items()))
@@ -690,6 +734,16 @@ class Boot:
             self.command([sys.executable, os.path.join(self.root, "scripts", "stack-init.py")],
                          "preparing the stack")
             settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+            if self.backup_dest is not None:
+                owner = (int(settings.get("PUID") or self.uid), int(settings.get("PGID") or self.gid))
+                if isinstance(self.backup_dest, backup_dest.Box):
+                    backup_dest.write_box_remote(backup_dest.config_dir(settings), self.backup_dest, int(self.clock()), owner)
+                else:
+                    backup_dest.write_remote(backup_dest.config_dir(settings), self.backup_dest, int(self.clock()), owner)
+                moved, words = backup_dest.write_media_remote(os.path.join(settings.get("DATA_DIR", ""), "media"),
+                                                              self.backup_dest, owner)
+                self._log(f"media store: {words}")
+                self._note_backup(**{k: v for k, v in (self.backup or {}).items() if k != "media"}, media=words)
             self._prefetched()
             if images_lock.applies(lock, settings):
                 self._fetch_locked(lock)
@@ -887,8 +941,143 @@ class Boot:
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
             "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
-            "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have],
+            "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have and k not in status_mod.BACKUP_KEYS],
+            "backup": dict(self.backup or BACKUP_OFF),
         })
+
+    # -- backups ------------------------------------------------------------------------------
+
+    def _note_backup(self, **note) -> None:
+        self.backup = {"where": None, "first": None, "message": None, "media": (self.backup or {}).get("media") or MEDIA_LOCAL,
+                       **note}
+        self.setup.note_backup(self.backup)
+
+    def backup_key(self) -> None:
+        """The server's own ed25519 key for a Storage Box, made once; its public half goes in the status. Never fatal."""
+        key = os.path.join(self.backup_key_dir, "id_ed25519")
+        try:
+            if not os.path.exists(key):
+                os.makedirs(self.backup_key_dir, mode=0o700, exist_ok=True)
+                self.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "suslik-backup", "-f", key])
+            with open(key + ".pub", encoding="utf-8") as f:
+                self.setup.publish_backup_key(f.read().strip())
+        except (OSError, ValueError) as e:
+            self._log_to("certificate", f"backups: no key for a Storage Box ({type(e).__name__})")
+
+    def _check_box(self, box):
+        """check_box, tried again for a few minutes: a box just made may not take the key at once."""
+        work = os.path.join(self.private, "box")
+        os.makedirs(work, mode=0o700, exist_ok=True)
+        deadline = self.clock() + BOX_WAIT
+        while True:
+            try:
+                return backup_dest.check_box(box, self.run, work, os.path.join(self.backup_key_dir, "known_hosts"))
+            except backup_dest.Problem as p:
+                if p.code not in ("refused", "unreachable") or self.clock() >= deadline:
+                    raise
+                self._log(f"backups: the Storage Box is not ready yet ({p.code}); trying again")
+                self.sleep(15)
+
+    def backup_plan(self, given: dict[str, str]) -> None:
+        """Where backups go, from the page's Backups keys or the answers file (BACKUP_S3_*, BACKUP=skip): checked from
+        this server now, before the long install, by writing, reading back and deleting a test object
+        (scripts/backup_dest.py). Never fatal: a place that fails the check, or none, leaves backups off, and the page
+        and the done screen say so and where to set them up later (the apps' Settings ▸ Backups). Decided once: a
+        retried install keeps it."""
+        if self.backup is not None and self.backup.get("state") != "checking":
+            return
+        try:
+            box = backup_dest.box_from_settings(given, os.path.join(self.backup_key_dir, "id_ed25519"))
+        except backup_dest.Problem as p:
+            self._log(f"backups: no Storage Box ({p.code})")
+            self._note_backup(state="failed", message=f"{p} {BACKUP_LATER}")
+            return
+        if box is not None:
+            self._note_backup(state="checking", where=box.host)
+            try:
+                box = self._check_box(box)
+            except backup_dest.Problem as p:
+                self._log(f"backups: {box.host} failed the check ({p.code}): {p}")
+                self._note_backup(state="failed", where=box.host, message=f"{p} {BACKUP_LATER}")
+                return
+            self.backup_dest = box
+            where = backup_dest.shown_name({"kind": "storagebox", "host": box.host})
+            self._log(f"backups: {where} passed the check (write, read back, delete)")
+            self._note_backup(state="on", where=where)
+            return
+        try:
+            dest = backup_dest.from_settings(given)
+        except backup_dest.Problem as p:
+            self._log(f"backups: the place given is not usable ({p.code})")
+            self._note_backup(state="failed", message=f"{p} {BACKUP_LATER}")
+            return
+        if dest is None:
+            self._log("backups: none chosen" + (" (skipped)" if given.get(backup_dest.SKIP) == "skip" else ""))
+            self._note_backup(**BACKUP_OFF)
+            return
+        self.secrets.append(dest.secret_key)
+        self._note_backup(state="checking", where=dest.host)
+        try:
+            dest = backup_dest.check(dest, self.s3, resolve=self.resolve)
+        except backup_dest.Problem as p:
+            self._log(f"backups: {dest.host} failed the check ({p.code}): {p}")
+            self._note_backup(state="failed", where=dest.host, message=f"{p} {BACKUP_LATER}")
+            return
+        self.backup_dest = dest
+        where = backup_dest.shown_name({"kind": "s3", "provider": dest.provider, "host": dest.host, "bucket": dest.bucket})
+        self._log(f"backups: {where} at {dest.host} passed the check (write, read back, delete)")
+        self._note_backup(state="on", where=where)
+
+    def _backup_image(self) -> None:
+        lock = read_lock(self.root)
+        settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+        if images_lock.applies(lock, settings):
+            try:
+                images_lock.fetch(lock, self.root, self.stack, self.run, self._log, services=("backup",), clock=self.clock)
+            except RuntimeError as e:
+                raise BootError(f"getting the backup's image failed: {e}") from None
+        else:
+            self.command([self.stack, "--profile", "jobs", "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build",
+                          "backup"], "getting the backup's image")
+
+    def backups(self) -> None:
+        """The first backup and its restore test, as the nightly job runs them (the scheduler's bot-backup, once).
+        Its outcome goes on the done screen; a failure never stops setup (the apps show it and can retry)."""
+        if self.backup_dest is None:
+            return
+        where = (self.backup or {}).get("where")
+        if (self.backup or {}).get("first") == "ok":
+            return
+        self._note_backup(state="on", where=where, first="running")
+        settings = _read_env(os.path.join(self.root, "config", "instance.env"))
+        project = settings.get("COMPOSE_PROJECT_NAME") or "suslik"
+        try:
+            self._backup_image()
+            self.command(["docker", "exec", f"{project}-scheduler-1", "python3", "scripts/backup.py", "init"],
+                         "creating the backup's repository")
+            self.command(["docker", "exec", f"{project}-scheduler-1", "python3", "stack/scheduler/scheduler.py",
+                          "--once", "bot-backup"], "the first backup", check=False)
+        except Exception as e:      # noqa: BLE001 - never fatal: setup goes on, the done screen says what happened
+            text = redact(str(e).splitlines()[0] if str(e) else type(e).__name__, self.secrets)
+            self._log(f"backups: the first backup could not run: {text}")
+            self._note_backup(state="on", where=where, first="failed", message=f"{sentence_of(text)} {BACKUP_RETRY}")
+            return
+        st = {}
+        try:
+            with open(os.path.join(settings.get("DATA_DIR", ""), "home", ".local", "state", "suslik",
+                                   "backup-status.json"), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            pass
+        if st.get("last_backup_result") == "ok" and st.get("last_restore_result") == "ok":
+            self._note_backup(state="on", where=where, first="ok")
+        elif st.get("last_backup_result") == "ok":
+            self._note_backup(state="on", where=where, first="failed",
+                              message="The first backup was made, but restoring it as a test did not work. " + BACKUP_RETRY)
+        else:
+            why = redact(str(st.get("last_backup_error") or "it did not finish"), self.secrets).splitlines()[0][:200]
+            self._note_backup(state="on", where=where, first="failed",
+                              message=f"The first backup failed: {why}. {BACKUP_RETRY}")
 
     # -- the run ----------------------------------------------------------------------------
 

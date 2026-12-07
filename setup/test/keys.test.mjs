@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { KEY_GROUPS, KEY_NAMES, KEYS_NOT_ASKED, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
 import { FEATURE_KEY_CODES } from '../src/wire.js';
+import { BACKUP_KEY_NAMES } from '../src/backups.js';
 import { safeLink } from '../src/links.js';
 import { doneAddLater, doneModel } from '../src/done.js';
 
@@ -23,7 +24,8 @@ test('the page, the wire, the gate and the server list the same keys, in the sam
   const byCtor = Object.fromEntries(ctors.map((c, i) => [c, envNames[i]]));
   const status = readFileSync(join(repo, 'stack/setup/status.py'), 'utf8');
   const server = [...status.slice(status.indexOf('FEATURE_KEYS = (')).split(')')[0].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
-  const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED].sort();
+  // where backups go (backups.js) travels as four more keys of the same kind
+  const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED, ...BACKUP_KEY_NAMES].sort();
   assert.equal(KEY_NAMES.length, 9);
   assert.ok(!KEYS_NOT_ASKED.some((k) => KEY_NAMES.includes(k)), 'a key is asked or not asked, never both');
   assert.deepEqual(taken, [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');

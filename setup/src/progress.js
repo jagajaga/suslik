@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Live progress of a setup (contract §3): a pure model fed by status answers, and its view.
+import { backupProgress } from './backups.js';
 
 const PROGRESS_MIN = 60000;
 const PROGRESS_UNANSWERED_MS = 20 * PROGRESS_MIN;
@@ -34,6 +35,7 @@ export const PROGRESS_LABELS = {
   install: 'Installing',
   database: 'Database',
   assistant: 'Assistant ready',
+  backups: 'First backup',
   suslik: 'Suslik server ready',
 };
 
@@ -301,6 +303,8 @@ function progressApplyStatus(m, body, now) {
   m.steps = Array.isArray(body.steps) ? body.steps : [];
   m.action = body.action && typeof body.action === 'object' ? body.action : null;
   m.notice = typeof body.notice === 'string' && body.notice !== '' ? body.notice.slice(0, 300) : null;
+  // where backups go and how its check and first backup went (backups.js backupProgress says it on the row)
+  m.backup = body.backup && typeof body.backup === 'object' ? body.backup : null;
   m.keeping = false;
   if (!m.action) { m.answersAccepted = false; m.answersError = false; }
   for (const s of m.steps) {
@@ -369,7 +373,8 @@ function progressRows(m, now) {
     else if (typeof s.started === 'number' && typeof s.finished === 'number' && s.finished > s.started) elapsed = s.finished - s.started;
     // A failed step says so in words, not only with its mark: its label alone ("Installing") reads as
     // still going.
-    const note = state !== 'failed' ? null
+    const said = id === 'backups' && state !== 'pending' ? backupProgress(m.backup) : null;
+    const note = state !== 'failed' ? said
       : m.failure && m.failure.answers && m.failure.step === id ? PROGRESS_TEXT.stoppedForAnswers : PROGRESS_TEXT.stopped;
     rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed: note ? null : elapsed, note });
   }

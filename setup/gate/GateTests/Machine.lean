@@ -595,3 +595,94 @@ def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.i
 -- Other provider: the cloud-init holds no feature key
 #guard (cloudInits (other ++ [.secretSet ffKey, .setAnswer .setupKeys b!"yes", .renderCloudInit])).map
   Part.secretsList = [[.anthropicKey, .setupCode]]
+
+/-! ## Backups: a Storage Box at Hetzner, a Spaces key at DigitalOcean -/
+
+def boxReady : List Event :=
+  [.chooseCloud .hetzner, .secretSet .cloudToken, .secretSet .boxPassword, .setBoxSshKey sshKey]
+def boxCreate : Event := .createStorageBox b!"suslik-ab12-backups" b!"fsn1"
+def boxUrl : Bytes := b!"https://api.hetzner.com/v1/storage_boxes"
+def boxUp : List Event := boxReady ++ [boxCreate, .response 1 201 boxCreated]
+def Note.isStorageBox : Note → Bool | .storageBox _ _ _ => true | _ => false
+def Note.isSpacesKey : Note → Bool | .spacesKey _ _ _ => true | _ => false
+
+-- one POST to Hetzner's other API: the cloud token in the header, the password in the body
+#guard (reqs (boxReady ++ [boxCreate])).map (fun r => (r.method, r.url)) = [(.post, boxUrl)]
+#guard (reqs (boxReady ++ [boxCreate])).map (·.secrets) = [[.cloudToken, .boxPassword]]
+#guard ((reqs (boxReady ++ [boxCreate])).head?.bind body).map (fun b =>
+  (b!"{\"name\":\"suslik-ab12-backups\",\"location\":\"fsn1\",\"storage_box_type\":\"bx11\",\"password\":\"Box-pw.1234567\",\"ssh_keys\":[\"ssh-ed25519 ").isPrefixOf b) = some true
+#guard (final (boxReady ++ [boxCreate])).boxIssued
+-- once
+#guard (reqs (boxReady ++ [boxCreate, boxCreate])).length = 1
+#guard (notes (boxReady ++ [boxCreate, boxCreate])).any Note.isIgnored
+-- refused: no password, no key, a bad name or location, another provider, Linux
+#guard (reqs [.chooseCloud .hetzner, .secretSet .cloudToken, .setBoxSshKey sshKey, boxCreate]).isEmpty
+#guard (reqs [.chooseCloud .hetzner, .secretSet .cloudToken, .secretSet .boxPassword, boxCreate]).isEmpty
+#guard (reqs [.chooseCloud .hetzner, .secretSet .boxPassword, .setBoxSshKey sshKey, boxCreate]).isEmpty
+#guard (reqs (boxReady ++ [.createStorageBox b!"suslik-ab12-backups" b!"nbg1"])).isEmpty
+#guard (reqs (boxReady ++ [.createStorageBox b!"suslik-ab12\",\"x\":\"" b!"fsn1"])).isEmpty
+#guard (reqs (boxReady ++ [.createStorageBox b!"suslik-" b!"fsn1"])).isEmpty
+#guard (reqs (boxReady ++ [.createStorageBox b!"suslik-ab12-backups-and-more-xy" b!"fsn1"])).isEmpty
+#guard (reqs ([.chooseCloud .digitalocean] ++ boxReady.drop 1 ++ [boxCreate])).isEmpty
+#guard (reqs ([.chooseLinux] ++ boxReady.drop 1 ++ [boxCreate])).isEmpty
+-- the ssh key: an ed25519 line, nothing else
+#guard sshKeyOk sshKey
+#guard sshKeyOk (sshKey.take 80)            -- no comment
+#guard !sshKeyOk (sshKey.take 79)           -- a short blob
+#guard !sshKeyOk (sshKey ++ b!"\n")
+#guard !sshKeyOk (sshKey ++ b!"\nssh-ed25519 AAAA")
+#guard !sshKeyOk (sshKey ++ b!"\"")
+#guard !sshKeyOk (sshKey ++ List.replicate 64 97)   -- comment over 64
+#guard !sshKeyOk ((sshKey.take 80) ++ b!"=")
+#guard !sshKeyOk b!"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ"
+#guard (notes [.setBoxSshKey (sshKey ++ b!"\n")]).any Note.isInvalid
+#guard (final [.setBoxSshKey sshKey, .setBoxSshKey (sshKey ++ b!"\n")]).boxSshKey.isNone
+-- the key is in no answers file and no cloud-init: it is not an answer
+#guard (final (boxReady ++ [.setAnswer .ownerName zoe])).answers.length = 1
+
+-- the answer goes to the page; the box id is the gate's from then on
+#guard (final boxUp).boxId = some b!"4242"
+#guard (notes boxUp).getLast? matches some (.storageBox .createBox 201 _)
+#guard (urls (boxUp ++ [.getStorageBox b!"4242", .getStorageBox b!"4243", .deleteStorageBox b!"1",
+    .deleteStorageBox b!"4242"])).drop 1
+  = [Lst.append boxUrl b!"/4242", Lst.append boxUrl b!"/4242"]
+#guard ((reqs (boxUp ++ [.deleteStorageBox b!"4242"])).getLast?.map (·.method)) = some .delete
+#guard (notes (boxUp ++ [.getStorageBox b!"4242", .response 2 200 boxActive])).getLast?
+  matches some (.storageBox .getBox 200 _)
+#guard (final (boxUp ++ [.deleteStorageBox b!"4242", .response 2 201 b!"{}"])).boxId.isNone
+-- no read or delete before the gate has an id
+#guard (reqs (boxReady ++ [.getStorageBox b!"4242", .deleteStorageBox b!"4242"])).isEmpty
+-- a 4xx: no box, another create may go
+#guard (posts (boxReady ++ [boxCreate, .response 1 422 b!"{}", boxCreate])).length = 2
+-- a lost answer: looked up by name, never created again
+#guard urls (boxReady ++ [boxCreate, .netError 1, boxCreate])
+  = [boxUrl, Lst.append boxUrl b!"?name=suslik-ab12-backups"]
+#guard (final (boxReady ++ [boxCreate, .netError 1, .response 2 200 boxFound])).boxId = some b!"4242"
+-- a 5xx: the page may look it up (`getStorageBox` with no id), once at a time
+#guard (urls (boxReady ++ [boxCreate, .response 1 503 [], .getStorageBox [], .getStorageBox []])).drop 1
+  = [Lst.append boxUrl b!"?name=suslik-ab12-backups"]
+-- the box calls carry the cloud token only, never to the server
+#guard ((reqs (boxUp ++ [.getStorageBox b!"4242"])).getLast?.map (·.secrets)) = some [.cloudToken]
+
+def spacesReady : List Event := [.chooseCloud .digitalocean, .secretSet .cloudToken]
+def spacesCreate : Event := .createSpacesKey b!"suslik-ab12-backups"
+def spacesUrl : Bytes := b!"https://api.digitalocean.com/v2/spaces/keys"
+
+#guard (reqs (spacesReady ++ [spacesCreate])).map (fun r => (r.method, r.url)) = [(.post, spacesUrl)]
+#guard ((reqs (spacesReady ++ [spacesCreate])).head?.bind body)
+  = some b!"{\"name\":\"suslik-ab12-backups\",\"grants\":[{\"bucket\":\"\",\"permission\":\"fullaccess\"}]}"
+#guard (reqs (spacesReady ++ [spacesCreate])).map (·.secrets) = [[.cloudToken]]
+#guard (reqs (spacesReady ++ [spacesCreate, spacesCreate])).length = 1
+#guard (reqs (spacesReady ++ [.deleteSpacesKey])).isEmpty
+#guard (reqs ([.chooseCloud .hetzner, .secretSet .cloudToken, spacesCreate])).isEmpty
+#guard (notes (spacesReady ++ [spacesCreate, .response 1 201 spacesCreated])).getLast?
+  matches some (.spacesKey .createSpacesKey 201 _)
+#guard (urls (spacesReady ++ [spacesCreate, .response 1 201 spacesCreated, .deleteSpacesKey])).drop 1
+  = [Lst.append spacesUrl b!"/DO00SYNTHETICKEY01"]
+#guard (posts (spacesReady ++ [spacesCreate, .response 1 400 b!"{}", spacesCreate])).length = 2
+#guard (posts (spacesReady ++ [spacesCreate, .netError 1, spacesCreate])).length = 1
+
+-- a feature key given after the create (the box's host and user) is in the keys file
+#guard ((reqs (readyKeys ++ [create, .response 1 201 hetznerCreated,
+    .secretSet (.feature .backupSftpHost), .serverShown ipH, .sendKeys])).getLast?.map (·.secrets))
+  = some [.setupCode, elKey, ffKey, .feature .backupSftpHost]

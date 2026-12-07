@@ -10,6 +10,8 @@ const LINK_PREFIXES = [
   'https://apps.apple.com/app/google-authenticator/id388497605',
   'https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2',
   'https://console.hetzner.cloud/',
+  // where backups go (backups.js): Hetzner's S3 credentials
+  'https://console.hetzner.com/projects',
   'https://cloud.digitalocean.com/',
   'https://console.anthropic.com/',
   'https://platform.openai.com/',

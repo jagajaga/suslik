@@ -27,6 +27,7 @@ def secretValue : SecretKind → Bytes
   | .fetchToken => b!"github_pat_synthetic"
   | .signinCode => b!"pasted#code-1"
   | .feature f => Lst.append b!"synthetic_" f.envName
+  | .boxPassword => b!"Synthetic-box-pw.01"
 
 /-- An event as the page sends it: a secret comes with its value. -/
 def wire : Event → Bytes
@@ -114,6 +115,19 @@ def scenarios : List (List Bytes) :=
       create, .response 1 201 hetznerCreated, .sendKeys, .serverShown ipH, .sendKeys,
       .response 2 500 [], .sendKeys, .response 3 204 [], .sendKeys])
       ++ [secret (.feature .serpapi) b!"a b", secret (.feature .serpapi) []]
+    -- a Storage Box: refused without the key, made once, read, looked up after a lost answer, deleted
+  , evs (boxReady.take 3 ++ [boxCreate, .setBoxSshKey (sshKey ++ b!"\n"), boxCreate, .setBoxSshKey sshKey,
+      .createStorageBox b!"suslik-ab12-backups" b!"nbg1", boxCreate, boxCreate, .netError 1,
+      .response 2 200 boxFound, .getStorageBox b!"1", .getStorageBox b!"4242", .response 3 200 boxActive,
+      .deleteStorageBox b!"4242", .response 4 201 b!"{}"])
+    -- a Storage Box: a 4xx allows another create; the answer's id
+  , evs (boxReady ++ [boxCreate, .response 1 422 b!"{}", boxCreate, .response 2 201 boxCreated,
+      .getStorageBox b!"4242"])
+    ++ [secret .boxPassword b!"short-1A", secret .boxPassword b!"Abcdefghij1\"x"]
+    -- a Spaces key: made once, its answer to the page, deleted; refused at Hetzner
+  , evs (spacesReady ++ [spacesCreate, spacesCreate, .response 1 201 spacesCreated, .deleteSpacesKey,
+      .response 2 204 [], .deleteSpacesKey, .setBoxSshKey sshKey, boxCreate])
+  , evs ([.chooseCloud .hetzner, .secretSet .cloudToken, spacesCreate, .deleteSpacesKey])
     -- malformed events: unknown tags and codes, short, trailing bytes
   , [ [], [14, 0], [19], [99], [1], [1, 3], [1, 1, 0], [3, 7, 0, 0, 0, 0], [3, 1, 5, 0, 0, 0, 97],
       [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2], [15, 203, 0, 113], [200, 1, 0, 0, 0, 200],
@@ -130,7 +144,7 @@ def pick {α : Type} (xs : List α) (r : UInt32) (d : α) : α :=
 
 def bodies : List Bytes :=
   [[], b!"{}", hetznerCreated, hetznerFound, doCreated, doActive, statusRunning, b!"not json",
-    hetznerOff, doOff]
+    hetznerOff, doOff, boxCreated, boxFound, spacesCreated]
 
 def statuses : List UInt16 := [200, 201, 202, 401, 403, 404, 410, 422, 500, 502]
 
@@ -140,6 +154,8 @@ def randomEvent (r1 r2 r3 : UInt32) : Bytes :=
     evs [ .chooseCloud .hetzner, .chooseCloud .digitalocean, .chooseLinux, .checkToken,
       .loadCatalog, create, doCreate, .tick, .tick, .tick, .delete, .sendLinuxAnswers, .renderCloudInit,
       .sendSigninCode, .retry, .sendKeys, .secretSet (.feature .elevenlabs),
+      .secretSet .boxPassword, .setBoxSshKey sshKey, boxCreate, .getStorageBox b!"4242",
+      .getStorageBox [], .deleteStorageBox b!"4242", spacesCreate, .deleteSpacesKey,
       .setAnswer .setupKeys b!"yes", .serverShown ipH, .serverShown ipD,
       .setLinuxServer b!"203.0.113.7", .setLinuxServer b!"https://k7m2qx-203-0-113-7.sslip.io",
       .setAnswer .namePrefix b!"k7m2qx", .resume [] b!"suslik-ab12", .resume b!"4711" [],

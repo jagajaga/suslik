@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Callable, Mapping
 
+import backup_dest
 import backup_key
 import connectors_registry as registry
 
@@ -124,6 +125,8 @@ def summary(st: dict, settings: Mapping[str, str], state_dir: str | None, manual
         "keyProblem": None if key_problem in (None, "not_here") else key_problem,
         "keyConfirmed": confirmed is not None,
         "keyConfirmedAt": confirmed,
+        "destination": backup_dest.describe(settings),
+        "canChangeDestination": hardened(settings) and bool(state_dir),
     }
 
 
@@ -216,3 +219,59 @@ def confirm_key(settings: Mapping[str, str], typed, log: Callable[[str], None]) 
         raise Refused(400, "wrong_group", "Those groups don't match the backup key. Check your copy and try again.")
     log("backup: the owner confirmed the backup key")
     return {"confirmed": True, "at": now}
+
+
+def change_destination(settings: Mapping[str, str], state_dir: str | None, body,
+                       start: Callable[[str, str | None], None] | None,
+                       manual_since: float | None, log: Callable[[str], None], *, check=None,
+                       now: Callable[[], float] = time.time) -> dict:
+    """"Change where backups go" (the signed change backup.destination; the gateway checked the owner's signature and
+    the secret key's hash). Checks the bucket from this server (scripts/backup_dest.py: made when none is named, no
+    other backup in it, a test object written, read back, deleted and gone) before anything changes; then writes the
+    remote and starts (`start(remote, media)`, in the background) the backup module, the repository with the same
+    backup key, and a full first run there. Backups already made stay where they were. The encrypted media store (chat
+    photos and files) moves to the bucket too while it holds nothing yet (`media`: its MEDIA_STORE_REMOTE, else None):
+    files already stored stay where they are, since their links in notes point there. 400 bad_*, 409 running, 422 for a bucket
+    that failed the check, 501 on the old layout. Nothing here logs or answers the secret key."""
+    if not hardened(settings) or start is None or not state_dir:
+        raise Refused(501, "not_enabled", "Where backups go can't be changed from the apps on this server.")
+    b = body if isinstance(body, dict) else {}
+    values = [b.get(k) if isinstance(b.get(k), str) else "" for k in ("endpoint", "bucket", "accessKey", "secretKey")]
+    try:
+        dest = backup_dest.parse(*values)
+    except backup_dest.Problem as p:
+        raise Refused(400, p.code, str(p)) from None
+    with _lock:
+        st, _ = read_status(os.path.join(state_dir, STATUS))
+        if running_since(st, state_dir, manual_since) is not None:
+            raise Refused(409, "running", "A backup is running now. Change where backups go when it's done.")
+        current = backup_dest.describe(settings) or {}
+        same = current.get("kind") == "s3" and current.get("host") == dest.host and current.get("bucket") == dest.bucket
+        try:
+            dest = (check or backup_dest.check)(dest, allow_repo=same)
+        except backup_dest.Problem as p:
+            log(f"backup: a new place for backups failed the check ({p.code})")
+            raise Refused(422, p.code, str(p)) from None
+        remote = backup_dest.write_remote(backup_dest.config_dir(settings), dest, int(now()))
+        moved, media_words = backup_dest.write_media_remote(os.path.join(settings.get("DATA_DIR", ""), "media"), dest)
+        start(remote, backup_dest.media_place(dest) if moved else None)
+    shown = backup_dest.shown_name({"kind": "s3", "provider": dest.provider, "host": dest.host, "bucket": dest.bucket})
+    log(f"backup: backups now go to {shown} ({dest.host}); media store {'moved there' if moved else 'kept'}")
+    return {"ok": True, "destination": backup_dest.describe({**settings, "BACKUP_REMOTE": remote}),
+            "message": f"Backups now go to {shown}. The first backup there has started; this page shows when it's done. "
+                       + media_words}
+
+
+def record_failure(state_dir: str, message: str, now: float | None = None) -> None:
+    """A change of place whose first backup could not even start (the module or the repository): the page's last
+    backup says so, as a failed nightly run would."""
+    path = os.path.join(state_dir, STATUS)
+    st, _ = read_status(path)
+    st.update(last_backup_result="failed", last_backup_failed=time.time() if now is None else now,
+              last_backup_error=message[:300])
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)

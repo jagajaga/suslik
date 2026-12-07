@@ -42,6 +42,8 @@ function runWasm(events, gate = newGate()) {
 const utf8 = new TextEncoder();
 const OPS = ['checkToken', 'catalogA', 'catalogB', 'create', 'getServer', 'findServer', 'delete',
   'status', 'linuxAnswers', 'signinCode', 'retry', 'keys'];
+const BOX_OPS = { create: 13, get: 14, find: 15, delete: 16 };
+const SPACES_OPS = { create: 17, delete: 18 };
 const METHODS = ['GET', 'POST', 'DELETE'];
 
 function out() {
@@ -83,6 +85,8 @@ function encodeOutputForTest(items) {
       case 'cloudInit': w.u8(12); w.text(it.text); break;
       case 'posted': w.u8(13); w.u8(OPS.indexOf(it.op) + 1); w.u16(it.status); break;
       case 'serverStopped': w.u8(14); break;
+      case 'storageBox': w.u8(15); w.u8(BOX_OPS[it.op]); w.u16(it.status); w.text(it.body); break;
+      case 'spacesKey': w.u8(16); w.u8(SPACES_OPS[it.op]); w.u16(it.status); w.text(it.body); break;
       default: throw new Error(`unknown item ${it.kind}`);
     }
   }
@@ -101,8 +105,8 @@ test('wasm module exports exactly memory and the four gate functions', () => {
     'function:gate_step', 'memory:memory']);
 });
 
-test('there are 38 vectors and every one has an output per event', () => {
-  assert.equal(vectors.length, 38);
+test('there are 42 vectors and every one has an output per event', () => {
+  assert.equal(vectors.length, 42);
   for (const v of vectors) assert.equal(v.outputs.length, v.events.length);
 });
 
@@ -131,8 +135,8 @@ test('wire.js decodes what the gate encodes', () => {
   }
   // every item kind the gate has shows up
   assert.deepEqual([...kinds].sort(), ['answersAccepted', 'catalog', 'cloudInit', 'deleted', 'ignored',
-    'invalid', 'posted', 'providerError', 'request', 'serverKnown', 'serverStopped', 'status', 'tokenOk',
-    'tokenRejected']);
+    'invalid', 'posted', 'providerError', 'request', 'serverKnown', 'serverStopped', 'spacesKey', 'status', 'storageBox',
+    'tokenOk', 'tokenRejected']);
 });
 
 test('wire.js decodes a request as the plan describes it', () => {
@@ -169,7 +173,7 @@ test('wire.js encodes every well-formed event exactly as the gate does', () => {
         x instanceof Uint8Array ? bytesToHex(x) : x));
     }
   }
-  assert.equal(tags.size, 20, [...tags].join(' '));
+  assert.equal(tags.size, 25, [...tags].join(' '));
 });
 
 test('wire.js refuses what does not fit the tables', () => {

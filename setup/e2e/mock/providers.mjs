@@ -13,7 +13,9 @@ const builtPage = join(import.meta.dirname, '..', '..', 'dist', 'suslik-setup.ht
 export const DEFAULT_PAGE_ORIGIN = new URL('https://jagajaga.me/suslik/setup').origin;
 const fixture = (name) => readFileSync(join(fixtures, name), 'utf8');
 
-export const PROVIDER_HOSTS = ['api.hetzner.cloud', 'api.digitalocean.com'];
+export const PROVIDER_HOSTS = ['api.hetzner.cloud', 'api.hetzner.com', 'api.digitalocean.com'];
+// The new server's own key for a Storage Box (status backup_ssh_key), invented
+export const BACKUP_SSH_KEY = 'ssh-ed25519 ' + 'AAAAC3NzaC1lZDI1NTE5AAAAI' + 'x'.repeat(43) + ' suslik-backup';
 
 // The providers answer any origin; credentials are never sent.
 const PROVIDER_CORS = {
@@ -36,13 +38,13 @@ function serverCors(origin, pageOrigin) {
   };
 }
 
-export const STEP_IDS = ['boot', 'docker', 'fetch', 'certificate', 'install', 'database', 'assistant', 'suslik'];
+export const STEP_IDS = ['boot', 'docker', 'fetch', 'certificate', 'install', 'database', 'assistant', 'backups', 'suslik'];
 
 // A status body: `states` lists the state of the first steps, the rest are pending.
 export function status(states, extra = {}) {
   const now = Math.floor(Date.now() / 1000);
   const steps = STEP_IDS.map((id, i) => (states[i] ? { id, state: states[i], started: now - 30 } : { id }));
-  return { steps, failed: null, action: null, done: false, result: null, ...extra };
+  return { steps, failed: null, action: null, done: false, result: null, backup_ssh_key: BACKUP_SSH_KEY, ...extra };
 }
 
 export function doneStatus(serverUrl, extra = {}, result = {}) {
@@ -176,6 +178,27 @@ export async function mockAll(page, opts = {}) {
     return json(route, 404, { error: { code: 'not_found', message: 'not found' } }, PROVIDER_CORS);
   });
 
+  // Storage Boxes (api.hetzner.com): made initializing, active after opts.boxPolls GETs (2), deleted with an action.
+  // opts.boxCreate: a status to refuse the create with.
+  let boxGets = 0;
+  const box = (active) => ({ id: 9001, name: 'suslik-backups', status: active ? 'active' : 'initializing',
+    server: active ? 'u123456.your-storagebox.de' : null, username: active ? 'u123456' : null });
+  await page.route('https://api.hetzner.com/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: PROVIDER_CORS });
+    const e = entry(req);
+    const u = new URL(req.url());
+    if (req.headers().authorization !== 'Bearer ' + (opts.token ?? 'hz-example-token-0001')) return json(route, 401, { error: { code: 'unauthorized', message: 'unable to authenticate' } }, PROVIDER_CORS);
+    if (u.pathname === '/v1/storage_boxes' && req.method() === 'POST') {
+      e.json = JSON.parse(e.body);
+      if (opts.boxCreate) return json(route, opts.boxCreate, { error: { code: 'forbidden', message: 'insufficient permissions' } }, PROVIDER_CORS);
+      return json(route, 201, { storage_box: box(false), action: { id: 3, command: 'create', status: 'running' } }, PROVIDER_CORS);
+    }
+    if (u.pathname === '/v1/storage_boxes/9001' && req.method() === 'GET') return json(route, 200, { storage_box: box(++boxGets > (opts.boxPolls ?? 2)) }, PROVIDER_CORS);
+    if (u.pathname === '/v1/storage_boxes/9001' && req.method() === 'DELETE') return json(route, 201, { action: { id: 4, command: 'delete_storage_box', status: 'running' } }, PROVIDER_CORS);
+    return json(route, 404, { error: { code: 'not_found', message: 'not found' } }, PROVIDER_CORS);
+  });
+
   await page.route('https://api.digitalocean.com/**', async (route) => {
     const req = route.request();
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: PROVIDER_CORS });
@@ -185,6 +208,11 @@ export async function mockAll(page, opts = {}) {
     if (u.pathname === '/v2/account') return json(route, 200, { account: { status: 'active', email_verified: true } }, PROVIDER_CORS);
     if (u.pathname === '/v2/regions') return route.fulfill({ status: 200, headers: { 'content-type': 'application/json', ...PROVIDER_CORS }, body: fixture('do-regions.json') });
     if (u.pathname === '/v2/sizes') return route.fulfill({ status: 200, headers: { 'content-type': 'application/json', ...PROVIDER_CORS }, body: fixture('do-sizes.json') });
+    if (u.pathname === '/v2/spaces/keys' && req.method() === 'POST') {
+      e.json = JSON.parse(e.body);
+      return json(route, 201, { key: { name: e.json.name, access_key: 'DO00EXAMPLEACCESS', secret_key: 'example/spaces+secret=0001', grants: e.json.grants, created_at: '2026-01-01T00:00:00Z' } }, PROVIDER_CORS);
+    }
+    if (u.pathname === '/v2/spaces/keys/DO00EXAMPLEACCESS' && req.method() === 'DELETE') return route.fulfill({ status: 204, headers: PROVIDER_CORS, body: '' });
     if (u.pathname === '/v2/droplets' && req.method() === 'POST') {
       created = JSON.parse(e.body);
       createdAll.push(created);
@@ -227,7 +255,7 @@ export async function mockAll(page, opts = {}) {
       if (how === 'abort') return route.abort('connectionreset');
       if (typeof how === 'number') return json(route, how, { error: 'OWNER_NAME is not allowed here' }, cors);
     }
-    if (['/setup/answers', '/setup/signin', '/setup/retry'].includes(u.pathname) && req.method() === 'POST') {
+    if (['/setup/answers', '/setup/signin', '/setup/retry', '/setup/keys'].includes(u.pathname) && req.method() === 'POST') {
       return route.fulfill({ status: 204, headers: cors, body: '' });
     }
     return route.fulfill({ status: 404, headers: cors, body: '' });

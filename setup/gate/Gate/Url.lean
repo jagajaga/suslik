@@ -4,7 +4,8 @@ import Gate.Csp
 /-!
 # Destinations and URLs
 
-A request's destination is a `Dest`: one of the provider APIs, or the user's new server named
+A request's destination is a `Dest`: one of the provider APIs (Hetzner's two among them), or the
+user's new server named
 through a wildcard DNS service by its IPv4 address and the install's name prefix
 (`k7m2qx-203-0-113-7.sslip.io`; `203-0-113-7.sslip.io` with no prefix). The services resolve
 such a name to the address in it whatever the prefix, so the prefix only makes the name (and its
@@ -101,10 +102,13 @@ def prefixLabel (pre : Bytes) : Bytes :=
 
 inductive Dest
   | provider (p : Provider)
+  /-- Hetzner's Storage Box API (`hetznerApiHost`), for a Hetzner install's backups. -/
+  | hetznerApi
   | server (pre : Bytes) (ip : IPv4) (d : ServerDomain)
 
 def Dest.host : Dest → Bytes
   | .provider p => providerHost p
+  | .hetznerApi => hetznerApiHost
   | .server pre ip d =>
     Lst.append (prefixLabel pre) (Lst.append ip.dashed (Lst.append b!"." (serverSuffix d)))
 
@@ -300,6 +304,7 @@ theorem serverSuffix_ok (d : ServerDomain) (pre : Bytes) :
 theorem hostShapeOk_dest (dest : Dest) : hostShapeOk dest.host = true := by
   cases dest with
   | provider p => cases p <;> rfl
+  | hetznerApi => rfl
   | server pre ip d =>
     obtain ⟨hv, hl⟩ := serverSuffix_ok d (prefixLabel pre ++ ip.dashed)
     obtain ⟨hne, hb⟩ := serverLabel_ok pre ip

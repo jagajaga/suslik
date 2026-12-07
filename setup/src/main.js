@@ -9,6 +9,9 @@ import { renderClaim } from './claim.js';
 import { renderAiStep } from './ai-step.js';
 import { renderKeysStep } from './keys-step.js';
 import { keyEvents } from './keys.js';
+import { renderBackupsStep } from './backups-step.js';
+import { backupEvents } from './backups.js';
+import { backupAutomation } from './backup-auto.js';
 import { answerEvents } from './answers.js';
 import { fromBase64, newSetupCode } from './base32.js';
 import { renderCloud } from './cloud.js';
@@ -18,7 +21,7 @@ import { prereleaseHooks } from './hooks.js';
 import { anchor, safeLink } from './links.js';
 import { linuxCardModel, renderLinux } from './linux.js';
 import { macModel, renderMac } from './mac.js';
-import { progressModel, renderProgress } from './progress.js';
+import { progressInputFromNote, progressModel, renderProgress } from './progress.js';
 import { clearResume, loadResume } from './resume.js';
 import { stepReady, stepHint } from './ai.js';
 import { stepCard, stepper, wizardMemory } from './steps.js';
@@ -134,13 +137,42 @@ function runPage(gate) {
   let downloadToken = '';
   // The "More features" keys go in as secrets with SETUP_KEYS; the gate sends them to the server
   // only, when it asks (progress.js), never in the cloud-init.
-  function sendAnswers(ai, keys, cloud) {
+  // Where backups go travels the same way (backups.js: four more keys), with one SETUP_KEYS for all of them.
+  // A place the page makes for the person (a Storage Box, a Spaces key: backup-auto.js) starts at Create.
+  let automation = null;
+  function sendAnswers(ai, keys, cloud, backups, made = null) {
     for (const ev of answerEvents({ ...ai.form(), cloud, prerelease: info.prerelease && cloud, downloadToken })) gate.send(ev);
-    for (const ev of keyEvents(keys.values())) gate.send(ev);
+    const secrets = [...keyEvents(keys.values()).filter((ev) => ev.kind === 'setSecret'),
+      ...(backups && backups.model().ready ? backupEvents(backups.state()) : [])];
+    for (const ev of secrets) gate.send(ev);
+    if (automation) automation.dispose();
+    automation = null;
+    const auto = backups && backups.model().auto;
+    if (auto && made) {
+      automation = backupAutomation({ api, provider: made.provider, region: made.region, serverName: made.name, onChange: drawAuto });
+      automation.atCreate();
+    }
+    if (secrets.length || automation) gate.send({ kind: 'setAnswer', key: 'setupKeys', value: 'yes' });
   }
 
-  function answersReady(ai, keys, cloud) {
-    return ai.model().ready && keys.model().ready && (!(info.prerelease && cloud) || downloadToken !== '');
+  // What the page is making for backups, under the progress (backup-auto.js AUTO_TEXT).
+  const autoLine = para('', 'note');
+  autoLine.setAttribute('data-testid', 'backup-auto');
+  autoLine.hidden = true;
+  function drawAuto() {
+    const t = automation ? automation.text() : null;
+    autoLine.textContent = t ?? '';
+    autoLine.hidden = t === null;
+  }
+  gate.onOutput((note) => {
+    if (note.kind !== 'status' || !automation) return;
+    const input = progressInputFromNote(note);
+    if (input && input.body) automation.onStatus(input.body);
+  });
+
+  function answersReady(ai, keys, cloud, backups) {
+    return ai.model().ready && keys.model().ready && backups !== null && backups.model().ready
+      && (!(info.prerelease && cloud) || downloadToken !== '');
   }
 
   // `onChange` runs on every keystroke: the token is one of the answers Create waits for, so
@@ -193,7 +225,8 @@ function runPage(gate) {
       const m = ai.model();
       const ok = shown.at === 1 ? stepReady(m, 'think') : youReady();
       shown.next.disabled = !ok;
-      const why = shown.at === 1 ? stepHint(m, 'think') : stepHint(m, 'you') ?? youHint(ok);
+      const why = shown.at === 1 ? stepHint(m, 'think')
+        : stepHint(m, 'you') ?? (ok ? null : (extra.why ? extra.why() : null)) ?? youHint(ok);
       shown.hint.textContent = why ?? '';
       shown.hint.hidden = ok || why === null;
       remember(shown.at);
@@ -219,7 +252,7 @@ function runPage(gate) {
         title: 'A little about you',
         lede: 'So Suslik greets you by name and knows when your morning is. Everything under it is optional: skip it, or change it later in the app.',
         time: 'about 1 minute',
-        body: [ai.parts.you, keys.element, extra.element],
+        body: [ai.parts.you, extra.element, keys.element],
         next: { label: 'Continue', onClick: () => { if (youReady()) { shown = null; onReady(); } }, testid: nextTestid },
         back: { label: 'Back', onClick: () => step(1) },
       });
@@ -269,12 +302,12 @@ function runPage(gate) {
       if (count) count.textContent = count.textContent.split(' · ')[0] + ' · ' + (stoppedNow ? 'stopped' : TIME);
     };
     const view = renderProgress(model, {
-      api: { ...api, serverShown: shownWhenDrawn },
+      api: { ...api, serverShown: shownWhenDrawn, deleteServer: () => { if (automation) automation.deleteMade(); api.deleteServer(); } },
       ui: { card, button },
       links: { safeLink, anchor },
       clearResume,
       sendLinuxAnswers: () => api.sendLinuxAnswers(),
-      sendKeys: () => gate.send({ kind: 'sendKeys' }),
+      sendKeys: () => (automation ? automation.sendKeys(() => gate.send({ kind: 'sendKeys' })) : gate.send({ kind: 'sendKeys' })),
       subscribe: (cb) => gate.onOutput(cb),
       onDone: (result) => showDone(result, mode === 'cloud' ? provider : null),
       onChangeAnswers,
@@ -293,7 +326,8 @@ function runPage(gate) {
     });
     progress = { dispose: view.dispose, mode, answersChanged: view.answersChanged };
     for (const c of before) c.querySelector('.step-head')?.remove();
-    box = card(TITLE, view.element);
+    drawAuto();
+    box = card(TITLE, [view.element, autoLine]);
     if (wizardPath !== null) {
       box.prepend(stepper(wizardPath, 4, TIME));
       box.classList.add('step');
@@ -341,9 +375,20 @@ function runPage(gate) {
     const onAnswers = [];
     let ready = false;
     let steps = null;
+    // Where backups go is asked on the server step, once the provider is known (its own storage first).
+    let backups = null;
+    let backupsFor;
+    const backupStep = (provider, region) => {
+      if (backups === null || backupsFor !== provider) {
+        backups = renderBackupsStep({ provider, region, onChange: recheck });
+        backupsFor = provider;
+        recheck();
+      }
+      return backups.element;
+    };
     const recheck = () => {
       if (steps) steps.refresh();
-      const now = answersReady(ai, keys, true);
+      const now = answersReady(ai, keys, true, backups);
       if (now === ready) return;
       ready = now;
       for (const cb of onAnswers) cb();
@@ -382,7 +427,7 @@ function runPage(gate) {
       if (cardEl === null) {
         // The card sends the answers right before a create or a cloud-init, outside its check of
         // the gate's refusals, which judges the create (or cloud-init) alone.
-        const cloudApi = { ...s.api, sendAnswers: () => sendAnswers(ai, keys, true) };
+        const cloudApi = { ...s.api, sendAnswers: (made) => sendAnswers(ai, keys, true, backups, made) };
         cardEl = renderCloud({
           api: cloudApi,
           title: 'Where will your server live?',
@@ -391,8 +436,11 @@ function runPage(gate) {
           onServerMaybe: (maybe) => { serverMaybe = maybe; back.hidden = maybe; },
           onDispose: s.own,
           buildInfo: info,
-          answersReady: () => answersReady(ai, keys, true),
+          answersReady: () => answersReady(ai, keys, true, backups),
+          answersWhy: () => (backups !== null && !backups.model().ready ? 'Choose where backups go above, or No backups, and fill in its fields; then this unlocks.' : null),
           onAnswersChange: (cb) => onAnswers.push(cb),
+          backupStep,
+          onRegion: (region) => { if (backups !== null) backups.setServerRegion(region); },
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
           onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers,
@@ -431,20 +479,22 @@ function runPage(gate) {
     const s = scope();
     s.api.chooseLinux();
     const resend = button('Send the answers', sendAgain, { testid: 'answers-resend' });
-    const ready = () => answersReady(ai, keys, false);
+    const ready = () => answersReady(ai, keys, false, backups);
     let steps = null;
     const recheck = () => { if (steps) steps.refresh(); resend.disabled = !ready(); };
     const ai = renderAiStep({ heading: false, onChange: recheck, initial: remembered });
     const keys = renderKeysStep({ onChange: recheck });
+    const backups = renderBackupsStep({ provider: null, onChange: recheck });
     let code = '';
     let again = null;
     const back = backLink();
-    steps = answerSteps('linux', ai, keys, { element: null }, reveal, 'linux-continue');
+    steps = answerSteps('linux', ai, keys, { element: backups.element, ready: () => backups.model().ready,
+      why: () => (backups.model().ready ? null : 'Choose where backups go, or No backups, and fill in its fields.') }, reveal, 'linux-continue');
     steps.start(remembered?.step ?? 1);
 
     function reveal() {
       if (!ready()) return;
-      sendAnswers(ai, keys, false);
+      sendAnswers(ai, keys, false, backups);
       code = newSetupCode();
       s.api.setSecret('setupCode', code);
       let model;
@@ -484,7 +534,7 @@ function runPage(gate) {
       freshGate();
       s.api.chooseLinux();
       s.api.setSecret('setupCode', code);
-      sendAnswers(ai, keys, false);
+      sendAnswers(ai, keys, false, backups);
       s.api.setLinuxServer(s.address ?? '');
     }
     return s;

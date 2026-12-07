@@ -26,6 +26,7 @@ address, with the facts each property needs. One lemma per event function shows 
 
 def Dest.isServer : Dest → Bool
   | .provider _ => false
+  | .hetznerApi => false
   | .server _ _ _ => true
 
 /-- Property 1: the destinations the gate may contact in state `s`. A server destination is
@@ -33,17 +34,19 @@ its address: the name prefix and the wildcard service are free, as the services 
 such name to the address in it. -/
 def MayContact (s : State) : Dest → Prop
   | .provider p => s.mode = .cloud p
+  | .hetznerApi => s.mode = .cloud .hetzner
   | .server _ ip _ => ∃ srv, s.server = some srv ∧ srv.ip = some ip
 
 /-- Property 2: where each secret may go (in either mode: a cloud server may ask for its answers again). -/
 def SecretKind.AllowedTo : SecretKind → Dest → Prop
-  | .cloudToken,   d => ∃ p, d = .provider p
+  | .cloudToken,   d => (∃ p, d = .provider p) ∨ d = .hetznerApi
   | .fetchToken,   d => ∃ p, d = .provider p
   | .signinCode,   d => ∃ pre ip dom, d = .server pre ip dom
   | .anthropicKey, d => (∃ p, d = .provider p) ∨ (∃ pre ip dom, d = .server pre ip dom)
   | .openaiKey,    d => (∃ p, d = .provider p) ∨ (∃ pre ip dom, d = .server pre ip dom)
   | .setupCode,    _ => True
   | .feature _,    d => ∃ pre ip dom, d = .server pre ip dom
+  | .boxPassword,  d => d = .hetznerApi
 
 /-! ## Secrets in parts
 
@@ -77,6 +80,24 @@ theorem request_secrets {k : SecretKind} (p : Provider) (id : UInt32) (c : Call)
   cases c <;> cases p <;>
     simp_all [Provider.request, Request.secrets, headerSecrets, authHeader, createBody,
       Part.secretsList, Part.secrets]
+
+theorem backupRequest_dest (id : UInt32) (c : BackupCall) : (c.request id).dest = c.dest := by
+  cases c <;> rfl
+
+theorem backupRequest_secrets {k : SecretKind} (id : UInt32) (c : BackupCall)
+    (h : k ∈ (c.request id).secrets) :
+    k = .cloudToken ∨ (k = .boxPassword ∧ c.dest = .hetznerApi) := by
+  cases c <;>
+    simp_all [BackupCall.request, Request.secrets, headerSecrets, authHeader, jsonHeader, boxBody,
+      spacesKeyBody, Part.secretsList, Part.secrets, BackupCall.dest]
+
+theorem backup_post (id : UInt32) (c : BackupCall) (h : (c.request id).method = .post) :
+    (∃ a, c = .createBox a) ∨ ∃ n, c = .createSpacesKey n := by
+  cases c <;> simp_all [BackupCall.request, BackupCall.method]
+
+theorem backup_may (s : State) (c : BackupCall) (hm : s.mode = .cloud c.provider) :
+    MayContact s c.dest := by
+  cases c <;> exact hm
 
 theorem serverRequest_dest (pre ip d id) (c : ServerCall) :
     (serverRequest pre ip d id c).dest = .server pre ip d := by
@@ -129,6 +150,48 @@ theorem name_path (n : Bytes) (h : serverNameOk n = true) : ∀ x ∈ n, isPathB
       rcases this with h' | h' <;> simp [isPathByte, h']
   · cases h
 
+theorem backupName_path (n : Bytes) (h : backupNameOk n = true) : ∀ x ∈ n, isPathByte x = true := by
+  unfold backupNameOk at h
+  split at h
+  · rename_i rest hr
+    rw [Bytes.stripPrefix_eq_some] at hr
+    subst hr
+    simp only [Bool.and_eq_true, allBytes_eq_true] at h
+    intro x hx
+    rcases List.mem_append.mp hx with hx | hx
+    · have hl : ∀ y ∈ b!"suslik-", isPathByte y = true := by decide
+      exact hl x hx
+    · have := h.2 x hx
+      simp only [Bool.or_eq_true] at this
+      rcases this with (h' | h') | h' <;> simp [isPathByte, h']
+  · cases h
+
+theorem accessKey_path (k : Bytes) (h : accessKeyOk k = true) : ∀ x ∈ k, isPathByte x = true := by
+  unfold accessKeyOk at h
+  split at h
+  · cases h
+  · simp only [Bool.and_eq_true, allBytes_eq_true] at h
+    intro x hx
+    have := h.2 x hx
+    simp only [Bool.or_eq_true] at this
+    rcases this with (h' | h') | h'
+    · simp only [isUpper, Bool.and_eq_true] at h'
+      simp [isPathByte, h'.1, h'.2]
+    · simp [isPathByte, h']
+    · simp [isPathByte, h']
+
+theorem backup_path_ok (c : BackupCall) (h : c.ok = true) : PathOk c.path := by
+  cases c <;> simp only [BackupCall.ok, Bool.and_eq_true] at h <;> simp only [BackupCall.path, Lst.append_eq]
+  all_goals first
+    | rfl
+    | exact pathOk_append _ _ rfl (digits_path _ h)
+    | exact pathOk_append _ _ rfl (backupName_path _ h)
+    | exact pathOk_append _ _ rfl (accessKey_path _ h)
+
+theorem backupRequest_path (id : UInt32) (c : BackupCall) (h : c.ok = true) :
+    PathOk (c.request id).path := by
+  cases c <;> exact backup_path_ok _ h
+
 theorem call_path_ok (p : Provider) (c : Call) (h : c.ok = true) : PathOk (c.path p) := by
   cases p <;> cases c <;> simp only [Call.ok] at h <;> simp only [Call.path, Lst.append_eq]
   all_goals first
@@ -147,9 +210,16 @@ inductive Sent (s s' : State) : Request → Prop
   | provider (p : Provider) (id : UInt32) (c : Call)
       (hm : s.mode = .cloud p) (hm' : s'.mode = .cloud p) (hok : c.ok = true)
       (hsec : ∀ a, c = .create a → ∀ k ∈ Part.secretsList a.userData,
-        k ≠ .signinCode ∧ ∀ x, k ≠ .feature x)
+        k ≠ .signinCode ∧ (∀ x, k ≠ .feature x) ∧ k ≠ .boxPassword)
       (hcreate : ∀ a, c = .create a → s.createIssued = false ∧ s'.createIssued = true) :
       Sent s s' (p.request id c)
+  | backup (id : UInt32) (c : BackupCall)
+      (hm : s.mode = .cloud c.provider) (hm' : s'.mode = .cloud c.provider) (hok : c.ok = true)
+      (hbox : ∀ a, c = .createBox a → s.boxIssued = false ∧ s'.boxIssued = true)
+      (hkey : ∀ n, c = .createSpacesKey n → s.spacesKeyIssued = false ∧ s'.spacesKeyIssued = true)
+      (hown : ∀ x, (c = .getBox x ∨ c = .deleteBox x) → s.boxId = some x)
+      (hownKey : ∀ x, c = .deleteSpacesKey x → s.spacesKeyId = some x) :
+      Sent s s' (c.request id)
   | server (pre : Bytes) (ip : IPv4) (d : ServerDomain) (id : UInt32) (c : ServerCall) (srv : ServerRef)
       (hshown : s.serverShown = true) (hsrv : s.server = some srv) (hip : srv.ip = some ip)
       (hsame : s'.server = s.server)
@@ -160,11 +230,16 @@ inductive Sent (s s' : State) : Request → Prop
 def AllSent (s : State) (o : Out) : Prop := ∀ r ∈ o.2.1, Sent s o.1 r
 
 theorem Sent.mono {s t u : State} {r : Request} (h : Sent s t r) (hm : u.mode = t.mode)
-    (hc : u.createIssued = t.createIssued) (hs : u.server = t.server) : Sent s u r := by
+    (hc : u.createIssued = t.createIssued) (hs : u.server = t.server)
+    (hb : u.boxIssued = t.boxIssued) (hk : u.spacesKeyIssued = t.spacesKeyIssued) : Sent s u r := by
   cases h with
   | provider p id c hm₀ hm' hok hsec hcreate =>
     exact .provider p id c hm₀ (hm.trans hm') hok hsec
       (fun a ha => ⟨(hcreate a ha).1, hc.trans (hcreate a ha).2⟩)
+  | backup id c hm₀ hm' hok hbox hkey hown hownKey =>
+    exact .backup id c hm₀ (hm.trans hm') hok
+      (fun a ha => ⟨(hbox a ha).1, hb.trans (hbox a ha).2⟩)
+      (fun n hn => ⟨(hkey n hn).1, hk.trans (hkey n hn).2⟩) hown hownKey
   | server pre ip d id c srv hshown hsrv hip hsame hans hkeys =>
     exact .server pre ip d id c srv hshown hsrv hip (hs.trans hsame)
       hans hkeys
@@ -174,13 +249,14 @@ theorem allSent_nil (s t : State) (ns : List Note) : AllSent s (t, [], ns) := by
 
 theorem sendProvider_state (t : State) (p : Provider) (c : Call) :
     (sendProvider t p c).1.mode = t.mode ∧ (sendProvider t p c).1.createIssued = t.createIssued
-      ∧ (sendProvider t p c).1.server = t.server := by
+      ∧ (sendProvider t p c).1.server = t.server ∧ (sendProvider t p c).1.boxIssued = t.boxIssued
+      ∧ (sendProvider t p c).1.spacesKeyIssued = t.spacesKeyIssued := by
   unfold sendProvider; split <;> simp [refuse]
 
 theorem sendProvider_sent (s t : State) (p : Provider) (c : Call)
     (hm : s.mode = .cloud p) (htm : t.mode = s.mode)
     (hsec : ∀ a, c = .create a → ∀ k ∈ Part.secretsList a.userData,
-      k ≠ .signinCode ∧ ∀ x, k ≠ .feature x)
+      k ≠ .signinCode ∧ (∀ x, k ≠ .feature x) ∧ k ≠ .boxPassword)
     (hcreate : ∀ a, c = .create a → s.createIssued = false ∧ t.createIssued = true) :
     AllSent s (sendProvider t p c) := by
   unfold sendProvider
@@ -197,6 +273,22 @@ theorem sendProvider_sent' (s t : State) (p : Provider) (c : Call)
     (hm : s.mode = .cloud p) (htm : t.mode = s.mode) (hc : ∀ a, c ≠ .create a) :
     AllSent s (sendProvider t p c) :=
   sendProvider_sent s t p c hm htm (fun a h => absurd h (hc a)) (fun a h => absurd h (hc a))
+
+theorem sendBackup_sent (s t : State) (c : BackupCall)
+    (hm : s.mode = .cloud c.provider) (htm : t.mode = s.mode)
+    (hbox : ∀ a, c = .createBox a → s.boxIssued = false ∧ t.boxIssued = true)
+    (hkey : ∀ n, c = .createSpacesKey n → s.spacesKeyIssued = false ∧ t.spacesKeyIssued = true)
+    (hown : ∀ x, (c = .getBox x ∨ c = .deleteBox x) → s.boxId = some x)
+    (hownKey : ∀ x, c = .deleteSpacesKey x → s.spacesKeyId = some x) :
+    AllSent s (sendBackup t c) := by
+  unfold sendBackup
+  split
+  · rename_i hok
+    intro r hr
+    simp only [List.mem_singleton] at hr
+    subst hr
+    exact .backup _ c hm (htm.trans hm) hok hbox hkey hown hownKey
+  · exact allSent_nil _ _ _
 
 theorem shownIp_some {s : State} {ip : IPv4} (h : shownIp s = some ip) :
     s.serverShown = true ∧ ∃ srv, s.server = some srv ∧ srv.ip = some ip := by
@@ -243,14 +335,16 @@ theorem onLoadCatalog_sent (s : State) : AllSent s (onLoadCatalog s) := by
       intro r hr
       simp only [Lst.append_eq, List.mem_append] at hr
       rcases hr with hr | hr
-      · exact (h1 r hr).mono hs2.1 hs2.2.1 hs2.2.2
+      · exact (h1 r hr).mono hs2.1 hs2.2.1 hs2.2.2.1 hs2.2.2.2.1 hs2.2.2.2.2
       · exact h2 r hr
     · exact allSent_nil _ _ _
   · exact allSent_nil _ _ _
 
 theorem userData_secrets (s : State) (r : Release) :
-    ∀ k ∈ Part.secretsList (userData s r), k ≠ .signinCode ∧ ∀ x, k ≠ .feature x :=
-  fun _ hk => ⟨(cloudConfig_secrets _ _ _ _ _ hk).1, cloudConfig_no_feature _ _ _ _ _ hk⟩
+    ∀ k ∈ Part.secretsList (userData s r),
+      k ≠ .signinCode ∧ (∀ x, k ≠ .feature x) ∧ k ≠ .boxPassword :=
+  fun _ hk => ⟨(cloudConfig_secrets _ _ _ _ _ hk).1, cloudConfig_no_feature _ _ _ _ _ hk,
+    cloudConfig_no_box _ _ _ _ _ hk⟩
 
 theorem onCreate_sent (s : State) (region size name : Bytes) :
     AllSent s (onCreate s region size name) := by
@@ -284,10 +378,11 @@ theorem pollProvider_sent (s : State) (p : Provider) (hm : s.mode = .cloud p) :
 
 theorem pollPower_state (t : State) (p : Provider) :
     (pollPower t p).1.mode = t.mode ∧ (pollPower t p).1.createIssued = t.createIssued
-      ∧ (pollPower t p).1.server = t.server := by
+      ∧ (pollPower t p).1.server = t.server ∧ (pollPower t p).1.boxIssued = t.boxIssued
+      ∧ (pollPower t p).1.spacesKeyIssued = t.spacesKeyIssued := by
   unfold pollPower
   repeat' split
-  all_goals first | exact ⟨rfl, rfl, rfl⟩ | exact sendProvider_state _ _ _
+  all_goals first | exact ⟨rfl, rfl, rfl, rfl, rfl⟩ | exact sendProvider_state _ _ _
 
 theorem pollPower_sent (s t : State) (p : Provider) (hm : s.mode = .cloud p) (htm : t.mode = s.mode) :
     AllSent s (pollPower t p) := by
@@ -318,7 +413,7 @@ theorem tickCloud_sent (s : State) (ip : IPv4) (p : Provider) (hip : shownIp s =
   intro r hr
   simp only [tickCloud, Lst.append_eq, List.mem_append] at hr ⊢
   rcases hr with hr | hr
-  · exact (h1 r hr).mono hs2.1 hs2.2.1 hs2.2.2
+  · exact (h1 r hr).mono hs2.1 hs2.2.1 hs2.2.2.1 hs2.2.2.2.1 hs2.2.2.2.2
   · exact h2 r hr
 
 theorem onTick_sent (s : State) : AllSent s (onTick s) := by
@@ -397,6 +492,38 @@ theorem onSendKeys_sent (s : State) : AllSent s (onSendKeys s) := by
           (fun f hf => by cases hf; exact fun k hk => keysFile_secrets _ hk) r hr
       · exact allSent_nil _ _ _
 
+theorem onCreateStorageBox_sent (s : State) (name location : Bytes) :
+    AllSent s (onCreateStorageBox s name location) := by
+  unfold onCreateStorageBox
+  dsimp only
+  (repeat' split) <;> first
+    | exact allSent_nil _ _ _
+    | (refine sendBackup_sent _ _ _ ?_ rfl ?_ ?_ ?_ ?_ <;> intros <;> simp_all [BackupCall.provider])
+
+theorem onGetStorageBox_sent (s : State) (id : Bytes) : AllSent s (onGetStorageBox s id) := by
+  unfold onGetStorageBox
+  (repeat' split) <;> first
+    | exact allSent_nil _ _ _
+    | (refine sendBackup_sent _ _ _ ?_ rfl ?_ ?_ ?_ ?_ <;> intros <;> simp_all [BackupCall.provider])
+
+theorem onDeleteStorageBox_sent (s : State) (id : Bytes) : AllSent s (onDeleteStorageBox s id) := by
+  unfold onDeleteStorageBox
+  (repeat' split) <;> first
+    | exact allSent_nil _ _ _
+    | (refine sendBackup_sent _ _ _ ?_ rfl ?_ ?_ ?_ ?_ <;> intros <;> simp_all [BackupCall.provider])
+
+theorem onCreateSpacesKey_sent (s : State) (name : Bytes) : AllSent s (onCreateSpacesKey s name) := by
+  unfold onCreateSpacesKey
+  (repeat' split) <;> first
+    | exact allSent_nil _ _ _
+    | (refine sendBackup_sent _ _ _ ?_ rfl ?_ ?_ ?_ ?_ <;> intros <;> simp_all [BackupCall.provider])
+
+theorem onDeleteSpacesKey_sent (s : State) : AllSent s (onDeleteSpacesKey s) := by
+  unfold onDeleteSpacesKey
+  (repeat' split) <;> first
+    | exact allSent_nil _ _ _
+    | (refine sendBackup_sent _ _ _ ?_ rfl ?_ ?_ ?_ ?_ <;> intros <;> simp_all [BackupCall.provider])
+
 theorem takePending_some {s s1 : State} {id : UInt32} {op : Op} {d : Option ServerDomain}
     (h : takePending s id = some (s1, op, d)) :
     lookupOp id s.pending = some op ∧ s1.mode = s.mode ∧ s1.server = s.server
@@ -409,7 +536,7 @@ theorem takePending_some {s s1 : State} {id : UInt32} {op : Op} {d : Option Serv
 
 theorem onResponse_nil (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (body : Bytes) :
     (onResponse s op d st body).2.1 = [] := by
-  unfold onResponse onStatusResponse onServerResponse onDeleteResponse ignore
+  unfold onResponse onStatusResponse onServerResponse onDeleteResponse onBoxResponse onSpacesResponse ignore
   cases op <;> simp only <;> repeat' split
   all_goals rfl
 
@@ -430,13 +557,21 @@ theorem onNetErrorEvent_sent (s : State) (id : UInt32) : AllSent s (onNetErrorEv
     unfold onNetError
     split
     all_goals try exact allSent_nil _ _ _
-    split
-    · rename_i p hm
-      have h := sendProvider_sent' s s1 p (.findServer s1.createdName) (hm1 ▸ hm) hm1
-        (by intro a h; cases h)
-      intro r hr
-      exact h r hr
-    · exact allSent_nil _ _ _
+    · split
+      · rename_i hm
+        have h := sendBackup_sent s s1 (.findBox s1.boxName) (hm1 ▸ hm) hm1
+          (by intro a h; cases h) (by intro a h; cases h) (by intro a h; simp at h)
+          (by intro a h; cases h)
+        intro r hr
+        exact h r hr
+      · exact allSent_nil _ _ _
+    · split
+      · rename_i p hm
+        have h := sendProvider_sent' s s1 p (.findServer s1.createdName) (hm1 ▸ hm) hm1
+          (by intro a h; cases h)
+        intro r hr
+        exact h r hr
+      · exact allSent_nil _ _ _
   · exact allSent_nil _ _ _
 
 theorem step_sent (s : State) (e : Event) : AllSent s (step s e) := by
@@ -452,12 +587,17 @@ theorem step_sent (s : State) (e : Event) : AllSent s (step s e) := by
     | exact onSendSigninCode_sent s
     | exact onRetry_sent s
     | exact onSendKeys_sent s
+    | exact onCreateStorageBox_sent s _ _
+    | exact onGetStorageBox_sent s _
+    | exact onDeleteStorageBox_sent s _
+    | exact onCreateSpacesKey_sent s _
+    | exact onDeleteSpacesKey_sent s
     | exact onResponseEvent_sent s _ _ _
     | exact onNetErrorEvent_sent s _
     | skip
   all_goals
     simp only [step, onChooseCloud, onChooseLinux, onSecretSet, onSetAnswer, onSetRelease,
-      onSetLinuxServer, onServerShown, onRenderCloudInit, ignore, refuse]
+      onSetLinuxServer, onServerShown, onRenderCloudInit, onSetBoxSshKey, ignore, refuse]
     repeat' split
     all_goals exact allSent_nil _ _ _
 
@@ -474,6 +614,7 @@ theorem step_dest_allowed (h : step s e = (s', rs, ns)) : ∀ r ∈ rs, MayConta
   intro r hr
   cases sent_of_step h r hr with
   | provider p id c _ hm' => rw [request_dest]; exact hm'
+  | backup id c _ hm' => rw [backupRequest_dest]; exact backup_may s' c hm'
   | server pre ip d id c srv _ hsrv hip hsame =>
     rw [serverRequest_dest]; exact ⟨srv, hsame.trans hsrv, hip⟩
 
@@ -481,6 +622,7 @@ theorem step_paths_ok (h : step s e = (s', rs, ns)) : ∀ r ∈ rs, PathOk r.pat
   intro r hr
   cases sent_of_step h r hr with
   | provider p id c _ _ hok => exact request_path p id c hok
+  | backup id c _ _ hok => exact backupRequest_path id c hok
   | server pre ip d id c => exact serverRequest_path pre ip d id c
 
 theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = true := by
@@ -490,6 +632,7 @@ theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = tr
     cases p
     · exact ⟨⟨providerHost .hetzner, false⟩, by simp [allowlist], by rfl⟩
     · exact ⟨⟨providerHost .digitalocean, false⟩, by simp [allowlist], by rfl⟩
+  | hetznerApi => exact ⟨⟨hetznerApiHost, false⟩, by simp [allowlist], by rfl⟩
   | server pre ip dom =>
     have hm : ∀ r : HostRule, r.wildcard = true → r.host = serverSuffix dom →
         r.matches (Dest.server pre ip dom).host = true := by
@@ -508,7 +651,7 @@ theorem gate_dest_in_csp (d : Dest) : cspAllows connectSrc b!"https" d.host = tr
 /-! ## Property 2 -/
 
 theorem allowed_provider (k : SecretKind) (p : Provider)
-    (hk : k ≠ .signinCode ∧ ∀ x, k ≠ .feature x) : k.AllowedTo (.provider p) := by
+    (hk : k ≠ .signinCode ∧ (∀ x, k ≠ .feature x) ∧ k ≠ .boxPassword) : k.AllowedTo (.provider p) := by
   cases k <;> simp_all [SecretKind.AllowedTo]
 
 theorem step_secrets_placed (h : step s e = (s', rs, ns)) :
@@ -519,8 +662,14 @@ theorem step_secrets_placed (h : step s e = (s', rs, ns)) :
     rw [request_dest]
     apply allowed_provider
     rcases request_secrets p id c hk with rfl | ⟨a, rfl, ha⟩
-    · exact ⟨by decide, fun x => by simp⟩
+    · exact ⟨by decide, fun x => by simp, by decide⟩
     · exact hsec a rfl k ha
+  | backup id c =>
+    rw [backupRequest_dest]
+    rcases backupRequest_secrets id c hk with rfl | ⟨rfl, hd⟩
+    · show (∃ p, c.dest = .provider p) ∨ c.dest = .hetznerApi
+      cases c <;> simp [BackupCall.dest]
+    · exact hd
   | server pre ip d id c srv _ _ _ _ hans hkeys =>
     rw [serverRequest_dest]
     rcases serverRequest_secrets pre ip d id c hk with rfl | rfl | ⟨f, rfl, hf⟩ | ⟨f, rfl, hf⟩
@@ -539,26 +688,136 @@ theorem server_shown_before_request (h : step s e = (s', rs, ns)) :
   intro r hr hd
   cases sent_of_step h r hr with
   | provider p id c => rw [request_dest] at hd; cases hd
+  | backup id c => rw [backupRequest_dest] at hd; cases c <;> cases hd
   | server pre ip d id c srv hshown _ _ hsame => exact ⟨hshown, hsame⟩
 
-theorem at_most_one_create (hc : s.createIssued = true) :
-    ∀ r ∈ (step s e).2.1, r.method ≠ .post ∨ r.dest.isServer := by
-  intro r hr
+/-! ## Creates: each thing the gate makes, made at most once at a time -/
+
+/-- What the gate makes at a provider: the server, a Storage Box, a Spaces key. -/
+inductive Resource
+  | server
+  | storageBox
+  | spacesKey
+  deriving DecidableEq
+
+/-- Whether a create of `k` is issued. -/
+def State.issued (s : State) : Resource → Bool
+  | .server => s.createIssued
+  | .storageBox => s.boxIssued
+  | .spacesKey => s.spacesKeyIssued
+
+/-- What a request makes, read from its method, host and path alone: a `POST` of a server
+(`/v1/servers`, `/v2/droplets`) or a Spaces key (`/v2/spaces/keys`) to a provider's API, or of a
+Storage Box (`/v1/storage_boxes`) to Hetzner's. -/
+noncomputable def Request.creates (r : Request) : Option Resource :=
+  if r.method = .post then
+    match r.dest with
+    | .provider _ =>
+      if r.path = b!"/v1/servers" ∨ r.path = b!"/v2/droplets" then some .server
+      else if r.path = b!"/v2/spaces/keys" then some .spacesKey
+      else none
+    | .hetznerApi => if r.path = b!"/v1/storage_boxes" then some .storageBox else none
+    | .server _ _ _ => none
+  else none
+
+/-- What a provider call makes. -/
+def Call.creates : Call → Option Resource
+  | .create _ => some .server
+  | _ => none
+
+/-- What a backup call makes. -/
+def BackupCall.creates : BackupCall → Option Resource
+  | .createBox _ => some .storageBox
+  | .createSpacesKey _ => some .spacesKey
+  | _ => none
+
+theorem provider_creates (p : Provider) (id : UInt32) (c : Call) :
+    (p.request id c).creates = c.creates := by
+  cases c <;> cases p <;> simp [Request.creates, Provider.request, Call.method, Call.path, Call.creates]
+
+theorem backup_creates (id : UInt32) (c : BackupCall) : (c.request id).creates = c.creates := by
+  cases c <;> simp [Request.creates, BackupCall.request, BackupCall.method, BackupCall.path,
+    BackupCall.dest, BackupCall.creates]
+
+theorem server_creates (pre ip d id) (c : ServerCall) :
+    (serverRequest pre ip d id c).creates = none := by
+  cases c <;> simp [Request.creates, serverRequest]
+
+/-- While a create of `k` is issued (the server, a Storage Box, a Spaces key), `step` sends no
+request that creates another `k`. -/
+theorem at_most_one_create (k : Resource) (hc : s.issued k = true) :
+    ∀ r ∈ (step s e).2.1, r.creates ≠ some k := by
+  intro r hr hk
   cases step_sent s e r hr with
   | provider p id c _ _ _ _ hcreate =>
-    refine .inl fun hp => ?_
-    obtain ⟨a, rfl⟩ := request_post p id _ hp
-    rw [(hcreate a rfl).1] at hc
-    cases hc
-  | server pre ip d id c => rw [serverRequest_dest]; exact .inr rfl
+    rw [provider_creates] at hk
+    cases c <;> simp only [Call.creates, reduceCtorEq, Option.some.injEq] at hk
+    subst hk
+    simp [State.issued, (hcreate _ rfl).1] at hc
+  | backup id c _ _ _ hbox hkey =>
+    rw [backup_creates] at hk
+    cases c <;> simp only [BackupCall.creates, reduceCtorEq, Option.some.injEq] at hk <;> subst hk
+    · simp [State.issued, (hbox _ rfl).1] at hc
+    · simp [State.issued, (hkey _ rfl).1] at hc
+  | server pre ip d id c => rw [server_creates] at hk; cases hk
 
-theorem create_sets_flag (h : step s e = (s', rs, ns)) (r : Request) (hr : r ∈ rs)
-    (hp : r.method = .post) (hd : ¬ r.dest.isServer) : s'.createIssued = true := by
+/-- A request that creates `k` marks the create of `k` issued. -/
+theorem create_sets_flag (h : step s e = (s', rs, ns)) (r : Request) (hr : r ∈ rs) (k : Resource)
+    (hk : r.creates = some k) : s'.issued k = true := by
   cases sent_of_step h r hr with
   | provider p id c _ _ _ _ hcreate =>
-    obtain ⟨a, rfl⟩ := request_post p id _ hp
-    exact (hcreate a rfl).2
+    rw [provider_creates] at hk
+    cases c <;> simp only [Call.creates, reduceCtorEq, Option.some.injEq] at hk
+    subst hk
+    exact (hcreate _ rfl).2
+  | backup id c _ _ _ hbox hkey =>
+    rw [backup_creates] at hk
+    cases c <;> simp only [BackupCall.creates, reduceCtorEq, Option.some.injEq] at hk <;> subst hk
+    · exact (hbox _ rfl).2
+    · exact (hkey _ rfl).2
+  | server pre ip d id c => rw [server_creates] at hk; cases hk
+
+/-- Every `POST` `step` sends to a provider is a create (so `at_most_one_create` covers every
+one): the server, a Storage Box or a Spaces key. -/
+theorem post_is_create (h : step s e = (s', rs, ns)) :
+    ∀ r ∈ rs, r.method = .post → ¬ r.dest.isServer → r.creates.isSome := by
+  intro r hr hp hd
+  cases sent_of_step h r hr with
+  | provider p id c =>
+    obtain ⟨a, rfl⟩ := request_post p id c hp
+    rw [provider_creates]; rfl
+  | backup id c =>
+    rw [backup_creates]
+    rcases backup_post id c hp with ⟨a, rfl⟩ | ⟨n, rfl⟩ <;> rfl
   | server pre ip d id c => rw [serverRequest_dest] at hd; exact absurd rfl hd
+
+/-! ## Backups: only the gate's own box and key -/
+
+/-- A request to read or delete a Storage Box (`/v1/storage_boxes/<id>` at Hetzner's API) names
+the box the gate made (`boxId`, read from the provider's answer to its own create:
+`backup_ids_from_provider`), and a request to delete a Spaces key (`/v2/spaces/keys/<key>`) the
+key it made. -/
+theorem backup_targets_own (h : step s e = (s', rs, ns)) : ∀ r ∈ rs,
+    (∀ x, r.dest = .hetznerApi → r.path = b!"/v1/storage_boxes/" ++ x → s.boxId = some x) ∧
+    (∀ x, r.dest = .provider .digitalocean → r.path = b!"/v2/spaces/keys/" ++ x →
+      s.spacesKeyId = some x) := by
+  intro r hr
+  cases sent_of_step h r hr with
+  | provider p id c =>
+    refine ⟨fun x hd _ => (by rw [request_dest] at hd; cases hd), fun x _ hp => ?_⟩
+    exfalso
+    cases c <;> cases p <;> simp [Provider.request, Call.path, Call.method] at hp
+  | backup id c _ _ _ _ _ hown hownKey =>
+    refine ⟨fun x hd hp => ?_, fun x hd hp => ?_⟩
+    · cases c <;> simp [BackupCall.request, BackupCall.path, BackupCall.dest] at hp hd
+      · exact hown x (.inl (by rw [hp]))
+      · exact hown x (.inr (by rw [hp]))
+    · cases c <;> simp [BackupCall.request, BackupCall.path, BackupCall.dest] at hp hd
+      exact hownKey x (by rw [hp])
+  | server pre ip d id c =>
+    exact ⟨fun x hd _ => (by rw [serverRequest_dest] at hd; cases hd),
+      fun x hd _ => (by rw [serverRequest_dest] at hd; cases hd)⟩
+
 
 /-! ## The mode and the server change only where the event says -/
 
@@ -584,7 +843,7 @@ theorem onTick_keeps (s : State) : Keeps s (onTick s) := by
     · rename_i p _
       have h1 := pollStatus_state s ip
       have h2 := pollPower_state (pollStatus s ip).1 p
-      exact ⟨h2.1.trans h1.1, h2.2.2.trans h1.2.2⟩
+      exact ⟨h2.1.trans h1.1, h2.2.2.1.trans h1.2.2⟩
     · have h1 := pollStatus_state s ip
       exact ⟨h1.1, h1.2.2⟩
   · split
@@ -592,7 +851,7 @@ theorem onTick_keeps (s : State) : Keeps s (onTick s) := by
       repeat' split
       all_goals first
         | exact ⟨rfl, rfl⟩
-        | exact ⟨(sendProvider_state _ _ _).1, (sendProvider_state _ _ _).2.2⟩
+        | exact ⟨(sendProvider_state _ _ _).1, (sendProvider_state _ _ _).2.2.1⟩
     · exact ⟨rfl, rfl⟩
 
 theorem keeps_step (s : State) (e : Event)
@@ -609,7 +868,7 @@ theorem keeps_step (s : State) (e : Event)
     · rename_i s1 op d ht
       have := takePending_some ht
       unfold onNetError
-      simp only [Keeps, sendProvider]
+      simp only [Keeps, sendProvider, sendBackup]
       (repeat' split) <;> simp_all [refuse]
     · simp [Keeps, ignore]
   case tick => exact onTick_keeps s
@@ -617,13 +876,14 @@ theorem keeps_step (s : State) (e : Event)
   all_goals
     unfold step onSecretSet onSetAnswer onSetRelease onCheckToken onLoadCatalog onCreate
       onDelete onResume onSendLinuxAnswers onServerShown onSendSigninCode
-      onRetry onRenderCloudInit onSendKeys
-    simp only [Keeps, sendProvider, sendServer, ignore, refuse]
+      onRetry onRenderCloudInit onSendKeys onSetBoxSshKey onCreateStorageBox onGetStorageBox
+      onDeleteStorageBox onCreateSpacesKey onDeleteSpacesKey
+    simp only [Keeps, sendProvider, sendServer, sendBackup, ignore, refuse]
     (repeat' split) <;> simp_all
 
 theorem onResponse_mode (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (body : Bytes) :
     (onResponse s op d st body).1.mode = s.mode := by
-  unfold onResponse onStatusResponse onServerResponse onDeleteResponse
+  unfold onResponse onStatusResponse onServerResponse onDeleteResponse onBoxResponse onSpacesResponse
   cases op <;> simp only <;> (repeat' split) <;> simp_all [ignore, setServer_state]
 
 theorem onServerResponse_server (t : State) (p : Provider) (op : Op) (st : UInt16) (body : Bytes) :
@@ -652,6 +912,8 @@ theorem onResponse_server (s : State) (op : Op) (d : Option ServerDomain) (st : 
   case signinCode => exact .inl rfl
   case retry => exact .inl rfl
   case keys => exact .inl rfl
+  case createBox | getBox | findBox | deleteBox | createSpacesKey | deleteSpacesKey =>
+    exact .inl (by simp only [onResponse, onBoxResponse, onSpacesResponse] <;> (repeat' split) <;> rfl)
   case delete =>
     simp only [onResponse]
     split
@@ -757,7 +1019,8 @@ theorem server_from_provider_or_user (h : step s e = (s', rs, ns))
 theorem onResponse_hides (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (body : Bytes) :
     (onResponse s op d st body).1.server = s.server ∨ (onResponse s op d st body).1.serverShown = false := by
   cases op <;>
-    simp only [onResponse, onStatusResponse, onServerResponse, onDeleteResponse, setServer, ignore] <;>
+    simp only [onResponse, onStatusResponse, onServerResponse, onDeleteResponse, onBoxResponse,
+      onSpacesResponse, setServer, ignore] <;>
     (repeat' split) <;> simp_all
 
 theorem onSetLinuxServer_hides (s : State) (text : Bytes) :
@@ -793,3 +1056,175 @@ theorem server_change_hides (h : step s e = (s', rs, ns)) (hne : s'.server ≠ s
       · exact h'
   all_goals exact absurd (keeps_step s _ (by intro _ h; cases h) (by intro h; cases h)
     (by intro _ h; cases h) (by intro _ _ _ h; cases h)).2 hne
+
+/-! ## Backups: the ids come only from the provider's answers -/
+
+/-- The box and Spaces key ids after an event, each unchanged or cleared. -/
+def KeepsIds (s : State) (o : Out) : Prop :=
+  (o.1.boxId = s.boxId ∨ o.1.boxId = none) ∧ (o.1.spacesKeyId = s.spacesKeyId ∨ o.1.spacesKeyId = none)
+
+theorem takePending_ids {s s1 : State} {id : UInt32} {op : Op} {d : Option ServerDomain}
+    (h : takePending s id = some (s1, op, d)) :
+    s1.boxId = s.boxId ∧ s1.boxName = s.boxName ∧ s1.spacesKeyId = s.spacesKeyId := by
+  unfold takePending at h
+  split at h
+  · cases h; simp
+  · cases h
+
+theorem sendProvider_ids (t : State) (p : Provider) (c : Call) :
+    (sendProvider t p c).1.boxId = t.boxId ∧ (sendProvider t p c).1.spacesKeyId = t.spacesKeyId := by
+  unfold sendProvider; split <;> simp [refuse]
+
+theorem pollStatus_ids (s : State) (ip : IPv4) :
+    (pollStatus s ip).1.boxId = s.boxId ∧ (pollStatus s ip).1.spacesKeyId = s.spacesKeyId := by
+  simp [pollStatus, sendServer]
+
+theorem pollPower_ids (t : State) (p : Provider) :
+    (pollPower t p).1.boxId = t.boxId ∧ (pollPower t p).1.spacesKeyId = t.spacesKeyId := by
+  unfold pollPower
+  repeat' split
+  all_goals first | exact ⟨rfl, rfl⟩ | exact sendProvider_ids _ _ _
+
+theorem pollProvider_ids (t : State) (p : Provider) :
+    (pollProvider t p).1.boxId = t.boxId ∧ (pollProvider t p).1.spacesKeyId = t.spacesKeyId := by
+  unfold pollProvider
+  repeat' split
+  all_goals first | exact ⟨rfl, rfl⟩ | exact sendProvider_ids _ _ _
+
+theorem onTick_ids (s : State) : (onTick s).1.boxId = s.boxId ∧ (onTick s).1.spacesKeyId = s.spacesKeyId := by
+  unfold onTick
+  split
+  · rename_i ip _
+    split
+    · rename_i p _
+      have h1 := pollStatus_ids s ip
+      have h2 := pollPower_ids (pollStatus s ip).1 p
+      exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
+    · exact pollStatus_ids s _
+  · split
+    · exact pollProvider_ids s _
+    · exact ⟨rfl, rfl⟩
+
+theorem keepsIds_step (s : State) (e : Event) (hr : ∀ id st body, e ≠ .response id st body) :
+    KeepsIds s (step s e) := by
+  cases e
+  case response id st body => exact absurd rfl (hr id st body)
+  case tick => exact ⟨.inl (onTick_ids s).1, .inl (onTick_ids s).2⟩
+  case netError id =>
+    simp only [step, onNetErrorEvent]
+    split
+    · rename_i s1 op d ht
+      have := takePending_ids ht
+      unfold onNetError
+      simp only [KeepsIds, sendProvider, sendBackup]
+      (repeat' split) <;> simp_all [refuse]
+    · simp [KeepsIds, ignore]
+  all_goals
+    unfold step onChooseCloud onChooseLinux onSecretSet onSetAnswer onSetRelease onCheckToken
+      onLoadCatalog onCreate onTick tickCloud pollStatus pollPower pollProvider onDelete onSetLinuxServer
+      setServer onResume onSendLinuxAnswers onServerShown onSendSigninCode onRetry onRenderCloudInit
+      onSendKeys onSetBoxSshKey onCreateStorageBox onGetStorageBox onDeleteStorageBox
+      onCreateSpacesKey onDeleteSpacesKey
+    simp only [KeepsIds, sendProvider, sendServer, sendBackup, ignore, refuse]
+    (repeat' split) <;> simp_all
+
+theorem onResponse_ids (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (body : Bytes) :
+    ((onResponse s op d st body).1.boxId = s.boxId ∨ (onResponse s op d st body).1.boxId = none ∨
+      (op = .createBox ∧ (onResponse s op d st body).1.boxId = parseBoxId body) ∨
+      (op = .findBox ∧ (onResponse s op d st body).1.boxId = findBoxId s.boxName body)) ∧
+    ((onResponse s op d st body).1.spacesKeyId = s.spacesKeyId ∨
+      (onResponse s op d st body).1.spacesKeyId = none ∨
+      (op = .createSpacesKey ∧ (onResponse s op d st body).1.spacesKeyId = parseSpacesKey body)) := by
+  cases op <;>
+    simp only [onResponse, onStatusResponse, onServerResponse, onDeleteResponse, onBoxResponse,
+      onSpacesResponse, setServer, ignore] <;>
+    (repeat' split) <;> simp_all
+
+/-- The box the gate reads and deletes (`backup_targets_own`) is one the provider's answer to the
+gate's own pending create, or to its lookup by the create's name, describes; the Spaces key it
+deletes, one the answer to its own pending create describes. -/
+theorem backup_ids_from_provider (h : step s e = (s', rs, ns)) :
+    (∀ x, s'.boxId = some x → s.boxId ≠ some x →
+      ∃ id st body op, e = .response id st body ∧ (id, op) ∈ s.pending ∧
+        ((op = .createBox ∧ parseBoxId body = some x) ∨
+          (op = .findBox ∧ findBoxId s.boxName body = some x))) ∧
+    (∀ x, s'.spacesKeyId = some x → s.spacesKeyId ≠ some x →
+      ∃ id st body, e = .response id st body ∧ (id, .createSpacesKey) ∈ s.pending ∧
+        parseSpacesKey body = some x) := by
+  have hs' : s' = (step s e).1 := by rw [h]
+  subst hs'
+  by_cases hresp : ∃ id st body, e = .response id st body
+  · obtain ⟨id, st, body, rfl⟩ := hresp
+    simp only [step, onResponseEvent]
+    cases ht : takePending s id with
+    | none =>
+      simp only [ignore]
+      exact ⟨fun x h1 h2 => absurd h1 h2, fun x h1 h2 => absurd h1 h2⟩
+    | some t =>
+      obtain ⟨s1, op, d⟩ := t
+      simp only
+      obtain ⟨hb, hn, hk⟩ := takePending_ids ht
+      have hl := lookupOp_mem (takePending_some ht).1
+      obtain ⟨h1, h2⟩ := onResponse_ids s1 op d st body
+      refine ⟨fun x hx hne => ?_, fun x hx hne => ?_⟩
+      · rcases h1 with h1 | h1 | ⟨rfl, h1⟩ | ⟨rfl, h1⟩
+        · exact absurd (hb ▸ h1 ▸ hx) hne
+        · rw [h1] at hx; cases hx
+        · exact ⟨id, st, body, _, rfl, hl, .inl ⟨rfl, h1 ▸ hx⟩⟩
+        · exact ⟨id, st, body, _, rfl, hl, .inr ⟨rfl, hn ▸ h1 ▸ hx⟩⟩
+      · rcases h2 with h2 | h2 | ⟨rfl, h2⟩
+        · exact absurd (hk ▸ h2 ▸ hx) hne
+        · rw [h2] at hx; cases hx
+        · exact ⟨id, st, body, rfl, hl, h2 ▸ hx⟩
+  · obtain ⟨h1, h2⟩ := keepsIds_step s e (fun id st body he => hresp ⟨id, st, body, he⟩)
+    refine ⟨fun x hx hne => ?_, fun x hx hne => ?_⟩
+    · rcases h1 with h1 | h1
+      · exact absurd (h1 ▸ hx) hne
+      · rw [h1] at hx; cases hx
+    · rcases h2 with h2 | h2
+      · exact absurd (h2 ▸ hx) hne
+      · rw [h2] at hx; cases hx
+
+/-! ## The ssh key goes into the box create's JSON as it is -/
+
+/-- A byte that may stand unescaped inside a JSON string and on one line: printable ASCII, not
+`"` or `\`. -/
+def jsonSafeByte (c : UInt8) : Bool := 32 ≤ c && c < 127 && c ≠ 34 && c ≠ 92
+
+theorem keyTail_bytes : ∀ (n : Nat) (bs : Bytes), keyTail n bs = true →
+    ∀ c ∈ bs, isB64Byte c = true ∨ isKeyCommentByte c = true ∨ c = 32
+  | 0, [], _ => by simp
+  | 0, c :: rest, h => by
+    simp only [keyTail, Bool.and_eq_true, decide_eq_true_eq, allBytes_eq_true] at h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact .inr (.inr h.1.1)
+    · exact .inr (.inl (h.2 x hx))
+  | _ + 1, [], h => by simp [keyTail] at h
+  | n + 1, c :: rest, h => by
+    simp only [keyTail, Bool.and_eq_true] at h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact .inl h.1
+    · exact keyTail_bytes n rest h.2 x hx
+
+/-- Every byte of an ssh key the gate accepts (`sshKeyOk`) is printable ASCII and neither `"` nor
+`\`: no newline, no quote, nothing that could end the JSON string it is written into or start a
+second line or member. -/
+theorem ssh_key_json_safe (v : Bytes) (h : sshKeyOk v = true) : ∀ c ∈ v, jsonSafeByte c = true := by
+  unfold sshKeyOk at h
+  split at h
+  · rename_i rest hr
+    rw [Bytes.stripPrefix_eq_some] at hr
+    subst hr
+    intro c hc
+    rcases List.mem_append.mp hc with hc | hc
+    · have : ∀ x ∈ ed25519Head, jsonSafeByte x = true := by decide
+      exact this c hc
+    · have hb : ∀ x : UInt8, isB64Byte x = true → jsonSafeByte x = true := by decide
+      have hk : ∀ x : UInt8, isKeyCommentByte x = true → jsonSafeByte x = true := by decide
+      rcases keyTail_bytes 43 rest h c hc with h1 | h1 | rfl
+      · exact hb c h1
+      · exact hk c h1
+      · decide
+  · cases h

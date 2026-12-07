@@ -327,3 +327,144 @@ def test_the_audit_names_the_change(op, args, event):
             lines.append(line)
     appops._run(Ops(), op, args, "owner:phone:example", "0" * 16)
     assert lines == [("0" * 16, "owner:phone:example", event, "", args.get("id", ""))]
+
+
+# ── Change where backups go (backup_page.change_destination; the signed change backup.destination) ─────────────────
+
+import hashlib  # noqa: E402
+
+import backup_dest as bdest  # noqa: E402
+
+DEST_SECRET = "invented/secret+0123456789abcdef"
+DEST_BODY = {"endpoint": "fsn1.your-objectstorage.com", "bucket": "", "accessKey": "INVENTEDACCESS01", "secretKey": DEST_SECRET}
+
+
+def passing(dest, allow_repo=False):
+    passing.seen.append((dest.host, dest.bucket, allow_repo))
+    dest.bucket = dest.bucket or "suslik-backup-abcdefghij"
+    return dest
+
+
+def change(settings, state, body=DEST_BODY, check=passing, manual=None):
+    started, (seen, log) = [], logs()
+    start = lambda remote, media=None: started.append(remote)  # noqa: E731
+    passing.seen = []
+    out = bp.change_destination(settings, state, body, start, manual, log, check=check, now=lambda: NOW)
+    return out, started, seen
+
+
+def test_a_checked_place_is_written_and_its_first_backup_started(tmp_path):
+    settings, state = world(tmp_path, remote="")
+    out, started, seen = change(settings, state)
+    assert started == ["suslik-s3:suslik-backup-abcdefghij"]
+    assert out["ok"] and out["destination"] == {"kind": "s3", "provider": "hetzner", "host": "fsn1.your-objectstorage.com",
+                                                "bucket": "suslik-backup-abcdefghij"}
+    assert out["message"].startswith("Backups now go to Hetzner Object Storage, bucket suslik-backup-abcdefghij.")
+    conf = os.path.join(settings["DATA_DIR"], "backups", "config", "rclone.conf")
+    assert f"secret_access_key = {DEST_SECRET}" in open(conf).read()
+    assert all(DEST_SECRET not in line for line in seen) and DEST_SECRET not in json.dumps(out)
+
+
+def test_the_place_in_use_may_hold_its_own_backup_but_another_may_not(tmp_path):
+    settings, state = world(tmp_path, remote="")
+    change(settings, state, body={**DEST_BODY, "bucket": "b-1"})
+    settings["BACKUP_REMOTE"] = "suslik-s3:b-1"
+    change(settings, state, body={**DEST_BODY, "bucket": "b-1"})
+    assert passing.seen == [("fsn1.your-objectstorage.com", "b-1", True)]
+    change(settings, state, body={**DEST_BODY, "bucket": "b-2"})
+    assert passing.seen == [("fsn1.your-objectstorage.com", "b-2", False)]
+
+
+@pytest.mark.parametrize("problem,status_code", [("refused", 422), ("unreachable", 422), ("other_backup", 422),
+                                                 ("check_failed", 422), ("no_bucket", 422)])
+def test_a_place_that_fails_the_check_changes_nothing(tmp_path, problem, status_code):
+    settings, state = world(tmp_path, remote="b2:invented-bucket")
+    def failing(dest, allow_repo=False):
+        raise bdest.Problem(problem, "The storage said no.")
+    with pytest.raises(bp.Refused) as e:
+        change(settings, state, check=failing)
+    assert (e.value.status, e.value.code, str(e.value)) == (status_code, problem, "The storage said no.")
+    assert not os.path.exists(os.path.join(settings["DATA_DIR"], "backups", "config", "rclone.conf"))
+
+
+@pytest.mark.parametrize("body,code", [({**DEST_BODY, "endpoint": "http://fsn1.your-objectstorage.com"}, "bad_endpoint"),
+                                       ({**DEST_BODY, "bucket": "No_Such"}, "bad_bucket"),
+                                       ({**DEST_BODY, "secretKey": "short"}, "bad_keys"),
+                                       ({**DEST_BODY, "accessKey": 7}, "bad_keys"), ("not a dict", "bad_endpoint")])
+def test_bad_values_are_refused_before_any_check(tmp_path, body, code):
+    settings, state = world(tmp_path)
+    with pytest.raises(bp.Refused) as e:
+        change(settings, state, body=body)
+    assert e.value.status == 400 and e.value.code == code and passing.seen == []
+
+
+def test_no_change_while_a_backup_runs_and_none_on_the_old_layout(tmp_path):
+    settings, state = world(tmp_path)
+    status(state, running_since=NOW - 60)
+    with pytest.raises(bp.Refused) as e:
+        change(settings, state)
+    assert (e.value.status, e.value.code) == (409, "running") and passing.seen == []
+    old, state2 = world(tmp_path / "old", layout="legacy")
+    with pytest.raises(bp.Refused) as e:
+        change(old, state2)
+    assert e.value.code == "not_enabled"
+
+
+def test_the_summary_says_where_and_whether_it_can_change(tmp_path):
+    settings, state = world(tmp_path, remote="")
+    s = bp.summary({}, settings, state, None)
+    assert s["destination"] is None and s["canChangeDestination"] is True
+    change(settings, state, body={**DEST_BODY, "bucket": "b-1"})
+    s = bp.summary({}, {**settings, "BACKUP_REMOTE": "suslik-s3:b-1"}, state, None)
+    assert s["destination"]["bucket"] == "b-1" and s["destination"]["provider"] == "hetzner"
+    old, state2 = world(tmp_path / "old", layout="legacy")
+    assert bp.summary({}, old, state2, None)["canChangeDestination"] is False
+
+
+def test_a_change_whose_first_backup_cannot_start_is_a_failed_backup(tmp_path):
+    settings, state = world(tmp_path)
+    status(state, last_backup_result="ok", last_backup_ok=NOW - 100)
+    bp.record_failure(state, "Suslik could not create the repository in the new place (exit 1).", now=NOW)
+    st, _ = bp.read_status(os.path.join(state, "backup-status.json"))
+    assert st["last_backup_result"] == "failed" and st["last_backup_failed"] == NOW and st["last_backup_ok"] == NOW - 100
+
+
+# the host's side: the secret key never reaches it; the instruction names the signed values by one head
+
+DEST_ARGS = {"endpoint": "fsn1.your-objectstorage.com", "bucket": "", "accessKey": "INVENTEDACCESS01",
+             "secretHash": hashlib.sha256(DEST_SECRET.encode()).hexdigest()}
+
+
+def test_the_host_answers_one_head_for_the_signed_place():
+    out = connectapi.instruction("backup.destination", DEST_ARGS)
+    assert out == {"op": "backup.destination",
+                   "destHead": hashlib.sha256("\n".join(DEST_ARGS[k] for k in ("endpoint", "bucket", "accessKey", "secretHash"))
+                                              .encode()).hexdigest()[:12]}
+    other = connectapi.instruction("backup.destination", {**DEST_ARGS, "bucket": "b-2"})
+    assert other["destHead"] != out["destHead"]
+    assert "backup.destination" in appops.OPS and "backup.destination" in appops.CONNECTOR_OPS
+    assert "backup.destination" not in appops.UNSIGNED
+
+
+@pytest.mark.parametrize("args", [{**DEST_ARGS, "secret": DEST_SECRET}, {**DEST_ARGS, "secretKey": DEST_SECRET},
+                                  {k: v for k, v in DEST_ARGS.items() if k != "secretHash"},
+                                  {**DEST_ARGS, "secretHash": "0" * 63}, {**DEST_ARGS, "endpoint": "https://x.example.com"},
+                                  {**DEST_ARGS, "bucket": "B"}, {**DEST_ARGS, "accessKey": "a b"}])
+def test_the_host_refuses_a_place_that_is_not_as_signed(args):
+    with pytest.raises(connectapi.Refused):
+        connectapi.instruction("backup.destination", args)
+
+
+def test_the_audit_names_the_place_change():
+    lines = []
+
+    class Ops:
+        def audit(self, *line):
+            lines.append(line)
+    appops._run(Ops(), "backup.destination", DEST_ARGS, "owner:phone:example", "0" * 16)
+    assert lines == [("0" * 16, "owner:phone:example", "backup_destination", "", "")]
+
+
+def test_the_host_and_the_gateway_name_a_signed_place_by_the_same_head():
+    # suslik/src/connect.js destInstruction gives the same for these invented values (suslik/test/backup-page.test.js)
+    assert connectapi.instruction("backup.destination", DEST_ARGS)["destHead"] == "b42d5a0711a0"

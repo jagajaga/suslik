@@ -137,6 +137,7 @@ def answerSecretName : SecretKind → Option Bytes
   | .setupCode => none
   | .signinCode => none
   | .feature _ => none
+  | .boxPassword => none
 
 def publicEntries (pub : List (AnswerKey × Bytes)) : List AnswerKey → List (Bytes × Part)
   | [] => []
@@ -192,6 +193,13 @@ def FeatureKey.envName : FeatureKey → Bytes
   | .fireflies => b!"FIREFLIES_API_KEY"
   | .serpapi => b!"SERPAPI_KEY"
   | .travelpayouts => b!"TRAVELPAYOUTS_TOKEN"
+  | .backupEndpoint => b!"BACKUP_S3_ENDPOINT"
+  | .backupBucket => b!"BACKUP_S3_BUCKET"
+  | .backupAccessKey => b!"BACKUP_S3_ACCESS_KEY"
+  | .backupSecretKey => b!"BACKUP_S3_SECRET_KEY"
+  | .backupKind => b!"BACKUP_KIND"
+  | .backupSftpHost => b!"BACKUP_SFTP_HOST"
+  | .backupSftpUser => b!"BACKUP_SFTP_USER"
 
 /-- Whether `k` is among `owned`. -/
 def ownsKind (k : SecretKind) : List SecretKind → Bool
@@ -660,6 +668,18 @@ theorem cloudConfig_no_feature {k : SecretKind} (pub w f r g)
     List.mem_append, List.nil_append, List.append_nil] at h
   intro x hx
   subst hx
+  rcases h with h | h | h
+  · exact (answerEntries_secrets _ _ _ _ h).2 rfl
+  · cases g <;> simp [Part.secretsList, Part.secrets] at h
+  · simp at h
+
+/-- The Storage Box password is never in a cloud server's user data. -/
+theorem cloudConfig_no_box {k : SecretKind} (pub w f r g)
+    (h : k ∈ Part.secretsList (cloudConfig (answersFile pub w f) r g)) : k ≠ .boxPassword := by
+  unfold cloudConfig at h
+  simp only [Lst.append_eq, secretsList_append, Part.secretsList, Part.secrets,
+    List.mem_append, List.nil_append, List.append_nil] at h
+  rintro rfl
   rcases h with h | h | h
   · exact (answerEntries_secrets _ _ _ _ h).2 rfl
   · cases g <;> simp [Part.secretsList, Part.secrets] at h

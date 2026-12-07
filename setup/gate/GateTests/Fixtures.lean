@@ -18,7 +18,8 @@ def secrets : Secrets := ⟨fun
   | .setupCode => some b!"CODE"
   | .fetchToken => some b!"ghp"
   | .signinCode => some b!"pasted#code"
-  | .feature f => some (Lst.append b!"key-" f.envName)⟩
+  | .feature f => some (Lst.append b!"key-" f.envName)
+  | .boxPassword => some b!"Box-pw.1234567"⟩
 
 def zoe : Bytes := "Zoë O'Neil".toUTF8.toList
 
@@ -78,5 +79,30 @@ def doOff : Bytes :=
 def statusRunning : Bytes :=
   b!"{\"steps\": [{\"id\": \"boot\", \"state\": \"done\"}, {\"id\": \"docker\", \"state\": \"running\"}],
     \"failed\": null, \"action\": null, \"done\": false, \"result\": null}"
+
+/-- The new server's ssh public key, as its status gives it (synthetic: not a real key). -/
+def sshKey : Bytes :=
+  b!"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticKeyForTestsOnly0123456789abcdefgh0 root@suslik-ab12"
+
+/-- `POST /v1/storage_boxes` → 201. -/
+def boxCreated : Bytes :=
+  b!"{\"storage_box\": {\"id\": 4242, \"name\": \"suslik-ab12-backups\", \"status\": \"initializing\",
+      \"username\": null, \"server\": null}, \"action\": {\"id\": 7, \"command\": \"create_storage_box\"}}"
+
+/-- `GET /v1/storage_boxes/4242` → 200, ready. -/
+def boxActive : Bytes :=
+  b!"{\"storage_box\": {\"id\": 4242, \"name\": \"suslik-ab12-backups\", \"status\": \"active\",
+      \"username\": \"u123456\", \"server\": \"u123456.your-storagebox.de\"}}"
+
+/-- `GET /v1/storage_boxes?name=suslik-ab12-backups` → 200, another box listed first. -/
+def boxFound : Bytes :=
+  b!"{\"storage_boxes\": [{\"id\": 1000, \"name\": \"other\"},
+      {\"id\": 4242, \"name\": \"suslik-ab12-backups\"}], \"meta\": {}}"
+
+/-- `POST /v2/spaces/keys` → 201. -/
+def spacesCreated : Bytes :=
+  b!"{\"key\": {\"name\": \"suslik-ab12-backups\", \"access_key\": \"DO00SYNTHETICKEY01\",
+      \"secret_key\": \"synthetic/secret+key=0123456789\", \"grants\": [{\"bucket\": \"\",
+      \"permission\": \"fullaccess\"}], \"created_at\": \"2026-12-07T09:00:00Z\"}}"
 
 end Fixtures

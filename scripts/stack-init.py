@@ -749,8 +749,8 @@ def rclone_obscure(value: str) -> str:
 
 
 def media_config(store: str, obscure=rclone_obscure) -> tuple[str, str]:
-    """(rclone.conf, key backup) for a fresh encrypted media store in a local directory.
-    Point `remote` at an object-store remote later; the two passwords stay the same."""
+    """(rclone.conf, key backup) for a fresh encrypted media store: `store` is a local directory, or an object-store
+    remote's path (MEDIA_STORE_REMOTE, e.g. suslik-media-s3:<bucket>/media). The two passwords never change."""
     password, salt = pysecrets.token_urlsafe(32), pysecrets.token_urlsafe(32)
     conf = ("# Encrypted media store (rclone crypt). Written by scripts/stack-init.py.\n"
             "[mediacrypt]\ntype = crypt\n"
@@ -760,6 +760,26 @@ def media_config(store: str, obscure=rclone_obscure) -> tuple[str, str]:
               "Keep a copy somewhere that is not this server.\n"
               f"password: {password}\npassword2: {salt}\n")
     return conf, backup
+
+
+def ensure_media_store(mdir: str, remote: str = "", obscure=None) -> str:
+    """Make the encrypted store's [mediacrypt] remote once: where MEDIA_STORE_REMOTE says (the S3 bucket setup or the
+    apps chose; its S3 remote is already in the file, scripts/backup_dest.py write_media_remote), else in the store
+    directory on this server's disk. A file that has [mediacrypt] is never touched: its keys open what is stored.
+    Returns what to print, '' when nothing was made."""
+    conf_path = os.path.join(mdir, "config", "rclone.conf")
+    try:
+        with open(conf_path, encoding="utf-8") as f:
+            existing = f.read()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and "[mediacrypt]" in existing:
+        return ""
+    conf, backup = media_config(remote or os.path.join(mdir, "store"), **({"obscure": obscure} if obscure else {}))
+    write_private(conf_path, (existing.rstrip("\n") + "\n\n" if existing and existing.strip() else "") + conf)
+    write_private(os.path.join(mdir, "config", "KEY-BACKUP.txt"), backup)
+    where = "in the bucket (" + remote.split(":", 1)[0] + ")" if remote else "on this server's disk"
+    return f"media: new encrypted store {where}; copy {mdir}/config/KEY-BACKUP.txt off this server"
 
 
 def media_settings(get) -> str:
@@ -967,11 +987,9 @@ def main(argv: list[str]) -> int:
         os.makedirs(os.path.join(mdir, "store"), exist_ok=True)
         if not os.path.exists(os.path.join(mdir, "config", "hmac.secret")):
             write_private(os.path.join(mdir, "config", "hmac.secret"), pysecrets.token_hex(32))
-        if not os.path.exists(os.path.join(mdir, "config", "rclone.conf")):
-            conf, backup = media_config(os.path.join(mdir, "store"))
-            write_private(os.path.join(mdir, "config", "rclone.conf"), conf)
-            write_private(os.path.join(mdir, "config", "KEY-BACKUP.txt"), backup)
-            print(f"media: new encrypted store; copy {mdir}/config/KEY-BACKUP.txt off this server")
+        made = ensure_media_store(mdir, get("MEDIA_STORE_REMOTE"))
+        if made:
+            print(made)
         write_private(get("MEDIA_S3_ENV") or os.path.join(mdir, "config", "media.env"), media_settings(get), 0o644)
         print("media: link secret, rclone config and the importers' media settings in place")
 

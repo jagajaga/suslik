@@ -75,7 +75,8 @@ def σ : Secrets := ⟨fun
   | .setupCode => some b!"CODE"
   | .fetchToken => some b!"ghp"
   | .signinCode => none
-  | .feature _ => none⟩
+  | .feature _ => none
+  | .boxPassword => none⟩
 
 def statusReq : Request :=
   ⟨7, .get, .server [] ⟨203, 0, 113, 7⟩ .sslip, b!"/setup/status",
