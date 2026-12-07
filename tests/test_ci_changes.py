@@ -247,7 +247,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
     out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push"],
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
-    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "harness", "install", "images"}
+    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "harness", "install", "images", "visual"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():
@@ -268,3 +268,44 @@ def test_every_test_file_lands_in_exactly_one_shard():
     shards = {f: conftest.shard_of(f, total) for f in files}
     assert set(shards.values()) == set(range(1, total + 1))         # no shard is empty
     assert [f"{i}/{total}" for i in range(1, total + 1)] == cc.SHARD_SPECS
+
+
+# The setup page's pictures (setup/e2e/visual.spec.mjs): a pull request pictures the screens its changes draw, plus the
+# smoke screens; the look, the layout, the suite and anything not mapped picture every screen; main pictures all.
+def _states():
+    with open(os.path.join(ROOT, "setup", "e2e", "visual.spec.mjs"), encoding="utf-8") as f:
+        text = f.read()
+    body = text[text.index("const STATES = {"):text.index("\n};\n", text.index("const STATES = {"))]
+    return set(re.findall(r"^  '?([a-z][a-z-]*)'?: ", body, re.M))
+
+
+def test_the_visual_plan_names_only_screens_the_suite_has():
+    states = _states()
+    assert {"hero", "done", "cloud", "keys-open"} <= states
+    named = set(cc.VISUAL_SMOKE) | {s for v in cc.VISUAL_SCREENS.values() for s in v}
+    assert named <= states, named - states
+
+
+def test_every_page_module_is_mapped_to_screens_or_has_no_pixels():
+    # a new module of the page pictures every screen until it is mapped here: say which, or that it has none
+    for path in sorted(glob.glob(os.path.join(ROOT, "setup", "src", "*.js"))):
+        rel = os.path.relpath(path, ROOT)
+        mapped = rel in cc.VISUAL_SCREENS or rel.startswith(cc.VISUAL_NONE)
+        assert mapped or cc.visual([rel]) == "all", rel
+
+
+def test_a_pull_request_pictures_the_screens_it_draws_and_the_smoke_screens():
+    assert plan("setup/src/cloud.js")["visual"] == "cloud done hero other progress step-server token"
+    assert plan("setup/src/mac.js")["visual"] == "done hero mac"
+    assert plan("setup/gate/Gate/Rules.lean")["visual"] == "done hero"
+    assert plan("site/index.html", "tests/setup-e2e/lib/page.mjs")["visual"] == "done hero"
+
+
+def test_the_look_the_layout_the_suite_and_main_picture_every_screen():
+    for f in ("setup/style.css", "suslik/assets/look.css", "setup/src/main.js", "setup/src/ui.js", "setup/index.html",
+              "setup/build.mjs", "setup/vendor/coaurora/src/gl.js", "setup/e2e/visual.spec.mjs",
+              "setup/e2e/playwright.config.mjs", "setup/e2e/mock/providers.mjs", "scripts/ci-browsers.sh",
+              ".github/workflows/setup.yml", "setup/src/a-new-module.js"):
+        assert plan(f)["visual"] == "all", f
+    assert plan("setup/src/mac.js", "setup/style.css")["visual"] == "all"
+    assert cc.plan(None, IMAGES)["visual"] == "all"

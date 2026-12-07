@@ -68,6 +68,7 @@ jobs:
       harness: ${{ steps.plan.outputs.harness }}
       install: ${{ steps.plan.outputs.install }}
       images: ${{ steps.plan.outputs.images }}
+      visual: ${{ steps.plan.outputs.visual }}
     steps:
       # A setup browsers run from before it ran as the runner's uid left root-owned files in the
       # shared workspace, which actions/checkout cannot delete. The first job of every run gives
@@ -400,6 +401,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.setup == 'true' && github.event_name != 'schedule'
     uses: ./.github/workflows/setup.yml
+    with:
+      visual: ${{ needs.changes.outputs.visual }}
 
   install:
     name: install

@@ -14,6 +14,8 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     go         true/false   `make go`
     setup      true/false   the setup page and its gate (setup.yml)
     harness    true/false   the setup-e2e harness's own tests (test.yml's harness job)
+    visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
+               pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
@@ -80,6 +82,45 @@ COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/eng
 GO_PREFIXES = ("telegram-backup/tools/",)
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
+# The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
+# a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
+# anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.
+# The full suite (every screen at every width, the banding and edge checks) runs on every push to main.
+VISUAL_SMOKE = ("hero", "done")
+VISUAL_SCREENS = {
+    "setup/src/hero.js": ("hero",), "setup/src/resume.js": ("hero",), "setup/src/prerelease.js": ("hero",),
+    "setup/src/ai.js": ("ai", "step-key", "step-you", "importkey", "importsub", "signin"),
+    "setup/src/ai-step.js": ("ai", "step-key", "step-you", "importkey", "importsub", "signin"),
+    "setup/src/keys.js": ("keys", "keys-open", "done-off"), "setup/src/keys-step.js": ("keys", "keys-open", "done-off"),
+    "setup/src/catalog.js": ("keys", "keys-open", "done-off"),
+    "setup/src/cloud.js": ("step-server", "cloud", "token", "other", "progress"),
+    "setup/src/progress.js": ("progress", "silent", "signin"),
+    "setup/src/done.js": ("done", "done-off"), "setup/src/qr.js": ("done", "done-off"),
+    "setup/src/linux.js": ("linux", "signin"), "setup/src/mac.js": ("mac",),
+    "setup/src/steps.js": ("step-key", "step-you", "step-server", "linux"),
+    "setup/src/answers.js": ("step-you", "step-server", "linux"),
+}
+# No pixels of their own: the gate, the page's unit tests, the wire and network code, the harness and the landing page.
+VISUAL_NONE = ("setup/gate/", "setup/test/", "setup/check-network.mjs", "setup/src/wire.js", "setup/src/api.js",
+               "setup/src/base32.js", "setup/src/gate-host.js", "site/", "tests/setup-e2e/", "scripts/ci-zbar.sh",
+               "scripts/ci-containers.sh", "suslik/src/pair-page.js")
+
+
+def visual(changed: list[str] | None) -> str:
+    """The screens to picture: "all", or a space-separated list (the smoke screens and those the changes draw)."""
+    if changed is None:
+        return "all"
+    screens = set(VISUAL_SMOKE)
+    for p in changed:
+        if not p.startswith(SETUP_PREFIXES) or p.startswith(VISUAL_NONE) or (p.endswith(".md") and not p.startswith("setup/src/")):
+            continue
+        if p in VISUAL_SCREENS:
+            screens.update(VISUAL_SCREENS[p])
+        else:
+            return "all"
+    return " ".join(sorted(screens))
+
+
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
@@ -113,7 +154,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "gateway": True, "meetings": True,
-                "compose": True, "go": True, "setup": True, "harness": True, "install": True, "images": []}
+                "compose": True, "go": True, "setup": True, "harness": True, "install": True, "images": [],
+                "visual": "all"}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -132,6 +174,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
         "images": images,
+        "visual": visual(changed),
     }
 
 
@@ -180,7 +223,7 @@ def main(argv: list[str]) -> int:
             changed = None
     p = plan(changed, head_images, base_images)
     for key, value in p.items():
-        print(f"{key}={json.dumps(value) if isinstance(value, list) else str(value).lower()}")
+        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key == 'visual' else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
@@ -194,6 +237,8 @@ def main(argv: list[str]) -> int:
             for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "install"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
+            if p["setup"]:
+                f.write(f"| setup page screens pictured | {p['visual']}{'' if p['visual'] == 'all' else ' (every screen on main)'} |\n")
     return 0
 
 

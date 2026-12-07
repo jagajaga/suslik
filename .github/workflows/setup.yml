@@ -12,6 +12,11 @@ name: setup
 
 on:
   workflow_call:
+    inputs:
+      visual:
+        # scripts/ci-changes.py's plan: "all", or the screens a pull request's changes can move (setup/e2e/visual.spec.mjs)
+        type: string
+        default: all
   workflow_dispatch:
 
 permissions:
@@ -259,10 +264,14 @@ jobs:
       - name: npx playwright test (in the Playwright image)
         working-directory: .
         timeout-minutes: 60
+        env:
+          SETUP_VISUAL: ${{ inputs.visual || 'all' }}
         run: |
+          echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
           docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --cgroup-parent ghr-browsers.slice --cpus 12 \
             -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
+            -e SETUP_VISUAL="$SETUP_VISUAL" \
             "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
       # A cancelled or timed-out run kills the docker client, not the container: --rm removes it
       # only when the suite ends. Remove it here, by its name, however the job ended.

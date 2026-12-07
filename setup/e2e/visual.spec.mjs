@@ -437,7 +437,20 @@ function mascotProblems() {
   return problems;
 }
 
+// A pull request pictures only the screens its changes can move, plus the smoke screens (SETUP_VISUAL, from
+// scripts/ci-changes.py: "all" or a list of STATES); the background's banding and edge checks then wait for main,
+// which runs everything on every push. Unset (a laptop, main), everything runs.
+const SCOPE = (process.env.SETUP_VISUAL ?? 'all').trim();
+const PICTURED = SCOPE === 'all' ? null : new Set(SCOPE.split(/\s+/));
+if (PICTURED) {
+  const unknown = [...PICTURED].filter((s) => !(s in STATES));
+  if (unknown.length) throw new Error(`SETUP_VISUAL names screens visual.spec does not have: ${unknown.join(' ')}`);
+}
+const pictured = (state) => PICTURED === null || PICTURED.has(state);
+const whole = (title, body) => (PICTURED === null ? test(title, body) : test.skip(title, body));
+
 for (const [state, reach] of Object.entries(STATES)) {
+  if (!pictured(state)) continue;
   for (const width of WIDTHS) {
     test(`${state} at ${width}: screenshots, no clipped text, one card component`, async ({ page, browserName }) => {
       await page.setViewportSize(viewport(width));
@@ -486,7 +499,7 @@ const MEDIAN_LIMIT = 2;
 const MEAN_LIMIT = { 360: 1.79, 768: 2.15, 1280: 2.35, 1920: 2.49 };
 const TALL = { 360: 320, 768: 120, 1280: 0, 1920: 0 };
 
-test('background has no banding', async ({ browser, browserName }) => {
+whole('background has no banding', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
   for (const width of WIDTHS) {
     // The claim is long: at 360 and 768 the footer runs into the bottom 160 px of a phone-height viewport, so the
@@ -549,7 +562,7 @@ async function backgroundShots(page) {
 
 for (const state of ['cloud', 'done']) {
   for (const width of WIDTHS) {
-    test(`${state} at ${width}: the background has no edge, on screen and in a full-page capture`, async ({ page, browserName }) => {
+    whole(`${state} at ${width}: the background has no edge, on screen and in a full-page capture`, async ({ page, browserName }) => {
       test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
@@ -601,7 +614,7 @@ for (const [state, least] of [['step-key', 8], ['cloud', 5]]) {
 //   360: 1.44 / 2.27   768: 1.57 / 2.62   1280: 1.59 / 2.86   1920: 1.62 / 2.85
 // Each limit is the geometric midpoint (x1.26 to x1.33 on either side).
 const CARD_MEAN_LIMIT = { 360: 1.81, 768: 2.03, 1280: 2.13, 1920: 2.15 };
-test('card glass has no banding', async ({ browser, browserName }) => {
+whole('card glass has no banding', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
   for (const width of WIDTHS) {
     const { context, page } = await frozenBackground(browser, width);
