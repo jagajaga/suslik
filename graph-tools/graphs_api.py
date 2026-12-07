@@ -1843,7 +1843,13 @@ class Graphs:
           the AI's call, made by the job after the AI limit's reset; until then they are only counted."""
         ended = s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.invalid_at IS NOT NULL AND e.invalid_at <= $now "
                       "RETURN count(e) AS n", now=now).single()["n"]
-        plans = s.run(PAST_PLANS + " RETURN count(DISTINCT e) AS n", now=now,
+        # still current, dated more than a day after the first message that said them, whose day has passed: plans,
+        # meetings and deadlines that are over, or lasting facts that began then (the AI tells which, later)
+        plans = s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.invalid_at IS NULL AND e.valid_at IS NOT NULL "
+                      "AND e.valid_at < $now AND e.valid_at > $ahead AND coalesce(e.date_ok, false) = false "
+                      "UNWIND e.episodes AS ep MATCH (x:Episodic {uuid: ep}) WITH e, min(x.valid_at) AS said "
+                      "WHERE said IS NOT NULL AND e.valid_at > said + duration({day: 1}) "
+                      "RETURN count(DISTINCT e) AS n", now=now,
                       ahead=now - timedelta(days=PAST_PLAN_YEARS * 365)).single()["n"]
         return {"ended": int(ended or 0), "pastPlans": int(plans or 0)}
 
@@ -1889,12 +1895,6 @@ DATE_ISSUES_MAX = 200
 REVIEW_DAYS = 60
 # A fact said this many years back at most counts among the past plans (older history is left as it is).
 PAST_PLAN_YEARS = 10
-# Facts still current, dated more than a day after the first message that said them, whose day has passed: plans,
-# meetings and deadlines that are over, or lasting facts that began then (the AI tells which, after the reset).
-PAST_PLANS = ("MATCH ()-[e:RELATES_TO]->() WHERE e.invalid_at IS NULL AND e.valid_at IS NOT NULL "
-              "AND e.valid_at < $now AND e.valid_at > $ahead AND coalesce(e.date_ok, false) = false "
-              "UNWIND e.episodes AS ep MATCH (x:Episodic {uuid: ep}) WITH e, min(x.valid_at) AS said "
-              "WHERE said IS NOT NULL AND e.valid_at > said + duration({day: 1}) WITH e")
 UUID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$")
 
 
