@@ -154,9 +154,12 @@ def test_the_gateway_s_suite_runs_when_the_plan_says_so():
     assert job["uses"] == "./.github/workflows/suslik.yml" and job["with"]["gateway"] == "${{ needs.changes.outputs.gateway == 'true' }}"
 
 
-def test_code_runs_both_pythons():
-    assert plan("graph-tools/engine.py")["pythons"] == ["3.11", "3.12"]
-    assert plan("tests/test_pins.py")["pythons"] == ["3.11", "3.12"]
+def test_a_pull_request_runs_the_newest_python_and_main_runs_both():
+    assert plan("graph-tools/engine.py")["pythons"] == ["3.12"]
+    assert plan("tests/test_pins.py")["pythons"] == ["3.12"]
+    for f in sorted(cc.PYTHON_FILES):
+        assert plan(f)["pythons"] == ["3.11", "3.12"], f
+    assert cc.plan(None, IMAGES)["pythons"] == ["3.11", "3.12"]
 
 
 def test_an_image_context_change_builds_that_image_and_runs_the_install():

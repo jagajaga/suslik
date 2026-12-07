@@ -43,8 +43,9 @@ the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
 assets script and the server's package.json.
-The unit tests run on both Pythons when any `code` file changed, otherwise on the newest only
-(the tests that read docs, suslik/ and the Go tools still run once). Stdlib only.
+A pull request's unit tests run on the newest Python only, unless it changes the locked requirements
+(PYTHON_FILES: what resolves differently per interpreter); every push to main runs both. (Both ran on
+every pull request that changed code: twice the unit jobs, for a difference main still catches.) Stdlib only.
 """
 from __future__ import annotations
 
@@ -61,6 +62,8 @@ PYTHONS = ["3.11", "3.12"]
 SHARDS = 6
 SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD values
 
+# What a pull request runs on every Python for: the locked requirements, which resolve per interpreter.
+PYTHON_FILES = {"requirements-dev.txt", "requirements-dev.in", "stack/scheduler/requirements.txt"}
 # CI's own plumbing: a change runs every cheap job, so the change is tested by the jobs it moves.
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
             "scripts/dev", "Makefile", "scripts/ci-tmpfs.sh",
@@ -166,7 +169,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     images = [i for i in head_images
               if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
     return {
-        "pythons": PYTHONS if "code" in areas else PYTHONS[-1:],
+        "pythons": PYTHONS if any(p in PYTHON_FILES for p in changed) else PYTHONS[-1:],
         "shards": SHARD_SPECS,
         "gateway": ci or "gateway" in areas,
         "meetings": ci or "meetings" in areas,
