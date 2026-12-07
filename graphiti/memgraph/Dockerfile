@@ -7,7 +7,7 @@
 # The build FAILS if graphiti-core is not 0.28.2, if the patched line moved, if Neo4j-only Cypher
 # appears anywhere new in graphiti-core, or if any build-time test fails: an upgrade cannot silently
 # break the adapter.
-FROM zepai/knowledge-graph-mcp:1.0.2-standalone@sha256:460bafb39439d99ff001ea6ef03efbe0bd5d9e6afe2655edf926da4fd9df97c5
+FROM zepai/knowledge-graph-mcp:1.1.5-standalone@sha256:2058a15ab170f2c1028e67971c810444b269bda26fd4b0e0fbdcbcb086e5d597
 
 USER root
 # The Anthropic SDK, for graphiti's AnthropicClient (the graph server and the importers extract with Claude
