@@ -204,3 +204,16 @@ test('no personal data: no e-mail address, phone number or server address', () =
   assert.doesNotMatch(text, /\+?\d[\d ()-]{8,}\d/);
   assert.doesNotMatch(text, /\b\d{1,3}(\.\d{1,3}){3}\b|suslik\.example\.net/);
 });
+
+// Every claim true of what ships. Backups are turned on with a command on the server until the setup does it;
+// the WhatsApp import reads an Android phone's Google Drive backup; Gmail and Calendar need the user's own
+// Google OAuth client (docs/modules/whatsapp.md, docs/modules/google.md). A first-time user took "No terminal"
+// and "your full WhatsApp history" at their word.
+test('the page promises nothing that is not true yet: backups, WhatsApp, Gmail, the Linux terminal', () => {
+  assert.doesNotMatch(body, /no terminal/i);
+  assert.match(body, /Backups that restore<\/strong><span>[^<]*one command on the server/);
+  assert.doesNotMatch(body, /Telegram and WhatsApp history/);
+  for (const where of [/All of them[^<]*WhatsApp's from an Android phone's Google Drive backup/, /WhatsApp import needs an Android phone that backs up to Google Drive/]) assert.match(body, where);
+  assert.match(body, /Gmail needs a Google sign-in setup of your own/);
+  assert.match(section('start'), /run one command in its terminal/);
+});
