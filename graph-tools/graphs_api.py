@@ -1585,17 +1585,21 @@ class Graphs:
                 "THEN 1 ELSE 0 END) AS invalidBeforeValid, "
                 "sum(CASE WHEN e.valid_at IS NULL THEN 1 ELSE 0 END) AS undated",
                 soon=now + timedelta(days=1), old=datetime(1990, 1, 1, tzinfo=timezone.utc)).single()
+        # the past plans take seconds to count (each fact's first message): counted once an hour, not each minute
+        history = self._cached("history", self.HISTORY_TTL, lambda: self._history_now(now))
         registry = self._registry_stats()
         try:
             net = self._net()
             network = {"people": len(net["g"].nodes), "ties": len(net["g"].w), "circles": len(net["circles"])}
         except ApiError:
             network = None
-        return health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, {
+        out = health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, {
             "entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts, "entitiesWithoutFacts": bare,
         }, dict(dates.data()), registry, network, modules=_modules(),
             extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports),
             connectors=connector_sources(), described=described_health())
+        out["history"] = history
+        return out
 
     EXPORTS_TTL = 600.0
 
@@ -1801,26 +1805,53 @@ class Graphs:
         return out
 
     def _dates(self) -> list[dict]:
-        """Facts whose dates cannot be right: they end before they start, or they are dated more than a year ahead.
-        A fact he kept as it is (date_ok, "It's fine") is never one again. The list holds the first DATE_ISSUES_MAX;
-        the count is exact (issues() reports it)."""
+        """Recent facts whose dates contradict themselves: they end before they start, and that happened within the
+        last REVIEW_DAYS. The rest are never asked about:
+        - a fact dated ahead (a goal for 2028, an IPO in 2035) is a plan, not an error;
+        - an old fact that ends before it starts is a cancelled or moved plan the extraction mis-dated; it already has
+          an end (invalid_at), so it is history, not a current fact.
+        A fact he kept as it is (date_ok) is never one again. The list holds the first DATE_ISSUES_MAX; the count is
+        exact (issues() reports it)."""
         now = self.now()
-        where = ("WHERE coalesce(e.date_ok, false) = false AND ("
-                 "(e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at) "
-                 "OR e.valid_at > $far)")
-        far = now + timedelta(days=365)
+        where = ("WHERE coalesce(e.date_ok, false) = false AND e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL "
+                 "AND e.invalid_at < e.valid_at AND e.valid_at >= $recent")
+        recent = now - timedelta(days=REVIEW_DAYS)
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
                 "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) " + where + " "
                 "RETURN e.uuid AS uuid, e.fact AS fact, e.group_id AS g, e.valid_at AS valid, e.invalid_at AS invalid "
-                f"LIMIT {DATE_ISSUES_MAX}", far=far)]
-            total = s.run("MATCH ()-[e:RELATES_TO]->() " + where + " RETURN count(e) AS n", far=far).single()["n"]
+                f"LIMIT {DATE_ISSUES_MAX}", recent=recent)]
+            total = s.run("MATCH ()-[e:RELATES_TO]->() " + where + " RETURN count(e) AS n", recent=recent).single()["n"]
         out = []
         for r in rows:
             pl = place(self.eng, r["g"] or "", self.titles)
             out.append(date_issue(r, pl, place_text(pl)))
         self._totals["bad_date"] = max(int(total or 0), len(out))
         return out
+
+    HISTORY_TTL = 3600.0
+
+    def _history_now(self, now: datetime) -> dict:
+        with self.eng.driver.session() as s:
+            return self._history(s, now)
+
+    def _history(self, s, now: datetime) -> dict:
+        """What memory keeps as history, counted (health.history):
+        - ended: facts whose end (invalid_at) has come: no longer true, kept, never current again;
+        - pastPlans: facts still current that were dated ahead of when they were said (a plan, a meeting, a deadline)
+          and whose day has passed. Whether each is a plan that is over or a lasting fact ("starts her new job") is
+          the AI's call, made by the job after the AI limit's reset; until then they are only counted."""
+        ended = s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.invalid_at IS NOT NULL AND e.invalid_at <= $now "
+                      "RETURN count(e) AS n", now=now).single()["n"]
+        # still current, dated more than a day after the first message that said them, whose day has passed: plans,
+        # meetings and deadlines that are over, or lasting facts that began then (the AI tells which, later)
+        plans = s.run("MATCH ()-[e:RELATES_TO]->() WHERE e.invalid_at IS NULL AND e.valid_at IS NOT NULL "
+                      "AND e.valid_at < $now AND e.valid_at > $ahead AND coalesce(e.date_ok, false) = false "
+                      "UNWIND e.episodes AS ep MATCH (x:Episodic {uuid: ep}) WITH e, min(x.valid_at) AS said "
+                      "WHERE said IS NOT NULL AND e.valid_at > said + duration({day: 1}) "
+                      "RETURN count(DISTINCT e) AS n", now=now,
+                      ahead=now - timedelta(days=PAST_PLAN_YEARS * 365)).single()["n"]
+        return {"ended": int(ended or 0), "pastPlans": int(plans or 0)}
 
     # facts: the owner's fixes from the review of dates ──────────────────────────────────────────
     FACT_ACTIONS = ("date", "remove", "fine")
@@ -1860,6 +1891,10 @@ class Graphs:
 # ── facts with impossible dates: words, actions, the owner's fixes ─────────────────────────────
 
 DATE_ISSUES_MAX = 200
+# Only a contradiction this recent is asked about; older ones are history already (they have an end).
+REVIEW_DAYS = 60
+# A fact said this many years back at most counts among the past plans (older history is left as it is).
+PAST_PLAN_YEARS = 10
 UUID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$")
 
 
