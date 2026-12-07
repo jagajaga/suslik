@@ -55,6 +55,25 @@ def doActive : Bytes :=
         {\"ip_address\": \"198.51.100.9\", \"netmask\": \"255.255.255.0\", \"type\": \"public\"}],
       \"v6\": []}}}"
 
+/-- `GET /v1/servers/4711` → 200: switched off (its cloud-init does that when setup stops). -/
+def hetznerOff : Bytes :=
+  b!"{\"server\": {\"id\": 4711, \"name\": \"suslik-ab12\", \"status\": \"off\",
+      \"public_net\": {\"ipv4\": {\"id\": 9, \"ip\": \"203.0.113.7\", \"blocked\": false},
+                     \"ipv6\": null}, \"labels\": {\"suslik\": \"setup\"}}}"
+
+/-- `GET /v1/servers/4711` → 200: running. -/
+def hetznerRunning : Bytes :=
+  b!"{\"server\": {\"id\": 4711, \"name\": \"suslik-ab12\", \"status\": \"running\",
+      \"public_net\": {\"ipv4\": {\"id\": 9, \"ip\": \"203.0.113.7\", \"blocked\": false},
+                     \"ipv6\": null}, \"labels\": {\"suslik\": \"setup\"}}}"
+
+/-- `GET /v2/droplets/3164494` → 200: switched off. -/
+def doOff : Bytes :=
+  b!"{\"droplet\": {\"id\": 3164494, \"name\": \"suslik-ab12\", \"status\": \"off\",
+      \"networks\": {\"v4\": [
+        {\"ip_address\": \"198.51.100.9\", \"netmask\": \"255.255.255.0\", \"type\": \"public\"}],
+      \"v6\": []}}}"
+
 /-- `GET /setup/status` → 200, early in the run. -/
 def statusRunning : Bytes :=
   b!"{\"steps\": [{\"id\": \"boot\", \"state\": \"done\"}, {\"id\": \"docker\", \"state\": \"running\"}],

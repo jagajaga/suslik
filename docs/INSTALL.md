@@ -127,6 +127,41 @@ that name to paste into the page:
 SUSLIK_PUBLIC_NAME=myhome-203-0-113-7.sslip.io
 ```
 
+### A server the setup page creates at Hetzner or DigitalOcean
+
+The page creates the server with a cloud-init that writes your answers to `/etc/suslik/answers.env`
+and runs the release's `setup.sh` (checked against its SHA-256) with `SUSLIK_CLOUD_SERVER=1`. On such a
+server, and only there, `setup.sh` also:
+
+- turns ssh password logins off (`ssh_pwauth: false` in the cloud-init, and
+  `/etc/ssh/sshd_config.d/00-suslik.conf`: `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+  `PermitRootLogin prohibit-password`), then checks with `sshd -T` that sshd reads them so. Hetzner sets a
+  root password for a server made without an ssh key; it no longer opens ssh;
+- switches on a firewall (`ufw`): nothing comes in but ssh (22) and HTTPS (80 and 443, the only ports the
+  stack publishes).
+
+Until the setup status server has its HTTPS certificate, nothing on the server can tell the page how setup
+is going. When something fails before that (downloading `setup.sh` or its check, installing Docker,
+fetching Suslik, the hardening above, or getting the certificate), the server switches itself off. The page
+asks the provider about the server while it waits, sees that it is off, and says so within about a minute,
+with **Try again** (delete this server and create a new one with the same answers) and **Delete server**.
+After five minutes without an answer it lists the usual causes. A setup that fails later (the install, the
+assistant) is reported by the server itself, with its log.
+
+#### Getting into a cloud server
+
+There is no ssh key on a server the page creates, so the way in is the provider's web console:
+
+- **Hetzner**: Cloud Console ▸ your project ▸ the server ▸ **Rescue** ▸ **Reset root password** (it shows a
+  new password once), then **Console** (the `>_` button at the top) and log in as `root` with it.
+- **DigitalOcean**: the droplet ▸ **Access** ▸ **Reset root password** (sent by email), then
+  **Launch Recovery Console** and log in as `root` with it.
+
+A server that switched itself off must be switched on first (**Power** in either console); its cloud-init
+does not run again. The setup log is `/var/log/cloud-init-output.log`, then `journalctl -u suslik-setup`,
+and what failed is in `/var/lib/suslik-setup/fail.message`. To use ssh, add your public key to
+`/root/.ssh/authorized_keys` from the console: key logins stay on.
+
 ### Updating a server made by the setup page
 
 Such a server is the release tarball unpacked at `/opt/suslik` (no git), so `git pull` does not

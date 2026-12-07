@@ -234,6 +234,51 @@ def test_no_certificate_in_ten_minutes_fails_the_step(tmp_path):
     assert w.t[0] - 1_000_000 >= 600
 
 
+def test_a_cloud_server_whose_certificate_fails_switches_itself_off(tmp_path):
+    """Without a certificate the page cannot read the status: a server the setup page made switches off,
+    and the page reads that from the provider (the cloud-init does the same when setup.sh fails)."""
+    w = World(tmp_path, cloud=CLOUD_ANSWERS, names=())
+    w.boot.cloud_server = True
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["failed"]["step"] == "certificate"
+    assert w.fake.calls[-1] == ["systemctl", "poweroff"]
+    # it does not sit out the day a retry may take
+    assert w.t[0] - 1_000_000 < 700
+    assert w.setup.status(0)["steps"][4]["state"] == "pending"
+
+
+def test_only_a_cloud_server_and_only_the_certificate_step_switch_off(tmp_path):
+    # a machine of the owner's own waits for "run the command again" / Try again
+    w = World(tmp_path / "own", cloud=CLOUD_ANSWERS, names=())
+    assert w.boot.cloud_server is False
+    w.on_sleep = [lambda: None] * 200 + [lambda: w.setup.request_retry()]
+    w.boot.run_from("certificate")
+    assert ["systemctl", "poweroff"] not in w.fake.calls
+    # a cloud server whose install fails reports it on the page (its status server is up): no switch-off
+    w = World(tmp_path / "cloud", cloud=CLOUD_ANSWERS)
+    w.boot.cloud_server = True
+    w.fake.rules.append((lambda argv: "--answers" in " ".join(argv), (2, "install: bad answer")))
+    real_sleep = w.sleep
+    def bounded(sec):
+        real_sleep(sec)
+        if w.t[0] - 1_000_000 > 3 * 60:
+            raise RuntimeError("stop")
+    w.boot.sleep = bounded
+    with pytest.raises(RuntimeError, match="stop"):
+        w.boot.run_from("certificate")
+    assert w.setup.status(0)["failed"]["step"] == "install"
+    assert ["systemctl", "poweroff"] not in w.fake.calls
+
+
+def test_the_boot_driver_reads_the_cloud_flag_from_its_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "1")
+    assert World(tmp_path / "a", cloud=CLOUD_ANSWERS).boot.cloud_server is True
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "")
+    assert World(tmp_path / "b", cloud=CLOUD_ANSWERS).boot.cloud_server is False
+    monkeypatch.setenv("SUSLIK_CLOUD_SERVER", "yes")
+    assert World(tmp_path / "c", cloud=CLOUD_ANSWERS).boot.cloud_server is False
+
+
 def test_linux_path_waits_for_answers(tmp_path):
     w = World(tmp_path)
     seen = []

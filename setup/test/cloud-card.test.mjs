@@ -303,3 +303,71 @@ test('a card dropped by the page takes its unload warning with it', () => {
   for (const off of offs) off();
   assert.equal(unloads.length, before);
 });
+
+// ---- Try again: a server that never came up is deleted and a new one created --------------------
+
+async function created(t) {
+  await toReady(t);
+  t.root.find('cloud-create').fire('click');
+  t.handlers.serverKnown({ id: 4711, name: 'suslik-ab12', host: '203.0.113.7' });
+}
+
+test('Try again deletes the server, then creates a new one with the same choices and a new name, code and prefix', async () => {
+  let control = null;
+  const recreated = [];
+  let n = 0;
+  const t = setup(null, {
+    onControl: (c) => { control = c; }, onRecreate: () => recreated.push('card'),
+    newName: () => ['suslik-ab12', 'suslik-cd34'][n], newCode: () => ['C', 'D'][n].repeat(52), newPrefix: () => ['k7m2qx', 'zz23ab'][n++],
+  });
+  await created(t);
+  assert.equal(t.created.length, 1);
+  assert.equal(t.record().serverId, '4711');
+  assert.equal(control.again(), true);
+  assert.equal(names(t.calls).at(-1), 'deleteServer');
+  // a second click while the delete is on its way does nothing
+  assert.equal(control.again(), false);
+  assert.equal(names(t.calls).filter((c) => c === 'deleteServer').length, 1);
+  const at = t.calls.length;
+  t.handlers.deleted({});
+  assert.deepEqual(recreated, ['card']);
+  assert.match(t.root.text(), /Deleted suslik-ab12\. Nothing more is billed for it\./);
+  // the create waits for the next turn, outside the gate's own output
+  assert.equal(names(t.calls.slice(at)).includes('create'), false);
+  assert.equal(t.timers.length, 1);
+  t.timers.shift().f();
+  assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'D'.repeat(52)],
+    ['setAnswer', 'namePrefix', 'zz23ab'], ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers'],
+    ['create', { region: 'nbg9', size: 'm4', name: 'suslik-cd34' }]]);
+  assert.equal(t.record().serverName, 'suslik-cd34');
+  assert.equal(t.record().serverId, null);
+  assert.match(t.root.text(), /Creating suslik-cd34/);
+  t.handlers.serverKnown({ id: 4712, name: 'suslik-cd34', host: '203.0.113.8' });
+  assert.equal(t.created.length, 2);
+  assert.equal(t.created[1].name, 'suslik-cd34');
+});
+
+test('Try again whose delete fails creates nothing and can be pressed again', async () => {
+  let control = null;
+  const t = setup(null, { onControl: (c) => { control = c; }, onRecreate: () => assert.fail('no recreate') });
+  await created(t);
+  control.again();
+  t.handlers.providerError({ op: 'delete', status: 503, body: new Uint8Array() });
+  assert.equal(names(t.calls).includes('create') && names(t.calls).filter((c) => c === 'create').length, 1);
+  assert.equal(t.record().serverName, 'suslik-ab12');
+  assert.equal(control.again(), true);
+});
+
+test('a plain Delete (not Try again) still goes back to the provider choice', async () => {
+  const t = setup(null, { onRecreate: () => assert.fail('no recreate') });
+  await created(t);
+  t.handlers.deleted({});
+  assert.ok(t.root.find('provider-hetzner'));
+  assert.equal(t.timers.length, 0);
+});
+
+test('Try again before a server exists does nothing', () => {
+  let control = null;
+  setup(null, { onControl: (c) => { control = c; } });
+  assert.equal(control.again(), false);
+});

@@ -177,6 +177,27 @@ const STATES = {
     await page.clock.fastForward('21:00');
     await expect(page.getByTestId('failure-log')).toBeVisible({ timeout: 30_000 });
   },
+  // A server whose setup stopped before it could answer: the provider says it is off.
+  'switched-off': async (page) => {
+    await ready(page, await mockAll(page, { ip: IP, statuses: ['abort'], offAfter: 0 }));
+    await page.getByTestId('path-cloud').click();
+    await answered(page);
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await page.getByTestId('cloud-create').click();
+    await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'stopped', { timeout: 30_000 });
+  },
+  // No answer yet after 5 minutes: the likely causes, before any failure.
+  late: async (page) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.install();
+    await created(page, ['abort']);
+    await expect(page.getByTestId('progress-step-waiting')).toBeVisible();
+    await page.waitForTimeout(6000);
+    await page.clock.fastForward('05:10');
+    await expect(page.getByTestId('progress-late')).toBeVisible({ timeout: 30_000 });
+  },
   done: async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });

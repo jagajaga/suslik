@@ -82,6 +82,7 @@ function encodeOutputForTest(items) {
       case 'answersAccepted': w.u8(11); break;
       case 'cloudInit': w.u8(12); w.text(it.text); break;
       case 'posted': w.u8(13); w.u8(OPS.indexOf(it.op) + 1); w.u16(it.status); break;
+      case 'serverStopped': w.u8(14); break;
       default: throw new Error(`unknown item ${it.kind}`);
     }
   }
@@ -100,8 +101,8 @@ test('wasm module exports exactly memory and the four gate functions', () => {
     'function:gate_step', 'memory:memory']);
 });
 
-test('there are 36 vectors and every one has an output per event', () => {
-  assert.equal(vectors.length, 36);
+test('there are 38 vectors and every one has an output per event', () => {
+  assert.equal(vectors.length, 38);
   for (const v of vectors) assert.equal(v.outputs.length, v.events.length);
 });
 
@@ -130,7 +131,7 @@ test('wire.js decodes what the gate encodes', () => {
   }
   // every item kind the gate has shows up
   assert.deepEqual([...kinds].sort(), ['answersAccepted', 'catalog', 'cloudInit', 'deleted', 'ignored',
-    'invalid', 'posted', 'providerError', 'request', 'serverKnown', 'status', 'tokenOk',
+    'invalid', 'posted', 'providerError', 'request', 'serverKnown', 'serverStopped', 'status', 'tokenOk',
     'tokenRejected']);
 });
 
@@ -177,7 +178,8 @@ test('wire.js refuses what does not fit the tables', () => {
   assert.throws(() => encodeEvent({ kind: 'serverShown', ip: '203.0.113.256' }));
   assert.throws(() => encodeEvent({ kind: 'response', id: 1, status: 200, body: 'text' }));
   assert.throws(() => decodeOutput(Uint8Array.of(1, 0, 0, 0, 12)));
-  assert.throws(() => decodeOutput(Uint8Array.of(1, 0, 0, 0, 14)));
+  assert.throws(() => decodeOutput(Uint8Array.of(1, 0, 0, 0, 15)));
+  assert.deepEqual(decodeOutput(Uint8Array.of(1, 0, 0, 0, 14)), [{ kind: 'serverStopped' }]);
   assert.throws(() => decodeOutput(Uint8Array.of(1, 0, 0, 0, 12, 1, 0, 0, 0, 0xff)));
   assert.throws(() => decodeOutput(Uint8Array.of(0, 0, 0, 0, 0)));
   assert.throws(() => decodeOutput(Uint8Array.of(1, 0, 0, 0)));

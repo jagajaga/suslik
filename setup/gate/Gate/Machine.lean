@@ -30,6 +30,9 @@ Rules, each with tests in `GateTests/Machine.lean`:
   requires; in Linux mode the one in the typed address, or for a bare IP address that answer
   (the cloud-init made for another provider). It is fixed when the server is set;
 * a lost create response (`netError`) is followed by a lookup by name, never a second create;
+* in the cloud, until a status request has been answered, each tick also asks the provider for
+  the server (`getServer`, one at a time): a server whose setup stopped before it could report
+  switches itself off, and the answer that says so becomes `serverStopped`;
 * in Linux mode (Other provider), `renderCloudInit` returns the cloud-init a create would send,
   under the same conditions less the cloud token, as a note to the page; it sends nothing.
 -/
@@ -144,6 +147,9 @@ inductive Note
   `step` never sees a secret, so the wire fills them in for the page (`Gate.Wire`). It is
   returned to the page only, never sent (`cloud_init_note_local`). -/
   | cloudInit (ps : List Part)
+  /-- The provider says the server is switched off: its cloud-init does that when setup stops
+  before the server can report (`cloudConfig`), so the page shows the failure at once. -/
+  | serverStopped
 
 abbrev Out := State × List Request × List Note
 
@@ -505,9 +511,28 @@ def pollStatus (s : State) (ip : IPv4) : Out :=
       statusDomains := (s.nextId, s.serverDomain) :: s.statusDomains
       serverDomain := if s.domainKnown then s.serverDomain else s.serverDomain.twin }, rs, [])
 
+/-- In the cloud, until a status request has been answered: the server's state at the provider,
+one request at a time. A setup that stops before the server can answer switches the server off
+(`cloudConfig`), and only the provider can say so (`serverStopped`). -/
+def pollPower (s : State) (p : Provider) : Out :=
+  match s.server with
+  | some srv =>
+    if s.domainKnown || opPending .getServer s.pending || !serverIdOk srv.id then (s, [], [])
+    else sendProvider s p (.getServer srv.id)
+  | none => (s, [], [])
+
+/-- A cloud tick with the address shown: the status, then the provider's view of the server. -/
+def tickCloud (s : State) (ip : IPv4) (p : Provider) : Out :=
+  let o1 := pollStatus s ip
+  let o2 := pollPower o1.1 p
+  (o2.1, Lst.append o1.2.1 o2.2.1, Lst.append o1.2.2 o2.2.2)
+
 def onTick (s : State) : Out :=
   match shownIp s with
-  | some ip => pollStatus s ip
+  | some ip =>
+    match s.mode with
+    | .cloud p => tickCloud s ip p
+    | _ => pollStatus s ip
   | none =>
     match s.mode with
     | .cloud p => pollProvider s p
@@ -681,7 +706,7 @@ def onServerResponse (s : State) (p : Provider) (op : Op) (st : UInt16) (body : 
         | some p => p
         | none => []
       let (s1, ns) := setServer s srv pre .sslip
-      (s1, [], ns)
+      (s1, [], if p.serverOff body then Lst.append ns [.serverStopped] else ns)
     | none => (s, [], [.providerError op st body])
   else
     -- A 4xx to a create: the provider made no server, so another create may be sent.

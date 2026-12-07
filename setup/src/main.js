@@ -243,7 +243,7 @@ function runPage(gate) {
     setTimeout(look, 0);
   }
 
-  function startProgress(mode, provider, server, before, onChangeAnswers) {
+  function startProgress(mode, provider, server, before, onChangeAnswers, onTryAgain) {
     if (progress || failed) return;
     const now = Date.now();
     let model = progressModel(null, { type: 'start', mode, provider }, now);
@@ -258,6 +258,8 @@ function runPage(gate) {
       subscribe: (cb) => gate.onOutput(cb),
       onDone: (result) => showDone(result, mode === 'cloud' ? provider : null),
       onChangeAnswers,
+      // a cloud server that never came up: delete it and create a new one (cloud.js again)
+      onTryAgain,
       // after "Delete server": the same path from its first step, with a fresh gate
       onStartAgain: () => {
         const path = wizardPath ?? 'cloud';
@@ -333,6 +335,7 @@ function runPage(gate) {
     addressTrouble(s, trouble);
     let cardEl = null;
     let serverMaybe = false;
+    let cloudControl = null;
     // Step 3, made once: it holds the server (and its listeners) from the first look on.
     function serverStep() {
       if (cardEl === null) {
@@ -351,7 +354,16 @@ function runPage(gate) {
           onAnswersChange: (cb) => onAnswers.push(cb),
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
-          onCreated: (srv) => startProgress('cloud', srv.provider, srv, []),
+          onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], undefined,
+            () => (cloudControl ? cloudControl.again() : false)),
+          onControl: (c) => { cloudControl = c; },
+          // Try again: the old server is deleted; the card creates the new one, whose progress starts afresh
+          onRecreate: () => {
+            if (progress) progress.dispose();
+            progress = null;
+            back.hidden = serverMaybe;
+            showStep(cardEl, back);
+          },
           isDone: () => finished,
         });
         cardEl.prepend(stepper('cloud', 3, 'about 5 minutes'));

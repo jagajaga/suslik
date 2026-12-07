@@ -28,7 +28,7 @@ const test = base.extend({
     });
     for (const m of made) {
       for (const r of m.log) {
-        expect(allowed(r.host, m.label()), r.url).toBe(true);
+        expect(m.labels().some((l) => allowed(r.host, l)), r.url).toBe(true);
         const all = r.url + JSON.stringify(r.headers) + r.body;
         for (const [token, host] of TOKEN_HOSTS) if (all.includes(token)) expect(r.host, `${r.url} carries a token of ${host}`).toBe(host);
       }
@@ -95,7 +95,11 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"', 'MEMORY_IMPORT_CAP="5/day"',
     `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${prefix}"`,
   ].join('\n')));
-  expect(cc.runcmd).toContain("curl -fsSL 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
+  expect(cc.runcmd).toContain("curl -fsSL --retry 3 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
+  // a cloud server: setup.sh hardens it, and a setup that stops before the server can answer switches it off
+  expect(cc.runcmd).toContain('&& SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh ');
+  expect(cc.runcmd).toMatch(/ \|\| \{ echo '[^']+'; poweroff; \}"\]$/);
+  expect(body.user_data).toMatch(/\nssh_pwauth: false\n$/);
   expect(cc.runcmd).toContain(`echo '${'0'.repeat(64)}  /root/suslik-setup.sh' | sha256sum -c -`);
   const code = codeOf(cc.runcmd);
   expect(code).toMatch(CODE_RE);
@@ -424,6 +428,67 @@ test('a server that never answers: the failure panel names the wait and shows th
   const log = await page.getByTestId('failure-log').innerText();
   expect(log).toMatch(new RegExp(`^\\+0:00 Server ${m.created().name} at 203\\.0\\.113\\.7\\n\\+0:\\d\\d No answer from the server \\(\\d+ times, the last at \\+\\d+:\\d\\d\\)$`));
   await expect(page.getByTestId('failure-delete-server')).toBeVisible();
+});
+
+// A server whose setup stopped before it could answer switches itself off (its cloud-init); the page
+// learns it from the provider within a few polls, says so, and Try again deletes it and makes a new
+// one with the same answers (a new name and setup code), whose setup then finishes.
+test('a server that switches itself off: the page says so at once, and Try again makes a new one', async ({ page, mocks }) => {
+  const creates = (log) => log.filter((r) => r.method === 'POST' && new URL(r.url).pathname === '/v1/servers').length;
+  const m = await hetznerCreated(page, mocks, {
+    offAfter: 1,
+    statuses: (log) => (creates(log) < 2 ? 'abort' : doneStatus('https://203-0-113-7.sslip.io')),
+  });
+  const first = m.created();
+  const shownAt = Date.now();
+  await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'stopped', { timeout: 30_000 });
+  // within a minute of the server being off, without any 20-minute wait
+  expect(Date.now() - shownAt).toBeLessThan(60_000);
+  await expect(page.getByTestId('failure-step')).toHaveText('Switched off');
+  await expect(page.getByTestId('failure')).toContainText('Setup stopped on your new server before it could report back');
+  await expect(page.getByTestId('failure')).toContainText('It could not download Suslik, install Docker or get its secure address.');
+  await expect(page.getByTestId('failure')).toContainText(first.name);
+  await expect(page.getByTestId('failure-delete-server')).toBeVisible();
+  await expect(page.getByTestId('failure-retry')).toHaveCount(0);
+  // the provider was asked by id while no status answered
+  expect(m.requests('GET', '/v1/servers/' + m.serverId).length).toBeGreaterThanOrEqual(2);
+  await page.getByTestId('failure-again').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
+  const posts = m.requests('POST', '/v1/servers');
+  expect(posts).toHaveLength(2);
+  const second = JSON.parse(posts[1].body);
+  expect(second.name).toMatch(/^suslik-[a-z0-9]{4}$/);
+  expect(second.name).not.toBe(first.name);
+  expect(codeOf(second.user_data)).toMatch(CODE_RE);
+  expect(codeOf(second.user_data)).not.toBe(codeOf(first.user_data));
+  // the same answers
+  expect(lines(readCloudConfig(second.user_data).answers).filter((l) => !l.startsWith('SUSLIK_NAME_PREFIX=')))
+    .toEqual(lines(readCloudConfig(first.user_data).answers).filter((l) => !l.startsWith('SUSLIK_NAME_PREFIX=')));
+  // the DELETE came before the second create
+  const del = m.log.findIndex((r) => r.method === 'DELETE');
+  expect(del).toBeLessThan(m.log.indexOf(posts[1]));
+  // each server's status requests went to its own name: the first one's before the DELETE, the new one's after
+  const [one, two] = m.labels();
+  expect(one).not.toBe(two);
+  m.log.forEach((r, i) => {
+    if (!r.url.endsWith('/setup/status')) return;
+    expect(r.host.startsWith((i < del ? one : two) + '.'), r.url).toBe(true);
+  });
+});
+
+// No answer for 5 minutes: before the 20-minute failure, the page says it is late and lists the usual causes.
+test('a server that has not answered for 5 minutes: the page says why it may be late', async ({ page, mocks }) => {
+  await page.clock.install();
+  const m = await hetznerCreated(page, mocks, { statuses: ['abort'] });
+  await page.clock.runFor(6000);
+  await expect.poll(() => m.requests('GET', '/setup/status').length).toBeGreaterThan(0);
+  await expect(page.getByTestId('progress-late')).toHaveCount(0);
+  await page.clock.fastForward('05:10');
+  await expect(page.getByTestId('progress-late')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('progress-late')).toContainText('This is taking longer than usual. Likely causes:');
+  await expect(page.getByTestId('progress-late')).toContainText('The provider is slow to start the server.');
+  await expect(page.getByTestId('failure')).toHaveCount(0);
 });
 
 async function linuxCommandShown(page, m) {

@@ -52,6 +52,9 @@ def scenarios : List (List Bytes) :=
   , evs (doUp ++ [.tick])
     -- status polls alternate sslip.io and nip.io until one answers
   , evs (shown ++ [.tick, .tick, .response 3 200 statusRunning, .tick, .netError 4, .tick])
+    -- until a status answers, ticks also ask the provider; a switched-off server is reported
+  , evs (shown ++ [.tick, .response 3 200 hetznerOff, .tick])
+  , evs (doUp ++ [.serverShown ipD, .tick, .response 4 200 doOff, .tick])
     -- no status request before the address is shown; not for another address
   , evs (hetznerUp ++ [.tick, .serverShown ip8, .tick])
     -- a lost create is looked up by name
@@ -126,7 +129,8 @@ def pick {α : Type} (xs : List α) (r : UInt32) (d : α) : α :=
   xs.getD ((r >>> 8).toNat % xs.length) d
 
 def bodies : List Bytes :=
-  [[], b!"{}", hetznerCreated, hetznerFound, doCreated, doActive, statusRunning, b!"not json"]
+  [[], b!"{}", hetznerCreated, hetznerFound, doCreated, doActive, statusRunning, b!"not json",
+    hetznerOff, doOff]
 
 def statuses : List UInt16 := [200, 201, 202, 401, 403, 404, 410, 422, 500, 502]
 
