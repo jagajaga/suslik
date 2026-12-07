@@ -306,6 +306,10 @@ cmd_lock() {
       -e CUSTOM_COMPILE_COMMAND="make lock" "$image" sh -ec "
         pip install -q $PIP_TOOLS
         pip-compile -q $idx--generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'
+        if [ -f '${in%.in}.override.in' ]; then
+          pip-compile -q --generate-hashes --allow-unsafe --strip-extras --no-annotate --no-header -o /tmp/override.txt '${in%.in}.override.in'
+          python3 scripts/lock_override.py '$out' /tmp/override.txt
+        fi
         chown $(id -u):$(id -g) '$out'"
   done
 }

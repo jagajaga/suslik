@@ -167,7 +167,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `packaging` | 26.3, 26.4 | Apache-2.0 OR BSD-2-Clause | development, embedder |
 | `pexpect` | 4.9.0 | ISC | telegram-backup |
 | `pluggy` | 1.6.0 | MIT | development |
-| `protobuf` | 5.27.5 | BSD-3-Clause | whatsapp-importer |
+| `protobuf` | 5.29.6 | BSD-3-Clause | whatsapp-importer |
 | `ptyprocess` | 0.7.0 | ISC | telegram-backup |
 | `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
