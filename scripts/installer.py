@@ -117,13 +117,17 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(g) for g in m.groups(default="0")) if m else ()
 
 
-def sizing(ram_mb: int, disk_free_gb: float) -> dict:
+def sizing(ram_mb: int, disk_free_gb: float, installed: bool = False) -> dict:
     """The graph database's memory for this machine, and whether it is big enough at all.
 
     The core needs roughly: gateway 0.6-1 GB, Memgraph (the whole graph in memory, up to
     MEMGRAPH_MEMORY_LIMIT_MB; its container may use MEMGRAPH_MEM_LIMIT), the graph server 0.4 GB,
     everything else 0.3 GB. Below 2 GB it does not fit. The graph's embedder (voyage-4-nano) adds
-    about 2 GB: below 3.8 GB the graph is off (graph_state) and the rest runs."""
+    about 2 GB: below 3.8 GB the graph is off (graph_state) and the rest runs.
+
+    Disk: a first install needs room for the images (about 8 GB). Once installed (`installed`: this checkout
+    has its settings and secrets), the images are on the disk already and running the installer again must
+    still work, so a full disk is a warning, not a stop."""
     out = {"errors": [], "warnings": [], "settings": {}}
     if ram_mb < 1900:
         out["errors"].append(f"{ram_mb} MB of memory: the core needs at least 2 GB (4 GB recommended)")
@@ -142,7 +146,10 @@ def sizing(ram_mb: int, disk_free_gb: float) -> dict:
         graph, ceiling, browser = "4096", "6g", "1"
     out["settings"] = {"MEMGRAPH_MEMORY_LIMIT_MB": graph, "MEMGRAPH_MEM_LIMIT": ceiling,
                        "GATEWAY_BROWSER": browser, "BROWSER_ENABLED": "on" if browser == "1" else "off"}
-    if disk_free_gb < 10:
+    if disk_free_gb < 10 and installed:
+        out["warnings"].append(f"{disk_free_gb:.0f} GB free: enough to run what is installed; free at least 10 GB "
+                               "before updates or new modules bring more images")
+    elif disk_free_gb < 10:
         out["errors"].append(f"{disk_free_gb:.0f} GB free: the images alone need about 8 GB; free at least 10 GB")
     elif disk_free_gb < 20:
         out["warnings"].append(f"{disk_free_gb:.0f} GB free is enough to start; a few years of chats, mail "
@@ -969,6 +976,7 @@ def machine_facts() -> dict:
         if line.startswith("MemTotal:"):
             facts["ram_mb"] = int(line.split()[1]) // 1024
     facts["disk_gb"] = shutil.disk_usage(ROOT).free / 1e9
+    facts["installed"] = os.path.exists(INSTANCE_ENV) and os.path.exists(SECRETS_ENV)
     facts["docker"] = parse_version(out_of(["docker", "version", "--format", "{{.Server.Version}}"]))
     compose = out_of(["docker", "compose", "version", "--short"]) or out_of(["docker-compose", "version", "--short"])
     facts["compose"] = parse_version(compose)
@@ -1001,7 +1009,7 @@ def check_machine(facts: dict) -> tuple[list[str], list[str], dict]:
     for tool in ("bash", "git"):
         if not shutil.which(tool):
             errors.append(f"{tool} is not installed")
-    size = sizing(facts["ram_mb"], facts["disk_gb"])
+    size = sizing(facts["ram_mb"], facts["disk_gb"], bool(facts.get("installed")))
     return errors + size["errors"], warnings + size["warnings"], size["settings"]
 
 
