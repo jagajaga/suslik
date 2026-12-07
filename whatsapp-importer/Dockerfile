@@ -10,9 +10,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash ca-certifi
     && rm -rf /var/lib/apt/lists/*
 
 # These tools handle the backup key, so every package is locked with its hash
-# (requirements.in -> requirements.txt with `make lock`).
+# (requirements.in -> requirements.txt with `make lock`). --no-deps: the lock is complete, and it carries pins that
+# win over a dependency's own (requirements.override.in: protobuf past wa-crypt-tools' cap).
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
+RUN pip install --no-cache-dir --no-deps --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt \
+    && python -c "import google.protobuf, wa_crypt_tools.proto.backup_prefix_pb2, wa_crypt_tools.proto.C15_IV_pb2" 
 
 # whatsapp-chat-exporter 0.13.0 (latest) crashes the whole export when a shared contact card belongs to
 # a chat it did not load ('NoneType' object has no attribute 'get_message'); every daily import failed

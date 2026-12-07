@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Pins that win over what a dependency asks for (scripts/dev lock writes them into requirements.txt; the Dockerfile
+# installs with --no-deps, the lock being complete). Each needs its reason and the test that proves it still runs.
+#
+# wa-crypt-tools 0.1.0 (the newest release; wabdd needs it) asks for protobuf<5.28, which has two high advisories
+# fixed in 5.29.5 and 5.29.6. Its generated classes (protoc 5.27) load under the 5.29 runtime (same major, runtime
+# newer than the generated code). Proven by tests/test_wa_increments.py and the crypt15 round trip in
+# scripts/e2e-modules.sh. Drop this when a wa-crypt-tools release allows protobuf>=5.29.6.
+protobuf>=5.29.6,<6
