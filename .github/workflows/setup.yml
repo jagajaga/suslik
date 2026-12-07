@@ -160,6 +160,9 @@ jobs:
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28); plus up to
     # 90 min waiting for the box's browsers slot (the harness below)
     timeout-minutes: 140
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     steps:
       # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
       # workspace, which actions/checkout cannot delete; every job of this repository on the box
@@ -232,6 +235,9 @@ jobs:
       - name: Wait for the box's browsers slot (one suite at a time)
         timeout-minutes: 92
         # rank 1: the harness holds the slot two or three minutes; it goes before the browser suites
+        env:
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/ci-slot.sh take setup-browsers 1 5400 900 1 >> "$GITHUB_ENV"
       - name: The e2e harness drives a pre-release and a release build of this page
         timeout-minutes: 8
@@ -291,6 +297,9 @@ jobs:
     defaults:
       run:
         working-directory: setup/e2e
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     steps:
       # An earlier browsers run (before it ran as the runner's uid) left root-owned files in the
       # workspace, which actions/checkout cannot delete; every job of this repository on the box
@@ -326,6 +335,8 @@ jobs:
         # changes to the look: about 35 minutes), so a short run never waits behind a long one
         env:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: scripts/ci-slot.sh take setup-browsers 1 5400 4200 "$RANK" >> "$GITHUB_ENV"
       - name: npx playwright test (in the Playwright image)
         working-directory: .

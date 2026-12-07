@@ -42,13 +42,23 @@ take() {
     || { echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S [RANK]" >&2; exit 2; }
   mkdir -p "$dir/$pool.waiting"
   local me="${GITHUB_REPOSITORY:-?} run ${GITHUB_RUN_ID:-?}/${GITHUB_RUN_ATTEMPT:-?} ${GITHUB_JOB:-?} on ${RUNNER_NAME:-$(hostname)}"
-  local start now said=0 i f ready pid worker ahead
+  local start now said=0 i f ready pid worker ahead state
   start=$(date +%s)
   worker="$(worker_pid)"
   # A waiter says it waits, and at what rank, by a file it touches every round; one not touched for a minute is gone.
   mark="$dir/$pool.waiting/$rank.$$.$(hostname)"   # global: the EXIT trap reads it after take returns
   trap 'rm -f "$mark"' EXIT
   while :; do
+    # A run of a pull request that is already merged or closed takes no slot: it would hold the box for nothing
+    # (on 7 Dec such a run held the browsers slot for two hours, main's run waiting behind it). CI_SLOT_PR names
+    # the pull request (and GH_TOKEN may read it); without them, or when GitHub does not answer, nothing is checked.
+    if [ -n "${CI_SLOT_PR:-}" ] && [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+      state="$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/pulls/$CI_SLOT_PR" --jq .state 2>/dev/null || true)"
+      if [ "$state" = closed ]; then
+        echo "::error::ci-slot: pull request #$CI_SLOT_PR is merged or closed; its run takes no $pool slot" >&2
+        exit 1
+      fi
+    fi
     touch "$mark"
     find "$dir/$pool.waiting" -type f -mmin +1 -delete 2>/dev/null || true
     ahead=0
