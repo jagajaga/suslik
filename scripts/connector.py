@@ -268,9 +268,7 @@ def last4(value: str) -> str | None:
 def wa_number_keys(settings: dict | None) -> dict[str, str]:
     """{WHATSAPP_DECRYPTION_KEY_<number>: label} for each phone after the first in WHATSAPP_NUMBERS, in its order.
     The label names the phone by its last four digits only."""
-    numbers = str((settings or {}).get("WHATSAPP_NUMBERS", "")).split()
-    first = numbers[0] if numbers else ""
-    return {f"{WA_KEY}_{n}": wa_number_label(n) for n in numbers[1:] if n != first and re.fullmatch(r"[0-9]{7,15}", n)}
+    return secret_formats.whatsapp_number_keys((settings or {}).get("WHATSAPP_NUMBERS", ""))   # the set side's rule too
 
 
 def wa_number_label(number: str) -> str:
