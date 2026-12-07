@@ -134,7 +134,7 @@ class Env:
 def test_adopt_makes_the_same_place_a_copy_that_is_on_and_clears_the_mirror_last(tmp_path):
     d = data(tmp_path)
     state = tmp_path / "status.json"
-    state.write_text(json.dumps({"mirror_state": "ok", "last_mirror_ok": 1700, "last_backup_ok": 1710}))
+    state.write_text(json.dumps({"mirror_state": "ok", "last_mirror_ok": 1700.25, "last_backup_ok": 1710.9}))
     env = Env(settings(d))
     rec = bc.adopt(env.s, d, env.set, env.backup, str(state), now=1800)
     assert rec["id"] == "my-copy-dropbox" and rec["state"] == "on" and rec["madeBy"] == "adopted"
