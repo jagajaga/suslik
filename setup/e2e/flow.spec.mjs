@@ -445,6 +445,11 @@ test('a server that switches itself off: the page says so at once, and Try again
   // within a minute of the server being off, without any 20-minute wait
   expect(Date.now() - shownAt).toBeLessThan(60_000);
   await expect(page.getByTestId('failure-step')).toHaveText('Switched off');
+  // the wait is over: a stopped mark and the reason, no spinner, no minutes
+  await expect(page.getByTestId('progress-step-waiting')).toHaveAttribute('data-state', 'failed');
+  await expect(page.getByTestId('progress-step-waiting').locator('small')).toHaveText('switched off');
+  await expect(page.getByTestId('progress-step-waiting')).not.toContainText(/min\b/);
+  expect(await page.getByTestId('progress-step-waiting').evaluate((li) => getComputedStyle(li, '::before').animationName)).toBe('none');
   await expect(page.getByTestId('failure')).toContainText('Setup stopped on your new server before it could report back');
   await expect(page.getByTestId('failure')).toContainText('It could not download Suslik, install Docker or get its secure address.');
   await expect(page.getByTestId('failure')).toContainText(first.name);
