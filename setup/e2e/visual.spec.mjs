@@ -179,6 +179,8 @@ const STATES = {
   },
   // A server whose setup stopped before it could answer: the provider says it is off.
   'switched-off': async (page) => {
+    // one still frame of the background, as for silent: the provider polls keep the page busy until it stops
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await ready(page, await mockAll(page, { ip: IP, statuses: ['abort'], offAfter: 0 }));
     await page.getByTestId('path-cloud').click();
     await answered(page);
