@@ -126,6 +126,23 @@ Suslik gateway (`suslik/src/memory-gate.js`), and the write runs only if the gat
   the assistant to ask the owner on a card.
 - **Fails closed.** If the gateway cannot be reached, nothing is saved.
 
+An allowed write goes to the graph server (graphiti-mcp), which answers at once and reads the facts out of it in
+the background, with the model `GRAPH_MCP_LLM_PROVIDER` names:
+
+| Install | Who reads the facts out of a chat save |
+|---|---|
+| Anthropic API key | Claude Haiku on the key |
+| OpenAI API key | gpt-4o-mini on the key |
+| Claude subscription | Claude Haiku on the subscription (`claude-subscription`), no key |
+| Claude subscription + the optional OpenAI key | gpt-4o-mini on the key: the saves take nothing from the week and never wait for it |
+
+Embeddings never need a key: the graph's embedder runs on the server (voyage-4-nano), and search reranking is a
+passthrough. Each save is written to disk first (`graphiti/memgraph/graphiti_memgraph/pending.py`, the
+`graphiti_mcp_pending` volume) and removed once it is in the graph, so a restart loses nothing. On the subscription
+a save waits, kept on disk, while the memory jobs' share of the week is used up, past the hard stop (0.95 of the
+week), or after a 429. It goes in after the weekly reset, or as soon as the owner raises his cap. A save that fails
+for another reason is moved to the volume's `failed/` folder.
+
 ## Cost
 
 - **The index and `ask`:** no AI calls. The index is SQLite inside graph-tools.
@@ -134,6 +151,8 @@ Suslik gateway (`suslik/src/memory-gate.js`), and the write runs only if the gat
 - **The feeders:** they extract with the model the install configures (`GRAPH_LLM_PROVIDER` / `GRAPH_LLM_MODEL`).
   On a Claude subscription they share the owner's weekly limit up to `SUBSCRIPTION_FEEDER_SHARE_7D`, then pause
   until the week resets (`graphiti-feeder/subscription_cap.py`).
+- **Chat saves:** a few calls each on the graph server's model (`GRAPH_MCP_LLM_PROVIDER`). On a Claude subscription
+  they count toward the same share as the feeders and wait with them.
 
 ## Privacy
 

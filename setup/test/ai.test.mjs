@@ -35,6 +35,11 @@ test('claude subscription offers an optional OpenAI key and says it is not neede
   assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (optional)');
   assert.equal(AI_OPENAI_OPTIONAL_SUMMARY, 'Chat memory off your weekly limit');
   assert.match(AI_OPENAI_OPTIONAL_NOTE, /^Not needed: your subscription also remembers what you tell Suslik in chat\./);
+  // chat memory runs on the subscription (graphiti_memgraph/subscription.py): the key is never said to be needed for it
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /^Not needed: your subscription also remembers what you tell Suslik in chat\./);
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /takes nothing from your weekly limit/);
+  assert.equal(AI_OPENAI_OPTIONAL_SUMMARY, 'Chat memory off your weekly limit');
+  assert.doesNotMatch(AI_OPENAI_OPTIONAL_SUMMARY + AI_OPENAI_OPTIONAL_NOTE, /needs?\b|required|without it/i);
   assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_OPENAI_OPTIONAL_NOTE, /embed/i);    // embeddings are local
   const m = aiModel('claude-subscription', {});
   assert.equal(m.asksOpenaiOptional, true);

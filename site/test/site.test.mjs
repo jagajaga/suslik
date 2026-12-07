@@ -195,6 +195,9 @@ test('the comparison is with personal agents, row by row, and fair about where t
 
 test('a Claude subscription is an equal way: the page never says it is not enough', () => {
   assert.doesNotMatch(body, /not enough|no key for it/i);
+  // memory runs on the subscription too (graphiti_memgraph/subscription.py): never an OpenAI key "for memory" on it
+  assert.doesNotMatch(body, /subscription[^<]*(also )?(takes|needs) an OpenAI/i);
+  assert.match(body, /memory of facts still needs a key or a Claude subscription/);
   assert.match(section('start'), /paid API key from Anthropic or OpenAI, or a Claude Pro\/Max subscription/);
 });
 

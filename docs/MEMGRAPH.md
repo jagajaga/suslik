@@ -66,10 +66,15 @@ graphiti-core 0.28.2 has no Memgraph driver and upstream takes no new backends, 
   - `CALL {} IN TRANSACTIONS` deletes become one transaction.
   - Anything else Neo4j-only raises `UnsupportedQuery` instead of silently returning nothing.
 - **`clients.py`**: the stack's own embedder (the `embedder` service, voyage-4-nano, 1024 dimensions) and a
-  passthrough cross-encoder, instead of graphiti-core's OpenAI defaults.
+  passthrough cross-encoder, instead of graphiti-core's OpenAI defaults; and, for a Graphiti given no LLM client,
+  the owner's Claude subscription when `GRAPH_MCP_LLM_PROVIDER=claude-subscription` (`subscription.py`, the
+  feeders' own client and cap), else a client that refuses extraction with one clear error.
+- **`pending.py`**: graphiti-mcp's episode queue, kept on disk (the `graphiti_mcp_pending` volume) until each
+  episode is in the graph, replayed after a restart, and held while the subscription's cap holds.
 - **`patch_graphiti.py`**: patches `Graphiti.__init__` at image build, so `Graphiti(uri, user, password)`
   builds the Memgraph driver and the local embedder. The MCP server and the feeders therefore need no code
-  change.
+  change. It also swaps the MCP server's `QueueService` for `pending.durable(QueueService)`, one appended line
+  checked against the server's exact method signatures.
 
 **The image build fails** if any of these change, so a Graphiti upgrade is a deliberate project:
 

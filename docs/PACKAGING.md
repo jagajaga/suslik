@@ -85,7 +85,7 @@ then tune them.
 | Module | Needs | Settings it reads |
 |---|---|---|
 | **core: assistant** (gateway, skills) | LLM key; a bot token only for Telegram | `TELEGRAM_OWNER_ID`, `DOMAIN`, `COMPOSE_PROJECT_NAME` |
-| **core: graph** (Memgraph, graphiti, graph-tools, the embedder, people panel) | an extraction key (Anthropic or OpenAI); about 3.8 GB of memory for the embedder | `OWNER_*`, `GRAPH_LLM_*`, `GRAPH_MCP_LLM_*` |
+| **core: graph** (Memgraph, graphiti, graph-tools, the embedder, people panel) | an extraction key (Anthropic or OpenAI) or a Claude subscription; about 3.8 GB of memory for the embedder | `OWNER_*`, `GRAPH_LLM_*`, `GRAPH_MCP_LLM_*` |
 | **core: vault** (capture, vault-fs, snapshots) | — | `VAULT_HOST_DIR` |
 | Telegram history (`telegram-backup/`) | Telegram session | `TELEGRAM_BACKUP_DIR`, `TELEGRAM_EXPORT_SELF_ID`, `MEDIA_*` |
 | Gmail | Google OAuth per account; an LLM key for sender verdicts (`GMAIL_LLM_*`) | `GMAIL_ACCOUNTS`, `OWNER_EMAIL*` |
@@ -337,9 +337,9 @@ setting up, extending and checking an installation. Commands and questions:
 - **Network range and port** are chosen on the first run to avoid existing Docker networks
   and a busy 8080.
 - **Which keys are enough.** One model key starts the assistant. The graph embeds on the machine (the
-  `embedder` service, voyage-4-nano) and extracts with the AI provider's own key; a subscription provider
-  with no API key, or a machine under about 3.8 GB of memory, leaves the graph off, and the installer says so
-  instead of failing.
+  `embedder` service, voyage-4-nano) and extracts with the AI provider's own key, or on a Claude subscription
+  with none; a ChatGPT subscription with no API key, or a machine under about 3.8 GB of memory, leaves the
+  graph off, and the installer says so instead of failing.
 - **Modules** are a table in the installer (`MODULES`): what each adds, which secrets it
   needs, which other modules it needs (`telegram` → `media` → `auth`), and what to do next.
   A test keeps it in step with the manifest, the compose profiles and `docs/modules/`.

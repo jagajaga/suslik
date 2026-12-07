@@ -92,7 +92,7 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 | Key | Needed for |
 |---|---|
 | `ANTHROPIC_API_KEY` | the assistant (default model), proactive jobs, the people panel |
-| `OPENAI_API_KEY` | optional: the graph's fact extraction when OpenAI is the AI provider; voice-note transcription. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
+| `OPENAI_API_KEY` | optional: the graph's fact extraction when OpenAI is the AI provider, or on a Claude subscription what the assistant saves while you chat (off the weekly share); voice-note transcription; chat pictures. Can also run the assistant (`BOT_MODEL=openai/<model>`) |
 | `BOT_LLM_BASE_URL` + `BOT_LLM_API_KEY` | the assistant on any OpenAI-compatible endpoint (a local model) instead |
 | `DEEPSEEK_API_KEY` | optional cheaper extraction for the bulk importers (`GRAPH_LLM_*`) |
 | `ELEVENLABS_API_KEY` | optional: voice notes with speaker separation |
@@ -100,10 +100,11 @@ try the system on that: [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md).
 With only an Anthropic key everything works, graph memory included: Claude extracts the facts
 and the graph's embedder (voyage-4-nano) runs on this machine, about 2 GB of memory. Below about
 3.8 GB of memory (a 4 GB machine is enough) the graph is off and the rest works. On a Claude
-Pro or Max subscription the assistant and the memory import (chats and mail into the graph) run on the
-subscription, under a weekly share; what the assistant saves to memory while you chat needs an API key
-(an optional OpenAI key), and the proactive jobs' written briefs and the people panel's nickname
-suggestions need an Anthropic key.
+Pro or Max subscription the assistant and graph memory run on the subscription: what the assistant saves
+while you chat and the memory import (chats and mail into the graph), together under one weekly share. An
+OpenAI key is optional there: with it, chat saves are read on OpenAI instead (a few cents), so they take
+nothing from the week and never wait for its reset, and chats get drawn pictures. The proactive jobs'
+written briefs and the people panel's nickname suggestions need an Anthropic key.
 
 ## Quick start
 
@@ -141,7 +142,7 @@ receives nothing: there is no telemetry and no call home.
 | core: chat in the apps | nobody: the apps talk to your own server | — | — | — |
 | core: chat on Telegram | **Telegram** | everything you and the assistant say to each other there, files and voice notes you send it. Bot chats are not end-to-end encrypted | when Telegram is connected | use the apps only |
 | core: assistant | **the model provider** — Anthropic by default | your message plus whatever the assistant pulls in to answer: excerpts of notes, chats and mail, graph facts, web pages, tool output | every turn | `BOT_MODEL=openai/<model>`, or a local model: `BOT_LLM_BASE_URL` (any OpenAI-compatible endpoint with tool calls) |
-| core: graph memory | **the extraction provider** — Anthropic or OpenAI, as your AI provider. Embeddings are made on this machine (voyage-4-nano) and go nowhere | text sent for fact extraction | when the assistant stores a memory; when importers run | point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. The graph needs one extraction key: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, as `GRAPH_MCP_LLM_PROVIDER` says (the installer sets it from the AI provider); without it, or below about 3.8 GB of memory, there is no graph memory and the rest works |
+| core: graph memory | **the extraction provider** — Anthropic or OpenAI, as your AI provider, or Anthropic through your Claude subscription. Embeddings are made on this machine (voyage-4-nano) and go nowhere | text sent for fact extraction | when the assistant stores a memory; when importers run | point `GRAPH_LLM_BASE_URL` / `GRAPH_LLM_MODEL` at another endpoint, local ones included. The graph needs one extraction key, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, as `GRAPH_MCP_LLM_PROVIDER` says (the installer sets it from the AI provider), or none with `claude-subscription`; without one, or below about 3.8 GB of memory, there is no graph memory and the rest works |
 | core: voice notes | **OpenAI**, or **ElevenLabs** if its key is set | the audio | when you send one | send text |
 | core: web tools | **the search provider and the sites the browser opens** | queries and page requests, which can contain details of what you asked | when the assistant searches or browses | `BROWSER_ENABLED=off`, search off |
 | core: update check | **GitHub, Docker Hub, osv.dev** | which software versions you run | daily | remove the `update-check` job |
