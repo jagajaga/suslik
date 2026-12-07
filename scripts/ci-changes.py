@@ -59,7 +59,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHONS = ["3.11", "3.12"]
-SHARDS = 6
+SHARDS = 8
 SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD values
 
 # What a pull request runs on every Python for: the locked requirements, which resolve per interpreter.
