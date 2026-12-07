@@ -16,7 +16,7 @@ export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
-export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key.';
+export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';
 // The history imports are the owner's choice, made in the app where the sign-ins happen (Settings ▸ Connections).
 export const DONE_HISTORY_TEXT = `Want your Telegram or WhatsApp chats in Suslik's memory? Turn the import on in the app: ${APP_CONNECTIONS}. Nothing is imported until you do.`;

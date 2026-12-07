@@ -37,7 +37,7 @@ test('expired pair code replaces the QR with sign-in advice', () => {
 test('graph off is stated', () => {
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOff, true);
   assert.equal(doneModel(result(), 0).graphOff, false);
-  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key.');
+  assert.equal(DONE_GRAPH_OFF_TEXT, 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.');
   assert.equal(doneModel(result({ graph: 'off-no-openai-key' }), 0).graphOffText, DONE_GRAPH_OFF_TEXT);
 });
 

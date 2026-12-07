@@ -7,13 +7,19 @@ a Telegram Bot API and an OpenAI-compatible chat endpoint. Stdlib only, one port
     /v1/chat/completions        the model: always answers REPLY (streamed or whole)
     /v1/models, /v1/embeddings  enough for clients that probe
     /v1/messages                Anthropic Messages with a JSON-schema output (the proactive jobs):
-                                answers with JSON that fits the schema, built from the request
+                                answers with JSON that fits the schema, built from the request; with a forced
+                                tool (graphiti's extraction), a tool_use whose input fits the tool's schema, and
+                                for graphiti's entity and edge steps the capitalised words of the episode and one
+                                fact joining the first two, so a saved memory can be searched for. Every answer
+                                carries the subscription's weekly rate-limit headers (set by /_ratelimit)
     /_inject   POST {"from_id": 1, "text": "ping"}   queue a message "sent to the bot"
     /_calls    GET                                   every Telegram call and model request so far
+    /_ratelimit POST {"util": 0.3, "reset": 1795629600, "status": "allowed"}   the headers /v1/messages sends
 
 Nothing here checks tokens or keys: it only records what arrived.
 """
 import json
+import re
 import sys
 import threading
 import time
@@ -25,6 +31,8 @@ LOCK = threading.Condition()
 UPDATES: list = []          # queued Telegram updates
 CALLS: list = []            # {"kind": "telegram"|"llm", "method": ..., "params": {...}}
 COUNTER = {"update": 1000, "message": 5000}
+RATELIMIT = {"util": 0.30, "reset": int(time.time()) + 3 * 86400, "status": "allowed"}
+EPISODE_TAGS = ("CURRENT MESSAGE", "CURRENT_MESSAGE", "TEXT", "JSON")
 
 
 def telegram(method: str, params: dict) -> dict:
@@ -96,7 +104,49 @@ def fill(schema: dict, hint=None, ident: str = ""):
     return {"string": "", "integer": 0, "number": 0, "boolean": False}.get(kind)
 
 
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
+
+
+def _tagged(text: str, tag: str) -> str:
+    m = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", text, re.S)
+    return m.group(1) if m else ""
+
+
+def graphiti_tool(name: str, prompt: str):
+    """graphiti's two steps that make a fact, answered from the prompt; None for any other tool."""
+    episode = next((t for t in (_tagged(prompt, tag) for tag in EPISODE_TAGS) if t), "")
+    if name == "ExtractedEntities":
+        names = list(dict.fromkeys(re.findall(r"\b[A-Z][a-z]{2,}\b", episode)))[:3]
+        return {"extracted_entities": [{"name": n, "entity_type_id": 0} for n in names]}
+    if name == "ExtractedEdges":
+        try:
+            nodes = json.loads(_tagged(prompt, "ENTITIES") or "[]")
+        except ValueError:
+            nodes = []
+        names = [n.get("name") for n in nodes if isinstance(n, dict) and n.get("name")]
+        if len(names) < 2:
+            return {"edges": []}
+        return {"edges": [{"source_entity_name": names[0], "target_entity_name": names[1],
+                           "relation_type": "MENTIONED_WITH", "fact": " ".join(episode.split())[:300],
+                           "valid_at": None, "invalid_at": None}]}
+    return None
+
+
 def anthropic(params: dict) -> dict:
+    tools = params.get("tools") or []
+    forced = (params.get("tool_choice") or {}).get("name")
+    tool = next((t for t in tools if isinstance(t, dict) and t.get("name") == forced), None)
+    if tool:
+        prompt = "".join(_text_of(m.get("content")) for m in params.get("messages", []) if isinstance(m, dict))
+        answer = graphiti_tool(forced, prompt)
+        if answer is None:
+            answer = fill(tool.get("input_schema") or {})
+        return {"id": "msg_e2e", "type": "message", "role": "assistant", "model": params.get("model") or "e2e-model",
+                "content": [{"type": "tool_use", "id": "toolu_e2e", "name": forced, "input": answer}],
+                "stop_reason": "tool_use", "usage": {"input_tokens": 10, "output_tokens": 5}}
     schema = ((params.get("output_config") or {}).get("format") or {}).get("schema") or {}
     user = "".join(m.get("content", "") for m in params.get("messages", [])
                    if isinstance(m, dict) and isinstance(m.get("content"), str))
@@ -131,9 +181,11 @@ class Handler(BaseHTTPRequestHandler):
             query["_raw_bytes"] = len(raw)
         return query
 
-    def _json(self, obj, status: int = 200) -> None:
+    def _json(self, obj, status: int = 200, headers=None) -> None:
         body = json.dumps(obj).encode()
         self.send_response(status)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -144,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
         params = self._params()
         if path == "/_calls":
             return self._json(CALLS)
+        if path == "/_ratelimit":
+            RATELIMIT.update({k: params[k] for k in ("util", "reset", "status") if k in params})
+            return self._json(RATELIMIT)
         if path == "/_inject":
             return self._json({"update_id": inject(int(params["from_id"]), str(params["text"]))})
         if path.startswith("/bot"):
@@ -152,9 +207,17 @@ class Handler(BaseHTTPRequestHandler):
                 CALLS.append({"kind": "telegram", "method": method, "params": params})
             return self._json({"ok": True, "result": telegram(method, params)})
         if path.endswith("/v1/messages"):
+            auth = self.headers.get("Authorization", "")
             CALLS.append({"kind": "llm", "method": "messages", "params": {
-                "model": params.get("model"), "system": str(params.get("system", ""))[:120]}})
-            return self._json(anthropic(params))
+                "model": params.get("model"), "system": str(params.get("system", ""))[:120],
+                "tool": (params.get("tool_choice") or {}).get("name"),
+                # how it was authorised, never the secret itself
+                "auth": "bearer" if auth.startswith("Bearer ") else ("api-key" if self.headers.get("x-api-key") else ""),
+                "beta": self.headers.get("anthropic-beta", "")}})
+            return self._json(anthropic(params), headers={
+                "anthropic-ratelimit-unified-7d-utilization": f"{float(RATELIMIT['util']):.2f}",
+                "anthropic-ratelimit-unified-7d-reset": str(int(RATELIMIT["reset"])),
+                "anthropic-ratelimit-unified-status": str(RATELIMIT["status"])})
         if path.endswith("/models"):
             return self._json({"object": "list", "data": [{"id": "e2e-model", "object": "model"}]})
         if path.endswith("/embeddings"):

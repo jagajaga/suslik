@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The installer's decisions: name forms, sizing, settings files, modules (scripts/installer.py)."""
 import importlib.util
+import json
 import os
 import re
 
@@ -459,6 +460,36 @@ def test_graph_state_follows_the_extraction_key():
     assert ins.graph_keys({}) == ["OPENAI_API_KEY"] and ins.GRAPH_SECRETS == ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 
+def test_the_graph_needs_no_key_when_the_server_extracts_on_the_claude_subscription():
+    sub = {"GRAPH_MCP_LLM_PROVIDER": "claude-subscription"}
+    assert ins.extraction_provider(sub) == "claude-subscription" and ins.graph_keys(sub) == []
+    assert ins.graph_state(set(), sub) == "on" and ins.graph_notes(set(), sub, copy=True) == []
+    assert ins.graph_state(set(), sub, 2000) == "off-small-machine"            # the embedder still needs the memory
+
+
+def test_an_older_subscription_install_moves_its_chat_saves_to_the_subscription():
+    old = {"GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_MCP_LLM_PROVIDER": "openai"}
+    assert ins.graph_server_upgrade(set(), old) == SUBSCRIPTION_SERVER                # they waited for a key
+    assert ins.graph_server_upgrade({"OPENAI_API_KEY"}, old) == {}                     # it has one: kept
+    assert ins.graph_server_upgrade(set(), {"GRAPH_LLM_PROVIDER": "openai"}) == {}     # not a subscription import
+    assert ins.graph_server_upgrade(set(), {**old, **SUBSCRIPTION_SERVER}) == {}       # already there
+    assert ins.graph_server_upgrade({"ANTHROPIC_API_KEY"}, {**old, "GRAPH_MCP_LLM_PROVIDER": "anthropic"}) == {}
+
+
+def test_the_doctor_says_memory_runs_on_the_subscription_and_when_its_cap_holds(tmp_path):
+    sub = {"GRAPH_LLM_PROVIDER": "claude-subscription", **SUBSCRIPTION_SERVER}
+    state = tmp_path / "state.json"
+    ok, text, _ = ins.subscription_memory_report(sub, str(state), now=1_000)
+    assert ok and "no API key needed" in text and "what the assistant saves while you chat" in text
+    state.write_text(json.dumps({"window": 2_000, "total": 0.5, "share": 0.21, "status": "allowed"}))
+    ok, text, fix = ins.subscription_memory_report(sub, str(state), now=1_000)
+    assert not ok and "paused until" in text and "kept" in fix
+    ok, text, _ = ins.subscription_memory_report(sub, str(state), now=2_001)            # the week has reset
+    assert ok
+    ok, text, _ = ins.subscription_memory_report({"GRAPH_LLM_PROVIDER": "claude-subscription"}, str(tmp_path / "x"))
+    assert ok and "while you chat" not in text and "the import of your chats" in text
+
+
 def test_the_graph_runs_on_an_anthropic_key_alone_when_claude_extracts():
     claude = {"GRAPH_MCP_LLM_PROVIDER": "anthropic"}
     assert ins.graph_keys(claude) == ["ANTHROPIC_API_KEY"]
@@ -625,6 +656,7 @@ CLAUDE_EXTRACTS = {"GRAPH_LLM_PROVIDER": "anthropic", "GRAPH_LLM_MODEL": "claude
                    "GRAPH_LLM_BASE_URL": "https://api.anthropic.com",
                    "GRAPH_MCP_LLM_PROVIDER": "anthropic", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5"}
 SUBSCRIPTION_IMPORTS = {"GRAPH_LLM_PROVIDER": "claude-subscription", "GRAPH_LLM_MODEL": "claude-haiku-5-5"}
+SUBSCRIPTION_SERVER = {"GRAPH_MCP_LLM_PROVIDER": "claude-subscription", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5"}
 OPENAI_EXTRACTS = {"GRAPH_LLM_PROVIDER": "openai", "GRAPH_LLM_MODEL": "gpt-4o-mini",
                    "GRAPH_LLM_BASE_URL": "https://api.openai.com/v1",
                    "GRAPH_MCP_LLM_PROVIDER": "openai", "GRAPH_MCP_LLM_MODEL": "gpt-4o-mini"}
@@ -677,17 +709,17 @@ def test_gather_chatgpt_subscription_without_an_openai_key_turns_the_graph_off(t
     assert settings["GRAPH_STATE"] == "on" and _has(settings, OPENAI_EXTRACTS)
 
 
-def test_gather_claude_subscription_imports_on_the_subscription(tmp_path, monkeypatch):
-    # the feeders extract on the subscription under its weekly share (subscription_llm.py); graphiti-mcp, which
-    # takes an API key only, gets OpenAI's when there is one
+def test_gather_claude_subscription_runs_all_memory_on_the_subscription(tmp_path, monkeypatch):
+    # the feeders and graphiti-mcp (what the assistant saves while chatting) extract on the subscription under its
+    # weekly share (subscription_llm.py, graphiti_memgraph/subscription.py): no key is asked for, no note sent
     settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC})
-    assert settings["GRAPH_STATE"] == "on" and _has(settings, SUBSCRIPTION_IMPORTS)
-    assert settings["GRAPH_MCP_LLM_PROVIDER"] == "openai"
-    assert any("memory import" in n and "./install secret OPENAI_API_KEY" in n for n in notes)
+    assert settings["GRAPH_STATE"] == "on" and _has(settings, {**SUBSCRIPTION_IMPORTS, **SUBSCRIPTION_SERVER})
+    assert not notes and ins.graph_keys(settings) == []
+    # the optional OpenAI key: the chat saves use it (nothing taken from the week), the import stays on the subscription
     settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription", **NO_ANTHROPIC,
                                                             "OPENAI_API_KEY": "sk-x"})
     assert settings["GRAPH_STATE"] == "on" and _has(settings, SUBSCRIPTION_IMPORTS) and not notes
-    assert settings["GRAPH_MCP_LLM_PROVIDER"] == "openai"
+    assert (settings["GRAPH_MCP_LLM_PROVIDER"], settings["GRAPH_MCP_LLM_MODEL"]) == ("openai", "gpt-4o-mini")
     settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "claude-subscription"})
     assert settings["GRAPH_STATE"] == "on" and _has(settings, CLAUDE_EXTRACTS)       # with an API key it extracts
 
@@ -753,7 +785,7 @@ def test_gather_on_a_small_machine_turns_the_graph_off(tmp_path, monkeypatch):
 
 def test_graph_mcp_llm_provider_is_validated():
     assert any("GRAPH_MCP_LLM_PROVIDER" in e for e in ins.validate_settings({**GOOD, "GRAPH_MCP_LLM_PROVIDER": "gemini"}))
-    for ok in ("", "openai", "anthropic"):
+    for ok in ("", "openai", "anthropic", "claude-subscription"):
         assert not any("GRAPH_MCP_LLM" in e for e in ins.validate_settings({**GOOD, "GRAPH_MCP_LLM_PROVIDER": ok}))
 
 
@@ -780,6 +812,8 @@ def _expand(value, env):
 
 
 def test_graphiti_config_llm_block_follows_the_environment():
+    """claude-subscription passes through as the provider: graphiti-mcp's factory does not know it and hands graphiti
+    no client, which the image's patch then builds on the subscription (graphiti_memgraph/clients.py)."""
     import yaml
     with open(os.path.join(ROOT, "graphiti", "config.yaml"), encoding="utf-8") as f:
         raw = yaml.safe_load(f)
@@ -790,6 +824,8 @@ def test_graphiti_config_llm_block_follows_the_environment():
     assert (llm["provider"], llm["model"]) == ("anthropic", "claude-haiku-5-5")
     assert llm["providers"]["anthropic"]["api_key"] == "sk-ant-x"
     assert llm["providers"]["openai"]["api_key"] is None                           # unset: not an error until used
+    llm = _expand(raw["llm"], {"GRAPH_MCP_LLM_PROVIDER": "claude-subscription", "GRAPH_MCP_LLM_MODEL": "claude-haiku-5-5"})
+    assert (llm["provider"], llm["model"]) == ("claude-subscription", "claude-haiku-5-5")
 
 
 def test_compose_hands_the_extraction_settings_to_graphiti_mcp():
@@ -798,6 +834,25 @@ def test_compose_hands_the_extraction_settings_to_graphiti_mcp():
         env = yaml.safe_load(f)["services"]["graphiti-mcp"]["environment"]
     assert env["GRAPH_MCP_LLM_PROVIDER"] == "${GRAPH_MCP_LLM_PROVIDER:-openai}"
     assert env["GRAPH_MCP_LLM_MODEL"] == "${GRAPH_MCP_LLM_MODEL:-gpt-4o-mini}"
+
+
+def test_compose_gives_graphiti_mcp_what_extraction_on_the_subscription_needs():
+    """The feeders' modules, OpenClaw's token (read-only), the shared cap state and its settings, the spool volume.
+    The same mounts as a feeder's, so the server and the feeders count toward one share."""
+    import yaml
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        stack = yaml.safe_load(f)
+    mcp, feeder = stack["services"]["graphiti-mcp"], stack["services"]["graphiti-feeder"]
+    shared = {"./graphiti-feeder:/feeder:ro", "./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro",
+              "${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro", "./data/graph-subcap:/subcap"}
+    assert shared <= set(mcp["volumes"]) and shared <= set(feeder["volumes"])
+    assert "graphiti_mcp_pending:/pending" in mcp["volumes"] and "graphiti_mcp_pending" in stack["volumes"]
+    env = mcp["environment"]
+    assert env["GRAPH_MCP_PENDING_DIR"] == "/pending"
+    for k in ("SUBSCRIPTION_FEEDER_SHARE_7D", "SUBSCRIPTION_HARD_STOP", "SUBSCRIPTION_CAP_STATE", "OPENCLAW_DB"):
+        assert env[k] == feeder["environment"][k], k
+    # never an empty ANTHROPIC_BASE_URL: the SDK would take "" for the address
+    assert env["ANTHROPIC_BASE_URL"] == "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
 
 
 def test_the_graph_image_has_the_anthropic_sdk_pinned():

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_WARNING, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
+import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
 
 const KEY_A = 'sk-ant-' + 'a'.repeat(30), KEY_O = 'sk-' + 'b'.repeat(30);
 const good = { name: 'Zoe', tz: 'Europe/Berlin' };
@@ -32,7 +32,11 @@ test('no choice is told it needs an OpenAI key for the graph; the retired senten
 
 test('claude subscription offers an optional OpenAI key and says exactly what it is for', () => {
   assert.equal(AI_OPENAI_OPTIONAL_LABEL, 'OpenAI API key (optional)');
-  assert.match(AI_OPENAI_OPTIONAL_NOTE, /save what you tell it to your memory as you chat/);
+  // chat memory runs on the subscription (graphiti_memgraph/subscription.py): the key is never said to be needed for it
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /^Not needed: your subscription also remembers what you tell Suslik in chat\./);
+  assert.match(AI_OPENAI_OPTIONAL_NOTE, /takes nothing from your weekly limit/);
+  assert.equal(AI_OPENAI_OPTIONAL_SUMMARY, 'Chat memory off your weekly limit');
+  assert.doesNotMatch(AI_OPENAI_OPTIONAL_SUMMARY + AI_OPENAI_OPTIONAL_NOTE, /needs?\b|required|without it/i);
   assert.doesNotMatch(AI_OPENAI_OPTIONAL_LABEL + AI_OPENAI_OPTIONAL_NOTE, /embed/i);    // embeddings are local
   const m = aiModel('claude-subscription', {});
   assert.equal(m.asksOpenaiOptional, true);

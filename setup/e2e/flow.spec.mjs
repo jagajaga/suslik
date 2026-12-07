@@ -560,7 +560,7 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('ai-choice-claude-subscription').click();
   // the optional key says what it is for; the import runs on the subscription: its share is offered
   await page.getByTestId('ai-openai-optional').locator('summary').click();
-  await expect(page.getByText('Lets the assistant save what you tell it to your memory as you chat.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Not needed: your subscription also remembers what you tell Suslik in chat.', { exact: false })).toBeVisible();
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);

@@ -9,10 +9,12 @@ one, and all three refuse to start without OPENAI_API_KEY. patch_graphiti.py poi
   * PassthroughReranker: the cross-encoder slot. This stack searches with graphiti's RRF recipes,
     which never call a cross-encoder, so it only has to exist; asked anyway, it keeps the order it
     was given (the candidates arrive best first).
-  * NoExtractionClient: the LLM slot when no extraction key is set (graphiti-mcp's own factory then
-    hands Graphiti none: a local model, or a Claude subscription without the optional OpenAI key). The
-    server starts and searches; only extraction (adding to the graph) fails, with one clear error and
-    no retry, instead of the whole server restarting forever. GRAPH_STATE says the graph is off then.
+  * default_llm_client(): the LLM slot when graphiti-mcp's own factory hands Graphiti none. With
+    GRAPH_MCP_LLM_PROVIDER=claude-subscription (a provider the factory does not know) that is the owner's
+    Claude subscription, capped with the memory import (subscription.py). Otherwise no extraction key is
+    set (a local model, or a ChatGPT subscription without an API key): NoExtractionClient. The server
+    starts and searches; only extraction (adding to the graph) fails, with one clear error and no retry,
+    instead of the whole server restarting forever. GRAPH_STATE says the graph is off then.
 """
 from __future__ import annotations
 
@@ -42,7 +44,8 @@ class ExtractionKeyMissing(RuntimeError):
 
 
 NO_KEY = ("the graph has no API key for its extraction model, so it cannot add facts (searching still works): "
-          "./install secret OPENAI_API_KEY (or ANTHROPIC_API_KEY, whichever GRAPH_MCP_LLM_PROVIDER names)")
+          "./install secret OPENAI_API_KEY (or ANTHROPIC_API_KEY, whichever GRAPH_MCP_LLM_PROVIDER names), or "
+          "GRAPH_MCP_LLM_PROVIDER=claude-subscription on a Claude subscription")
 
 
 class NoExtractionClient(LLMClient):
@@ -51,3 +54,12 @@ class NoExtractionClient(LLMClient):
 
     async def _generate_response(self, messages, response_model=None, max_tokens=0, model_size=None):
         raise ExtractionKeyMissing(NO_KEY)
+
+
+def default_llm_client(env=None):
+    """The extraction client of a Graphiti given none: the Claude subscription's when the server is set to it,
+    else one that refuses each call (no key)."""
+    from . import subscription
+    if subscription.on_subscription(env):
+        return subscription.llm_client(env)
+    return NoExtractionClient()
