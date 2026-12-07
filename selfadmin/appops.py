@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -466,9 +467,17 @@ def stage_secrets(changes: dict, rid: str = "", by: str = "", device: str = "") 
 
 
 def ops_host_start(unit: str) -> None:
-    if os.environ.get("SELFADMIN_NOTIFY") == "outbox":        # tests: no systemd
+    """Starts a host's systemd user unit at once, where there is one. In the stack (STACK_LAYOUT=hardened) this runs in
+    the selfadmin container, which has no systemd: the scheduler's job of the same name (config/jobs.toml) picks the
+    staged file up within a minute, so there is nothing to start here (2026-12-07: `systemctl` missing in the container
+    made a saved key answer "internal error FileNotFoundError")."""
+    if os.environ.get("SELFADMIN_NOTIFY") == "outbox" or store.cfg("STACK_LAYOUT", "legacy") == "hardened" \
+            or not shutil.which("systemctl"):
         return
-    subprocess.run(["systemctl", "--user", "start", "--no-block", unit], check=False, timeout=20)
+    try:
+        subprocess.run(["systemctl", "--user", "start", "--no-block", unit], check=False, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        pass                    # staged all the same: the change waits for the host's next apply
 
 
 # ----------------------------------------------------------------------------- what the app shows
