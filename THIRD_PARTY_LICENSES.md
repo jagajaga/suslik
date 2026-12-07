@@ -251,7 +251,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `github.com/gotd/ige` | v0.3.0 | MIT |
 | `github.com/gotd/log` | v0.1.0 | Apache-2.0 |
 | `github.com/gotd/neo` | v0.1.5 | BSD-3-Clause |
-| `github.com/gotd/td` | v0.167.0 | MIT |
+| `github.com/gotd/td` | v0.167.3 | MIT |
 | `github.com/klauspost/compress` | v1.19.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
 | `github.com/kr/pretty` | v0.3.1 | MIT |
 | `github.com/mattn/go-colorable` | v0.1.15 | MIT |

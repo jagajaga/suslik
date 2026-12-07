@@ -3,7 +3,7 @@ module getcontacts
 go 1.26.3
 
 require (
-	github.com/gotd/td v0.167.0
+	github.com/gotd/td v0.167.3
 	go.etcd.io/bbolt v1.5.0
 )
 
