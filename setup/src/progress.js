@@ -448,6 +448,12 @@ function progressModelFinish(m, now) {
   return m;
 }
 
+// Setup is not going on: a failure is shown (until Try again) or the server is deleted. The card's
+// heading and the stepper's time then say so instead of promising minutes (main.js, deps.onStopped).
+export function progressStopped(m) {
+  return Boolean(m && !m.done && (m.failure || m.deleted));
+}
+
 // ---- view ----------------------------------------------------------------------------------
 
 // Literal tags only: the network lint refuses createElement with a variable.
@@ -788,8 +794,14 @@ export function renderProgress(model, deps) {
     });
   }
 
+  let shownStopped = false;
   function draw() {
     drawAddress(); drawRows(); drawNotice(); drawAction(); drawFailure(); drawConfirm();
+    const stopped = progressStopped(m);
+    if (stopped !== shownStopped) {
+      shownStopped = stopped;
+      if (typeof deps.onStopped === 'function') deps.onStopped(stopped);
+    }
   }
 
   const unsubscribe = deps.subscribe((note) => feed(progressInputFromNote(note)));

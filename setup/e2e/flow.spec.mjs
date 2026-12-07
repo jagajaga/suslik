@@ -150,6 +150,8 @@ test('failure shows log tail, delete sends DELETE and says nothing more is bille
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   expect(await page.evaluate(() => localStorage.getItem('suslik-setup'))).toBeNull();
+  await expect(page.getByRole('heading', { name: 'Setup stopped' })).toBeVisible();
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · stopped');
 });
 
 // A key the provider refused on a cloud server (failed.retry "answers"): the server took its answers at
@@ -445,6 +447,10 @@ test('a server that switches itself off: the page says so at once, and Try again
   // within a minute of the server being off, without any 20-minute wait
   expect(Date.now() - shownAt).toBeLessThan(60_000);
   await expect(page.getByTestId('failure-step')).toHaveText('Switched off');
+  // the card says setup stopped: no time, no "keep this tab open"
+  await expect(page.getByRole('heading', { name: 'Setup stopped' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Setting up your server' })).toHaveCount(0);
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · stopped');
   // the wait is over: a stopped mark and the reason, no spinner, no minutes
   await expect(page.getByTestId('progress-step-waiting')).toHaveAttribute('data-state', 'failed');
   await expect(page.getByTestId('progress-step-waiting').locator('small')).toHaveText('switched off');
@@ -458,6 +464,9 @@ test('a server that switches itself off: the page says so at once, and Try again
   // the provider was asked by id while no status answered
   expect(m.requests('GET', '/v1/servers/' + m.serverId).length).toBeGreaterThanOrEqual(2);
   await page.getByTestId('failure-again').click();
+  // the new server's progress promises its minutes again
+  await expect(page.getByRole('heading', { name: 'Setting up your server' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.step-count')).toHaveText('Step 4 of 5 · about 10 minutes, keep this tab open');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   expect(m.requests('DELETE', '/v1/servers/' + m.serverId)).toHaveLength(1);
   const posts = m.requests('POST', '/v1/servers');

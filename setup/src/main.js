@@ -248,6 +248,17 @@ function runPage(gate) {
     const now = Date.now();
     let model = progressModel(null, { type: 'start', mode, provider }, now);
     if (server) model = progressModel(model, { type: 'server', id: server.id, name: server.name, host: server.host }, now);
+    // While setup is stopped (a failure, a deleted server) the card says so instead of promising minutes.
+    const TITLE = 'Setting up your server';
+    const TIME = 'about 10 minutes, keep this tab open';
+    let box = null;
+    let stoppedNow = false;
+    const sayStopped = () => {
+      if (box === null) return;
+      box.querySelector('h2').textContent = stoppedNow ? 'Setup stopped' : TITLE;
+      const count = box.querySelector('.step-count');
+      if (count) count.textContent = count.textContent.split(' · ')[0] + ' · ' + (stoppedNow ? 'stopped' : TIME);
+    };
     const view = renderProgress(model, {
       api: { ...api, serverShown: shownWhenDrawn },
       ui: { card, button },
@@ -267,16 +278,18 @@ function runPage(gate) {
         progress = null;
         choose(path);
       },
+      onStopped: (stopped) => { stoppedNow = stopped; sayStopped(); },
       mode,
       provider,
     });
     progress = { dispose: view.dispose, mode };
     for (const c of before) c.querySelector('.step-head')?.remove();
-    const box = card('Setting up your server', view.element);
+    box = card(TITLE, view.element);
     if (wizardPath !== null) {
-      box.prepend(stepper(wizardPath, 4, 'about 10 minutes, keep this tab open'));
+      box.prepend(stepper(wizardPath, 4, TIME));
       box.classList.add('step');
     }
+    sayStopped();
     showStep(...before, box);
   }
 

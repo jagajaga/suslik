@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { PROGRESS_KEYS_RETRY_MS, PROGRESS_LATE_CAUSES, PROGRESS_LATE_MS, PROGRESS_TEXT, progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
+import { PROGRESS_KEYS_RETRY_MS, PROGRESS_LATE_CAUSES, progressStopped, PROGRESS_LATE_MS, PROGRESS_TEXT, progressInputFromNote, progressModel, renderProgress } from '../src/progress.js';
 
 const MIN = 60000;
 const T0 = 1_800_000_000_000;
@@ -767,4 +767,26 @@ test('on a switched-off server the reason and what Try again does come before th
   const t = v.ids().texts;
   const why = t.indexOf(PROGRESS_TEXT.stoppedEarlyHint + ' ' + PROGRESS_TEXT.tryAgainHint);
   assert.ok(t.indexOf(PROGRESS_TEXT.stoppedEarly) < why && why < t.indexOf('Server: suslik-203-0-113-7'));
+});
+
+test('the view says when setup stops and when it goes on again (deps.onStopped)', () => {
+  const seen = [];
+  const v = fakeView('cloud', { onStopped: (x) => seen.push(x), onTryAgain: () => true });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  assert.deepEqual(seen, []);
+  v.note({ kind: 'serverStopped' });
+  assert.deepEqual(seen, [true]);
+  v.note({ kind: 'serverStopped' });
+  assert.deepEqual(seen, [true]);
+  v.note({ kind: 'deleted' });
+  assert.deepEqual(seen, [true]);
+  // a failed step stops setup until Try again
+  const steps2 = [];
+  const w = fakeView('cloud', { onStopped: (x) => steps2.push(x) });
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  w.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'failed']), failed: { step: 'docker', message: 'x', log_tail: '' }, action: null, done: false, result: null }) });
+  w.ids()['failure-retry'].fn();
+  assert.deepEqual(steps2, [true, false]);
+  assert.equal(progressStopped(null), false);
+  assert.equal(progressStopped({ done: { x: 1 }, failure: { kind: 'step' } }), false);
 });
