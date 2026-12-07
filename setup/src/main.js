@@ -250,7 +250,8 @@ function runPage(gate) {
     if (server) model = progressModel(model, { type: 'server', id: server.id, name: server.name, host: server.host }, now);
     // While setup is stopped (a failure, a deleted server) the card says so instead of promising minutes.
     const TITLE = 'Setting up your server';
-    const TIME = 'about 10 minutes, keep this tab open';
+    // A pre-release pins no images: its server builds them all (about 30 minutes on 4 GB).
+    const TIME = info.prerelease ? 'about 30 minutes for a test build, keep this tab open' : 'about 10 minutes, keep this tab open';
     let box = null;
     let stoppedNow = false;
     const sayStopped = () => {

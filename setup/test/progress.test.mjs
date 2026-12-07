@@ -745,6 +745,25 @@ test('a Try again the page refuses (a delete already on its way) does not show a
   assert.ok(!v.ids().texts.includes(PROGRESS_TEXT.deleting));
 });
 
+test('the server\'s notice (it builds its images itself) shows while setup runs, and goes with it', () => {
+  const v = fakeView('cloud');
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+  const say = (extra) => v.note({ kind: 'status', status: 200, body: enc({ steps: steps(['done', 'done', 'done', 'done', 'running']), failed: null, action: null, done: false, result: null, ...extra }) });
+  v.note({ kind: 'serverKnown', id: '1', name: 'suslik-203-0-113-7', host: '203.0.113.7' });
+  const NOTE = 'This release has no prebuilt images, so your server builds them itself: setup takes about 30 minutes instead of 10.';
+  say({ notice: NOTE });
+  assert.ok(v.ids().texts.includes(NOTE));
+  say({ notice: null });
+  assert.ok(!v.ids().texts.includes(NOTE));
+  say({ notice: 7 });
+  assert.ok(!v.ids().texts.some((t) => t === '7'));
+  say({ notice: 'x'.repeat(400) });
+  assert.ok(v.ids().texts.includes('x'.repeat(300)));
+  // a failure replaces it
+  say({ notice: NOTE, steps: steps(['done', 'done', 'done', 'done', 'failed']), failed: { step: 'install', message: 'boom', log_tail: '' } });
+  assert.ok(!v.ids().texts.includes(NOTE));
+});
+
 test('the waiting row stops spinning once the page gave up on the wait, and spins again on Keep it', () => {
   let m = progressModel(start(), server, T0);
   assert.equal(row(m, 'waiting').state, 'running');

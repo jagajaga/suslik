@@ -58,6 +58,13 @@ HEALTH_WAIT = 20 * 60
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
 STEPS = ("certificate", "install", "database", "assistant", "suslik")
+# What the page says (status `notice`) when this server builds images instead of pulling them: a release
+# pins them (images.lock: pulled in a few minutes); a pre-release or a git build has none, and an image whose
+# pull fails is built too. Building the stack on a 4 GB server took 27 minutes (cloud e2e, 2026-12-07).
+NOTICE_NO_LOCK = ("This release has no prebuilt images, so your server builds them itself: "
+                  "setup takes about 30 minutes instead of 10.")
+NOTICE_FALLBACK = ("Some of this release's prebuilt images could not be downloaded, so your server builds them "
+                   "itself: setup takes longer than usual.")
 # The compose profiles a set-up server runs (scripts/stack: MODULES suslik, its public name, the
 # graph's embedder); services without a profile always run.
 SETUP_PROFILES = ("suslik", "public", "embedder")
@@ -330,8 +337,8 @@ def _default_chown(path: str, uid: int, gid: int) -> None:
 class Owned:
     """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
     root; the status container runs as an unprivileged user and must read and replace these files."""
-    WRITERS = ("mark", "fail", "set_action", "finish", "save_answers", "take_answers", "take_keys", "take_retry",
-               "take_signin_code", "consume_if_due")
+    WRITERS = ("mark", "fail", "set_action", "set_notice", "finish", "save_answers", "take_answers", "take_keys",
+               "take_retry", "take_signin_code", "consume_if_due")
 
     def __init__(self, setup, own):
         self._setup, self._own = setup, own
@@ -681,10 +688,14 @@ class Boot:
             if images_lock.applies(lock, settings):
                 self._fetch_locked(lock)
             else:
-                self.command([self.stack, "pull" if settings.get("IMAGE_SOURCE") == "pull" else "build"],
-                             "getting the images")
-                if settings.get("IMAGE_SOURCE", "build") == "build":
+                building = settings.get("IMAGE_SOURCE", "build") == "build"
+                if building:
+                    self._log("images: no images.lock for these settings: building every image on this server")
+                    self.setup.set_notice(NOTICE_NO_LOCK)
+                self.command([self.stack, "pull" if not building else "build"], "getting the images")
+                if building:
                     self._build_app_images()
+            self.setup.set_notice(None)
             self._stop_boot()
             write("yes")
             self.command([install, "--answers", answers_path], "starting the stack")
@@ -722,6 +733,7 @@ class Boot:
             self._log(text)
             if "FALLBACK" in text:
                 print(f"setup: {text}", flush=True)      # the journal too: a server that built is slower
+                self.setup.set_notice(NOTICE_FALLBACK)  # and the page, before the build starts
         try:
             built = images_lock.fetch(lock, self.root, self.stack, self.run, log, clock=self.clock)
         except RuntimeError as e:

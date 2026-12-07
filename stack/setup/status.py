@@ -24,6 +24,7 @@ RESULT_TTL = 86400
 LOG_LINES = 40
 LOG_BYTES = 65536
 MAX_BODY = 8192
+NOTICE_CHARS = 300
 ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_MONTHLY_LIMIT_USD",
                "SETUP_KEYS", "MEMORY_IMPORT_CAP")
 # The page's optional "More features" keys (setup/src/keys.js, the gate's FeatureKey.envName; a test keeps
@@ -136,6 +137,17 @@ class SetupDir:
                 pass
         else:
             self._write_atomic("action.json", json.dumps(action))
+
+    def set_notice(self, text: str | None) -> None:
+        """A line the page shows under the steps while setup runs (`notice` in the status): what makes this
+        run slower than usual, said before it happens. None: no notice."""
+        if text:
+            self._write_atomic("notice", text.splitlines()[0][:NOTICE_CHARS])
+        else:
+            try:
+                os.unlink(self._p("notice"))
+            except FileNotFoundError:
+                pass
 
     def finish(self, result: dict) -> None:
         self._write_atomic("result.json", json.dumps(result))
@@ -302,6 +314,7 @@ class SetupDir:
             "action": self._json("action.json"),
             "done": result is not None,
             "result": result,
+            "notice": ((self._read("notice", "") or "").strip()[:NOTICE_CHARS] or None) if result is None else None,
         }
 
 
