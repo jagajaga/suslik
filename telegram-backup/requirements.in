@@ -1,6 +1,6 @@
 # The restore web app (restore-app/app.py): FastAPI + pexpect under uvicorn. The pipeline
 # scripts in bin/ are stdlib-only.
-fastapi==0.165.0
+fastapi==0.165.1
 pexpect==4.9.0
 python-multipart==0.0.34
 uvicorn[standard]==0.55.0

@@ -124,10 +124,10 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
 | `cloudpickle` | 3.1.3 | BSD-3-Clause | embedder |
-| `cryptography` | 51.0.0 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
+| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
 | `curl-cffi` | 0.17.0 | MIT | stack/scheduler |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
-| `fastapi` | 0.143.0, 0.165.0 | MIT | suslik/meetings/server, telegram-backup |
+| `fastapi` | 0.143.0, 0.165.1 | MIT | suslik/meetings/server, telegram-backup |
 | `filelock` | 4.3.1 | MIT | embedder |
 | `fsspec` | 2026.9.0 | BSD-3-Clause | embedder |
 | `garminconnect` | 0.3.21 | MIT | stack/scheduler |
@@ -208,7 +208,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `tomlkit` | 0.15.1, 0.15.3 | MIT | development, embedder |
 | `torch` | 2.15.0+cpu | BSD-3-Clause AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSL-1.0 AND ISC AND Zlib | embedder |
 | `tqdm` | 4.70.1 | MPL-2.0 AND MIT | embedder, whatsapp-importer |
-| `transformers` | 5.25.1 | Apache-2.0 | embedder |
+| `transformers` | 5.26.0 | Apache-2.0 | embedder |
 | `tree-sitter` | 0.27.0 | MIT | development |
 | `tree-sitter-javascript` | 0.25.0 | MIT | development |
 | `truststore` | 0.10.5 | MIT | embedder |
