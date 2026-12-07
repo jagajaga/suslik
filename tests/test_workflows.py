@@ -792,3 +792,15 @@ def test_every_step_that_removes_its_containers_outlasts_the_helper_s_deadline()
             assert step.get("timeout-minutes"), (wf, step.get("name"))
             assert step["timeout-minutes"] * 60 >= deadline + 30 + 5 + 25, (wf, step.get("name"), step["timeout-minutes"], deadline)
     assert found >= 5
+
+
+# The repository's Actions cache holds 10 GB. A pull request that saves its own copy of a cache main has lost (an
+# 800 MB Lean toolchain, a 370 MB wasi-sdk, a 300 MB Chromium) pushed it to 12 GB on 7 Dec: GitHub then evicted
+# caches and every run saved them again, minutes per job. In what pull requests run, a cache is restored
+# everywhere and saved by main only (actions/cache/restore, then actions/cache/save off pull requests).
+def test_pull_requests_restore_caches_and_only_main_saves_them():
+    for wf in ("test.yml", "setup.yml", "install.yml", "suslik.yml"):
+        assert "uses: actions/cache@" not in _text(wf), wf
+        for _job, step in _steps(_load(wf)):
+            if str(step.get("uses", "")).startswith("actions/cache/save@"):
+                assert "github.event_name != 'pull_request'" in step.get("if", ""), (wf, step.get("name"))

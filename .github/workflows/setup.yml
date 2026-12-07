@@ -75,7 +75,7 @@ jobs:
       - name: Cache the Lean toolchain
         if: steps.reuse.outputs.cache-hit != 'true'
         id: elan-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
@@ -92,8 +92,9 @@ jobs:
           echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
       - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        id: cache-cache-wasi-sdk-wasm-build-sh-c
         if: steps.reuse.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
           key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
@@ -138,6 +139,18 @@ jobs:
             setup/gate/.lake/build/connect-src.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Save the Lean toolchain cache (main only; pull requests read main's)
+        if: github.event_name != 'pull_request' && steps.elan-cache.outputs.cache-hit != 'true' && (steps.reuse.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
+      - name: Save the wasi-sdk cache (main only; pull requests read main's)
+        if: github.event_name != 'pull_request' && steps.cache-cache-wasi-sdk-wasm-build-sh-c.outputs.cache-hit != 'true' && (steps.reuse.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
+          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
 
   page:
     name: page (network lint, tests, build, the e2e harness on it)
@@ -170,7 +183,8 @@ jobs:
           name: gate
           path: setup/gate/.lake/build
       - name: Cache the zbar-tools packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-cache-the-zbar-tools-packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/suslik-zbar/debs
           key: zbar-${{ runner.os }}-${{ hashFiles('scripts/ci-zbar.sh') }}
@@ -201,7 +215,8 @@ jobs:
         timeout-minutes: 5
         run: npm ci
       - name: Restore the Playwright browser cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-restore-the-playwright-browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
@@ -241,6 +256,18 @@ jobs:
       - name: Give the browsers slot back
         if: always()
         run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
+      - name: Save the zbar-tools packages cache (main only; pull requests read main's)
+        if: github.event_name != 'pull_request' && steps.cache-cache-the-zbar-tools-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/suslik-zbar/debs
+          key: zbar-${{ runner.os }}-${{ hashFiles('scripts/ci-zbar.sh') }}
+      - name: Save the Playwright browser cache (main only; pull requests read main's)
+        if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
 
   # Playwright against the built page (setup/e2e, with its own package.json), in the three engines. It needs
   # only the gate's module (the page job's checks are its own), so it starts with the page job. One job: the
