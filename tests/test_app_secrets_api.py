@@ -487,6 +487,32 @@ def test_a_further_phones_key_is_set_from_the_app_in_whatsapps_groups_of_four(ap
     assert f"{key}={'1234' * 16}" in (tmp_path / "secrets.env").read_text()
 
 
+def test_a_phone_added_since_the_last_refresh_has_its_key_set_from_the_app(app, applier, tmp_path, monkeypatch):
+    """The apps list each further phone's key from the connector's phones at once, while schema.json has it only after
+    the next refresh: secret.set takes the key of any phone after the first in WHATSAPP_NUMBERS as instance.env says
+    now, checked as a WhatsApp key (2026-12-07: a phone added from the app answered "no such secret")."""
+    monkeypatch.delenv("WHATSAPP_NUMBERS", raising=False)
+    (tmp_path / "panel" / "schema.json").write_text(json.dumps({"WHATSAPP_DECRYPTION_KEY": {}}))
+    key = "WHATSAPP_DECRYPTION_KEY_4915100000042"
+    rid, res = panel_send(app, "secret.set", {"key": key, "value": WA_KEY})
+    assert not res["ok"] and "no such secret" in res["message"], res            # not one of his phones yet
+    with open(tmp_path / "instance.env", "a") as f:                             # added after the server started
+        f.write(f"\nWHATSAPP_NUMBERS={WA_NUMBERS}\n")
+    rid, res = panel_send(app, "secret.set", {"key": key, "value": "12345678"})
+    assert not res["ok"] and "64 digits" in res["message"], res                 # its format, not "no such secret"
+    rid, res = panel_send(app, "secret.set", {"key": key, "value": WA_KEY})
+    assert res["ok"] and "restarts" in res["message"], res                      # like the first phone's key
+    applier.main()
+    assert apply_state(rid)["state"] == "applied"
+    assert f"{key}={'1234' * 16}" in (tmp_path / "secrets.env").read_text()
+    rid, res = panel_send(app, "secret.clear", {"key": key})
+    assert res["ok"], res
+    for other in ("WHATSAPP_DECRYPTION_KEY_4915100000001",                       # the first phone uses the shared key
+                  "WHATSAPP_DECRYPTION_KEY_4915100000099"):                      # not in WHATSAPP_NUMBERS
+        rid, res = panel_send(app, "secret.set", {"key": other, "value": WA_KEY})
+        assert not res["ok"] and "no such secret" in res["message"], (other, res)
+
+
 def test_whatsapp_keys_are_64_digits():
     assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY", "1" * 64) == ""
     assert secret_formats.problem("WHATSAPP_DECRYPTION_KEY_4915100000042", WA_KEY) == ""

@@ -313,7 +313,7 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             value = secret_formats.normalise(key, a.get("value")) if op == "secret.set" else None
             if op == "secret.set" and key.startswith("GOOGLE_REFRESH_TOKEN_"):
                 raise ValueError("a Google account's token is made by signing in with Google (Connect / Re-login)")
-            if not KEY_RE.match(key) or (key not in _schema_keys() and not SLACK_KEY_RE.match(key)):
+            if not KEY_RE.match(key) or not (key in _schema_keys() or SLACK_KEY_RE.match(key) or key in _wa_phone_keys()):
                 raise ValueError("no such secret")
             if op == "secret.set" and (not isinstance(value, str) or not value or len(value) > MAX_VALUE_LEN
                                        or any(ord(ch) < 32 or ch in "\x7f  " for ch in value)):
@@ -432,6 +432,20 @@ def _card(c) -> dict:
 
 def _schema_keys() -> set[str]:
     return set(store.load_json(os.path.join(panel_data(), "schema.json"), {}))
+
+
+def _wa_phone_keys() -> set[str]:
+    """WHATSAPP_DECRYPTION_KEY_<number> of each phone after the first in WHATSAPP_NUMBERS as config/instance.env says
+    now: the apps list these from the connector's phones at once, while schema.json has them only after the next
+    refresh (a phone added from the app is not in it yet)."""
+    numbers = os.environ.get("WHATSAPP_NUMBERS")
+    if numbers is None:
+        path = store.settings.env_path()
+        try:
+            numbers = store.settings.parse(path.read_text(encoding="utf-8"), str(path)).get("WHATSAPP_NUMBERS", "")
+        except (OSError, ValueError):
+            numbers = ""
+    return set(secret_formats.whatsapp_number_keys(numbers))
 
 
 def stage_secrets(changes: dict, rid: str = "", by: str = "", device: str = "") -> None:
