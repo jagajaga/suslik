@@ -45,12 +45,36 @@ if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
     sys.path.insert(0, _GRAPH_TOOLS_DIR)
 
 
-# CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests
-# of the files whose path hashes to i. Whole files, so a module's fixtures and order stay as they
-# are; every file lands in exactly one shard (tests/test_ci_changes.py).
+# CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests of
+# the files dealt to shard i. Whole files, so a module's fixtures and order stay as they are; every
+# file lands in exactly one shard (tests/test_ci_changes.py). The files are dealt by their running
+# time (tests/shard-weights.json, seconds, measured; a file not listed counts 1 s), longest first,
+# each to the shard with the least so far: the shards end together. Dealt by a hash of the path,
+# one shard of three held 354 s of tests and another 264.
+_WEIGHTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shard-weights.json")
+
+
+def shards_of(paths, total):
+    import json
+    try:
+        with open(_WEIGHTS, encoding="utf-8") as f:
+            weights = json.load(f)
+    except FileNotFoundError:
+        weights = {}
+    load = [0.0] * total
+    out = {}
+    for p in sorted({p.replace(os.sep, "/") for p in paths}, key=lambda p: (-weights.get(p, 1.0), p)):
+        i = min(range(total), key=lambda k: (load[k], k))
+        load[i] += weights.get(p, 1.0)
+        out[p] = i + 1
+    return out
+
+
 def shard_of(path, total):
-    import zlib
-    return zlib.crc32(path.replace(os.sep, "/").encode()) % total + 1
+    import glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = [os.path.relpath(f, os.path.dirname(here)) for f in glob.glob(os.path.join(here, "test_*.py"))]
+    return shards_of(files + [path], total)[path.replace(os.sep, "/")]
 
 
 def pytest_collection_modifyitems(config, items):
@@ -59,9 +83,13 @@ def pytest_collection_modifyitems(config, items):
         return
     index, total = (int(x) for x in spec.split("/"))
     assert 1 <= index <= total, f"PYTEST_SHARD={spec}"
+    import glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = [os.path.relpath(f, os.path.dirname(here)) for f in glob.glob(os.path.join(here, "test_*.py"))]
+    dealt = shards_of(files + [item.nodeid.split("::")[0] for item in items], total)
     keep, drop = [], []
     for item in items:
-        (keep if shard_of(item.nodeid.split("::")[0], total) == index else drop).append(item)
+        (keep if dealt[item.nodeid.split("::")[0].replace(os.sep, "/")] == index else drop).append(item)
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
