@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConnectError } from './connect.js';
+import { deviceUpdates } from './update-health.js';
 
 const TAG = /^v\d+\.\d+\.\d+$/;
 const DATE = /^\d{4}-\d\d-\d\d$/;
@@ -147,7 +148,7 @@ export function appBuilds (appDir) {
 }
 
 /** GET /api/v1/updates for the owner's signed-in devices. */
-export function registerUpdates (api, { connect, appDir, bridge = null }) {
+export function registerUpdates (api, { connect, appDir, bridge = null, db = null }) {
   api.get('/api/v1/updates', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner sees updates', code: 'owner_only' });
@@ -164,7 +165,9 @@ export function registerUpdates (api, { connect, appDir, bridge = null }) {
         serverProblem = e.status === 404 ? 'not_reported' : 'unreachable';
       }
     }
-    return { server, serverProblem, apps: appBuilds(appDir), appProblems: appProblems(appDir) };
+    // Each signed-in app's version against its releases (update-health.js); `self` marks the one asking.
+    const devices = db ? deviceUpdates(db, req.device.user_id, appDir, { selfId: req.device.id }) : [];
+    return { server, serverProblem, apps: appBuilds(appDir), appProblems: appProblems(appDir), devices };
   });
 
   // The owner's answer to a local change that holds an update back (docs/UPDATES.md "Your own changes"): update without
