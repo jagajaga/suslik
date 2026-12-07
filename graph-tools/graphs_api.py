@@ -609,6 +609,10 @@ class Graphs:
         self._meeting_ids: tuple[float, dict] | None = None
         self._contexts_fn = contexts            # tests: () -> evidence.Contexts
         self._names: dict = {}
+        # issues counted past what is listed (bad_date: the list holds DATE_ISSUES_MAX, the count is exact)
+        self._totals: dict = {}
+        # facts removed from the review of dates, one JSON line each, so they can be put back (next to the people db)
+        self.removed_file = os.environ.get("GRAPHS_REMOVED_FACTS", "/people-db/removed-facts.jsonl")
 
     # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
     def contexts(self) -> _ev.Contexts:
@@ -1637,6 +1641,8 @@ class Graphs:
         every = self._cached("issues", self.ISSUES_TTL, self._issues)
         items = [i for i in every if i["kind"] in kinds]
         counts = Counter(i["kind"] for i in every)
+        for k, n in self._totals.items():
+            counts[k] = max(counts.get(k, 0), n)
         return {"view": "issues", "kinds": list(self.ISSUE_KINDS),
                 "counts": {k: counts.get(k, 0) for k in self.ISSUE_KINDS},
                 "items": items[:limit], "truncated": {"total": len(items), "shown": min(limit, len(items))}}
@@ -1795,29 +1801,128 @@ class Graphs:
         return out
 
     def _dates(self) -> list[dict]:
-        """Facts that end before they start, and facts dated more than a year ahead."""
+        """Facts whose dates cannot be right: they end before they start, or they are dated more than a year ahead.
+        A fact he kept as it is (date_ok, "It's fine") is never one again. The list holds the first DATE_ISSUES_MAX;
+        the count is exact (issues() reports it)."""
         now = self.now()
+        where = ("WHERE coalesce(e.date_ok, false) = false AND ("
+                 "(e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at) "
+                 "OR e.valid_at > $far)")
+        far = now + timedelta(days=365)
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
-                "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) "
-                "WHERE (e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at) "
-                "OR e.valid_at > $far "
+                "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) " + where + " "
                 "RETURN e.uuid AS uuid, e.fact AS fact, e.group_id AS g, e.valid_at AS valid, e.invalid_at AS invalid "
-                "LIMIT 100", far=now + timedelta(days=365))]
+                f"LIMIT {DATE_ISSUES_MAX}", far=far)]
+            total = s.run("MATCH ()-[e:RELATES_TO]->() " + where + " RETURN count(e) AS n", far=far).single()["n"]
         out = []
         for r in rows:
-            valid, invalid = iso_day(r["valid"]), iso_day(r["invalid"])
-            why = ("it ends before it starts" if invalid and valid and invalid < valid
-                   else "it is dated more than a year ahead")
             pl = place(self.eng, r["g"] or "", self.titles)
-            out.append(issue(
-                "bad_date", r["uuid"] or (r["g"] + ":" + short(r["fact"], 30)), "low", short(r["fact"], 120),
-                f"{why}; in {place_text(pl)}",
-                subject={"type": "fact", "uuid": r["uuid"], "fact": short(r["fact"], 300), "validAt": valid,
-                         "invalidAt": invalid, "place": pl},
-                actions=[act_ask(f"This fact in my memory has a wrong date ({why}): «{short(r['fact'], 200)}». "
-                                 "What is the right date?")]))
+            out.append(date_issue(r, pl, place_text(pl)))
+        self._totals["bad_date"] = max(int(total or 0), len(out))
         return out
+
+    # facts: the owner's fixes from the review of dates ──────────────────────────────────────────
+    FACT_ACTIONS = ("date", "remove", "fine")
+
+    def fact_action(self, uuid: str, action: str, body: dict | None = None) -> dict:
+        """One fact, fixed by the owner: `date` gives it the day it happened (an end before that day goes), `remove`
+        takes it out of memory (a copy of it, without its embedding, is appended to the removed-facts file first, so
+        it can be put back), `fine` keeps it as it is and stops listing it. Every view is built again after."""
+        if not UUID_RE.match(uuid or ""):
+            raise ApiError(400, "not a fact id")
+        if action not in self.FACT_ACTIONS:
+            raise ApiError(400, "unknown action", actions=list(self.FACT_ACTIONS))
+        day = None
+        if action == "date":
+            day = parse_fact_day((body or {}).get("date"), self.now().date())
+        with self.eng.driver.session() as s:
+            row = s.run("MATCH (a:Entity)-[e:RELATES_TO {uuid: $u}]->(b:Entity) "
+                        "RETURN properties(e) AS p, a.name AS a, b.name AS b", u=uuid).single()
+            if row is None:
+                raise ApiError(404, "this fact is not in memory any more")
+            if action == "date":
+                at = datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
+                s.run("MATCH ()-[e:RELATES_TO {uuid: $u}]->() SET e.valid_at = $at, e.date_ok = true, "
+                      "e.invalid_at = CASE WHEN e.invalid_at IS NOT NULL AND e.invalid_at < $at THEN null "
+                      "ELSE e.invalid_at END", u=uuid, at=at).consume()
+            elif action == "fine":
+                s.run("MATCH ()-[e:RELATES_TO {uuid: $u}]->() SET e.date_ok = true", u=uuid).consume()
+            else:
+                keep_removed(self.removed_file, row["p"], row["a"], row["b"], self.now())
+                s.run("MATCH ()-[e:RELATES_TO {uuid: $u}]->() DELETE e", u=uuid).consume()
+        with self._lock:
+            for k in ("issues", "health"):
+                self._cache.pop(k, None)
+        return {"ok": True, "uuid": uuid, "action": action, **({"date": day.isoformat()} if day else {})}
+
+
+# ── facts with impossible dates: words, actions, the owner's fixes ─────────────────────────────
+
+DATE_ISSUES_MAX = 200
+UUID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{7,63}$")
+
+
+def fact_path(uuid: str, action: str) -> str:
+    return f"/api/v1/graphs/facts/{uuid}/{action}"
+
+
+def date_problem(valid: str, invalid: str) -> str:
+    """ends_before_start or far_future (the query found one of them)."""
+    return "ends_before_start" if invalid and valid and invalid < valid else "far_future"
+
+
+def date_issue(r: dict, pl: dict, where: str) -> dict:
+    """A fact whose dates cannot be right, with the owner's three answers: the right day, remove it, it's fine."""
+    valid, invalid = iso_day(r["valid"]), iso_day(r["invalid"])
+    problem = date_problem(valid, invalid)
+    why = "it ends before it starts" if problem == "ends_before_start" else "it is dated more than a year ahead"
+    uuid = r.get("uuid")
+    actions = []
+    if uuid and UUID_RE.match(uuid):
+        actions = [
+            {"kind": "fix_date", "label": "Fix date", "available": True, "method": "POST",
+             "path": fact_path(uuid, "date"), "body": {"date": valid}, "input": "date"},
+            {"kind": "remove", "label": "Remove", "available": True, "method": "POST",
+             "path": fact_path(uuid, "remove"), "body": {}},
+            {"kind": "fine", "label": "Keep as is", "available": True, "method": "POST",
+             "path": fact_path(uuid, "fine"), "body": {}},
+        ]
+    actions.append(act_ask(f"This fact in my memory has a wrong date ({why}): «{short(r['fact'], 200)}». "
+                           "What is the right date?"))
+    return issue(
+        "bad_date", uuid or ((r.get("g") or "") + ":" + short(r["fact"], 30)), "low", short(r["fact"], 120),
+        f"{why}; in {where}",
+        subject={"type": "fact", "uuid": uuid, "fact": short(r["fact"], 300), "validAt": valid,
+                 "invalidAt": invalid, "problem": problem, "place": pl},
+        actions=actions)
+
+
+def parse_fact_day(v, today: date) -> date:
+    """The day he gives a fact: YYYY-MM-DD, from 1900 to two years ahead (a plan may be dated ahead, not decades)."""
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ApiError(400, "date must be YYYY-MM-DD")
+    try:
+        d = date.fromisoformat(v)
+    except ValueError:
+        raise ApiError(400, "not a real date")
+    if d.year < 1900 or d > today + timedelta(days=730):
+        raise ApiError(400, "the date must be between 1900 and two years from now")
+    return d
+
+
+def keep_removed(path: str, props: dict, a: str | None, b: str | None, now: datetime) -> None:
+    """Appends a removed fact to the removed-facts file (one JSON line, its embedding left out): it can be put back.
+    Refuses the removal when the copy cannot be written."""
+    keep = {k: (iso_time(v) if hasattr(v, "year") else v) for k, v in (props or {}).items()
+            if not k.endswith("embedding")}
+    line = json.dumps({"removedAt": iso_time(now), "from": a, "to": b, "fact": keep}, ensure_ascii=False, default=str)
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        raise ApiError(503, "the fact could not be set aside, so it was not removed") from e
 
 
 # ── issues: words and actions ───────────────────────────────────────────────────────────────────
