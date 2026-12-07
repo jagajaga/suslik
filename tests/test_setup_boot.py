@@ -1096,6 +1096,53 @@ def test_without_images_lock_the_stack_is_built_as_before(tmp_path):
     assert w.fake.index("stack", "build") >= 0 and not [c for c in w.fake.calls if c[:2] == ["docker", "pull"]]
 
 
+def _notice_at(w, pred):
+    """The page's notice (status `notice`) at each call `pred` picks, in order."""
+    seen = []
+    def look(argv):
+        if pred(argv):
+            seen.append(w.setup.status(0)["notice"])
+        return None
+    w.fake.rules.insert(0, (lambda a: True, look))
+    return seen
+
+
+def test_a_release_that_pulls_its_images_says_nothing_about_building(tmp_path):
+    w, root = _release_world(tmp_path)
+    seen = _notice_at(w, lambda a: a[:2] == ["docker", "pull"] or "--answers" in a)
+    w.boot.install()
+    assert seen and set(seen) == {None}
+    assert w.setup.status(0)["notice"] is None
+
+
+def test_without_images_lock_the_page_is_told_before_the_build_that_it_takes_longer(tmp_path):
+    w, root = _release_world(tmp_path, lock=False)
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
+    w.boot.install()
+    assert seen and set(seen) == {sb.NOTICE_NO_LOCK}
+    assert "about 30 minutes" in sb.NOTICE_NO_LOCK
+    # gone once the images are there: the stack starts
+    assert w.setup.status(0)["notice"] is None
+    assert "images: no images.lock for these settings: building every image on this server" in (w.private / "logs" / "install.log").read_text()
+
+
+def test_a_pull_that_falls_back_to_building_tells_the_page_before_the_build(tmp_path):
+    w, root = _release_world(tmp_path)
+    w.fake.rules.insert(0, (lambda a: a[:2] == ["docker", "pull"] and "/graph-tools@" in a[-1],
+                            (1, "Error response from daemon: unauthorized")))
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and "build" in a)
+    w.boot.install()
+    assert seen == [sb.NOTICE_FALLBACK]
+    assert w.setup.status(0)["notice"] is None
+
+
+def test_the_answers_that_pull_by_tag_build_nothing_and_say_nothing(tmp_path):
+    w, root = _release_world(tmp_path, lock=False, answers=ANSWERS + "IMAGE_SOURCE=pull\n")
+    seen = _notice_at(w, lambda a: a[0].endswith("scripts/stack") and a[1:2] == ["pull"])
+    w.boot.install()
+    assert seen == [None]
+
+
 def test_a_server_that_builds_also_builds_what_the_apps_switch_on(tmp_path):
     """The connector cannot build through the Docker proxy (scripts/connector.py Host.fetch_images): without
     images.lock, setup builds the images of every module Settings ▸ Connections switches on as well."""

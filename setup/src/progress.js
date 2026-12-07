@@ -186,6 +186,8 @@ function progressFresh(input, now) {
     rows: [],
     slow: null,
     late: false,
+    // The server's own word on what makes this run slow (status `notice`: it builds images itself).
+    notice: null,
     pollEveryMs: PROGRESS_POLL_WAITING_MS,
     // The page's own log: what it saw happen, each line once with how often (progressJournal).
     journal: [],
@@ -298,6 +300,7 @@ function progressApplyStatus(m, body, now) {
   m.reconnecting = false;
   m.steps = Array.isArray(body.steps) ? body.steps : [];
   m.action = body.action && typeof body.action === 'object' ? body.action : null;
+  m.notice = typeof body.notice === 'string' && body.notice !== '' ? body.notice.slice(0, 300) : null;
   m.keeping = false;
   if (!m.action) { m.answersAccepted = false; m.answersError = false; }
   for (const s of m.steps) {
@@ -671,6 +674,7 @@ export function renderProgress(model, deps) {
     }
     else if (m.action && m.action.kind === 'keys' && !m.failure) text = PROGRESS_TEXT.sendingKeys;
     else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;
+    else if (m.notice && !m.failure && !m.done) text = m.notice;
     else if (m.slow) text = m.slow;
     else if (m.late) text = PROGRESS_TEXT.late;
     const causes = text === PROGRESS_TEXT.late ? (m.mode === 'linux' ? PROGRESS_LATE_CAUSES.linux : PROGRESS_LATE_CAUSES.cloud) : null;
