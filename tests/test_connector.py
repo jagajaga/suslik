@@ -1334,7 +1334,7 @@ def test_each_further_whatsapp_phone_has_its_own_key_in_the_catalog(host, conn):
     assert [k["key"] for k in cat] == ["WHATSAPP_DECRYPTION_KEY", "WHATSAPP_DECRYPTION_KEY_15550100143",
                                        "WHATSAPP_DECRYPTION_KEY_15550100144"]
     assert [k["label"] for k in cat] == ["WhatsApp backup key", "WhatsApp backup key (+0143)", "WhatsApp backup key (+0144)"]
-    assert all(k["pattern"] == cat[0]["pattern"] and k["hint"] == "64 digits" and k["required"] for k in cat)
+    assert all(k["pattern"] == cat[0]["pattern"] and k["hint"] == "64 characters, 0-9 and a-f" and k["required"] for k in cat)
     assert "15550100143" not in cat[1]["label"] + cat[1]["description"]          # only the last four digits
     assert st["keys"]["WHATSAPP_DECRYPTION_KEY_15550100143"] == {"set": True, "last4": "2222"}
     assert st["keys"]["WHATSAPP_DECRYPTION_KEY_15550100144"] == {"set": False, "last4": None}
@@ -1346,13 +1346,16 @@ def test_the_app_pattern_takes_the_key_as_whatsapp_shows_it_and_the_server_keeps
     import re as _re
     pattern = next(k["pattern"] for k in C.catalog({"WHATSAPP_NUMBERS": PHONES}) if k["key"].endswith("_15550100143"))
     assert _re.match(pattern, "1" * 64) and _re.match(pattern, " ".join(["1234"] * 16))
-    assert not _re.match(pattern, "1" * 63) and not _re.match(pattern, "1" * 65) and not _re.match(pattern, "a" * 64)
+    assert not _re.match(pattern, "1" * 63) and not _re.match(pattern, "1" * 65) and not _re.match(pattern, "g" * 64)
+    assert _re.match(pattern, " ".join(["FAB7", "06ee"] * 8))              # WhatsApp's key is hex (2026-12-07)
 
 
 def test_a_further_phones_key_is_saved_under_its_own_name(host, conn):
     host._settings["WHATSAPP_NUMBERS"] = PHONES
     conn.set_keys(RID, {"WHATSAPP_DECRYPTION_KEY_15550100144": " ".join(["9876"] * 16)})
     assert host._secrets == {"WHATSAPP_DECRYPTION_KEY_15550100144": "9876" * 16}
+    conn.set_keys("c" * 16, {"WHATSAPP_DECRYPTION_KEY_15550100144": " ".join(["FAB7", "06ee"] * 8) + "\n"})
+    assert host._secrets == {"WHATSAPP_DECRYPTION_KEY_15550100144": "fab706ee" * 8}  # hex letters kept, lower case
     with pytest.raises(C.Refused) as e:
         conn.set_keys("b" * 16, {"WHATSAPP_DECRYPTION_KEY_15550100143": "123"})
     assert e.value.code == "bad_value" and "WhatsApp backup key" in e.value.args[0] and "1555" not in e.value.args[0]
