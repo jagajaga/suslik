@@ -40,15 +40,15 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_eleven_workflows_exist():
-    assert NAMES == ["cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_twelve_workflows_exist():
+    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
     uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", _text(name), re.M)
-    assert uses or name == "release.yml"
+    assert uses or name in ("release.yml", "cancel-closed.yml")
     for ref, rest in uses:
         if re.fullmatch(r"\./\.github/workflows/[\w-]+\.yml", ref):     # a workflow of this repository, at this commit
             assert os.path.basename(ref) in NAMES, ref
@@ -804,3 +804,12 @@ def test_pull_requests_restore_caches_and_only_main_saves_them():
         for _job, step in _steps(_load(wf)):
             if str(step.get("uses", "")).startswith("actions/cache/save@"):
                 assert "github.event_name != 'pull_request'" in step.get("if", ""), (wf, step.get("name"))
+
+# A merged or closed pull request's CI stops at once: cancel-closed.yml joins test.yml's group for that pull request
+# with cancel-in-progress, and its own job never runs (so it waits for no runner).
+def test_a_closed_pull_request_cancels_its_runs():
+    wf, test = _load("cancel-closed.yml"), _load("test.yml")
+    assert (wf.get("on") or wf.get(True))["pull_request"]["types"] == ["closed"]
+    assert wf["concurrency"] == {"group": test["concurrency"]["group"], "cancel-in-progress": True}
+    for job in wf["jobs"].values():
+        assert job["if"].endswith("&& github.event_name != 'pull_request'")
