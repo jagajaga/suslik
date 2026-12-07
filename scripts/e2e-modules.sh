@@ -313,9 +313,10 @@ modules_addons() {
     run="$(sh_in "cat $DATA/home/.local/state/suslik/connectors/my-slack-backup/addon-run.json 2>/dev/null" || true)"
     [ -n "$run" ] && break; sleep 5
   done
-  note="$VAULT/Add-ons/Slack/Demo Team/general/2026-12-06.md"
+  local day before; day="$(inside date -u -d @$(( $(inside date -u +%s) - 86400 )) +%F)"; before="$(inside date -u -d @$(( $(inside date -u +%s) - 172800 )) +%F)"
+  note="$VAULT/Add-ons/Slack/Demo Team/general/$day.md"
   check "the first run wrote one note per channel per day into Add-ons/Slack" \
-    sh_in "grep -q '\*\*2026-12-06 09:15 · Alex Example\*\*' '$note' && test -f '$VAULT/Add-ons/Slack/Demo Team/boats/2026-12-05.md'"
+    sh_in "grep -q '\*\*$day 09:15 · Alex Example\*\*' '$note' && test -f '$VAULT/Add-ons/Slack/Demo Team/boats/$before.md'"
   echo "$run" | grep -q 'Saved 4 Slack messages from 3 channels' && ok "its row says what it did: Saved 4 Slack messages from 3 channels." \
     || bad "first run: $(echo "$run" | head -c 300)"
   check "the reader called Slack's read methods only" sh_in "curl -fsS $MOCK/_calls | python3 -c '

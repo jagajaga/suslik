@@ -32,7 +32,7 @@ ADDON_CUE = "back up all the text in my Slack"
 ADDON_DIR = "/tmp/e2e-addon-slack"
 ADDON_DONE = "E2E-ADDON: proposed; open the Inbox item to approve it."
 SLACK_TOKEN = "xoxp-e2e-fake-token"
-SLACK_DAY = 1765012500.0               # 2026-12-06 09:15 UTC
+SLACK_DAY = (int(time.time()) // 86400 - 1) * 86400 + 9 * 3600 + 15 * 60.0   # yesterday 09:15 UTC: inside the reader's first 30 days
 SLACK = {"C1": [{"ts": f"{SLACK_DAY:.6f}", "user": "U1", "text": "Boat inspection moved to 11:00."},
                 {"ts": f"{SLACK_DAY + 2820:.6f}", "user": "U2", "text": "Thanks, noted."}],
          "C2": [{"ts": f"{SLACK_DAY - 86400:.6f}", "user": "U2", "text": "Lake house keys are with Bella."}],
@@ -117,7 +117,7 @@ def addon_turn(params: dict):
     later = msgs[asked[-1] + 1:]
     if any(m.get("role") == "tool" or m.get("tool_calls") for m in later):
         return None, ADDON_DONE
-    if later:                        # the owner's message is not the newest one: some other turn
+    if any(m.get("role") == "assistant" for m in later):     # answered already: some later turn
         return None
     tools = [t.get("function", {}).get("name") for t in params.get("tools") or [] if isinstance(t, dict)]
     name = next((n for n in tools if n == "exec"), None) or next((n for n in tools if n and "exec" in n), None)
