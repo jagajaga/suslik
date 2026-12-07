@@ -38,7 +38,7 @@ HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/c
                 "setup/gate/scripts/check-subset.sh", "scripts/dev", "scripts/e2e-install-test.sh",
                 "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh",
                 "telegram-backup/tools/release-build.sh", "scripts/ci-buildkit.sh", "scripts/ci-tmpfs.sh",
-                "scripts/ci-slot.sh"]
+                "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.
@@ -210,13 +210,13 @@ def test_the_install_test_first_sweeps_leftovers_of_finished_runs_only():
 # Every container a workflow starts by name is removed by that name in an always() step of the
 # same job, through the helper. The chown containers run for seconds in the foreground with --rm.
 ALWAYS_REMOVED = {
-    ("install.yml", "e2e"): ('docker run -d --name "$MIRROR"', 'remove-own "$MIRROR"'),
+    ("install.yml", "e2e"): ('docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$MIRROR"', 'remove-own "$MIRROR"'),
     ("setup.yml", "browsers"): ('--name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
                                 'remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
     ("setup-e2e.yml", "e2e"): ('--name "$name"', 'remove-own "$name"'),
-    ("test.yml", "unit"): ('docker run -d --name "$name"', 'remove-own "$MEMGRAPH"'),
+    ("test.yml", "unit"): ('docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name"', 'remove-own "$MEMGRAPH"'),
 }
-SECONDS_LONG = re.compile(r'docker run --rm --name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
+SECONDS_LONG = re.compile(r'docker run --rm (?:--label "suslik\.ci=\$GITHUB_RUN_ID" )?--name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
 
 
 def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_ends():
@@ -253,7 +253,7 @@ def test_the_dind_container_removes_itself_once_it_exits_unless_kept():
     with open(os.path.join(ROOT, "scripts/e2e-install-test.sh"), encoding="utf-8") as f:
         text = f.read()
     assert 'rm_on_exit=--rm; [ "${E2E_KEEP:-0}" = 1 ] && rm_on_exit=' in text
-    assert re.search(r'docker run -d \$\{rm_on_exit:\+"\$rm_on_exit"\} --privileged --name "\$NAME"', text)
+    assert re.search(r'docker run -d \$\{rm_on_exit:\+"\$rm_on_exit"\} \$\{GITHUB_RUN_ID:\+--label "suslik\.ci=\$GITHUB_RUN_ID"\} --privileged --name "\$NAME"', text)
 
 
 # ---- the helper itself, against a stand-in docker and gh -------------------------------------
@@ -374,7 +374,7 @@ def test_remove_own_tries_again_until_the_slow_container_and_then_its_volume_are
     r = box.run("remove-own", "suslik-e2e-500-1", "suslik-e2e-500-1-docker")
     assert r.returncode == 0, r.stdout + r.stderr
     assert box.left("c") == [] and box.left("v") == []
-    assert len(box.calls("docker rm -f suslik-e2e-500-1")) == 4
+    assert len(box.calls("docker rm -f -v suslik-e2e-500-1")) == 4
     assert box.calls("docker volume rm") == ["docker volume rm suslik-e2e-500-1-docker"]   # only once the container is gone
 
 
@@ -498,7 +498,7 @@ def test_the_sweep_removes_only_containers_of_finished_runs_and_never_a_volume(b
     log = (box.path / "log").read_text().splitlines()
     for name, run in (("suslik-e2e-1-1", "1/attempts/1"), ("suslik-e2e-6-2", "6/attempts/2")):
         asked = next(i for i, line in enumerate(log) if line.startswith("gh api") and line.split()[2].endswith(run))
-        assert asked < next(i for i, line in enumerate(log) if line == f"docker rm -f {name}")
+        assert asked < next(i for i, line in enumerate(log) if line == f"docker rm -f -v {name}")
     # volumes: listed for the owner, none removed
     assert box.calls("docker volume rm") == [] and len(box.left("v")) == 4
     assert "volume suslik-e2e-1-1-docker" in r.stdout and "volume suslik-e2e-9-1-docker" in r.stdout
@@ -529,3 +529,62 @@ def test_every_python_job_installs_into_its_own_virtualenv_with_its_own_pip_cach
                 assert 'python -m venv "$RUNNER_TEMP/venv"' in after and '"$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"' in after, \
                     f"{where}: the step after setup-python must switch to the job's own virtualenv"
     assert seen >= 4
+
+
+# What CI makes on the build server's shared daemon is labelled suslik.ci (scripts/ci-janitor.sh removes a killed
+# job's leftovers by it, and never what has no such label: the box's other tenants') and removed by the job itself:
+# a container by --rm (or by name, scripts/ci-containers.sh remove-own, which takes its anonymous volumes too), an
+# image it builds under a tag of its own run, removed at the end (scripts/ci-images.sh). On 7 Dec the box's disk
+# was full: hundreds of nameless images of fixed tags rebuilt (suslik-gateway:ci, scan/NAME:ci) and 157 GB of the
+# scratch Memgraphs' anonymous volumes, left by `docker rm -f` without -v.
+def _commands(text):
+    """Each shell command line of text with its backslash-continued lines joined."""
+    return re.sub(r"\\\n\s*", " ", text).splitlines()
+
+
+MAKERS = re.compile(r"(?<![\w-])docker\s+(run|build|create|volume\s+create)\b")
+
+
+def test_every_container_image_and_volume_ci_makes_is_labelled_and_removed():
+    sources = list(_sources()) + [("scripts/dev", open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8").read())]
+    found = 0
+    for where, text in sources:
+        for line in _commands(text):
+            code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
+            m = MAKERS.search(code)
+            # `inside docker ...` and the e2e's deny probes run in the install test's nested daemon, not the box's
+            if not m or re.search(r"\binside\s+(sh -c\s+')?docker|^deny ", code.strip()) or "buildx" in code:
+                continue
+            found += 1
+            assert "suslik.ci" in code, (where, code.strip())
+            if m.group(1) == "run":
+                # --rm, or detached and removed by name: in a workflow by remove-own in an always() step (the test
+                # above), in a script by its own trap (`docker rm -f -v`), or the kept BuildKit (--restart)
+                removed = "--rm" in code or re.search(r"\s-d\s", code)
+                assert removed, (where, code.strip())
+    assert found >= 15
+    for wf in NAMES:
+        for step in [st for job in _load(wf)["jobs"].values() for st in job.get("steps", [])]:
+            w = step.get("with") or {}
+            if str(step.get("uses", "")).startswith("docker/build-push-action@") and w.get("load"):
+                assert "suslik.ci=" in str(w.get("labels", "")), (wf, step.get("name"))
+                assert "github.run_id" in str(w.get("tags", "")), (wf, step.get("name"))
+
+
+def test_the_removals_take_anonymous_volumes_and_built_images_are_removed():
+    with open(os.path.join(ROOT, "scripts", "ci-containers.sh"), encoding="utf-8") as f:
+        assert 'dk rm -f -v "$name"' in f.read()
+    for wf in ("suslik.yml", "images.yml", "test.yml"):
+        with open(os.path.join(WF, wf), encoding="utf-8") as f:
+            text = f.read()
+        for tag in re.findall(r"-t \"([^\"]+:ci-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT)\"", text):
+            assert f'scripts/ci-images.sh remove "{tag}"' in text, (wf, tag)
+        if "load: true" in text:
+            assert 'scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in text, wf
+
+
+def test_the_janitor_never_prunes_and_spares_builders():
+    with open(os.path.join(ROOT, "scripts", "ci-janitor.sh"), encoding="utf-8") as f:
+        text = f.read()
+    assert "prune" not in text.split("set -uo pipefail", 1)[1]
+    assert "--filter label=suslik.ci" in text and "builder" in text and "suslik-ship-" in text and "buildx_buildkit_" in text

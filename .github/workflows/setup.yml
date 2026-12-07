@@ -47,7 +47,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --name "setup-chown-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,7 +168,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --name "setup-chown-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -299,7 +299,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --name "setup-chown-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -334,7 +334,7 @@ jobs:
           SETUP_VISUAL: ${{ inputs.visual || 'all' }}
         run: |
           echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
-          docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+          docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --cgroup-parent ghr-browsers.slice --cpus 12 \
             -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
             -e SETUP_VISUAL="$SETUP_VISUAL" \

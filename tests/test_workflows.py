@@ -40,8 +40,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_twelve_workflows_exist():
-    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_thirteen_workflows_exist():
+    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "janitor.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 

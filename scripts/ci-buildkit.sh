@@ -68,7 +68,7 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; 
     docker start "$name" >/dev/null 2>&1 || true
   else
     # A job of another runner may be starting it at the same moment: then this `run` fails on the name.
-    docker run -d --name "$name" --privileged --restart unless-stopped --network "$NETWORK" \
+    docker run -d --label suslik.ci=builder --name "$name" --privileged --restart unless-stopped --network "$NETWORK" \
       --cgroup-parent "$CGROUP_PARENT" --cpus "$CPUS" --memory "$MEMORY" -v "$name-state:/var/lib/buildkit" \
       -e "BUILDKITD_CONFIG=$config" --entrypoint sh "$IMAGE" \
       -c 'mkdir -p /etc/buildkit && printf "%s\n" "$BUILDKITD_CONFIG" > /etc/buildkit/buildkitd.toml && exec buildkitd --addr tcp://0.0.0.0:'"$PORT" \

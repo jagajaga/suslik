@@ -157,7 +157,8 @@ jobs:
           build-args: ${{ matrix.image.build_args }}
           platforms: linux/amd64
           load: true
-          tags: scan/${{ matrix.image.name }}:ci
+          tags: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: suslik.ci=${{ github.run_id }}
           provenance: false
           # A release is built from scratch: a cached `apt-get install` layer would ship the
           # Debian packages of the day it was first built. So is the nightly build, which then
@@ -170,7 +171,12 @@ jobs:
       - name: Scan with Trivy
         env:
           BASE: ${{ matrix.image.base }}
+          SCAN_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      - name: Remove this run's scan image
+        if: always()
+        timeout-minutes: 2
+        run: scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Keep the scan report and the SBOM
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
