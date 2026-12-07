@@ -3,9 +3,12 @@
 # A slot of the CI build server for a heavy job, shared by every runner on the box (all run as one user), so
 # only so many of one kind run at once, whichever repository or run they belong to.
 #
-#   scripts/ci-slot.sh take POOL SLOTS WAIT_S HOLD_S   wait up to WAIT_S seconds for one of SLOTS slots of POOL and
+#   scripts/ci-slot.sh take POOL SLOTS WAIT_S HOLD_S [RANK]
+#                                                      wait up to WAIT_S seconds for one of SLOTS slots of POOL and
 #                                                      hold it in the background; prints CI_SLOT_PID=<pid> (for
 #                                                      $GITHUB_ENV). The hold ends after HOLD_S seconds at most.
+#                                                      RANK (0-9, default 5): a waiter takes a free slot only when
+#                                                      no waiter of a lower rank is waiting, so short jobs go first.
 #   scripts/ci-slot.sh give PID                         end the hold (a later step, `if: always()`)
 #
 # Why: on 7 Dec 2026 three setup browser suites ran at once on the box (from main and two pull requests), each
@@ -34,16 +37,25 @@ worker_pid() {
 }
 
 take() {
-  local pool=$1 slots=$2 wait_s=$3 hold_s=$4
-  [[ "$pool" =~ ^[a-z0-9-]+$ && "$slots" =~ ^[1-9][0-9]*$ && "$wait_s" =~ ^[0-9]+$ && "$hold_s" =~ ^[1-9][0-9]*$ ]] \
-    || { echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S" >&2; exit 2; }
-  mkdir -p "$dir"
+  local pool=$1 slots=$2 wait_s=$3 hold_s=$4 rank=${5:-5}
+  [[ "$pool" =~ ^[a-z0-9-]+$ && "$slots" =~ ^[1-9][0-9]*$ && "$wait_s" =~ ^[0-9]+$ && "$hold_s" =~ ^[1-9][0-9]*$ && "$rank" =~ ^[0-9]$ ]] \
+    || { echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S [RANK]" >&2; exit 2; }
+  mkdir -p "$dir/$pool.waiting"
   local me="${GITHUB_REPOSITORY:-?} run ${GITHUB_RUN_ID:-?}/${GITHUB_RUN_ATTEMPT:-?} ${GITHUB_JOB:-?} on ${RUNNER_NAME:-$(hostname)}"
-  local start now said=0 i f ready pid worker
+  local start now said=0 i f ready pid worker ahead
   start=$(date +%s)
   worker="$(worker_pid)"
+  # A waiter says it waits, and at what rank, by a file it touches every round; one not touched for a minute is gone.
+  mark="$dir/$pool.waiting/$rank.$$.$(hostname)"   # global: the EXIT trap reads it after take returns
+  trap 'rm -f "$mark"' EXIT
   while :; do
-    for ((i = 1; i <= slots; i++)); do
+    touch "$mark"
+    find "$dir/$pool.waiting" -type f -mmin +1 -delete 2>/dev/null || true
+    ahead=0
+    for f in "$dir/$pool.waiting"/*; do
+      [ -e "$f" ] && [ "${f##*/}" \< "$rank" ] && ahead=1 && break
+    done
+    for ((i = 1; i <= slots && ahead == 0; i++)); do
       f="$dir/$pool-$i.lock"
       ready="$(mktemp "$dir/.taking.XXXXXX")"
       rm -f "$ready"
