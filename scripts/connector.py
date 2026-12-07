@@ -644,6 +644,18 @@ class Host:
     def set_settings(self, values: dict[str, str]) -> None:
         installer.set_settings(values)
 
+    def refresh_panel(self) -> bool:
+        """The secrets panel's key list again (scripts/refresh-secrets-status.py, as scripts/stack-init.py
+        refresh_panel runs it): only where the panel is set up and its files are this user's. False when it did
+        not run or failed."""
+        try:
+            if os.stat(os.path.join(self.root, "secrets-panel", "data", "internal-api.token")).st_uid != os.getuid():
+                return False
+        except OSError:
+            return False
+        rc, _ = self.run([sys.executable, os.path.join(self.root, "scripts", "refresh-secrets-status.py")], timeout=120)
+        return rc == 0
+
     def exists(self, path: str) -> bool:
         try:
             return os.path.getsize(path) > 0
@@ -1697,7 +1709,11 @@ class Connector:
                 raise Refused(400, "bad_request", "Give the Google account WhatsApp backs up to and your number, digits only with the country code")
             if not have.get("WHATSAPP_DECRYPTION_KEY"):
                 raise Refused(400, "needs_keys", "Add your backup's 64-digit key first", needs=["WHATSAPP_DECRYPTION_KEY"])
+            before = str(self.host.settings().get("WHATSAPP_NUMBERS", ""))
             self.host.set_settings({"WHATSAPP_BACKUP_EMAIL": email, "WHATSAPP_NUMBERS": numbers})
+            if wa_number_keys({"WHATSAPP_NUMBERS": numbers}) != wa_number_keys({"WHATSAPP_NUMBERS": before}):
+                # a phone added (or gone): its own key is listed in Settings ▸ Secrets now, not at the next apply
+                self.host.refresh_panel()
             return self._with_module(conn, lambda: self._set_login(
                 conn, state="open_url", url=EMBEDDED_SETUP, message="Sign in to the Google account WhatsApp backs up to"))
         if conn == "bot":
