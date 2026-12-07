@@ -407,6 +407,9 @@ jobs:
     name: setup
     needs: changes
     if: needs.changes.outputs.setup == 'true' && github.event_name != 'schedule'
+    permissions:
+      contents: read
+      pull-requests: read   # setup.yml's slot waits: a merged or closed pull request's run takes no slot
     uses: ./.github/workflows/setup.yml
     with:
       visual: ${{ needs.changes.outputs.visual }}

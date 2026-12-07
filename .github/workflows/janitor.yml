@@ -6,7 +6,7 @@ name: janitor
 
 on:
   schedule:
-    - cron: "23 */2 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -22,12 +22,35 @@ jobs:
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write          # cancel the runs of merged or closed pull requests
+      pull-requests: read
     steps:
       # The whole tree: a sparse checkout stays in the runner's workspace, which the next job of any workflow
       # reuses, and that job's checkout then lacked every other file (7 Dec, suslik-linux-10).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A merged or closed pull request's run still going holds runners and the box's slots for nothing:
+      # cancel-closed.yml cancels it when the pull request closes, but a run that started before that workflow
+      # existed, or one a re-run started later, slipped by (feat/interactive-install held the browsers slot for two
+      # hours after its merge, 7 Dec). Each is cancelled here, by its id.
+      - name: Cancel the runs of merged or closed pull requests
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for st in in_progress queued; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&status=$st&per_page=100" \
+              --jq '.workflow_runs[] | [.id, .head_branch] | @tsv'
+          done | sort -u | while IFS=$'\t' read -r id branch; do
+            open="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq length 2>/dev/null || echo 1)"
+            if [ "$open" = 0 ]; then
+              echo "cancel run $id: no open pull request has the branch $branch"
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null || echo "::warning::could not cancel run $id"
+            fi
+          done
       - name: scripts/ci-janitor.sh
         timeout-minutes: 25
         run: scripts/ci-janitor.sh

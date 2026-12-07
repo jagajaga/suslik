@@ -88,6 +88,8 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                                              "images": {"packages", "id-token", "attestations"}},
                        # contents: write only to publish and delete the run's `-e2e.` pre-release
                        "setup-e2e.yml": {"e2e": {"contents"}},
+                       # actions: write only to cancel the runs of merged or closed pull requests
+                       "janitor.yml": {"janitor": {"actions"}},
                        "setup-e2e-sweep.yml": {"sweep": {"contents"}},
                        "cla.yml": {"cla": {"contents", "pull-requests", "actions", "statuses"}},
                        # contents: write for the one regenerated file, actions: write to run test.yml on it
