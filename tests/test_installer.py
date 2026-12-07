@@ -63,6 +63,17 @@ def test_sizing_tiers():
     assert ins.sizing(8000, 5)["errors"] and ins.sizing(8000, 15)["warnings"] and not ins.sizing(8000, 15)["errors"]
 
 
+def test_a_full_disk_stops_a_first_install_but_not_a_run_again():
+    # a second run of the installer on a machine whose images already filled the disk changed nothing, yet was
+    # refused ("8 GB free: the images alone need about 8 GB"): the e2e install test's step 9 on a fuller CI disk
+    first, again = ins.sizing(8000, 8), ins.sizing(8000, 8, installed=True)
+    assert first["errors"] and not again["errors"]
+    assert again["warnings"] and "free at least 10 GB" in again["warnings"][0]
+    assert again["settings"] == first["settings"]
+    base = {"uid": 1000, "gid": 1000, "ram_mb": 8000, "disk_gb": 8.0, "docker": (27, 0, 0), "compose": (2, 29, 0)}
+    assert ins.check_machine(base)[0] and not ins.check_machine({**base, "installed": True})[0]
+
+
 def test_versions_and_requirements():
     assert ins.parse_version("Docker version 29.1.3, build x") == (29, 1, 3)
     assert ins.parse_version("v2.40") == (2, 40, 0) and ins.parse_version("none") == ()
