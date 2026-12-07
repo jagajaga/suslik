@@ -1580,3 +1580,51 @@ def test_a_box_that_never_takes_the_key_fails_the_check_after_a_while(tmp_path, 
     w.boot.run_from("certificate")
     b = w.setup.status(0)["result"]["backup"]
     assert b["state"] == "failed" and "did not accept this server's key" in b["message"]
+
+# -- automatic updates (scripts/auto_update.py), when the answers ask for them (the terminal setup) ------------
+
+def _update_release_root(tmp_path):
+    root = tmp_path / "release"
+    root.mkdir()
+    (root / "VERSION").write_text("1.0.0\n")
+    (root / "MANIFEST.sha256").write_text("")
+    return root
+
+
+def test_automatic_updates_are_turned_on_only_when_asked(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.root = str(_update_release_root(tmp_path))
+    sysd = tmp_path / "systemd"
+    sysd.mkdir()
+    w.boot.systemd_dir = str(sysd)
+    assert w.boot.auto_update({}) == "" and os.listdir(sysd) == []
+    assert w.boot.auto_update({"AUTO_UPDATE": "off"}) == "" and os.listdir(sysd) == []
+    assert w.boot.auto_update({"AUTO_UPDATE": "on", "OWNER_TZ": "UTC"}) == "on"
+    assert sorted(os.listdir(sysd)) == ["suslik-auto-update.service", "suslik-auto-update.timer"]
+    assert ["systemctl", "enable", "--now", "suslik-auto-update.timer"] in w.fake.calls
+
+
+def test_automatic_updates_never_fail_setup(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.step = "suslik"
+    sysd = tmp_path / "systemd"
+    sysd.mkdir()
+    w.boot.systemd_dir = str(sysd)
+    w.boot.root = str(tmp_path / "not-a-release")                   # a git checkout or a tree without a manifest
+    os.makedirs(w.boot.root)
+    assert w.boot.auto_update({"AUTO_UPDATE": "on"}) == "unavailable"
+    w.boot.root = str(_update_release_root(tmp_path))
+    w.fake.rules.append((lambda argv: argv[:2] == ["systemctl", "enable"], (1, "Failed")))
+    assert w.boot.auto_update({"AUTO_UPDATE": "on"}) == "unavailable"
+    log = (w.private / "logs" / "suslik.log").read_text()
+    assert "automatic updates: not turned on" in log
+
+
+def test_the_result_says_automatic_updates_are_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(sb.installer, "machine_facts", lambda: {"ram_mb": 8000})
+    w = World(tmp_path, cloud=ANSWERS)
+    real = sb._read_env
+    monkeypatch.setattr(sb, "_read_env", lambda p: {**real(p), "AUTO_UPDATE": "on"} if p.endswith("instance.env") else real(p))
+    monkeypatch.setattr(sb.Boot, "auto_update", lambda self, s: "on" if s.get("AUTO_UPDATE") == "on" else "")
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["result"]["auto_update"] == "on"

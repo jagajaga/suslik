@@ -162,6 +162,51 @@ does not run again. The setup log is `/var/log/cloud-init-output.log`, then `jou
 and what failed is in `/var/lib/suslik-setup/fail.message`. To use ssh, add your public key to
 `/root/.ssh/authorized_keys` from the console: key logins stay on.
 
+### Without the setup page: questions in the terminal
+
+On your own Linux server (Ubuntu 22.04/24.04 or Debian 12, a public IPv4 address or ports 80 and 443
+forwarded to it), the same setup runs from one command, with no page and no code:
+
+```
+curl -fsSL https://github.com/jagajaga/suslik/releases/latest/download/setup.sh | sudo sh
+```
+
+On a checkout of the repository that was never installed, `sudo ./install` asks the same questions
+(`./install --manual` keeps the installer's own questions, for an install reachable only from the machine).
+
+It gets Suslik onto the machine, then asks, each with a default that Enter takes:
+
+| Question | What it checks |
+|---|---|
+| How Suslik thinks: your Claude subscription (you sign in at the end), an Anthropic key or an OpenAI key | a key's shape, then the provider accepts it; a monthly limit in whole dollars (optional) |
+| Your name and time zone | the zone is detected; a city works ("Berlin") |
+| Your server's address | `https://<name>-<address>.sslip.io` by itself, or a domain of yours (checked in DNS until it points here). Behind a router: the public address, and exactly which ports to forward where |
+| ssh password logins | asked only when sshd still takes passwords and an ssh key is installed (root's or yours): yes writes the same keys-only sshd settings as a cloud server gets and checks sshd reads them |
+| Backups | an S3-compatible bucket (Hetzner Object Storage, DigitalOcean Spaces or another): Suslik writes, reads and deletes a test file in it before it goes on (`scripts/backup_dest.py`). Or none, with a warning |
+| More features (optional) | voice, Gmail and Calendar, flight search, chat imports: each skippable, added later in the apps (Settings ▸ Secrets) |
+| Memory import cap | dollars a day or a month for a key, a share of the week for the subscription |
+| Automatic updates | on by default: every night at 05:45 in your time zone, after the backup (`scripts/auto_update.py`, the `suslik-auto-update` timer) |
+
+After a summary and your yes, it installs Docker if needed and runs the same setup as the page
+(`scripts/setup_boot.py`): the HTTPS certificate, the install, the assistant, the first backup and its
+restore test, the Suslik server. It shows each step as it goes; a refused key or a failed step asks you
+what to do, in the terminal. With the Claude subscription it prints a sign-in link and asks for the code
+Claude shows. Then it checks the installation (`./install doctor`) and shows the end: a QR code to scan
+with your phone, the app links, your username, password and authenticator code (once), and the backup
+key, which you type three groups of back. Everything else is done from the apps.
+
+Closed the terminal by mistake? Setup goes on (`journalctl -u suslik-setup -f`); run the command again
+to follow it, or, once it is done, to see the end again (until an app pairs, 24 hours at most).
+
+Without a terminal (CI), the command takes a complete answers file, `/etc/suslik/answers.env`
+(`OWNER_NAME`, `OWNER_TZ`, `AI_PROVIDER` and its key, and any of the others: `SUSLIK_PUBLIC_NAME`,
+`BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` or `BACKUP=skip`,
+the feature keys, `MEMORY_IMPORT_CAP`, `AUTO_UPDATE=on`), asks nothing and prints the same end.
+
+Automatic updates later: `sudo python3 /opt/suslik/scripts/auto_update.py status` (or `enable`,
+`disable`). Each night it fetches the newest published release's `setup.sh` and runs its `update`
+(below); a backup still running is waited for; nothing happens when the server is up to date.
+
 ### Updating a server made by the setup page
 
 Such a server is the release tarball unpacked at `/opt/suslik` (no git), so `git pull` does not

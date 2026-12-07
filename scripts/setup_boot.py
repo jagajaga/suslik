@@ -98,6 +98,7 @@ signin_mod = _load("suslik_subscription_signin", "scripts/subscription_signin.py
 status_mod = _load("suslik_setup_status", "stack/setup/status.py")
 pins = _load("suslik_pins", "scripts/pins.py")
 backup_dest = _load("suslik_backup_dest", "scripts/backup_dest.py")
+auto_update_mod = _load("suslik_auto_update", "scripts/auto_update.py")
 images_lock = installer.images_lock
 SetupDir = status_mod.SetupDir
 run_signin = signin_mod.run_signin
@@ -394,7 +395,7 @@ class Boot:
                  prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
                  spawn=None, model_http=None, cloud_server: bool | None = None, s3=None, resolve=None,
-                 backup_key_dir: str = BACKUP_KEY_DIR):
+                 backup_key_dir: str = BACKUP_KEY_DIR, systemd_dir: str | None = None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -418,6 +419,7 @@ class Boot:
         self.model_http = model_http or installer.ai_models.real_http
         self.no_model: str = ""                       # why the key can use no model (the assistant step says it)
         self.spawn = spawn or _spawn
+        self.systemd_dir = systemd_dir or auto_update_mod.SYSTEMD
         self.prefetching: list[threading.Event] | None = None   # one per image being pulled ahead
         self.public_name = ""
         self.server_name = ""
@@ -937,13 +939,31 @@ class Boot:
             raise BootError("the Suslik server could not make a pairing code")
         have = {k for k, v in _read_env(os.path.join(self.root, "secrets.env")).items() if v}
         settings = _read_env(os.path.join(self.root, "config", "instance.env"))
-        self.setup.finish({
+        result = {
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
             "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
             "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have and k not in status_mod.BACKUP_KEYS],
             "backup": dict(self.backup or BACKUP_OFF),
-        })
+        }
+        updates = self.auto_update(settings)
+        if updates:
+            result["auto_update"] = updates
+        self.setup.finish(result)
+
+    def auto_update(self, settings: dict[str, str]) -> str:
+        """The nightly update timer (scripts/auto_update.py), when the answers asked for it (AUTO_UPDATE=on; the
+        terminal setup asks, the page does not): 'on', or 'unavailable' when this server cannot have it (a git
+        checkout) or it could not be installed. Never fails setup. '' when not asked for."""
+        if settings.get("AUTO_UPDATE") != "on":
+            return ""
+        try:
+            auto_update_mod.enable(self.root, settings.get("OWNER_TZ", ""), self.run, self.systemd_dir)
+        except (auto_update_mod.NotHere, RuntimeError, OSError) as e:
+            self._log(f"automatic updates: not turned on: {e}")
+            return "unavailable"
+        self._log("automatic updates: on")
+        return "on"
 
     # -- backups ------------------------------------------------------------------------------
 

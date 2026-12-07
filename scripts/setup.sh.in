@@ -4,7 +4,14 @@
 #
 #   sudo sh setup.sh <setup code from the setup page>
 #   printf '%s' "$CODE" | sudo sh setup.sh -
+#   sudo sh setup.sh              no setup page: asks its questions in this terminal (also as
+#                                 curl -fsSL <url>/setup.sh | sudo sh), and shows the result here
 #   sudo sh setup.sh update       a server set up from an older release: update it to this one
+#
+# Without a code it is the setup page in the terminal (scripts/setup_terminal.py): boot, fetch, the
+# questions, Docker, then the same hand-over as with the page; it follows setup to the end and shows the
+# QR code, the app links and the sign-in. With no terminal at all (CI) it needs a complete answers file
+# ($SUSLIK_ANSWERS_FILE, default /etc/suslik/answers.env) and asks nothing.
 #
 # It makes sure Docker is there, downloads suslik-@VERSION@.tar.gz from the project's GitHub release
 # (checked against a checksum baked into this file), unpacks it into /opt/suslik and hands over to
@@ -48,19 +55,27 @@ CLOUD_SERVER=${SUSLIK_CLOUD_SERVER:-}
 # apt waits for a first boot's own package runs (unattended-upgrades, cloud-init) instead of failing at once
 APT_WAIT='-o DPkg::Lock::Timeout=300'
 DRY=${SUSLIK_DRY_RUN:-}
-USAGE='usage: setup.sh <setup code from the setup page>'
+USAGE='usage: setup.sh [setup code from the setup page]   (no code: questions in this terminal)'
 
 umask 077
 export PATH="$PATH:/usr/sbin:/sbin"
 
 # -- the code ---------------------------------------------------------------------------------
 
-if [ "$#" -ne 1 ]; then
+if [ "$#" -gt 1 ]; then
   echo "$USAGE" >&2
   exit 2
 fi
 MODE=setup
-if [ "$1" = update ]; then
+TTY=
+if [ "$#" -eq 0 ]; then
+  MODE=terminal
+  CODE=
+  # The questions read the terminal, not stdin: with `curl … | sudo sh` stdin is this script.
+  if [ -z "${SUSLIK_NO_TTY:-}" ] && { : </dev/tty; } 2>/dev/null; then
+    TTY=/dev/tty
+  fi
+elif [ "$1" = update ]; then
   MODE=update
   CODE=
 elif [ "$1" = "-" ]; then
@@ -118,11 +133,28 @@ update_refuse() {
   exit 1
 }
 
+# terminal_py ARGS...: scripts/setup_terminal.py of the checkout, reading the terminal when there is one.
+terminal_py() {
+  if [ -n "$DRY" ]; then
+    printf 'would run: python3 %s %s\n' "$CHECKOUT/scripts/setup_terminal.py" "$*"
+    return 0
+  fi
+  if [ -n "$TTY" ]; then
+    SUSLIK_SSH_HARDEN=1 python3 "$CHECKOUT/scripts/setup_terminal.py" "$@" --state "$STATE" --answers "$ANSWERS" <"$TTY"
+  else
+    python3 "$CHECKOUT/scripts/setup_terminal.py" "$@" --state "$STATE" --answers "$ANSWERS" --no-input </dev/null
+  fi
+}
+
 # Setup again on a server whose setup finished would unpack this release over the running one and restart
 # nothing (a silent half-update): it stops here, before anything is touched, and says how to update.
-if [ "$MODE" = setup ] && finished; then
+if [ "$MODE" != update ] && finished; then
   installed=$(installed_version)
   if [ "$installed" = "$VERSION" ]; then
+    if [ "$MODE" = terminal ] && [ -f "$CHECKOUT/scripts/setup_terminal.py" ]; then
+      terminal_py "done"
+      exit 0
+    fi
     echo "This machine is already set up (Suslik v$VERSION); there is nothing to do."
     exit 0
   fi
@@ -131,6 +163,15 @@ if [ "$MODE" = setup ] && finished; then
     echo "  $UPDATE_COMMAND"
   } >&2
   exit 1
+fi
+
+# Without a code, while a setup runs here (it waits for a retry after a failure, too): follow it instead of
+# starting over, so that running the command again after a dropped connection comes back to it.
+if [ "$MODE" = terminal ] && [ -f "$CHECKOUT/scripts/setup_terminal.py" ] &&
+  systemctl is-active --quiet suslik-setup 2>/dev/null; then
+  echo "Setup is already running on this machine; following it."
+  terminal_py follow
+  exit $?
 fi
 
 # `update`: only a server made from a release, whose setup finished and nothing else is changing.
@@ -212,7 +253,11 @@ run_step() {
   ( set -e; "$@" ) >"$STEP_LOG" 2>&1
   rc=$?
   set -e
-  cat "$STEP_LOG"
+  if [ "$MODE" != terminal ]; then
+    cat "$STEP_LOG"
+  elif [ "$rc" -ne 0 ]; then
+    tail -n 20 "$STEP_LOG"
+  fi
   if [ "$rc" -ne 0 ]; then
     msg=$(head -n 1 "$STEP_MSG")
     [ -n "$msg" ] || msg="the $name step failed (see the log)"
@@ -254,8 +299,9 @@ step_boot() {
 }
 
 # -- a new cloud server's own defences ----------------------------------------------------------
-# Only on a server the setup page made for Suslik (SUSLIK_CLOUD_SERVER=1), never on a machine of the
-# owner's own, whose ssh and firewall are theirs. The way in without an ssh key is the provider's console
+# On a server the setup page made for Suslik (SUSLIK_CLOUD_SERVER=1). On a machine of the owner's own, whose ssh and
+# firewall are theirs, only harden_ssh, and only when they said yes with an ssh key installed (setup without a code:
+# scripts/setup_terminal.py ask_ssh). The way in without an ssh key is the provider's console
 # (docs/INSTALL.md, "Getting into a cloud server").
 
 # ssh: keys only. A provider may set a root password and allow password logins (Hetzner does for a server
@@ -270,7 +316,7 @@ harden_ssh() {
   fi
   install -m 0755 -d "$(dirname "$SSHD_DROPIN")"
   {
-    echo "# Suslik setup (setup.sh): this cloud server takes ssh keys only. Without a key, use the"
+    echo "# Suslik setup (setup.sh): this server takes ssh keys only. Without a key, use the"
     echo "# provider's console (Suslik's docs/INSTALL.md, \"Getting into a cloud server\")."
     echo "PasswordAuthentication no"
     echo "KbdInteractiveAuthentication no"
@@ -693,6 +739,54 @@ update() {
 if [ "$MODE" = update ]; then
   update
   exit 0
+fi
+
+# -- no setup page: the questions here --------------------------------------------------------
+
+
+# Without a terminal the answers file must already hold every answer (setup_terminal.py answers_complete
+# says the same, in more detail, once it runs).
+if [ "$MODE" = terminal ] && [ -z "$TTY" ]; then
+  if [ -z "$(answer OWNER_NAME)" ] || [ -z "$(answer AI_PROVIDER)" ]; then
+    {
+      echo "setup.sh: no terminal to ask in, and $ANSWERS has no answers."
+      echo "Run it in a terminal (ssh into the machine), give it the setup page's code, or write the answers file."
+    } >&2
+    exit 2
+  fi
+fi
+
+python_ok() {
+  command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null
+}
+
+step_python() {
+  if python_ok; then
+    return 0
+  fi
+  act apt-get update
+  act apt-get install -y python3
+}
+
+if [ "$MODE" = terminal ]; then
+  echo "Suslik setup $VERSION: getting it onto this machine..."
+  run_step boot step_boot
+  run_step fetch step_fetch
+  run_step boot step_python
+  if [ -n "$TTY" ]; then
+    terminal_py ask || exit $?
+  fi
+  # the owner said yes to ssh keys only (setup_terminal.py asks that only when a key is installed)
+  if [ "$(answer SSH_KEYS_ONLY)" = yes ]; then
+    run_step boot harden_ssh
+    echo "ssh: keys only (password logins off)"
+  fi
+  if ! docker_ok; then
+    echo "Installing Docker (about 2 minutes)..."
+  fi
+  run_step docker step_docker
+  terminal_py go
+  exit $?
 fi
 
 run_step boot step_boot

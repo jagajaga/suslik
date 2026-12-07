@@ -105,7 +105,7 @@ def progress(env):
 def test_bad_code_is_refused_before_anything_happens(env):
     r = run(env, "abc")
     assert r.returncode == 2
-    assert "usage: setup.sh <setup code from the setup page>" in r.stderr
+    assert "usage: setup.sh [setup code from the setup page]" in r.stderr
     assert not env.state.exists()
 
 
@@ -890,3 +890,88 @@ def test_the_boot_driver_learns_it_runs_on_a_cloud_server(env):
     handover = tpl[tpl.index("handover() {"):]
     assert '--setenv=SUSLIK_CLOUD_SERVER="$CLOUD_SERVER"' in handover
     assert "SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup" in handover
+
+# -- no setup code: the questions in the terminal (scripts/setup_terminal.py) ----------------------------------
+
+def test_without_a_code_and_without_a_terminal_it_needs_answers(env):
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"})
+    assert r.returncode == 2 and "no terminal to ask in" in r.stderr
+    assert not (env.state / "progress").exists()
+
+
+def test_without_a_code_it_fetches_asks_then_installs_docker_and_goes(env):
+    """The order: boot and fetch (the questions are in the release), the questions, Docker, then setup."""
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"}, stdin="")
+    assert r.returncode == 2                                                   # no answers yet: see above
+    (env.tmp / "answers.env").write_text("OWNER_NAME=Alex\nAI_PROVIDER=claude-subscription\nOWNER_TZ=UTC\n")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"})
+    assert r.returncode == 0, r.stderr
+    assert progress(env) == ["boot running", "boot done", "fetch running", "fetch done", "boot running", "boot done",
+                             "docker running", "docker done"]
+    go = [l for l in r.stdout.splitlines() if "setup_terminal.py" in l]
+    assert len(go) == 1 and go[0].endswith(f"go --state {env.state} --answers {env.tmp / 'answers.env'} --no-input") \
+        or "setup_terminal.py go" in go[0], r.stdout
+    assert "Paste this address" not in r.stdout                               # no page to paste into
+    assert not (env.state / "code.sha256").exists()                           # setup_terminal.py makes the code
+
+
+def test_without_a_code_the_step_logs_are_not_dumped(env):
+    (env.tmp / "answers.env").write_text("OWNER_NAME=Alex\nAI_PROVIDER=claude-subscription\nOWNER_TZ=UTC\n")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"})
+    assert "would run: apt-get" not in r.stdout and "Suslik setup 1.2.3: getting it onto this machine" in r.stdout
+
+
+def test_without_a_code_on_a_finished_machine_it_shows_the_done_screen(env):
+    env.state.mkdir(parents=True, exist_ok=True)
+    (env.state / "result.json").write_text("{}")
+    (env.tmp / "opt").mkdir(exist_ok=True)
+    (env.tmp / "opt" / "VERSION").write_text("1.2.3\n")
+    (env.tmp / "opt" / "scripts").mkdir()
+    (env.tmp / "opt" / "scripts" / "setup_terminal.py").write_text("")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"})
+    assert r.returncode == 0 and "setup_terminal.py done" in r.stdout, r.stdout + r.stderr
+
+
+def test_without_a_code_while_setup_runs_it_follows_it(env):
+    (env.tmp / "opt").mkdir(exist_ok=True)
+    (env.tmp / "opt" / "scripts").mkdir()
+    (env.tmp / "opt" / "scripts" / "setup_terminal.py").write_text("")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1", "ACTIVE_UNITS": "suslik-setup"})
+    assert r.returncode == 0 and "Setup is already running" in r.stdout and "setup_terminal.py follow" in r.stdout
+    assert not (env.state / "progress").exists()
+
+
+def test_two_arguments_are_refused(env):
+    r = run(env, CODE, "extra")
+    assert r.returncode == 2 and "usage" in r.stderr
+
+
+def test_without_a_code_ssh_keys_only_when_the_answers_say_so(env):
+    (env.tmp / "answers.env").write_text("OWNER_NAME=Alex\nAI_PROVIDER=claude-subscription\nOWNER_TZ=UTC\n")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1"})
+    assert r.returncode == 0 and "sshd_config" not in r.stdout and "ssh: keys only" not in r.stdout
+    (env.tmp / "answers.env").write_text("OWNER_NAME=Alex\nAI_PROVIDER=claude-subscription\nOWNER_TZ=UTC\nSSH_KEYS_ONLY=yes\n")
+    r = run(env, extra={"SUSLIK_NO_TTY": "1", "SUSLIK_SSHD_DROPIN": str(env.tmp / "sshd" / "00-suslik.conf")})
+    assert r.returncode == 0, r.stderr
+    assert "ssh: keys only (password logins off)" in r.stdout
+    # before Docker and the long install: a refusal stops setup before anything else changes
+    assert progress(env).index("docker running") > progress(env).index("fetch done")
+
+
+def test_harden_ssh_writes_keys_only_and_checks_sshd(env, tmp_path):
+    """The function itself (not dry): the drop-in, then `sshd -T` must show the settings, or the step fails."""
+    tpl = env.script.read_text()
+    dropin = tmp_path / "sshd" / "00-suslik.conf"
+    sshd = tmp_path / "bin" / "sshd"
+    sshd.write_text('#!/bin/sh\ncase "$1" in -t) exit 0 ;; -T) printf "%s\\n" "${SSHD_T:-passwordauthentication no}" ;; esac\n')
+    sshd.chmod(0o755)
+    body = tpl[tpl.index("harden_ssh() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    script = tmp_path / "h.sh"
+    script.write_text("set -eu\nDRY=\nSSHD_DROPIN=%s\nfail_with() { echo \"FAIL: $1\"; exit 1; }\n%s\nharden_ssh\n" % (dropin, body))
+    ok = "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin without-password"
+    r = subprocess.run(["sh", str(script)], env={**env.env, "SSHD_T": ok}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n" in dropin.read_text()
+    r = subprocess.run(["sh", str(script)], env={**env.env, "SSHD_T": "passwordauthentication yes"}, capture_output=True, text=True)
+    assert r.returncode == 1 and 'does not show "passwordauthentication no"' in r.stdout

@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Install, extend and check an installation. Run it as ./install from the checkout.
 
-    ./install                        ask a few questions, write the config, start the stack
-    ./install --answers FILE         the same without questions (CI, re-runs); see
-                                     config/install.answers.example.env
+    sudo ./install                   a fresh checkout: the guided setup, as on the setup page (questions here,
+                                     HTTPS address, install, the QR code to pair the apps; setup_terminal.py)
+    ./install --manual               the installer's own questions instead (a local install, no public address)
+    ./install                        an installed checkout: its questions again, the answers given are the defaults
+    ./install --answers FILE         no questions (CI, re-runs); see config/install.answers.example.env
     ./install check                  only test this machine (Docker, memory, disk, ports)
     ./install telegram-id            find your Telegram id: message the bot, the id is printed
     ./install module list            modules, whether each is on, and what it needs
@@ -1393,7 +1395,19 @@ class _Blank(dict):
         return ""
 
 
+def guided(args: list[str], first_run: bool, tty: bool) -> bool:
+    """Does `./install ARGS` start the guided setup (scripts/setup_terminal.py)? On a checkout that was never
+    installed, asked from a terminal, without --answers or --manual."""
+    return first_run and tty and "--answers" not in args and "--manual" not in args and "--no-start" not in args
+
+
 def cmd_install(args: list[str]) -> int:
+    if guided(args, not os.path.exists(INSTANCE_ENV), sys.stdin.isatty()):
+        if os.getuid() != 0:
+            raise Stop("the guided setup gets this server an HTTPS address and installs system services: run it as "
+                       "root, `sudo ./install`. (`./install --manual` asks the installer's own questions instead, "
+                       "for an install reachable only from this machine.)")
+        os.execv(sys.executable, [sys.executable, os.path.join(ROOT, "scripts", "setup_terminal.py"), "run"])
     answers = None
     if "--answers" in args:
         path = args[args.index("--answers") + 1]
