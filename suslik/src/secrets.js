@@ -63,8 +63,16 @@ export const OPS = {
   // key reaches the host. `asked`: what the notification says while the change waits. No sentence says the key was shown.
   'backup.key.export': { connector: true, backupKey: true, say: () => 'The backup key was requested', asked: 'The backup key was requested' },
   'backup.key.confirm': { connector: true, backupKey: true, say: () => 'The backup key was confirmed', asked: 'Backup key confirmation was requested' },
+  // Where backups go (connect.js destInstruction): the secret key beside the signed request, its sha256 inside
+  'backup.destination': { connector: true, say: () => 'Where backups go was changed', asked: 'A change of where backups go was requested' },
   'selfadmin.unlock': { say: () => 'Self-administration was unlocked' },
 };
+
+/** backup.destination's instruction head: the first 12 hex of sha256 over the signed endpoint, bucket, access key id and
+ * secret key hash (connect.js destInstruction; selfadmin/connectapi.py dest_head computes the same). */
+export function destHead (endpoint, bucket, accessKey, secretHash) {
+  return crypto.createHash('sha256').update([endpoint, bucket, accessKey, secretHash].join('\n'), 'utf8').digest('hex').slice(0, 12);
+}
 
 /** All that an error about the backup key may say, by the connector's code: nothing of its text, which could hold the key. */
 const KEY_ERRORS = {
@@ -335,7 +343,8 @@ export class Secrets {
   async settle (id, out, instruction, { op, args, secret }) {
     if (!out.ok) return out;
     const want = OPS[op].backupKey ? { op }
-      : { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
+      : op === 'backup.destination' ? { op, destHead: destHead(String(args.endpoint), String(args.bucket), String(args.accessKey), String(args.secretHash)) }
+        : { op, id: String(args.id), ...(op === 'connector.delete' ? { data: args.data } : { digestHead: String(args.digest).slice(0, 12) }) };
     const got = instruction && typeof instruction === 'object' ? instruction : {};
     if (Object.keys(want).some((k) => got[k] !== want[k]) || Object.keys(got).some((k) => !(k in want))) {
       this.log(`secrets: ${op} ${id} refused (the panel's instruction is not the signed change)`);
@@ -399,7 +408,7 @@ export class Secrets {
     // A pasted token (connector.approve) comes beside the signed payload, never in it and never to the host: the payload
     // holds only its sha256 (`secretHash`), which this server checks before it keeps the token in memory.
     let secret = '';
-    if (b.secret !== undefined && (!['connector.approve', 'backup.key.confirm'].includes(p.op) || typeof b.secret !== 'string' || !b.secret || b.secret.length > MAX_SECRET)) throw new SecretsError(400, 'bad_request', 'bad request');
+    if (b.secret !== undefined && (!['connector.approve', 'backup.key.confirm', 'backup.destination'].includes(p.op) || typeof b.secret !== 'string' || !b.secret || b.secret.length > MAX_SECRET)) throw new SecretsError(400, 'bad_request', 'bad request');
     if (op.connector && !this.applyConnector) throw new SecretsError(501, 'not_enabled', 'Connectors are not set up on this server');
     if (p.op === 'connector.approve') {
       if (Object.hasOwn(p.args, 'secret')) throw new SecretsError(400, 'bad_request', 'The token goes beside the signed request (secret), not inside it');
@@ -410,6 +419,15 @@ export class Secrets {
           throw new SecretsError(400, 'bad_secret', 'The token is not the one you confirmed; nothing was changed');
         }
       }
+    }
+    if (p.op === 'backup.destination') {
+      // the secret key comes beside the signed request, never in it: the request holds its sha256, checked here
+      if (Object.hasOwn(p.args, 'secret') || Object.hasOwn(p.args, 'secretKey')) throw new SecretsError(400, 'bad_request', 'The secret key goes beside the signed request (secret), not inside it');
+      if (typeof b.secret !== 'string' || !/^[a-f0-9]{64}$/.test(String(p.args.secretHash)) ||
+          crypto.createHash('sha256').update(b.secret, 'utf8').digest('hex') !== p.args.secretHash) {
+        throw new SecretsError(400, 'bad_secret', 'The secret key is not the one you confirmed; nothing was changed');
+      }
+      secret = b.secret;
     }
     if (op.backupKey) {
       if (Object.keys(p.args).length) throw new SecretsError(400, 'bad_request', 'The backup key\'s changes have no arguments');

@@ -10,6 +10,46 @@ your own is rclone's part and is not exercised by the test.
 
 ## Setup
 
+**From the setup page.** Backups are set up with the server, with nothing to copy on the cloud paths:
+
+- **Hetzner** (the default there): the page makes a 1 TB Storage Box (`bx11`) in the same account with the cloud
+  token (`api.hetzner.com`), in Falkenstein or Helsinki, whichever is nearer the server. The new server makes its own
+  ed25519 key at its first step and shows only the public half in its setup status; the page puts that key in the box
+  (with a long random password the page makes and sends only to Hetzner, never to the server). Once the box is active
+  the page gives the server its address and user; the server reaches it over sftp (port 23) with its own key.
+- **DigitalOcean** (the default there): the page makes a Spaces access key with the cloud token, gives its two halves
+  to the server only, and the server makes a private bucket with it in the droplet's region (or the nearest one).
+- **Any S3-compatible bucket** (any path; Hetzner Object Storage, DigitalOcean Spaces, Amazon S3, Backblaze B2,
+  Cloudflare R2 and others): an address, a bucket or none, an access key and a secret key, which go only to the new
+  server (the gate's feature keys `BACKUP_S3_*`), never to the cloud provider.
+- **No backups**, with a warning; never chosen for the person.
+
+The server (`scripts/backup_dest.py`) then:
+
+1. checks the place from itself before the install: for a bucket, makes it when none is named
+   (`suslik-backup-<10 random>`, private) and refuses one that already holds another backup (`restic/config`); for
+   either, writes, reads back and deletes a test object and sees it gone (a new Storage Box is retried for up to
+   15 minutes while its name starts to resolve);
+2. writes the rclone remote (`suslik-s3`, or `suslik-box` over sftp with the key inline) in
+   `DATA_DIR/backups/config/rclone.conf` (mode 600) and `destination.json` beside it (what the apps show), sets
+   `BACKUP_REMOTE` (`suslik-s3:<bucket>` or `suslik-box:suslik`) and switches the module on;
+3. puts the encrypted media store (photos and files from Telegram, WhatsApp and Gmail) in the same place under
+   `media/`: its remote in `DATA_DIR/media/config/rclone.conf` and `MEDIA_STORE_REMOTE`, which
+   `scripts/stack-init.py` uses when it makes the store's `[mediacrypt]` remote (when an import is first turned on);
+4. after the assistant is up, creates the repository and runs the first backup with its restore test (the nightly job
+   once), and the done screen says "Backups: on, to <place>" and how the first backup went, or why it is off.
+
+A bucket that fails the check, or none, never stops setup: backups stay off and the page says so. **Without a bucket**
+the media store, once an import is on, is kept on the server's own disk (encrypted), which a long chat history can fill;
+the page's "No backups" choice and the done screen say so.
+
+**Change where backups go** in the apps (Settings ▸ Backups): the same fields and the same check, as the signed change
+`backup.destination` (suslik/docs/API.md). The repository in the new place is made with the same backup key, and a full
+first run starts there; backups already made stay where they were. The media store moves with it only while it holds
+nothing yet: files already stored stay where they are, because the links in notes point there (the answer says so).
+
+**By hand:**
+
 ```
 ./install module login backup      # rclone's own setup: create a remote for a PRIVATE bucket or folder
 # config/instance.env:  BACKUP_REMOTE=<remote>:<bucket>      (optional second copy: BACKUP_MIRROR=<remote>:<path>)

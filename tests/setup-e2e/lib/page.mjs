@@ -309,6 +309,14 @@ async function shownAddress(page) {
   return ((await el.textContent()) ?? '').trim();
 }
 
+// Where backups go: `a.backups` names the page's choice (storagebox, spaces, s3, none). A run says none unless it asks
+// for one: the Hetzner default makes a Storage Box, which Hetzner bills by the month. A page without the choice (an
+// older release, the fake page) is left as it is.
+async function chooseBackups(page, a) {
+  const choice = tid(page, `backup-choice-${a.backups ?? 'none'}`);
+  if (await choice.count()) await choice.click();
+}
+
 // `shot(label)` (lib/shots.mjs) is called at each form, once it is filled in.
 const noShot = async () => {};
 
@@ -326,6 +334,7 @@ export async function driveCloud(page, a, secrets, {shot = noShot, log} = {}) {
   await tid(page, 'cloud-region').waitFor({state: 'visible', timeout: 60_000});
   // the run's location (its servers rotate between locations, see bin/run.mjs ROTATION)
   if (a.region) await setField(page, 'cloud-region', a.region, secrets);
+  await chooseBackups(page, a);
   await shot('cloud-ready');
   await tid(page, 'cloud-create').click();
   const shown = await shownAddress(page);
@@ -339,6 +348,7 @@ export async function driveLinux(page, a, secrets, {runCommand, shot = noShot} =
   await gateReady(page);
   await tid(page, 'path-linux').click();
   await fillYou(page, a, secrets, {cloud: false});
+  await chooseBackups(page, a);
   await shot('ai-and-you');
   await tid(page, 'linux-continue').click();
   await tid(page, 'linux-command').waitFor({state: 'visible'});

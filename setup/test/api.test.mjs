@@ -92,3 +92,32 @@ test('page code cannot hand the gate a response through the api', () => {
   assert.equal(api.netError, undefined);
   assert.ok(!/['"](?:response|netError)['"]/.test(readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')));
 });
+
+test('backups: the Storage Box and Spaces key actions, and their notes', () => {
+  const gate = fakeGate();
+  const api = createApi(gate);
+  api.setSecret('boxPassword', 'Abcdefghij1-Abcdefghij1-');
+  api.setAnswer('backupSshKey', 'ssh-ed25519 AAAA root@x');
+  api.setSecret('BACKUP_KIND', 'storagebox');
+  api.setSecret('BACKUP_SFTP_HOST', 'u123456.your-storagebox.de');
+  api.setSecret('BACKUP_SFTP_USER', 'u123456');
+  api.createStorageBox({ name: 'suslik-ab12-backups', place: 'fsn1', extra: 1 });
+  api.getStorageBox(4242);
+  api.getStorageBox();
+  api.deleteStorageBox(4242);
+  api.createSpacesKey('suslik-ab12-backups');
+  api.deleteSpacesKey();
+  assert.deepEqual(gate.sent.slice(5), [
+    { kind: 'createStorageBox', name: 'suslik-ab12-backups', place: 'fsn1' },
+    { kind: 'getStorageBox', id: '4242' },
+    { kind: 'getStorageBox', id: '' },
+    { kind: 'deleteStorageBox', id: '4242' },
+    { kind: 'createSpacesKey', name: 'suslik-ab12-backups' },
+    { kind: 'deleteSpacesKey' },
+  ]);
+  const heard = [];
+  api.on('storageBox', (n) => heard.push(n));
+  gate.emit({ kind: 'storageBox', op: 'get', status: 200, body: '{}' });
+  gate.emit({ kind: 'spacesKey', op: 'create', status: 201, body: '{}' });
+  assert.deepEqual(heard, [{ kind: 'storageBox', op: 'get', status: 200, body: '{}' }]);
+});

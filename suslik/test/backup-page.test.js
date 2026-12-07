@@ -65,6 +65,10 @@ function fakeConnector ({ exportError = null } = {}) {
       const ok = Object.keys(typed).length === 3 && Object.entries(typed).every(([n, g]) => GROUPS[Number(n) - 1] === g);
       return ok ? json(200, { confirmed: true, at: 1764900000 }) : json(400, { error: 'Those groups don\'t match the backup key.', code: 'wrong_group' });
     }
+    if (p === '/v1/backup/destination') {
+      if (body.accessKey === 'WRONGACCESS') return json(422, { error: 'The storage did not accept these keys (InvalidAccessKeyId).', code: 'refused' });
+      return json(200, { ok: true, message: `Backups now go to Hetzner Object Storage, bucket ${body.bucket || 'suslik-backup-abcdefghij'}. The first backup there has started.` });
+    }
     if (p === '/v1/backup/now') {
       if (running) return json(409, { error: 'A backup is running now.', code: 'running' });
       if (lastStart) return json(429, { error: 'A backup was started less than an hour ago.', code: 'too_soon', retryAfterSec: 1800 });
@@ -98,7 +102,7 @@ async function setup (opts = {}) {
   const app = buildServer({ config, auth, bridge, store, secrets, connect, requestLog: (line) => logs.push(line) });
   let code = step() - 2;         // three uses, each its own code within the accepted window
   const login = async (deviceName) => {
-    code += 1;          // each sign-in spends its own authenticator code
+    code = Math.max(code + 1, step() - 1);   // each sign-in spends its own code, never one the clock left behind (a slow CI)
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, code), deviceName } });
     assert.equal(r.statusCode, 200, r.body);
     const token = r.json().token;
@@ -108,7 +112,7 @@ async function setup (opts = {}) {
   const laptop = await login('MacBook');
   const call = (method, u, payload, who = phone, headers = {}) => app.inject({ method, url: u, headers: { authorization: who.authorization, ...headers }, ...(payload !== undefined ? { payload } : {}) });
   const key = new DeviceKey();
-  code += 1;
+  code = Math.max(code + 1, step() - 1);
   const enrol = await call('POST', '/api/v1/secrets/changes', changeFor(phone, key, 'device.enroll', { name: 'Pixel 9', code: totpAt(SECRET, code) }).body);
   assert.equal(enrol.json().ok, true, enrol.body);
   return { app, phone, laptop, key, fake, notes, logs, call, dir, secrets, db };
@@ -249,4 +253,90 @@ test('the summary passes the page\'s fields and drops what is not in the shape',
   assert.equal(old.canBackUpNow, false);
   assert.equal(old.canConfirmKey, false);
   assert.deepEqual(old.last, { at: 5, ok: true, result: 'ok' });
+});
+
+
+// Change where backups go: the signed change backup.destination, the secret key beside the payload and its hash inside
+const DEST_SECRET = 'invented/secret+0123456789abcdef';
+const destArgs = (over = {}) => ({ endpoint: 'fsn1.your-objectstorage.com', bucket: '', accessKey: 'INVENTEDACCESS01',
+  secretHash: crypto.createHash('sha256').update(DEST_SECRET, 'utf8').digest('hex'), ...over });
+
+test('a new place for backups: the secret key goes to the connector only, beside the signed payload', async () => {
+  const t = await setup();
+  const c = changeFor(t.phone, t.key, 'backup.destination', destArgs(), DEST_SECRET);
+  assert.ok(!c.body.payload.includes(DEST_SECRET), 'never inside what is signed');
+  const r = await t.call('POST', '/api/v1/secrets/changes', c.body);
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().ok, true, r.body);
+  assert.match(r.json().message, /^Backups now go to Hetzner Object Storage, bucket suslik-backup-abcdefghij/);
+  const sent = t.fake.calls.filter((x) => x.p === '/v1/backup/destination').map((x) => x.body);
+  assert.deepEqual(sent, [{ endpoint: 'fsn1.your-objectstorage.com', bucket: '', accessKey: 'INVENTEDACCESS01', secretKey: DEST_SECRET }]);
+  assert.ok(!everywhere(t).includes(DEST_SECRET), 'not in a notification, log line or the panel\'s results file');
+  assert.ok(t.notes.some((n) => n.title === '🔐 Where backups go was changed'), JSON.stringify(t.notes));
+  const again = await t.call('GET', `/api/v1/secrets/changes/${c.id}`, undefined, t.laptop);
+  assert.ok(!again.body.includes(DEST_SECRET));
+});
+
+test('a new place: the storage\'s refusal comes back as the connector\'s code and words', async () => {
+  const t = await setup();
+  const c = changeFor(t.phone, t.key, 'backup.destination', destArgs({ accessKey: 'WRONGACCESS' }), DEST_SECRET);
+  const r = await t.call('POST', '/api/v1/secrets/changes', c.body);
+  assert.equal(r.json().ok, false, r.body);
+  assert.equal(r.json().code, 'refused');
+  assert.match(r.json().message, /did not accept these keys/);
+  assert.ok(!r.body.includes(DEST_SECRET));
+});
+
+test('a new place: a secret that is not the signed hash, inside the payload, or a bad value changes nothing', async () => {
+  const t = await setup();
+  const cases = [
+    [changeFor(t.phone, t.key, 'backup.destination', destArgs(), 'another-secret-12345').body, 400, 'bad_secret'],
+    [changeFor(t.phone, t.key, 'backup.destination', { ...destArgs(), secret: DEST_SECRET }, DEST_SECRET).body, 400, 'bad_request'],
+    [changeFor(t.phone, t.key, 'backup.destination', destArgs()).body, 400, 'bad_secret'],
+  ];
+  for (const [body, status, code] of cases) {
+    const r = await t.call('POST', '/api/v1/secrets/changes', body);
+    assert.equal(r.statusCode, status, r.body);
+    assert.equal(r.json().code, code, r.body);
+  }
+  for (const over of [{ endpoint: 'https://fsn1.your-objectstorage.com' }, { bucket: 'Bad_Bucket' }, { accessKey: 'has space' }]) {
+    const r = await t.call('POST', '/api/v1/secrets/changes', changeFor(t.phone, t.key, 'backup.destination', destArgs(over), DEST_SECRET).body);
+    assert.equal(r.json().ok, false, r.body);
+  }
+  assert.equal(t.fake.calls.filter((x) => x.p === '/v1/backup/destination').length, 0);
+});
+
+test('the summary passes where backups go, and only in its shape', () => {
+  const base = { keyExported: false, offServer: true, last: null, verified: null, problem: null, vaultKey: {} };
+  const shape = (destination, can) => shapeOverview({ backup: { ...base, destination, canChangeDestination: can } }).backup;
+  assert.deepEqual(shape({ kind: 's3', provider: 'hetzner', host: 'fsn1.your-objectstorage.com', bucket: 'b-1', extra: 1 }, true),
+    { ...shape(null, true), destination: { kind: 's3', provider: 'hetzner', host: 'fsn1.your-objectstorage.com', bucket: 'b-1' } });
+  assert.equal(shape({ kind: 's3', provider: 'mars', host: 'h.example.com', bucket: 'b-1' }).destination.provider, 'other');
+  assert.deepEqual(shape({ kind: 'disk', path: '/srv' }).destination, { kind: 'disk' });
+  for (const bad of [{ kind: 's3', host: 'https://x.example.com', bucket: 'b-1' }, { kind: 's3', host: 'h.example.com', bucket: 'B' }, 'x', { kind: 'cloud' }]) {
+    assert.equal(shape(bad).destination, null, JSON.stringify(bad));
+  }
+  assert.equal(shape(null, 'yes').canChangeDestination, false);
+  assert.equal(shapeOverview({ backup: base }).backup.canChangeDestination, false, 'an older connector: no button');
+});
+
+test('the gateway and the host name a signed place by the same head', async () => {
+  const { destInstruction } = await import('../src/connect.js');
+  // selfadmin/connectapi.py dest_instruction gives the same for these invented values (tests/test_backup_page.py)
+  assert.deepEqual(destInstruction(destArgs()), { op: 'backup.destination', destHead: 'b42d5a0711a0' });
+});
+
+test('the summary passes a storage box as kind and host only', () => {
+  const base = { keyExported: false, offServer: true, last: null, verified: null, problem: null, vaultKey: {} };
+  const shape = (destination) => shapeOverview({ backup: { ...base, destination } }).backup.destination;
+  assert.deepEqual(shape({ kind: 'storagebox', host: 'u123456.your-storagebox.de', user: 'u123456' }), { kind: 'storagebox', host: 'u123456.your-storagebox.de' });
+  assert.equal(shape({ kind: 'storagebox', host: 'not a host' }), null);
+});
+
+test('a place made by hand passes its label only', () => {
+  const base = { keyExported: false, offServer: true, last: null, verified: null, problem: null, vaultKey: {} };
+  const shape = (destination) => shapeOverview({ backup: { ...base, destination } }).backup.destination;
+  assert.deepEqual(shape({ kind: 'remote', label: 'Dropbox', token: 'x' }), { kind: 'remote', label: 'Dropbox' });
+  assert.deepEqual(shape({ kind: 'remote', label: '  ' }), { kind: 'remote' });
+  assert.equal(shape({ kind: 'remote', label: 'x'.repeat(200) }).label.length, 80);
 });

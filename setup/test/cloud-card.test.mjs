@@ -161,7 +161,8 @@ test('Create rebuilds the gate: provider, the checked token, the setup code, the
   t.root.find('cloud-create').fire('click');
   assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'C'.repeat(52)],
     ['setAnswer', 'namePrefix', 'k7m2qx'],
-    ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers'], ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
+    ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers', { provider: 'hetzner', region: 'nbg9', name: 'suslik-ab12' }],
+    ['create', { region: 'nbg9', size: 'm4', name: 'suslik-ab12' }]]);
   // the record keeps the prefix the cloud-init carries, for a reload to poll the same name
   assert.equal(t.record().namePrefix, 'k7m2qx');
 });
@@ -337,7 +338,8 @@ test('Try again deletes the server, then creates a new one with the same choices
   assert.equal(t.timers.length, 1);
   t.timers.shift().f();
   assert.deepEqual(t.calls.slice(at), [['reset'], ['chooseCloud', 'hetzner'], ['setSecret', 'setupCode', 'D'.repeat(52)],
-    ['setAnswer', 'namePrefix', 'zz23ab'], ['setSecret', 'cloudToken', 'hz-token'], ['sendAnswers'],
+    ['setAnswer', 'namePrefix', 'zz23ab'], ['setSecret', 'cloudToken', 'hz-token'],
+    ['sendAnswers', { provider: 'hetzner', region: 'nbg9', name: 'suslik-cd34' }],
     ['create', { region: 'nbg9', size: 'm4', name: 'suslik-cd34' }]]);
   assert.equal(t.record().serverName, 'suslik-cd34');
   assert.equal(t.record().serverId, null);

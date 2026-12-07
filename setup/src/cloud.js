@@ -397,6 +397,7 @@ export function renderCloud(deps) {
       value: region,
       onChange: (v) => {
         region = v;
+        if (deps.onRegion) deps.onRegion(region);
         size = defaultSize(catalog.sizes, region) ?? '';
         const select = body.querySelector('select[data-testid="cloud-size"]');
         setOptions(select, sizesIn(catalog.sizes, region), size);
@@ -414,6 +415,7 @@ export function renderCloud(deps) {
       regionSelect,
       sizeSelect,
       para('4 GB recommended: the memory graph runs a local model that needs about 2 GB. 2 GB is the minimum.', 'note'),
+      deps.backupStep ? deps.backupStep(provider, region) : null,
       para('Create makes the server and installs Suslik on it. It is billed by ' + providerName(provider) + ' from now until you delete it.', 'note'),
       deps.aiStep ? deps.aiStep() : null,
       gated.create = button('Create', create, { testid: 'cloud-create', disabled: !released || !answersReady() }),
@@ -435,7 +437,7 @@ export function renderCloud(deps) {
     phase = cloudNext(phase, 'create');
     // Only the create's own refusal means nothing was sent: an answer the gate refuses does not
     // always block the create, so the answers go first, outside the attempt.
-    if (api.sendAnswers) api.sendAnswers();
+    if (api.sendAnswers) api.sendAnswers({ provider, region, name: record.serverName });
     const refused = attempt(() => api.create({ region, size, name: record.serverName }));
     if (refused === 'create already sent') {
       lost(0);
@@ -459,6 +461,7 @@ export function renderCloud(deps) {
       para('Create an Ubuntu 24.04 server with at least 2 GB of memory (4 GB recommended: the memory graph runs a local model that needs about 2 GB) at any provider. In its create-server form, paste this as cloud-init (also called user data):'),
     ];
     if (cloudInit === '') {
+      if (deps.backupStep) parts2.push(deps.backupStep(null, ''));
       if (deps.aiStep) parts2.push(deps.aiStep());
       parts2.push(gated.show = button('Show the cloud-init', () => {
         if (!answersReady()) return;
@@ -486,8 +489,11 @@ export function renderCloud(deps) {
   // The controls that wait for the answers. Answer changes update them in place: redrawing the
   // card would move the answers' own inputs and take the focus from the one being typed in.
   let gated = {};
+  const ANSWERS_HINT = 'Fill in the questions first; this unlocks when they are answered.';
+  const hintText = () => (deps.answersWhy ? deps.answersWhy() : null) ?? ANSWERS_HINT;
   function answersHint() {
-    const hint = para('Fill in the questions first; this unlocks when they are answered.');
+    const hint = para(hintText());
+    hint.setAttribute('data-testid', 'cloud-answers-hint');
     hint.hidden = answersReady();
     return hint;
   }
@@ -495,7 +501,10 @@ export function renderCloud(deps) {
     const ok = answersReady();
     if (gated.create) gated.create.disabled = !released || !ok;
     if (gated.show) gated.show.disabled = !ok;
-    if (gated.hint) gated.hint.hidden = ok;
+    if (gated.hint) {
+      gated.hint.hidden = ok;
+      gated.hint.textContent = hintText();
+    }
   }
 
   function draw() {

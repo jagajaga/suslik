@@ -174,6 +174,10 @@ export function shapeOverview (st) {
       keyProblem: KEY_PROBLEMS.has(b.keyProblem) ? b.keyProblem : null,
       keyConfirmed: b.keyConfirmed === true,
       keyConfirmedAt: b.keyConfirmed === true ? intOrNull(b.keyConfirmedAt) : null,
+      // where backups go (scripts/backup_dest.py describe) and whether the apps may change it; an older connector says
+      // neither: no row and no button
+      destination: shapeDestination(b.destination),
+      canChangeDestination: b.canChangeDestination === true,
     };
   }
   return out;
@@ -186,6 +190,22 @@ const LAST_RESULTS = new Set(['ok', 'partial', 'failed']);
 const MIRROR_STATES = new Set(['ok', 'new', 'refused', 'unchecked']);
 const KEY_PROBLEMS = new Set(['no_key', 'unreadable', 'not_text']);
 const intOrNull = (v) => (Number.isInteger(v) ? v : null);
+const DEST_PROVIDERS = new Set(['hetzner', 'digitalocean', 'aws', 'other']);
+const DEST_HOST = /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const DEST_BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
+/** BackupSummary.destination: null (none), {kind: disk|remote}, {kind: storagebox, host} or {kind: s3, provider, host, bucket}. */
+function shapeDestination (d) {
+  if (!d || typeof d !== 'object') return null;
+  // where backups go, not a description's kind: the places of scripts/backup_dest.py describe()
+  const place = d.kind;
+  if (place === 'disk') return { kind: place };
+  // a place made by hand: what the server could tell of it ("Dropbox", "An SFTP server (host)"), if anything
+  if (place === 'remote') return typeof d.label === 'string' && d.label.trim() ? { kind: place, label: text(d.label.trim(), 80) } : { kind: place };
+  if (place === 'storagebox') return DEST_HOST.test(String(d.host)) ? { kind: 'storagebox', host: d.host } : null;
+  if (place !== 's3' || !DEST_HOST.test(String(d.host)) || !DEST_BUCKET.test(String(d.bucket))) return null;
+  return { kind: 's3', provider: DEST_PROVIDERS.has(d.provider) ? d.provider : 'other', host: d.host, bucket: d.bucket };
+}
 
 const plainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 

@@ -28,6 +28,14 @@ inductive Op
   | signinCode
   | retry
   | keys
+  /-- Backups (`Gate.Backup`): a Hetzner Storage Box, made, read, looked up by name, deleted. -/
+  | createBox
+  | getBox
+  | findBox
+  | deleteBox
+  /-- Backups: a DigitalOcean Spaces access key, made and deleted. -/
+  | createSpacesKey
+  | deleteSpacesKey
   deriving DecidableEq
 
 /-- A server as the gate knows it. `id`: decimal digits only (the provider's id), empty for a

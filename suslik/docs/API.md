@@ -774,6 +774,7 @@ keep polling `GET /api/v1/secrets/changes/:id` (every 1–2 s, up to ~3 min) unt
 | `addon.rollback` | `{ id: <add-on id>, digest }` | yes | puts one of the owner's add-ons back to the version before its last approved update; `digest` is that version's (`Connector.addon.previous.digest`), a different one is 409 `stale`; 409 `no_previous` when there is none. A key sealed for the newer version is dropped when the older one reaches other hosts. The notes it wrote stay |
 | `backup.key.export` | `{}` | yes | the backup key (Settings ▸ Backups), once for this signed id: the answer's `key` (see below) |
 | `backup.key.confirm` | `{}` and, **beside the signed payload**, `secret`: the groups the owner typed back as JSON text, `{"2": "abcdefgh", "5": "…", "8": "…"}` (1-based group numbers, three of them, or all when the key has fewer) | yes | records that the owner has the key; `ok: false`, `code: "wrong_group"` when a group is wrong |
+| `backup.destination` | `{ endpoint, bucket, accessKey, secretHash }` (endpoint: a bare host such as `fsn1.your-objectstorage.com`; bucket: a name, or `""` for the server to make `suslik-backup-<10 random>`; secretHash: the sha256 hex of the secret key) and, **beside the signed payload**, `secret`: the secret key | yes | Change where backups go (Settings ▸ Backups). The server checks the bucket from itself first (makes it when none is named; refuses one that already holds another backup; writes, reads back and deletes a test object) and only then writes the remote, switches the backup module on when it was off, makes the repository with the same backup key and starts a full first run there; backups already made stay where they were. `ok: false` with `code`: `bad_endpoint`, `bad_bucket`, `bad_keys`, `bad_secret` (not the hash's), `refused` (the storage refused the keys), `no_bucket`, `unreachable`, `check_failed`, `other_backup`, `running` (a backup runs now), `not_enabled`; show `message` |
 | `selfadmin.lock` | `{}` | **no** | refuse every request until unlocked |
 | `selfadmin.unlock` | `{}` | yes | unlock (refused after 5 wrong codes: only the server's shell can) |
 
@@ -1252,7 +1253,13 @@ BackupSummary = { keyExported: bool, offServer: bool,   // keyExported: always f
   running: { since: epoch | null } | null,      // a backup or its restore test is under way
   canBackUpNow: bool, backUpNowAfter: epoch | null,   // POST /api/v1/connect/backup/now; one start an hour
   canConfirmKey: bool, keyProblem: null | "no_key" | "unreadable" | "not_text",
-  keyConfirmed: bool, keyConfirmedAt: epoch | null }   // confirmed for the key in use now; a new key resets it
+  keyConfirmed: bool, keyConfirmedAt: epoch | null,   // confirmed for the key in use now; a new key resets it
+  destination: null | { kind: "disk" } | { kind: "remote", label? }   // "Where backups go": null nowhere (backups off), disk: this server's own disk;
+             // a hand-made rclone remote is described from its section (never a key): S3 -> s3, a Storage Box -> storagebox,
+             // others -> remote with a label ("Dropbox", "An SFTP server (host)"), or no label when nothing is known
+             | { kind: "s3", provider: "hetzner" | "digitalocean" | "aws" | "other", host, bucket }    // remote: set up by hand
+             | { kind: "storagebox", host },                // a Hetzner Storage Box the setup page made (sftp)
+  canChangeDestination: bool }                         // the signed change backup.destination is taken (an older server: neither field)
 // problem is what the apps say first; "unknown" (an older connector) is never shown as "no problem".
 // vaultKey "lost": the key that opens saved logins is gone or was replaced (scripts/server_proof.py)
 ```

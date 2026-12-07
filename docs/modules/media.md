@@ -41,7 +41,12 @@ rclone ls mediacrypt:
 
 ## Object storage instead of the local disk
 
-Add your bucket as an rclone remote in `DATA_DIR/media/config/rclone.conf`, then change the
+A server set up with a bucket (the setup page's Backups choice, or the apps' Settings ▸ Backups before any media was
+stored) keeps the store in that bucket under `media/`: `MEDIA_STORE_REMOTE=suslik-media-s3:<bucket>/media`, its S3
+remote in `config/rclone.conf`, and `[mediacrypt]` made over it with fresh keys. Without one, the store is
+`DATA_DIR/media/store` on the server's disk.
+
+By hand: add your bucket as an rclone remote in `DATA_DIR/media/config/rclone.conf`, then change the
 `remote =` line of `[mediacrypt]` to `yourremote:bucket/path`. The keys stay the same, so
 existing files can be moved with `rclone copy`. The provider sees ciphertext and sizes only.
 

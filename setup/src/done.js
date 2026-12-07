@@ -5,6 +5,7 @@
 // catalog.
 import { qrMatrix, qrSvg } from './qr.js';
 import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
+import { backupLine, mediaLine } from './backups.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 // The disk image, as the landing page links it (site/build.mjs): open it and drag Suslik to Applications.
@@ -91,6 +92,9 @@ export function doneModel(result, nowMs, provider = null) {
     tokenSteps: DONE_TOKEN_STEPS[provider] || null,
     // the server's `features_off` (key names it has no value for); absent from an older server
     featuresOff: featuresOff(result.features_off),
+    // where backups go and how the first one went (result.backup; an older server says nothing: no section)
+    backup: result.backup === undefined ? null : backupLine(result.backup),
+    media: result.backup === undefined ? null : mediaLine(result.backup),
   };
 }
 
@@ -253,6 +257,14 @@ export function renderDone(model, deps) {
   totpRow.appendChild(totpText);
   signinSection.appendChild(totpRow);
   body.appendChild(signinSection);
+
+  if (model.backup) {
+    const backupSection = doneSection('Backups');
+    const tone = model.backup.tone === 'ok' ? 'message ok' : model.backup.tone === 'error' ? 'message error' : 'message warn';
+    backupSection.appendChild(doneEl('p', model.backup.text, 'done-backup', tone));
+    if (model.media) backupSection.appendChild(doneEl('p', model.media, 'done-media'));
+    body.appendChild(backupSection);
+  }
 
   const finish = doneEl('div', null, null, 'done-section');
   if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));

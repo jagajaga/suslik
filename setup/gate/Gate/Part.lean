@@ -18,7 +18,9 @@ byte of it) and `url_host` (a request's URL has its destination's host).
 
 /-- The optional keys of the page's "More features" step (`setup/src/keys.js`, contract §1):
 each unlocks a feature of the assistant and goes only to the new server (`POST /setup/keys`),
-never to a provider. -/
+never to a provider. The `backup…` keys are where backups go (`setup/src/backups.js`): an
+S3-compatible bucket's endpoint, name, access key and secret key, which the server checks itself;
+then the kind (`s3` or `storagebox`) and a Storage Box's sftp host and user. -/
 inductive FeatureKey
   | elevenlabs
   | deepseek
@@ -30,15 +32,26 @@ inductive FeatureKey
   | fireflies
   | serpapi
   | travelpayouts
+  | backupEndpoint
+  | backupBucket
+  | backupAccessKey
+  | backupSecretKey
+  | backupKind
+  | backupSftpHost
+  | backupSftpUser
   deriving DecidableEq
 
 /-- Every feature key, in the order the keys file lists them. -/
 def FeatureKey.all : List FeatureKey :=
   [ .elevenlabs, .deepseek, .googleClientId, .googleClientSecret, .whatsappKey, .telegramApiId
-  , .telegramApiHash, .fireflies, .serpapi, .travelpayouts ]
+  , .telegramApiHash, .fireflies, .serpapi, .travelpayouts
+  , .backupEndpoint, .backupBucket, .backupAccessKey, .backupSecretKey
+  , .backupKind, .backupSftpHost, .backupSftpUser ]
 
 /-- The secrets the user types into the page. `signinCode` is the code the user pastes back
-for a Claude subscription sign-in (contract §3); `feature f` is one of the optional keys. -/
+for a Claude subscription sign-in (contract §3); `feature f` is one of the optional keys;
+`boxPassword` is the password the page makes up for a Hetzner Storage Box, which goes only in
+the request that creates the box (the server reaches the box with its own ssh key). -/
 inductive SecretKind
   | cloudToken
   | anthropicKey
@@ -47,6 +60,7 @@ inductive SecretKind
   | fetchToken
   | signinCode
   | feature (f : FeatureKey)
+  | boxPassword
   deriving DecidableEq
 
 /-- The secret values, outside the gate's state. -/

@@ -25,6 +25,9 @@ def providerHost : Provider → Bytes
   | .hetzner => b!"api.hetzner.cloud"
   | .digitalocean => b!"api.digitalocean.com"
 
+/-- Hetzner's second API (Storage Boxes), which takes the same token as its Cloud API. -/
+def hetznerApiHost : Bytes := b!"api.hetzner.com"
+
 def serverSuffix : ServerDomain → Bytes
   | .sslip => b!"sslip.io"
   | .nip => b!"nip.io"
@@ -34,9 +37,11 @@ structure HostRule where
   host : Bytes
   wildcard : Bool
 
-/-- Provider APIs by exact name; the server's names under the wildcard DNS services. -/
+/-- Provider APIs by exact name (Hetzner has two); the server's names under the wildcard DNS
+services. -/
 def allowlist : List HostRule :=
   [ ⟨providerHost .hetzner, false⟩
+  , ⟨hetznerApiHost, false⟩
   , ⟨providerHost .digitalocean, false⟩
   , ⟨serverSuffix .sslip, true⟩
   , ⟨serverSuffix .nip, true⟩ ]

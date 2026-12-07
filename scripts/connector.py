@@ -104,6 +104,10 @@ more_mod = _load("suslik_connectors_more", "scripts/connectors_more.py")
 sys.path.insert(0, HERE)
 import extension_api as ext_mod  # noqa: E402  (one module: its dataclasses and Refused are the registry's own)
 try:
+    import backup_page  # noqa: E402  (extension_api imports it too: the same module)
+except ImportError:        # a tree mixed with older files (an update half done): no change of place from the apps yet
+    backup_page = None
+try:
     import action_outcome  # noqa: E402  (the one shape of an action's queued/running/done/failed)
 except ImportError:        # a tree mixed with older files (an update half done) lists as before; actions wait for it
     action_outcome = None
@@ -827,7 +831,8 @@ class Connector:
             log=lambda text: self.log(text),
             # an older extension_api (an update half done) has no job_run or manual_backup: as they were before
             **{k: v for k, v in {"job_run": self.job_run, "manual_backup": self.manual_backup,
-                                 "manual_running": self.manual_running}.items()
+                                 "manual_running": self.manual_running,
+                                 "backup_destination": self.backup_destination}.items()
                if k in getattr(ext_mod.Context, "__dataclass_fields__", {})}))
 
     # -- paths and small reads
@@ -1312,6 +1317,47 @@ class Connector:
                                       timeout=9 * 3600)
             finally:
                 self.log(f"backup now: exit {rc}")
+                with self.lock:
+                    self.manual_since = None
+        threading.Thread(target=run, daemon=True).start()
+
+    CHANGE_BACKUP_LOG = "bot-backup-change.log"
+
+    def backup_destination(self, remote: str, media: str | None = None) -> None:
+        """After "Change where backups go" (scripts/backup_page.py change_destination checked the place and wrote the
+        remote): BACKUP_REMOTE, the backup module when it was off (as `./install module add backup`, its image through the
+        Docker proxy), the repository with the same backup key, and a full first run (backup and restore test, the
+        nightly job once). In the background; the page shows it as running, then its result."""
+        self.host.set_settings({"BACKUP_REMOTE": remote, **({"MEDIA_STORE_REMOTE": media} if media else {})})
+        logs = os.path.join(self.more.base, "scheduler", "logs")
+        self.host.makedirs(logs)
+        log_path = os.path.join(logs, self.CHANGE_BACKUP_LOG)
+        with self.lock:
+            self.manual_since = self.host.now()
+
+        def run() -> None:
+            failed = ""
+            try:
+                if "backup" not in csv(self.host.settings().get("MODULES", "")):
+                    self.log(f"backup: {self.switch_now('backup', True, only='backup')}")
+                scheduler = f"{self._project()}-scheduler-1"
+                for argv, what in ((["python3", "scripts/backup.py", "init"], "create the repository"),
+                                   (["python3", "stack/scheduler/scheduler.py", "--once", "bot-backup"], "")):
+                    rc, _ = self.host.run(["docker", "exec", scheduler, "sh", "-c", 'exec "$@" >>"$0" 2>&1', log_path,
+                                           *argv], timeout=9 * 3600)
+                    if rc != 0 and what:
+                        failed = f"Suslik could not {what} in the new place (exit {rc})."
+                        break
+            except (installer.Stop, OSError) as e:
+                failed = f"Backups could not be switched on: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}"
+            finally:
+                if failed:                    # recorded before the page stops calling it running
+                    self.log(f"backup: {failed}")
+                    try:
+                        if backup_page is not None:
+                            backup_page.record_failure(self.more.base, failed)
+                    except OSError:
+                        pass
                 with self.lock:
                     self.manual_since = None
         threading.Thread(target=run, daemon=True).start()
@@ -2813,6 +2859,8 @@ def make_handler(conn: Connector, token: callable):
                 # the Backups page: Back up now, and the backup key (the gateway checked the owner's signature first)
                 if method == "POST" and parts == ["v1", "backup", "now"]:
                     return self._send(202, conn.ext.backup_now())
+                if method == "POST" and parts == ["v1", "backup", "destination"]:
+                    return self._send(200, conn.ext.backup_change_destination(self._body()))
                 if method == "POST" and parts == ["v1", "backup", "key", "export"]:
                     return self._send(200, conn.ext.backup_key_export(self._body()))
                 if method == "POST" and parts == ["v1", "backup", "key", "confirm"]:

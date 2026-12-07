@@ -25,6 +25,12 @@ const EVENT_TAGS = {
   sendSigninCode: 16,
   retry: 17,
   sendKeys: 18,
+  // backups: a Hetzner Storage Box, a DigitalOcean Spaces key (Gate/Backup.lean)
+  createStorageBox: 19,
+  getStorageBox: 20,
+  deleteStorageBox: 21,
+  createSpacesKey: 22,
+  deleteSpacesKey: 23,
   response: 200,
   netError: 201,
 };
@@ -32,12 +38,17 @@ const EVENT_TAGS = {
 const PROVIDERS = { hetzner: 1, digitalocean: 2 };
 const SECRET_KEYS = {
   cloudToken: 1, anthropicKey: 2, openaiKey: 3, setupCode: 4, signinCode: 6,
+  // the password the page makes up for a Storage Box: only in the box create, never to the server
+  boxPassword: 7,
 };
 // The "More features" keys (Gate/Wire.lean FeatureKey.code), by their name on the server.
 export const FEATURE_KEY_CODES = {
   ELEVENLABS_API_KEY: 16, DEEPSEEK_API_KEY: 17, GOOGLE_OAUTH_CLIENT_ID: 18, GOOGLE_OAUTH_CLIENT_SECRET: 19,
   WHATSAPP_DECRYPTION_KEY: 20, TG_API_ID: 21, TG_API_HASH: 22, FIREFLIES_API_KEY: 23, SERPAPI_KEY: 24,
   TRAVELPAYOUTS_TOKEN: 25,
+  // where backups go (backups.js; the server checks the bucket itself)
+  BACKUP_S3_ENDPOINT: 26, BACKUP_S3_BUCKET: 27, BACKUP_S3_ACCESS_KEY: 28, BACKUP_S3_SECRET_KEY: 29,
+  BACKUP_KIND: 30, BACKUP_SFTP_HOST: 31, BACKUP_SFTP_USER: 32,
 };
 for (const [name, wireCode] of Object.entries(FEATURE_KEY_CODES)) SECRET_KEYS[name] = wireCode;
 // A secret key that only some builds have (the pre-release token) registers itself here.
@@ -47,15 +58,24 @@ export function registerSecretKey(name, wireCode) {
 
 const ANSWER_KEYS = {
   ownerName: 1, ownerTz: 2, aiProvider: 3, monthlyLimit: 4, setupPageOrigin: 5, importCap: 6, setupKeys: 7, namePrefix: 8,
+  // the new server's ssh public key for its Storage Box: sent like an answer, kept apart by the gate
+  // (never in an answers file or a cloud-init), and only in the box create
+  backupSshKey: 9,
 };
 const METHODS = { 1: 'GET', 2: 'POST', 3: 'DELETE' };
 const OPS = {
   1: 'checkToken', 2: 'catalogA', 3: 'catalogB', 4: 'create', 5: 'getServer',
   6: 'findServer', 7: 'delete', 8: 'status', 9: 'linuxAnswers', 10: 'signinCode', 11: 'retry', 12: 'keys',
+  13: 'createBox', 14: 'getBox', 15: 'findBox', 16: 'deleteBox', 17: 'createSpacesKey', 18: 'deleteSpacesKey',
 };
+// The op of a `storageBox` or `spacesKey` note, as the page reads it.
+const BOX_OPS = { 13: 'create', 14: 'get', 15: 'find', 16: 'delete' };
+const SPACES_OPS = { 17: 'create', 18: 'delete' };
 
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder('utf-8', { fatal: true });
+// A provider's answer passed through to the page: never refused for its bytes.
+const lenientUtf8 = new TextDecoder('utf-8');
 
 class Writer {
   constructor() { this.parts = []; this.length = 0; }
@@ -119,6 +139,9 @@ export function encodeEvent(ev) {
     case 'create': w.text(ev.region); w.text(ev.size); w.text(ev.name); break;
     case 'setLinuxServer': w.text(ev.text); break;
     case 'resume': w.text(ev.serverId); w.text(ev.name); break;
+    case 'createStorageBox': w.text(ev.name); w.text(ev.place); break;
+    case 'getStorageBox': case 'deleteStorageBox': w.text(ev.id); break;
+    case 'createSpacesKey': w.text(ev.name); break;
     case 'serverShown': for (const o of octets(ev.ip)) w.u8(o); break;
     case 'response': w.u32(ev.id); w.u16(ev.status); w.bytes(ev.body); break;
     case 'netError': w.u32(ev.id); break;
@@ -158,6 +181,11 @@ function op(c) {
   return OPS[c];
 }
 
+function opOf(table, c) {
+  if (!Object.hasOwn(table, c)) throw new RangeError(`wire: unknown op ${c}`);
+  return table[c];
+}
+
 function readItem(r) {
   const kind = r.u8();
   switch (kind) {
@@ -188,6 +216,8 @@ function readItem(r) {
     case 12: return { kind: 'cloudInit', text: r.text() };
     case 13: return { kind: 'posted', op: op(r.u8()), status: r.u16() };
     case 14: return { kind: 'serverStopped' };
+    case 15: return { kind: 'storageBox', op: opOf(BOX_OPS, r.u8()), status: r.u16(), body: lenientUtf8.decode(r.bytes()) };
+    case 16: return { kind: 'spacesKey', op: opOf(SPACES_OPS, r.u8()), status: r.u16(), body: lenientUtf8.decode(r.bytes()) };
     default: throw new RangeError(`wire: unknown output kind ${kind}`);
   }
 }

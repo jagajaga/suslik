@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Gate.Provider
+import Gate.Backup
 
 /-!
 # The gate's state machine
@@ -34,7 +34,12 @@ Rules, each with tests in `GateTests/Machine.lean`:
   the server (`getServer`, one at a time): a server whose setup stopped before it could report
   switches itself off, and the answer that says so becomes `serverStopped`;
 * in Linux mode (Other provider), `renderCloudInit` returns the cloud-init a create would send,
-  under the same conditions less the cloud token, as a note to the page; it sends nothing.
+  under the same conditions less the cloud token, as a note to the page; it sends nothing;
+* backups (`Gate.Backup`): at Hetzner one Storage Box is made at most (`boxIssued`, as for the
+  server), with the page's password and the server's ssh key; at DigitalOcean one Spaces key
+  (`spacesKeyIssued`). A box is read or deleted, and a Spaces key deleted, only by the id the
+  gate read from the provider's answer to its own create (`boxId`, `spacesKeyId`). Every answer
+  goes back to the page as a note (`storageBox`, `spacesKey`).
 -/
 
 /-! ## State, events and notes -/
@@ -77,6 +82,18 @@ structure State where
   resumeId : Option Bytes
   /-- The "More features" keys went to the server (`sendKeys`) and no failure came back. -/
   keysSent : Bool
+  /-- The new server's ssh public key for its Storage Box (`sshKeyOk`), as the page gave it. -/
+  boxSshKey : Option Bytes
+  /-- A Storage Box create was sent (a 4xx to it means no box, and allows another). -/
+  boxIssued : Bool
+  /-- The name sent with the box create, for finding the box after a lost response. -/
+  boxName : Bytes
+  /-- The box the gate made, by the provider's id: the only one it reads or deletes. -/
+  boxId : Option Bytes
+  /-- A Spaces key create was sent (a 4xx to it means no key, and allows another). -/
+  spacesKeyIssued : Bool
+  /-- The Spaces key the gate made, by its access key id: the only one it deletes. -/
+  spacesKeyId : Option Bytes
 
 def State.init : State where
   mode := .none
@@ -97,6 +114,12 @@ def State.init : State where
   createdName := []
   resumeId := none
   keysSent := false
+  boxSshKey := none
+  boxIssued := false
+  boxName := []
+  boxId := none
+  spacesKeyIssued := false
+  spacesKeyId := none
 
 inductive Event
   | chooseCloud (p : Provider)
@@ -125,6 +148,20 @@ inductive Event
   | retry
   /-- The server asked for the "More features" keys (status `action` `keys`): send them, once. -/
   | sendKeys
+  /-- The new server's ssh public key (from its status), for the Storage Box. Not a secret, and
+  not an answer: it goes only into the box create. -/
+  | setBoxSshKey (key : Bytes)
+  /-- Hetzner: make the Storage Box, once. -/
+  | createStorageBox (name location : Bytes)
+  /-- Hetzner: read the gate's own box (`id` must be it); with `id` empty and no id known after a
+  lost or failed create answer, look it up by the create's name. -/
+  | getStorageBox (id : Bytes)
+  /-- Hetzner: delete the gate's own box (`id` must be it). -/
+  | deleteStorageBox (id : Bytes)
+  /-- DigitalOcean: make a full-access Spaces key, once. -/
+  | createSpacesKey (name : Bytes)
+  /-- DigitalOcean: delete the Spaces key the gate made. -/
+  | deleteSpacesKey
   | response (id : UInt32) (status : UInt16) (body : Bytes)
   | netError (id : UInt32)
 
@@ -150,6 +187,12 @@ inductive Note
   /-- The provider says the server is switched off: its cloud-init does that when setup stops
   before the server can report (`cloudConfig`), so the page shows the failure at once. -/
   | serverStopped
+  /-- The answer to a Storage Box call (`createBox`, `getBox`, `findBox`, `deleteBox`); status 0:
+  no answer. The page reads the box's status, user and host from it. -/
+  | storageBox (op : Op) (http : UInt16) (body : Bytes)
+  /-- The answer to a Spaces key call; status 0: no answer. A create's holds the new key's access
+  and secret key, for the page to give to the server. -/
+  | spacesKey (op : Op) (http : UInt16) (body : Bytes)
 
 abbrev Out := State × List Request × List Note
 
@@ -699,6 +742,110 @@ def onSendKeys (s : State) : Out :=
       ({ s1 with keysSent := true }, rs, [])
     | none => ignore s b!"server not shown"
 
+/-! ## Backups -/
+
+/-- Sends a backup call: a new id, recorded as pending. -/
+def sendBackup (s : State) (c : BackupCall) : Out :=
+  if c.ok then
+    let id := s.nextId
+    ({ s with nextId := id + 1, pending := (id, c.op) :: s.pending }, [c.request id], [])
+  else refuse s b!"request"
+
+/-- Stores the server's ssh key for the box; one `sshKeyOk` refuses clears it and is reported. -/
+def onSetBoxSshKey (s : State) (v : Bytes) : Out :=
+  if sshKeyOk v then ({ s with boxSshKey := some v }, [], [])
+  else ({ s with boxSshKey := none }, [], [.invalid b!"backup ssh key"])
+
+/-- Hetzner: the Storage Box, once, with the page's password and the server's ssh key. -/
+def onCreateStorageBox (s : State) (name location : Bytes) : Out :=
+  match s.mode with
+  | .cloud .hetzner =>
+    if s.boxIssued then ignore s b!"storage box already created"
+    else if !s.has .cloudToken then refuse s b!"cloud token"
+    else if !s.has .boxPassword then refuse s b!"box password"
+    else if !backupNameOk name then refuse s b!"name"
+    else if !boxLocationOk location then refuse s b!"location"
+    else
+      match s.boxSshKey with
+      | some key =>
+        let c := BackupCall.createBox ⟨name, location, key⟩
+        if c.ok then sendBackup { s with boxIssued := true, boxName := name, boxId := none } c
+        else refuse s b!"request"
+      | none => refuse s b!"backup ssh key"
+  | _ => ignore s b!"not in cloud mode at hetzner"
+
+/-- Hetzner: reads the gate's own box. With no id known after a create was sent (its answer lost,
+failed or unreadable) and none pending, `id` empty looks the box up by the create's name. -/
+def onGetStorageBox (s : State) (id : Bytes) : Out :=
+  match s.mode with
+  | .cloud .hetzner =>
+    match s.boxId with
+    | some own => if Bytes.beq id own then sendBackup s (.getBox own) else refuse s b!"storage box"
+    | none =>
+      if Bytes.beq id [] && s.boxIssued && !(Bytes.beq s.boxName []) && !opPending .createBox s.pending
+          && !opPending .findBox s.pending then
+        sendBackup s (.findBox s.boxName)
+      else refuse s b!"storage box"
+  | _ => ignore s b!"not in cloud mode at hetzner"
+
+/-- Hetzner: deletes the gate's own box. -/
+def onDeleteStorageBox (s : State) (id : Bytes) : Out :=
+  match s.mode with
+  | .cloud .hetzner =>
+    match s.boxId with
+    | some own => if Bytes.beq id own then sendBackup s (.deleteBox own) else refuse s b!"storage box"
+    | none => refuse s b!"storage box"
+  | _ => ignore s b!"not in cloud mode at hetzner"
+
+/-- DigitalOcean: a full-access Spaces key, once. -/
+def onCreateSpacesKey (s : State) (name : Bytes) : Out :=
+  match s.mode with
+  | .cloud .digitalocean =>
+    if s.spacesKeyIssued then ignore s b!"spaces key already created"
+    else if !s.has .cloudToken then refuse s b!"cloud token"
+    else if !backupNameOk name then refuse s b!"name"
+    else sendBackup { s with spacesKeyIssued := true, spacesKeyId := none } (.createSpacesKey name)
+  | _ => ignore s b!"not in cloud mode at digitalocean"
+
+/-- DigitalOcean: deletes the Spaces key the gate made. -/
+def onDeleteSpacesKey (s : State) : Out :=
+  match s.mode with
+  | .cloud .digitalocean =>
+    match s.spacesKeyId with
+    | some k => sendBackup s (.deleteSpacesKey k)
+    | none => ignore s b!"no spaces key"
+  | _ => ignore s b!"not in cloud mode at digitalocean"
+
+/-- The answer to a Storage Box call, to the page; the box id from the gate's own create (or
+the lookup by its name). A 4xx to the create means no box was made. -/
+def onBoxResponse (s : State) (op : Op) (st : UInt16) (body : Bytes) : Out :=
+  let n : List Note := [.storageBox op st body]
+  match op with
+  | .createBox =>
+    if isOk st then ({ s with boxId := parseBoxId body }, [], n)
+    else if 400 ≤ st && st < 500 then ({ s with boxIssued := false, boxName := [] }, [], n)
+    else (s, [], n)
+  | .findBox =>
+    if isOk st then
+      match findBoxId s.boxName body with
+      | some id => ({ s with boxId := some id }, [], n)
+      | none => (s, [], n)
+    else (s, [], n)
+  | .deleteBox => if isOk st || st = 404 then ({ s with boxId := none }, [], n) else (s, [], n)
+  | _ => (s, [], n)
+
+/-- The answer to a Spaces key call, to the page; the key id from the gate's own create. -/
+def onSpacesResponse (s : State) (op : Op) (st : UInt16) (body : Bytes) : Out :=
+  let n : List Note := [.spacesKey op st body]
+  match op with
+  | .createSpacesKey =>
+    if isOk st then ({ s with spacesKeyId := parseSpacesKey body }, [], n)
+    else if 400 ≤ st && st < 500 then ({ s with spacesKeyIssued := false }, [], n)
+    else (s, [], n)
+  | .deleteSpacesKey =>
+    if isOk st || st = 404 then ({ s with spacesKeyId := none }, [], n) else (s, [], n)
+  | _ => (s, [], n)
+
 /-! ## Responses -/
 
 /-- A response to a create, get or find: the server it describes replaces ours. -/
@@ -743,6 +890,8 @@ def onResponse (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (bo
   | .signinCode => (s, [], [.posted .signinCode st])
   | .retry => (s, [], [.posted .retry st])
   | .keys => ({ s with keysSent := isOk st }, [], [.posted .keys st])
+  | .createBox | .getBox | .findBox | .deleteBox => onBoxResponse s op st body
+  | .createSpacesKey | .deleteSpacesKey => onSpacesResponse s op st body
   | _ =>
     match s.mode with
     | .cloud p =>
@@ -758,7 +907,7 @@ def onResponse (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (bo
     | _ => ignore s b!"not in cloud mode"
 
 /-- No answer to request `op` (already removed from `pending`). A lost create may still have
-made the server: look it up by name, never create again. -/
+made the server (or the Storage Box): look it up by name, never create again. -/
 def onNetError (s : State) (op : Op) : Out :=
   match op with
   | .status => (s, [], [.status 0 []])
@@ -766,6 +915,14 @@ def onNetError (s : State) (op : Op) : Out :=
   | .signinCode => (s, [], [.posted .signinCode 0])
   | .retry => (s, [], [.posted .retry 0])
   | .keys => ({ s with keysSent := false }, [], [.posted .keys 0])
+  | .createBox =>
+    match s.mode with
+    | .cloud .hetzner =>
+      let (s1, rs, ns) := sendBackup s (.findBox s.boxName)
+      (s1, rs, Lst.append ns [.storageBox .createBox 0 []])
+    | _ => (s, [], [.storageBox .createBox 0 []])
+  | .getBox | .findBox | .deleteBox => (s, [], [.storageBox op 0 []])
+  | .createSpacesKey | .deleteSpacesKey => (s, [], [.spacesKey op 0 []])
   | .create =>
     match s.mode with
     | .cloud p =>
@@ -815,5 +972,11 @@ def step (s : State) (e : Event) : State × List Request × List Note :=
   | .sendSigninCode => onSendSigninCode s
   | .retry => onRetry s
   | .sendKeys => onSendKeys s
+  | .setBoxSshKey key => onSetBoxSshKey s key
+  | .createStorageBox name location => onCreateStorageBox s name location
+  | .getStorageBox id => onGetStorageBox s id
+  | .deleteStorageBox id => onDeleteStorageBox s id
+  | .createSpacesKey name => onCreateSpacesKey s name
+  | .deleteSpacesKey => onDeleteSpacesKey s
   | .response id st body => onResponseEvent s id st body
   | .netError id => onNetErrorEvent s id

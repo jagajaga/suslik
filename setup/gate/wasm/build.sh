@@ -103,7 +103,11 @@ out=.lake/build/wasm
 rm -rf "$out"
 mkdir -p "$out"
 include="$(lean --print-prefix)/include"
-cflags=(--target=wasm32-wasip1 -O2 -I "$include" -DNDEBUG -fno-exceptions
+# LEAN_EMSCRIPTEN selects lean.h's 32-bit LEAN_SCALAR_PTR_LITERAL, the scalar fields of a static
+# constructor (`State.init`'s flags): without it each 8-byte literal is cast to one 4-byte pointer,
+# its upper half dropped, and a flag past the first 8 scalar bytes is read from beyond the object.
+# lean.h uses the macro for nothing else.
+cflags=(--target=wasm32-wasip1 -O2 -I "$include" -DNDEBUG -DLEAN_EMSCRIPTEN -fno-exceptions
   -ffunction-sections -fdata-sections -Wno-unused-command-line-argument)
 
 objs=()

@@ -9,7 +9,8 @@
 // logged, kept or answered back. Contract: docs/API.md "Connections".
 import fs from 'node:fs';
 import path from 'node:path';
-import { keyId } from './secrets.js';
+import crypto from 'node:crypto';
+import { keyId, destHead } from './secrets.js';
 import { messagePage } from './pair-page.js';
 import { shapeOverview } from './extensions.js';
 import { runEndFields } from './action-outcome.js';
@@ -55,7 +56,16 @@ const LOGIN_STATES = new Set(['starting', 'open_url', 'qr', 'password', 'waiting
 // The backup key's two signed changes (scripts/backup_page.py): no arguments, so nothing of the key or of what the owner
 // types back is in what a host keeps. The export's answer goes only to the device that signed (secrets.js).
 export const KEY_OPS = new Set(['backup.key.export', 'backup.key.confirm']);
-const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', 'addon.rollback', ...KEY_OPS]);
+// Where backups go (scripts/backup_dest.py, the Backups page's "Change where backups go"): the host checks the bucket's
+// endpoint, name and access key id, signed; the secret key travels beside the signed request (its sha256 inside), as a
+// pasted connector token does, and only to the connector, which checks the bucket from the server before it changes anything.
+export const DEST_OP = 'backup.destination';
+const CONNECTOR_OPS = new Set(['connector.approve', 'connector.on', 'connector.delete', 'addon.rollback', ...KEY_OPS, DEST_OP]);
+const DEST_HOST = /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const DEST_BUCKET = /^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const DEST_ACCESS = /^[A-Za-z0-9_.:/+=-]{4,256}$/;
+const DEST_SECRET = /^[A-Za-z0-9_.:/+=-]{8,512}$/;
+const DEST_TIMEOUT_MS = 120_000;      // the connector writes, reads back and deletes a test object first
 const BACKUP_KEY = /^[\x20-\x7e]{1,4096}$/;
 const EXPORT_REQUEST = /^[a-f0-9]{16,32}$/;      // a signed change's id (scripts/backup_key.py REQUEST)
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -923,6 +933,7 @@ export function connectorInstruction (op, a) {
     if (Object.keys(a).length) throw new ConnectError(400, 'bad_request', 'The backup key\'s changes have no arguments');
     return { op };
   }
+  if (op === DEST_OP) return destInstruction(a);
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');
   if (op === 'connector.approve') {
@@ -944,6 +955,20 @@ export function connectorInstruction (op, a) {
 }
 
 /**
+ * backup.destination's instruction: {op, destHead}, the first 12 hex of sha256 over the signed endpoint, bucket, access
+ * key id and secret key hash (the host's redactor would hide an access key id, so the instruction never names one).
+ */
+export function destInstruction (a) {
+  const keys = Object.keys(a).sort().join(',');
+  if (keys !== 'accessKey,bucket,endpoint,secretHash') throw new ConnectError(400, 'bad_request', 'The change names the endpoint, the bucket, the access key and the secret key\'s hash, and the secret key goes beside it');
+  const [endpoint, bucket, accessKey] = [a.endpoint, a.bucket, a.accessKey].map((v) => (typeof v === 'string' ? v : null));
+  if (endpoint === null || !DEST_HOST.test(endpoint)) throw new ConnectError(400, 'bad_endpoint', 'The address is a host name such as fsn1.your-objectstorage.com.');
+  if (bucket === null || !DEST_BUCKET.test(bucket) || bucket.includes('..')) throw new ConnectError(400, 'bad_bucket', 'A bucket name has 3 to 63 lower-case letters, digits, dots and dashes.');
+  if (accessKey === null || !DEST_ACCESS.test(accessKey) || !DIGEST.test(String(a.secretHash))) throw new ConnectError(400, 'bad_keys', 'The access key and the secret key have only letters, digits and _ . : / + = -');
+  return { op: DEST_OP, destHead: destHead(endpoint, bucket, accessKey, String(a.secretHash)) };
+}
+
+/**
  * The three signed connector changes (docs/API.md "Changing: signed requests") done by calling the connector service; a
  * sentence for the owner. The caller has verified the owner's signature: LocalPanel (no web panel here), or Secrets
  * when the web panel has verified it and said ok (secrets.js applyConnector).
@@ -959,6 +984,14 @@ export async function connectorOp (client, op, a) {
   if (op === 'backup.key.confirm') {
     await client.call('POST', '/v1/backup/key/confirm', { typed: String(a.secret ?? '') });
     return 'Backup key confirmed.';
+  }
+  if (op === DEST_OP) {
+    destInstruction({ endpoint: a.endpoint, bucket: a.bucket, accessKey: a.accessKey, secretHash: a.secretHash });
+    const { endpoint, bucket, accessKey } = a;
+    if (crypto.createHash('sha256').update(String(a.secret), 'utf8').digest('hex') !== a.secretHash) throw new ConnectError(400, 'bad_secret', 'The secret key is not the one you confirmed; nothing was changed');
+    if (typeof a.secret !== 'string' || !DEST_SECRET.test(a.secret)) throw new ConnectError(400, 'bad_keys', 'The access key and the secret key have only letters, digits and _ . : / + = -');
+    const r = await client.call('POST', '/v1/backup/destination', { endpoint, bucket, accessKey, secretKey: a.secret }, { timeoutMs: DEST_TIMEOUT_MS });
+    return text(r.message, 300) || 'Saved.';
   }
   const id = String(a.id ?? '');
   const digest = String(a.digest ?? '');

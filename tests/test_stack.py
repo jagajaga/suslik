@@ -1583,3 +1583,20 @@ def test_run_only_services_never_carry_a_healthcheck():
     assert {"graphiti-feeder", "connectors-feeder", "whatsapp-feeder", "telegram-backup", "backup"} <= set(run_only)
     for name, svc in run_only.items():
         assert (svc.get("healthcheck") or {}).get("disable") is True, name
+
+
+def test_a_new_media_store_goes_where_media_store_remote_says_and_an_old_one_is_kept(tmp_path):
+    mdir = tmp_path / "media"
+    (mdir / "config").mkdir(parents=True)
+    (mdir / "config" / "rclone.conf").write_text("[suslik-media-s3]\ntype = s3\n")
+    said = init.ensure_media_store(str(mdir), "suslik-media-s3:b-1/media", obscure=lambda v: "OBSCURED")
+    text = (mdir / "config" / "rclone.conf").read_text()
+    assert text.startswith("[suslik-media-s3]\ntype = s3\n\n") and "[mediacrypt]" in text
+    assert "remote = suslik-media-s3:b-1/media\n" in text and "in the bucket" in said
+    assert (mdir / "config" / "KEY-BACKUP.txt").exists()
+    assert init.ensure_media_store(str(mdir), "other:x", obscure=lambda v: "X") == ""
+    assert (mdir / "config" / "rclone.conf").read_text() == text            # its keys open what is stored
+    disk = tmp_path / "disk"
+    said = init.ensure_media_store(str(disk), "", obscure=lambda v: "OBSCURED")
+    assert f"remote = {disk / 'store'}\n" in (disk / "config" / "rclone.conf").read_text()
+    assert "on this server's disk" in said

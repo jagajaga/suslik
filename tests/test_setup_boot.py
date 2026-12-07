@@ -98,7 +98,8 @@ class World:
                             chown=lambda p, u, g: self.chowned.append((p, u, g)) or self.links.extend([p] if os.path.islink(p) else []), uid=1234, gid=1235,
                             root=ROOT, data_root=str(tmp_path / "data"), cloud_answers=str(self.cloud),
                             prefix_file=str(prefix_file),
-                            key_check=self.check_key, spawn=lambda fn: fn(), model_http=self.model_http)
+                            key_check=self.check_key, spawn=lambda fn: fn(), model_http=self.model_http,
+                            backup_key_dir=str(tmp_path / "backup-ssh"))
 
     def model_http(self, method, url, headers, body):
         self.model_calls.append((method, url, headers, body))
@@ -433,7 +434,7 @@ def test_result_has_the_contract_fields(tmp_path, monkeypatch):
     w = World(tmp_path, cloud=ANSWERS)
     w.boot.run_from("certificate")
     r = w.setup.status(0)["result"]
-    assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph", "features_off"}
+    assert set(r) == {"server_url", "pair_code", "pair_expires", "owner", "graph", "features_off", "backup"}
     assert set(r["owner"]) == {"username", "password", "totp_uri"}
     assert r["graph"] in ("on", "off-no-openai-key")
     assert r["server_url"] == "https://k7m2qx-203-0-113-7.sslip.io"
@@ -1240,6 +1241,10 @@ def test_prefetch_pulls_the_locked_images_instead_of_what_they_are_built_from(tm
 FF_KEY = "ff_SECRETSECRETSECRET.1"
 
 
+# the features a key switches on: where backups go is a key too, never a feature that is "off"
+FEATURES = [k for k in status.FEATURE_KEYS if k not in status.BACKUP_KEYS]
+
+
 def _answers_files(w):
     seen = []
     def peek(argv):
@@ -1281,8 +1286,8 @@ def test_without_setup_keys_nothing_is_asked_and_every_feature_is_off(tmp_path):
     assert all(a != {"kind": "keys"} for a in [w.setup.action()])
     st = w.setup.status(0)
     assert st["done"] is True
-    assert st["result"]["features_off"] == list(status.FEATURE_KEYS)
-    assert f"SETUP_FEATURES_OFF={','.join(status.FEATURE_KEYS)}\n" in files[0]
+    assert st["result"]["features_off"] == FEATURES
+    assert f"SETUP_FEATURES_OFF={','.join(FEATURES)}\n" in files[0]
 
 
 def test_keys_that_never_come_leave_their_features_off_and_setup_goes_on(tmp_path):
@@ -1290,7 +1295,7 @@ def test_keys_that_never_come_leave_their_features_off_and_setup_goes_on(tmp_pat
     w.boot.run_from("certificate")
     st = w.setup.status(0)
     assert st["done"] is True and st["failed"] is None and st["action"] is None
-    assert st["result"]["features_off"] == list(status.FEATURE_KEYS)
+    assert st["result"]["features_off"] == FEATURES
     assert w.t[0] - 1_000_000 >= sb.KEYS_WAIT
     assert "the extra keys did not arrive" in (w.private / "logs" / "install.log").read_text()
 
@@ -1302,7 +1307,7 @@ def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
 
 
 def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
-    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(status.FEATURE_KEYS):
+    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(FEATURES):   # where backups go never reaches the installer
         assert installer.is_secret(name), name
 
 
@@ -1350,3 +1355,228 @@ def test_the_merged_answers_drop_the_prefix():
     m = sb.merge_answers({"OWNER_NAME": "Sam", "SUSLIK_NAME_PREFIX": "k7m2qx"}, "k7m2qx-203-0-113-7.sslip.io",
                          "https://page.example")
     assert "SUSLIK_NAME_PREFIX" not in m and m["SUSLIK_PUBLIC_NAME"] == "k7m2qx-203-0-113-7.sslip.io"
+
+
+# -- backups: where they go is checked from the server, then the first backup runs at the end ---------------------------
+
+bdt = _load("backup_dest_t", "tests/test_backup_dest.py")
+S3_KEYS = (f"BACKUP_S3_ENDPOINT=fsn1.your-objectstorage.com\nBACKUP_S3_ACCESS_KEY={bdt.ACCESS}\n"
+           f"BACKUP_S3_SECRET_KEY={bdt.SECRET}\n")
+
+
+def backup_world(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n", keys=S3_KEYS, s3=None, status_file=None):
+    w = World(tmp_path, cloud=cloud)
+    w.s3 = s3 if s3 is not None else bdt.FakeS3()
+    w.boot.s3, w.boot.resolve = w.s3, lambda host: ["93.184.215.14"]
+    data = tmp_path / "data"
+    (tmp_path / "instance.env").write_text("")
+    w.files = _answers_files(w)
+
+    def page_keys():
+        if keys:
+            w.setup.save_keys(keys)
+    w.on_sleep = [lambda: None, page_keys]
+    # what the installer writes (instance.env) is faked: the real checkout's config is never touched
+    real = sb._read_env
+    w.data = data
+
+    def read_env(path):
+        if path.endswith(os.path.join("config", "instance.env")):
+            return {"DATA_DIR": str(data), "PUID": "1234", "PGID": "1235", "COMPOSE_PROJECT_NAME": "suslik"}
+        return real(path)
+    w.read_env = read_env
+    w.status_file = status_file
+    def once(argv):
+        if "--once" in argv and status_file is not None:
+            p = data / "home" / ".local" / "state" / "suslik" / "backup-status.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(status_file))
+        return None
+    w.fake.rules.append((lambda a: True, once))
+    return w
+
+
+def test_a_checked_bucket_turns_backups_on_and_the_first_backup_runs(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, status_file={"last_backup_result": "ok", "last_restore_result": "ok"})
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None
+    b = st["result"]["backup"]
+    bucket = next(iter(w.s3.buckets))
+    assert b == {"state": "on", "where": f"Hetzner Object Storage, bucket {bucket}", "first": "ok", "message": None,
+                 "media": "Photos and files from your chats are kept in the same bucket, encrypted."}
+    # the encrypted media store goes to the same bucket, under media/: its remote now, its [mediacrypt] when made
+    media = (w.data / "media" / "config" / "rclone.conf").read_text()
+    assert "[suslik-media-s3]" in media and f"secret_access_key = {bdt.SECRET}" in media
+    assert all(f"MEDIA_STORE_REMOTE=suslik-media-s3:{bucket}/media\n" in t for t in w.files)
+    assert st["backup"] == b
+    # the installer is told to run the backup module, toward the remote; the keys never reach it
+    for text in w.files:
+        assert "MODULES=suslik,proactive,backup\n" in text or ("backup" in re.search(r"MODULES=(.*)", text).group(1))
+        assert f"BACKUP_REMOTE=suslik-s3:{bucket}\n" in text
+        assert bdt.SECRET not in text and "BACKUP_S3_" not in text
+        assert "BACKUP_S3" not in re.search(r"SETUP_FEATURES_OFF=(.*)", text).group(1)
+    conf = (w.data / "backups" / "config" / "rclone.conf").read_text()
+    assert f"secret_access_key = {bdt.SECRET}" in conf
+    # the check ran before the install wrote anything, the first backup after the assistant, before the owner
+    first_install = w.fake.index("--answers")
+    init = w.fake.index("scripts/backup.py", "init")
+    once = w.fake.index("scheduler.py", "--once", "bot-backup")
+    owner = w.fake.index("setup-owner")
+    assert first_install < init < once < owner
+    assert w.s3.log and w.s3.log[0][0] == "PUT"
+    assert bdt.SECRET in w.boot.secrets
+    assert bdt.SECRET not in "".join(p.read_text() for p in (w.private / "logs").iterdir())
+    assert sb.STEPS.index("assistant") < sb.STEPS.index("backups") < sb.STEPS.index("suslik")
+    assert status.STEP_IDS[-2:] == ("backups", "suslik")
+
+
+@pytest.mark.parametrize("s3,code", [(bdt.FakeS3(secret="another-secret-key-000"), "did not accept"),
+                                     (bdt.FakeS3(down=True), "could not reach")])
+def test_a_bucket_that_fails_the_check_leaves_backups_off_and_setup_goes_on(tmp_path, monkeypatch, s3, code):
+    w = backup_world(tmp_path, s3=s3)
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None
+    b = st["result"]["backup"]
+    assert b["state"] == "failed" and code in b["message"] and "Settings ▸ Backups" in b["message"]
+    assert bdt.SECRET not in json.dumps(st)
+    assert all("BACKUP_REMOTE=suslik" not in t and ",backup" not in t for t in w.files)
+    assert w.fake.index("scripts/backup.py") == -1
+    assert not (w.data / "backups" / "config" / "rclone.conf").exists()
+
+
+def test_no_place_given_means_backups_off_with_where_to_set_them_up(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, cloud=ANSWERS)
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    b = w.setup.status(0)["result"]["backup"]
+    assert b["state"] == "off" and b["first"] is None and "Settings ▸ Backups" in b["message"]
+    # without a bucket, chat photos and files go to this server's disk, and the result says so
+    assert "this server's disk" in b["media"]
+    assert all("MEDIA_STORE_REMOTE" not in t for t in w.files)
+    assert w.fake.index("scripts/backup.py") == -1 and w.s3.log == []
+
+
+def test_the_answers_file_may_choose_the_bucket_or_no_backups(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, cloud=ANSWERS + S3_KEYS + "BACKUP_S3_BUCKET=my-backups\n", keys="",
+                     s3=bdt.FakeS3(buckets={"my-backups": {}}), status_file={"last_backup_result": "ok",
+                                                                               "last_restore_result": "ok"})
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["result"]["backup"]["where"] == "Hetzner Object Storage, bucket my-backups"
+    w2 = backup_world(tmp_path / "skip", cloud=ANSWERS + "BACKUP=skip\n", keys="")
+    monkeypatch.setattr(sb, "_read_env", w2.read_env)
+    w2.boot.run_from("certificate")
+    assert w2.setup.status(0)["result"]["backup"]["state"] == "off"
+    assert all("BACKUP=skip" not in t for t in w2.files)
+
+
+@pytest.mark.parametrize("status_file,says", [
+    ({"last_backup_result": "failed", "last_backup_error": "restic: repository not found"}, "The first backup failed: restic"),
+    ({"last_backup_result": "ok", "last_restore_result": "failed"}, "restoring it as a test did not work"),
+    (None, "The first backup failed: it did not finish"),
+])
+def test_a_first_backup_that_fails_is_said_honestly_and_setup_still_finishes(tmp_path, monkeypatch, status_file, says):
+    w = backup_world(tmp_path, status_file=status_file)
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None
+    b = st["result"]["backup"]
+    assert b["state"] == "on" and b["first"] == "failed" and says in b["message"] and "Back up now" in b["message"]
+
+
+def test_a_repository_that_cannot_be_made_is_a_failed_first_backup_not_a_failed_setup(tmp_path, monkeypatch):
+    w = backup_world(tmp_path)
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.fake.rules.insert(0, (lambda a: "init" in a and "scripts/backup.py" in a, (1, "Fatal: create repository failed")))
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["result"]["backup"]["first"] == "failed"
+    assert "creating the backup's repository failed" in st["result"]["backup"]["message"].lower()
+    assert w.fake.index("--once", "bot-backup") == -1
+
+
+# -- a Hetzner Storage Box the page made: the server's own key, sftp, no password ever on the server ------------------
+
+PUB = "ssh-ed25519 " + "A" * 68 + " suslik-backup"
+PEM = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\ninvented\n-----END OPENSSH " + "PRIVATE KEY-----\n"   # invented, split for the scanner
+BOX = "BACKUP_KIND=storagebox\nBACKUP_SFTP_HOST=u123456.your-storagebox.de\nBACKUP_SFTP_USER=u123456\n"
+
+
+class FakeBox:
+    """ssh-keygen and sftp on the host: keys written as files; the box's folder as a dict."""
+
+    def __init__(self, refuse_first=0):
+        self.files, self.refuse = {}, refuse_first
+        self.calls = []
+
+    def __call__(self, argv):
+        if argv[0] == "ssh-keygen":
+            path = argv[argv.index("-f") + 1]
+            open(path, "w").write(PEM)
+            open(path + ".pub", "w").write(PUB + "\n")
+            return 0, ""
+        if argv[0] != "sftp":
+            return None
+        self.calls.append(argv)
+        if self.refuse:
+            self.refuse -= 1
+            return 255, "u123456@u123456.your-storagebox.de: Permission denied (publickey)."
+        for line in open(argv[argv.index("-b") + 1]).read().splitlines():
+            op, *args = line.lstrip("-").split()
+            if op == "put":
+                self.files[args[1]] = open(args[0], "rb").read()
+            elif op == "get":
+                open(args[1], "wb").write(self.files[args[0]])
+            elif op == "rm":
+                self.files.pop(args[0], None)
+            elif op == "ls" and args[0] not in self.files:
+                return 1, "not found"
+        return 0, ""
+
+
+def test_a_storage_box_is_checked_with_the_servers_own_key_and_holds_backups_and_media(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, cloud=ANSWERS + BOX, keys="",
+                     status_file={"last_backup_result": "ok", "last_restore_result": "ok"})
+    box = FakeBox(refuse_first=2)
+    w.fake.rules.insert(0, (lambda a: a[0] in ("ssh-keygen", "sftp"), box))
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None
+    # the public key is in the status for the page; the private one never leaves this machine
+    assert st["backup_ssh_key"] == PUB
+    b = st["result"]["backup"]
+    assert b["state"] == "on" and b["first"] == "ok" and b["where"] == "a Hetzner Storage Box"
+    assert "same Storage Box" in b["media"]
+    assert len(box.calls) == 4 and box.files == {}              # two refusals waited out; nothing left behind
+    assert all("-P" in c and "23" in c and "-i" in c and "BatchMode=yes" in c for c in box.calls)
+    for text in w.files:
+        assert "BACKUP_REMOTE=suslik-box:suslik\n" in text and "MEDIA_STORE_REMOTE=suslik-media-box:suslik/media\n" in text
+        assert "BACKUP_SFTP" not in text and "BACKUP_KIND" not in text
+    conf = (w.data / "backups" / "config" / "rclone.conf").read_text()
+    assert "[suslik-box]\ntype = sftp\nhost = u123456.your-storagebox.de\nuser = u123456\nport = 23\n" in conf
+    assert "key_pem = " + PEM.strip().replace("\n", "\\n") in conf
+    assert "[suslik-media-box]" in (w.data / "media" / "config" / "rclone.conf").read_text()
+
+
+def test_a_storage_box_the_page_could_not_make_leaves_backups_off_and_says_so(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, cloud=ANSWERS + "BACKUP_KIND=storagebox\n", keys="")
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.fake.rules.insert(0, (lambda a: a[0] in ("ssh-keygen", "sftp"), FakeBox()))
+    w.boot.run_from("certificate")
+    b = w.setup.status(0)["result"]["backup"]
+    assert b["state"] == "failed" and "could not make the Storage Box" in b["message"] and "Settings ▸ Backups" in b["message"]
+
+
+def test_a_box_that_never_takes_the_key_fails_the_check_after_a_while(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, cloud=ANSWERS + BOX, keys="")
+    monkeypatch.setattr(sb, "_read_env", w.read_env)
+    w.fake.rules.insert(0, (lambda a: a[0] in ("ssh-keygen", "sftp"), FakeBox(refuse_first=10_000)))
+    w.boot.run_from("certificate")
+    b = w.setup.status(0)["result"]["backup"]
+    assert b["state"] == "failed" and "did not accept this server's key" in b["message"]

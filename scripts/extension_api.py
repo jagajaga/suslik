@@ -97,6 +97,8 @@ class Context:
     # Back up now (scripts/backup_page.py): starts the backup-only run in the background; None where nothing can
     manual_backup: Callable[[], None] | None = None
     manual_running: Callable[[], float | None] = lambda: None
+    # Change where backups go: starts the new place's backup (module, repository, first full run) in the background
+    backup_destination: Callable[[str, str | None], None] | None = None
 
 
 # why a scheduled run did not succeed, by the scheduler's word for it, in the owner's words (the log has the rest)
@@ -512,6 +514,10 @@ class ExtensionApi:
     def backup_key_export(self, body) -> dict:
         b = body if isinstance(body, dict) else {}
         return backup_page.export_key(self.ctx.settings(), b.get("request"), self.ctx.log)
+
+    def backup_change_destination(self, body) -> dict:
+        return backup_page.change_destination(self.ctx.settings(), self.ctx.state_dir, body, self.ctx.backup_destination,
+                                              self.ctx.manual_running(), self.ctx.log)
 
     def backup_key_confirm(self, body) -> dict:
         b = body if isinstance(body, dict) else {}

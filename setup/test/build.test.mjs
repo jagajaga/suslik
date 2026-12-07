@@ -43,7 +43,7 @@ test('csp connect-src equals gate-csp output', () => {
   const policy = metaCsp(buildTo('a.html'));
   const connect = policy.split('; ').filter((d) => d.startsWith('connect-src'));
   assert.deepEqual(connect, [csp]);
-  assert.equal(connect[0], 'connect-src https://api.hetzner.cloud https://api.digitalocean.com https://*.sslip.io https://*.nip.io');
+  assert.equal(connect[0], 'connect-src https://api.hetzner.cloud https://api.hetzner.com https://api.digitalocean.com https://*.sslip.io https://*.nip.io');
   assert.equal(readFileSync(gateDir + '/connect-src.txt', 'utf8').trim(), csp);
   if (lakeOnPath) assert.equal(connect[0], liveCsp());
 });

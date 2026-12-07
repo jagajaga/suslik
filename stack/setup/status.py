@@ -18,7 +18,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STEP_IDS = ("boot", "docker", "fetch", "certificate", "install", "database", "assistant", "suslik")
+STEP_IDS = ("boot", "docker", "fetch", "certificate", "install", "database", "assistant", "backups", "suslik")
 STATES = ("running", "done", "failed")
 RESULT_TTL = 86400
 LOG_LINES = 40
@@ -31,7 +31,14 @@ ANSWER_KEYS = ("OWNER_NAME", "OWNER_TZ", "AI_PROVIDER", "ANTHROPIC_API_KEY", "OP
 # them equal). They come in their own POST /setup/keys, only while the action is `keys`.
 FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
                 "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
-                "TRAVELPAYOUTS_TOKEN")
+                "TRAVELPAYOUTS_TOKEN",
+                "BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
+                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")
+# Of those, where backups go (setup/src/backups.js, scripts/backup_dest.py KEYS): the setup driver checks them from the
+# server and writes the backup's own remote; they are never a feature that is "off", and never in secrets.env.
+BACKUP_KEYS = ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
+               "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")
+BACKUP_STATES = ("checking", "off", "failed", "on")
 # The gate's featureByte: what a key may hold (1-512 bytes).
 FEATURE_VALUE = re.compile(r"[A-Za-z0-9_.:/+=-]{1,512}")
 # Copies of scripts/installer.py's FORBIDDEN and parse_env (this file is mounted alone); a test keeps them equal.
@@ -148,6 +155,20 @@ class SetupDir:
                 os.unlink(self._p("notice"))
             except FileNotFoundError:
                 pass
+
+    def note_backup(self, note: dict) -> None:
+        """Where backups go and how the check and the first backup went (the page's Backups row and done screen):
+        {state: checking|off|failed|on, where, first: running|ok|failed|None, message, media}: media says where photos
+        and files from chats are kept (the same bucket, or this server's disk). Nothing secret."""
+        if note.get("state") not in BACKUP_STATES:
+            raise ValueError(f"bad backup state: {note.get('state')}")
+        self._write_atomic("backup.json", json.dumps({k: note.get(k) for k in ("state", "where", "first", "message", "media")}))
+
+    def publish_backup_key(self, key: str) -> None:
+        """The server's public key for a Storage Box the page makes (status backup_ssh_key): one OpenSSH ed25519 line."""
+        if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]{68}( [A-Za-z0-9@._-]{0,64})?", key):
+            raise ValueError("not an ed25519 public key")
+        self._write_atomic("backup-ssh.pub", key + "\n", 0o644)
 
     def finish(self, result: dict) -> None:
         self._write_atomic("result.json", json.dumps(result))
@@ -315,6 +336,8 @@ class SetupDir:
             "done": result is not None,
             "result": result,
             "notice": ((self._read("notice", "") or "").strip()[:NOTICE_CHARS] or None) if result is None else None,
+            "backup": self._json("backup.json"),
+            "backup_ssh_key": (self._read("backup-ssh.pub") or "").strip() or None,
         }
 
 
