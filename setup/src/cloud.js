@@ -167,6 +167,9 @@ export function renderCloud(deps) {
   let cloudInit = '';
   let server = known;
   let wantDelete = false;
+  // "Try again" on a server that never came up (progress.js): delete it, then create a new one with the
+  // same token, region, size and answers. Its name, until it is deleted.
+  let againName = null;
   let confirmingStartOver = false;
   let stopLookup = null;
   const answersReady = () => (deps.answersReady ? deps.answersReady() === true : false);
@@ -363,6 +366,16 @@ export function renderCloud(deps) {
     lookup();
   }
 
+  // Delete the server, then create a new one from the 'deleted' note on. False when there is no server
+  // to delete, or one is on its way already.
+  function again() {
+    if (server === null || phase !== 'known' || againName !== null) return false;
+    againName = server.serverName;
+    error = '';
+    api.deleteServer();
+    return true;
+  }
+
   function startOver() {
     stopLooking();
     forget();
@@ -543,13 +556,23 @@ export function renderCloud(deps) {
   });
   api.on('deleted', () => {
     stopLooking();
-    notice = 'Deleted. Nothing more is billed for it.';
+    const recreate = againName !== null && catalog !== null && region !== '' && size !== '';
+    notice = againName !== null ? 'Deleted ' + againName + '. Nothing more is billed for it.' : 'Deleted. Nothing more is billed for it.';
+    againName = null;
     forget();
     holds(false);
     server = null;
     known = null;
     wantDelete = false;
-    go('deleted');
+    if (!recreate) {
+      go('deleted');
+      return;
+    }
+    // Try again: the same choices, a new server (a new name, setup code and name prefix).
+    phase = 'ready';
+    draw();
+    if (deps.onRecreate) deps.onRecreate();
+    later(() => create(), 0);
   });
   api.on('providerError', (note) => {
     if (note.op === 'create') {
@@ -584,6 +607,7 @@ export function renderCloud(deps) {
       return;
     }
     if (note.op === 'linuxAnswers') return; // the progress view's
+    if (note.op === 'delete') againName = null; // the progress view says the delete failed
     wantDelete = false;
     if (phase === 'checking' || phase === 'catalog') phase = 'token';
     fail(errorCopy(note.op, note.status, note.body));
@@ -613,6 +637,7 @@ export function renderCloud(deps) {
     holds(true);
   }
   if (deps.onAnswersChange) deps.onAnswersChange(answersChanged);
+  if (deps.onControl) deps.onControl({ again });
   draw();
   return root;
 }

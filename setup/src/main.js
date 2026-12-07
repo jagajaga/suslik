@@ -251,11 +251,22 @@ function runPage(gate) {
     setTimeout(look, 0);
   }
 
-  function startProgress(mode, provider, server, before, onChangeAnswers) {
+  function startProgress(mode, provider, server, before, onChangeAnswers, onTryAgain) {
     if (progress || failed) return;
     const now = Date.now();
     let model = progressModel(null, { type: 'start', mode, provider }, now);
     if (server) model = progressModel(model, { type: 'server', id: server.id, name: server.name, host: server.host }, now);
+    // While setup is stopped (a failure, a deleted server) the card says so instead of promising minutes.
+    const TITLE = 'Setting up your server';
+    const TIME = 'about 10 minutes, keep this tab open';
+    let box = null;
+    let stoppedNow = false;
+    const sayStopped = () => {
+      if (box === null) return;
+      box.querySelector('h2').textContent = stoppedNow ? 'Setup stopped' : TITLE;
+      const count = box.querySelector('.step-count');
+      if (count) count.textContent = count.textContent.split(' · ')[0] + ' · ' + (stoppedNow ? 'stopped' : TIME);
+    };
     const view = renderProgress(model, {
       api: { ...api, serverShown: shownWhenDrawn },
       ui: { card, button },
@@ -266,6 +277,8 @@ function runPage(gate) {
       subscribe: (cb) => gate.onOutput(cb),
       onDone: (result) => showDone(result, mode === 'cloud' ? provider : null),
       onChangeAnswers,
+      // a cloud server that never came up: delete it and create a new one (cloud.js again)
+      onTryAgain,
       // after "Delete server": the same path from its first step, with a fresh gate
       onStartAgain: () => {
         const path = wizardPath ?? 'cloud';
@@ -273,16 +286,18 @@ function runPage(gate) {
         progress = null;
         choose(path);
       },
+      onStopped: (stopped) => { stoppedNow = stopped; sayStopped(); },
       mode,
       provider,
     });
     progress = { dispose: view.dispose, mode, answersChanged: view.answersChanged };
     for (const c of before) c.querySelector('.step-head')?.remove();
-    const box = card('Setting up your server', view.element);
+    box = card(TITLE, view.element);
     if (wizardPath !== null) {
-      box.prepend(stepper(wizardPath, 4, 'about 10 minutes, keep this tab open'));
+      box.prepend(stepper(wizardPath, 4, TIME));
       box.classList.add('step');
     }
+    sayStopped();
     showStep(...before, box);
   }
 
@@ -360,6 +375,7 @@ function runPage(gate) {
     addressTrouble(s, trouble);
     let cardEl = null;
     let serverMaybe = false;
+    let cloudControl = null;
     // Step 3, made once: it holds the server (and its listeners) from the first look on.
     function serverStep() {
       if (cardEl === null) {
@@ -378,7 +394,16 @@ function runPage(gate) {
           onAnswersChange: (cb) => onAnswers.push(cb),
           linuxStep: () => block('other-address', [addressField(s, 'Paste the new server\'s address (its IP address)'), trouble]),
           onLinux: () => choose('linux'),
-          onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers),
+          onCreated: (srv) => startProgress('cloud', srv.provider, srv, [], changeAnswers,
+            () => (cloudControl ? cloudControl.again() : false)),
+          onControl: (c) => { cloudControl = c; },
+          // Try again: the old server is deleted; the card creates the new one, whose progress starts afresh
+          onRecreate: () => {
+            if (progress) progress.dispose();
+            progress = null;
+            back.hidden = serverMaybe;
+            showStep(cardEl, back);
+          },
           isDone: () => finished,
         });
         cardEl.prepend(stepper('cloud', 3, 'about 5 minutes'));

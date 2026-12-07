@@ -4,6 +4,9 @@
 const PROGRESS_MIN = 60000;
 const PROGRESS_UNANSWERED_MS = 20 * PROGRESS_MIN;
 const PROGRESS_SLOW_MS = 30 * PROGRESS_MIN;
+// No answer yet after this long: the page says what usually causes it (a new cloud server answers in
+// about 3 minutes: Docker, the download and the certificate; the cloud e2e of 2026-12-07 took 2 min 15 s).
+export const PROGRESS_LATE_MS = 5 * PROGRESS_MIN;
 const PROGRESS_POLL_WAITING_MS = 5000;
 const PROGRESS_POLL_LIVE_MS = 3000;
 const PROGRESS_DELETE_OP = 7;
@@ -65,6 +68,37 @@ export const PROGRESS_TEXT = {
   // them once, so the person sends them again from the AI step.
   answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
+  // The provider says the new server is off: its cloud-init switches it off when setup stops before the
+  // server can answer this page (the download, Docker, fetching Suslik, the certificate).
+  switchedOff: 'Switched off',
+  stoppedEarly: 'Setup stopped on your new server before it could report back, so the server switched itself off.',
+  stoppedEarlyHint: 'It could not download Suslik, install Docker or get its secure address. That is usually a passing problem at the provider or at GitHub.',
+  tryAgain: 'Try again',
+  tryAgainHint: 'Try again deletes this server and creates a new one with the same answers.',
+  late: 'This is taking longer than usual. Likely causes:',
+};
+
+// The waiting row's word when the page stopped waiting for a first answer, by failure kind; null: still waiting.
+function progressWaitEnded(failure) {
+  if (!failure) return null;
+  if (failure.kind === 'stopped') return 'switched off';
+  if (failure.kind === 'unanswered') return 'no answer';
+  if (failure.kind === 'refused') return 'refused the code';
+  return null;
+}
+
+// What usually keeps a server from answering for minutes, by mode (PROGRESS_LATE_MS).
+export const PROGRESS_LATE_CAUSES = {
+  cloud: [
+    'The provider is slow to start the server.',
+    'Downloads from GitHub or Docker are slow; the server retries them.',
+    'The secure address (a Let\'s Encrypt certificate) is taking a while.',
+  ],
+  linux: [
+    'Setup is not running on the machine: run the command, or look for an error in its terminal.',
+    'Ports 80 and 443 are not open to the internet, so no certificate can be made.',
+    'The address is not this machine\'s.',
+  ],
 };
 // Signing in with the Claude subscription (status action `sign-in`), in plain words: what opens, what to click,
 // what to bring back. `pasteSteps` when the server needs the code Claude shows (needs_code), `codeSteps` when
@@ -100,6 +134,7 @@ export function progressInputFromNote(note) {
   }
   if (note.kind === 'serverKnown') return { type: 'server', id: note.id, name: note.name, host: note.host };
   if (note.kind === 'deleted') return { type: 'deleted' };
+  if (note.kind === 'serverStopped') return { type: 'stopped' };
   if (note.kind === 'answersAccepted') return { type: 'answersAccepted' };
   if (note.kind === 'providerError' && (note.op === PROGRESS_ANSWERS_OP || note.op === 'linuxAnswers')) {
     return { type: 'answersError', http: typeof note.status === 'number' ? note.status : 0, message: progressServerError(note.body) };
@@ -150,6 +185,7 @@ function progressFresh(input, now) {
     answersError: false,
     rows: [],
     slow: null,
+    late: false,
     pollEveryMs: PROGRESS_POLL_WAITING_MS,
     // The page's own log: what it saw happen, each line once with how often (progressJournal).
     journal: [],
@@ -226,20 +262,31 @@ function progressStepFailure(m, failed) {
   };
 }
 
+// The buttons of a failure the server cannot report itself. "again": delete the server and create a
+// new one with the same answers (cloud.js), the way out of a server that never came up.
+function progressStopActions(kind) {
+  if (kind === 'stopped') return ['again', 'delete'];
+  if (kind === 'unanswered') return ['again', 'delete', 'keep'];
+  if (kind === 'refused') return ['delete'];
+  return [];
+}
+
 function progressStop(m, kind, message) {
   const cloud = m.mode === 'cloud';
-  // A cloud server that stopped answering or refuses the setup code is still billed: offer to delete it.
-  const billed = cloud && (kind === 'unanswered' || kind === 'refused');
+  // A cloud server that stopped answering, switched itself off or refuses the setup code is still
+  // billed: offer to delete it.
+  const billed = cloud && (kind === 'unanswered' || kind === 'refused' || kind === 'stopped');
   // A server that went silent says nothing more: the panel names where it stalled and shows the
   // last log the page has, the server's own (a failed step's tail) or else the page's.
   const silent = kind === 'unanswered';
+  const actions = billed ? progressStopActions(kind) : [];
   m.failure = {
     kind,
-    step: silent ? progressStalledStep(m) : null,
+    step: silent ? progressStalledStep(m) : kind === 'stopped' ? 'stopped' : null,
     message,
     logTail: silent ? (m.lastLogTail || progressJournalText(m)) : '',
-    actions: !billed ? [] : kind === 'unanswered' ? ['delete', 'keep'] : ['delete'],
-    hint: null,
+    actions,
+    hint: kind === 'stopped' ? PROGRESS_TEXT.stoppedEarlyHint : null,
     serverName: m.server ? m.server.name : null,
     consoleUrl: billed ? progressConsole(m) : null,
   };
@@ -299,7 +346,11 @@ function progressRows(m, now) {
   if (!m.answered) {
     const since = m.serverKnownAt === null ? m.startedAt : m.serverKnownAt;
     const waited = now - since;
-    rows.push({ id: 'waiting', label: PROGRESS_TEXT.waiting, state: 'running', elapsed: Math.floor(waited / PROGRESS_MIN) });
+    // The wait is over once the page has given up on it: no spinner beside a failure or a deleted server.
+    const why = progressWaitEnded(m.failure);
+    if (why) rows.push({ id: 'waiting', label: PROGRESS_TEXT.waiting, state: 'failed', elapsed: null, note: why });
+    else if (m.deleted) rows.push({ id: 'waiting', label: PROGRESS_TEXT.waiting, state: 'pending', elapsed: null, note: PROGRESS_TEXT.stopped });
+    else rows.push({ id: 'waiting', label: PROGRESS_TEXT.waiting, state: 'running', elapsed: Math.floor(waited / PROGRESS_MIN) });
     return rows;
   }
   for (const s of m.steps) {
@@ -334,7 +385,8 @@ export function progressModel(prev, input, now) {
   if (!prev || input.type === 'start') return progressModelFinish(progressFresh(input, now), now);
   const m = structuredClone(prev);
   m.doneEntered = false;
-  const frozen = m.deleted || m.done || (m.failure && ['refused', 'finished', 'unanswered'].includes(m.failure.kind));
+  // Every failure but a step's is final (refused, finished, unanswered, stopped): only a step is retried.
+  const frozen = m.deleted || m.done || (m.failure && m.failure.kind !== 'step');
   if (input.type === 'keep') {
     if (m.failure && m.failure.kind === 'unanswered') {
       m.failure = null;
@@ -364,6 +416,13 @@ export function progressModel(prev, input, now) {
     m.server = { id: input.id, name: input.name, host: input.host || '' };
     if (m.serverKnownAt === null) m.serverKnownAt = now;
     if (m.server.host) progressJournal(m, now, (m.server.name ? 'Server ' + m.server.name + ' at ' : 'Server at ') + m.server.host);
+  } else if (input.type === 'stopped') {
+    // The provider says the server is off. Only a cloud server is looked up there; a finished or
+    // deleted one is past caring.
+    if (!m.done && !m.deleted && m.mode === 'cloud' && !(m.failure && m.failure.kind === 'stopped')) {
+      progressJournal(m, now, 'The provider says the server is switched off');
+      progressStop(m, 'stopped', PROGRESS_TEXT.stoppedEarly);
+    }
   } else if (frozen) {
     // terminal: later answers change nothing
   } else if (input.type === 'retrying') {
@@ -396,6 +455,7 @@ function progressModelFinish(m, now) {
     progressStop(m, 'unanswered', PROGRESS_TEXT.unanswered);
   }
   m.rows = m.deleted ? progressRowsAfterDelete(progressRows(m, now)) : progressRows(m, now);
+  m.late = !m.deleted && !m.done && !m.failure && !m.answered && !m.keeping && silentSince !== null && now - silentSince >= PROGRESS_LATE_MS;
   m.slow = null;
   for (const id of Object.keys(m.runningSince)) {
     if (now - m.runningSince[id] > PROGRESS_SLOW_MS) m.slow = PROGRESS_TEXT.slow;
@@ -409,6 +469,12 @@ function progressModelFinish(m, now) {
   else if (m.keeping) m.pollEveryMs = PROGRESS_POLL_KEEP_MS;
   else m.pollEveryMs = m.answered && !m.reconnecting ? PROGRESS_POLL_LIVE_MS : PROGRESS_POLL_WAITING_MS;
   return m;
+}
+
+// Setup is not going on: a failure is shown (until Try again) or the server is deleted. The card's
+// heading and the stepper's time then say so instead of promising minutes (main.js, deps.onStopped).
+export function progressStopped(m) {
+  return Boolean(m && !m.done && (m.failure || m.deleted));
 }
 
 // ---- view ----------------------------------------------------------------------------------
@@ -453,7 +519,7 @@ function progressSwap(slot, signature, build) {
   slot.el.replaceChildren(...build());
 }
 
-// deps: { api: {tick, retry, deleteServer, sendSigninCode, serverShown}, ui: {card, button},
+// deps: { api: {tick, retry, deleteServer, sendSigninCode, serverShown}, ui: {card, button}, onTryAgain?,
 //   links: {safeLink, anchor}, clearResume, sendLinuxAnswers, sendKeys, subscribe(cb) -> unsubscribe, onDone(result),
 //   mode, provider, now?, document? }
 export function renderProgress(model, deps) {
@@ -606,11 +672,22 @@ export function renderProgress(model, deps) {
     else if (m.action && m.action.kind === 'keys' && !m.failure) text = PROGRESS_TEXT.sendingKeys;
     else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;
     else if (m.slow) text = m.slow;
+    else if (m.late) text = PROGRESS_TEXT.late;
+    const causes = text === PROGRESS_TEXT.late ? (m.mode === 'linux' ? PROGRESS_LATE_CAUSES.linux : PROGRESS_LATE_CAUSES.cloud) : null;
     // A deleted server: a new one from the start (the AI step again), not a reload.
     const again = Boolean(m.deleted) && typeof deps.onStartAgain === 'function';
     progressSwap(slots.notice, (text || '') + (change ? '+change' : '') + (again ? '+again' : ''), () => {
       if (!text) return [];
-      const kids = [progressEl(doc, 'p', text, null, change ? 'message error' : 'message info')];
+      let kids;
+      if (causes) {
+        const box = progressEl(doc, 'div', null, 'progress-late', 'message info');
+        const list = progressEl(doc, 'ul', null, null, 'causes');
+        for (const c of causes) list.append(progressEl(doc, 'li', c));
+        box.append(progressEl(doc, 'p', text), list);
+        kids = [box];
+      } else {
+        kids = [progressEl(doc, 'p', text, null, change ? 'message error' : 'message info')];
+      }
       if (again) {
         const b = deps.ui.button(PROGRESS_TEXT.startAgain, () => deps.onStartAgain());
         b.setAttribute('data-testid', 'progress-start-again');
@@ -677,12 +754,18 @@ export function renderProgress(model, deps) {
       if (f.step) {
         const stepId = f.step;
         const label = f.answers ? PROGRESS_TEXT.needsAnswers
-          : PROGRESS_LABELS[stepId] || (stepId === 'waiting' ? PROGRESS_TEXT.waitingStep : String(stepId));
+          : PROGRESS_LABELS[stepId] || (stepId === 'waiting' ? PROGRESS_TEXT.waitingStep
+            : stepId === 'stopped' ? PROGRESS_TEXT.switchedOff : String(stepId));
         const chip = progressEl(doc, 'strong', label, 'failure-step', 'chip');
         chip.setAttribute('data-step', f.step);
         box.append(chip);
       }
       box.append(progressEl(doc, 'p', f.message));
+      const again = f.actions.includes('again') && typeof deps.onTryAgain === 'function';
+      const hint = [f.hint, again ? PROGRESS_TEXT.tryAgainHint : null].filter(Boolean).join(' ');
+      // A server that switched itself off has no log to show: why, and what Try again does, come first.
+      const hintFirst = f.kind === 'stopped';
+      if (hint && hintFirst) box.append(progressEl(doc, 'p', hint));
       // A failure the person fixes with new answers (a refused key) says it in its sentence: the log line
       // ("checking the Anthropic API key: HTTP 401") adds nothing for her, so it waits under a closed
       // "Details" (ui.js disclosure's look), under the buttons. Any other failure shows its log tail at once.
@@ -702,8 +785,13 @@ export function renderProgress(model, deps) {
         line.append(link, progressEl(doc, 'span', '.'));
         box.append(line);
       }
-      if (f.hint) box.append(progressEl(doc, 'p', f.hint));
+      if (hint && !hintFirst) box.append(progressEl(doc, 'p', hint));
       const buttons = [];
+      if (again) {
+        const b = deps.ui.button(PROGRESS_TEXT.tryAgain, () => { confirming = false; if (deps.onTryAgain()) feed({ type: 'deleting' }); });
+        b.setAttribute('data-testid', 'failure-again');
+        buttons.push(b);
+      }
       if (f.actions.includes('retry')) {
         const b = deps.ui.button('Try again', () => { feed({ type: 'retrying' }); deps.api.retry(); });
         b.setAttribute('data-testid', 'failure-retry');
@@ -761,8 +849,14 @@ export function renderProgress(model, deps) {
     });
   }
 
+  let shownStopped = false;
   function draw() {
     drawAddress(); drawRows(); drawNotice(); drawAction(); drawFailure(); drawConfirm();
+    const stopped = progressStopped(m);
+    if (stopped !== shownStopped) {
+      shownStopped = stopped;
+      if (typeof deps.onStopped === 'function') deps.onStopped(stopped);
+    }
   }
 
   const unsubscribe = deps.subscribe((note) => feed(progressInputFromNote(note)));

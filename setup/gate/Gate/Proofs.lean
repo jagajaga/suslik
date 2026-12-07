@@ -282,14 +282,52 @@ theorem pollProvider_sent (s : State) (p : Provider) (hm : s.mode = .cloud p) :
     | exact allSent_nil _ _ _
     | exact sendProvider_sent' _ _ _ _ hm rfl (by intro a h; cases h)
 
+theorem pollPower_state (t : State) (p : Provider) :
+    (pollPower t p).1.mode = t.mode ∧ (pollPower t p).1.createIssued = t.createIssued
+      ∧ (pollPower t p).1.server = t.server := by
+  unfold pollPower
+  repeat' split
+  all_goals first | exact ⟨rfl, rfl, rfl⟩ | exact sendProvider_state _ _ _
+
+theorem pollPower_sent (s t : State) (p : Provider) (hm : s.mode = .cloud p) (htm : t.mode = s.mode) :
+    AllSent s (pollPower t p) := by
+  unfold pollPower
+  repeat' split
+  all_goals first
+    | exact allSent_nil _ _ _
+    | exact sendProvider_sent' _ _ _ _ hm htm (by intro a h; cases h)
+
+theorem pollStatus_sent (s : State) (ip : IPv4) (hip : shownIp s = some ip) :
+    AllSent s (pollStatus s ip) := by
+  unfold pollStatus
+  intro r hr
+  dsimp only [sendServer] at hr ⊢
+  exact sendServer_sent s ip .status _ hip (by rfl) (by intro f h; cases h) (by intro f h; cases h) r hr
+
+theorem pollStatus_state (s : State) (ip : IPv4) :
+    (pollStatus s ip).1.mode = s.mode ∧ (pollStatus s ip).1.createIssued = s.createIssued
+      ∧ (pollStatus s ip).1.server = s.server := by
+  simp [pollStatus, sendServer]
+
+theorem tickCloud_sent (s : State) (ip : IPv4) (p : Provider) (hip : shownIp s = some ip)
+    (hm : s.mode = .cloud p) : AllSent s (tickCloud s ip p) := by
+  have h1 := pollStatus_sent s ip hip
+  have hs1 := pollStatus_state s ip
+  have h2 := pollPower_sent s (pollStatus s ip).1 p hm hs1.1
+  have hs2 := pollPower_state (pollStatus s ip).1 p
+  intro r hr
+  simp only [tickCloud, Lst.append_eq, List.mem_append] at hr ⊢
+  rcases hr with hr | hr
+  · exact (h1 r hr).mono hs2.1 hs2.2.1 hs2.2.2
+  · exact h2 r hr
+
 theorem onTick_sent (s : State) : AllSent s (onTick s) := by
   unfold onTick
   split
   · rename_i ip hip
-    unfold pollStatus
-    intro r hr
-    dsimp only [sendServer] at hr ⊢
-    exact sendServer_sent s ip .status _ hip (by rfl) (by intro f h; cases h) (by intro f h; cases h) r hr
+    split
+    · exact tickCloud_sent s ip _ hip ‹_›
+    · exact pollStatus_sent s ip hip
   · split
     · exact pollProvider_sent s _ ‹_›
     · exact allSent_nil _ _ _
@@ -538,6 +576,25 @@ theorem setServer_state (t : State) (srv : ServerRef) (pre : Bytes) (d : ServerD
 address, and a response. -/
 def Keeps (s : State) (o : Out) : Prop := o.1.mode = s.mode ∧ o.1.server = s.server
 
+theorem onTick_keeps (s : State) : Keeps s (onTick s) := by
+  unfold onTick
+  split
+  · rename_i ip _
+    split
+    · rename_i p _
+      have h1 := pollStatus_state s ip
+      have h2 := pollPower_state (pollStatus s ip).1 p
+      exact ⟨h2.1.trans h1.1, h2.2.2.trans h1.2.2⟩
+    · have h1 := pollStatus_state s ip
+      exact ⟨h1.1, h1.2.2⟩
+  · split
+    · unfold pollProvider
+      repeat' split
+      all_goals first
+        | exact ⟨rfl, rfl⟩
+        | exact ⟨(sendProvider_state _ _ _).1, (sendProvider_state _ _ _).2.2⟩
+    · exact ⟨rfl, rfl⟩
+
 theorem keeps_step (s : State) (e : Event)
     (he : ∀ p, e ≠ .chooseCloud p) (hl : e ≠ .chooseLinux) (hx : ∀ t, e ≠ .setLinuxServer t)
     (hr : ∀ id st body, e ≠ .response id st body) : Keeps s (step s e) := by
@@ -555,10 +612,11 @@ theorem keeps_step (s : State) (e : Event)
       simp only [Keeps, sendProvider]
       (repeat' split) <;> simp_all [refuse]
     · simp [Keeps, ignore]
+  case tick => exact onTick_keeps s
   -- The others, each by its function's cases.
   all_goals
-    unfold step onSecretSet onSetAnswer onSetRelease onCheckToken onLoadCatalog onCreate onTick
-      pollStatus pollProvider onDelete onResume onSendLinuxAnswers onServerShown onSendSigninCode
+    unfold step onSecretSet onSetAnswer onSetRelease onCheckToken onLoadCatalog onCreate
+      onDelete onResume onSendLinuxAnswers onServerShown onSendSigninCode
       onRetry onRenderCloudInit onSendKeys
     simp only [Keeps, sendProvider, sendServer, ignore, refuse]
     (repeat' split) <;> simp_all

@@ -362,7 +362,7 @@ class Boot:
                  root: str = ROOT, data_root: str = DATA_ROOT, cloud_answers: str = CLOUD_ANSWERS,
                  prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
-                 spawn=None, model_http=None):
+                 spawn=None, model_http=None, cloud_server: bool | None = None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -397,6 +397,10 @@ class Boot:
         self.keys: dict[str, str] | None = None      # the "More features" keys, once asked for (memory only)
         self.owner: dict | None = None
         self.step = ""
+        # A server the setup page made (setup.sh passes SUSLIK_CLOUD_SERVER=1 from its cloud-init): until its
+        # status server has a certificate, nothing can tell the page that setup stopped, so a failure then
+        # switches it off and the page reads that from the provider (the cloud-init does the same for setup.sh).
+        self.cloud_server = os.environ.get("SUSLIK_CLOUD_SERVER") == "1" if cloud_server is None else cloud_server
         self.stack = os.path.join(root, "scripts", "stack")
         self.own_state()
 
@@ -905,6 +909,9 @@ class Boot:
                 # page again, from the install (R17). The status says so, and the page asks for new ones.
                 ask_again = self.answers_rejected or isinstance(e, (SigninRefused, KeyRefused))
                 self._fail(name, e, ask_again)
+                if name == "certificate" and self.cloud_server and not self.external:
+                    self._switch_off()
+                    return
                 if not self._wait_for_retry():
                     return
                 if ask_again:
@@ -915,6 +922,14 @@ class Boot:
                 continue
             self.setup.mark(name, "done")
             i += 1
+
+    def _switch_off(self) -> None:
+        """A cloud server whose certificate step failed: the page cannot reach its status (no certificate), and
+        is told by the provider that the server is off. The failure stays in the state directory and the journal."""
+        print("setup: the secure address failed before the setup page could be told; switching this server off "
+              "(the page shows it). Log: journalctl -u suslik-setup", flush=True)
+        self._log("certificate failed on a cloud server: switching it off so the page can say so")
+        self.run(["systemctl", "poweroff"])
 
     def _wait_for_retry(self) -> bool:
         deadline = self.clock() + RETRY_WAIT

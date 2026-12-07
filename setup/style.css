@@ -51,6 +51,10 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 .card .message { margin: 0; padding: 0.65rem 0.85rem; border-radius: var(--radius-small); border: 1px solid var(--info-edge); background: var(--info-fill); color: var(--ink); line-height: 1.45; }
 .card .message.warn { border-color: var(--warn-edge); background: var(--warn-soft-fill); }
 .card .message.info { border-color: transparent; }
+/* A notice with a list under its lead line (progress.js: why a server is late): one ink, even spacing. */
+.card .message > p { color: inherit; }
+.card .message .causes { margin: 0.35rem 0 0; padding-left: 1.25rem; }
+.card .message .causes li + li { margin-top: 0.2rem; }
 .card .message.error { border-color: var(--warn-edge); background: var(--warn-fill); color: var(--warn-ink); }
 
 /* Code */

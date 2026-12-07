@@ -78,7 +78,10 @@ const json = (route, status, body, headers) => route.fulfill({ status, headers: 
  *  findEmpty: this many lookups by name find nothing, as if the provider listed the server late;
  *  findRefused: this many lookups by name answer 401 first, as if the token had been revoked;
  *  answersFail: how the n-th POST /setup/answers is answered: 'abort' or a status (with an error
- *    body); absent: 204. */
+ *    body); absent: 204;
+ *  offAfter: the first server made is switched off (as its cloud-init does when setup stops before the
+ *    server can answer) from this many lookups by id on: GET /v1/servers/<id> or /v2/droplets/<id> says
+ *    status "off". A server made after it (Try again) runs. */
 export async function mockAll(page, opts = {}) {
   const ip = opts.ip ?? '203.0.113.7';
   const serverId = opts.serverId ?? 4242;
@@ -92,6 +95,10 @@ export async function mockAll(page, opts = {}) {
   let finds = 0;
   let refusedFinds = 0;
   let answerPosts = 0;
+  let made = 0;
+  const createdAll = [];
+  let idPolls = 0;
+  const off = () => made === 1 && opts.offAfter !== undefined && idPolls > opts.offAfter;
   const listed = () => created && finds++ >= (opts.findEmpty ?? 0);
   // A create the provider made but answered badly (opts.createFails); undefined: answer normally.
   const createAnswer = (route) => {
@@ -132,12 +139,12 @@ export async function mockAll(page, opts = {}) {
     return e;
   };
 
-  const hetznerServer = (withIp) => ({
-    id: serverId, name: created?.name ?? opts.name ?? 'suslik-xxxx', status: 'initializing',
+  const hetznerServer = (withIp, status = 'initializing') => ({
+    id: serverId, name: created?.name ?? opts.name ?? 'suslik-xxxx', status,
     public_net: { ipv4: withIp ? { ip } : null, ipv6: null },
   });
-  const droplet = (withIp) => ({
-    id: serverId, name: created?.name ?? opts.name ?? 'suslik-xxxx', status: 'new',
+  const droplet = (withIp, status = 'new') => ({
+    id: serverId, name: created?.name ?? opts.name ?? 'suslik-xxxx', status,
     networks: { v4: withIp ? [{ ip_address: '10.130.0.2', type: 'private' }, { ip_address: ip, type: 'public' }] : [] },
   });
 
@@ -151,6 +158,8 @@ export async function mockAll(page, opts = {}) {
     if (u.pathname === '/v1/server_types') return route.fulfill({ status: 200, headers: { 'content-type': 'application/json', ...PROVIDER_CORS }, body: fixture('hetzner-server-types.json') });
     if (u.pathname === '/v1/servers' && req.method() === 'POST') {
       created = JSON.parse(e.body);
+      createdAll.push(created);
+      made++;
       const bad = createAnswer(route);
       if (bad) return bad;
       return json(route, 201, { server: hetznerServer(true), action: { id: 1, command: 'create_server', status: 'running' }, root_password: null }, PROVIDER_CORS);
@@ -159,7 +168,10 @@ export async function mockAll(page, opts = {}) {
       return json(route, 401, { error: { code: 'unauthorized', message: 'unable to authenticate' } }, PROVIDER_CORS);
     }
     if (u.pathname === '/v1/servers' && req.method() === 'GET') return json(route, 200, { servers: listed() ? [hetznerServer(true)] : [] }, PROVIDER_CORS);
-    if (u.pathname === `/v1/servers/${serverId}` && req.method() === 'GET') return json(route, 200, { server: hetznerServer(true) }, PROVIDER_CORS);
+    if (u.pathname === `/v1/servers/${serverId}` && req.method() === 'GET') {
+      idPolls++;
+      return json(route, 200, { server: hetznerServer(true, off() ? 'off' : 'running') }, PROVIDER_CORS);
+    }
     if (u.pathname === `/v1/servers/${serverId}` && req.method() === 'DELETE') return json(route, 200, { action: { id: 2, command: 'delete_server', status: 'running' } }, PROVIDER_CORS);
     return json(route, 404, { error: { code: 'not_found', message: 'not found' } }, PROVIDER_CORS);
   });
@@ -175,6 +187,8 @@ export async function mockAll(page, opts = {}) {
     if (u.pathname === '/v2/sizes') return route.fulfill({ status: 200, headers: { 'content-type': 'application/json', ...PROVIDER_CORS }, body: fixture('do-sizes.json') });
     if (u.pathname === '/v2/droplets' && req.method() === 'POST') {
       created = JSON.parse(e.body);
+      createdAll.push(created);
+      made++;
       const bad = createAnswer(route);
       if (bad) return bad;
       return json(route, 202, { droplet: droplet(false) }, PROVIDER_CORS);
@@ -182,7 +196,8 @@ export async function mockAll(page, opts = {}) {
     if (u.pathname === '/v2/droplets' && req.method() === 'GET') return json(route, 200, { droplets: listed() ? [droplet(true)] : [] }, PROVIDER_CORS);
     if (u.pathname === `/v2/droplets/${serverId}` && req.method() === 'GET') {
       dropletPolls++;
-      return json(route, 200, { droplet: droplet(dropletPolls > (opts.dropletIpAfter ?? 0)) }, PROVIDER_CORS);
+      idPolls++;
+      return json(route, 200, { droplet: droplet(dropletPolls > (opts.dropletIpAfter ?? 0), off() ? 'off' : 'active') }, PROVIDER_CORS);
     }
     if (u.pathname === `/v2/droplets/${serverId}` && req.method() === 'DELETE') return route.fulfill({ status: 204, headers: PROVIDER_CORS, body: '' });
     return json(route, 404, { id: 'not_found', message: 'not found' }, PROVIDER_CORS);
@@ -229,13 +244,16 @@ export async function mockAll(page, opts = {}) {
     label,
     serverId,
     created: () => created,
+    made: () => made,
+    // every server's first label, in the order made (Try again makes a second one)
+    labels: () => (createdAll.length ? createdAll.map((c) => `${namePrefixOf(c.user_data)}-${dashed}`) : [label()]),
     requests: (method, pathPrefix) => log.filter((r) => r.method === method && new URL(r.url).pathname.startsWith(pathPrefix)),
   };
 }
 
 // The setup code a cloud-config hands to setup.sh (the last word of its runcmd).
 export function setupCodeOf(userData) {
-  return /sh \/root\/suslik-setup\.sh ([A-Z2-7]+)"\]$/m.exec(userData)?.[1] ?? null;
+  return /sh \/root\/suslik-setup\.sh ([A-Z2-7]+) \|\| \{/m.exec(userData)?.[1] ?? null;
 }
 
 // The name prefix a cloud-config hands to the server (SUSLIK_NAME_PREFIX in its answers file).

@@ -347,12 +347,20 @@ write_files:
     encoding: b64
     content: <base64 of the answers file>
 runcmd:
-  - [sh, -c, "curl -fsSL '<setupUrl>' -o /root/suslik-setup.sh && echo '<setupSha256>  /root/suslik-setup.sh' | sha256sum -c - && sh /root/suslik-setup.sh <setup code>"]
+  - [sh, -c, "curl -fsSL --retry 3 '<setupUrl>' -o /root/suslik-setup.sh && echo '<setupSha256>  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh <setup code> || { echo '<why>'; poweroff; }"]
+ssh_pwauth: false
 ```
 With `withGithub` (pre-release builds, contract §6) `curl` also sends
 `-H 'Authorization: Bearer <fetch token>' -H 'Accept: application/octet-stream'`. The URL is
 single-quoted for the shell (`releaseOk` admits `&` and `?`). The release is expected to have
-passed `releaseOk`. -/
+passed `releaseOk`.
+
+Until `setup.sh` hands over to the setup status server, nothing on the server can answer the
+page (it has no certificate yet): when the download, its check or `setup.sh` fails, the server
+switches itself off, and the page learns that from the provider (`Provider.serverOff`,
+`Note.serverStopped`). `SUSLIK_CLOUD_SERVER=1` tells `setup.sh` it runs on a new cloud server (its
+firewall and ssh rules, and the same switch-off for a failure before the status server answers).
+`ssh_pwauth: false` turns ssh password logins off from the first boot. -/
 def cloudConfig (answers : List Part) (release : Release) (withGithub : Bool) : List Part :=
   let nl : Bytes := [10]
   let head : Part := .lit (cat
@@ -361,7 +369,7 @@ def cloudConfig (answers : List Part) (release : Release) (withGithub : Bool) : 
     , b!"    permissions: \"0600\"", nl
     , b!"    encoding: b64", nl
     , b!"    content: " ])
-  let curl : Part := .lit (cat [nl, b!"runcmd:", nl, b!"  - [sh, -c, \"curl -fsSL "])
+  let curl : Part := .lit (cat [nl, b!"runcmd:", nl, b!"  - [sh, -c, \"curl -fsSL --retry 3 "])
   let auth : List Part :=
     if withGithub then
       [ .lit b!"-H 'Authorization: Bearer ", .secret .fetchToken
@@ -369,9 +377,13 @@ def cloudConfig (answers : List Part) (release : Release) (withGithub : Bool) : 
     else []
   let run : Part := .lit (cat
     [ b!"'", release.setupUrl, b!"' -o /root/suslik-setup.sh && echo '", release.setupSha256
-    , b!"  /root/suslik-setup.sh' | sha256sum -c - && sh /root/suslik-setup.sh " ])
+    , b!"  /root/suslik-setup.sh' | sha256sum -c - && SUSLIK_CLOUD_SERVER=1 sh /root/suslik-setup.sh " ])
+  let stop : Part := .lit (cat
+    [ b!" || { echo 'Suslik setup stopped before it could report to the setup page; switching this server off. "
+    , b!"Its log: /var/log/cloud-init-output.log'; poweroff; }\"]", nl
+    , b!"ssh_pwauth: false", nl ])
   Lst.append [head, .b64 answers, curl]
-    (Lst.append auth [run, .secret .setupCode, .lit (Lst.append b!"\"]" nl)])
+    (Lst.append auth [run, .secret .setupCode, stop])
 
 /-! ## The answers file renders to `envLines` -/
 

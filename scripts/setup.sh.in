@@ -17,6 +17,11 @@
 # /etc/suslik/name-prefix by an earlier run here, else a new one), so that its certificate is its own
 # even on an address an earlier server had.
 #
+# On a new cloud server (SUSLIK_CLOUD_SERVER=1, set by the setup page's cloud-init), the boot step also
+# hardens it: ssh takes keys only, and a firewall lets in only ssh (22) and HTTPS (80, 443). A failure
+# before setup_boot.py's status server answers switches such a server off (the cloud-init does it when
+# this script fails, setup_boot.py when its certificate step does): the page reads that from the provider.
+#
 # For tests and pre-release use: SUSLIK_FETCH_TOKEN (else read from /etc/suslik/answers.env: a
 # GitHub token for a private repository), SUSLIK_SETUP_STATE (default /var/lib/suslik-setup),
 # SUSLIK_DRY_RUN=1 (no package installs, no unpacking, no hand-over: prints the commands instead).
@@ -38,6 +43,10 @@ DOCKER_ETC=${SUSLIK_DOCKER_ETC:-/etc/docker}
 MEMINFO=${SUSLIK_MEMINFO:-/proc/meminfo}
 FSTAB=${SUSLIK_FSTAB:-/etc/fstab}
 SWAPFILE=${SUSLIK_SWAPFILE:-/suslik.swap}
+SSHD_DROPIN=${SUSLIK_SSHD_DROPIN:-/etc/ssh/sshd_config.d/00-suslik.conf}
+CLOUD_SERVER=${SUSLIK_CLOUD_SERVER:-}
+# apt waits for a first boot's own package runs (unattended-upgrades, cloud-init) instead of failing at once
+APT_WAIT='-o DPkg::Lock::Timeout=300'
 DRY=${SUSLIK_DRY_RUN:-}
 USAGE='usage: setup.sh <setup code from the setup page>'
 
@@ -238,6 +247,60 @@ act() {
 step_boot() {
   echo "Suslik setup $VERSION"
   swap_space
+  if [ "$CLOUD_SERVER" = 1 ]; then
+    harden_ssh
+    harden_firewall
+  fi
+}
+
+# -- a new cloud server's own defences ----------------------------------------------------------
+# Only on a server the setup page made for Suslik (SUSLIK_CLOUD_SERVER=1), never on a machine of the
+# owner's own, whose ssh and firewall are theirs. The way in without an ssh key is the provider's console
+# (docs/INSTALL.md, "Getting into a cloud server").
+
+# ssh: keys only. A provider may set a root password and allow password logins (Hetzner does for a server
+# made without an ssh key; the setup page adds none). A drop-in read before the image's own
+# (sshd_config.d is read in name order, and the first value of a setting wins), then checked as sshd
+# reads it.
+harden_ssh() {
+  if [ -n "$DRY" ]; then
+    echo "would write $SSHD_DROPIN: PasswordAuthentication no, KbdInteractiveAuthentication no, PermitRootLogin prohibit-password"
+    echo "would reload ssh"
+    return 0
+  fi
+  install -m 0755 -d "$(dirname "$SSHD_DROPIN")"
+  {
+    echo "# Suslik setup (setup.sh): this cloud server takes ssh keys only. Without a key, use the"
+    echo "# provider's console (Suslik's docs/INSTALL.md, \"Getting into a cloud server\")."
+    echo "PasswordAuthentication no"
+    echo "KbdInteractiveAuthentication no"
+    echo "PermitRootLogin prohibit-password"
+  } >"$SSHD_DROPIN"
+  chmod 644 "$SSHD_DROPIN"
+  if ! sshd -t >/dev/null 2>&1; then
+    rm -f "$SSHD_DROPIN"
+    fail_with "could not turn off ssh password logins: sshd refused the settings"
+  fi
+  effective=$(sshd -T 2>/dev/null | tr 'A-Z' 'a-z')
+  for want in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin without-password'; do
+    if ! printf '%s\n' "$effective" | grep -qx "$want"; then
+      fail_with "could not turn off ssh password logins: sshd -T does not show \"$want\""
+    fi
+  done
+  systemctl try-reload-or-restart ssh.service >/dev/null 2>&1 || systemctl try-reload-or-restart sshd.service >/dev/null 2>&1 || true
+  echo "ssh: keys only (password logins off)"
+}
+
+# The firewall: nothing comes in but ssh and the HTTPS proxy's 80 and 443 (the only ports the stack
+# publishes: stack/compose.yml). Docker's published ports go through its own rules, before ufw's.
+harden_firewall() {
+  if ! command -v ufw >/dev/null 2>&1; then
+    act apt-get $APT_WAIT install -y ufw || fail_with "could not install the firewall (ufw)"
+  fi
+  { act ufw default deny incoming && act ufw default allow outgoing \
+      && act ufw allow 22/tcp && act ufw allow 80/tcp && act ufw allow 443/tcp \
+      && act ufw --force enable; } || fail_with "could not switch on the firewall (ufw)"
+  echo "firewall: only ssh (22) and HTTPS (80, 443) come in"
 }
 
 # Under 8 GB of memory and no swap at all: a 2 GB swap file, so that a memory peak slows the machine
@@ -311,8 +374,8 @@ step_docker() {
   esac
   keyfile=$SCRATCH/docker.asc
   keyring=$APT_DIR/keyrings/docker.gpg
-  act apt-get update
-  act apt-get install -y ca-certificates curl gnupg
+  act apt-get $APT_WAIT update
+  act apt-get $APT_WAIT install -y ca-certificates curl gnupg
   if [ -n "$DRY" ]; then
     echo "would fetch https://download.docker.com/linux/$ID/gpg and check it against $DOCKER_KEY_FPR"
   else
@@ -330,8 +393,8 @@ step_docker() {
       "$arch" "$keyring" "$ID" "$VERSION_CODENAME" >"$APT_DIR/sources.list.d/docker.list"
   fi
   docker_store
-  act apt-get update
-  act apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  act apt-get $APT_WAIT update
+  act apt-get $APT_WAIT install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
 }
 
 # A Docker installed here keeps its images in the classic overlay2 store, not the containerd store
@@ -546,9 +609,10 @@ handover() {
     systemctl stop suslik-setup >/dev/null 2>&1 || true
     systemctl reset-failed suslik-setup >/dev/null 2>&1 || true
     systemd-run --unit=suslik-setup --collect --setenv=SETUP_PAGE_ORIGIN="$SETUP_PAGE_ORIGIN" \
+      --setenv=SUSLIK_CLOUD_SERVER="$CLOUD_SERVER" \
       python3 "$boot" --state "$STATE" --code-file "$codefile"
   else
-    SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN nohup python3 "$boot" --state "$STATE" --code-file "$codefile" \
+    SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup python3 "$boot" --state "$STATE" --code-file "$codefile" \
       >>"$STATE/setup_boot.log" 2>&1 &
   fi
   if [ -n "$own" ]; then

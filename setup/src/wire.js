@@ -187,6 +187,7 @@ function readItem(r) {
     case 11: return { kind: 'answersAccepted' };
     case 12: return { kind: 'cloudInit', text: r.text() };
     case 13: return { kind: 'posted', op: op(r.u8()), status: r.u16() };
+    case 14: return { kind: 'serverStopped' };
     default: throw new RangeError(`wire: unknown output kind ${kind}`);
   }
 }
