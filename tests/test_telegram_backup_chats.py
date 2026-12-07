@@ -3,7 +3,7 @@
 
 - backup.sh and build-all.sh take the same chats (tb_select in _common.sh): private chats, groups of at most
   TELEGRAM_MAX_GROUP_MEMBERS or listed in keep_groups (config/chats.json), picked channels. build-all.sh
-  collects names only from those chats' members (owner, 2026-11-19: no groups over 25 people).
+  collects names only from those chats' members (owner: no groups over 25 people).
 - Two chats with the same visible name render into two folders; the one whose note is already in the vault
   keeps its folder (bin/vault-dirs.py, config/vault-dirs.json).
 """

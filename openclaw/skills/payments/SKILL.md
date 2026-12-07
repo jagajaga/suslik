@@ -52,7 +52,7 @@ python3 {baseDir}/pay.py pay.check <PAY-XXXX>
    Cancel buttons; in Telegram they show as buttons too). Then send `data.summary` as your reply,
    word for word (shop, items, total, delivery, card and the reference), and **stop and wait**.
    Do not touch the checkout meanwhile.
-4. **His answer.** Any positive reply approves (owner, 2026-11-14): his tap on Pay (it arrives as
+4. **His answer.** Any positive reply approves (owner): his tap on Pay (it arrives as
    `[Suslik card answer] ✓ Pay €79.00` + a JSON line, from the app or Telegram), or words like
    "yes", "ok", "да", "ок", "давай", "👍", "pay", "оплачивай". Call `pay.fill PAY-XXXX` at once,
    never ask him a second time. The host checks his tap in the Suslik app's own record of the
@@ -86,7 +86,7 @@ If payments are off, there is no card, or a limit is reached, tell the owner pla
 exact sentence that fixes it (below). No card → he adds it in the Suslik app. Never ask him for card
 details, a CVC or a bank code.
 
-**No limits by default (owner, 2026-11-14: "delete these limits in general").** His card pays in any
+**No limits by default (owner: "delete these limits in general").** His card pays in any
 currency: pay in the shop's own currency (USD, EUR, ...), never refuse or stall over currency or amount.
 His approval of the exact total is the only gate. A limit exists only if he sets one himself.
 

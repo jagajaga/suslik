@@ -17,7 +17,7 @@ service and not by the model (selfadmin/payments.py):
   (d) the total printed on the page when the card is typed, and again just before the click, is
       within the summarised amount, and within the per-payment and monthly limits.
 
-His tap on the summary's Pay card approves like his words (owner, 2026-11-14). The tap is checked
+His tap on the summary's Pay card approves like his words (owner). The tap is checked
 in the Suslik gateway's own card record (selfadmin/payments.py `card_tap`): the card of this amount,
 in his chat, answered with its Pay button from his app or by him in Telegram.
 
@@ -30,7 +30,7 @@ A checkout with no card fields, because the shop charges a card it has saved ("O
 now", "Place order" next to the total: a subscription retry, a one-click order), is a `saved`
 payment: `pay.summary` sees no card fields and says so in the summary; after his approval
 `pay.fill` checks the page's total against the approved one and presses the named button itself
-(owner, 2026-11-29: "it must be allowed to do anything"). No card leaves the host for it; a
+(owner: "it must be allowed to do anything"). No card leaves the host for it; a
 confirmation dialog the shop opens is answered too, its button picked by the host's model.
 
 Settings (on/off, limits) and the card are changed only from the owner's panel; turning payments
@@ -325,7 +325,7 @@ def norm_amount(a: str) -> str:
     return f"{int(whole)}.{(cents + '00')[:2]}"
 
 
-# Owner, 2026-11-14: "он должен оплатить от любого позитивного ответа": any plain yes approves (the summary
+# Owner: "он должен оплатить от любого позитивного ответа": any plain yes approves (the summary
 # asked the question). His tap on the Pay card is read from the card's own answer; his words are read by the
 # host's own language model (selfadmin/understand.py), which sees only his message and the host's amount. Anything
 # it cannot read, or reads as anything but a yes to this payment, does not approve; an amount or currency he
@@ -611,7 +611,7 @@ def check_approval(rec: dict, sessions: dict[str, list[dict]] | None = None) -> 
     mine = [e for e in evs[first + 1:] if is_owner_message(e, key)]
     if not mine:
         raise Refused("the owner has not answered the summary yet; wait for his reply (do not ask again)")
-    # Any clearly positive reply after the summary approves (owner, 2026-11-14), not only the very first one;
+    # Any clearly positive reply after the summary approves (owner), not only the very first one;
     # a no / wait / question written after it still takes it back.
     why = ""
     for n, e in enumerate(mine):
@@ -658,7 +658,7 @@ def limits_text(s: dict) -> str:
 
 
 def _within_limits(amount: str, currency: str, s: dict, now: float) -> None:
-    """Owner, 2026-11-14: "delete these limits in general". His own approval of each payment (amount and currency,
+    """Owner: "delete these limits in general". His own approval of each payment (amount and currency,
     host-checked against his message) is the gate; the card pays in any currency. A limit applies only when he sets
     one himself (in chat or the app), and only to payments in that limit's currency (no exchange-rate guessing)."""
     if currency != s.get("currency"):
@@ -892,7 +892,7 @@ def v_summary(ops, args):
 
 
 def pay_card(rec: dict) -> dict:
-    """The Pay/Cancel card the owner taps to approve (owner, 2026-11-14: "сделать кнопку интерактивную")."""
+    """The Pay/Cancel card the owner taps to approve (owner: "сделать кнопку интерактивную")."""
     total = money_label(rec["amount"], rec["currency"])
     card = (f"The card saved at {rec['merchant']}" if rec.get("mode") == "saved"
             else f"{rec['brand']} •••• {rec['last4']}")

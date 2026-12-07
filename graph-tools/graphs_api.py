@@ -923,7 +923,7 @@ class Graphs:
         gives them human names). Members on strong evidence only, real people only. Someone in two or
         more worlds (a workplace does not count) is a bridge.
 
-        Owner 2026-11-19 on the first version: "show lines, make it more interactive and if I zoom in show
+        Owner on the first version: "show lines, make it more interactive and if I zoom in show
         more people". So every member comes (up to `limit`, at most MAX_CIRCLE_NODES) with `rank`, the
         order in which the apps reveal people as he zooms in, and the strong ties between them are drawn:
         each person's strongest ties to people ranked above them, so lines appear with the dots."""

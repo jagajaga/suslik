@@ -121,10 +121,10 @@ def test_sections_join_back_to_the_file_and_ignore_fenced_headings():
 
 
 def test_pointer_keeps_the_heading_and_one_line():
-    text = agents(section("Slack (owner, 2026-11-18)", 400), section("Red Lines", 20))
+    text = agents(section("Slack (owner)", 400), section("Red Lines", 20))
     s = [s for s in bb.split_sections(text) if s.heading.startswith("## Slack")][0]
     out = bb.apply_pointers(text, [bb.Move("AGENTS.md", s, "skills/slack-x/SKILL.md", "slack-x")], "2026-11-25")
-    assert "## Slack (owner, 2026-11-18)\n→ Moved verbatim to `/home/node/.openclaw/workspace/skills/slack-x/SKILL.md`" in out
+    assert "## Slack (owner)\n→ Moved verbatim to `/home/node/.openclaw/workspace/skills/slack-x/SKILL.md`" in out
     assert out.endswith(section("Red Lines", 20))
     assert "rule99" not in out
 

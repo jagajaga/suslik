@@ -239,7 +239,7 @@ export function thinkingSummary (text) {
  * replaces what it shows. Finished runs are kept briefly so a socket opened right after still sees
  * the final "thought for" state.
  *
- * A run whose end never arrives must not stay "thinking…" for ever (owner, 2026-12-01: chats last
+ * A run whose end never arrives must not stay "thinking…" for ever (owner: chats last
  * active days ago said "thinking…" after restarts): it ends when OpenClaw's connection drops
  * ([stopAll]), shortly after its lifecycle ends without a chat final ([ended]), and after
  * [staleMs] with no event at all.

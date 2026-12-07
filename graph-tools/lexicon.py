@@ -88,7 +88,7 @@ class CorpusStats:
     MAX_CHARS = 200_000           # read per note
     REFRESH = 24 * 3600.0
     # Filler: in at least this share of notes AND capitalised in at most this share of its
-    # mid-sentence occurrences. Measured on the owner's vault (2026-11-25): the question
+    # mid-sentence occurrences. Measured on the owner's vault: the question
     # words of both languages (и, что, the, когда, who, такой, напиши) sit at 4-40 % with capitalisation
     # at most 28 % ("new", of New York); names as frequent are capitalised in 49-97 % of their uses
     # (an employer or a city less so, when it also appears in lower case), once mail

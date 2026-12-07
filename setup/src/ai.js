@@ -14,7 +14,7 @@ export const AI_CHOICES = [
   { id: 'chatgpt-subscription', label: 'Sign in with ChatGPT (Plus/Pro)', subscription: true, offered: false },
 ];
 // The setup page asks one question first, "How will Suslik think?", with Claude's subscription
-// preselected and marked as the one to take if you have Pro or Max (the owner's call, 2026-12-01).
+// preselected and marked as the one to take if you have Pro or Max (the owner's call).
 export const AI_DEFAULT_CHOICE = 'claude-subscription';
 // The order the choices are offered in, and the line under each.
 export const AI_CHOICE_ORDER = ['claude-subscription', 'anthropic-key', 'openai-key'];

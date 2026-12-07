@@ -64,7 +64,7 @@ ALLOWED_CAPS = {"NET_BIND_SERVICE", "CAP_NET_BIND_SERVICE"}
 # The bridge options stack/compose.yml sets (egress: members cannot reach each other).
 NETWORK_OPTIONS = {"com.docker.network.bridge.enable_icc"}
 
-# The connector sandbox (docs/superpowers/specs/2026-11-27-connectors-design.md §6): a container on
+# The connector sandbox (docs/modules/connectors.md): a container on
 # `<project>_cx-sandbox`, or one labelled as a connector run, must have exactly this shape. The
 # orchestrator (scripts/connectors_run.py) builds it; this policy refuses anything looser, so a bug
 # there cannot loosen the sandbox.

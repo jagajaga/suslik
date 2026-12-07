@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Live meeting assistant (owner, 2026-11-20: "listen to the meeting … if I have a question, answer it"). The Mac
+// Live meeting assistant (owner: "listen to the meeting … if I have a question, answer it"). The Mac
 // transcribes the call on device and sends text only; this module keeps the call's transcript, answers his questions
 // through the bot (OpenClaw on the owner's Claude subscription: one session per call, warmed at start so the first
 // answer is quick) and, when the call ends, makes a Meetings entry from the transcript through the meetings service
@@ -88,7 +88,7 @@ const event = (v) => v && typeof v === 'object' && !Array.isArray(v)
 export const CATCH_UP_SECONDS = 60;
 
 /**
- * The quick actions (owner, 2026-11-24, after Fireflies' Live Assist: four buttons at the top of the live panel). Each is
+ * The quick actions (owner, after Fireflies' Live Assist: four buttons at the top of the live panel). Each is
  * a predefined ask on the call's bot session: same model, same streamed answer card with quotes. `label` is the card's
  * question when the app sends none (the apps send theirs, in the language they show); `ask` is what the bot is told.
  * Every answer is a few "• " lines, so the cards read the same on the Mac and the phone.

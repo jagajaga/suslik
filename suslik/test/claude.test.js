@@ -167,7 +167,7 @@ test('naming, folders (streamed) and dossiers all call Claude through the subscr
   }
 });
 
-// --- the API key is the owner's alone (owner, 2026-11-25: "only for me")
+// --- the API key is the owner's alone (owner: "only for me")
 
 const notOwner = [2, 7, undefined, null, 0, '2'];
 

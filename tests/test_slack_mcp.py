@@ -59,7 +59,7 @@ def test_manifest_asks_for_every_mcp_user_scope_read_and_write_with_mcp_on_and_n
     user = m["oauth_config"]["scopes"]["user"]
     assert "bot" not in m["oauth_config"]["scopes"] and "features" not in m
     assert set(user) == SLACK_MCP_SCOPES and len(user) == len(set(user))
-    # owner, 2026-11-18: "slack must be r/w" — send/reply/DM, react, canvases, uploads, schedule
+    # owner: "slack must be r/w" — send/reply/DM, react, canvases, uploads, schedule
     for write in ("chat:write", "reactions:write", "files:write", "canvases:write", "lists:write",
                   "im:write", "mpim:write", "channels:write", "groups:write"):
         assert write in user and write in slack_mcp.WRITE_SCOPES

@@ -21,7 +21,7 @@ under his name.
 3. Answer with the channel, author, date and the message link for each fact. Say what you
    searched when nothing was found.
 
-## Writing: only after he approves (owner, 2026-11-18: "slack must be r/w")
+## Writing: only after he approves (owner: "slack must be r/w")
 
 Same rule as every message to other people: **nothing others will see goes out until he has
 approved the exact text and the exact destination.**

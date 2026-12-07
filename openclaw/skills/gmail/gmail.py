@@ -19,7 +19,7 @@ retries and a short private cache), and never prints a token.
   gmail.py calendar [--account A] [--from WHEN] [--to WHEN] [--tz ZONE] [--q TEXT] [--max N]
   gmail.py api      [--account A] --method GET --path /gmail/v1/users/me/labels [--data '{...}']
 
-Every linked Google account by default (owner, 2026-11-27: "emails calendars all Google must be from all Google
+Every linked Google account by default (owner: "emails calendars all Google must be from all Google
 connected accounts"). --account narrows it to one label, or a few ("a,b"). Across accounts the answers are merged:
 newest mail first and calendar events by start, each item tagged with its "account"; a mail or event that reached
 several accounts appears once, with all of them in "accounts". An id (thread, get, archive --ids) is looked up in

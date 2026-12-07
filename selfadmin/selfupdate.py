@@ -6,7 +6,7 @@
   openclaw.update.status      what runs now, the last outcome, what is behind and where the
                               release notes are.
 
-The owner's rule (2026-11-16): "let me control the agent from the agent" - no code, no panel, no
+The owner's rule: "let me control the agent from the agent" - no code, no panel, no
 command he has to type. So the gate is not an approval step. It is a check the host makes by
 itself: one of the owner's OWN recent messages, in a direct chat with him, asks for an update
 (selfadmin/payments.py knows whose message is whose: his Telegram id, or his Suslik app with the

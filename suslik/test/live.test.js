@@ -580,7 +580,7 @@ test('sessions stored before rooms existed read as calls, and rooms start on the
   assert.equal((await live.start(1, { id: 'n', mode: 'room' })).mode, 'room');
 });
 
-// ---- quick actions (owner, 2026-11-24: Fireflies' Live Assist buttons: suggest questions, catch up, summary, action items)
+// ---- quick actions (owner: Fireflies' Live Assist buttons: suggest questions, catch up, summary, action items)
 
 test('quick actions: live.ask names one of the four actions; its question (the label) may be left out', () => {
   assert.deepEqual(Object.keys(QUICK), ['questions', 'catchup', 'summary', 'actions']);

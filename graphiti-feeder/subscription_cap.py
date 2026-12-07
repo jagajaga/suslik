@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The graph feeders' share of the owner's Claude subscription (GRAPH_LLM_PROVIDER=claude-subscription).
 
-Owner, 2026-11-25: the feeders may use at most SUBSCRIPTION_FEEDER_SHARE_7D (0.20) of the subscription's 7-day
+Owner: the feeders may use at most SUBSCRIPTION_FEEDER_SHARE_7D (0.20) of the subscription's 7-day
 limit, counted as THEIR OWN share, whatever else uses the subscription (the bot shares it). The subscription's
 answers carry only the weekly window (probe 2026-11-25; no 5-hour headers):
 
@@ -26,7 +26,7 @@ fraction of one step).
 Pauses (each until the weekly reset, logged once with the utilization and the resume time):
   * the feeders' share >= SUBSCRIPTION_FEEDER_SHARE_7D;
   * the total weekly utilization >= SUBSCRIPTION_HARD_STOP (0.95): the owner must never be locked out;
-  * the unified status is a rejection (`rejected`, `limited`...), never `allowed_warning`: the owner (2026-11-25)
+  * the unified status is a rejection (`rejected`, `limited`...), never `allowed_warning`: the owner
     gives the feeders their 0.20 whatever the warning says; the hard stop is the only other exception;
   * a 429: until the reset it names (else retry-after, else SUBSCRIPTION_429_BACKOFF_S); never retried sooner.
 A new window (another 7d-reset) starts a fresh share with its own baseline.
@@ -57,7 +57,7 @@ H_UNIFIED_RESET = "anthropic-ratelimit-unified-reset"
 
 DEFAULT_STATE = "/subcap/state.json"
 # The statuses that still allow calls. The subscription says `allowed_warning` from about 0.75 of the week; that
-# is not a limit, so the feeders go on (the owner, 2026-11-25). Any other value pauses only when it is a rejection.
+# is not a limit, so the feeders go on (the owner). Any other value pauses only when it is a rejection.
 ALLOWED_STATUSES = frozenset({"allowed", "allowed_warning"})
 WINDOW_SLACK_S = 3600          # a 7d-reset that moved by more than this is another window
 

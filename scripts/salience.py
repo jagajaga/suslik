@@ -31,7 +31,7 @@ CATEGORY_WEIGHT = {
     "logistics": 0.25, "link_share": 0.15, "small_talk": 0.1,
 }
 # The graph's LLM names each fact's category, given only the category names above: no definitions or example words
-# of ours. On 597 of the owner's facts (2026-11-25, gpt-5-mini) it agrees with reference labels 0.69 of the time
+# of ours. On 597 of the owner's facts (gpt-5-mini) it agrees with reference labels 0.69 of the time
 # (counted over life_event, relationship, health, decision, logistics, link_share and the rest as fact), against 0.65
 # for the hand-written category descriptions it replaced, embedded as prototypes; 0.65 over all ten categories.
 BATCH = 40
