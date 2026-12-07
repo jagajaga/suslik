@@ -391,10 +391,13 @@ def _carry_status(status_path: str, cid: str) -> None:
         return
     if not isinstance(st, dict):
         return
-    run = {"state": st.get("mirror_state"), "lastOk": st.get("last_mirror_ok")}
+    def epoch(v):            # the status keeps time.time() floats; a copy's times are whole seconds
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    run = {"state": st.get("mirror_state"), "lastOk": epoch(st.get("last_mirror_ok"))}
     if st.get("last_mirror_ok") or st.get("mirror_state"):
         failed = bool(st.get("mirror_error"))
-        run["lastRun"] = {"at": st.get("last_backup_ok") or st.get("last_mirror_ok"), "ok": not failed}
+        at = epoch(st.get("last_backup_ok")) or epoch(st.get("last_mirror_ok"))
+        run["lastRun"] = {"at": at, "ok": not failed}
         if failed:
             run["error"] = str(st.get("mirror_error"))[-600:]
     st.setdefault("copies", {})[cid] = {k: v for k, v in run.items() if v is not None}
