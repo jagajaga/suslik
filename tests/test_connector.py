@@ -925,6 +925,33 @@ def test_whatsapp_needs_its_key_then_hands_the_token_to_the_importer(host, conn)
     assert "oauth2_4/0AbcDefGhiJklMnoPqrStu" in host.inputs
 
 
+def test_a_phone_added_lists_its_own_key_in_the_panel_at_once(host, conn):
+    """A further phone's own key is in the web panel's list (and so the apps' Settings ▸ Secrets) as soon as the phone
+    is added, not at the next apply of a secret (2026-12-07: listed by its phone row only, refused by secret.set)."""
+    host._secrets["WHATSAPP_DECRYPTION_KEY"] = "1" * 64
+    host._settings["MODULES"] = "suslik,whatsapp"
+    refreshed = []
+    host.refresh_panel = lambda: refreshed.append(host._settings["WHATSAPP_NUMBERS"]) or True
+    conn.start_login("whatsapp", {"email": "ann@example.com", "numbers": "15550100199"})
+    assert refreshed == []                                      # one phone: no key of its own
+    conn.start_login("whatsapp", {"email": "ann@example.com", "numbers": "15550100199 15550100042"})
+    assert refreshed == ["15550100199 15550100042"]
+    conn.start_login("whatsapp", {"email": "bob@example.com", "numbers": "15550100199 15550100042"})
+    assert len(refreshed) == 1                                  # the same phones: nothing to list again
+
+
+def test_the_panel_list_is_refreshed_only_where_its_files_are_this_users(tmp_path, monkeypatch):
+    h = C.Host(str(tmp_path))
+    ran = []
+    monkeypatch.setattr(h, "run", lambda argv, **kw: ran.append(argv) or (0, ""))
+    assert h.refresh_panel() is False and ran == []             # no panel set up here
+    (tmp_path / "secrets-panel" / "data").mkdir(parents=True)
+    (tmp_path / "secrets-panel" / "data" / "internal-api.token").write_text("t" * 43)
+    assert h.refresh_panel() is True and ran[0][-1].endswith("scripts/refresh-secrets-status.py")
+    monkeypatch.setattr(C.os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+    assert h.refresh_panel() is False and len(ran) == 1         # another user's files: never written as this one
+
+
 def test_numbers_must_be_digits(host, conn):
     host._secrets["WHATSAPP_DECRYPTION_KEY"] = "1" * 64
     with pytest.raises(C.Refused):
