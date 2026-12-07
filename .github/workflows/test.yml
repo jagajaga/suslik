@@ -216,8 +216,8 @@ jobs:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
 
-  # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); both Pythons when code
-  # changed, the newest only when the change is docs, suslik/ or the Go tools.
+  # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); on a pull request the newest Python only
+  # (both when the locked requirements change), on main both (scripts/ci-changes.py).
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
