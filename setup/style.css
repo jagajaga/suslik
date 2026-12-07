@@ -9,7 +9,7 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 }
 
 /* The mascot: head and shoulders above the first card, centred on it, at every width (look.css), as on
-   the landing page. Never beside the card, where the card's glass cut its shoulder (owner, 2026-12). */
+   the landing page. Never beside the card, where the card's glass cut its shoulder (owner). */
 .mascot + .page { padding-top: 0.25rem; }
 .page > .button-link { margin-inline-start: calc(var(--card-pad) + 1px); }
 /* The footer lines up with the card's content edge, left-aligned: body copy reads best ragged-right. */

@@ -226,7 +226,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // Every live socket is pinged; one that has not answered the previous ping is dropped. A device that went away
   // without a close (asleep, off the network, a router that forgot the connection) otherwise keeps a socket here that
   // swallows its events and counts as live, so it gets no push either. The pings also keep the connection's NAT
-  // entries warm while nothing else is said (the owner's Mac, 2026-11-18, sat on such a dead connection for hours).
+  // entries warm while nothing else is said (the owner's Mac, sat on such a dead connection for hours).
   const heartbeat = heartbeatMs > 0 && setInterval(() => {
     for (const s of sockets) {
       if (s.readyState !== 1) continue;

@@ -83,7 +83,7 @@ SELF_NICKNAMES = {f.lower() for f in settings.get_list("OWNER_NICKNAMES")}
 # A role address (billing@, info@, support@): one whose local part the graph knows at this many
 # different domains or more. A person's own address is theirs alone; a department's local part is
 # the same everywhere. Learned from the graph's own email entities, no list of role words. Measured
-# on the owner's graph (2026-11-25): the local parts at 3+ domains are support, info, contact,
+# on the owner's graph: the local parts at 3+ domains are support, info, contact,
 # billing, team, privacy, legal, hi, hello and the owner's own; no person's.
 ROLE_DOMAINS = 3
 ROLE_TTL = 3600.0

@@ -197,7 +197,7 @@ def test_bind_path_outside_the_given_roots(name):
 
 def test_memory_follows_the_import_and_never_reads_notes_it_rewrites():
     """The graph's daily run comes after the import (16:30 + its jitter), and no pass runs from WA_GRAPH_STOP_AT
-    until WA_GRAPH_RESUME_AT, a window around the import. Owner, 2026-12-04: the phone uploads its backup
+    until WA_GRAPH_RESUME_AT, a window around the import. Owner: the phone uploads its backup
     early afternoon, so an import at 13:00 always read the day before's."""
     made = jobs.load()
     imp, graph = made["whatsapp-import"], made["whatsapp-graph"]

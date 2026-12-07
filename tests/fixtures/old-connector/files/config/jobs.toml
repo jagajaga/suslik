@@ -68,7 +68,7 @@ catch_up = true
 runner = "host"
 systemd = "bootstrap-budget"
 
-# Two-way failover of the bot between the owner's Claude subscription and the API key (owner, 2026-11-25: "Automate
+# Two-way failover of the bot between the owner's Claude subscription and the API key (owner: "Automate
 # that for me"). Every minute: a limit in the bot's log, confirmed by two 429 probes, moves it to the key; a probe every
 # 5 minutes (and around each hour's :59/:00) moves it back on a 200. Never during a live call. Host: it stops and
 # starts the bot's container and edits OpenClaw's auth order.

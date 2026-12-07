@@ -13,7 +13,7 @@ GROUNDED, per-chat namespaces (anti-fusion, like Telegram's tg_/tgchat_):
                     the chat's name, labelled "(#+<phone>)".
   wachat_<group id> a group of at most WA_GRAPH_MAX_GROUP_MEMBERS (default 25) members. A group with more,
                     or whose size the backup does not know, is left out and listed in every run's log
-                    (owner, 2026-11-19: no groups with more than 25 people).
+                    (owner: no groups with more than 25 people).
 
 The registry and the group sizes live outside the container (people.db; the importer's decrypted msgstore.db and
 the daily msgstore-increment-<k>.db next to it, which no container but the importer may mount), so the host

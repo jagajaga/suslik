@@ -424,7 +424,7 @@ function mascotProblems() {
   const card = document.querySelector('main.page > .card');
   const c = card.getBoundingClientRect();
   // At every width above the card, centred on it: nothing of it behind the card's glass, where the
-  // card's edge cut its shoulder on a wide screen (owner, 2026-12).
+  // card's edge cut its shoulder on a wide screen (owner).
   if (m.bottom > c.top + 1) problems.push(`the mascot runs into the card (${Math.round(m.bottom)} > ${Math.round(c.top)})`);
   if (Math.abs((m.left + m.right) / 2 - (c.left + c.right) / 2) > 2) problems.push(`the mascot is not centred on the card (${Math.round((m.left + m.right) / 2)} vs ${Math.round((c.left + c.right) / 2)})`);
   const name = (el) => el.tagName.toLowerCase() + (el.dataset.testid ? `[${el.dataset.testid}]` : '') + ` "${(el.textContent || el.value || '').trim().slice(0, 30)}"`;

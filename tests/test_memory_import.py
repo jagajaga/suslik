@@ -362,7 +362,7 @@ def test_a_run_left_behind_is_cleared_and_a_running_one_is_not(tmp_path):
 # ----------------------------------------------------------------------------- nonstop while there is backlog
 
 def test_backlog_and_room_under_the_cap_go_on_at_once(tmp_path):
-    """The owner, 2026-12-02: "why next run at 16? can't we run nonstop?"."""
+    """The owner: "why next run at 16? can't we run nonstop?"."""
     _progress(tmp_path, telegram=(400, 1600))
     d = mi.next_pass(SUB, tmp_path, "telegram", NOON, sent=60,
                      subcap={"window": NOON + 3 * 86400, "share": 0.05, "total": 0.3})

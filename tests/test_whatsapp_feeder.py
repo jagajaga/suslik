@@ -4,7 +4,7 @@
 - 1:1 chats land in wa_<phone>; the partner is named as in their Telegram chat when the people registry ties the
   phone to a Telegram id in the roster.
 - Groups land in wachat_<id>, only with at most 25 members; a bigger group, or one whose size the backup does not
-  know, is left out and named in the log (owner, 2026-11-19).
+  know, is left out and named in the log (owner).
 - Newest month first; --max-episodes / --max-cost cap a run without splitting a day; the rest of a day ingested
   while it was going comes back as a "(cont.)" episode.
 """

@@ -6,7 +6,7 @@
 // A subscription token is accepted only with the OAuth beta header and a system prompt that starts with the Claude
 // Code identity block; the real instructions follow it as a second block.
 //
-// The API key is the owner's own (owner, 2026-11-25: "only for me"): only a call made for the owner's account
+// The API key is the owner's own (owner: "only for me"): only a call made for the owner's account
 // (OWNER_ID) may fall back to it. Any other account (test users, setup and pairing accounts) — or a call that does
 // not say whose it is — gets the subscription or a clear error, never the key.
 import fs from 'node:fs';

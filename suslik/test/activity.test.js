@@ -177,7 +177,7 @@ test('bridge forwards activity to the account only, stores nothing, mirrors noth
   assert.deepEqual(bridge.activity.current([999]), []);
 });
 
-// --- runs whose end is lost (owner, 2026-12-01: old chats said "thinking…" after restarts) ---
+// --- runs whose end is lost (owner: old chats said "thinking…" after restarts) ---
 
 test('a run with no event for staleMs ends; one still sending events does not', () => {
   const { tr, out, at } = tracker();

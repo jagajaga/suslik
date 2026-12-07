@@ -56,7 +56,7 @@ restore-app/verify.jpg   the photo the restore form shows
 `tb_select` in `bin/_common.sh` decides, for `backup.sh` and for the name directory `build-all.sh` builds:
 
 - every private chat;
-- every group with at most `TELEGRAM_MAX_GROUP_MEMBERS` members (default 25; owner, 2026-11-19: "no groups
+- every group with at most `TELEGRAM_MAX_GROUP_MEMBERS` members (default 25; owner: "no groups
   backup where there are more than 25 people"), counted by `group-sizes.py`. A group whose count is unknown
   is left out;
 - except the groups in `keep_groups` of `config/chats.json`, backed up whatever their size or unknown count.

@@ -18,7 +18,7 @@ metadata:
 `invalid_client` errors (secrets are masked in what you see, so the mask got sent). The script reads
 the credentials itself, refreshes and caches the token, retries, and backs off on Gmail's rate limit.
 
-**Every linked Google account is the default** (owner, 2026-11-27: "emails calendars all Google must be
+**Every linked Google account is the default** (owner: "emails calendars all Google must be
 from all Google connected accounts"). Leave `--account` out unless the user names one account; never pick
 one yourself and never list labels by hand (the set changes when he links another). Results are merged:
 mail newest first, events by start, each item tagged with its `account` (`accounts` when the same mail or

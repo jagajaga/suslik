@@ -50,7 +50,7 @@ tb_load_app() {
 # members go into the name directory, config/users.json):
 #   private chats  always;
 #   groups         when config/group-sizes.json (bin/group-sizes.py) has a member count of at most
-#                  TELEGRAM_MAX_GROUP_MEMBERS (default 25; owner, 2026-11-19: "no groups backup where
+#                  TELEGRAM_MAX_GROUP_MEMBERS (default 25; owner: "no groups backup where
 #                  there are more than 25 people"); a group whose count is unknown is left out;
 #                  except the groups listed in `keep_groups` of config/chats.json, taken whatever
 #                  their size (the owner's explicit "keep");

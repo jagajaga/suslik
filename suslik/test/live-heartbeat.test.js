@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Live sockets are pinged; one that stops answering is dropped (owner's Mac, 2026-11-18: a connection that died
+// Live sockets are pinged; one that stops answering is dropped (owner's Mac: a connection that died
 // without a close kept "live" on one side and heard nothing: no "Thinking…", no "typing…", no live replies).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

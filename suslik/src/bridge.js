@@ -804,7 +804,7 @@ export class Bridge extends EventEmitter {
       match = candidates.slice().reverse().find((m) => m.run_id === meta.runId);
     }
     if (!match) match = candidates.find((m) => m.text === text);
-    // A bubble streamed under another run id whose stream stopped short (owner's chat, 2026-11-05: three copies).
+    // A bubble streamed under another run id whose stream stopped short (owner's chat: three copies).
     if (!match && role === 'assistant') {
       match = candidates.slice().reverse().find((m) => cutShort(m.text, text) && Math.abs(m.date - date) <= RECENT_SEC);
     }
@@ -1081,7 +1081,7 @@ export class Bridge extends EventEmitter {
           }
         }
         if (p.state === 'error') {
-          // OpenClaw usually commits the provider's refusal as a transcript row too (owner's chat, 2026-11-07: every
+          // OpenClaw usually commits the provider's refusal as a transcript row too (owner's chat: every
           // refusal shown twice, plain and with ⚠️). Show the error once: not when this run already shows that text.
           const why = stripWarn(p.errorMessage) || 'The bot failed to answer';
           const shownErr = this.store.db.prepare('SELECT text FROM messages WHERE chat_id = ? AND run_id = ? AND role = \'assistant\'').all(chat.id, p.runId)

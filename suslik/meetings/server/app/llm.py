@@ -5,7 +5,7 @@ How the subscription is read and asked (OpenClaw's token, the oauth beta, the Cl
 claude_subscription.py, shared with the graph feeders.
 
 ANTHROPIC_API_KEY is used only when there is no subscription token, or the subscription answers 429 (its limit)
-or 401 (a dead token), and only for calls made for the owner's account (owner, 2026-11-25: the key is "only for
+or 401 (a dead token), and only for calls made for the owner's account (owner: the key is "only for
 me"): a Claude built without user_id=OWNER_USER_ID never touches the key and says so. Every call logs which of the
 two answered.
 """

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Member counts of every Telegram group, for the group-size rule in backup.sh.
 
-Owner, 2026-11-19: "no groups backup where there are more than 25 people". backup.sh reads
+Owner: "no groups backup where there are more than 25 people". backup.sh reads
 config/group-sizes.json and backs up a group only when its member count is known and at most
 TELEGRAM_MAX_GROUP_MEMBERS (default 25). Basic groups are counted with bin/getchatmembers,
 supergroups with `tdl chat users`. A count is refreshed when missing or older than 7 days, so a

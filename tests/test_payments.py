@@ -374,7 +374,7 @@ def test_a_summary_in_other_words_is_not_enough(pay):
 
 
 def test_a_yes_after_a_question_still_approves(pay):
-    # Owner, 2026-11-14: any positive reply pays, not only the very first message after the summary.
+    # Owner: any positive reply pays, not only the very first message after the summary.
     ref, text = summarise(pay)
     pay.chats.bot(MAIN, text)
     pay.chats.owner_tg(MAIN, "what is the delivery date?")
@@ -416,7 +416,7 @@ def test_the_pay_card_is_the_one_the_gateway_contract_names():
 
 @pytest.mark.parametrize("key,via", [(APP, "app"), (TOPIC, "telegram")])
 def test_his_tap_on_pay_pays_like_his_words(pay, key, via):
-    # Owner, 2026-11-14: "сделать кнопку интерактивную"; his tap counts exactly like "yes". On 2026-11-29 it was
+    # Owner: "сделать кнопку интерактивную"; his tap counts exactly like "yes". On 2026-11-29 it was
     # ignored twice ("the owner did not say yes yet"): the gate read action "confirm", the gateway sends "submit".
     ref, cid = card_summary(pay, key)
     pay.chats.tap(key, cid, via=via)
@@ -543,7 +543,7 @@ def test_limits_the_owner_set_are_enforced(pay, amount, spent, why):
 
 
 def test_no_limits_by_default(pay):
-    # Owner, 2026-11-14: "delete these limits in general" -- his approval of each payment is the gate.
+    # Owner: "delete these limits in general" -- his approval of each payment is the gate.
     pay.fb.total = "€900.00"
     rid, res = send(pay, "pay.summary", {"origin": ORIGIN, "merchant": "Shop", "items": "x", "amount": "900.00",
                                          "currency": "EUR"})
@@ -617,7 +617,7 @@ def test_a_saved_card_checkout_needs_its_final_button_named(pay):
 
 @pytest.mark.parametrize("approve", ["words", "tap"])
 def test_after_his_approval_the_host_presses_order_now_itself(pay, approve):
-    # Owner, 2026-11-29: "it must be allowed to do anything". The page has no card fields; the host checks the total
+    # Owner: "it must be allowed to do anything". The page has no card fields; the host checks the total
     # and presses the shop's own button. No card is read or sent for it.
     res = saved_summary(pay)
     ref = res["data"]["ref"]

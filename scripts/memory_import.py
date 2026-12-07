@@ -410,7 +410,7 @@ def next_run(s: dict[str, str], after: float) -> float:
     return after
 
 
-# Nonstop while there is backlog (the owner, 2026-12-02: "why next run at 16? can't we run nonstop?"). After each
+# Nonstop while there is backlog (the owner: "why next run at 16? can't we run nonstop?"). After each
 # round a feeder asks next_pass(): the next round starts right away while its source has work left and the cap allows;
 # it waits (holding its own lock, so no second run starts) until the cap or a 429 lets it go on; it ends when the
 # source is caught up, or the round sent nothing (its fixed times look for new data then). loop.json says which

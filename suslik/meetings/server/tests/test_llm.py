@@ -211,7 +211,7 @@ def test_speaker_matching_falls_back_on_429(tmp_path):
     assert f.used == ["subscription", "api-key"]
 
 
-# --- the API key is the owner's alone (owner, 2026-11-25: "only for me")
+# --- the API key is the owner's alone (owner: "only for me")
 
 NOT_OWNER = [None, 2, 7, 0]
 

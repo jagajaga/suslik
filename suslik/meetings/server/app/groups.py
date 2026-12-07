@@ -37,7 +37,7 @@ class Member:
 
     @property
     def label(self) -> str:
-        """The name a match shows and names the voice with: the Telegram contact's own (owner, 2026-11-11)."""
+        """The name a match shows and names the voice with: the Telegram contact's own (owner)."""
         return self.name or self.display
 
 

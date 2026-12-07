@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""cx-egress: the only way out of the connector sandbox (docs/superpowers/specs/2026-11-27-connectors-design.md §6).
+"""cx-egress: the only way out of the connector sandbox (docs/modules/connectors.md).
 
 `cx-sandbox` is an internal network: a connector run can reach nothing but this proxy, so what this
 file refuses is what the sandbox cannot do. It lets through only
