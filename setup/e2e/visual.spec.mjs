@@ -493,6 +493,53 @@ for (const [state, reach] of Object.entries(STATES)) {
   }
 }
 
+// The step list on a phone: no label or status breaks inside a word, and each status sits on its own line
+// under its label (at 360 the card's overflow-wrap: anywhere once cut "Installing" to "Installin / g" beside
+// "stopped: needs your answers"). Every state that shows the list, at 320 and 360.
+function stepRowProblems() {
+  const problems = [];
+  const lines = (node, start, end) => {
+    const r = document.createRange();
+    r.setStart(node, start);
+    r.setEnd(node, end);
+    return new Set([...r.getClientRects()].filter((q) => q.width > 0).map((q) => Math.round(q.top))).size;
+  };
+  for (const li of document.querySelectorAll('.progress-steps li')) {
+    const label = li.querySelector(':scope > span');
+    const status = li.querySelector(':scope > small');
+    for (const el of [label, status]) {
+      if (!el) continue;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        for (const m of t.data.matchAll(/\S+/g)) {
+          if (lines(t, m.index, m.index + m[0].length) > 1) problems.push(`"${m[0]}" breaks inside the word in ${li.dataset.testid}`);
+        }
+      }
+    }
+    if (label && status) {
+      const l = label.getBoundingClientRect(), s = status.getBoundingClientRect();
+      if (s.top < l.bottom - 1) problems.push(`${li.dataset.testid}: the status "${status.textContent}" is beside its label, not under it`);
+      if (s.left < l.left - 1) problems.push(`${li.dataset.testid}: the status starts left of its label`);
+    }
+  }
+  return problems;
+}
+
+for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
+  for (const width of [320, 360]) {
+    test(`${state} at ${width}: no step label or status breaks inside a word; the status is under its label`, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height: 780 });
+      await holdMotion(page);
+      await STATES[state](page);
+      await releaseMotion(page);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator('.progress-steps li').first()).toBeVisible();
+      if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
+      expect(await page.evaluate(stepRowProblems)).toEqual([]);
+    });
+  }
+}
+
 // One frame of the background, the same every run: a fake clock paused at a fixed time and reduced
 // motion, so coaurora draws a single frame (dithered as every frame is) at a known instant.
 async function frozenBackground(browser, width, extraHeight = 0) {
