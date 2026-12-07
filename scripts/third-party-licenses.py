@@ -142,7 +142,7 @@ DEBIAN = {
     "jq": "MIT", "perl": "GPL-1.0-or-later OR Artistic-1.0-Perl", "python3": "PSF-2.0", "python3-pip": "MIT",
     "publicsuffix": "MPL-2.0",
     "rsync": "GPL-3.0-or-later", "tzdata": "public domain", "unzip": "Info-ZIP",
-    "util-linux": "GPL-2.0-or-later and others",
+    "util-linux": "GPL-2.0-or-later and others", "zstd": "BSD-3-Clause OR GPL-2.0-only",
 }
 
 
