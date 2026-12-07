@@ -209,17 +209,18 @@ jobs:
   # timeouts (scripts/ci-browsers.sh runs them alone first, then the other browsers).
   # One such job at a time on the box, whichever run it belongs to (scripts/ci-slot.sh): on 2026-12-07 three ran at
   # once (main and two pull requests), 5 to 6 cores each, most of the box's load of 130 to 145, and every one of
-  # them timed out its 1920 px screenshots. The suite needs about 8 cores to itself (1 min a test at most; on 4,
-  # tests ran out of their 2 minutes). Its container runs in the runners' own slice (ghr-browsers.slice, inside
-  # ghr.slice, so the box's other tenants keep their priority over it), on at most 8 cores.
+  # them timed out its 1920 px screenshots. Alone, on the 8 cores it was first given here, the 1920 px pictures of
+  # the longest screens still took their full 2 minutes (#20); on 4 idle cores of a laptop half the tests did. Its
+  # container runs in the runners' own slice (ghr-browsers.slice, inside ghr.slice, so the box's other tenants keep
+  # their priority over it), on at most 12 cores.
   browsers:
     name: browsers (chromium, firefox, webkit; screenshots)
     needs: gate
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28); plus up to
-    # 90 min waiting for the box's browsers slot
-    timeout-minutes: 140
+    # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28), over 40 on
+    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot
+    timeout-minutes: 160
     defaults:
       run:
         working-directory: setup/e2e
@@ -250,17 +251,17 @@ jobs:
       # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
       - run: npm ci
       # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
-      # ended by the runner, and with them the hold); at most 50 min, past which the suite has timed out.
+      # ended by the runner, and with them the hold); at most 70 min, past which the suite has timed out.
       - name: Wait for the box's browsers slot (one suite at a time)
         working-directory: .
         timeout-minutes: 92
-        run: scripts/ci-slot.sh take setup-browsers 1 5400 3000 >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 1 5400 4200 >> "$GITHUB_ENV"
       - name: npx playwright test (in the Playwright image)
         working-directory: .
-        timeout-minutes: 45
+        timeout-minutes: 60
         run: |
           docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --cgroup-parent ghr-browsers.slice --cpus 8 \
+            --cgroup-parent ghr-browsers.slice --cpus 12 \
             -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
             "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
       # A cancelled or timed-out run kills the docker client, not the container: --rm removes it
