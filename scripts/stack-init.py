@@ -669,6 +669,25 @@ def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None)
     return out
 
 
+def own_private_dir(d: str, uid: int, gid: int) -> str:
+    """`d` made (700) for the installation's user: as root, a directory root owns (Docker makes a missing bind source as
+    root) is handed to uid:gid. As that user, a directory someone else owns is left as it is and the reason returned,
+    so a secrets sync (secrets-apply, the scheduler) goes on instead of failing on its chmod (2026-12-07: mcp-custom,
+    made by Docker, stopped an app's key change from reaching the assistant). "" when it is the user's, 700."""
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    owner = os.stat(d).st_uid
+    if os.getuid() == 0:
+        if owner == 0:
+            os.chown(d, uid, gid)
+        os.chmod(d, 0o700)
+        return ""
+    if owner != os.getuid():
+        return (f"{d} belongs to uid {owner}, not this user (Docker made it): run ./install as root once, "
+                f"or: sudo chown {uid}:{gid} {d}")
+    os.chmod(d, 0o700)
+    return ""
+
+
 def make_roster_dir(state: str, uid: int, gid: int, root: str) -> str:
     """`<state>/roster`, where the people panel (graph-ui) writes roster.json and the feeders, graph-tools and the
     meetings server read it (stack/compose.yml mounts it at /roster), handed to uid:gid as root so Docker does not
@@ -831,9 +850,10 @@ def main(argv: list[str]) -> int:
         os.makedirs(os.path.join(oc_dir, "media", "inbound", "suslik"), exist_ok=True)
         # the connectors proxy's routes and keys (scripts/connectors_more.py writes them, the proxy mounts them)
         for sub in ("slack", "mcp-custom", "garmin"):
-            d = os.path.join(data, "home", ".local", "state", "suslik", sub)
-            os.makedirs(d, mode=0o700, exist_ok=True)
-            os.chmod(d, 0o700)
+            why = own_private_dir(os.path.join(data, "home", ".local", "state", "suslik", sub),
+                                  int(get("PUID") or 1000), int(get("PGID") or 1000))
+            if why:
+                print(f"WARNING: {why}", file=sys.stderr)
         keys = write_suslik_keys(os.path.join(data, "suslik", "keys"), env_values(ROOT),
                                  os.path.join(oc_dir, "credentials", "suslik-notify.token"))
         print(f"suslik: {len(keys)} key file(s) written")

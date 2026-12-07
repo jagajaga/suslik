@@ -462,7 +462,10 @@ def _ro(path: str) -> sqlite3.Connection:
 def _decode(row) -> dict:
     if row["event_json"]:
         return json.loads(row["event_json"])
-    p = subprocess.run(["zstd", "-dc"], input=row["event_zstd"], capture_output=True, timeout=20)
+    try:
+        p = subprocess.run(["zstd", "-dc"], input=row["event_zstd"], capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}               # unread: the gate then finds no approval in it and refuses, never an internal error
     return json.loads(p.stdout) if p.returncode == 0 else {}
 
 

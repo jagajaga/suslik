@@ -6,7 +6,7 @@ FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6
 FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git jq publicsuffix rsync util-linux tzdata \
+      bash ca-certificates curl git jq publicsuffix rsync util-linux tzdata zstd \
  && rm -rf /var/lib/apt/lists/*
 # The job scripts' own Python dependencies, from the hashed lock (stack/scheduler/requirements.in):
 # anyascii (names) and Babel (CLDR's country names; scripts/maps_timeline.py runs here).

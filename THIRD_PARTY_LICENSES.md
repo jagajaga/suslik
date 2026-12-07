@@ -102,6 +102,7 @@ Installed from the base image's Debian release, unmodified; each image's
 | `tzdata` | public domain | stack/scheduler |
 | `unzip` | Info-ZIP | telegram-backup |
 | `util-linux` | GPL-2.0-or-later and others | stack/scheduler, telegram-backup |
+| `zstd` | BSD-3-Clause OR GPL-2.0-only | stack/scheduler |
 
 ## Python packages
 

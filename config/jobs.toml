@@ -148,11 +148,13 @@ run = ["python3 scripts/backup.py recover"]
 timeout = "10m"
 
 # ── auth ─────────────────────────────────────────────────────────────────────────────
-# On a systemd host this is secrets-apply.path (fires on the panel's request file).
+# On a systemd host this is secrets-apply.path (fires on the panel's request file). Here it fires on the panel's request
+# file or on a change the owner's app staged (selfadmin/appops.py stage_secrets; the selfadmin container cannot start
+# anything itself), so a key saved from the app applies within a minute.
 [jobs.secrets-apply]
 module = "auth"
 every = "1m"
-run = ['bash -c "[ ! -e secrets-panel/data/apply.request ] || exec python3 scripts/apply-staged-secrets.py"']
+run = ["bash -c '[ -e secrets-panel/data/apply.request ] || [ -e \"$MYBOT_STATE_DIR/selfadmin/app-staged-secrets.json\" ] || exit 0; exec python3 scripts/apply-staged-secrets.py'"]
 timeout = "5m"
 
 # Self-administration (docs/SELF_ADMIN.md) is not a job: on a systemd host selfadmin.path fires on
