@@ -18,7 +18,7 @@ The token never enters the assistant's container: the gateway sees an MCP server
 credentials. (On the older layout the client secret sits in secrets.env, which the gateway reads
 like every other secret there; without the owner's consent in his browser it yields nothing.)
 
-Read and write (owner: "slack must be r/w"): the app asks for every user scope Slack's
+Read and write (owner, 2026-11-18: "slack must be r/w"): the app asks for every user scope Slack's
 MCP server lists, and the gateway exposes all its tools: search and read, and also send,
 schedule and draft messages, reactions, canvases, lists, file uploads, opening conversations.
 What the assistant may do with them is its rule, not a scope: anything other people will see

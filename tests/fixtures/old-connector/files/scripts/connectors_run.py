@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """The connector orchestrator: runs each connector in a sandbox container and keeps OAuth tokens fresh
-(docs/modules/connectors.md).
+(docs/superpowers/specs/2026-11-27-connectors-design.md §4, §6, §7).
 
     connectors_run.py tick          run every connector that is on and due (the scheduler's job, every 5 minutes)
     connectors_run.py run <id>      run one connector now

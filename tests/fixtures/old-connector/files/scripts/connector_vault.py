@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Connector secrets sealed with AES-256-GCM (docs/modules/connectors.md).
+"""Connector secrets sealed with AES-256-GCM (docs/superpowers/specs/2026-11-27-connectors-design.md §7).
 
 A connector's long-lived credentials (an account password, a refresh token) are not kept in plain text: the
 Secrets store's secrets.env is plain (mode 600), and a password next to the data it unlocks would travel in the

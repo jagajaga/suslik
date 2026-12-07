@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The connector registry: the catalog, the owner's own connectors and the proposals waiting for his approval
-(docs/modules/connectors.md), for the connector service
+(docs/superpowers/specs/2026-11-27-connectors-design.md §5, §9, §10, §11), for the connector service
 (scripts/connector.py) and the apps behind it.
 
 Three kinds of thing live here, each from definitions and never from code:
