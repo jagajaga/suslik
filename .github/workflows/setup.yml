@@ -12,6 +12,11 @@ name: setup
 
 on:
   workflow_call:
+    inputs:
+      visual:
+        # scripts/ci-changes.py's plan: "all", or the screens a pull request's changes can move (setup/e2e/visual.spec.mjs)
+        type: string
+        default: all
   workflow_dispatch:
 
 permissions:
@@ -48,48 +53,82 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A pull request that leaves the gate as it is (setup/gate/ and the wire vectors it writes) takes main's
+      # gate.wasm and connect-src.txt for that very tree instead of building them again: main checked every proof
+      # of it, and checks them again on every push. About 3 to 7 minutes, before the page and browsers jobs start.
+      - name: The gate's tree (setup/gate/ and the wire vectors), by git's hashes
+        id: gate-key
+        working-directory: .
+        run: echo "key=gate-build-$(git rev-parse HEAD:setup/gate)-$(git rev-parse HEAD:setup/test/wire-vectors.json)" >> "$GITHUB_OUTPUT"
+      - name: main's gate build of this very gate, if there is one (pull requests)
+        id: reuse
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            setup/gate/.lake/build/gate.wasm
+            setup/gate/.lake/build/connect-src.txt
+          key: ${{ steps.gate-key.outputs.key }}
       # Only the toolchains are cached, never .lake: every run re-checks every proof.
       # In this job's own temp directory, not ~/.elan: the CI box's runners share one home, and a
       # cache restore there overwrote the toolchain under another job's running lean (exit 139).
       - name: Cache the Lean toolchain
+        if: steps.reuse.outputs.cache-hit != 'true'
         id: elan-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
       - name: Install elan (pinned, checked by sha256)
-        if: steps.elan-cache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.cache-hit != 'true' && (steps.elan-cache.outputs.cache-hit != 'true')
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
           echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
           ELAN_HOME="$RUNNER_TEMP/elan" sh elan-init.sh -y --no-modify-path --default-toolchain none
       - name: Put elan on the path
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: |
           echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
       - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        if: steps.reuse.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
           key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
       - name: lake build (every theorem is checked here)
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: lake build
       - name: lake build GateTests
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: lake build GateTests
       - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: scripts/check-axioms.sh
       - name: The run-time Lean stays in its subset
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: scripts/check-subset.sh
       - name: wasm/build.sh (gate.wasm and connect-src.txt)
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: wasm/build.sh
       - name: The native gate still writes the committed wire vectors
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: |
           lake exe gate-vectors
           git diff --exit-code -- ../test/wire-vectors.json
       - name: The page's connect-src is the one Lean writes
+        if: steps.reuse.outputs.cache-hit != 'true'
         run: |
           lake exe gate-csp | diff - .lake/build/connect-src.txt
+      - name: Keep this gate build for pull requests that leave the gate as it is (main)
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            setup/gate/.lake/build/gate.wasm
+            setup/gate/.lake/build/connect-src.txt
+          key: ${{ steps.gate-key.outputs.key }}
       - name: Upload gate.wasm and connect-src.txt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -259,10 +298,14 @@ jobs:
       - name: npx playwright test (in the Playwright image)
         working-directory: .
         timeout-minutes: 60
+        env:
+          SETUP_VISUAL: ${{ inputs.visual || 'all' }}
         run: |
+          echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
           docker run --rm --init --ipc=host --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --cgroup-parent ghr-browsers.slice --cpus 12 \
             -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
+            -e SETUP_VISUAL="$SETUP_VISUAL" \
             "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
       # A cancelled or timed-out run kills the docker client, not the container: --rm removes it
       # only when the suite ends. Remove it here, by its name, however the job ended.

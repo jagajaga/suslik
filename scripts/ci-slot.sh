@@ -14,12 +14,24 @@
 # budgets; waiting for the load to drop did not help (still 6 per core after 8 minutes), because the load was
 # mostly these jobs themselves.
 #
-# A slot is a flock on CI_SLOT_DIR/POOL-N.lock, held by a background `sleep` until `give` or HOLD_S; the
-# runner's cleanup of a job's leftover processes ends it too, so a cancelled job frees its slot. A slot
-# taken by a runner that was killed lasts at most HOLD_S.
+# A slot is a flock on CI_SLOT_DIR/POOL-N.lock, held by a background watcher until `give`, HOLD_S, or the end
+# of the job's Runner.Worker (the process that runs the job's steps), whichever is first: the runner's cleanup of
+# a job's leftover processes ends it too, so a cancelled job frees its slot, and so does a job whose worker died
+# (on 7 Dec a worker vanished mid-step and its slot stayed taken for 26 minutes, until it was freed by hand).
 set -euo pipefail
 
 dir="${CI_SLOT_DIR:-/tmp/ci-slots}"
+
+# The pid of this job's Runner.Worker, an ancestor of this script; empty outside a runner.
+worker_pid() {
+  local pid=$$ comm
+  while [ "$pid" -gt 1 ]; do
+    comm="$(ps -o comm= -p "$pid" 2>/dev/null)" || return 0
+    case "$comm" in Runner.Worker) echo "$pid"; return 0 ;; esac
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" || return 0
+    [ -n "$pid" ] || return 0
+  done
+}
 
 take() {
   local pool=$1 slots=$2 wait_s=$3 hold_s=$4
@@ -27,16 +39,20 @@ take() {
     || { echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S" >&2; exit 2; }
   mkdir -p "$dir"
   local me="${GITHUB_REPOSITORY:-?} run ${GITHUB_RUN_ID:-?}/${GITHUB_RUN_ATTEMPT:-?} ${GITHUB_JOB:-?} on ${RUNNER_NAME:-$(hostname)}"
-  local start now said=0 i f ready pid
+  local start now said=0 i f ready pid worker
   start=$(date +%s)
+  worker="$(worker_pid)"
   while :; do
     for ((i = 1; i <= slots; i++)); do
       f="$dir/$pool-$i.lock"
       ready="$(mktemp "$dir/.taking.XXXXXX")"
       rm -f "$ready"
-      # flock runs the sleep only once it holds the lock, and says so by writing the ready file; busy, it exits 75.
-      flock -n -E 75 "$f" sh -c 'echo "$1" > "$2.who"; : > "$3"; exec sleep "$4"' sh "$me" "$f" "$ready" "$hold_s" \
-        </dev/null >/dev/null 2>&1 &
+      # flock runs the watcher only once it holds the lock, and says so by writing the ready file; busy, it exits 75.
+      # The watcher holds the lock while the job's worker lives, HOLD_S at most; only flock holds the lock (-o), so
+      # ending the watcher frees it at once.
+      flock -n -o -E 75 "$f" sh -c 'echo "$1" > "$2.who"; : > "$3"; end=$(($(date +%s) + $4))
+        while [ "$(date +%s)" -lt "$end" ] && { [ -z "$5" ] || kill -0 "$5" 2>/dev/null; }; do sleep 5; done' \
+        sh "$me" "$f" "$ready" "$hold_s" "$worker" </dev/null >/dev/null 2>&1 &
       pid=$!
       while kill -0 "$pid" 2>/dev/null && [ ! -e "$ready" ]; do sleep 0.2; done
       if [ -e "$ready" ]; then
@@ -63,9 +79,9 @@ take() {
 give() {
   local pid=${1:-}
   [[ "$pid" =~ ^[0-9]+$ ]] || { echo "ci-slot: no slot to give back" >&2; return 0; }
-  # only our own holder: a sleep whose parent is the flock we started
+  # only our own holder: the watcher (sh) whose parent is the flock we started
   if [ "$(ps -o comm= -p "$pid" 2>/dev/null)" = flock ]; then
-    pkill -P "$pid" sleep 2>/dev/null || true
+    pkill -P "$pid" 2>/dev/null || true
     echo "ci-slot: given back" >&2
   fi
 }
