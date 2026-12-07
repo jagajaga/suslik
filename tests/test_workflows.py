@@ -816,3 +816,10 @@ def test_a_closed_pull_request_cancels_its_runs():
     assert wf["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge", "cancel-in-progress": True}
     for job in wf["jobs"].values():
         assert job["if"].endswith("&& github.event_name != 'pull_request'")
+
+
+# A sparse checkout stays in the runner's workspace, which every workflow of this repository on that runner shares:
+# the next job's checkout then lacked every file but the sparse ones (janitor.yml, suslik-linux-10, 7 Dec).
+def test_no_workflow_checks_out_sparsely():
+    for wf in NAMES:
+        assert "sparse-checkout" not in _text(wf), wf
