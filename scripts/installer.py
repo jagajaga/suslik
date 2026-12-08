@@ -1894,7 +1894,7 @@ def doctor_jobs(name: str, settings: dict[str, str]) -> bool:
         mark, text = v["mark"], v["text"]
         project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
         fix = (f"docker exec {project}-scheduler-1 python3 stack/scheduler/scheduler.py --once {job}"
-               if v["kind"] == "never" else f"log: {base}/logs/{job}.log")
+               if v["status"] == "never" else f"log: {base}/logs/{job}.log")
         _check(mark == "ok", f"job {job}: {text}", fix, advice=(mark == "todo"))
         ok &= mark != "FAIL"
     return ok

@@ -534,18 +534,18 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
     v = job_view.read(str(sched), name)
     ok = st.get("result") in (None, "success")
     told = st.get("said") if isinstance(st.get("said"), dict) else {}
-    if v["kind"] == "stopped":
+    if v["status"] == "stopped":
         ok, message = False, "It stopped with the scheduler and did not finish."
     elif st.get("result") == "interrupted":       # a server update cut it off (stack/scheduler/scheduler.py)
         message = "A server update cut it off" + ("; it starts again by itself." if st.get("retry_at") else ".")
-    elif v["kind"] == "partial":
+    elif v["status"] == "partial":
         message = " ".join(str(told.get("partial")).split())[:200]
     else:
         message = "" if ok else plain_end(st.get("result"))
     num = lambda v: int(v) if isinstance(v, (int, float)) else None  # noqa: E731
-    out = {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": v["kind"] == "running",
+    out = {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": v["status"] == "running",
            "started": num(st.get("last_start")), "ended": num(st.get("last_end")), "message": message}
-    if v["kind"] == "paused":
+    if v["status"] == "paused":
         paused = _load_json(sched / f"{name}.paused") or {}
         out["paused"] = {"until": v["until"], "why": " ".join(str(paused.get("why") or "").split())[:200]}
     return out

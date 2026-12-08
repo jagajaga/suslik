@@ -232,20 +232,20 @@ def test_a_run_waiting_for_the_cap_is_paused_until_its_time_not_running():
     st = {"last_start": now - 4 * 3600, "running": True, "result": "interrupted"}
     until = time.mktime((2026, 12, 10, 9, 0, 0, 0, 0, -1))
     v = job_view.view(st, now, {"until": until, "why": "the subscription cap holds the feeders"}, now - 30)
-    assert v["kind"] == "paused" and v["until"] == int(until)
+    assert v["status"] == "paused" and v["until"] == int(until)
     assert v["text"] == "paused until Thu 09:00 (the subscription cap holds the feeders); started 4 h ago"
     assert ins.job_report(st, now, {"until": until, "why": "x"}, now - 30)[0] == "ok"
     assert "running" not in ins.job_report(st, now, {"until": until, "why": "x"}, now - 30)[1]
-    assert job_view.view(st, now, None, now - 30) == {"kind": "running", "mark": "ok", "text": "running since 4 h ago", "until": None}
+    assert job_view.view(st, now, None, now - 30) == {"status": "running", "mark": "ok", "text": "running since 4 h ago", "until": None}
 
 
 def test_running_is_never_said_when_the_scheduler_behind_it_has_stopped():
     now = 2_000_000.0
     st = {"last_start": now - 7200, "running": True}
     v = job_view.view(st, now, None, heartbeat=now - 3600)
-    assert v["kind"] == "stopped" and "running since" not in v["text"]
+    assert v["status"] == "stopped" and "running since" not in v["text"]
     assert ins.job_report(st, now, None, now - 3600)[0] == "FAIL"
-    assert job_view.view(st, now, None, heartbeat=now - 60)["kind"] == "running"
+    assert job_view.view(st, now, None, heartbeat=now - 60)["status"] == "running"
 
 
 def test_the_scheduler_names_the_pause_file_and_clears_it_at_both_ends(tmp_path, monkeypatch):

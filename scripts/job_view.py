@@ -8,9 +8,9 @@ sources, the health monitor), read from the scheduler's files (stack/scheduler/s
                    the scheduler removes it when a run starts and ends
     heartbeat      the scheduler's last tick (epoch)
 
-    view(state, now, paused=None, heartbeat=None) -> {"kind", "mark", "text", "until"}
+    view(state, now, paused=None, heartbeat=None) -> {"status", "mark", "text", "until"}
 
-kind is one of never | running | paused | stopped | done | partial | skipped | failed; mark is how ./install doctor
+status is one of never | running | paused | stopped | done | partial | skipped | failed; mark is how ./install doctor
 marks it: ok, todo (nothing broken, something to look at: never ran, did part of its work) or FAIL. "running" only while the
 scheduler is alive to run it: a run marked running whose scheduler has stopped ticking is "stopped" (no process can
 be behind it; the scheduler marks it interrupted when it comes back, and clears a mark no lock holds while it runs).
@@ -45,29 +45,29 @@ def _num(v) -> float | None:
 def view(state: dict, now: float, paused: dict | None = None, heartbeat: float | None = None) -> dict:
     start = _num(state.get("last_start"))
     if not start:
-        return {"kind": "never", "mark": "todo", "text": "has not run yet", "until": None}
+        return {"status": "never", "mark": "todo", "text": "has not run yet", "until": None}
     when = ago(now - start)
     if state.get("running"):
         if heartbeat is not None and now - heartbeat > HEARTBEAT_FRESH_S:
-            return {"kind": "stopped", "mark": "FAIL", "until": None,
+            return {"status": "stopped", "mark": "FAIL", "until": None,
                     "text": f"not running: its run from {when} stopped with the scheduler ({ago(now - heartbeat)})"}
         if isinstance(paused, dict):
             until = _num(paused.get("until"))
             why = " ".join(str(paused.get("why") or "").split())[:200]
             head = f"paused until {at_local(until, now)}" if until and until > now else "paused"
-            return {"kind": "paused", "mark": "ok", "until": int(until) if until else None,
+            return {"status": "paused", "mark": "ok", "until": int(until) if until else None,
                     "text": head + (f" ({why})" if why else "") + f"; started {when}"}
-        return {"kind": "running", "mark": "ok", "text": f"running since {when}", "until": None}
+        return {"status": "running", "mark": "ok", "text": f"running since {when}", "until": None}
     result = state.get("result") or "unknown"
     told = state.get("said") if isinstance(state.get("said"), dict) else {}
     if result == "success":
         for kind in ("partial", "skipped"):
             why = " ".join(str(told.get(kind) or "").split())[:300]
             if why:
-                return {"kind": kind, "mark": "todo", "until": None,
+                return {"status": kind, "mark": "todo", "until": None,
                         "text": f"last run {when}: {why[0].lower()}{why[1:].rstrip('.')}"}
-        return {"kind": "done", "mark": "ok", "text": f"last run {when}: success", "until": None}
-    return {"kind": "failed", "mark": "FAIL", "text": f"last run {when}: {result}", "until": None}
+        return {"status": "done", "mark": "ok", "text": f"last run {when}: success", "until": None}
+    return {"status": "failed", "mark": "FAIL", "text": f"last run {when}: {result}", "until": None}
 
 
 def _json(path: str):
