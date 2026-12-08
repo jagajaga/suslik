@@ -126,7 +126,6 @@ export function deviceUpdates (db, userId, appDir, { selfId = null } = {}) {
   });
 }
 
-const DEVICE_WORD = { mac: 'Mac', android: 'phone', ios: 'iPhone' };
 
 /** "3 days", "5 hours": how long newer versions have been out (no dates: the server's zone is not his). */
 export function duration (seconds) {
@@ -139,7 +138,7 @@ export function duration (seconds) {
 /** The Inbox item for a stuck device. */
 export function behindNotice (d, now) {
   const versions = d.behind === 1 ? '1 version' : `${d.behind} versions`;
-  const name = d.name || `Your ${DEVICE_WORD[d.platform] || 'device'}`;
+  const name = d.name || 'One of your devices';
   const since = d.behindSince ? ` Newer versions have been out for ${duration(now - d.behindSince)}.` : '';
   const problem = d.update?.problem ? ` It says: ${d.update.problem}` : '';
   const how = d.platform === 'mac'
