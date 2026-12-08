@@ -90,6 +90,18 @@ def read_state(name: str) -> dict:
         return {}
 
 
+def paused_path(name: str) -> str:
+    """Where a run that waits on purpose says until when (scripts/job_view.py; the run gets it as SUSLIK_JOB_PAUSED)."""
+    return os.path.join(STATE_DIR, f"{name}.paused")
+
+
+def clear_paused(name: str) -> None:
+    try:
+        os.unlink(paused_path(name))
+    except OSError:
+        pass
+
+
 def write_state(name: str, **fields) -> dict:
     state = {**read_state(name), **fields}
     tmp = state_path(name) + ".tmp"
@@ -156,7 +168,9 @@ def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None, r
         if delay:
             time.sleep(delay)
         started = time.time()
+        clear_paused(job.name)                 # a pause is the run's own: none carries over from the last one
         write_state(job.name, last_start=started, running=True)
+        env = {**(os.environ if env is None else env), "SUSLIK_JOB_PAUSED": paused_path(job.name)}
         log_path = os.path.join(LOG_DIR, f"{job.name}.log")
         _rotate(log_path)
         deadline = started + job.timeout if job.timeout else None
@@ -192,6 +206,7 @@ def run_job(job: manifest.Job, *, delay: float = 0.0, env: dict | None = None, r
             out.write(f"[{stamp()}] END {job.name} result={result} status={status}\n".encode())
         again = (retry_fields(job.name, retry, time.time(), RETRY_AFTER_S) if result == "interrupted"
                  else {"retry_at": None, "retries": 0})
+        clear_paused(job.name)
         write_state(job.name, last_end=time.time(), running=False, result=result, status=status,
                     duration=round(time.time() - started, 1), said=told, **again)
         log(f"{job.name}: {result} in {time.time() - started:.0f}s")
@@ -270,6 +285,42 @@ def start(job: manifest.Job, retry: bool = False) -> None:
     threading.Thread(target=body, daemon=True, name=job.name).start()
 
 
+STALE_AFTER_S = 60      # a run takes its lock before it marks itself running: older marks are checked by the lock
+
+
+def clear_stale_running(names, now: float) -> list[str]:
+    """A job marked running whose lock nobody holds has no process behind it (a `--once` run in another container
+    that went away, a run killed without its end): mark it interrupted, so nothing says "running" for it. Jobs this
+    scheduler is starting or running are left alone. Returns the jobs cleared."""
+    cleared = []
+    for name in names:
+        with _pending_guard:
+            if name in _pending:
+                continue
+        st = read_state(name)
+        if not st.get("running") or now - float(st.get("last_start") or 0) < STALE_AFTER_S:
+            continue
+        try:
+            lock = open(os.path.join(STATE_DIR, f"{name}.lock"), "a")
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue                  # held: a run is really going
+            if read_state(name).get("running"):
+                clear_paused(name)
+                write_state(name, running=False, result="interrupted", status=-2, last_end=time.time(), said=None)
+                cleared.append(name)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            lock.close()
+    for name in cleared:
+        log(f"{name}: marked running, but no run holds its lock; marked interrupted")
+    return cleared
+
+
 def current_jobs() -> dict[str, manifest.Job]:
     """The jobs to run now, read again from the settings, the manifest and the registry: a module
     switched on or off (./install module add), an extension switched on or off and a memory source
@@ -288,6 +339,7 @@ def loop() -> None:
         st = read_state(name)               # it was interrupted, and starts again soon (an interval job at its
         if st.get("running"):               # next tick anyway)
             again = {} if job.every else retry_fields(name, True, time.time(), RESTART_RETRY_S)
+            clear_paused(name)
             write_state(name, running=False, result="interrupted", status=-2, last_end=time.time(), said=None, **again)
             log(f"{name}: cut off by a restart" + (f"; starts again in {RESTART_RETRY_S}s" if again.get("retry_at") else ""))
     now_local = dt.datetime.now(tz)
@@ -314,6 +366,7 @@ def loop() -> None:
                 if missed_while_down(fresh[name], dt.datetime.now(tz), read_state(name).get("last_start")):
                     start(fresh[name])
         todo = fresh
+        clear_stale_running(todo, time.time())
         current = dt.datetime.now(tz).replace(second=0, microsecond=0)
         behind = int((current - last_minute).total_seconds() // 60)
         first = max(1, behind - MAX_CATCH_UP_MIN + 1)

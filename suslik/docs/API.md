@@ -615,7 +615,8 @@ in Connections (joined by `memory.source`), and every badge. The apps format `ne
 `schedule.daily` in the device's time zone and locale; `unit` picks their plural words. `count` is what is in memory
 (the graph's own count); the memory import's `done`/`total` is how much history has been read in, a different fact.
 `feed`: `off` switched off; `waiting` on, nothing in memory yet (`why` says whether a run has happened); `running` a
-run is under way since `runningSince`; `failed` the last run failed (`lastRun.reason`); `behind` late (`why`, `fix`);
+run is under way since `runningSince` (never while the run waits for the memory cap: that is `behind`, `why` saying it
+is paused, scripts/job_view.py); `failed` the last run failed (`lastRun.reason`); `behind` late (`why`, `fix`);
 `upload` waiting for an export he sends; `on_save` added as it is written, never behind; `direct` read live, never
 stored. A source with history the memory import has still to read in (its `sources[].done` < `total`) is
 never `current`: `running` while a feeder sends it (or the import runs round after round), else `behind`, with `why`

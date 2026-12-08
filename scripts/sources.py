@@ -524,17 +524,31 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
         ok = p.get("Result") == "success" and p.get("ExecMainStatus", "0") == "0"
         return {"at": end or start, "ok": ok or running, "running": running, "started": start, "ended": end,
                 "message": "" if ok or running else plain_end(p.get("Result"))}
-    st = _load_json(Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler" / f"{name}.json")
+    sched = Path(os.environ.get("MYBOT_STATE_DIR") or Path.home() / ".local/state/suslik") / "scheduler"
+    st = _load_json(sched / f"{name}.json")
     if not isinstance(st, dict) or not (st.get("last_end") or st.get("last_start")):
         return None
+    # the words ./install doctor and the health monitor use too: paused is not running, a mark no scheduler runs
+    # any more is not running, an import that read some phones and names the one without its key is not a failure
+    import job_view                               # here: the jobs' own `sources.py allowed` needs nothing more
+    v = job_view.read(str(sched), name)
     ok = st.get("result") in (None, "success")
-    if st.get("result") == "interrupted":       # a server update cut it off (stack/scheduler/scheduler.py)
+    told = st.get("said") if isinstance(st.get("said"), dict) else {}
+    if v["status"] == "stopped":
+        ok, message = False, "It stopped with the scheduler and did not finish."
+    elif st.get("result") == "interrupted":       # a server update cut it off (stack/scheduler/scheduler.py)
         message = "A server update cut it off" + ("; it starts again by itself." if st.get("retry_at") else ".")
+    elif v["status"] == "partial":
+        message = " ".join(str(told.get("partial")).split())[:200]
     else:
         message = "" if ok else plain_end(st.get("result"))
     num = lambda v: int(v) if isinstance(v, (int, float)) else None  # noqa: E731
-    return {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": bool(st.get("running")),
-            "started": num(st.get("last_start")), "ended": num(st.get("last_end")), "message": message}
+    out = {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": v["status"] == "running",
+           "started": num(st.get("last_start")), "ended": num(st.get("last_end")), "message": message}
+    if v["status"] == "paused":
+        paused = _load_json(sched / f"{name}.paused") or {}
+        out["paused"] = {"until": v["until"], "why": " ".join(str(paused.get("why") or "").split())[:200]}
+    return out
 
 
 def run_now(name: str, s: dict[str, str]) -> tuple[bool, str]:
@@ -1054,7 +1068,7 @@ def follow(s: dict[str, str], d: Path, now: float | None = None) -> bool:
         started, ended = run.get("started"), run.get("ended")
         if ended is None and started is None and run.get("at") and not run.get("running"):
             ended = run["at"]                 # a run known only by when it was last seen (telegram-backup's files)
-        if run.get("running"):
+        if run.get("running") or run.get("paused"):      # paused: the run is still going, waiting for its cap
             result(d, f, "running", "", at=f["at"], since=started or run.get("at"))
             continue
         if ended is not None and ended >= f["asked"] - 1 and (started is None or ended >= started):

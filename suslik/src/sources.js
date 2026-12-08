@@ -134,6 +134,12 @@ export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null }) {
   if (!spec.memory.feed) return set('on_save');
   if (!out.on) return set('off', 'Switched off: nothing new goes into memory.', { action: 'memory-on', label: 'Turn on' });
   if (running) return set('running');
+  // a run that waits for the memory cap is paused, not running (scripts/job_view.py: the words doctor and health use)
+  const paused = last?.paused && typeof last.paused === 'object' ? last.paused : null;
+  if (paused) {
+    const why = String(paused.why || '').trim();
+    return set('behind', `Paused${why ? `: ${why}` : ''}. It goes on by itself when the cap allows.`);
+  }
   const backlog = backlogOf(s.id, imp);
   if (backlog && (backlog.sending || (backlog.continuous && backlog.state === 'importing'))) {
     return set('running', `${share(backlog)}; the rest is being read in now.`);

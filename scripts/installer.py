@@ -48,6 +48,7 @@ import pins  # noqa: E402  (the pinned images, read from stack/compose.yml and t
 import images_lock  # noqa: E402  (a release's own images, pinned by digest)
 import build_inputs  # noqa: E402  (what a locally built image is built from: skip a build that changes nothing)
 import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
+import job_view  # noqa: E402  (what a scheduled job is doing: the words doctor, the apps and health share)
 CONFIG = os.path.join(ROOT, "config")
 INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
 EXAMPLE_ENV = os.path.join(CONFIG, "instance.example.env")
@@ -1875,17 +1876,13 @@ def module_jobs(name: str, manifest_text: str | None = None) -> list[str]:
     return out
 
 
-def job_report(state: dict, now: float) -> tuple[str, str]:
-    """('ok' | 'todo' | 'FAIL', text) for one job's state file. A job that never ran is not a
-    fault; a job whose last run failed is."""
-    if not state.get("last_start"):
-        return "todo", "has not run yet"
-    age = max(0, int(now - state["last_start"]))
-    when = f"{age // 3600} h ago" if age >= 7200 else f"{age // 60} min ago"
-    if state.get("running"):
-        return "ok", f"running since {when}"
-    result = state.get("result", "unknown")
-    return ("ok" if result == "success" else "FAIL"), f"last run {when}: {result}"
+def job_report(state: dict, now: float, paused: dict | None = None, heartbeat: float | None = None) -> tuple[str, str]:
+    """('ok' | 'todo' | 'FAIL', text) for one job's state file (scripts/job_view.py, the words the apps and
+    the health monitor use too). A job that never ran is not a fault; a job whose last run failed is, and so is a
+    run marked running that no scheduler runs any more. A run waiting for the memory cap is paused, not running;
+    a run that did part of its work on purpose (a phone still without its key) is to look at, not a failure."""
+    v = job_view.view(state, now, paused, heartbeat)
+    return v["mark"], v["text"]
 
 
 def doctor_jobs(name: str, settings: dict[str, str]) -> bool:
@@ -1893,14 +1890,11 @@ def doctor_jobs(name: str, settings: dict[str, str]) -> bool:
     ok = True
     base = os.path.join(settings.get("DATA_DIR", ""), "home", ".local", "state", "suslik", "scheduler")
     for job in module_jobs(name):
-        try:
-            state = json.loads(read_file(os.path.join(base, f"{job}.json")) or "{}")
-        except ValueError:
-            state = {}
-        mark, text = job_report(state, time.time())
+        v = job_view.read(base, job)
+        mark, text = v["mark"], v["text"]
         project = settings.get("COMPOSE_PROJECT_NAME", "mybot")
-        fix = (f"log: {base}/logs/{job}.log" if mark == "FAIL" else
-               f"docker exec {project}-scheduler-1 python3 stack/scheduler/scheduler.py --once {job}")
+        fix = (f"docker exec {project}-scheduler-1 python3 stack/scheduler/scheduler.py --once {job}"
+               if v["status"] == "never" else f"log: {base}/logs/{job}.log")
         _check(mark == "ok", f"job {job}: {text}", fix, advice=(mark == "todo"))
         ok &= mark != "FAIL"
     return ok
@@ -2087,25 +2081,68 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
     return ok
 
 
-def media_roundtrip(settings: dict[str, str]) -> bool:
-    """Write a random file into the encrypted store and read it back (the restore test)."""
+def rclone_sections(text: str) -> dict[str, dict[str, str]]:
+    """The sections of an rclone.conf: name -> {key: value}."""
+    out: dict[str, dict[str, str]] = {}
+    current = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if m := re.fullmatch(r"\[([^\]]+)\]", line):
+            current = out.setdefault(m.group(1).strip(), {})
+        elif current is not None and "=" in line:
+            k, v = line.split("=", 1)
+            current[k.strip()] = v.strip()
+    return out
+
+
+def media_store_local(conf_text: str, remote: str) -> bool:
+    """Does the media remote (MEDIA_REMOTE, `mediacrypt:`) keep its files on this server's disk? Followed through the
+    wrapping remotes (crypt, alias, …: their `remote = `) to a plain path or a `type = local` remote. Anything else, an
+    S3 bucket or a Storage Box, is reached over the network; a remote the file does not name counts as one."""
+    sections, seen = rclone_sections(conf_text), set()
+    target = remote
+    while True:
+        name, sep, rest = target.partition(":")
+        if not sep or os.path.isabs(target):
+            return True                         # a plain path: a directory here
+        if not name:                            # an on-the-fly remote, `:local:/srv/x` or `:s3:bucket`
+            return rest.startswith("local:")
+        if name in seen or name not in sections:
+            return False
+        seen.add(name)
+        sec = sections[name]
+        if sec.get("type") == "local":
+            return True
+        if "remote" not in sec:
+            return False                        # s3, sftp, drive, …: a store over the network
+        target = sec["remote"]
+
+
+def media_roundtrip(settings: dict[str, str], runner=subprocess.run) -> bool:
+    """Write a random file into the encrypted store and read it back (the restore test). A store on this server's
+    disk is tested with no network at all, and must not hold the file in plain; one in a bucket (an online remote)
+    can only be reached over the network, so its test has it (as the media proxy does)."""
     import hashlib
     import secrets as pysecrets
     conf = os.path.join(settings.get("DATA_DIR", ""), "media", "config")
     store = os.path.join(settings.get("DATA_DIR", ""), "media", "store")
     payload = pysecrets.token_bytes(4096)
     remote = settings.get("MEDIA_REMOTE", "mediacrypt:")
+    local = media_store_local(read_file(os.path.join(conf, "rclone.conf")) or "", remote)
     name = f"doctor-{pysecrets.token_hex(6)}.bin"
-    base = ["docker", "run", "--rm", "-i", "--network", "none", "--user", f"{CONTAINER_UID}:{CONTAINER_UID}",
+    base = ["docker", "run", "--rm", "-i", *(["--network", "none"] if local else []),
+            "--user", f"{CONTAINER_UID}:{CONTAINER_UID}",
             "-v", f"{conf}:/config:ro", "-v", f"{store}:{store}", pins.dockerfile_stage("media-proxy/Dockerfile", "rclone"), "--config", "/config/rclone.conf"]
     try:
-        put = subprocess.run(base + ["rcat", f"{remote}_doctor/{name}"], input=payload, capture_output=True, timeout=120)
-        got = subprocess.run(base + ["cat", f"{remote}_doctor/{name}"], capture_output=True, timeout=120)
-        subprocess.run(base + ["purge", f"{remote}_doctor"], capture_output=True, timeout=120)
+        put = runner(base + ["rcat", f"{remote}_doctor/{name}"], input=payload, capture_output=True, timeout=120)
+        got = runner(base + ["cat", f"{remote}_doctor/{name}"], capture_output=True, timeout=120)
+        runner(base + ["purge", f"{remote}_doctor"], capture_output=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    stored_plain = any(payload in open(os.path.join(dp, f), "rb").read()
-                       for dp, _, fs in os.walk(store) for f in fs) if os.path.isdir(store) else False
+    stored_plain = local and os.path.isdir(store) and any(payload in open(os.path.join(dp, f), "rb").read()
+                                                          for dp, _, fs in os.walk(store) for f in fs)
     return put.returncode == 0 and hashlib.sha256(got.stdout).digest() == hashlib.sha256(payload).digest() \
         and not stored_plain
 

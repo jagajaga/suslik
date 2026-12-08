@@ -47,7 +47,9 @@
 #                                     loop goes on the moment the cap allows (or the owner raises it). 1 when the
 #                                     loop ends (caught up, the round sent nothing, switched off), the reason in
 #                                     $FEEDER_AGAIN_WHY. The caller holds its own lock throughout, so no second run
-#                                     starts meanwhile; its fixed times then only find it running.
+#                                     starts meanwhile; its fixed times then only find it running. While it waits,
+#                                     $SUSLIK_JOB_PAUSED (the scheduler names it) holds {"until", "why"}, so the
+#                                     job reads "paused until <time>", not "running" (scripts/job_view.py).
 #   feeder_loop_exec ARGS...          start the calling script again in place (same process, so the scheduler or
 #                                     systemd still sees one run), with FEEDER_LOOP_ROUND=1
 #   source_since SOURCE               the start date the owner set for a source ("Remember from"), in $SOURCE_SINCE
@@ -206,13 +208,22 @@ feeder_sent() {
 
 FEEDER_AGAIN_WHY=""
 
+# feeder_paused UNTIL WHY: say the run waits (SUSLIK_JOB_PAUSED); feeder_paused with no arguments: it goes on.
+feeder_paused() {
+  [ -n "${SUSLIK_JOB_PAUSED:-}" ] || return 0
+  if [ $# = 0 ]; then rm -f "$SUSLIK_JOB_PAUSED"; return 0; fi
+  python3 -c 'import json, sys; json.dump({"until": int(sys.argv[1]), "why": sys.argv[2]}, open(sys.argv[3] + ".tmp", "w"))' \
+    "$1" "$2" "$SUSLIK_JOB_PAUSED" 2>/dev/null && mv -f "$SUSLIK_JOB_PAUSED.tmp" "$SUSLIK_JOB_PAUSED" || true
+}
+
 feeder_again() {
   local src=$1 sent=${2:-} d until wait_s
   while :; do
     d=$(python3 scripts/memory_import.py next --source "$src" --sent "$sent" 2>>"${LOG:-/dev/null}") \
-      || { FEEDER_AGAIN_WHY="the import's status could not be read"; return 1; }
+      || { FEEDER_AGAIN_WHY="the import's status could not be read"; feeder_paused; return 1; }
     case "$d" in
       continue)
+        feeder_paused
         FEEDER_AGAIN_WHY=""
         sleep "${FEEDER_AGAIN_PAUSE_S:-30}"
         return 0 ;;
@@ -222,9 +233,11 @@ feeder_again() {
         wait_s=$(( until - $(date +%s) ))
         [ "$wait_s" -ge 1 ] || wait_s=1
         [ "$wait_s" -le "${FEEDER_WAIT_POLL_S:-300}" ] || wait_s=${FEEDER_WAIT_POLL_S:-300}
+        feeder_paused "$until" "$FEEDER_AGAIN_WHY"
         sleep "$wait_s"
         sent="" ;;                       # after a wait the last round's count says nothing: ask again
       *)
+        feeder_paused
         FEEDER_AGAIN_WHY=${d#idle }
         return 1 ;;
     esac
