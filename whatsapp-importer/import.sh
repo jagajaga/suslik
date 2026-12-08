@@ -45,6 +45,11 @@ trap 'rm -f "$KEYFILE" "$DLLOG"' EXIT
 printf '%s' "${KEY//[[:space:]]/}" > "$KEYFILE"
 
 OUT="$WA/backups/$N"
+# the backup in $OUT is CRYPT14 only (encrypted with a key WhatsApp's servers hold: this phone needs its own key)
+crypt14_only() {
+  ! find "$OUT/Databases" -name 'msgstore*.crypt15' 2>/dev/null | grep -q . \
+    && find "$OUT/Databases" -name 'msgstore*.crypt14' 2>/dev/null | grep -q .
+}
 # WhatsApp keeps a FULL msgstore.db plus daily msgstore-increment-<k>.db deltas and renumbers them
 # whenever it uploads a new full DB. wabdd never deletes local files, so drop the old increments
 # (a few KB each, re-downloaded) — otherwise stale ones from the previous cycle linger.
@@ -93,6 +98,22 @@ if [ "$ok" != "1" ]; then
     echo "     to another Google account: set $EMAILVAR)."
     because not_found
   fi
+  # A phone known to wait for its own key (the last run said so, or the backup an earlier run downloaded is CRYPT14),
+  # still without one: no download can import it until the key is added, so it still needs its key; a download that
+  # fails meanwhile (its backup mid-upload) is not a failure of the import.
+  was=""
+  if [ "$OWN_KEY" = 0 ]; then
+    if grep -q '"state": "needs_key"' "$WA/.status.$N.json" 2>/dev/null; then
+      was="$(sed -nE 's/.*"why": "([a-z_]+)".*/\1/p' "$WA/.status.$N.json" | head -1)"; was="${was:-crypt14}"
+    elif crypt14_only; then
+      was=crypt14
+    fi
+  fi
+  if [ -n "$was" ]; then
+    echo "[$N] still needs its own 64-character key, as before: ./install secret $KEYVAR"
+    because "$was"
+    exit 4
+  fi
   exit 1
 fi
 
@@ -100,8 +121,7 @@ fi
 grep -oE "^Backup: $N \([0-9T:.-]+Z\)" "$DLLOG" | tail -1 | grep -oE "[0-9T:.-]+Z" > "$WA/.backup-time.$N" || true
 fi
 
-if ! find "$OUT/Databases" -name 'msgstore*.crypt15' 2>/dev/null | grep -q . \
-   && find "$OUT/Databases" -name 'msgstore*.crypt14' 2>/dev/null | grep -q .; then
+if crypt14_only; then
   echo "[$N] NEEDS KEY: backup is CRYPT14 (encrypted with a key held by WhatsApp's servers, not a"
   echo "      64-character key). On THAT phone: WhatsApp > Settings > Chats > Chat backup > End-to-end"
   echo "      encrypted backup > Turn on > 'Use 64-digit encryption key instead', save the key, tap"

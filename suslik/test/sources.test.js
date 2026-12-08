@@ -556,6 +556,11 @@ test('state: on agrees with the switch, whatever the graph says; nothing in memo
   assert.deepEqual([failed.feed, failed.lastRun], ['failed', { at: 100, ok: false, reason: 'It ran too long and was stopped.' }]);
   const running = stateOf({ ...base, episodes: 5 }, { spec, host: { memory: { last: { at: 900, ok: true, running: true } } }, now: 1000 });
   assert.deepEqual([running.feed, running.runningSince], ['running', 900]);
+  // a run that waits for the memory cap is paused, never "running" (scripts/job_view.py: doctor and health say so too)
+  const paused = stateOf({ ...base, episodes: 5 }, { spec, host: { memory: { last: { at: 900, ok: true, running: false,
+    paused: { until: 5000, why: 'the subscription cap holds the feeders' } } } }, now: 1000 });
+  assert.deepEqual([paused.feed, paused.runningSince], ['behind', null]);
+  assert.equal(paused.why, 'Paused: the subscription cap holds the feeders. It goes on by itself when the cap allows.');
 });
 
 test('state: daily run times are epochs for the next 24 hours, rolled on from what the host wrote', () => {
