@@ -568,7 +568,7 @@ export class LiveSessions {
     if (s.oc_key) return s.oc_key;
     if (!this.oc?.ready) throw new LiveError(503, 'The bot is not reachable right now');
     const key = `agent:${this.agentId}:suslik:live:${sid}`;
-    const r = await this.oc.request('sessions.create', { agentId: this.agentId, key, model: this.cfg.model, thinkingLevel: this.cfg.thinking, label: 'Live call' });   // no clock time in a label: the session's own start time is a field
+    const r = await this.oc.request('sessions.create', { agentId: this.agentId, key, model: this.cfg.model, thinkingLevel: this.cfg.thinking, label: `Live call ${String(sid).slice(0, 8)}` });   // labels are unique per agent: the call's own id, never a clock time
     this.db.prepare('UPDATE live_sessions SET oc_key = ?, oc_session_id = ? WHERE id = ?').run(r?.key || key, r?.sessionId || null, sid);
     await this.oc.request('sessions.messages.subscribe', { key: r?.key || key, agentId: this.agentId });
     return r?.key || key;
