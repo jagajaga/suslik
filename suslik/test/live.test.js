@@ -19,6 +19,8 @@ import { LiveSessions, LiveError, liveStatus, ACTIVE_MS, RETRY_MINUTES, parseFra
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 import { until } from './wait.js';
+import { LiveMemory } from '../src/live-memory.js';
+import { sources } from './live-memory-guards.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -97,7 +99,7 @@ function bot (oc, answer) {
   };
 }
 
-async function setup (t, { meetingsApi, graphs = null, config = {}, dbPath = ':memory:', heartbeatMs = 0 } = {}) {
+async function setup (t, { meetingsApi, graphs = null, memory = null, config = {}, dbPath = ':memory:', heartbeatMs = 0, log = () => {} } = {}) {
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-live-'));
   const cfg = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_APP_DIR: appDir });
   const db = openDb(dbPath);
@@ -113,7 +115,7 @@ async function setup (t, { meetingsApi, graphs = null, config = {}, dbPath = ':m
     if (p.startsWith('/v1/calendar/current')) return { event: null, upcoming: [] };
     return { id: '20261120-live-1', status: 'queued' };
   };
-  const live = new LiveSessions({ db, oc, config: { ...cfg.live, ...config }, ownerName: 'Alex', graphs, meetingsApi: msCall });
+  const live = new LiveSessions({ db, oc, config: { ...cfg.live, ...config }, ownerName: 'Alex', graphs, meetingsApi: msCall, memory, log });
   const app = buildServer({ config: cfg, auth, bridge, store, live, heartbeatMs });
   await app.listen({ port: 0, host: '127.0.0.1' });
   const sockets = [];
@@ -401,6 +403,49 @@ test('the start brings the calendar event and what the graph knows about the peo
   assert.deepEqual(ctx.people[1], { name: 'Bob Unknown' });
   await until(() => s.live.row(session.id)?.primed, { what: 'the bot warmed up' });
   assert.match(s.oc.calls.find((x) => x.method === 'chat.send').params.message, /Ann Lee <ann@nw\.example> \(p_ann\): knows him directly/);
+});
+
+// Knowledge first (owner, 2026-12-08: "support me with knowledge about me, not just replies"): before every question
+// and quick action the gateway looks his records up and the bot's turn carries them; the warm-up carries rich briefs.
+test('every question and quick action reaches the bot with what his records hold; the first words are timed', async (t) => {
+  const src = sources();
+  const logs = [];
+  const memory = new LiveMemory({ ...src, timeoutMs: 500 });
+  const s = await setup(t, { memory, log: (l) => logs.push(l), meetingsApi: async (method, p) => {
+    if (p.startsWith('/v1/calendar/current')) return { event: { title: 'Northwind sync', attendees: [{ name: 'Ann Lee', email: 'ann@nw.example' }] } };
+    return src.meetingsApi(method, p);
+  } });
+  bot(s.oc, (p) => (/Reply with just: ready/.test(p.message) ? 'ready' : 'Ann promised the deck (from your 12 Nov call) [00:05].'));
+  const c = s.connect();
+  await c.open;
+  const a = await started(c);
+  const ctx = await c.next((f) => f.type === 'live.context');
+  assert.deepEqual(ctx.people[0], { name: 'Ann Lee', email: 'ann@nw.example', personId: 'p_ann', brief: 'knows him directly: dm ×40 (last 2026-11-02)' });   // the app's fields, as before
+  await until(() => s.live.row(a.id)?.primed, { what: 'the bot warmed up' });
+  const warm = s.oc.calls.find((x) => x.method === 'chat.send').params.message;
+  assert.match(warm, /Support him with what he knows/);
+  assert.match(warm, /say plainly that his memory has nothing on it/);
+  assert.match(warm, /who they are to him: Runs the Northwind pilot/);
+  assert.match(warm, /open items: .*Send the deck/);
+  c.send({ type: 'live.segment', session: a.id, seq: 1, speaker: 'them', t0: 5, t1: 9, text: 'The pilot budget is forty thousand' });
+  c.send({ type: 'live.ask', id: 'q1', session: a.id, question: 'What did Ann promise last time?' });
+  await c.next((f) => f.type === 'live.answer' && f.id === 'q1' && f.state === 'done');
+  const sends = () => s.oc.calls.filter((x) => x.method === 'chat.send').map((x) => x.params.message);
+  const asked = sends().at(-1);
+  assert.match(asked, /\[From his records: looked up just now/);
+  assert.ok(asked.indexOf('[From his records') < asked.indexOf('His question'), 'the records come before the question');
+  assert.match(asked, /▸ \[Gmail\/Northwind\/budget\.md\] 2026-12-03/);
+  assert.match(asked, /Pilot budget/);
+  assert.equal(src.calls.ask[0].q, 'Northwind sync');   // the start's search for the call's title and people
+  const q1 = src.calls.ask.find((x) => x.q === 'What did Ann promise last time?');
+  assert.ok(q1.terms.includes('Ann Lee') && q1.terms.includes('budget'), q1.terms.join(','));   // the people and the last minute
+  c.send({ type: 'live.ask', id: 'q2', session: a.id, action: 'actions', question: 'Action items' });
+  await c.next((f) => f.type === 'live.answer' && f.id === 'q2' && f.state === 'done');
+  assert.match(sends().at(-1), /\[From his records/);
+  assert.match(sends().at(-1), /open item from his records/);
+  assert.ok(logs.some((l) => /ask q1 answered in \d+ ms \(first words at \d+ ms\)/.test(l)), logs.join('\n'));
+  assert.ok(logs.some((l) => /memory in \d+ ms: passages 2, packChars \d+, notes 1, people 1/.test(l)), logs.join('\n'));
+  assert.ok(!logs.some((l) => /Pilot budget|forty thousand|Runs the Northwind/.test(l)), 'the log has counts, never what was found');
 });
 
 test('bot errors reach the app as an answer error, not a dead socket', async (t) => {

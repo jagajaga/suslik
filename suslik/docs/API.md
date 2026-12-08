@@ -1699,6 +1699,18 @@ from the frame, else from the meetings service's `GET /v1/calendar/current` (the
 `live.error {id?, of?, seq?, status, error, retryAfterMs?, stored?}` (404 unknown session, 409 ended or segments missing
 at the end, 429 limits: a refused segment was not stored, send it again later, 503 bot away).
 
+**Knowledge first** (`src/live-memory.js`): before every question and quick action the gateway looks up what his
+records hold and puts it into the bot's turn as a `[From his records …]` block: graph-tools' ask evidence pack (passages
+from his chats, mail, meetings and notes; `GET /memory/ask` on graph-tools), the notes index, and a brief of each person
+said in the question or the last minute (else the invited): who they are to him (their dossier, if one was written),
+past recorded meetings, open items (the last two meetings' action items, the dossier's open threads) and facts, each with
+its source. The search is the question, the last minute of the transcript and the people on the call. Every source runs
+in parallel inside 2.8 s; answers are cached per call for 2 minutes, and one that comes back late is kept for the next
+question (a late search falls back on the call's last pack, marked as earlier). It only reads: no model call, no memory
+write, no dossier built. A known person named in the transcript gets their brief looked up at once. When nothing is
+found, the block says so and the bot tells him his memory has nothing on it. The log has counts and times, never what
+was found, and each answer's time to its first words.
+
 **Answers** come from the bot (OpenClaw, on the owner's Claude subscription; the gateway's own model keys are not used):
 one session per call, `agent:main:suslik:live:<id>`, created with `SUSLIK_LIVE_MODEL` (default
 `anthropic/claude-sonnet-5-5`) and `SUSLIK_LIVE_THINKING` (`low`), primed at the start with the rules and the context

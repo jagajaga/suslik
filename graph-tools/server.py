@@ -362,6 +362,25 @@ async def graphs(request):
         return JSONResponse({"error": "the graph query failed"}, status_code=502)
 
 
+@mcp.custom_route("/memory/ask", methods=["GET"])
+async def memory_ask(request):
+    """ask's evidence pack over plain HTTP, for the Suslik gateway's live call assistant (suslik/src/live-memory.js):
+    the same search the bot's ask tool runs, read-only and without model calls. ?q=<question>&term=<query>…"""
+    import anyio
+    from starlette.responses import JSONResponse
+    q = (request.query_params.get("q") or "").strip()[:1000]
+    terms = [t.strip()[:80] for t in request.query_params.getlist("term") if t.strip()][:8]
+    if not q:
+        return JSONResponse({"error": "q is required"}, status_code=400)
+    t0 = _time.monotonic()
+    try:
+        text = await anyio.to_thread.run_sync(lambda: _ASKER.ask(q, terms=terms or None))
+    except Exception as e:                               # a slip must not look like "nothing found"
+        print(f"memory ask: {type(e).__name__}: {e}", file=sys.stderr)
+        return JSONResponse({"error": "the search failed"}, status_code=502)
+    return JSONResponse({"text": text, "ms": round(1000 * (_time.monotonic() - t0))})
+
+
 @mcp.custom_route("/graphs/facts/{uuid}/{action}", methods=["POST"])
 async def graphs_fact(request):
     """The owner's fix of one fact from the apps' review of dates (date, remove, fine): graphs_api.fact_action."""

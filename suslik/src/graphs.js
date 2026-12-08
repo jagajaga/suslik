@@ -256,6 +256,28 @@ export class Graphs {
     throw new GraphsError(502, 'Memory could not make the change right now. Try again in a minute.');
   }
 
+  /**
+   * graph-tools' ask evidence pack (the same read-only search the bot's ask tool runs: passages from his records,
+   * people, meetings, graph facts; no model, nothing written) for the live call assistant (src/live-memory.js).
+   * Not cached here: the caller caches per call. Resolves with the pack's text.
+   */
+  async ask (question, terms = [], { timeoutMs = 15_000 } = {}) {
+    if (!this.enabled) throw new GraphsError(501, 'Graphs are not set up on this server');
+    const qs = new URLSearchParams({ q: String(question || '').slice(0, 1000) });
+    for (const t of (terms || []).slice(0, 8)) if (typeof t === 'string' && t.trim()) qs.append('term', t.trim().slice(0, 80));
+    const t0 = this.now();
+    let r;
+    try {
+      r = await this.fetch(`${this.url}/memory/ask?${qs}`, { signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      throw new GraphsError(503, e.name === 'TimeoutError' ? 'memory ask timed out' : `memory ask: ${e.message}`);
+    }
+    const body = await r.json().catch(() => null);
+    this.log(`graphs: memory ask ${r.status} ms=${this.now() - t0}`);
+    if (!r.ok || typeof body?.text !== 'string') throw new GraphsError(r.ok ? 502 : r.status, `memory ask failed (${r.status})`);
+    return body.text;
+  }
+
   async fetchView (view, q) {
     const qs = new URLSearchParams(q).toString();
     const t0 = this.now();
