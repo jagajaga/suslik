@@ -112,10 +112,13 @@ cannot be only links: add a "Done" answer, so you hear back and try again):
 
 ## Rules
 
-1. **Drafts first.** After `draft`, tell the user it is waiting in their Gmail drafts
-   folder for review, and show them the exact text. The output's `canSend` says whether you
-   can send it yourself; when it is true, show it on a `suslik_card` (`buttons`, title: to
-   whom, `text`: the draft's body word for word, options `send` "Send" / `edit` "Edit") and,
+1. **Drafts first.** After `draft`, show the user the exact text once. The output's
+   `canSend` says whether you can send it yourself; when it is true, the card IS where they see
+   it: show it on a `suslik_card` (`buttons`, title: to whom, `text`: the draft's body word for
+   word, options `send` "Send" / `edit` "Edit") and do not also write the body in your message
+   (one short line before the cards, e.g. "Two drafts, tap Send on each"; never quote the letter
+   twice). When `canSend` is false, give the text in the message and say it waits in Gmail
+   drafts. Then,
    on their Send tap or "yes" / "send it" / «да» / «отправляй», run `send --card <that card's
    id>` yourself. Never ask them to press Send in Gmail then. After an edit, make a new draft
    and a new card with the new text (same title: the old card closes by itself).
