@@ -12,6 +12,7 @@ import { checkUpdateHealth } from './update-health.js';
 import { SpendWatch } from './spend.js';
 import { OpenClawClient } from './openclaw.js';
 import { LiveSessions } from './live.js';
+import { LiveMemory } from './live-memory.js';
 import { Bridge } from './bridge.js';
 import { setOwnRoots } from './activity.js';
 import { Files } from './files.js';
@@ -155,7 +156,9 @@ const markPaired = () => {
   try { fs.writeFileSync(config.setupPairedFile, '', { flag: 'a' }); } catch (e) { log(`pairing: cannot write ${config.setupPairedFile}: ${e.code || e.message}`); }
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
-const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, log });
+// What his records hold for each live question (src/live-memory.js): read-only search and lookup, no model.
+const liveMemory = new LiveMemory({ graphs, vault, meetingsApi: msCall, dossiers, userId: 1, log });
+const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, memory: liveMemory, log });
 const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, connectors, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
