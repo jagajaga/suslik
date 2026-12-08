@@ -21,6 +21,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { MAC_KEEP, ZIP_NAME, renderAppcast } from './mac-updates.js';
 import { APP_PROBLEMS_FILE, recordAppNotes } from './updates.js';
+import { recordReleases } from './update-health.js';
 
 const MAX_META = 64 * 1024;
 const MAX_APK = 512 * 1024 * 1024;
@@ -190,6 +191,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     const usable = (x) => asset(x, 'update.json') && asset(x, 'suslik.apk');
     const got = await releases(repo, (list) => list.some(usable));
     if (!got) return 'unchanged';
+    recordReleases(config.appDir, 'android', got.list.filter(usable));
     const rel = got.list.find(usable);
     if (!rel) { remember(repo, got); return 'no release with update.json yet'; }
     const meta = androidMeta(await fetchJson(repo, asset(rel, 'update.json')));
@@ -219,6 +221,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     const usable = (x) => asset(x, 'sparkle.json');
     const got = await releases(repo, (list) => list.filter(usable).length >= MAC_KEEP);
     if (!got) return 'unchanged';
+    recordReleases(config.appDir, 'mac', got.list.filter(usable));
     const have = readJson(path.join(config.appDir, 'mac', 'builds.json'));
     const known = new Set((Array.isArray(have) ? have : []).map((b) => `${b.build}:${b.sha256}`));
     const fresh = [];

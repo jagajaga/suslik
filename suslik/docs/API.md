@@ -1443,7 +1443,8 @@ offers. Read only: nothing here updates anything.
 
 ```
 GET /api/v1/updates → { server: Server | null, serverProblem: null | "not_reported" | "unreachable",
-  apps: { android: AppBuild | null, mac: AppBuild | null }, appProblems: { android: Problem, mac: Problem } }
+  apps: { android: AppBuild | null, mac: AppBuild | null }, appProblems: { android: Problem, mac: Problem },
+  devices: [Device] }                           // every signed-in device of this account; [] from none
 // serverProblem: why server is null. not_reported: this server does not report updates (no connector, or an older
 // one); unreachable: it does, but did not answer now (say "can't check right now", not "doesn't report updates").
 // Problem: null | "check_failed": the last check of that app's GitHub releases failed, so its build may be old (the
@@ -1488,6 +1489,27 @@ AppBuild = { version, build?: int, publishedAt: iso | null, problem: Problem,   
   releases: [{ version, build: int | null, publishedAt: iso | null, date: "YYYY-MM-DD" | null, notes: [text] }] }   // newest first, up to 10:
                                                 // what each published build brought (the installed and the offered one)
 ```
+
+```
+Device = { id, name, platform: "mac" | "android" | "ios" | null,   // from its diagnostics report; null: not reported
+  self: bool,                                   // the device asking: its own app shows the warning about itself
+  version: "2.1.135" | null, build: int | null, reportedAt: epoch | null,   // what it last reported (devices/diagnostics)
+  latest: "2.1.172" | null,                     // the newest published release of its app; null: not tracked (iPhone)
+  behind: int,                                  // published releases newer than its version (0: current)
+  behindSince: epoch | null,                    // when the oldest of those was published
+  state: "current" | "behind" | "stuck" | "unknown",
+  update: { checkedAt: epoch | null, problem: text | null, pending: bool | null, available: text | null } | null }
+                                                // what the app said about its own update check (its `updates` section)
+```
+
+`state` is judged on the device's own last report (src/update-health.js): `stuck` when, at the time it reported, more
+than 2 newer releases were out or the oldest newer one had been out for more than 24 hours; `behind` when a newer
+release exists but that is not so (it may not have been seen since); `unknown` without a version or for an app whose
+releases this server does not track. Show `stuck` as a warning ("34 versions behind", never the word "stuck"), and
+`behind` as a plain "update available". A stuck device is also said once in the Inbox (kind `health`, target
+`suslik://settings/updates`, one item per device and version); the item is dismissed when the device catches up.
+Apps send their own check as the `updates` section of `POST /api/v1/devices/diagnostics`: `{ checkedAt, problem,
+pending, available }`, flat (numbers, booleans, strings of up to 200 characters).
 
 A build's notes come with its GitHub release: `notes` (a JSON array of text) in the release's `update.json` (Android)
 or `sparkle.json` (Mac), the `Changelog:` lines of the app's commits since its previous tag; up to 40 lines of 300

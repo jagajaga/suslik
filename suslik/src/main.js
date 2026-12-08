@@ -8,6 +8,7 @@ import { openDb, Store } from './db.js';
 import { Auth, OWNER_ID } from './auth.js';
 import { Pairing } from './pairing.js';
 import { sendSetupNotices } from './setup-notices.js';
+import { checkUpdateHealth } from './update-health.js';
 import { SpendWatch } from './spend.js';
 import { OpenClawClient } from './openclaw.js';
 import { LiveSessions } from './live.js';
@@ -190,6 +191,12 @@ await sendSetupNotices({ inbox, notify, setup: config.setup, log });
 
 // Warn in the Inbox at 80 % and 100 % of the owner's monthly AI limit (off without a limit).
 new SpendWatch({ db, config, notify, log }).start();
+
+// A signed-in app that stopped updating: once in the Inbox per device and version (update-health.js), checked every
+// 15 minutes against what each app last reported and the releases app-releases.js has seen.
+const updateHealth = () => checkUpdateHealth({ db, inbox, notify, appDir: config.appDir, log });
+setTimeout(updateHealth, 60_000).unref();
+setInterval(updateHealth, 15 * 60_000).unref();
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, async () => {

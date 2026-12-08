@@ -13,10 +13,11 @@ const FIELDS = {
 
 /**
  * Sections of counts the app adds (flat: numbers, booleans, short strings): `files` (photos and files sent, kept,
- * fetched — SusDiagnostics, since 0.29.1.47766) and `uploads` (the recordings watcher). They were dropped here until
- * 2026-11-15, which hid why the owner's sent photos stayed blank.
+ * fetched — SusDiagnostics, since 0.29.1.47766), `uploads` (the recordings watcher) and `updates` (the app's own update
+ * check: checkedAt, problem, pending, available; update-health.js). They were dropped here until 2026-11-15, which hid
+ * why the owner's sent photos stayed blank.
  */
-const SECTIONS = ['files', 'uploads'];
+const SECTIONS = ['files', 'uploads', 'updates'];
 const SECTION_KEY = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 
 /** A string that reads as a credential: one unbroken run of 16+ letters, digits and -_./+= with both letters and digits. */

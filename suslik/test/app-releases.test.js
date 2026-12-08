@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createAppReleases, edVerify, androidMeta, macMeta } from '../src/app-releases.js';
 import { appBuilds } from '../src/updates.js';
+import { readReleases } from '../src/update-health.js';
 import { loadConfig } from './test-config.js';
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -234,4 +235,17 @@ test('a list of nothing but drafts is read for at most ten pages', async () => {
   ciDrafts(gh, 'o/android', 1000);
   assert.equal((await rel.sync()).android, 'no release with update.json yet');
   assert.equal(gh.seen.filter((r) => r.url.includes('/releases?')).length, 10);
+});
+
+test('every installable release seen is kept in the release index, beyond the five builds served', async () => {
+  const { dir, gh, rel } = setup();
+  for (let i = 1; i <= 7; i++) macRelease(gh, `1.0.${i}`, 20261204100000 + i);
+  gh.release('o/mac', 'captures-some-branch', { 'x.png': 'x' });   // not an app release
+  androidRelease(gh, 'v2.0.1', 11);
+  androidRelease(gh, 'v2.0.2', 12);
+  await rel.sync();
+  const index = readReleases(dir);
+  assert.deepEqual(index.mac.map((r) => r.version), ['1.0.7', '1.0.6', '1.0.5', '1.0.4', '1.0.3', '1.0.2', '1.0.1']);
+  assert.deepEqual(index.android.map((r) => r.version), ['2.0.2', '2.0.1']);
+  assert.equal(index.mac[0].publishedAt, Date.parse('2026-12-04T10:00:00Z') / 1000);
 });
