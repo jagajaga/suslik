@@ -62,7 +62,6 @@ sys.path.insert(0, str(ROOT / "config"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import memory_import as _mi  # noqa: E402  (the registry reader and the connectors' job name)
-import job_view  # noqa: E402  (what a scheduled job is doing: the words doctor and health use too)
 
 CONNECTOR_JOB = _mi.CONNECTOR_JOB
 CONNECTOR_LOCK = _mi.CONNECTOR_LOCK
@@ -531,6 +530,7 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
         return None
     # the words ./install doctor and the health monitor use too: paused is not running, a mark no scheduler runs
     # any more is not running, an import that read some phones and names the one without its key is not a failure
+    import job_view                               # here: the jobs' own `sources.py allowed` needs nothing more
     v = job_view.read(str(sched), name)
     ok = st.get("result") in (None, "success")
     told = st.get("said") if isinstance(st.get("said"), dict) else {}

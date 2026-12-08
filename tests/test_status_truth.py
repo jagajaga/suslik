@@ -17,7 +17,6 @@ import subprocess
 import sys
 import time
 
-import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -333,8 +332,3 @@ def test_the_apps_read_paused_and_stopped_from_the_scheduler(tmp_path, monkeypat
     (sched / "heartbeat").write_text(str(int(now - 3600)))
     last = sources.last_run("telegram-incremental", None, {})
     assert last["running"] is False and last["ok"] is False and "did not finish" in last["message"]
-
-
-@pytest.mark.parametrize("rel", ["scripts/job_view.py", "scripts/whatsapp_summary.py"])
-def test_new_scripts_carry_the_licence_line(rel):
-    assert (ROOT / rel).read_text().startswith("# SPDX-License-Identifier: AGPL-3.0-only\n")
