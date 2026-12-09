@@ -75,9 +75,11 @@ def load_state(path: Path) -> dict:
         st["unsure"] = {}
     if not isinstance(st.get("totals"), dict):
         st["totals"] = {}
-    for k in ("over", "lasting", "unsure", "gone", "dropped"):
-        st["totals"].setdefault(k, 0)
     return st
+
+
+def count(st: dict, key: str, n: int = 1) -> None:
+    st["totals"][key] = int(st["totals"].get(key) or 0) + int(n)
 
 
 def save_state(path: Path, st: dict) -> None:
@@ -158,11 +160,11 @@ def decide(st: dict, cands: list[dict], ask, batch_size: int, now: float, save, 
             log(f"  ! batch {i // batch_size + 1}: {type(exc).__name__}: {str(exc)[:120]}")
             continue
         decisions, dropped = check(answer, batch)
-        st["totals"]["dropped"] += dropped
+        count(st, "dropped", dropped)
         for d in decisions:
             if d["verdict"] == "unsure":
                 st["unsure"][d["uuid"]] = now
-                st["totals"]["unsure"] += 1
+                count(st, "unsure")
             else:
                 out.write(json.dumps({"uuid": d["uuid"], "verdict": d["verdict"], "why": d["why"]}) + "\n")
                 out.flush()
@@ -206,13 +208,14 @@ def main(argv=None) -> int:
         except ValueError:
             got = {}
         got = got if isinstance(got, dict) else {}
-        for k in ("over", "lasting", "gone"):
-            st["totals"][k] += int(got.get(k) or 0)
+        for k, n in got.items():
+            if isinstance(k, str) and isinstance(n, int):
+                count(st, k, n)
         save_state(path, st)
         n = int(got.get("over") or 0) + int(got.get("lasting") or 0)
         t = st["totals"]
         print(f"past-plans: {got.get('over', 0)} over, {got.get('lasting', 0)} lasting, {got.get('gone', 0)} changed "
-              f"meanwhile; totals {t['over']} over, {t['lasting']} lasting, {len(st['unsure'])} unsure")
+              f"meanwhile; totals {t.get('over', 0)} over, {t.get('lasting', 0)} lasting, {len(st['unsure'])} unsure")
         if n:
             print(f"RESULT {n} fact")
         return 0
