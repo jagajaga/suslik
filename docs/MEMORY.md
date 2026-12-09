@@ -108,6 +108,28 @@ until he deletes it.
 The notes are summaries, not records. `ask` shows their passages as such, and the bot cites the records they link
 to. The job never reads its own notes as evidence.
 
+## Past plans
+
+A fact dated ahead of the message that first said it ("we fly to Golvik on the 3rd", said on the 1st) stays
+current after its day has passed: the graph never learns that the flight happened. The Memory page counts these
+under History. An hourly job (`past-plans.sh`) sorts them:
+
+1. **Candidates, no AI** (`graph-tools/past_plans.py candidates`): facts with no end, not marked fine, dated more
+   than a day after their first message, whose day has passed (the last ten years), newest first.
+2. **Sorting** (`scripts/past_plans.py`). The graph's model answers per fact: **over** (a plan, trip, meeting,
+   deadline or booking: history now), **lasting** (a state that began that day: a new job, a move) or **unsure**.
+   Answers for facts it was not given, or with any other verdict, are dropped.
+3. **Writing** (`graph-tools/past_plans.py apply`), each write guarded so a fact the owner fixed meanwhile is left
+   alone:
+   - over: the fact ends on its own day (`invalid_at = valid_at`; `valid_at` kept);
+   - lasting: `date_ok = true`, as the owner's "Keep as is" sets, so it is not asked about again;
+   - unsure: nothing is written; it is asked again after `PAST_PLANS_UNSURE_DAYS` (30).
+
+Each write records `past_by` (`ai-plan` / `ai-lasting`), `past_why` and `past_checked_at`, so it can be undone with
+one query per kind (see the module's docstring). On a Claude subscription its calls count toward the feeders' share
+and it stops with them. `PAST_PLANS=0` turns it off; the state (`$MYBOT_STATE_DIR/past-plans/state.json`, 0600)
+keeps the unsure facts and the totals.
+
 ## Writing to memory
 
 The assistant saves a fact only together with its source, either the owner's message or a record. It asks first,
