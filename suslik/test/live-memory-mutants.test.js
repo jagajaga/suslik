@@ -13,7 +13,8 @@ const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MUTANTS = [
   ['the search uses the question, the last minute of the transcript and the people', 'live-memory.js', 'const recent = catchUpWindow(segments).segments.map', 'const recent = segments.map'],
   ['the search uses the question, the last minute of the transcript and the people', 'live-memory.js', 'const terms = [...new Set([...people, ...words])]', 'const terms = [...new Set([...words])]'],
-  ['the search uses the question, the last minute of the transcript and the people', 'live-memory.js', '    if (STOP.has(k)) continue;\n', ''],
+  ['the search uses the question, the last minute of the transcript and the people', 'live-memory.js', '    if (!count.has(k) && isCommon(w)) continue;\n', ''],
+  ['the search uses the question, the last minute of the transcript and the people', 'live-memory.js', 'return n / this.total.n > COMMON_SHARE;', 'return false;'],
   ['a slow source does not hold the question past its box', 'live-memory.js', 'pack ? within(pack, box)', 'pack ? within(pack, 1e9)'],
   ['one search per question per call, a late answer kept for the next', 'live-memory.js', 'if (hit && this.now() - hit.at < this.cacheMs) return hit.promise;', ''],
   ['the cache expires', 'live-memory.js', 'if (hit && this.now() - hit.at < this.cacheMs) return hit.promise;', 'if (hit) return hit.promise;'],

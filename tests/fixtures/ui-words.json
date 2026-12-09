@@ -82,7 +82,6 @@
     {"file": "suslik/src/folders.js", "rule": "json", "text": "You translate the names of chat folders", "why": "a prompt to the model, never shown to him: it names what the model must write"},
     {"file": "suslik/src/inbox.js", "rule": "json", "text": "chat must be an object", "why": "refuses a notification the assistant built: names the notification's own field for it"},
     {"file": "suslik/src/live.js", "rule": "json", "text": "Write its meeting record", "why": "a prompt to the model, never shown to him: it names what the model must write"},
-    {"file": "suslik/src/live.js", "rule": "the-graph", "text": "Quick action: suggest questions", "why": "a prompt to the model, never shown to him: it names what the model must write"},
     {"file": "suslik/src/mac-tools.js", "rule": "newline", "text": "event: message", "why": "the stream's wire format, not text"},
     {"file": "suslik/src/mac-updates.js", "rule": "namespace", "text": "<?xml version", "why": "the Sparkle appcast's XML, not text"},
     {"file": "suslik/src/meeting-context.js", "rule": "file-name", "text": "discuss.py", "why": "the assistant's context: the command it runs, never shown to him"},

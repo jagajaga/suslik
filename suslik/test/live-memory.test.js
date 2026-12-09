@@ -21,8 +21,9 @@ test('within: the value, the error, or a timeout', async () => {
   assert.deepEqual(await memory.within(new Promise(() => {}), 10), { ok: false, timeout: true });
 });
 
-test('keywords: numbers kept, short and common words dropped, most frequent first', () => {
-  assert.deepEqual(memory.keywords('the pilot pilot costs 40 and Q3 is fine with бюджет'), ['pilot', 'costs', '40', 'Q3', 'fine', 'бюджет']);
+test('keywords: numbers kept, short words and the filler his notes name dropped, most frequent first', () => {
+  const filler = (w) => w === 'with' || w === 'fine';
+  assert.deepEqual(memory.keywords('the pilot pilot costs 40 and Q3 is fine with бюджет', 6, filler), ['pilot', 'costs', '40', 'Q3', 'бюджет']);
 });
 
 test('a quick action searches by the call\'s title, the people and the last minute', () => {
@@ -48,8 +49,10 @@ test('mentionedNames: whole names, or a first name only one known person has', (
 test('the records block is capped and names its sources in plain words', () => {
   const t = memory.contextText({ pack: 'x'.repeat(10_000) }, 1000);
   assert.ok(t.length <= 1000);
-  assert.equal(memory.sourceLabel({ kind: 'email', title: 'NDA', date: '2026-12-03' }), 'Gmail 3 Dec 2026');
-  assert.equal(memory.sourceLabel({ kind: 'meeting', title: 'Q3 review', date: '2026-11-12' }), 'call "Q3 review" 12 Nov 2026');
+  assert.equal(memory.sourceLabel({ kind: 'email', title: 'NDA', date: '2026-12-03' }), 'email "NDA" 3 Dec 2026');
+  assert.equal(memory.sourceLabel({ kind: 'meeting', title: 'Q3 review', date: '2026-11-12' }), 'meeting "Q3 review" 12 Nov 2026');
+  assert.equal(memory.day('2026-02-30'), '2 Mar 2026');   // what Date makes of it; a real date reads as CLDR writes it
+  assert.equal(memory.day('nope'), '');
 });
 
 test('the start briefs the invited people inside their box; a slow one is named only', async () => {
