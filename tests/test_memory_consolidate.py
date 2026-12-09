@@ -136,7 +136,7 @@ def g_only_changed_units(C, E, tmp):
 
 
 def g_cap_stops_and_keeps(C, E, tmp):
-    st = {"version": 1, "units": {}, "titles": {}}
+    st = {"version": C.STATE_VERSION, "units": {}, "titles": {}}
     saved, asked = [], []
     units = [dict(unit_2016(), unit=f"owner/{y}", year=y) for y in (2016, 2015, 2014)]
 
@@ -149,6 +149,19 @@ def g_cap_stops_and_keeps(C, E, tmp):
     assert done == 1 and asked == ["owner/2016", "owner/2015"] and "subscription cap" in (stop or "")
     assert saved and "owner/2016" in json.loads(saved[-1])["units"]
     assert "owner/2015" not in st["units"]                         # asked again next run
+
+
+def g_cut_answer_is_asked_again(C, E, tmp):
+    """An answer cut off by the output limit (or not JSON) is not saved as a unit with nothing to say."""
+    st = {"version": C.STATE_VERSION, "units": {}, "titles": {}}
+    units = [dict(unit_2016(), unit=f"owner/{y}", year=y) for y in (2016, 2015)]
+    full = answer(("2016", "Something.", ["p1"]))
+    cut = {"owner/2016": full[:len(full) // 2], "owner/2015": answer(("2015", "Something.", ["p1"]))}
+    logs = []
+    done, stop = C.write_units(st, units, lambda u: cut[u["unit"]], lambda: None, 1.0, log=logs.append)
+    assert done == 1 and stop is None and list(st["units"]) == ["owner/2015"]
+    assert any("owner/2016" in m and "Unreadable" in m for m in logs)
+    assert C.MAX_TOKENS >= C.MAX_STATEMENTS * C.MAX_TEXT // 2     # the limit has room for a full answer
 
 
 def g_fact_passage_is_its_day(C, E, tmp):
@@ -187,7 +200,7 @@ def g_pass_is_bounded(C, E, tmp):
 
 def g_state_private(C, E, tmp):
     p = tmp["path"] / "memory-consolidate" / "state.json"
-    C.save_state(p, {"version": 1, "units": {"owner/2016": {"statements": []}}, "titles": {}})
+    C.save_state(p, {"version": C.STATE_VERSION, "units": {"owner/2016": {"statements": []}}, "titles": {}})
     assert stat.S_IMODE(p.stat().st_mode) == 0o600 and stat.S_IMODE(p.parent.stat().st_mode) == 0o700
     assert C.load_state(p)["units"] == {"owner/2016": {"statements": []}}
 
@@ -200,6 +213,7 @@ GUARDS = {
     "the notes say they are derived": g_notes_derived,
     "a unit is asked again only when its facts change": g_only_changed_units,
     "the cap stops the run and keeps what was written": g_cap_stops_and_keeps,
+    "a cut-off answer is asked again": g_cut_answer_is_asked_again,
     "a fact's record is the one of its own day": g_fact_passage_is_its_day,
     "the summaries are never evidence": g_summaries_not_evidence,
     "passages come from the unit's year": g_passages_in_year,
@@ -472,6 +486,8 @@ MUTANTS = [
      'return done, f"paused by the subscription cap: {exc}"', "continue"),
     ("the cap stops the run and keeps what was written", CS,
      '        save()\n        done += 1', '        done += 1'),
+    ("a cut-off answer is asked again", CS,
+     'raise Unreadable(f"no statements in an answer of {len(text)} chars (cut off, or not JSON)")', "return [], 0"),
     ("a fact's record is the one of its own day", EV, 'if h["day"] in days:', "if True:"),
     ("the summaries are never evidence", EV,
      "hits = raw.search([name], limit=4, only_years={year}, skip_prefixes=skip)",
