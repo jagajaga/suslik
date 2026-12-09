@@ -149,6 +149,7 @@ The meetings service (module `meetings`) has the same kind of settings:
 | `MEETINGS_HOST_PORT` | the service on `127.0.0.1:<port>`, for the host's own proxy (phone uploads) | nothing published |
 | `MEETINGS_OWNER_NAME`, `MEETINGS_OWNER_ALIASES` | How meeting notes name the owner, when not as `OWNER_NAME` / `OWNER_ALIASES` (the first name only, say) | `OWNER_NAME`, `OWNER_ALIASES` |
 | `MEETINGS_FIREFLIES_POLL_S`, `MEETINGS_FIREFLIES_GRACE_MIN`, `MEETINGS_TELEGRAM_MAX_AGE_DAYS` | Fireflies' timing; the age past which a recording skips Telegram | 900 s, 60 min, 3 days |
+| `MEETINGS_FIREFLIES_SINCE`, `MEETINGS_FIREFLIES_MAX_PER_POLL` | Fireflies' import window (an ISO date: an earlier one backfills) and imports per poll | the importer's first run, 5 |
 
 The server reaches the meetings service at `SUSLIK_MEETINGS_URL` (`http://meeting-sync:8000`, on `suslik`).
 
