@@ -57,6 +57,11 @@ cmd_settings() {
   . config/instance_settings.sh
   [ "${STACK_LAYOUT:-legacy}" = hardened ] \
     || die "STACK_LAYOUT is ${STACK_LAYOUT:-legacy} here; ship-release updates the hardened layout only" 3
+  # The OpenClaw update writes the gateway's image into .env, which scripts/stack hands to compose too: without it here
+  # the build machine would build the gateway from the pin as mybot/openclaw:latest, an image the server never runs.
+  if [ -z "${OPENCLAW_IMAGE:-}" ] && [ -f .env ]; then
+    OPENCLAW_IMAGE="$(sed -n 's/^OPENCLAW_IMAGE=//p' .env | tail -n 1)"
+  fi
   local key
   for key in "${BUILD_SETTINGS[@]}"; do
     [ -n "${!key:-}" ] && printf '%s=%s\n' "$key" "${!key}"

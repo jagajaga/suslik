@@ -150,5 +150,35 @@ env_files=(--env-file "$(instance_settings_file)")
 [ -f "$ROOT/.env" ] && env_files+=(--env-file "$ROOT/.env")
 
 cd "$ROOT"
-exec "${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" ${fragments[@]+"${fragments[@]}"} \
-  "${env_files[@]}" "${profiles[@]}" "$@"
+project=("${COMPOSE[@]}" --project-directory "$ROOT" -f "$ROOT/stack/compose.yml" ${fragments[@]+"${fragments[@]}"} \
+  "${env_files[@]}" "${profiles[@]}")
+
+# A build that may replace the gateway's image is checked (scripts/openclaw_version.py): the image under its name
+# must hold the OpenClaw its tag names and no older one than the state was written by, and a name OPENCLAW_IMAGE gives
+# is never rebuilt here. Otherwise the old image goes back under the name and this fails. (2026-12-09: a rebuild put
+# OpenClaw 2026.10.2 under mybot/openclaw-browser:2026.11.4 and the gateway refused its state.)
+subcommand='' build='' skip=''
+for arg in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$arg" in
+    -f|--file|--env-file|-p|--project-name|--project-directory|--profile|--progress|--ansi|--parallel) skip=1 ;;
+    -*) ;;
+    *) subcommand="$arg"; break ;;
+  esac
+done
+case "$subcommand" in
+  build) build=1 ;;
+  up|run|create) for arg in "$@"; do [ "$arg" != --build ] || build=1; done ;;
+esac
+if [ -z "$build" ]; then exec "${project[@]}" "$@"; fi
+
+guard="$("${project[@]}" config --format json 2>/dev/null | python3 "$ROOT/scripts/openclaw_version.py" snapshot 2>/dev/null)" || guard=
+rc=0
+"${project[@]}" "$@" || rc=$?
+read -r gateway_image gateway_before <<< "$guard" || true
+if [ -n "${gateway_image:-}" ] && ! python3 "$ROOT/scripts/openclaw_version.py" verify "$gateway_image" "${gateway_before:--}"; then
+  # `up --build` may already have recreated the gateway on the refused image: once more, on the old one.
+  [ "$subcommand" = build ] || "${project[@]}" up -d --no-deps --no-build openclaw-gateway >&2 || true
+  exit 1
+fi
+exit "$rc"

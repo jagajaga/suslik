@@ -96,6 +96,9 @@ class World:
                     with open(os.path.join(self.root, "openclaw", rel), "w") as f:
                         f.write("migrated by the new version")
             return 0, ""
+        if argv[:3] == ["docker", "image", "inspect"] and selfupdate.VERSION_LABEL in argv[4]:
+            # what the build put in the image: the version asked for, or (a stale base) the old one
+            return 0, (OLD if "stale-base" in self.fail else argv[5].rsplit(":", 1)[1].replace("-rehearsal", "")) + "\n"
         if argv[:2] == ["docker", "inspect"]:
             if argv[2:4] == ["-f", "{{.State.Running}}"]:
                 return 0, "true\n"
@@ -595,3 +598,22 @@ def test_env_set_changes_one_line_only(upd):
     selfupdate.env_set("OPENCLAW_IMAGE", "mybot/openclaw-browser:2026.11.4")
     assert read(upd, ".env") == ENV_FILE.replace(OLD_IMAGE, "mybot/openclaw-browser:2026.11.4")
     assert oct(os.stat(upd.root / ".env").st_mode & 0o777) == "0o600"
+
+
+def test_a_good_update_records_its_version_where_the_installer_and_every_build_read_it(upd):
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "updated", out
+    rec = json.loads(read(upd, os.path.join("openclaw", "openclaw-version.json")))
+    assert rec["version"] == NEW and rec["image"] == f"{selfupdate.IMAGE}:{NEW}"
+    import openclaw_version
+    assert openclaw_version.state_versions(str(upd.root / "openclaw"), [])["openclaw-version.json"] == NEW
+
+
+def test_an_image_that_does_not_hold_the_version_its_tag_names_is_removed_and_nothing_switches(upd):
+    upd.world.fail.add("stale-base")
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "failed" and f"holds OpenClaw {OLD}" in out["why"], out
+    assert ["docker", "rmi", f"{selfupdate.IMAGE}:{NEW}"] in [c[:3] for c in upd.host.calls]
+    assert "stop" not in steps(upd)
+    assert f"OPENCLAW_IMAGE={OLD_IMAGE}" in read(upd, ".env")
+    assert not os.path.exists(upd.root / "openclaw" / "openclaw-version.json")

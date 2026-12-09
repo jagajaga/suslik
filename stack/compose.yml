@@ -101,7 +101,7 @@ services:
       context: ./stack/gateway
       labels: *image-labels
       args:
-        OPENCLAW_BASE: ${OPENCLAW_BASE_IMAGE:-ghcr.io/openclaw/openclaw:2026.10.2@sha256:32490a7091ca02acde649af3a214704d5c0fa9d774890f6ab231a8c2c958c36f}
+        OPENCLAW_BASE: ${OPENCLAW_BASE_IMAGE:-ghcr.io/openclaw/openclaw:2026.11.4@sha256:f019ffc78c8866dc38c5e965e748a474989c0bdd132ed307a87ae606d829bd26}
         WITH_BROWSER: ${GATEWAY_BROWSER:-1}
     image: ${OPENCLAW_IMAGE:-${IMAGE_PREFIX:-mybot}/openclaw:${IMAGE_TAG:-latest}}
     restart: unless-stopped
