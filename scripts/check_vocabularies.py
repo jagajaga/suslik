@@ -406,6 +406,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/live.js", "event"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/src/live.js", "SPEAKER_NAME"): "the live protocol's speaker ids and their labels",
     ("suslik/src/meeting-context.js", "day"): "Intl.DateTimeFormat options",
+    ("suslik/src/live-memory.js", "day"): "Intl.DateTimeFormat options",
     ("suslik/src/meetings-proxy.js", "PASS_REQUEST"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("suslik/src/meetings-proxy.js", "DROP_RESPONSE"): "HTTP, Gmail, Docker or OpenClaw protocol names",
     ("suslik/src/mentions.js", "MENTION_TYPES"): "field, kind or command ids of this code's own data (not natural-language matching)",

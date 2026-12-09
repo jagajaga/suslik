@@ -11,6 +11,9 @@ const seg = (seq, t0, text, speaker = 'them') => ({ seq, speaker, t0, t1: t0 + 4
 /** A pack as graph-tools' ask writes it: title, how to read it, language line, then the sections. */
 export const PACK = '# Evidence for: x\n(Gathered from … the ground truth.)\nHis records are written in 1 language(s)\n\n## Passages\n▸ [Gmail/Northwind/budget.md] 2026-12-03\n    Ann: the pilot budget is 40k\n▸ [Meetings/2026-11-12 Q3 review.md] 2026-11-12\n    Ann promised the deck by Friday\n_(ask: 2.9s)_';
 
+/** Invented notes: what most of them say is filler; the topic words are in few. */
+export const NOTES = [...Array.from({ length: 97 }, (_, i) => `What did we agree with them about week ${i}? We said they would call.`), 'The pilot budget', 'Weather in Varmond', 'forty thousand'];
+
 /** Fakes of every source, recording each call. `askMs`: how long the records search takes. */
 export function sources ({ askMs = 0, pack = PACK } = {}) {
   const calls = { ask: [], get: [], ms: [], search: [], cached: [] };
@@ -24,7 +27,11 @@ export function sources ({ askMs = 0, pack = PACK } = {}) {
     },
   };
   const vault = {
-    db: { prepare: () => ({ all: () => [{ name: 'Ann Lee' }, { name: 'Boris Petrov' }] }) },
+    // The notes index: People notes, and how many of the invented notes below hold a word (filler is in most of them).
+    db: { prepare: (sql) => ({
+      all: () => [{ name: 'Ann Lee' }, { name: 'Boris Petrov' }],
+      get: (match) => (/notes_fts/.test(sql) ? { n: NOTES.filter((t) => t.toLowerCase().split(/\W+/).includes(match.replace(/"/g, ''))).length } : { n: NOTES.length }),
+    }) },
     search: (q, o) => { calls.search.push(q); return { notes: /budget|Ann/i.test(q) ? [{ path: 'Notes/budget.md', title: 'Pilot budget', dir: 'Notes', date: '2026-11-30', snippet: 'cap at 40k' }] : [] }; },
   };
   const meetingsApi = async (method, p) => {
@@ -40,13 +47,16 @@ export function sources ({ askMs = 0, pack = PACK } = {}) {
 }
 
 export const guards = {
-  async 'the search uses the question, the last minute of the transcript and the people' ({ retrievalQuery }) {
-    const q = retrievalQuery({ question: 'What budget did we agree?', segments: [seg(1, 0, 'Weather in Varmond was lovely'), seg(2, 200, 'The pilot needs forty thousand euros'), seg(3, 230, 'Kubernetes migration slips')], names: ['Ann Lee'] });
+  async 'the search uses the question, the last minute of the transcript and the people' ({ LiveMemory }) {
+    const s = sources();
+    const m = new LiveMemory({ ...s, timeoutMs: 300 });
+    await m.retrieve('c1', { question: 'What budget did we agree?', segments: [seg(1, 0, 'Weather in Varmond was lovely'), seg(2, 200, 'The pilot needs forty thousand euros, they said'), seg(3, 230, 'Kubernetes migration slips')], people: [{ name: 'Ann Lee' }] });
+    const q = { question: s.calls.ask[0].q, terms: s.calls.ask[0].terms };
     assert.equal(q.question, 'What budget did we agree?');
     assert.equal(q.terms[0], 'Ann Lee');
     assert.ok(q.terms.includes('budget') && q.terms.includes('pilot') && q.terms.includes('thousand'), q.terms.join(','));
     assert.ok(!q.terms.includes('Varmond'), 'more than a minute ago: not searched');
-    assert.ok(!q.terms.some((t) => /^(what|did|the)$/i.test(t)), 'the commonest words are not searched');
+    assert.ok(!q.terms.some((t) => /^(what|agree|said|they)$/i.test(t)), `filler by his notes is not searched: ${q.terms.join(',')}`);
   },
   async 'a slow source does not hold the question past its box' ({ LiveMemory }) {
     const s = sources({ askMs: 400 });
@@ -102,8 +112,8 @@ export const guards = {
     assert.match(r.text, /who they are to him: Runs the Northwind pilot/);
     assert.match(r.text, /past meetings \(1 recorded\): "Q3 review" 12 Nov 2026/);
     assert.match(r.text, /Send the deck \(Ann, by 2026-11-15\) \[call "Q3 review" 12 Nov 2026\]/);
-    assert.match(r.text, /he owes: Send the signed NDA \[Gmail 3 Dec 2026\]/);
-    assert.match(r.text, /Lives in Denver \[call "Q3 review" 12 Nov 2026\]/);
+    assert.match(r.text, /he owes: Send the signed NDA \[email "NDA" 3 Dec 2026\]/);
+    assert.match(r.text, /Lives in Denver \[meeting "Q3 review" 12 Nov 2026\]/);
     m.notice('c1', 'and then Boris Petrov said no');
     await sleep(20);
     assert.ok(m.briefsDone('c1').some((b) => b.name === 'Boris Petrov' && b.personId === 'p_boris'));

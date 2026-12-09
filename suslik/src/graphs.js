@@ -270,7 +270,8 @@ export class Graphs {
     try {
       r = await this.fetch(`${this.url}/memory/ask?${qs}`, { signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
-      throw new GraphsError(503, e.name === 'TimeoutError' ? 'memory ask timed out' : `memory ask: ${e.message}`);
+      this.log(`graphs: memory ask: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
+      throw new GraphsError(503, 'Memory is not reachable right now.');
     }
     const body = await r.json().catch(() => null);
     this.log(`graphs: memory ask ${r.status} ms=${this.now() - t0}`);

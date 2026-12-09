@@ -25,18 +25,8 @@ const MAX_PACK = 3600;
 const MAX_BRIEF = 1100;
 /** Names looked up per question as newly mentioned in the conversation. */
 const NEW_NAMES_PER_ASK = 3;
-/** The words never searched for (the commonest in English and Russian): a search for them finds everything. */
-const STOP = new Set(`about above after again against also although always another because been before being below
-between both could did does doing done down during each else even every from further have having here hers herself
-himself into itself just know like make many more most much must myself never next only other ours ourselves over
-really same should some such sure than that their theirs them themselves then there these they thing things think this
-those through today too under until very want well were what when where which while will with would your yours yourself
-yeah okay right going gonna said says tell told maybe actually please thanks thank question questions call meeting
-suggest summary summarize action items catch last minute what's that's it's don't didn't can't i'm you're we're
-это как что так все она они оно его ему ним них нас вас вам нам мне меня тебя тебе себя себе мой моя мое мои твой
-был была было были будет будут есть нет нам уже еще ещё тоже также только очень можно нужно надо если когда тогда
-потом сейчас здесь там тут где куда чтобы который которая которое которые этот эта эти того тому этого этой этих
-вот ну да просто ладно хорошо давай давайте говорит сказал сказала значит вообще кстати`.split(/\s+/).filter(Boolean));
+/** A word in more than this share of his notes is filler, in any language (docs/NO_VOCABULARIES.md): not searched. */
+export const COMMON_SHARE = 0.05;
 
 const fold = (s) => String(s || '').toLowerCase().normalize('NFKC');
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -49,14 +39,17 @@ export function within (promise, ms) {
   return Promise.race([run, box]).finally(() => clearTimeout(timer));
 }
 
-/** The words worth searching for in a text: letters or digits, not the commonest words, most frequent first. */
-export function keywords (text, limit = 6) {
+/**
+ * The words worth searching for in a text: letters or digits, most frequent first, without the ones `isCommon` says
+ * are filler (LiveMemory asks his notes: a word in a large share of them).
+ */
+export function keywords (text, limit = 6, isCommon = () => false) {
   const count = new Map();
   for (const m of String(text || '').matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’.-]*[\p{L}\p{N}]|\p{N}/gu)) {
     const w = m[0];
     const k = fold(w);
-    if (STOP.has(k)) continue;
     if (!/\p{N}/u.test(w) && [...w].length < 4) continue;   // short words only when they are numbers ("40", "Q3")
+    if (!count.has(k) && isCommon(w)) continue;
     const e = count.get(k) || { w, n: 0, first: count.size };
     e.n += 1;
     count.set(k, e);
@@ -69,11 +62,11 @@ export function keywords (text, limit = 6) {
  * then search terms from the names of the people on the call and in the conversation, and the words of the question
  * and of the last minute of the transcript. `key` is what the cache knows it by.
  */
-export function retrievalQuery ({ question = '', action = null, title = '', segments = [], names = [] }) {
+export function retrievalQuery ({ question = '', action = null, title = '', segments = [], names = [], isCommon = () => false }) {
   const recent = catchUpWindow(segments).segments.map((s) => s.text).join(' ');
   const q = clip(action ? title : question, 500);   // a button's label is no search: the call's title is
   const people = [...new Set(names.map((n) => clip(n, 80)).filter(Boolean))].slice(0, 4);
-  const words = keywords(`${action ? '' : question} ${recent}`, 8)
+  const words = keywords(`${action ? '' : question} ${recent}`, 8, isCommon)
     .filter((w) => !people.some((p) => fold(p).split(/\s+/).includes(fold(w))));
   const terms = [...new Set([...people, ...words])].slice(0, 8);
   return { question: q || people.join(', ') || title, terms, names: people, key: `${fold(q)}|${terms.map(fold).join('|')}` };
@@ -102,7 +95,9 @@ export const passageCount = (pack) => (String(pack || '').match(/^▸ \[/gm) || 
 export function day (iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
   if (!m) return '';
-  return `${Number(m[3])} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1]} ${m[1]}`;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  // CLDR's day, short month and year through Intl
+  return Number.isNaN(d.getTime()) ? '' : `${new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d)} ${d.getUTCFullYear()}`;
 }
 
 const json = (v) => { if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return v; } };
@@ -123,11 +118,13 @@ export function briefText (p) {
   return t.length > MAX_BRIEF ? `${t.slice(0, MAX_BRIEF - 1)}…` : t;
 }
 
-/** A dossier source ({kind, title, date}) as the bot cites it: "Gmail 3 Dec 2026", "call \"Q3 review\" 1 Oct 2026". */
+/**
+ * A dossier source ({kind, title, date}) as the bot reads it: its kind as the dossier names it, its title and date
+ * ('email "NDA" 3 Dec 2026'); the bot says it in plain words ("Gmail 3 Dec").
+ */
 export function sourceLabel (s) {
   if (!s) return 'his records';
-  const kind = { meeting: 'call', email: 'Gmail', telegram: 'Telegram', whatsapp: 'WhatsApp', calendar: 'calendar', note: 'note', chat: 'Suslik chat', memory: 'assistant memory' }[s.kind] || s.kind;
-  return [kind, s.title && s.kind !== 'email' && s.kind !== 'telegram' ? `"${clip(s.title, 50)}"` : '', day(s.date)].filter(Boolean).join(' ');
+  return [s.kind, s.title ? `"${clip(s.title, 50)}"` : '', day(s.date)].filter(Boolean).join(' ');
 }
 
 /** The records block of one bot turn: what memory found, or a plain line saying it found nothing. */
@@ -177,6 +174,8 @@ export class LiveMemory {
     Object.assign(this, { graphs, vault, meetingsApi, dossiers, userId, log, now, timeoutMs, briefMs, cacheMs });
     this.calls = new Map();   // session id → { asks: Map(key → { at, promise }), briefs: Map(name → { at, promise, value }), mentioned: [] }
     this.known = null;        // { at, names } of the People notes
+    this.shares = new Map();  // folded word → share of his notes it is in (COMMON_SHARE: filler)
+    this.total = null;        // { at, n } notes in the index
   }
 
   get enabled () { return !!(this.graphs?.enabled || this.vault || this.meetingsApi); }
@@ -225,6 +224,28 @@ export class LiveMemory {
       }
     }
     return out;
+  }
+
+  /**
+   * Whether a word is filler by his own notes: it is in more than COMMON_SHARE of them (any language; no word list).
+   * Without the notes index (or a small one) nothing is filler. Counts are kept for the process's life.
+   */
+  isCommon (word) {
+    const db = this.vault?.db;
+    if (!db) return false;
+    const k = fold(word);
+    if (this.shares.has(k)) return this.shares.get(k) > COMMON_SHARE;
+    try {
+      if (!this.total || this.now() - this.total.at > 10 * 60_000) this.total = { at: this.now(), n: db.prepare('SELECT COUNT(*) AS n FROM notes').get().n };
+      if (this.total.n < 50) return false;
+      const n = db.prepare('SELECT COUNT(*) AS n FROM notes_fts WHERE notes_fts MATCH ?').get(`"${k.replace(/"/g, '')}"`).n;
+      if (this.shares.size > 5000) this.shares.clear();
+      this.shares.set(k, n / this.total.n);
+      return n / this.total.n > COMMON_SHARE;
+    } catch (e) {
+      this.log(`live memory: word share: ${e.message}`);
+      return false;
+    }
   }
 
   /** The names of the People notes (whole names), for spotting people said in the conversation; read every 10 min. */
@@ -361,7 +382,7 @@ export class LiveMemory {
     const said = mentionedNames(recentText, [...new Set([...this.knownNames(), ...invited])]);
     const fresh = said.filter((n) => !c.briefs.has(fold(n))).slice(0, NEW_NAMES_PER_ASK);
     for (const n of said) if (!c.mentioned.includes(n)) c.mentioned.push(n);
-    const q = retrievalQuery({ question, action, title, segments, names: [...said, ...invited] });
+    const q = retrievalQuery({ question, action, title, segments, names: [...said, ...invited], isCommon: (w) => this.isCommon(w) });
     const box = this.timeoutMs;
     const pack = this.pack(sid, q);
     const notes = Promise.resolve().then(() => this.notes(q));
