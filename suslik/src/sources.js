@@ -111,7 +111,7 @@ export function backlogOf (id, imp) {
 /** "75% of its history is in memory": a share, never 100 while some is left, never a count in internal units. */
 const share = (b) => `${Math.min(99, Math.floor((100 * b.done) / b.total))}% of its history is in memory`;
 
-export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null }) {
+export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null, transcription = null }) {
   const m = host?.memory || {};
   const last = m.last && typeof m.last === 'object' ? m.last : null;
   const lastRun = last && Number.isFinite(last.at) ? { at: last.at, ok: last.ok !== false, reason: last.ok === false && !last.running ? (String(last.message || '') || 'It stopped with an error.') : null } : null;
@@ -130,6 +130,12 @@ export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null }) {
   };
   const set = (feed, why = null, fix = null) => Object.assign(out, { feed, why, fix });
   if (s.id === 'other') return set('on_save');
+  // meetings that cannot become notes yet: transcription (the meetings service's) has run out of credits
+  if (s.id === 'meetings' && transcription?.outOfCredits) {
+    const n = Number(transcription.waiting) || 0;
+    const what = n === 1 ? '1 recording waits and is' : `${n || 'Your'} recordings wait and are`;
+    return set('behind', `Transcription has run out of credits: ${what} tried again every hour, so new meetings come in once credits are topped up.`);
+  }
   if (!s.memory) return set('direct');
   if (!spec.memory.feed) return set('on_save');
   if (!out.on) return set('off', 'Switched off: nothing new goes into memory.', { action: 'memory-on', label: 'Turn on' });
@@ -206,10 +212,13 @@ export class Sources {
   /**
    * dir: the sources directory ('' = not set up here: 501). graphs: src/graphs.js (its cached health and issues).
    */
-  constructor ({ dir, graphs = null, memoryImport = null, clock = Date.now, log = () => {} }) {
+  constructor ({ dir, graphs = null, memoryImport = null, transcription = null, clock = Date.now, log = () => {} }) {
     this.dir = dir || '';
     this.graphs = graphs;
     this.memoryImport = memoryImport;   // src/memory-import.js: the history still to read in, per source
+    // async () => the meetings service's GET /v1/transcription ({outOfCredits, waiting, reason}), or null
+    this.transcription = transcription;
+    this.tx = { at: 0, value: null, pending: null };
     this.clock = clock;
     this.log = log;
   }
@@ -299,6 +308,23 @@ export class Sources {
     try { return await this.one(id); } catch (e) { this.log(`sources: ${id} read back: ${e.message}`); return null; }
   }
 
+  /** Whether meetings wait for transcription credits: the last answer (a minute fresh, refreshed behind it); only
+   *  the first ask waits, and at most 3 s. Unreachable: what it said last. */
+  async transcriptionState (ttlMs = 60_000) {
+    if (!this.transcription) return null;
+    const now = this.clock();
+    if (this.tx.at && now - this.tx.at < ttlMs) return this.tx.value;
+    if (!this.tx.pending) {
+      this.tx.pending = Promise.resolve().then(() => this.transcription())
+        .then((v) => { this.tx.value = v && typeof v === 'object' ? v : null; },
+          (e) => { this.log(`sources: transcription: ${e.message}`); })
+        .finally(() => { this.tx.at = this.clock(); this.tx.pending = null; });
+    }
+    if (this.tx.at) return this.tx.value;
+    await Promise.race([this.tx.pending, new Promise((resolve) => setTimeout(resolve, 3000).unref?.())]);
+    return this.tx.value;
+  }
+
   /** A graph view from graphs.js's cache at any age (refreshed behind it); only the first ask after a restart waits. */
   async cached (view, query = {}) {
     const hit = typeof this.graphs.peek === 'function' ? this.graphs.peek(view, query) : null;
@@ -348,10 +374,11 @@ export class Sources {
     const sources = ids.map((id) => this.shape(id, { status, health, strays }));
     const now = Math.floor(this.clock() / 1000);
     const checkedAt = ts(health?.generatedAt || '');
+    const transcription = await this.transcriptionState();
     let imp = null;
     try { imp = this.memoryImport?.view() || null; } catch (e) { this.log(`sources: memory import: ${e.message}`); }
     for (const s of sources) {
-      s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt, imp });
+      s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt, imp, transcription });
       // apps released before `state` read "behind": the same decision, in its words (deprecated with it)
       if (s.status === 'waiting' && s.state.feed === 'waiting') s.behind = { reason: 'waiting', text: s.state.why, fix: s.state.fix };
     }

@@ -20,9 +20,15 @@ another Fireflies import) overlaps it by at least half of the shorter of the two
 words only) never makes it skip: the import becomes the meeting and the Live notes are merged into it
 (merge.py). Meetings skipped for a Live session before that rule are imported again by the next poll. It waits (and is looked at
 again next poll) while it has no audio yet, until FIREFLIES_GRACE_MIN after it ended (the phone copy of an
-in-person meeting usually arrives by then and wins), and while a phone upload near that time is still
-undated. A phone recording that arrives after its meeting was imported from Fireflies is processed as usual:
-both are kept, nothing the owner recorded is dropped.
+in-person meeting usually arrives by then and wins), while a phone upload near that time has no time at all
+(no recorded_at, no date in its name or file), and while a phone upload that overlaps it is not transcribed yet.
+
+A phone upload not transcribed yet still has a time: its recorded_at (or the date in its name or file) and the
+length of its audio file give its span, so only an overlapping one holds a meeting back, not every meeting
+within a day of it. When transcription is out of credits, an overlapping phone upload does not hold the meeting
+back at all: the meeting is imported (it may be the only copy that gets processed soon). A phone recording that
+arrives or is transcribed after its meeting was imported from Fireflies is processed as usual: both are kept,
+nothing the owner recorded is dropped.
 
 At most FIREFLIES_MAX_PER_POLL meetings are imported per poll, so a backfill trickles into the
 transcription quota. The API key and the (presigned, secret) audio URLs are never logged.
@@ -40,6 +46,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -51,6 +58,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from . import meetingdate
 from .config import Settings
 from .jobs import ACTIVE, JobStore, _epoch
 from .merge import OVERLAP, is_live, job_span, overlap
@@ -67,6 +75,24 @@ AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".aac", ".flac", ".webm", 
 CONTENT_EXT = {"audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
                "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg", "audio/webm": ".webm"}
 FIELDS = "id title date duration organizer_email participants speakers { name } audio_url"
+# pipeline.OUT_OF_CREDITS, the reason a job waiting for transcription credits carries (not imported from there:
+# the pipeline pulls in the speech models; tests/test_fireflies.py holds the two equal)
+OUT_OF_CREDITS = "The transcription service has run out of credits. The recording is kept and tried again every hour."
+
+
+def probe_audio(audio: Path) -> tuple[float | None, str | None]:
+    """(duration in seconds, the recorder's creation_time tag) of an audio file, by ffprobe; None where unknown."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:format_tags=creation_time",
+                              "-of", "json", str(audio)], capture_output=True, text=True, timeout=60, check=True).stdout
+        fmt = json.loads(out).get("format") or {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, None
+    try:
+        duration = float(fmt.get("duration"))
+    except (TypeError, ValueError):
+        duration = None
+    return (duration if duration and duration > 0 else None), (fmt.get("tags") or {}).get("creation_time")
 
 
 class FirefliesError(RuntimeError):
@@ -178,8 +204,9 @@ def meeting_start(t: dict) -> datetime | None:
 
 
 class Importer:
-    def __init__(self, store: JobStore, settings: Settings, client: Client, now=time.time):
-        self.store, self.settings, self.client, self.now = store, settings, client, now
+    def __init__(self, store: JobStore, settings: Settings, client: Client, now=time.time, probe=probe_audio):
+        self.store, self.settings, self.client, self.now, self.probe = store, settings, client, now, probe
+        self._probed: dict[tuple[str, int], tuple[float | None, str | None]] = {}
         self.path = settings.data_dir / "fireflies.json"
         self.staging = settings.data_dir / "fireflies-incoming"
 
@@ -215,9 +242,32 @@ class Importer:
         return datetime.fromisoformat(state["since"])
 
     # ---- deciding ---------------------------------------------------------------------------------
-    def spans(self) -> tuple[list[tuple[tuple[float, float], str]], list[float]]:
-        """Known recordings' time ranges, and rough times of phone uploads not dated yet."""
-        spans, undated = [], []
+    def pending_span(self, meta: dict) -> tuple[float, float] | None:
+        """The span of a phone upload not transcribed yet, from its audio file's length and its time (recorded_at
+        is when the recording ended; the date in its name or its file's creation tag win, as the pipeline dates
+        it). None when it has no audio file or no time of its own."""
+        ext = meta.get("audio_ext")
+        audio = self.store.dir(meta["id"]) / f"audio{ext}" if ext else None
+        if audio is None or not audio.is_file():
+            return None
+        key = (meta["id"], audio.stat().st_size)
+        if key not in self._probed:
+            self._probed[key] = self.probe(audio)
+        duration, created = self._probed[key]
+        if not duration:
+            return None
+        when = meetingdate.resolve(meta.get("filename") or "", meta.get("recorded_at"), self.settings.meeting_tz,
+                                   embedded_end=meetingdate.parse_embedded(meta.get("embedded_end") or created),
+                                   duration_s=duration)
+        if when.utc is None or when.source == "received":
+            return None
+        start = when.utc.timestamp()
+        return start, start + duration
+
+    def spans(self) -> tuple[list[tuple[tuple[float, float], str]], list[float], list[tuple[tuple[float, float], str, bool]]]:
+        """Known recordings' time ranges; rough times of phone uploads with no time of their own; and the spans of
+        phone uploads not transcribed yet, each with whether it waits for transcription credits."""
+        spans, undated, pending = [], [], []
         for d in self.store.jobs.iterdir():
             meta = self.store.read(d.name) if d.is_dir() else None
             if not meta:
@@ -226,10 +276,13 @@ class Importer:
             if span is not None and not is_live(meta):
                 spans.append((span, meta["id"]))
             elif meta.get("status") in ACTIVE and not meta.get("fireflies") and not is_live(meta):
-                undated.append(_epoch(meta.get("recorded_at")) or float(meta.get("received_at") or 0))
-        return spans, undated
+                if (span := self.pending_span(meta)) is not None:
+                    pending.append((span, meta["id"], meta.get("reason") == OUT_OF_CREDITS))
+                else:
+                    undated.append(_epoch(meta.get("recorded_at")) or float(meta.get("received_at") or 0))
+        return spans, undated, pending
 
-    def verdict(self, t: dict, spans, undated, *, grace: bool = True) -> tuple[str, dict]:
+    def verdict(self, t: dict, spans, undated, pending=(), *, grace: bool = True) -> tuple[str, dict]:
         """("import" | "wait" | "skip", details) for one Fireflies meeting."""
         start = meeting_start(t)
         minutes = float(t.get("duration") or 0)
@@ -244,6 +297,10 @@ class Importer:
         for span, job_id in spans:
             if overlap((s, e), span) >= OVERLAP:
                 return "skip", {"reason": "overlap", "job": job_id}
+        for span, job_id, no_credits in pending:
+            # out of credits: the phone copy may wait for days; import this one (both are kept, see above)
+            if not no_credits and overlap((s, e), span) >= OVERLAP:
+                return "wait", {"reason": "phone upload not transcribed yet", "job": job_id}
         if any(s - NEAR_S <= u <= e + NEAR_S for u in undated):
             return "wait", {"reason": "phone upload not dated yet"}
         return "import", {}
@@ -304,7 +361,7 @@ class Importer:
         start_from = since
         if settled.get("since") == since.isoformat() and settled.get("before"):
             start_from = max(since, datetime.fromisoformat(settled["before"]))
-        spans, undated = self.spans()
+        spans, undated, pending = self.spans()
         budget = self.settings.fireflies_max_per_poll
         out = {"imported": [], "skipped": 0, "waiting": 0, "failed": 0}
         oldest_open: float | None = None
@@ -318,7 +375,7 @@ class Importer:
                 start = meeting_start(t)
                 if start is not None and start < since:
                     continue
-                verdict, info = self.verdict(t, spans, undated)
+                verdict, info = self.verdict(t, spans, undated, pending)
                 if verdict == "skip":
                     state["skipped"][fid] = {**info, "title": t.get("title"), "at": self.now()}
                     out["skipped"] += 1
@@ -382,8 +439,8 @@ class Importer:
             if not t:
                 raise FirefliesError(f"no Fireflies transcript {fid}")
             if not force:
-                spans, undated = self.spans()
-                verdict, info = self.verdict(t, spans, undated, grace=False)
+                spans, undated, pending = self.spans()
+                verdict, info = self.verdict(t, spans, undated, pending, grace=False)
                 if verdict != "import":
                     return {"job": None, "verdict": verdict, **info}
             elif not t.get("audio_url"):

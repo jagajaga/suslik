@@ -600,3 +600,35 @@ test('state: a source with history still to read in is never up to date (the mem
   st = (await new Sources({ dir: dir(), graphs: fakeGraphs(), clock: () => NOW }).list()).sources.find((x) => x.id === 'telegram').state;
   assert.equal(st.feed, 'current', 'no memory import here: the graph alone decides');
 });
+
+test('meetings row: transcription out of credits is said plainly, and goes away when credits are back', async () => {
+  const health = { ...HEALTH, catalog: [...HEALTH.catalog, { id: 'meetings', label: 'Meetings', status: 'ok', episodes: 40, oldest: '2026-01-01T00:00:00Z', newest: '2026-11-25T00:00:00Z', how: 'From the phone.' }] };
+  const status = { ...STATUS, sources: { ...STATUS.sources, meetings: { memory: { schedule: 'hourly', last: { at: 1, ok: true, running: false, message: '' } } } } };
+  let answer = { outOfCredits: true, waiting: 4, reason: 'The transcription service has run out of credits.' };
+  let asked = 0;
+  let t = NOW;
+  const s = new Sources({ dir: dir(status), graphs: fakeGraphs({ health }), clock: () => t, transcription: async () => { asked += 1; return answer; } });
+  let m = await s.one('meetings');
+  assert.equal(m.state.feed, 'behind');
+  assert.match(m.state.why, /^Transcription has run out of credits: 4 recordings wait/);
+  assert.doesNotMatch(m.state.why, /\d{1,2}:\d\d|20\d\d/, 'no date or clock time in the sentence');
+  assert.notEqual((await s.one('telegram')).state.feed, 'behind', 'only the meetings row');
+  answer = { outOfCredits: false, waiting: 0, reason: null };
+  m = await s.one('meetings');
+  assert.equal(m.state.feed, 'behind', 'a minute-fresh answer is kept');
+  assert.equal(asked, 1);
+  t += 61_000;
+  await s.one('meetings');           // refreshed behind the answer
+  await new Promise((resolve) => setImmediate(resolve));
+  m = await s.one('meetings');
+  assert.notEqual(m.state.feed, 'behind');
+  assert.equal(asked, 2);
+});
+
+test('meetings row: no meetings service, or it fails, never breaks Data health', async () => {
+  const health = { ...HEALTH, catalog: [...HEALTH.catalog, { id: 'meetings', label: 'Meetings', status: 'ok', episodes: 40, oldest: '', newest: '2026-11-25T00:00:00Z', how: '' }] };
+  const s = new Sources({ dir: dir(), graphs: fakeGraphs({ health }), clock: () => NOW, transcription: async () => { throw new Error('down'); } });
+  assert.notEqual((await s.one('meetings')).state.feed, 'behind');
+  assert.equal(stateOf({ id: 'meetings', memory: { on: true } }, { spec: LEGACY_SPEC.meetings, now: NOW / 1000, transcription: { outOfCredits: true, waiting: 1 } }).why,
+    'Transcription has run out of credits: 1 recording waits and is tried again every hour, so new meetings come in once credits are topped up.');
+});

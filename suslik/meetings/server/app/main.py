@@ -98,6 +98,8 @@ GET  /v1/discussions/threads/{thread_id}  what a message in a discussion topic i
 GET  /v1/discussions/{payload} what a bot's "/start <payload>" means: "rec_<job id without hyphens>", "d_<id>" or
                                "discuss-<id>" -> the recordings (title, time, place, event, participants, summary,
                                decisions, action items; the transcript is at /v1/recordings/{id}/detail); 410 expired
+GET  /v1/transcription         {outOfCredits, waiting, reason}: recordings held up because transcription is out
+                               of credits (Memory ▸ Data health shows it on the meetings row)
 GET  /app/version.json         latest APK published by CI
 GET  /app/latest.apk
 GET  /healthz                  unauthenticated liveness
@@ -545,6 +547,15 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             pid = deps.bank.resolve_id(person) if deps.bank else person
             rows = [r for r in rows if any(p["person"] == pid for p in r.get("participants", []))]
         return {"recordings": rows}
+
+    @app.get("/v1/transcription", dependencies=[Depends(auth)])
+    def transcription():
+        """Whether transcription is held up for want of credits, and how many recordings wait for it (Memory ▸
+        Data health says so on the meetings row)."""
+        waiting = sum(1 for d in store.jobs.iterdir()
+                      if d.is_dir() and (m := store.read(d.name)) and m.get("status") in ("queued", "retry")
+                      and m.get("reason") == pipeline.OUT_OF_CREDITS)
+        return {"outOfCredits": waiting > 0, "waiting": waiting, "reason": pipeline.OUT_OF_CREDITS if waiting else None}
 
     @app.get("/v1/fireflies/skipped", dependencies=[Depends(auth)])
     def fireflies_skipped(limit: int = 50):

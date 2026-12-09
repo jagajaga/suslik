@@ -721,6 +721,9 @@ services:
       # recordings up to 3 days old)
       FIREFLIES_POLL_S: ${MEETINGS_FIREFLIES_POLL_S:-}
       FIREFLIES_GRACE_MIN: ${MEETINGS_FIREFLIES_GRACE_MIN:-}
+      # empty: meetings from the importer's first run on, 5 imports per poll (a backfill: an early date, more)
+      FIREFLIES_SINCE: ${MEETINGS_FIREFLIES_SINCE:-}
+      FIREFLIES_MAX_PER_POLL: ${MEETINGS_FIREFLIES_MAX_PER_POLL:-}
       TELEGRAM_MAX_AGE_DAYS: ${MEETINGS_TELEGRAM_MAX_AGE_DAYS:-}
     # Its data and speaker models: MEETING_SYNC_DATA/data and /models, unless MEETINGS_DATA_HOST_DIR and
     # MEETINGS_MODELS_HOST_DIR name them (a host whose MEETING_SYNC_DATA is the data folder itself, as the
