@@ -53,11 +53,14 @@ import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
 
 SUBSCRIPTION = "claude-subscription"
 OWNER = "owner"
-STATE_VERSION = 1
+# 2: version 1 saved a unit whose answer was cut off by the output limit as written, with no statements; such
+# units are asked again
+STATE_VERSION = 2
 DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
 SOURCE_RE = re.compile(r"^[fp]\d{1,4}$")
 MAX_STATEMENTS = 60          # per unit
 MAX_TEXT = 400               # chars of one statement
+MAX_TOKENS = 16000           # room for MAX_STATEMENTS statements of MAX_TEXT chars in any script, with sources
 
 
 def _get(name: str, default: str = "") -> str:
@@ -208,6 +211,10 @@ class Paused(Exception):
     """The subscription cap pauses the feeders: stop, keep what was written."""
 
 
+class Unreadable(ValueError):
+    """The answer has no statements list (cut off by the output limit, or not JSON): the unit is asked again."""
+
+
 def complete(cfg: dict, system: str, user: str, max_tokens: int = 4000) -> str:
     """One answer from the configured model. Raises Paused while the feeders' cap holds."""
     if cfg["provider"] == SUBSCRIPTION:
@@ -258,8 +265,8 @@ def records_of(cite: dict, unit: dict, fid: str) -> list[dict]:
 
 
 def check(answer: str, unit: dict) -> tuple[list[dict], int]:
-    """(statements kept, statements dropped). Kept: a date within the unit's year, text, and at least one source,
-    every source one of the unit's own evidence ids. Each kept statement carries its resolved sources."""
+    """(statements kept, statements dropped); Unreadable when there is no statements list at all. Kept: a date
+    within the unit's year, text, and at least one source, every source one of the unit's own evidence ids. Each kept statement carries its resolved sources."""
     text = answer or ""
     a, b = text.find("{"), text.rfind("}")
     try:
@@ -268,7 +275,7 @@ def check(answer: str, unit: dict) -> tuple[list[dict], int]:
         data = {}
     raw = data.get("statements") if isinstance(data, dict) else None
     if not isinstance(raw, list):
-        return [], 0
+        raise Unreadable(f"no statements in an answer of {len(text)} chars (cut off, or not JSON)")
     kept, dropped = [], 0
     for s in raw[:MAX_STATEMENTS * 2]:
         if not isinstance(s, dict):
@@ -402,12 +409,12 @@ def write_units(st: dict, units: list[dict], ask, save, now: float, log=print) -
             continue
         try:
             answer = ask(unit)
+            kept, dropped = check(answer, unit)
         except Paused as exc:
             return done, f"paused by the subscription cap: {exc}"
         except Exception as exc:  # noqa: BLE001 — the unit is asked again next run
             log(f"  ! {unit['unit']}: {type(exc).__name__}: {str(exc)[:120]}")
             continue
-        kept, dropped = check(answer, unit)
         st["units"][unit["unit"]] = {"facts_hash": unit["facts_hash"], "at": now, "statements": kept}
         st["titles"][unit["subject"]] = unit.get("title") or unit["subject"]
         save()
@@ -442,7 +449,7 @@ def main(argv=None) -> int:
 
     def ask(unit):
         system, user = prompt(unit, language)
-        return complete(cfg, system, user)
+        return complete(cfg, system, user, max_tokens=MAX_TOKENS)
 
     done, stop = write_units(st, units, ask, lambda: save_state(path, st), now)
     changed = render_all(st, vault, generated, manifest, state=path)
