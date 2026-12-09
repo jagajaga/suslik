@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import json
 import logging
-from datetime import datetime, timezone
+import shutil
+import subprocess
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -254,3 +256,88 @@ def test_since_parsing_and_slug():
     assert fireflies.slug("Встреча / Q4: план") == "встреча-q4-план"
     assert fireflies.slug("") == "meeting"
     assert fireflies.overlap((0, 100), (50, 300)) == 0.5
+
+
+def untranscribed_phone(store, end_epoch, *, reason=None, tag="1"):
+    """A phone upload waiting for its transcript: recorded_at (the end, with the phone's offset) and an audio file."""
+    staged = store.jobs.parent / f"u{tag}.part"
+    staged.write_bytes(b"m4a" * 1000 + tag.encode())
+    meta, _ = store.create(sha256=tag * 64, staged_audio=staged, filename="Call recording.m4a", size=3000,
+                           recorded_at=datetime.fromtimestamp(end_epoch, tz=timezone(timedelta(hours=-8))).isoformat())
+    if reason:
+        meta = store.update(meta["id"], status="retry", stage="transcribing", reason=reason)
+    return meta
+
+
+def probe_minutes(minutes):
+    return lambda audio: (minutes * 60.0, None)
+
+
+def test_untranscribed_phone_call_has_a_span_and_does_not_block_other_meetings(tmp_path):
+    """The live case: phone calls waiting for credits a couple of hours before a Fireflies meeting held every
+    meeting within a day back ("not dated yet"), forever. They have a time; the meeting is imported."""
+    s = NOW - 6 * HOUR
+    imp, store, fake, _ = setup(tmp_path, [meeting("LATER", s)], fireflies_since="2026-10-01")
+    imp.probe = probe_minutes(20)
+    for i in range(4):
+        untranscribed_phone(store, s - 80 * 60 + i * 60, reason=fireflies.OUT_OF_CREDITS, tag=str(i + 1))
+    out = imp.poll()
+    assert fake.downloads == ["LATER"] and len(out["imported"]) == 1
+    assert state(imp)["settled"]["before"] == datetime.fromtimestamp(  # nothing holds the window back
+        NOW - fireflies.SETTLE_MARGIN_S, tz=timezone.utc).isoformat()
+
+
+def test_overlapping_phone_call_out_of_credits_lets_the_meeting_in(tmp_path):
+    s = NOW - 6 * HOUR
+    imp, store, fake, _ = setup(tmp_path, [meeting("CALL", s, minutes=60)], fireflies_since="2026-10-01")
+    imp.probe = probe_minutes(60)
+    phone = untranscribed_phone(store, s + HOUR, reason=fireflies.OUT_OF_CREDITS)  # the same hour
+    out = imp.poll()
+    assert fake.downloads == ["CALL"] and len(out["imported"]) == 1 and not state(imp)["skipped"]
+    assert (store.read(phone["id"]) or {})["status"] == "retry"  # the phone copy is kept, nothing merged or dropped
+
+
+def test_overlapping_phone_call_in_the_queue_holds_the_meeting_back(tmp_path):
+    """Credits are fine: the phone copy is transcribed soon and then wins (the meeting is skipped)."""
+    s = NOW - 6 * HOUR
+    imp, store, fake, clock = setup(tmp_path, [meeting("CALL", s, minutes=60)], fireflies_since="2026-10-01")
+    imp.probe = probe_minutes(60)
+    phone = untranscribed_phone(store, s + HOUR)  # recorded_at is the END: the span is the meeting's hour
+    out = imp.poll()
+    assert fake.downloads == [] and out["waiting"] == 1 and not state(imp)["skipped"]
+    assert imp.verdict(meeting("CALL", s, minutes=60), *imp.spans()) == (
+        "wait", {"reason": "phone upload not transcribed yet", "job": phone["id"]})
+    store.update(phone["id"], status="retry", reason="The transcription service did not answer.")  # not credits
+    assert imp.verdict(meeting("CALL", s, minutes=60), *imp.spans())[0] == "wait"
+
+    store.update(phone["id"], status="done", duration_s=3600,
+                 meeting_utc=datetime.fromtimestamp(s, tz=timezone.utc).isoformat())
+    clock["t"] = NOW + HOUR
+    imp.poll()
+    assert fake.downloads == [] and state(imp)["skipped"]["CALL"]["job"] == phone["id"]
+
+
+def test_phone_call_without_any_time_still_waits(tmp_path):
+    s = NOW - 6 * HOUR
+    imp, store, fake, _ = setup(tmp_path, [meeting("NEAR", s)], fireflies_since="2026-10-01")
+    imp.probe = probe_minutes(20)
+    staged = store.jobs.parent / "n.part"
+    staged.write_bytes(b"x" * 2000)
+    meta, _ = store.create(sha256="b" * 64, staged_audio=staged, filename="Voice.m4a", size=2000, recorded_at=None)
+    store.update(meta["id"], received_at=s + HOUR)  # uploaded right after: no time but that
+    assert imp.poll()["waiting"] == 1 and fake.downloads == []
+
+
+def test_out_of_credits_reason_matches_the_pipeline():
+    from app.pipeline import OUT_OF_CREDITS
+    assert fireflies.OUT_OF_CREDITS == OUT_OF_CREDITS
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_probe_audio_reads_a_real_m4a(tmp_path):
+    audio = tmp_path / "a.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "7", "-c:a", "aac",
+                    "-metadata", "creation_time=2026-12-08T22:09:54Z", str(audio)], check=True)
+    duration, created = fireflies.probe_audio(audio)
+    assert abs(duration - 7) < 0.2 and created.startswith("2026-12-08T22:09:54")
+    assert fireflies.probe_audio(tmp_path / "missing.m4a") == (None, None)

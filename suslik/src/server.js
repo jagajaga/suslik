@@ -840,7 +840,15 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const theImport = memoryImport || new MemoryImport({ dir: config.memoryImportDir, capFile: config.memoryImportCapFile, ai: config.memoryImportAi });
     registerMemoryImport(api, theImport);
     // Memory ▸ a source's setup (src/sources.js): what each source offers, its settings and actions.
-    const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport });
+    // the meetings service's transcription state, for the meetings row (its own token; nothing is written)
+    const msUrl = config.meetings?.url ? config.meetings.url.replace(/\/+$/, '') : '';
+    const transcription = msUrl ? async () => {
+      const r = await fetch(`${msUrl}/v1/transcription`, { headers: { authorization: `Bearer ${config.meetings.token}` }, signal: AbortSignal.timeout(10_000) });
+      if (r.status === 404) return null;   // an older meetings service
+      if (!r.ok) throw new Error(`meetings ${r.status}`);
+      return r.json();
+    } : null;
+    const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport, transcription });
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
 

@@ -118,3 +118,20 @@ def test_request_urls_with_bot_token_are_not_logged():
     configure_logging()
     for name in ("httpx", "httpcore", "weasyprint"):
         assert logging.getLogger(name).level >= logging.WARNING, name
+
+
+def test_transcription_says_when_recordings_wait_for_credits(tmp_path):
+    from app.jobs import JobStore
+    from app.pipeline import OUT_OF_CREDITS
+    c, s = client(tmp_path)
+    assert c.get("/v1/transcription").status_code == 401
+    assert c.get("/v1/transcription", headers=AUTH).json() == {"outOfCredits": False, "waiting": 0, "reason": None}
+    ids = [upload(c, bytes([i]) * 3000, name=f"Call {i}.m4a").json()["id"] for i in range(3)]
+    store = JobStore(s.data_dir)
+    store.update(ids[0], status="retry", stage="transcribing", reason=OUT_OF_CREDITS)
+    store.update(ids[1], status="retry", stage="transcribing", reason=OUT_OF_CREDITS)
+    store.update(ids[2], status="retry", stage="transcribing", reason="Something else.")
+    assert c.get("/v1/transcription", headers=AUTH).json() == {"outOfCredits": True, "waiting": 2,
+                                                               "reason": OUT_OF_CREDITS}
+    rows = {r["id"]: r for r in c.get("/v1/recordings", headers=AUTH).json()["recordings"]}
+    assert rows[ids[0]]["reason"] == OUT_OF_CREDITS  # the meetings list says it on each waiting recording

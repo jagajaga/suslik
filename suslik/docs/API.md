@@ -608,6 +608,10 @@ State = {"on": true | false | null,           (null: nothing to switch: read liv
   "checkedAt": epoch | null}                  (when the graph was counted: the count is up to this old)
 ```
 
+The meetings row is `behind` while the meetings service's transcription is out of credits (its `GET /v1/transcription`,
+asked at most once a minute): `why` says so and how many recordings wait; each waiting recording's `reason` says it
+too in the meetings list.
+
 **`state` is the one place a source's memory state is read** (src/sources.js `stateOf`). Every screen that shows
 whether a source goes into memory, how much of it is there, whether it is current, or when it runs next reads `state`
 of that source: the source sheet, the Data health row, the Memory page's rows, a connector's or module's memory block
