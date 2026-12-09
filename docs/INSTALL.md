@@ -257,6 +257,7 @@ the update command.
 ./install doctor                      # checks with a fix for each failure
 ./install doctor <module>
 ./install secret <KEY>                # set or replace a secret; only its readers restart
+./install set KEY=VALUE [KEY=VALUE…]  # change settings: checked, instance.env backed up, only readers restart, no builds
 scripts/stack ps | logs -f <service> | restart <service>
 ```
 
@@ -264,6 +265,15 @@ Jobs: `docker exec <project>-scheduler-1 python3 stack/scheduler/scheduler.py --
 (`--once <job>` runs one now). Logs per job:
 `<data>/home/.local/state/suslik/scheduler/logs/<job>.log`. A failing job reaches you
 on Telegram through the health monitor.
+
+To change a setting, use `./install set`, not a partial answers file: it accepts only the keys of
+`config/instance.example.env` (secrets go through `./install secret`; `MODULES`, `AUTH_MODE` and the
+settings that decide which images are built through their own commands), copies
+`config/instance.env` to `instance.env.bak-<time>` first, and restarts only the services whose
+compose settings take the key or whose code reads it. A re-run of `./install`, with or without an
+answers file, writes only the keys it was given and what it derives that changes a value in force:
+never a blank for a key it was not given, and `GRAPH_STATE` only when it was given a key or the
+provider.
 
 Secrets can also be changed in the web panel (`/secure/secrets/`). The form cannot read
 secrets; it stages the new value, and within a minute the scheduler writes it to

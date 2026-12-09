@@ -55,6 +55,7 @@ DOCKERFILE = os.path.join("openclaw-browser", "Dockerfile")
 SERVICE = "openclaw-gateway"
 REHEARSAL = "openclaw-update-rehearsal"
 VERSION = re.compile(r"\d{4}\.\d{1,2}\.\d{1,3}")
+VERSION_LABEL = "org.opencontainers.image.version"   # upstream's label; a derived image inherits it
 FROM_LINE = re.compile(r"(?m)^FROM ghcr\.io/openclaw/openclaw:\S+[ \t]*$")
 OWNER_WINDOW = 30 * 60            # the owner's request must be this fresh
 IDLE_LIMIT = 30 * 60              # how long to wait for a moment without a running turn
@@ -493,6 +494,12 @@ class Run:
         if rc != 0:
             self.log("build output (tail):\n" + cap(execute.ANSI.sub("", out)[-3000:], 3000))
             raise Stop(build_failure(out))
+        # The image must hold the version its tag names (scripts/openclaw_version.py), read from the image itself.
+        rc, held = self.host.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "' + VERSION_LABEL + '"}}',
+                                  self.new_image], timeout=30)
+        if rc != 0 or held.strip() != self.to:
+            self.host.run(["docker", "rmi", self.new_image], timeout=120)
+            raise Stop(f"the image built for {self.to} holds OpenClaw {held.strip() or 'of no known version'}; it was removed")
 
     def rehearse(self) -> None:
         self.phase("rehearse")
@@ -690,6 +697,7 @@ class Run:
         # No commit: the version that runs is a setting (OPENCLAW_IMAGE, written at the switch) and the checkout stays a
         # public commit (docs/UPDATES.md "Your own changes").
         self.tidy()
+        record_version(self.to, self.new_image)
         return self.outcome("updated", "")
 
     def outcome(self, kind: str, why: str) -> dict:
@@ -698,6 +706,16 @@ class Run:
         store.save_json(udir("status.json"), out)
         self.log(f"outcome: {kind} {why}")
         return out
+
+
+def record_version(version: str, image: str) -> None:
+    """Write the version that now runs where the installer and every build read it (openclaw-version.json in the
+    assistant's home, scripts/openclaw_version.py): no build may then put an older OpenClaw under the gateway."""
+    path = os.path.join(store.settings.openclaw_home(store.ROOT), "openclaw-version.json")
+    try:
+        store.save_json(path, {"version": version, "image": image, "by": "openclaw-update", "at": int(time.time())})
+    except OSError:
+        pass
 
 
 def sentence(out: dict) -> str:

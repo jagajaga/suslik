@@ -178,7 +178,15 @@ advisories against it, and whether it drifted from the version the tree pins.
 - **OpenClaw (the gateway)**: on the older layout `scripts/updates/openclaw.sh` (plan, backup,
   apply, verify, rollback) and the self-administration service run it. On the hardened layout the
   gateway image is `OPENCLAW_IMAGE`, built and named by hand. Neither `scripts/ship-release` nor a
-  Suslik release changes it.
+  Suslik release changes it, and neither does `./install` or `scripts/stack build`.
+  No build may put an older OpenClaw under the gateway's image than the state was written by, or a
+  version in a tag that the image does not hold (`scripts/openclaw_version.py`). The version an image
+  holds is read from the image (upstream's `org.opencontainers.image.version` label); the state's is
+  the highest of `meta.lastTouchedVersion` in `openclaw.json`, `openclaw-version.json` in the
+  assistant's home (the OpenClaw update writes it when it switches), the self-administration update's
+  status, and the image the gateway runs. `scripts/stack` checks every build that may replace the
+  gateway's image and, on a refusal, puts the old image back under the name and fails;
+  `./install doctor` flags a gateway older than its state.
 - **Pinned images** (Caddy, Authelia, CouchDB, Memgraph, the Python base): their versions and
   digests are pinned in `stack/compose.yml` (`python3 scripts/pins.py list`), so they move with a
   Suslik release: change the pin in a pull request, then ship the release.

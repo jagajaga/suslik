@@ -65,6 +65,8 @@ case "$STEP" in
     docker pull -q "ghcr.io/openclaw/openclaw:${VERSION}" >/dev/null
     sed -i -E "s|^FROM ghcr.io/openclaw/openclaw:.*$|FROM ghcr.io/openclaw/openclaw:${VERSION}|" "$DOCKERFILE"
     CHROMIUM_FROM_IMAGE="$OLD_IMAGE" OPENCLAW_IMAGE="$NEW_IMAGE" openclaw-browser/build.sh >/dev/null
+    # the image must hold $VERSION and no older OpenClaw than the state was written by (scripts/openclaw_version.py)
+    python3 scripts/openclaw_version.py check "$NEW_IMAGE" || { docker rmi "$NEW_IMAGE" >/dev/null 2>&1 || true; exit 1; }
     env_set OPENCLAW_IMAGE "$NEW_IMAGE"
     docker-compose up -d --no-deps "$SERVICE" >/dev/null
     wait_healthy || { echo "the gateway did not become healthy on $VERSION" >&2; exit 1; }
@@ -75,7 +77,9 @@ case "$STEP" in
       || { echo "the running gateway does not report $VERSION" >&2; exit 1; }
     wait_healthy || { echo "health check failed" >&2; exit 1; }
     scripts/check-openclaw-telegram.sh --dry-run >/dev/null 2>&1 || { echo "the Telegram channel is not healthy" >&2; exit 1; }
-    # No commit: the version is the setting OPENCLAW_IMAGE in .env (the checkout stays a public commit).
+    # No commit: the version is the setting OPENCLAW_IMAGE in .env (the checkout stays a public commit). Recorded
+    # where the installer and every build read it, so none puts an older OpenClaw under the gateway.
+    python3 scripts/openclaw_version.py record "$VERSION" "mybot/openclaw-browser:${VERSION}" || true
     echo "verified; run 'openclaw doctor' by hand to see whether it suggests a migration"
     ;;
   rollback)

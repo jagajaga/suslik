@@ -305,6 +305,14 @@ def test_settings_refuse_the_older_layout(server):
                                      "OPENCLAW_IMAGE=mybot/openclaw-browser:2026.11.4"]
 
 
+def test_settings_name_the_gateway_image_the_openclaw_update_wrote_into_dot_env(server):
+    server["env"].update(STACK_LAYOUT="hardened", MODULES="auth")
+    (server["co"] / ".env").write_text("# derived image\nOPENCLAW_IMAGE=mybot/openclaw-browser:2026.11.4\nNEO4J_PASSWORD=x\n")
+    r = target(server, "settings", str(server["co"]))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["STACK_LAYOUT=hardened", "MODULES=auth", "OPENCLAW_IMAGE=mybot/openclaw-browser:2026.11.4"]
+
+
 def test_update_moves_to_the_release_with_the_declared_changes_and_starts_without_building(server):
     co = server["co"]
     git(co, "fetch", "-q", "--tags", "origin")

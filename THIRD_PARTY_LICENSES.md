@@ -48,7 +48,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `couchdb` | 3.5.3 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
 | `denoland/deno` | 2.9.8 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |
 | `docker` | 29.10.1-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
-| `ghcr.io/openclaw/openclaw` | 2026.10.2 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
+| `ghcr.io/openclaw/openclaw` | 2026.11.4 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.27.4-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
 | `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
 | `node` | 24.22.3-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |

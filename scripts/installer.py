@@ -16,6 +16,8 @@
                                      whatsapp --number N: the Google account of another number)
     ./install doctor [NAME]          check the installation, or one module
     ./install secret KEY             set one secret (typed hidden) and apply it
+    ./install set KEY=VALUE...       change settings: checked against config/instance.example.env, the file
+                                     backed up first, only the services that read them restarted; no builds
     ./install auth local|domain      change how the web panel is reached
     ./install auth totp              enrol a second factor for the portal without e-mail
     ./install status                 what is running and where the web panel is
@@ -49,6 +51,7 @@ import images_lock  # noqa: E402  (a release's own images, pinned by digest)
 import build_inputs  # noqa: E402  (what a locally built image is built from: skip a build that changes nothing)
 import subscription_signin  # noqa: E402  (whether a ChatGPT sign-in can be stored yet)
 import job_view  # noqa: E402  (what a scheduled job is doing: the words doctor, the apps and health share)
+import openclaw_version  # noqa: E402  (the OpenClaw an image holds against the one the state was written by)
 CONFIG = os.path.join(ROOT, "config")
 INSTANCE_ENV = os.path.join(CONFIG, "instance.env")
 EXAMPLE_ENV = os.path.join(CONFIG, "instance.example.env")
@@ -1190,7 +1193,32 @@ def gather(asker: Asker, facts: dict, size_settings: dict) -> tuple[dict, dict, 
     problems = validate_settings(merged) + plan["errors"]
     if problems:
         raise Stop("cannot continue:\n  - " + "\n  - ".join(problems))
+    if not first_run:
+        # GRAPH_STATE follows the keys: recomputed only when this run was given one, or a setting that picks the graph's
+        # model, never by a run that changes something else
+        graph_inputs = bool(secrets) or any(k == "AI_PROVIDER" or k.startswith(("GRAPH_", "EMBEDDING_"))
+                                            for k in given_settings)
+        settings = changed_only(settings, current, given_settings, graph_inputs)
     return settings, secrets, plan["notes"]
+
+
+def changed_only(settings: dict[str, str], current: dict[str, str], given: dict[str, str],
+                 graph_inputs: bool = False) -> dict[str, str]:
+    """What a repeated run writes: the keys it was given, and what it derived that changes the value in force (the
+    file's, else the example's). Never a blank for a key it was not given, and GRAPH_STATE only when given or when the
+    run was given what it follows (`graph_inputs`: a key, the provider; `./install secret` recomputes it too).
+    2026-12-09: an answers file holding one key appended AI_PROVIDER=, AI_MONTHLY_LIMIT_USD=, MEMORY_IMPORT_CAP=,
+    SUSLIK_FALLBACK_NAME= and GRAPH_STATE=on to a running install."""
+    before = {**parse_env(read_file(EXAMPLE_ENV)), **current}
+    out = {}
+    for key, value in settings.items():
+        if key in given:
+            out[key] = value
+        elif (key == "GRAPH_STATE" and not graph_inputs) or value == "" or value == before.get(key, ""):
+            continue
+        else:
+            out[key] = value
+    return out
 
 
 # Data directories of root containers with every capability dropped (public-edge's certificate
@@ -1306,6 +1334,15 @@ def build_changed(settings: dict[str, str], services: tuple[str, ...] = ()) -> l
     if not todo:
         stack("build", *services, quiet=True, timeout=3600)
         return list(services)
+    # A gateway image named by OPENCLAW_IMAGE is built by the OpenClaw update with its own patches, at the version the
+    # state was written by (docs/UPDATES.md): this build would put the pinned OpenClaw under that name instead.
+    hand_named = todo.get(openclaw_version.SERVICE, {}).get("image", "")
+    kept = {openclaw_version.SERVICE} if hand_named and hand_named != "mybot/openclaw:latest" else set()
+    if kept:
+        todo.pop(openclaw_version.SERVICE)
+        say(f"  {openclaw_version.SERVICE}: kept {hand_named} (OPENCLAW_IMAGE names it; the OpenClaw update builds it)")
+        if not todo and not [s for s in services if s not in kept]:
+            return []
     try:
         with open(record_path, encoding="utf-8") as f:
             record = json.load(f)
@@ -1324,7 +1361,7 @@ def build_changed(settings: dict[str, str], services: tuple[str, ...] = ()) -> l
                 or seen.get("id") != _image_id(b["image"]):
             stale.append(name)
     # a service asked for by name that compose does not show (its profile is off) is built as before
-    missing = [s for s in services if s not in todo]
+    missing = [s for s in services if s not in todo and s not in kept]
     if stale or missing:
         stack("build", *stale, *missing, quiet=True, timeout=3600)
     for name in stale:
@@ -1849,6 +1886,7 @@ def doctor_core(settings: dict[str, str], states: dict) -> bool:
                f"the graph cannot store or search without it: ./install secret {key}", advice=True)
     if extraction_provider(merged) == "claude-subscription" or imports_on_subscription(merged):
         _check(*subscription_memory_report(merged), advice=True)
+    ok &= _check(*openclaw_version.doctor(openclaw_version.Context()))
     for svc in ("openclaw-gateway", "memgraph", "graphiti-mcp", "graphiti-proxy", "graph-tools",
                 "graph-tools-proxy", "scheduler", "docker-proxy"):
         state, health = states.get(svc, ("missing", ""))
@@ -2274,6 +2312,125 @@ def cmd_auth(args: list[str]) -> int:
     raise Stop("usage: ./install auth local | domain [DOMAIN] | totp")
 
 
+# Settings `./install set` leaves to the command that also builds or adds what they change.
+SET_ELSEWHERE = {
+    "MODULES": "./install module add|remove NAME", "AUTH_MODE": "./install auth local|domain",
+    "STACK_LAYOUT": "the layout is chosen once, at the first install",
+    **{k: "they decide which images are built: ./install"
+       for k in ("OPENCLAW_IMAGE", "OPENCLAW_BASE_IMAGE", "GATEWAY_BROWSER", "MEETING_SYNC_IMAGE", "MEETINGS_SERVER",
+                 "SUSLIK_PUBLIC_NAME", "GRAPH_STATE", "LIVESYNC_BRIDGE_REPO", "LIVESYNC_BRIDGE_REF", "IMAGE_SOURCE",
+                 "IMAGE_REGISTRY", "IMAGE_NAMESPACE", "IMAGE_TAG")},
+}
+CONFIG_MOUNT = "/opt/mybot/config"
+SOURCE_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".ts", ".toml", ".json", ".yml", ".yaml", ".env")
+
+
+def parse_set_args(args: list[str], example: dict[str, str]) -> dict[str, str]:
+    """KEY=VALUE arguments, each a setting of config/instance.example.env that `set` may change."""
+    if not args:
+        raise Stop("usage: ./install set KEY=VALUE [KEY=VALUE...]")
+    values: dict[str, str] = {}
+    for arg in args:
+        key, eq, value = arg.partition("=")
+        if not eq or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            raise Stop(f"not KEY=VALUE: {arg[:40]!r}")
+        if is_secret(key):
+            raise Stop(f"{key} is a secret: ./install secret {key} (it is typed hidden, never on the command line)")
+        if key in SET_ELSEWHERE:
+            raise Stop(f"{key} is not changed with `set`: {SET_ELSEWHERE[key]}")
+        if key not in example:
+            raise Stop(f"{key} is not a setting (config/instance.example.env lists them)")
+        env_value(value)                                    # refuses what the file cannot hold
+        values[key] = value
+    return values
+
+
+def compose_services_json() -> dict:
+    r = subprocess.run([os.path.join(ROOT, "scripts", "stack"), "config", "--format", "json"], cwd=ROOT,
+                       capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise Stop("scripts/stack config failed:\n" + "\n".join((r.stderr or "").splitlines()[-5:]))
+    return json.loads(r.stdout).get("services") or {}
+
+
+def mentions(directory: str, keys: set[str]) -> bool:
+    """Does any source file under `directory` name one of `keys`? (A service that reads config/instance.env itself.)"""
+    words = re.compile(r"\b(" + "|".join(map(re.escape, sorted(keys))) + r")\b")
+    for top, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", ".venv", "venv")]
+        for name in files:
+            if not name.endswith(SOURCE_SUFFIXES):
+                continue
+            path = os.path.join(top, name)
+            try:
+                if os.path.getsize(path) > 2_000_000:
+                    continue
+                with open(path, encoding="utf-8", errors="ignore") as f:
+                    if words.search(f.read()):
+                        return True
+            except OSError:
+                continue
+    return False
+
+
+def services_reading(before: dict, after: dict, keys: set[str]) -> tuple[list[str], list[str]]:
+    """(services whose compose settings changed: recreate them, services that read config/instance.env themselves and
+    name one of the keys in their source: restart them). From `scripts/stack config` before and after the change."""
+    recreate = sorted(n for n in after if n in before and after[n] != before[n])
+    restart = []
+    for name, svc in sorted(after.items()):
+        if name in recreate:
+            continue
+        if CONFIG_MOUNT not in {v.get("target") for v in svc.get("volumes") or [] if isinstance(v, dict)}:
+            continue
+        context = (svc.get("build") or {}).get("context") or ""
+        if context and os.path.isdir(context) and mentions(context, keys):
+            restart.append(name)
+    return recreate, restart
+
+
+def cmd_set(args: list[str]) -> int:
+    """`./install set KEY=VALUE...`: change settings, back up config/instance.env first, restart only what reads them.
+    Never builds an image."""
+    refuse_legacy()
+    if not os.path.exists(INSTANCE_ENV):
+        raise Stop("this checkout is not installed yet: ./install")
+    example = parse_env(read_file(EXAMPLE_ENV))
+    values = parse_set_args(args, example)
+    current = settings_now()
+    values = {k: v for k, v in values.items() if current.get(k) != v}
+    if not values:
+        say("Nothing to change: every value is already in force.")
+        return 0
+    problems = validate_settings({**example, **current, **values})
+    if problems:
+        raise Stop("not changed:\n  - " + "\n  - ".join(problems))
+    before = compose_services_json()
+    backup = f"{INSTANCE_ENV}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    shutil.copy2(INSTANCE_ENV, backup)
+    os.chmod(backup, os.stat(INSTANCE_ENV).st_mode & 0o777)
+    set_settings(values)
+    say(f"Set {', '.join(sorted(values))} in config/instance.env (the file before: {os.path.basename(backup)}).")
+    try:
+        after = compose_services_json()
+    except Stop:
+        shutil.copy2(backup, INSTANCE_ENV)
+        raise Stop("the stack's configuration does not load with that value; config/instance.env was put back") from None
+    recreate, restart = services_reading(before, after, set(values))
+    running = {n for n, (state, _) in service_states().items() if state == "running"}
+    recreate = [n for n in recreate if n in running]
+    restart = [n for n in restart if n in running]
+    if recreate:
+        say("Recreating " + ", ".join(recreate) + "...")
+        stack("up", "-d", "--no-deps", "--no-build", *recreate, quiet=True, timeout=900)
+    if restart:
+        say("Restarting " + ", ".join(restart) + "...")
+        stack("restart", *restart, quiet=True, timeout=900)
+    if not recreate and not restart:
+        say("No running service reads it at start; jobs read it on their next run.")
+    return 0
+
+
 def cmd_status(_args: list[str]) -> int:
     refuse_legacy()
     settings = settings_now()
@@ -2287,7 +2444,7 @@ def cmd_status(_args: list[str]) -> int:
     return 0
 
 
-COMMANDS = {"check": cmd_check, "telegram-id": cmd_telegram_id, "module": cmd_module, "doctor": cmd_doctor,
+COMMANDS = {"set": cmd_set, "check": cmd_check, "telegram-id": cmd_telegram_id, "module": cmd_module, "doctor": cmd_doctor,
             "secret": cmd_secret, "auth": cmd_auth, "status": cmd_status}
 
 

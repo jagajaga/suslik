@@ -757,8 +757,9 @@ def test_gather_keeps_the_extraction_of_an_existing_install(tmp_path, monkeypatc
     (tmp_path / "instance.env").write_text("OWNER_NAME=Alex Example\n")
     settings, _, _ = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key", "OPENAI_API_KEY": "sk-x"})
     assert not any(k.startswith(("GRAPH_LLM", "GRAPH_MCP")) for k in settings)
-    # the server's extraction is OpenAI's here (nothing says otherwise), and OpenAI's key is there
-    assert settings["GRAPH_STATE"] == "on"
+    # the server's extraction is OpenAI's here (nothing says otherwise), and OpenAI's key is there: the graph stays on
+    # (the default, so nothing is written for it)
+    assert settings.get("GRAPH_STATE", "on") == "on"
     settings, _, notes = _gather_in(tmp_path, monkeypatch, {"AI_PROVIDER": "anthropic-key"})
     assert settings["GRAPH_STATE"] == "off-no-openai-key" and any("OPENAI_API_KEY" in n for n in notes)
 
